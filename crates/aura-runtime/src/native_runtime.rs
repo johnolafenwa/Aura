@@ -14779,11 +14779,32 @@ fn lent_map_lookup(
 /// usual.
 pub(crate) const SHADOW_REFERENCE: u32 = 1 << 29;
 
+/// Whether `value`, found in `map`, is a `json.Value` still in its tape
+/// that lies in the entries of an object of a parsed document, which the
+/// dict may lend though other handles share those entries. No handle
+/// changes them where they lie: a write first takes eager storage of its
+/// own, and what the entries became when they were first read stays as it
+/// is while any handle lives, as this dict's does for the whole loan. The
+/// value itself is a reference to the tape, which nothing changes, so the
+/// loan's reads and another handle's, on any thread, only read.
+fn lends_from_tape(map: &MapValue, value: &Value) -> bool {
+    map.entries.is_tape_backed()
+        && matches!(
+            value,
+            Value::EnumVariant(EnumVariantValue {
+                payloads: VariantPayloads::Json(_),
+                ..
+            })
+        )
+}
+
 /// A lookup result for an entry loan whose every read borrows it: a box
 /// whose value is the found value itself, read where the dict keeps it, or
 /// what [`boxed_map_payload`] returns. Only a dict confined to this thread
 /// whose entries no other dict shares lends, so nothing else reaches the
-/// value, and nothing names the dict while the loan lives. Only a variant
+/// value, and nothing names the dict while the loan lives; or one whose
+/// entries are a parsed object's, for a value still in the tape (see
+/// [`lends_from_tape`]). Only a variant
 /// kept in its enum's layout or in a parsed document's tape lends. The
 /// box's value is then the variant's block address and payload boxes,
 /// which the dict's entry owns, and a reader that changes a payload's form
@@ -14796,7 +14817,7 @@ fn shadow_map_payload(map: &MapValue, found: Option<&Value>, confined: bool) -> 
                 payloads: VariantPayloads::Typed(_) | VariantPayloads::Json(_),
                 ..
             }),
-        ) if confined && !map.entries.is_shared() => {
+        ) if confined && (!map.entries.is_shared() || lends_from_tape(map, value)) => {
             // SAFETY: the copy of the value's bytes is never dropped:
             // `aura_direct_end_shadow` forgets it or replaces it.
             let alias = unsafe { std::ptr::read(value) };
