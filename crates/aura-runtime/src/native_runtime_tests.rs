@@ -28349,6 +28349,36 @@ fn a_freed_scalar_list_is_the_next_empty_list_of_its_type() {
 }
 
 #[test]
+fn a_list_of_texts_freed_last_is_not_kept_as_the_spare() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let list = super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let lens = [2u32, 1]
+                .iter()
+                .flat_map(|len| len.to_le_bytes())
+                .collect::<Vec<_>>();
+            super::aura_direct_vec_push_str_literals(list, "shc".as_ptr(), lens.as_ptr(), 2);
+            // Its access code lies among the scalar ones, over values that
+            // are no scalars.
+            assert_eq!(list_view_access(list), super::DirectListAccess::Str as u32);
+            unsafe { super::aura_direct_release_last_owned_value(list) };
+            assert!(super::SPARE_LIST.with(|spare| spare.0.get().is_null()));
+            assert!(
+                super::with_direct_task_runtime_state(|state| state.owned_values().entries())
+                    .is_empty()
+            );
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
 fn a_scalar_list_extend_consumed_is_the_next_empty_list() {
     let result = run_lightweight_root_task(move || {
         super::with_direct_task_runtime_scope(|| {
@@ -33785,9 +33815,42 @@ fn a_tasks_last_reference_to_a_str_box_frees_the_text_and_the_block() {
             let named = super::boxed_typed_value(Value::String(long.into()), "Name");
             unsafe { super::aura_direct_release_last_owned_value(named) };
             assert!(entries().is_empty());
+            // A box with another reference only loses the ledger's one,
+            // whoever holds the other.
+            let twice = string_value(long);
+            unsafe { super::retain_untracked_value(twice) };
+            unsafe { super::aura_direct_release_last_owned_value(twice) };
+            assert!(entries().is_empty());
+            assert_eq!(unsafe { value_ref(twice) }, Value::String(long.into()));
+            unsafe { super::release_untracked_value(twice) };
+            let owned_twice = string_value("two");
+            unsafe { super::aura_direct_retain_value(owned_twice) };
+            unsafe { super::aura_direct_release_last_owned_value(owned_twice) };
+            assert_eq!(entries(), [(owned_twice as usize, 1)]);
+            unsafe { super::aura_direct_release_last_owned_value(owned_twice) };
+            assert!(entries().is_empty());
+            // A box another thread may reach, and a frozen one, take the
+            // general release, and so does a null.
+            let shared = string_value(long);
+            unsafe { super::share_direct_value(shared) };
+            unsafe { super::aura_direct_release_last_owned_value(shared) };
+            assert!(entries().is_empty());
+            let frozen = super::untracked_boxed_value(Value::String("kept".into()), None);
+            unsafe { super::freeze_direct_value(frozen) };
+            unsafe { super::aura_direct_release_last_owned_value(frozen) };
+            assert_eq!(unsafe { value_ref(frozen) }, Value::String("kept".into()));
+            unsafe { super::aura_direct_release_last_owned_value(std::ptr::null_mut()) };
+            // A box of any other value is left to the general release.
+            let number = int_value(7);
+            unsafe { super::aura_direct_release_last_owned_value(number) };
+            assert!(entries().is_empty());
             Ok(Value::Unit)
         })
     });
+    // Outside a task the thread has found no stack, and the whole path
+    // frees the box.
+    let loose = string_value("loose");
+    unsafe { super::aura_direct_release_last_owned_value(loose) };
     assert_eq!(result.expect("root task should complete"), Value::Unit);
 }
 
@@ -34673,4 +34736,303 @@ fn a_scalar_list_with_room_is_extended_where_its_view_shows_it() {
         })
     });
     assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn a_spare_list_shows_the_view_of_the_empty_list_it_becomes() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("int64")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let int64 = super::DirectScalarKind::Int64 as i64;
+            let access = super::DirectListAccess::Int64;
+
+            let list = empty();
+            for bits in 0..5 {
+                super::aura_direct_vec_push_scalar(list, bits, int64);
+            }
+            // Elements appended as generated code appends them, past the
+            // stored length, are forgotten with the rest.
+            assert!(append_like_generated_code(list, 9, access));
+            unsafe { super::aura_direct_release_last_owned_value(list) };
+            let again = empty();
+            assert_eq!(again, list);
+            let (elements, room) = super::with_vector(again, |vector| {
+                let (_, elements, len, room) = vector.elements.view();
+                assert_eq!(len, 0);
+                (elements, room)
+            });
+            // The access above took the room back, and the write below
+            // shows it again, where the taken box showed it at once.
+            assert_eq!(unsafe { &*again }.list_elements.get(), elements);
+            assert_eq!(
+                (list_view_access(again), list_view_len(again)),
+                (access as u32, 0)
+            );
+            unsafe { super::aura_direct_release_last_owned_value(again) };
+            let third = empty();
+            assert_eq!(third, list);
+            assert_eq!(list_view_capacity(third), room);
+            assert_eq!(unsafe { &*third }.list_elements.get(), elements);
+            assert!(append_like_generated_code(third, 4, access));
+            assert_eq!(super::aura_direct_vec_len(third), 1);
+            super::with_vector(third, |vector| {
+                assert_eq!(
+                    vector.elements.to_vec(),
+                    [Value::Int(IntegerValue::from_i64(4))]
+                );
+            });
+
+            // A list with no storage, or with more than a spare keeps, is
+            // freed.
+            unsafe { super::aura_direct_release_last_owned_value(third) };
+            let spare = empty();
+            assert_eq!(spare, list);
+            super::with_vector_mut(spare, |vector| {
+                let _ = vector.elements.try_reserve(super::SPARE_LIST_MAX_ROOM + 1);
+            });
+            unsafe { super::aura_direct_release_last_owned_value(spare) };
+            assert!(super::SPARE_LIST.with(|spare| spare.0.get().is_null()));
+            let bare = empty();
+            unsafe { super::aura_direct_release_last_owned_value(bare) };
+            assert!(super::SPARE_LIST.with(|spare| spare.0.get().is_null()));
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn a_str_joins_a_confined_list_of_values_where_its_storage_lies() {
+    let _claim_flag_guard = super::direct_task_claim_flag_test_guard();
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let entries =
+                || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let descriptor = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let empty = || {
+                super::aura_direct_vec_empty_tagged(&cell, descriptor.as_ptr(), descriptor.len())
+            };
+            let texts = |list: *mut OpaqueValue| {
+                super::with_vector(list, |vector| {
+                    (0..vector.elements.len())
+                        .map(|index| match vector.elements.at(index).into_owned() {
+                            Value::String(text) => text.into_string(),
+                            other => panic!("expected a string, found {other:?}"),
+                        })
+                        .collect::<Vec<_>>()
+                })
+            };
+            // The view a write leaves: the storage, its length, no room
+            // and no shape.
+            let shows_its_storage = |list: *mut OpaqueValue| {
+                let header = unsafe { &*list };
+                let (elements, len) = super::with_vector(list, |vector| {
+                    let (_, elements, len, _) = vector.elements.view();
+                    (elements, len)
+                });
+                assert_eq!(
+                    list_view_access(list),
+                    super::DirectListAccess::Values as u32
+                );
+                assert_eq!(header.list_elements.get(), elements);
+                assert_eq!((list_view_len(list), list_view_capacity(list)), (len, 0));
+                assert!(header.shape_tag.load(Ordering::Relaxed).is_null());
+            };
+            let long = "a text that is too long to keep in the value itself";
+
+            // Boxes the ledger links leave it as their texts move in, and
+            // the storage grows as often as it must.
+            let list = empty();
+            let mut expected = Vec::new();
+            for index in 0..40 {
+                let text = if index % 3 == 0 {
+                    long.to_string()
+                } else {
+                    format!("w{index}")
+                };
+                super::aura_direct_vec_push_in_place(list, string_value(&text));
+                expected.push(text);
+                shows_its_storage(list);
+                assert_eq!(entries(), [(list as usize, 1)]);
+            }
+            // A copy from words, which may lie in the list itself, and a
+            // literal take the same path.
+            let (ptr, len) =
+                super::with_vector(list, |vector| match vector.elements.at(1).as_ref() {
+                    Value::String(text) => (text.as_str().as_ptr(), text.as_str().len()),
+                    other => panic!("expected a string, found {other:?}"),
+                });
+            super::aura_direct_vec_push_str_view(list, ptr, len);
+            expected.push("w1".to_string());
+            super::aura_direct_vec_push_str_literal(list, "é".as_ptr(), "é".len());
+            expected.push("é".to_string());
+            shows_its_storage(list);
+            assert_eq!(texts(list), expected);
+
+            // An append ends a `Str` view.
+            unsafe { &*list }.make_str_view();
+            assert_eq!(list_view_access(list), super::DirectListAccess::Str as u32);
+            super::aura_direct_vec_push_in_place(list, string_value("after"));
+            expected.push("after".to_string());
+            shows_its_storage(list);
+            unsafe { &*list }.make_str_view();
+            super::aura_direct_vec_push_str_view(list, long.as_ptr(), long.len());
+            expected.push(long.to_string());
+            shows_its_storage(list);
+            assert_eq!(texts(list), expected);
+
+            // A box the ledger does not hold alone keeps the general
+            // release: two references the task owns.
+            let twice = string_value("twice");
+            unsafe { super::aura_direct_retain_value(twice) };
+            super::aura_direct_vec_push_in_place(list, twice);
+            expected.push("twice".to_string());
+            assert_eq!(unsafe { value_ref(twice) }, Value::String("twice".into()));
+            unsafe { super::aura_direct_release_value(twice) };
+
+            // Storage a copy of the list shares is copied by the append,
+            // and the copy keeps what it had.
+            let copy = super::aura_direct_clone_value(list);
+            super::aura_direct_vec_push_in_place(list, string_value("own"));
+            super::aura_direct_vec_push_str_view(list, "view".as_ptr(), 4);
+            super::aura_direct_vec_push_str_literal(list, "lit".as_ptr(), 3);
+            assert_eq!(texts(copy), expected);
+            expected.extend(["own", "view", "lit"].map(str::to_string));
+            assert_eq!(texts(list), expected);
+            unsafe { super::aura_direct_release_value(copy) };
+
+            // A list that keeps each element in a box of its own takes the
+            // general append.
+            super::with_vector_mut(list, |vector| {
+                vector.elements.lend(0);
+            });
+            super::aura_direct_vec_push_in_place(list, string_value("boxed"));
+            super::aura_direct_vec_push_str_view(list, "b2".as_ptr(), 2);
+            expected.extend(["boxed", "b2"].map(str::to_string));
+            assert_eq!(texts(list), expected);
+            unsafe { super::aura_direct_release_value(list) };
+
+            // So does a list another thread may reach.
+            let shared = empty();
+            unsafe { super::share_direct_value(shared) };
+            super::aura_direct_vec_push_in_place(shared, string_value("locked"));
+            super::aura_direct_vec_push_str_view(shared, "l2".as_ptr(), 2);
+            super::aura_direct_vec_push_str_literal(shared, "l3".as_ptr(), 2);
+            assert_eq!(texts(shared), ["locked", "l2", "l3"]);
+            unsafe { super::aura_direct_release_value(shared) };
+            assert!(entries().is_empty());
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+
+    // Bytes that are no text stop the program as they did.
+    let message = capture_direct_boundary_error_message(|| {
+        let list = super::aura_direct_vec_empty();
+        super::aura_direct_vec_push_str_view(list, [0xffu8].as_ptr(), 1);
+    });
+    assert_eq!(message, "aura direct runtime received invalid UTF-8 bytes");
+    let message = capture_direct_boundary_error_message(|| {
+        super::aura_direct_vec_push_str_view(std::ptr::null_mut(), "a".as_ptr(), 1);
+    });
+    assert_eq!(
+        message,
+        "direct runtime received a null opaque value pointer"
+    );
+    // A box that holds no list refuses the append as it did.
+    for push in [0, 1, 2] {
+        let message = capture_direct_boundary_error_message(move || {
+            let number = int_value(1);
+            match push {
+                0 => super::aura_direct_vec_push_str_view(number, "a".as_ptr(), 1),
+                1 => super::aura_direct_vec_push_str_literal(number, "a".as_ptr(), 1),
+                _ => super::aura_direct_vec_push_in_place(number, string_value("a")),
+            }
+        });
+        assert_eq!(message, "expected `list`, found `integer`");
+    }
+}
+
+#[test]
+fn a_str_needle_is_searched_for_where_its_box_holds_it() {
+    let names = string_vec(&["wide", "note", "日本"]);
+    for (needle, found) in [("note", 1), ("日本", 1), ("not", 0), ("", 0)] {
+        let confined = string_value(needle);
+        let before = super::direct_value_clone_count();
+        assert_eq!(super::aura_direct_vec_contains(names, confined), found);
+        // The needle's text is not copied to be compared.
+        assert_eq!(super::direct_value_clone_count(), before);
+        // A needle another thread may reach is read under its lock.
+        let shared = string_value(needle);
+        unsafe { super::share_direct_value(shared) };
+        assert_eq!(super::aura_direct_vec_contains(names, shared), found);
+        unsafe {
+            release_value(confined);
+            release_value(shared);
+        }
+    }
+    unsafe { release_value(names) };
+}
+
+#[test]
+fn strip_and_split_once_read_locked_texts_as_they_read_confined_ones() {
+    let split_once = crate::text_methods::text_method_opcode("split_once").expect("split_once");
+    assert_eq!(split_once, crate::text_methods::SPLIT_ONCE_OPCODE);
+    for share_receiver in [false, true] {
+        for share_argument in [false, true] {
+            let text = |text: &str, share: bool| {
+                let value = string_value(text);
+                if share {
+                    unsafe { super::share_direct_value(value) };
+                }
+                value
+            };
+            let receiver = text("/page/7", share_receiver);
+            let prefix = text("/page/", share_argument);
+            let suffix = text("/7", share_argument);
+            let other = text("7/", share_argument);
+            let separator = text("/7", share_argument);
+            let slash = text("/", share_argument);
+            assert_eq!(
+                expect_optional_string(super::aura_direct_string_strip_prefix(receiver, prefix)),
+                "7"
+            );
+            expect_optional_absent(super::aura_direct_string_strip_prefix(receiver, other));
+            assert_eq!(
+                expect_optional_string(super::aura_direct_string_strip_suffix(receiver, suffix)),
+                "/page"
+            );
+            expect_optional_absent(super::aura_direct_string_strip_suffix(receiver, other));
+            // A text stripped of itself leaves the empty text.
+            assert_eq!(
+                expect_optional_string(super::aura_direct_string_strip_prefix(receiver, receiver)),
+                ""
+            );
+            let pair = expect_optional_present(super::aura_direct_string_text_method(
+                split_once, receiver, separator, 0,
+            ));
+            assert_eq!(pair.render(), "(/page, )");
+            let pair = expect_optional_present(super::aura_direct_string_text_method(
+                split_once, receiver, slash, 0,
+            ));
+            assert_eq!(pair.render(), "(, page/7)");
+            expect_optional_absent(super::aura_direct_string_text_method(
+                split_once, receiver, other, 0,
+            ));
+            unsafe {
+                for value in [receiver, prefix, suffix, other, separator, slash] {
+                    release_value(value);
+                }
+            }
+        }
+    }
 }

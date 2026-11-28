@@ -58,7 +58,7 @@ mod windows_process;
 use aura_mem as _;
 
 #[global_allocator]
-static ALLOCATOR: native_allocator::AuraAllocator = native_allocator::AuraAllocator;
+pub(crate) static ALLOCATOR: native_allocator::AuraAllocator = native_allocator::AuraAllocator;
 
 #[doc(hidden)]
 pub const INTERNAL_DIAGNOSTIC_FD_ENV: &str = "AURA_INTERNAL_DIAGNOSTIC_FD";

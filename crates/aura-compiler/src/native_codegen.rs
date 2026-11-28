@@ -16383,6 +16383,10 @@ impl<'a> FunctionCompiler<'a> {
         let pop_block = self.builder.create_block();
         let join_block = self.builder.create_block();
         self.builder.append_block_param(join_block, types::I64);
+        // An empty list or one in another form is rare, so the call is
+        // cold, and a function that only calls out there pushes its frame
+        // record there (see `defers_frame`).
+        self.builder.set_cold_block(slow_block);
         self.emit_list_access_check(list, access, &layout, slow_block, fast_block);
         self.builder.switch_to_block(fast_block);
         self.builder.seal_block(fast_block);
@@ -16518,6 +16522,10 @@ impl<'a> FunctionCompiler<'a> {
         let fast = self.builder.create_block();
         let write = self.builder.create_block();
         let join = self.builder.create_block();
+        // The regular swap is rare, so the call is cold, and a function
+        // that only calls out there pushes its frame record there (see
+        // `defers_frame`).
+        self.builder.set_cold_block(slow);
         self.emit_list_access_check(list, access, &layout, slow, fast);
         self.builder.switch_to_block(fast);
         self.builder.seal_block(fast);

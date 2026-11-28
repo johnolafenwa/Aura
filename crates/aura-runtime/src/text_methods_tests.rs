@@ -148,3 +148,27 @@ fn chars_lists_each_scalar() {
     };
     assert_eq!(list.elements.len(), 2);
 }
+
+#[test]
+fn split_once_finds_one_byte_and_longer_separators_alike() {
+    let split = |text: &str, separator: &str| match super::split_once(text, separator, false) {
+        Ok(Value::Union(union)) => match union.payload {
+            Value::Unit => None,
+            pair => Some(pair.render()),
+        },
+        other => panic!("expected `(str, str) | None`, found {other:?}"),
+    };
+    // One ASCII byte, at each end, in the middle, absent, and next to text
+    // of more than one byte a character.
+    assert_eq!(split("a=b=c", "="), Some("(a, b=c)".to_string()));
+    assert_eq!(split("=b", "="), Some("(, b)".to_string()));
+    assert_eq!(split("a=", "="), Some("(a, )".to_string()));
+    assert_eq!(split("abc", "="), None);
+    assert_eq!(split("", "="), None);
+    assert_eq!(split("日=本=語", "="), Some("(日, 本=語)".to_string()));
+    // A separator of several bytes, or of one character that is not ASCII.
+    assert_eq!(split("a::b::c", "::"), Some("(a, b::c)".to_string()));
+    assert_eq!(split("日本語", "本"), Some("(日, 語)".to_string()));
+    assert_eq!(split("日本語", "é"), None);
+    assert!(super::split_once("a", "", false).is_err());
+}

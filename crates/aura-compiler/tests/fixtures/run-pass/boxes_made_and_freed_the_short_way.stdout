@@ -1,0 +1,10 @@
+[a text that does not fit in the value itself 0, w1, ž2, a text that does not fit in the value itself 3, w4, ž5, a text that does not fit in the value itself 6, w7]
+[a text that does not fit in the value itself 0, w1, ž2, a text that does not fit in the value itself 3, w4, ž5, a text that does not fit in the value itself 6, w7, a text that does not fit in the value itself 0, w1, literal]
+8 10 a text that does not fit in the value itself 0
+[one, two, tři, a-part-too-long-to-keep-in-the-value-itself]
+hi <not text> <not text> []
+555
+71.0
+2470
+top-0 top-1 top-2 top-3 top
+division by zero

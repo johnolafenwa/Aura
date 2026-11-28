@@ -201,6 +201,9 @@ impl DirectOwnedValues {
     /// # Safety
     ///
     /// As for [`DirectOwnedValues::add`].
+    // Inlined into the releases that call it: each is the whole of a
+    // value's last release, which a call here would lengthen.
+    #[inline(always)]
     pub(super) unsafe fn remove_last(
         &mut self,
         owner: *mut DirectFrameStack,
@@ -251,7 +254,7 @@ impl DirectOwnedValues {
     /// # Safety
     ///
     /// `header` is linked into this ledger.
-    #[inline]
+    #[inline(always)]
     unsafe fn unlink(&mut self, header: &OpaqueValue) {
         let slot = header.slot.get() as usize;
         debug_assert!(std::ptr::eq(self.linked[slot], header));

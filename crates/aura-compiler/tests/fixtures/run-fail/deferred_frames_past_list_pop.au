@@ -1,0 +1,47 @@
+# A function whose only call out is the rare way of a list operation, such
+# as `pop()` or `swap()`, pushes its frame record there, so popping an
+# emptied list still names it and its caller.
+copy class Entry:
+    dist: int64
+    node: int64
+
+def put_entry(heap: mut list[Entry], dist: int64):
+    heap.append(Entry(dist=dist, node=dist + 1))
+
+def take_entry(heap: mut list[Entry]) -> Entry:
+    top = heap[0]
+    last = heap.pop()
+    if heap.len() > 0:
+        heap[0] = last
+        end = heap.len() - 1
+        heap.swap(0, end)
+    return top
+
+def take_last(heap: mut list[int64]) -> int64:
+    last = heap.pop()
+    if heap.len() > 0:
+        heap[0] = last
+    return last
+
+def lift_last(heap: mut list[int64]):
+    last = heap.len() - 1
+    if last > 0:
+        heap.swap(0, last)
+
+def drain(heap: mut list[int64], count: int64) -> int64:
+    mut total = 0
+    for _ in range(count):
+        lift_last(heap)
+        total += take_last(heap)
+    return total
+
+def main():
+    mut entries: list[Entry] = []
+    put_entry(entries, 3)
+    put_entry(entries, 4)
+    print(take_entry(entries).dist)
+    print(take_entry(entries).node)
+    mut heap = [5, 7, 11]
+    print(drain(heap, 2))
+    print(heap.len())
+    print(drain(heap, 2))

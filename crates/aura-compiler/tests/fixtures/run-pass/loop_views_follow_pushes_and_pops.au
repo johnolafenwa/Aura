@@ -1,0 +1,62 @@
+# Loops that read a list's view once still see every push and pop made
+# between them, in place or by the runtime.
+def churn(xs: mut list[int64], extra: int64) -> int64:
+    mut total = 0
+    for i in range(xs.len()):
+        xs[i] += 1
+    xs.append(extra)
+    for i in range(xs.len()):
+        total += xs[i]
+    last = xs.pop()
+    for i in range(xs.len()):
+        xs[i] += last
+        total += xs[i]
+    xs.append(last)
+    xs.append(total % 7)
+    for i in range(xs.len()):
+        total += xs[i]
+    return total
+
+def sift(heap: mut list[int64]) -> int64:
+    top = heap[0]
+    last = heap.pop()
+    if heap.len() > 0:
+        heap[0] = last
+        size = heap.len()
+        mut i = 0
+        while true:
+            left = 2 * i + 1
+            right = left + 1
+            mut smallest = i
+            if left < size and heap[left] < heap[smallest]:
+                smallest = left
+            if right < size and heap[right] < heap[smallest]:
+                smallest = right
+            if smallest == i:
+                break
+            heap.swap(smallest, i)
+            i = smallest
+    return top
+
+def main():
+    mut xs = [1, 2, 3]
+    mut sum = 0
+    for round in range(40):
+        sum = (sum + churn(xs, round)) % 1000000007
+    print(xs.len())
+    print(sum)
+    mut heap: list[int64] = []
+    for i in range(50):
+        heap.append((i * 37) % 53)
+        mut at = heap.len() - 1
+        while at > 0 and heap[(at - 1) // 2] > heap[at]:
+            heap.swap((at - 1) // 2, at)
+            at = (at - 1) // 2
+    mut order = 0
+    mut previous = -1
+    while heap.len() > 0:
+        top = sift(heap)
+        if top >= previous:
+            order += 1
+        previous = top
+    print(order)

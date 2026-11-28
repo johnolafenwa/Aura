@@ -1669,16 +1669,9 @@ impl FunctionCompiler<'_> {
         let snapshot = self.list_snapshots[index].clone();
         let source = self.list_snapshots[source].clone();
         let layout = aura_runtime::native_runtime::direct_list_layout();
-        let flags = MemFlags::trusted();
         let source_ok = self.builder.use_var(source.ok);
         let handle = self.local_list_handle(&snapshot.region.list)?;
-        let access = self.builder.uload32(flags, handle, layout.access_offset);
-        let len = self
-            .builder
-            .load(types::I64, flags, handle, layout.len_offset);
-        let elements = self
-            .builder
-            .load(types::I64, flags, handle, layout.elements_offset);
+        let [access, len, elements] = self.snapshot_view_words(handle, &layout);
         let qualifies = self.view_qualifies(
             &snapshot,
             handle,
@@ -1708,7 +1701,6 @@ impl FunctionCompiler<'_> {
             return Ok((ok, access, None));
         }
         let layout = aura_runtime::native_runtime::direct_list_layout();
-        let flags = MemFlags::trusted();
         let handle = match snapshot.field_box {
             Some(field_box) => {
                 let boxed = self.emit_field_box(index)?;
@@ -1733,13 +1725,7 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(read_block);
         self.builder.seal_block(read_block);
-        let access = self.builder.uload32(flags, handle, layout.access_offset);
-        let len = self
-            .builder
-            .load(types::I64, flags, handle, layout.len_offset);
-        let elements = self
-            .builder
-            .load(types::I64, flags, handle, layout.elements_offset);
+        let [access, len, elements] = self.snapshot_view_words(handle, &layout);
         let qualifies = self.view_qualifies(&snapshot, handle, access, len, None, true)?;
         let ok = self.builder.uextend(types::I64, qualifies);
         let loose = match snapshot.scalar_element() {
@@ -1769,6 +1755,35 @@ impl FunctionCompiler<'_> {
         Ok((params[0], params[1], Some(params[4])))
     }
 
+    /// The access code, the length, and the element address of the view of
+    /// the list `handle`, read where a loop is entered. Each read names the
+    /// word of the box it reads, as the reads inside the loop do (see
+    /// [`Self::list_view_word`]), so a store of an element or of another
+    /// word between two reads of one word leaves the first read standing.
+    fn snapshot_view_words(
+        &mut self,
+        handle: Val,
+        layout: &aura_runtime::native_runtime::DirectListLayout,
+    ) -> [Val; 3] {
+        let flags = MemFlags::trusted_in;
+        let access =
+            self.builder
+                .uload32(flags(AliasClass::BoxAccess), handle, layout.access_offset);
+        let len = self.builder.load(
+            types::I64,
+            flags(AliasClass::BoxLen),
+            handle,
+            layout.len_offset,
+        );
+        let elements = self.builder.load(
+            types::I64,
+            flags(AliasClass::BoxElements),
+            handle,
+            layout.elements_offset,
+        );
+        [access, len, elements]
+    }
+
     /// Whether the view words `access` and `len` of the list `handle`
     /// let the loop of `snapshot` run its copy (see the module
     /// documentation). `carried` is the loop the words come from, with
@@ -1785,7 +1800,6 @@ impl FunctionCompiler<'_> {
         form: bool,
     ) -> std::result::Result<Val, String> {
         let layout = aura_runtime::native_runtime::direct_list_layout();
-        let flags = MemFlags::trusted();
         let mut qualifies = match carried {
             // The words are the ones that loop found in its own form.
             Some((source, source_ok)) if source.scalar_element() == snapshot.scalar_element() => {
@@ -1798,7 +1812,11 @@ impl FunctionCompiler<'_> {
         // words it carries hold only while nothing shares it.
         let carried_room = carried.is_some_and(|(source, _)| source.region.writes);
         if snapshot.region.writes && !carried_room {
-            let room = self.builder.uload32(flags, handle, layout.capacity_offset);
+            let room = self.builder.uload32(
+                MemFlags::trusted_in(AliasClass::BoxRoom),
+                handle,
+                layout.capacity_offset,
+            );
             let has_room = self.builder.icmp_imm(IntCC::NotEqual, room, 0);
             qualifies = self.builder.band(qualifies, has_room);
         }

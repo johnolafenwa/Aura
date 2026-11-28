@@ -19103,6 +19103,90 @@ fn a_function_on_no_cycle_pushes_its_record_where_it_calls_out() {
     emit_host_object(&mir).expect("the deferred frames should emit optimized");
 }
 
+#[test]
+fn a_list_pop_calls_out_only_on_its_rare_way() {
+    let source = include_str!("../tests/fixtures/run-fail/deferred_frames_past_list_pop.au");
+    let mir = lower_source_to_mir(source).expect("the list pop should lower");
+    let object = emit_unoptimized_object(&mir).expect("the list pop should emit");
+    // `take_last` only calls out where the list is empty or keeps its
+    // elements in another form, so it pushes its record there and not on
+    // entry.
+    let take = object_function_referenced_symbols(&object, "aura_fn_take_last__nosinks");
+    assert!(
+        take.iter()
+            .any(|name| name.ends_with("aura_enter_deferred_frame")),
+        "{take:?}"
+    );
+    assert!(
+        !take
+            .iter()
+            .any(|name| name.ends_with("aura_direct_enter_frame")),
+        "{take:?}"
+    );
+    // `lift_last` only calls out for the regular swap.
+    let lift = object_function_referenced_symbols(&object, "aura_fn_lift_last__nosinks");
+    assert!(
+        lift.iter()
+            .any(|name| name.ends_with("aura_enter_deferred_frame")),
+        "{lift:?}"
+    );
+    assert!(
+        !lift
+            .iter()
+            .any(|name| name.ends_with("aura_direct_enter_frame")),
+        "{lift:?}"
+    );
+    emit_host_object(&mir).expect("the list pop should emit optimized");
+}
+
+/// The IR of the definition of `function` in `ir`.
+fn ir_definition<'a>(ir: &'a str, function: &str) -> &'a str {
+    let needle = format!("@{function}(");
+    let start = ir
+        .match_indices(&needle)
+        .find_map(|(at, _)| {
+            let line = ir[..at].rfind('\n').map_or(0, |index| index + 1);
+            ir[line..at].starts_with("define ").then_some(line)
+        })
+        .unwrap_or_else(|| panic!("missing definition of `{function}`"));
+    let rest = &ir[start..];
+    &rest[..rest.find("\n}\n").unwrap_or(rest.len())]
+}
+
+#[test]
+fn a_loop_entered_on_a_list_view_names_the_words_it_reads() {
+    let source = r#"
+def total(xs: mut list[int64], n: int64) -> int64:
+    mut sum = 0
+    for i in range(n):
+        xs[i] += 1
+        sum += xs[i]
+    return sum
+
+def main():
+    mut xs = [1, 2, 3]
+    print(total(xs, 3))
+"#;
+    let mir = lower_source_to_mir(source).expect("the loop should lower");
+    let validated = super::validated_for_emission(&mir).expect("MIR validates");
+    let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+        .expect("codegen initializes")
+        .emit_ir()
+        .expect("LLVM IR emits");
+    // Every word the function reads from the list's box, where the loop
+    // is entered as inside it, names the word, so a store of an element
+    // leaves the read standing. The other loads read its variables.
+    let total = ir_definition(&ir, "aura_fn_total__nosinks");
+    let reads = total
+        .lines()
+        .filter(|line| line.contains(" = load ") && !line.contains("ptr %var"))
+        .collect::<Vec<_>>();
+    assert!(reads.len() >= 8, "{total}");
+    for read in reads {
+        assert!(read.contains("!tbaa"), "{read}\n{total}");
+    }
+}
+
 const FRAMELESS_CALLER_SOURCE: &str = r#"
 copy class Vec2:
     x: float64

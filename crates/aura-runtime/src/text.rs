@@ -66,6 +66,40 @@ impl Text {
         }
     }
 
+    /// The text `bytes` hold, or `None` when they are not UTF-8. A short
+    /// text is checked in the copy the value keeps, as [`From<&str>`]
+    /// finds its flag there, so ASCII bytes are read once. That path is
+    /// inlined into each caller; a long text, and one with a byte that is
+    /// not ASCII, takes [`Self::from_long_or_wide_utf8`].
+    #[inline(always)]
+    pub(crate) fn from_utf8(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() <= INLINE_CAPACITY {
+            let mut copy = [0; INLINE_CAPACITY];
+            copy[..bytes.len()].copy_from_slice(bytes);
+            if inline_bytes_are_ascii(&copy) {
+                return Some(Self(Repr::Inline {
+                    ascii: true,
+                    len: bytes.len() as u8,
+                    bytes: copy,
+                }));
+            }
+        }
+        Self::from_long_or_wide_utf8(bytes)
+    }
+
+    /// [`Self::from_utf8`] for bytes that are not a short ASCII text.
+    #[inline(never)]
+    fn from_long_or_wide_utf8(bytes: &[u8]) -> Option<Self> {
+        let ascii = bytes.is_ascii();
+        let text = if ascii {
+            // SAFETY: ASCII bytes are UTF-8.
+            unsafe { std::str::from_utf8_unchecked(bytes) }
+        } else {
+            std::str::from_utf8(bytes).ok()?
+        };
+        Some(Self::from_str_with(text, ascii))
+    }
+
     /// `text`, whose flag the caller already knows, kept in the `String`
     /// it came in.
     pub fn from_string_with(text: String, ascii: bool) -> Self {
@@ -265,6 +299,23 @@ impl Text {
             .unwrap_or_else(|_| std::alloc::handle_alloc_error(std::alloc::Layout::new::<u8>()));
     }
 
+    /// Frees the storage of a text on the heap, as dropping the text
+    /// does, inlined into its caller.
+    ///
+    /// # Safety
+    ///
+    /// The text is not used again, and is not dropped.
+    #[inline(always)]
+    pub(crate) unsafe fn free_in_place(&mut self) {
+        if let Repr::Heap { text, .. } = &mut self.0 {
+            if text.capacity() != 0 {
+                // SAFETY: the caller's contract: the `String` is read out
+                // once and dropped here.
+                drop(unsafe { std::ptr::read(text) });
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         match &mut self.0 {
             Repr::Inline { ascii, len, .. } => {
@@ -310,8 +361,40 @@ impl From<String> for Text {
 
 impl From<&str> for Text {
     fn from(text: &str) -> Self {
-        Self::from_str_with(text, text.is_ascii())
+        if text.len() > INLINE_CAPACITY {
+            return Self(Repr::Heap {
+                ascii: text.is_ascii(),
+                text: text.to_owned(),
+            });
+        }
+        // A short text is copied into the value first and its flag found
+        // there: the copy is a fixed number of bytes whose unused ones are
+        // zero, so four overlapping words show whether any byte has its
+        // top bit set, with no loop over a length.
+        let mut bytes = [0; INLINE_CAPACITY];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        Self(Repr::Inline {
+            ascii: inline_bytes_are_ascii(&bytes),
+            len: text.len() as u8,
+            bytes,
+        })
     }
+}
+
+/// Whether no byte of an inline text's storage has its top bit set. The
+/// bytes past the text's length are zero, so this is whether the text is
+/// ASCII.
+#[inline(always)]
+fn inline_bytes_are_ascii(bytes: &[u8; INLINE_CAPACITY]) -> bool {
+    const TOP_BITS: u64 = 0x8080_8080_8080_8080;
+    let word = |start: usize| {
+        let mut word = [0; 8];
+        word.copy_from_slice(&bytes[start..start + 8]);
+        u64::from_ne_bytes(word)
+    };
+    // The last word overlaps the third: the storage is not a whole number
+    // of words.
+    (word(0) | word(8) | word(16) | word(INLINE_CAPACITY - 8)) & TOP_BITS == 0
 }
 
 impl From<&String> for Text {

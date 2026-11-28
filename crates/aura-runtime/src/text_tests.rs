@@ -141,3 +141,44 @@ fn joined_and_case_mapped_texts_keep_their_flag_and_stay_inline_when_short() {
     assert_eq!(wide.map(Text::into_string), Some("A".repeat(40)));
     assert!(Text::from("é").map_ascii(u8::to_ascii_uppercase).is_none());
 }
+
+#[test]
+fn a_text_made_from_a_slice_knows_its_flag_wherever_a_wide_byte_lies() {
+    // Every length the value holds in itself, with the one wide scalar at
+    // every place it can take: the flag is found in the copy, a word at a
+    // time, and the last word overlaps the one before it.
+    for len in 0..=super::INLINE_CAPACITY + 3 {
+        let plain = "a".repeat(len);
+        let text = Text::from(plain.as_str());
+        assert_eq!((text.as_str(), text.is_ascii()), (plain.as_str(), true));
+        for at in 0..len.saturating_sub(1) {
+            let mut wide = "a".repeat(at);
+            wide.push('é');
+            wide.push_str(&"a".repeat(len - at - 2));
+            assert_eq!(wide.len(), len);
+            let text = Text::from(wide.as_str());
+            assert_eq!((text.as_str(), text.is_ascii()), (wide.as_str(), false));
+        }
+    }
+    // A zero byte is ASCII and is not taken for the unused storage.
+    let zero = Text::from("\0\0");
+    assert_eq!((zero.len(), zero.is_ascii()), (2, true));
+}
+
+#[test]
+fn a_text_made_from_bytes_is_checked_once_and_refuses_what_is_not_utf8() {
+    for len in [0, 1, 7, 8, 9, 28, 29, 30, 64] {
+        let plain = "b".repeat(len);
+        let text = Text::from_utf8(plain.as_bytes()).expect("ASCII is UTF-8");
+        assert_eq!((text.as_str(), text.is_ascii()), (plain.as_str(), true));
+        if len >= 2 {
+            let mut wide = "b".repeat(len - 2);
+            wide.push('é');
+            let text = Text::from_utf8(wide.as_bytes()).expect("the scalar is whole");
+            assert_eq!((text.as_str(), text.is_ascii()), (wide.as_str(), false));
+            // Half a scalar is no text, short or long.
+            assert!(Text::from_utf8(&wide.as_bytes()[..len - 1]).is_none());
+        }
+    }
+    assert!(Text::from_utf8(&[0xff]).is_none());
+}

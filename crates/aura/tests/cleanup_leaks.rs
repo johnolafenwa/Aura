@@ -445,6 +445,21 @@ fn loops_that_walk_a_text_free_every_box() {
     assert_frees_everything("leak-split-loops", source, expected, 0);
 }
 
+/// Texts appended to lists of texts by moving, by copying, and from
+/// literals, texts cut out of bytes, lists of scalars dropped and made
+/// again in loops, and a recovered trap among them: the native run frees
+/// every box.
+#[test]
+fn boxes_made_and_freed_the_short_way_free_every_box() {
+    let source = include_str!(
+        "../../aura-compiler/tests/fixtures/run-pass/boxes_made_and_freed_the_short_way.au"
+    );
+    let expected = include_str!(
+        "../../aura-compiler/tests/fixtures/run-pass/boxes_made_and_freed_the_short_way.stdout"
+    );
+    assert_frees_everything("leak-short-boxes", source, expected, 0);
+}
+
 /// An overflow in a function that reads an element a list keeps in place
 /// where it lies, called by a loop and by a key sort, names both frames
 /// and frees every box.
