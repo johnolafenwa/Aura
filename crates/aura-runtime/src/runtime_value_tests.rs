@@ -15452,6 +15452,36 @@ fn non_lightweight_blocking_io_callers_use_the_shared_dedicated_pool() {
 }
 
 #[test]
+fn a_blocking_io_check_takes_a_result_made_while_it_gives_way() {
+    // A result that is there is taken at once.
+    let ready = Mutex::new(Some(Ok::<_, io::Error>(7)));
+    assert_eq!(
+        super::poll_blocking_io_result(&ready, None, None).map(|outcome| outcome.ok()),
+        Some(Some(7))
+    );
+    // With none, the check gives way to other threads until its time is
+    // up, here outside a task, and a cancelled caller stops at once.
+    let empty = Mutex::new(None::<io::Result<i32>>);
+    assert!(super::poll_blocking_io_result(&empty, None, None).is_none());
+    let group = TaskGroupValue::new(&CancellationContext::default());
+    let cancelled = group.child_cancellation();
+    group.cancel();
+    assert!(super::poll_blocking_io_result(&empty, None, Some(&cancelled)).is_none());
+    // The thread that makes the result gets to run between checks.
+    let slot = Arc::new(Mutex::new(None::<io::Result<i32>>));
+    let maker = {
+        let slot = slot.clone();
+        thread::spawn(move || *slot.lock().expect("the slot is not poisoned") = Some(Ok(9)))
+    };
+    let mut taken = None;
+    while taken.is_none() {
+        taken = super::poll_blocking_io_result(&slot, None, None);
+    }
+    maker.join().expect("the maker stores its result");
+    assert_eq!(taken.map(|outcome| outcome.ok()), Some(Some(9)));
+}
+
+#[test]
 fn bounded_blocking_io_admission_times_out_and_cancels_before_execution() {
     let pool = BlockingIoPool::new(BlockingIoPoolConfig {
         worker_count: 1,
