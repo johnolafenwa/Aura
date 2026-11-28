@@ -9450,6 +9450,14 @@ fn replaced_text(text: &crate::text::Text, from: &str, to: &str) -> Option<crate
     // substring searcher.
     match from.as_bytes() {
         [byte] => replace_found(text, memchr::memchr_iter(*byte, text.as_bytes()), 1, to),
+        // In a short text, a substring searcher costs more to build than
+        // the search it speeds up.
+        pattern if text.len() <= SHORT_SEARCH_BYTES => replace_found(
+            text,
+            found_by_first_byte(text.as_bytes(), pattern),
+            pattern.len(),
+            to,
+        ),
         pattern => replace_found(
             text,
             memchr::memmem::find_iter(text.as_bytes(), pattern),
@@ -9457,6 +9465,27 @@ fn replaced_text(text: &crate::text::Text, from: &str, to: &str) -> Option<crate
             to,
         ),
     }
+}
+
+/// The longest text searched by a pattern's first byte. The search looks
+/// at each byte of the text at most once for each byte of the pattern, so
+/// the bound keeps it cheap for any pattern.
+const SHORT_SEARCH_BYTES: usize = 256;
+
+/// The starts of the occurrences of `pattern`, which is not empty, in
+/// `text`, from the left and without overlap, as `memmem::find_iter`
+/// lists them: each place the pattern's first byte is found is compared
+/// with the whole pattern.
+fn found_by_first_byte<'a>(text: &'a [u8], pattern: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    let mut from = 0;
+    std::iter::from_fn(move || loop {
+        let at = from + memchr::memchr(pattern[0], &text[from..])?;
+        if text[at..].starts_with(pattern) {
+            from = at + pattern.len();
+            return Some(at);
+        }
+        from = at + 1;
+    })
 }
 
 /// `text` with each occurrence that `found` lists, `from_len` bytes long,

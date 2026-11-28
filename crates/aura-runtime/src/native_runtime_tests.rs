@@ -31042,6 +31042,33 @@ fn an_int64_parse_for_a_word_slot_writes_the_number_or_reports_none() {
 }
 
 #[test]
+fn a_short_text_is_searched_by_the_first_byte_as_the_substring_search_does() {
+    use crate::text::Text;
+    let long = "ab&lt;".repeat(super::SHORT_SEARCH_BYTES);
+    let cases = [
+        ("", "&lt;", "<"),
+        ("no entity here", "&lt;", "<"),
+        ("&lt;b&gt; &amp;&lt; &l &lt", "&lt;", "<"),
+        ("&&lt;&&&lt;&", "&lt;", "<"),
+        ("aaaaa", "aa", "b"),
+        ("aaab", "aab", "c"),
+        ("abababa", "aba", "x"),
+        ("caf\u{e9}\u{e9} \u{1f600}\u{1f600}", "\u{e9}", "e"),
+        ("\u{1f600}\u{1f601}", "\u{1f601}", ""),
+        ("ends with pat", "pat", "tern"),
+        (long.as_str(), "&lt;", "<"),
+        (&long[..super::SHORT_SEARCH_BYTES], "&lt;", "<"),
+    ];
+    for (text, from, to) in cases {
+        let found = super::found_by_first_byte(text.as_bytes(), from.as_bytes());
+        let expected = memchr::memmem::find_iter(text.as_bytes(), from.as_bytes());
+        assert_eq!(found.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+        let replaced = super::replace_text(&Text::from(text), from, to);
+        assert_eq!(&*replaced, text.replace(from, to).as_str(), "{text}");
+    }
+}
+
+#[test]
 fn one_byte_replace_count_and_split_match_the_substring_search() {
     use crate::text::Text;
     let cases = [
