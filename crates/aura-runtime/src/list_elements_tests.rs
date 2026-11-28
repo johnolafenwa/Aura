@@ -1245,3 +1245,27 @@ fn a_bool_byte_keeps_its_raw_byte_until_sanitized() {
     assert_eq!(foreign.raw(), 1);
     assert_eq!(foreign.sanitize(), None);
 }
+
+#[test]
+fn only_an_unshared_scalar_list_with_modest_room_empties_in_place() {
+    let mut ints = ListElements::from(vec![int(1), int(2)]);
+    let (elements, room) = ints
+        .empty_unshared_scalars(64)
+        .expect("an unshared scalar list empties");
+    assert_ne!(elements, 0);
+    assert!(room >= 2);
+    assert_eq!(ints.len(), 0);
+    // Too much room, no storage, a second owner, or another form: the list
+    // stays as it is.
+    let mut wide = ListElements::from(vec![int(1), int(2)]);
+    assert!(wide.empty_unshared_scalars(1).is_none());
+    assert_eq!(wide.len(), 2);
+    assert!(ListElements::default().empty_unshared_scalars(64).is_none());
+    let mut shared = ListElements::from(vec![int(1)]);
+    let other = shared.clone();
+    assert!(shared.empty_unshared_scalars(64).is_none());
+    assert_eq!(other.len(), 1);
+    let mut texts = ListElements::from(vec![Value::String("a".into())]);
+    assert!(texts.empty_unshared_scalars(64).is_none());
+    assert_eq!(texts.len(), 1);
+}

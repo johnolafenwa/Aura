@@ -299,6 +299,23 @@ impl Text {
             .unwrap_or_else(|_| std::alloc::handle_alloc_error(std::alloc::Layout::new::<u8>()));
     }
 
+    /// Frees the storage of a text on the heap, as dropping the text
+    /// does, inlined into its caller.
+    ///
+    /// # Safety
+    ///
+    /// The text is not used again, and is not dropped.
+    #[inline(always)]
+    pub(crate) unsafe fn free_in_place(&mut self) {
+        if let Repr::Heap { text, .. } = &mut self.0 {
+            if text.capacity() != 0 {
+                // SAFETY: the caller's contract: the `String` is read out
+                // once and dropped here.
+                drop(unsafe { std::ptr::read(text) });
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         match &mut self.0 {
             Repr::Inline { ascii, len, .. } => {

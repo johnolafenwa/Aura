@@ -260,6 +260,13 @@ impl ThreadBlocks {
 
     #[inline]
     fn push(&self, class: usize, block: *mut u8) {
+        self.push_inline(class, block);
+    }
+
+    /// [`Self::push`], inlined into its caller whatever the caller's size
+    /// (see [`AuraAllocator::dealloc_inline`]).
+    #[inline(always)]
+    fn push_inline(&self, class: usize, block: *mut u8) {
         let list = &self.lists[class];
         if list.len.get() == CAPACITY {
             self.share_half(class);
@@ -312,6 +319,9 @@ impl ThreadBlocks {
 
 impl Drop for ThreadBlocks {
     fn drop(&mut self) {
+        // The lists are going, so `dealloc_inline` must look for them
+        // again, and will find none.
+        let _ = LIVE_BLOCKS.try_with(|live| live.set(ptr::null()));
         for (class, list) in self.lists.iter().enumerate() {
             let head = list.head.replace(ptr::null_mut());
             let len = list.len.replace(0);
@@ -340,6 +350,29 @@ thread_local! {
             end: Cell::new(ptr::null_mut()),
         }
     };
+}
+
+thread_local! {
+    /// The thread's lists once [`AuraAllocator::dealloc_inline`] has found
+    /// them alive, and null again from the moment they are dropped. The
+    /// cell itself has nothing to drop, so reading it is one load with no
+    /// state to test, which is what lets a free inline.
+    static LIVE_BLOCKS: Cell<*const ThreadBlocks> = const { Cell::new(ptr::null()) };
+}
+
+/// The thread's lists for [`AuraAllocator::dealloc_inline`] when
+/// [`LIVE_BLOCKS`] does not name them: found and remembered while they
+/// are alive, or null once they are gone.
+#[cold]
+#[inline(never)]
+fn find_live_blocks() -> *const ThreadBlocks {
+    THREAD_BLOCKS
+        .try_with(|blocks| {
+            let blocks = ptr::from_ref(blocks);
+            let _ = LIVE_BLOCKS.try_with(|live| live.set(blocks));
+            blocks
+        })
+        .unwrap_or(ptr::null())
 }
 
 /// A block of `class`: the thread's, or once the thread's lists are gone, a
@@ -371,6 +404,40 @@ fn unlisted_block(class: usize) -> *mut u8 {
 // SAFETY: every block handed out is at least as large and as aligned as its
 // layout asks, and each small block is either in use or on exactly one
 // list.
+impl AuraAllocator {
+    /// [`GlobalAlloc::dealloc`], inlined into its caller whatever the
+    /// caller's size, for the few places that free one small block of a
+    /// size they know on a path a program takes for every value it drops:
+    /// with the size known, a block the lists keep is freed in a few
+    /// instructions and no call.
+    ///
+    /// # Safety
+    ///
+    /// As for [`GlobalAlloc::dealloc`].
+    #[inline(always)]
+    pub(crate) unsafe fn dealloc_inline(&self, block: *mut u8, layout: Layout) {
+        let Some(class) = class_of(layout) else {
+            // SAFETY: the caller's contract.
+            return unsafe { System.dealloc(block, layout) };
+        };
+        let mut blocks = LIVE_BLOCKS.try_with(Cell::get).unwrap_or(ptr::null());
+        if blocks.is_null() {
+            blocks = find_live_blocks();
+        }
+        // SAFETY: a pointer `LIVE_BLOCKS` holds, or one just found, names
+        // the thread's lists while they are alive: their drop clears the
+        // cell before it touches them, and nothing between the read and
+        // the push ends the thread.
+        match unsafe { blocks.as_ref() } {
+            Some(blocks) => blocks.push_inline(class, block),
+            // A thread whose lists are gone shares the block, as
+            // `dealloc` does.
+            // SAFETY: the caller's contract.
+            None => unsafe { self.dealloc(block, layout) },
+        }
+    }
+}
+
 unsafe impl GlobalAlloc for AuraAllocator {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {

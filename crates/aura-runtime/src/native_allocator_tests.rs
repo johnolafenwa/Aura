@@ -323,3 +323,60 @@ fn a_list_refilled_from_a_long_batch_still_shares_its_newer_half() {
     .join()
     .unwrap();
 }
+
+#[test]
+fn a_block_freed_inline_goes_where_dealloc_puts_it() {
+    let allocator = AuraAllocator;
+    // A size no other test uses, so the thread's list holds this block
+    // alone.
+    let layout = Layout::from_size_align(248, 8).unwrap();
+    let large = Layout::from_size_align(MAX_SIZE + 1, 8).unwrap();
+    // SAFETY: the test owns every block it makes and frees each once.
+    unsafe {
+        let first = allocator.alloc(layout);
+        assert!(!first.is_null());
+        allocator.dealloc_inline(first, layout);
+        let second = allocator.alloc(layout);
+        assert_eq!(first, second, "the block is on the thread's list");
+        allocator.dealloc(second, layout);
+        // A block the lists do not keep goes back to the system.
+        let big = allocator.alloc(large);
+        assert!(!big.is_null());
+        allocator.dealloc_inline(big, large);
+    }
+    // A thread finds its lists on its first inline free and reads them
+    // from then on, and lists that are dropped are forgotten at once, so
+    // a block freed after them is shared, not pushed onto them.
+    let class = class_of(layout).unwrap();
+    std::thread::spawn(move || {
+        assert!(LIVE_BLOCKS.with(Cell::get).is_null());
+        // SAFETY: the thread owns the blocks and frees each once.
+        unsafe {
+            let (one, two) = (AuraAllocator.alloc(layout), AuraAllocator.alloc(layout));
+            AuraAllocator.dealloc_inline(one, layout);
+            let live = LIVE_BLOCKS.with(Cell::get);
+            assert_eq!(live, THREAD_BLOCKS.with(ptr::from_ref));
+            AuraAllocator.dealloc_inline(two, layout);
+            assert_eq!(LIVE_BLOCKS.with(Cell::get), live);
+            THREAD_BLOCKS.with(|lists| assert_eq!(lists.lists[class].head.get(), two.cast()));
+        }
+        // Lists of the test's own, dropped while the cell names lists:
+        // the drop of any lists clears it.
+        let other = ThreadBlocks {
+            lists: [const {
+                BlockList {
+                    head: Cell::new(ptr::null_mut()),
+                    len: Cell::new(0),
+                    mark: Cell::new(ptr::null_mut()),
+                }
+            }; CLASSES],
+            cut: Cell::new(ptr::null_mut()),
+            end: Cell::new(ptr::null_mut()),
+        };
+        drop(other);
+        assert!(LIVE_BLOCKS.with(Cell::get).is_null());
+        assert_eq!(find_live_blocks(), THREAD_BLOCKS.with(ptr::from_ref));
+    })
+    .join()
+    .unwrap();
+}

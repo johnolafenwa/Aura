@@ -33785,9 +33785,42 @@ fn a_tasks_last_reference_to_a_str_box_frees_the_text_and_the_block() {
             let named = super::boxed_typed_value(Value::String(long.into()), "Name");
             unsafe { super::aura_direct_release_last_owned_value(named) };
             assert!(entries().is_empty());
+            // A box with another reference only loses the ledger's one,
+            // whoever holds the other.
+            let twice = string_value(long);
+            unsafe { super::retain_untracked_value(twice) };
+            unsafe { super::aura_direct_release_last_owned_value(twice) };
+            assert!(entries().is_empty());
+            assert_eq!(unsafe { value_ref(twice) }, Value::String(long.into()));
+            unsafe { super::release_untracked_value(twice) };
+            let owned_twice = string_value("two");
+            unsafe { super::aura_direct_retain_value(owned_twice) };
+            unsafe { super::aura_direct_release_last_owned_value(owned_twice) };
+            assert_eq!(entries(), [(owned_twice as usize, 1)]);
+            unsafe { super::aura_direct_release_last_owned_value(owned_twice) };
+            assert!(entries().is_empty());
+            // A box another thread may reach, and a frozen one, take the
+            // general release, and so does a null.
+            let shared = string_value(long);
+            unsafe { super::share_direct_value(shared) };
+            unsafe { super::aura_direct_release_last_owned_value(shared) };
+            assert!(entries().is_empty());
+            let frozen = super::untracked_boxed_value(Value::String("kept".into()), None);
+            unsafe { super::freeze_direct_value(frozen) };
+            unsafe { super::aura_direct_release_last_owned_value(frozen) };
+            assert_eq!(unsafe { value_ref(frozen) }, Value::String("kept".into()));
+            unsafe { super::aura_direct_release_last_owned_value(std::ptr::null_mut()) };
+            // A box of any other value is left to the general release.
+            let number = int_value(7);
+            unsafe { super::aura_direct_release_last_owned_value(number) };
+            assert!(entries().is_empty());
             Ok(Value::Unit)
         })
     });
+    // Outside a task the thread has found no stack, and the whole path
+    // frees the box.
+    let loose = string_value("loose");
+    unsafe { super::aura_direct_release_last_owned_value(loose) };
     assert_eq!(result.expect("root task should complete"), Value::Unit);
 }
 
@@ -34669,6 +34702,74 @@ fn a_scalar_list_with_room_is_extended_where_its_view_shows_it() {
             for value in [out, floats] {
                 unsafe { super::aura_direct_release_value(value) };
             }
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn a_spare_list_shows_the_view_of_the_empty_list_it_becomes() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("int64")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let int64 = super::DirectScalarKind::Int64 as i64;
+            let access = super::DirectListAccess::Int64;
+
+            let list = empty();
+            for bits in 0..5 {
+                super::aura_direct_vec_push_scalar(list, bits, int64);
+            }
+            // Elements appended as generated code appends them, past the
+            // stored length, are forgotten with the rest.
+            assert!(append_like_generated_code(list, 9, access));
+            unsafe { super::aura_direct_release_last_owned_value(list) };
+            let again = empty();
+            assert_eq!(again, list);
+            let (elements, room) = super::with_vector(again, |vector| {
+                let (_, elements, len, room) = vector.elements.view();
+                assert_eq!(len, 0);
+                (elements, room)
+            });
+            // The access above took the room back, and the write below
+            // shows it again, where the taken box showed it at once.
+            assert_eq!(unsafe { &*again }.list_elements.get(), elements);
+            assert_eq!(
+                (list_view_access(again), list_view_len(again)),
+                (access as u32, 0)
+            );
+            unsafe { super::aura_direct_release_last_owned_value(again) };
+            let third = empty();
+            assert_eq!(third, list);
+            assert_eq!(list_view_capacity(third), room);
+            assert_eq!(unsafe { &*third }.list_elements.get(), elements);
+            assert!(append_like_generated_code(third, 4, access));
+            assert_eq!(super::aura_direct_vec_len(third), 1);
+            super::with_vector(third, |vector| {
+                assert_eq!(
+                    vector.elements.to_vec(),
+                    [Value::Int(IntegerValue::from_i64(4))]
+                );
+            });
+
+            // A list with no storage, or with more than a spare keeps, is
+            // freed.
+            unsafe { super::aura_direct_release_last_owned_value(third) };
+            let spare = empty();
+            assert_eq!(spare, list);
+            super::with_vector_mut(spare, |vector| {
+                let _ = vector.elements.try_reserve(super::SPARE_LIST_MAX_ROOM + 1);
+            });
+            unsafe { super::aura_direct_release_last_owned_value(spare) };
+            assert!(super::SPARE_LIST.with(|spare| spare.0.get().is_null()));
+            let bare = empty();
+            unsafe { super::aura_direct_release_last_owned_value(bare) };
+            assert!(super::SPARE_LIST.with(|spare| spare.0.get().is_null()));
             Ok(Value::Unit)
         })
     });

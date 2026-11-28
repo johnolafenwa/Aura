@@ -1712,6 +1712,28 @@ impl ListElements {
         *self = Self::new();
     }
 
+    /// Empties a list of unboxed scalars whose storage no other list
+    /// shares and has room for at most `max_room` elements, keeping the
+    /// storage, and returns the storage's address and its room. `None`,
+    /// with the list unchanged, for any other list, and for one with no
+    /// storage.
+    #[inline]
+    pub fn empty_unshared_scalars(&mut self, max_room: usize) -> Option<(usize, usize)> {
+        each_scalar_form!(
+            self,
+            values => {
+                let values = values.unshared_mut()?;
+                let room = values.capacity();
+                if room == 0 || room > max_room {
+                    return None;
+                }
+                values.clear();
+                Some((values.as_ptr() as usize, room))
+            },
+            Self::Values(_) | Self::Boxes(_) | Self::Typed(_) | Self::Instances(_) => None
+        )
+    }
+
     pub fn truncate(&mut self, len: usize) {
         if len >= self.len() {
             return;

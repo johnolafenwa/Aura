@@ -2424,16 +2424,57 @@ fn boxed_str_value(value: Value) -> *mut OpaqueValue {
     boxed
 }
 
-/// The block of a new box, not yet written.
+/// [`boxed_str_value`] of a copy of `text`, with the copy made where the
+/// box holds it, so the text's words are written once.
+#[inline(always)]
+fn boxed_str_copy(text: &str) -> *mut OpaqueValue {
+    let boxed = new_box_block();
+    // SAFETY: as in `boxed_str_value`.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            Value::String(text.into()),
+            None,
+            EMPTY_VALUE_VIEW,
+        ));
+        if let Value::String(text) = &*(*boxed).value.get() {
+            place_text_view(&*boxed, text);
+        }
+    }
+    link_new_box(boxed);
+    boxed
+}
+
+/// The block of a new box, not yet written. It comes from the crate's
+/// global allocator as `std::alloc::alloc` would bring it, named here so
+/// the few instructions of a small block's allocation join the code that
+/// makes the box.
 #[inline(always)]
 fn new_box_block() -> *mut OpaqueValue {
+    use std::alloc::GlobalAlloc;
     let layout = std::alloc::Layout::new::<OpaqueValue>();
     // SAFETY: a box is not zero-sized.
-    let boxed = unsafe { std::alloc::alloc(layout) }.cast::<OpaqueValue>();
+    let boxed = unsafe { crate::ALLOCATOR.alloc(layout) }.cast::<OpaqueValue>();
     if boxed.is_null() {
         std::alloc::handle_alloc_error(layout);
     }
     boxed
+}
+
+/// Frees the block of a box whose fields own nothing more, as
+/// `std::alloc::dealloc` would free it: through the crate's global
+/// allocator, named here so that freeing a small block joins the code
+/// that frees the box.
+///
+/// # Safety
+///
+/// `value` is a box's block from the global allocator, and nothing uses
+/// it again.
+#[inline(always)]
+unsafe fn free_box_block(value: *mut OpaqueValue) {
+    // SAFETY: the caller's contract; `ALLOCATOR` is the global allocator.
+    unsafe {
+        crate::ALLOCATOR.dealloc_inline(value.cast(), std::alloc::Layout::new::<OpaqueValue>())
+    };
 }
 
 /// Counts the new box `boxed` and links it into the running task's ledger
@@ -2460,22 +2501,45 @@ fn boxed_typed_value(value: Value, runtime_type_name: &str) -> *mut OpaqueValue 
 }
 
 fn boxed_value_with_type(value: Value, runtime_type_name: Option<RuntimeName>) -> *mut OpaqueValue {
-    // A `str` gets its view where its box lies (see `follow_inline_block`).
-    let view = match &value {
-        Value::String(_) => EMPTY_VALUE_VIEW,
-        value => list_view_of(value),
-    };
     let boxed = new_box_block();
     // The header is written where it will live, so making a box moves the
-    // value once and the header not at all.
+    // value once and the header not at all. The view is worked out once,
+    // from the value where the box holds it: a `str`'s words and a
+    // variant's block may lie in the value itself, so a view taken before
+    // the move would have to be taken again (see `follow_inline_block`).
     // SAFETY: the block is new, sized and aligned for a box, and nothing
     // else reads it yet.
     unsafe {
-        boxed.write(OpaqueValue::with_view(value, runtime_type_name, view));
-        follow_inline_block(&*boxed);
+        boxed.write(OpaqueValue::with_view(
+            value,
+            runtime_type_name,
+            EMPTY_VALUE_VIEW,
+        ));
+        show_placed_view(&*boxed);
     }
     link_new_box(boxed);
     boxed
+}
+
+/// Gives the new box `header`, written with no view, the view of the
+/// value it holds, as [`OpaqueValue::new`] and [`follow_inline_block`]
+/// together give it: a new box has no room yet.
+///
+/// # Safety
+///
+/// The caller has exclusive access to the box, whose view is
+/// [`EMPTY_VALUE_VIEW`].
+#[inline(always)]
+unsafe fn show_placed_view(header: &OpaqueValue) {
+    // SAFETY: the caller's contract. A `str`'s view is its words where the
+    // box holds them, as `place_text_view` sets them.
+    let (access, elements, len, _, holders) = list_view_of(unsafe { &*header.value.get() });
+    if access != DirectListAccess::None as u32 {
+        header.list_elements.set(elements);
+        header.list_len.set(len);
+        header.array_holders.set(holders);
+        header.list_access.store(access, Ordering::Relaxed);
+    }
 }
 
 /// A new box that no task's ledger links. Its owner releases it with
@@ -4087,7 +4151,7 @@ unsafe fn free_emptied_box(ptr: *mut OpaqueValue) -> bool {
     DIRECT_VALUE_LIVE_COUNT.fetch_sub(1, Ordering::AcqRel);
     // SAFETY: the last reference is gone, no ledger links the box, and it
     // holds `Unit`, no type name and no lock, so only the block is left.
-    unsafe { std::alloc::dealloc(ptr.cast(), std::alloc::Layout::new::<OpaqueValue>()) };
+    unsafe { free_box_block(ptr) };
     true
 }
 
@@ -8094,6 +8158,84 @@ unsafe fn release_direct_value(value: *mut OpaqueValue) {
 ///
 /// As for [`aura_direct_release_value`].
 pub unsafe extern "C-unwind" fn aura_direct_release_last_owned_value(value: *mut OpaqueValue) {
+    // SAFETY: the caller's contract.
+    if !unsafe { unlink_only_reference(value) } {
+        // SAFETY: the caller's contract.
+        return unsafe { release_last_owned_value(value) };
+    }
+    // The last reference is gone and no ledger links the box. The two
+    // boxes a program frees most are freed here, outside the task runtime
+    // boundary: a `str` with no type name, whose text and block are all
+    // there is to free, and a list of unboxed scalars, which is kept as
+    // the thread's spare list. Neither calls generated code, raises a
+    // runtime error, or unwinds, and neither drops a generator, so the
+    // boundary would have nothing to count or to pass on.
+    // SAFETY: `unlink_only_reference` left the box confined to this
+    // thread, unlinked, and with no reference.
+    unsafe {
+        if free_unlinked_str_box(value) || keep_spare_list(value) {
+            return;
+        }
+        free_unlinked_value(value);
+    }
+}
+
+/// Takes the last reference to `value` when the box is confined to this
+/// thread and the running task's ledger links it and holds its only
+/// reference: the box leaves the ledger's list and its count goes to
+/// zero. Returns whether it did; nothing is changed otherwise. It reads
+/// and writes the box and the ledger's list and calls nothing.
+///
+/// # Safety
+///
+/// As for [`aura_direct_release_value`].
+#[inline(always)]
+unsafe fn unlink_only_reference(value: *mut OpaqueValue) -> bool {
+    // The stack of the running task, when this thread already found it.
+    // A task that has not is left to the whole path, which looks it up.
+    let stack = crate::runtime_value::current_task_native_slot().cast::<DirectFrameStack>();
+    if stack.is_null() || value.is_null() {
+        return false;
+    }
+    // SAFETY: the caller passes a live box. Its links are read only once
+    // it is seen to be confined, as `remove_last` reads them.
+    let header = unsafe { &*value };
+    if !header.shared_lock.load(Ordering::Acquire).is_null()
+        || header.owner.get() != stack
+        || header.ref_count.load(Ordering::Relaxed) != 1
+    {
+        return false;
+    }
+    // SAFETY: the stack belongs to the running task, and the box is live.
+    if !unsafe { (*stack).owned_values.remove_last(stack, value) } {
+        return false;
+    }
+    header.ref_count.store(0, Ordering::Relaxed);
+    true
+}
+
+/// Frees a box [`unlink_only_reference`] took the last reference to, of
+/// any value, inside the task runtime boundary: dropping a value may run
+/// any drop the runtime has.
+///
+/// # Safety
+///
+/// The caller dropped the last reference to `value`, which no ledger
+/// links.
+#[inline(never)]
+unsafe fn free_unlinked_value(value: *mut OpaqueValue) {
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe { free_direct_value(value) })
+}
+
+/// [`aura_direct_release_last_owned_value`] for a box
+/// [`unlink_only_reference`] left as it was.
+///
+/// # Safety
+///
+/// As for [`aura_direct_release_value`].
+#[inline(never)]
+unsafe fn release_last_owned_value(value: *mut OpaqueValue) {
     task_runtime_boundary(|| {
         let removed = current_direct_frame_stack().is_some_and(|stack| {
             // SAFETY: the stack belongs to the running task, and the caller
@@ -8138,7 +8280,7 @@ pub unsafe extern "C-unwind" fn aura_direct_release_last_owned_value(value: *mut
 ///
 /// The caller dropped the last reference to `value`, which is confined to
 /// this thread and which no ledger links.
-#[inline]
+#[inline(always)]
 unsafe fn free_unlinked_str_box(value: *mut OpaqueValue) -> bool {
     // SAFETY: the caller owns the box alone.
     let header = unsafe { &*value };
@@ -8157,8 +8299,8 @@ unsafe fn free_unlinked_str_box(value: *mut OpaqueValue) -> bool {
     // global allocator with a box's layout. The other fields own nothing:
     // the value has no lock and no ledger links it.
     unsafe {
-        std::ptr::drop_in_place(text);
-        std::alloc::dealloc(value.cast(), std::alloc::Layout::new::<OpaqueValue>());
+        text.free_in_place();
+        free_box_block(value);
     }
     true
 }
@@ -10313,16 +10455,26 @@ unsafe fn keep_spare_list(value: *mut OpaqueValue) -> bool {
             // Room means the storage is unshared. Any form the list holds
             // is one an empty list of its type may hold too: popping every
             // element leaves it so.
-            let (_, _, _, room) = vector.elements.view();
-            if room == 0 || room > SPARE_LIST_MAX_ROOM {
-                return false;
-            }
+            debug_assert_eq!(vector.elements.view().0.access(), access);
             // Elements generated code appended in place past the stored
             // length are scalars too, so dropping the length forgets them.
-            vector.elements.truncate(0);
+            let Some((elements, room)) =
+                vector.elements.empty_unshared_scalars(SPARE_LIST_MAX_ROOM)
+            else {
+                return false;
+            };
             if !vector.str_view.is_empty() {
                 vector.str_view = Default::default();
             }
+            // The box now shows the view of the empty list it will be
+            // taken as: emptying scalars moves nothing, so the storage is
+            // where it was, with the room it had, in the form the view
+            // already names. `take_spare_list` then has no view to work
+            // out.
+            header.list_elements.set(elements);
+            header.list_len.set(0);
+            header.array_holders.set(0);
+            header.list_capacity.store(room as u32, Ordering::Relaxed);
             // The newest list wins: a loop's lists are freed last.
             let older = spare.0.replace(value);
             if !older.is_null() {
@@ -10364,14 +10516,28 @@ fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
             }
             spare.0.set(std::ptr::null_mut());
             header.ref_count.store(1, Ordering::Relaxed);
-            header.refresh_list_view();
+            // `keep_spare_list` left the view of the empty list in the
+            // box, and nothing reached the box since.
+            #[cfg(debug_assertions)]
+            {
+                let (form, elements, len, room) = vector.elements.view();
+                debug_assert_eq!(
+                    (form.access(), elements, len, room as u32),
+                    (
+                        header.list_access.load(Ordering::Relaxed),
+                        header.list_elements.get(),
+                        header.list_len.get(),
+                        header.list_capacity.load(Ordering::Relaxed)
+                    )
+                );
+            }
             header
                 .shape_tag
                 .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
-            #[cfg(coverage)]
-            DIRECT_VALUE_LIVE_COUNT.fetch_add(1, Ordering::Relaxed);
-            crate::runtime_value::representation_stats::note_opaque_box();
-            register_direct_owned_value(boxed);
+            // No ledger links a spare (see `keep_spare_list`), and no
+            // other thread reaches it, so it links as a new box does.
+            debug_assert!(header.owner.get().is_null());
+            link_new_box(boxed);
             Some(boxed)
         })
         .ok()
@@ -12175,7 +12341,7 @@ pub unsafe extern "C-unwind" fn aura_direct_string_from_view(
         crate::runtime_value::representation_stats::note_clone();
         // SAFETY: the caller's contract; a `str` element's bytes are UTF-8.
         let text = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(ptr, len)) };
-        boxed_value(Value::String(text.into()))
+        boxed_str_copy(text)
     })
 }
 
