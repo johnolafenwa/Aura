@@ -1066,6 +1066,10 @@ struct FunctionIr {
     /// calls (see `defer_frame`), which weigh nothing for inlining or for
     /// splitting the module.
     frame_insts: HashSet<u32>,
+    /// Each block that goes on after a deferred frame's push in a cold
+    /// block: the half of that block with its call (see
+    /// `continue_slow_paths`).
+    frame_continuations: Vec<u32>,
     /// The instructions of the copy `continue_slow_paths` made, the last of
     /// `insts`, which weigh nothing for inlining.
     slow_copy_insts: usize,
@@ -1234,6 +1238,7 @@ impl FunctionIr {
             sig_refs: Vec::new(),
             copied_calls: Vec::new(),
             frame_insts: HashSet::new(),
+            frame_continuations: Vec::new(),
             slow_copy_insts: 0,
             select_copies: HashMap::new(),
             select_roots: HashMap::new(),
@@ -1722,6 +1727,10 @@ impl LlvmFunction<'_> {
             let push = self.create_block();
             let after = self.create_block();
             self.set_cold_block(push);
+            let current = self.ir.current.expect("a call's block");
+            if self.ir.blocks[current as usize].cold {
+                self.ir.frame_continuations.push(after.0);
+            }
             self.frame_branch(pushed, after, push);
             self.switch_to_block(push);
             self.seal_block(push);
