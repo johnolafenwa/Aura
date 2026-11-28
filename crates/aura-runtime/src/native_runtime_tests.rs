@@ -34931,3 +34931,78 @@ fn a_str_joins_a_confined_list_of_values_where_its_storage_lies() {
         assert_eq!(message, "expected `list`, found `integer`");
     }
 }
+
+#[test]
+fn a_str_needle_is_searched_for_where_its_box_holds_it() {
+    let names = string_vec(&["wide", "note", "日本"]);
+    for (needle, found) in [("note", 1), ("日本", 1), ("not", 0), ("", 0)] {
+        let confined = string_value(needle);
+        let before = super::direct_value_clone_count();
+        assert_eq!(super::aura_direct_vec_contains(names, confined), found);
+        // The needle's text is not copied to be compared.
+        assert_eq!(super::direct_value_clone_count(), before);
+        // A needle another thread may reach is read under its lock.
+        let shared = string_value(needle);
+        unsafe { super::share_direct_value(shared) };
+        assert_eq!(super::aura_direct_vec_contains(names, shared), found);
+        unsafe {
+            release_value(confined);
+            release_value(shared);
+        }
+    }
+    unsafe { release_value(names) };
+}
+
+#[test]
+fn strip_and_split_once_read_locked_texts_as_they_read_confined_ones() {
+    let split_once = crate::text_methods::text_method_opcode("split_once").expect("split_once");
+    assert_eq!(split_once, crate::text_methods::SPLIT_ONCE_OPCODE);
+    for share_receiver in [false, true] {
+        for share_argument in [false, true] {
+            let text = |text: &str, share: bool| {
+                let value = string_value(text);
+                if share {
+                    unsafe { super::share_direct_value(value) };
+                }
+                value
+            };
+            let receiver = text("/page/7", share_receiver);
+            let prefix = text("/page/", share_argument);
+            let suffix = text("/7", share_argument);
+            let other = text("7/", share_argument);
+            let separator = text("/7", share_argument);
+            let slash = text("/", share_argument);
+            assert_eq!(
+                expect_optional_string(super::aura_direct_string_strip_prefix(receiver, prefix)),
+                "7"
+            );
+            expect_optional_absent(super::aura_direct_string_strip_prefix(receiver, other));
+            assert_eq!(
+                expect_optional_string(super::aura_direct_string_strip_suffix(receiver, suffix)),
+                "/page"
+            );
+            expect_optional_absent(super::aura_direct_string_strip_suffix(receiver, other));
+            // A text stripped of itself leaves the empty text.
+            assert_eq!(
+                expect_optional_string(super::aura_direct_string_strip_prefix(receiver, receiver)),
+                ""
+            );
+            let pair = expect_optional_present(super::aura_direct_string_text_method(
+                split_once, receiver, separator, 0,
+            ));
+            assert_eq!(pair.render(), "(/page, )");
+            let pair = expect_optional_present(super::aura_direct_string_text_method(
+                split_once, receiver, slash, 0,
+            ));
+            assert_eq!(pair.render(), "(, page/7)");
+            expect_optional_absent(super::aura_direct_string_text_method(
+                split_once, receiver, other, 0,
+            ));
+            unsafe {
+                for value in [receiver, prefix, suffix, other, separator, slash] {
+                    release_value(value);
+                }
+            }
+        }
+    }
+}

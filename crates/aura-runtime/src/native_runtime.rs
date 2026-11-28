@@ -9636,6 +9636,17 @@ pub extern "C-unwind" fn aura_direct_string_strip_prefix(
     prefix: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
+        // Two texts that need no lock are read where their boxes hold
+        // them, and the part kept is copied once, into its own text.
+        // SAFETY: generated code passes live boxes, which nothing changes
+        // before the copy is made.
+        if let (Some(text), Some(prefix)) = unsafe { (unlocked_str(value), unlocked_str(prefix)) } {
+            return boxed_value(crate::runtime_value::optional_named(
+                "str",
+                text.strip_prefix(prefix)
+                    .map(|kept| Value::String(crate::text::Text::from(kept))),
+            ));
+        }
         let Value::String(prefix) = (unsafe { take_value(prefix) }) else {
             runtime_error("`strip_prefix` requires a `str` argument");
         };
@@ -9659,6 +9670,17 @@ pub extern "C-unwind" fn aura_direct_string_strip_suffix(
     suffix: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
+        // Two texts that need no lock are read where their boxes hold
+        // them, and the part kept is copied once, into its own text.
+        // SAFETY: generated code passes live boxes, which nothing changes
+        // before the copy is made.
+        if let (Some(text), Some(suffix)) = unsafe { (unlocked_str(value), unlocked_str(suffix)) } {
+            return boxed_value(crate::runtime_value::optional_named(
+                "str",
+                text.strip_suffix(suffix)
+                    .map(|kept| Value::String(crate::text::Text::from(kept))),
+            ));
+        }
         let Value::String(suffix) = (unsafe { take_value(suffix) }) else {
             runtime_error("`strip_suffix` requires a `str` argument");
         };
@@ -9748,6 +9770,20 @@ pub extern "C-unwind" fn aura_direct_string_text_method(
             .ok()
             .and_then(|index| text_methods::TEXT_METHOD_NAMES.get(index))
             .unwrap_or_else(|| runtime_error("unknown direct text method opcode"));
+        // `split_once` of two texts that need no lock reads both where
+        // their boxes hold them.
+        // SAFETY: generated code passes live boxes, which nothing changes
+        // before the parts are copied.
+        if let (true, Some(text), Some(separator)) = (
+            opcode == text_methods::SPLIT_ONCE_OPCODE,
+            unsafe { unlocked_str(value) },
+            unsafe { unlocked_str(argument) },
+        ) {
+            return match text_methods::split_once(text, separator, false) {
+                Ok(value) => boxed_value(value),
+                Err(error) => runtime_diagnostic_error(error),
+            };
+        }
         let argument = if argument.is_null() {
             None
         } else {
@@ -11692,6 +11728,13 @@ pub extern "C-unwind" fn aura_direct_vec_contains(
     value: *mut OpaqueValue,
 ) -> i64 {
     task_runtime_boundary(|| {
+        // A `str` needle that needs no lock is compared where its box
+        // holds it. The list is another box, and a search writes neither.
+        // SAFETY: generated code passes a live box, which nothing changes
+        // during the search.
+        if let Some(needle) = unsafe { unlocked_str_box(value) } {
+            return i64::from(with_vector(vec, |vector| vector.elements.contains(needle)));
+        }
         let needle = unsafe { take_value(value) };
         i64::from(with_vector(vec, |vector| vector.elements.contains(&needle)))
     })
@@ -12564,6 +12607,21 @@ fn check_text_view(header: &OpaqueValue) {
 #[inline(always)]
 unsafe fn unlocked_str<'a>(value: *mut OpaqueValue) -> Option<&'a str> {
     // SAFETY: the caller's contract.
+    match unsafe { unlocked_str_box(value) }? {
+        Value::String(text) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// The value of the box `value` when [`unlocked_str`] reads it: a `str`
+/// that needs no lock. `None` for any other value.
+///
+/// # Safety
+///
+/// As for [`unlocked_str`].
+#[inline(always)]
+unsafe fn unlocked_str_box<'a>(value: *mut OpaqueValue) -> Option<&'a Value> {
+    // SAFETY: the caller's contract.
     let header = unsafe { value.as_ref() }?;
     let lock = header.shared_lock.load(Ordering::Acquire);
     if !(lock.is_null() || std::ptr::eq(lock, &FROZEN_VALUE_LOCK)) {
@@ -12579,7 +12637,7 @@ unsafe fn unlocked_str<'a>(value: *mut OpaqueValue) -> Option<&'a str> {
     }
     // SAFETY: confined or frozen, so no `&mut Value` exists meanwhile.
     match unsafe { &*header.value.get() } {
-        Value::String(text) => Some(text.as_str()),
+        value @ Value::String(_) => Some(value),
         _ => None,
     }
 }

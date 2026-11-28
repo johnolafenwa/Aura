@@ -28,6 +28,9 @@ pub const TEXT_METHOD_NAMES: [&str; 11] = [
     "char_at",
 ];
 
+/// The opcode of `split_once`: its index in [`TEXT_METHOD_NAMES`].
+pub const SPLIT_ONCE_OPCODE: i64 = 2;
+
 /// Evaluates one text-convenience method by name. `argument` is the text
 /// argument of `split_once`, `rsplit_once`, `find`, and `count`; `count` is
 /// the scalar argument of `repeat`.
@@ -108,10 +111,14 @@ pub fn split_once(text: &str, separator: &str, from_end: bool) -> Result<Value> 
             format!("`{method}` separator cannot be empty"),
         ));
     }
-    let split = if from_end {
-        text.rsplit_once(separator)
-    } else {
-        text.split_once(separator)
+    let split = match (from_end, separator.as_bytes()) {
+        (true, _) => text.rsplit_once(separator),
+        // One ASCII byte is found without a searcher for it. It is a whole
+        // character, so both parts are whole texts.
+        (false, [byte]) if byte.is_ascii() => {
+            memchr::memchr(*byte, text.as_bytes()).map(|at| (&text[..at], &text[at + 1..]))
+        }
+        (false, _) => text.split_once(separator),
     };
     let pair_type = || Type::Tuple(vec![str_type(), str_type()]);
     Ok(optional_kept(
