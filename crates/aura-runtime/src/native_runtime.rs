@@ -10547,15 +10547,7 @@ pub extern "C-unwind" fn aura_direct_str_from_byte_slice(
                 // ASCII bytes, nearly every text cut out of a buffer, are
                 // UTF-8 as they are, and one pass finds that out for both
                 // the check and the flag the text keeps.
-                let text = if bytes.is_ascii() {
-                    // SAFETY: ASCII bytes are UTF-8.
-                    let text = unsafe { str::from_utf8_unchecked(bytes) };
-                    Some(crate::text::Text::from_str_with(text, true))
-                } else {
-                    std::str::from_utf8(bytes)
-                        .ok()
-                        .map(|text| crate::text::Text::from_str_with(text, false))
-                };
+                let text = crate::text::Text::from_utf8(bytes);
                 Ok(Ok(text.map(Value::String)))
             }
             _ => slice_vec_owned(vector, start, end)
