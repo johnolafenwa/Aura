@@ -5469,6 +5469,16 @@ fn literal_str<'a>(ptr: *const u8, len: usize) -> &'a str {
     utf8_text(unsafe { slice::from_raw_parts(ptr, len) })
 }
 
+/// [`literal_str`] as a `str` value's text, with the same error: a short
+/// text is checked in the copy the value keeps, so its bytes are read
+/// once.
+#[inline]
+fn literal_text(ptr: *const u8, len: usize) -> crate::text::Text {
+    // SAFETY: as in `literal_str`.
+    crate::text::Text::from_utf8(unsafe { slice::from_raw_parts(ptr, len) })
+        .unwrap_or_else(|| runtime_error("aura direct runtime received invalid UTF-8 bytes"))
+}
+
 /// `bytes` as text, or the runtime error for bytes that are not UTF-8.
 fn utf8_text(bytes: &[u8]) -> &str {
     if bytes.is_ascii() {
@@ -10931,6 +10941,114 @@ unsafe fn grow_box_list(vec: *mut OpaqueValue, element: ElementBox) -> Option<El
     None
 }
 
+/// The storage of the list `vec` for an append of a `str` in place, with
+/// the list's box: a list confined to this thread that keeps `Value`s in
+/// storage no other list shares and knows its element type. `None` for
+/// any other list, which takes the append through [`with_vector_mut`].
+/// The caller shows the storage with [`show_values_view`] once it has
+/// appended.
+///
+/// # Safety
+///
+/// `vec` is null or a live box, and no other access to it is in progress.
+#[inline(always)]
+unsafe fn str_push_storage<'a>(
+    vec: *mut OpaqueValue,
+) -> Option<(&'a OpaqueValue, &'a mut Vec<Value>)> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { vec.as_ref() }?;
+    if !header.shared_lock.load(Ordering::Acquire).is_null() {
+        return None;
+    }
+    // The access of a confined box: it takes in what generated code
+    // appended in place, and debug builds check the thread.
+    let _access = header.access(true);
+    // SAFETY: the box is confined to this thread and the caller's contract
+    // rules out another access.
+    let Value::Vec(vector) = (unsafe { &mut *header.value.get() }) else {
+        return None;
+    };
+    if is_unknown_runtime_type(&vector.element_type) {
+        return None;
+    }
+    let ListElements::Values(values) = &mut vector.elements else {
+        return None;
+    };
+    Some((header, values.unshared_mut()?))
+}
+
+/// Appends `text` to `values` as a `str` value, written where the
+/// element lies.
+#[inline(always)]
+fn push_text_value(values: &mut Vec<Value>, text: crate::text::Text) {
+    let len = values.len();
+    if len == values.capacity() {
+        values.reserve(1);
+    }
+    // SAFETY: the storage has room past `len`, which nothing reads until
+    // the length covers it.
+    unsafe {
+        values.as_mut_ptr().add(len).write(Value::String(text));
+        values.set_len(len + 1);
+    }
+}
+
+/// Shows `values`, the storage [`str_push_storage`] gave for the list in
+/// `header`, as [`OpaqueValue::refresh_list_view`] shows a list of
+/// `Value`s after a write: where its elements lie and how many there are,
+/// with no room, no shape and the `Values` access, which also ends a
+/// `Str` view the append left behind.
+#[inline(always)]
+fn show_values_view(header: &OpaqueValue, values: &[Value]) {
+    header
+        .shape_tag
+        .store(std::ptr::null_mut(), Ordering::Relaxed);
+    header.list_elements.set(values.as_ptr() as usize);
+    header.list_len.set(values.len());
+    header.array_holders.set(0);
+    header.list_capacity.store(0, Ordering::Relaxed);
+    header.list_access.store(
+        crate::list_elements::ListForm::Values.access(),
+        Ordering::Relaxed,
+    );
+}
+
+/// Frees the block of a `str` box whose text was moved out bit for bit,
+/// when the running task's ledger links the box and holds its only
+/// reference, and returns whether it did. On `false` the box is unchanged:
+/// the caller writes a value into it and releases it.
+///
+/// # Safety
+///
+/// `value` is a live box confined to this thread with one reference,
+/// which the caller owns, no type name and no lock, and its value's bits
+/// were moved out.
+#[inline(always)]
+unsafe fn free_moved_out_str_box(value: *mut OpaqueValue) -> bool {
+    let unlinked = current_direct_frame_stack().is_some_and(|stack| {
+        // SAFETY: the stack belongs to the running task, and the box is
+        // live.
+        unsafe {
+            (*stack.as_ptr())
+                .owned_values
+                .remove_last(stack.as_ptr(), value)
+        }
+    });
+    if !unlinked {
+        return false;
+    }
+    // SAFETY: the caller's contract.
+    unsafe { &*value }.ref_count.store(0, Ordering::Relaxed);
+    crate::runtime_value::representation_stats::note_box_freed();
+    #[cfg(coverage)]
+    DIRECT_VALUE_LIVE_COUNT.fetch_sub(1, Ordering::AcqRel);
+    // SAFETY: the last reference is gone, no ledger links the box, and it
+    // owns nothing: its text moved out, and it has no type name and no
+    // lock. Only the block is left.
+    unsafe { free_box_block(value) };
+    true
+}
+
 /// Appends the text of `value` to the list `vec` when `value` is a `str`
 /// box with one reference, which the caller hands over, and returns
 /// whether it did. The text moves into the list without the checks an
@@ -10956,6 +11074,38 @@ unsafe fn push_only_str_box(vec: *mut OpaqueValue, value: *mut OpaqueValue) -> b
     let (cell, named) = unsafe { (&mut *header.value.get(), &*header.runtime_type_name.get()) };
     if !matches!(cell, Value::String(_)) || named.is_some() {
         return false;
+    }
+    // A list of `Value`s this thread alone holds takes the text's bits
+    // where its next element lies, and its view is set as a write sets
+    // it. The room is made first, so nothing can fail once the bits
+    // moved.
+    // SAFETY: generated code passes null or a live list, which is not the
+    // `str` box, and no access to it is in progress.
+    if let Some((list, values)) = unsafe { str_push_storage(vec) } {
+        let len = values.len();
+        if len == values.capacity() {
+            values.reserve(1);
+        }
+        // SAFETY: the storage has room past `len`, the box's value is
+        // read once and never used again as a value, and the two do not
+        // overlap.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                std::ptr::from_ref(cell),
+                values.as_mut_ptr().add(len),
+                1,
+            );
+            values.set_len(len + 1);
+        }
+        show_values_view(list, values);
+        // SAFETY: the checks above, and the text moved out.
+        unsafe {
+            if !free_moved_out_str_box(value) {
+                std::ptr::from_mut(cell).write(Value::Unit);
+                aura_direct_release_value(value);
+            }
+        }
+        return true;
     }
     // The text moves out of the box where the list takes it, so its words
     // are copied once instead of through each call on the way.
@@ -10989,7 +11139,14 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_literal(
     len: usize,
 ) {
     task_runtime_boundary(|| {
-        let value = Value::String(literal_str(ptr, len).into());
+        let text = literal_text(ptr, len);
+        // SAFETY: generated code passes null or a live list.
+        if let Some((list, values)) = unsafe { str_push_storage(vec) } {
+            push_text_value(values, text);
+            show_values_view(list, values);
+            return;
+        }
+        let value = Value::String(text);
         with_vector_mut(vec, |vector| push_str_element(&mut vector.elements, value));
     })
 }
@@ -11106,10 +11263,17 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_view(
 ) {
     task_runtime_boundary(|| {
         crate::runtime_value::representation_stats::note_clone();
+        // The copy is made before the list changes, since the bytes may
+        // be an element of the same list.
+        let text = literal_text(ptr, len);
+        // SAFETY: generated code passes null or a live list.
+        if let Some((list, values)) = unsafe { str_push_storage(vec) } {
+            push_text_value(values, text);
+            show_values_view(list, values);
+            return;
+        }
+        let value = Value::String(text);
         with_vector_mut(vec, |vector| {
-            // The copy is made before the list changes, since the bytes may
-            // be an element of the same list. Made here, it is moved once.
-            let value = Value::String(literal_str(ptr, len).into());
             if is_unknown_runtime_type(&vector.element_type) {
                 vector.element_type = SharedType::from(inferred_collection_type(&value));
             }

@@ -1,0 +1,143 @@
+# The boxes a program makes and frees most take short paths in native
+# code: a `str` appended to a list of texts moves or is copied to where
+# the list keeps it, a `str` whose last reference goes is freed with its
+# block, a list of scalars that is dropped becomes the next empty list of
+# its type, and a text cut out of bytes is checked once. Lists that are
+# shared, lists of boxes, texts that are not ASCII, bytes that are no
+# text, and a trap in the middle all give the same output.
+import control
+
+
+class Shelf:
+    names: list[str]
+    label: str
+
+
+def cut(bytes: list[uint8], start: int64, end: int64) -> str:
+    match own str.from_bytes(bytes[start:end]):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return "<not text>"
+
+
+def built(count: int64) -> list[str]:
+    mut out: list[str] = []
+    for i in range(count):
+        if i % 3 == 0:
+            out.append(f"a text that does not fit in the value itself {i}")
+        elif i % 3 == 1:
+            out.append(f"w{i}")
+        else:
+            out.append("ž" + f"{i}")
+    return out
+
+
+def copied(source: list[str]) -> list[str]:
+    mut out: list[str] = []
+    for i in range(source.len()):
+        out.append(source[i].clone())
+    first = out[0].clone()
+    out.append(first)
+    out.append(source[1].clone())
+    out.append("literal")
+    return out
+
+
+def shared(source: list[str]) -> str:
+    mut grown = source.copy()
+    grown.append("grown" + "!")
+    grown.append(source[0].clone())
+    return f"{source.len()} {grown.len()} {grown[grown.len() - 1]}"
+
+
+def cuts(text: str) -> list[str]:
+    bytes = text.to_bytes()
+    mut out: list[str] = []
+    mut start = 0
+    for i in range(bytes.len()):
+        if bytes[i] == 32:
+            out.append(cut(bytes, start, i))
+            start = i + 1
+    out.append(cut(bytes, start, bytes.len()))
+    return out
+
+
+def sieve(limit: int64) -> int64:
+    mut total = 0
+    mut current: list[int64] = [2]
+    for round in range(limit):
+        mut following: list[int64] = []
+        for value in current:
+            following.append(value + round)
+            if value % 3 == 0:
+                following.append(value * 2)
+        total += following.len()
+        if following.len() > 40:
+            following = [round]
+        current = following
+    return total + current[0]
+
+
+def floats(limit: int64) -> float64:
+    mut total = 0.0
+    for round in range(limit):
+        mut step: list[float64] = []
+        for j in range(round % 5):
+            step.append((j as float64) / 4.0)
+        for value in step:
+            total += value
+        mut marks: list[int64] = []
+        marks.append(round)
+        total += marks[0] as float64
+    return total
+
+
+def short_lived(count: int64) -> int64:
+    mut total = 0
+    for i in range(count):
+        word = f"k{i}"
+        long = f"a text that is kept on the heap, number {i}"
+        wide = "é" + word
+        total += word.byte_len() + long.byte_len() + wide.byte_len()
+    return total
+
+
+def on_shelf() -> str:
+    mut shelf = Shelf(names=[], label="top")
+    for i in range(4):
+        shelf.names.append(shelf.label + f"-{i}")
+    shelf.names.append(shelf.label.clone())
+    return " ".join(shelf.names)
+
+
+def trap_task() -> int64:
+    mut out: list[str] = []
+    values: list[int64] = [3, 2, 1, 0]
+    mut total = 0
+    for value in values:
+        out.append(f"step {value} of a run that stops before its end")
+        mut scratch: list[int64] = []
+        scratch.append(value)
+        total += 6 // value + scratch[0] + out.len()
+    return total
+
+
+def main() -> int32:
+    texts = built(8)
+    print(texts)
+    print(copied(texts))
+    print(shared(texts))
+    print(cuts("one two tři a-part-too-long-to-keep-in-the-value-itself"))
+    bad: list[uint8] = [104, 105, 255, 32, 195]
+    print(f"{cut(bad, 0, 2)} {cut(bad, 0, 3)} {cut(bad, 4, 5)} [{cut(bad, 2, 2)}]")
+    print(sieve(30))
+    print(floats(12))
+    print(short_lived(50))
+    print(on_shelf())
+    match control.recover(trap_task):
+        case Err(trap):
+            print(trap.message)
+        case _:
+            print("expected failure")
+    return 0

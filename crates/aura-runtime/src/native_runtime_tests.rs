@@ -34775,3 +34775,159 @@ fn a_spare_list_shows_the_view_of_the_empty_list_it_becomes() {
     });
     assert_eq!(result.expect("root task should complete"), Value::Unit);
 }
+
+#[test]
+fn a_str_joins_a_confined_list_of_values_where_its_storage_lies() {
+    let _claim_flag_guard = super::direct_task_claim_flag_test_guard();
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let entries =
+                || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let descriptor = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let empty = || {
+                super::aura_direct_vec_empty_tagged(&cell, descriptor.as_ptr(), descriptor.len())
+            };
+            let texts = |list: *mut OpaqueValue| {
+                super::with_vector(list, |vector| {
+                    (0..vector.elements.len())
+                        .map(|index| match vector.elements.at(index).into_owned() {
+                            Value::String(text) => text.into_string(),
+                            other => panic!("expected a string, found {other:?}"),
+                        })
+                        .collect::<Vec<_>>()
+                })
+            };
+            // The view a write leaves: the storage, its length, no room
+            // and no shape.
+            let shows_its_storage = |list: *mut OpaqueValue| {
+                let header = unsafe { &*list };
+                let (elements, len) = super::with_vector(list, |vector| {
+                    let (_, elements, len, _) = vector.elements.view();
+                    (elements, len)
+                });
+                assert_eq!(
+                    list_view_access(list),
+                    super::DirectListAccess::Values as u32
+                );
+                assert_eq!(header.list_elements.get(), elements);
+                assert_eq!((list_view_len(list), list_view_capacity(list)), (len, 0));
+                assert!(header.shape_tag.load(Ordering::Relaxed).is_null());
+            };
+            let long = "a text that is too long to keep in the value itself";
+
+            // Boxes the ledger links leave it as their texts move in, and
+            // the storage grows as often as it must.
+            let list = empty();
+            let mut expected = Vec::new();
+            for index in 0..40 {
+                let text = if index % 3 == 0 {
+                    long.to_string()
+                } else {
+                    format!("w{index}")
+                };
+                super::aura_direct_vec_push_in_place(list, string_value(&text));
+                expected.push(text);
+                shows_its_storage(list);
+                assert_eq!(entries(), [(list as usize, 1)]);
+            }
+            // A copy from words, which may lie in the list itself, and a
+            // literal take the same path.
+            let (ptr, len) =
+                super::with_vector(list, |vector| match vector.elements.at(1).as_ref() {
+                    Value::String(text) => (text.as_str().as_ptr(), text.as_str().len()),
+                    other => panic!("expected a string, found {other:?}"),
+                });
+            super::aura_direct_vec_push_str_view(list, ptr, len);
+            expected.push("w1".to_string());
+            super::aura_direct_vec_push_str_literal(list, "é".as_ptr(), "é".len());
+            expected.push("é".to_string());
+            shows_its_storage(list);
+            assert_eq!(texts(list), expected);
+
+            // An append ends a `Str` view.
+            unsafe { &*list }.make_str_view();
+            assert_eq!(list_view_access(list), super::DirectListAccess::Str as u32);
+            super::aura_direct_vec_push_in_place(list, string_value("after"));
+            expected.push("after".to_string());
+            shows_its_storage(list);
+            unsafe { &*list }.make_str_view();
+            super::aura_direct_vec_push_str_view(list, long.as_ptr(), long.len());
+            expected.push(long.to_string());
+            shows_its_storage(list);
+            assert_eq!(texts(list), expected);
+
+            // A box the ledger does not hold alone keeps the general
+            // release: two references the task owns.
+            let twice = string_value("twice");
+            unsafe { super::aura_direct_retain_value(twice) };
+            super::aura_direct_vec_push_in_place(list, twice);
+            expected.push("twice".to_string());
+            assert_eq!(unsafe { value_ref(twice) }, Value::String("twice".into()));
+            unsafe { super::aura_direct_release_value(twice) };
+
+            // Storage a copy of the list shares is copied by the append,
+            // and the copy keeps what it had.
+            let copy = super::aura_direct_clone_value(list);
+            super::aura_direct_vec_push_in_place(list, string_value("own"));
+            super::aura_direct_vec_push_str_view(list, "view".as_ptr(), 4);
+            super::aura_direct_vec_push_str_literal(list, "lit".as_ptr(), 3);
+            assert_eq!(texts(copy), expected);
+            expected.extend(["own", "view", "lit"].map(str::to_string));
+            assert_eq!(texts(list), expected);
+            unsafe { super::aura_direct_release_value(copy) };
+
+            // A list that keeps each element in a box of its own takes the
+            // general append.
+            super::with_vector_mut(list, |vector| {
+                vector.elements.lend(0);
+            });
+            super::aura_direct_vec_push_in_place(list, string_value("boxed"));
+            super::aura_direct_vec_push_str_view(list, "b2".as_ptr(), 2);
+            expected.extend(["boxed", "b2"].map(str::to_string));
+            assert_eq!(texts(list), expected);
+            unsafe { super::aura_direct_release_value(list) };
+
+            // So does a list another thread may reach.
+            let shared = empty();
+            unsafe { super::share_direct_value(shared) };
+            super::aura_direct_vec_push_in_place(shared, string_value("locked"));
+            super::aura_direct_vec_push_str_view(shared, "l2".as_ptr(), 2);
+            super::aura_direct_vec_push_str_literal(shared, "l3".as_ptr(), 2);
+            assert_eq!(texts(shared), ["locked", "l2", "l3"]);
+            unsafe { super::aura_direct_release_value(shared) };
+            assert!(entries().is_empty());
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+
+    // Bytes that are no text stop the program as they did.
+    let message = capture_direct_boundary_error_message(|| {
+        let list = super::aura_direct_vec_empty();
+        super::aura_direct_vec_push_str_view(list, [0xffu8].as_ptr(), 1);
+    });
+    assert_eq!(message, "aura direct runtime received invalid UTF-8 bytes");
+    let message = capture_direct_boundary_error_message(|| {
+        super::aura_direct_vec_push_str_view(std::ptr::null_mut(), "a".as_ptr(), 1);
+    });
+    assert_eq!(
+        message,
+        "direct runtime received a null opaque value pointer"
+    );
+    // A box that holds no list refuses the append as it did.
+    for push in [0, 1, 2] {
+        let message = capture_direct_boundary_error_message(move || {
+            let number = int_value(1);
+            match push {
+                0 => super::aura_direct_vec_push_str_view(number, "a".as_ptr(), 1),
+                1 => super::aura_direct_vec_push_str_literal(number, "a".as_ptr(), 1),
+                _ => super::aura_direct_vec_push_in_place(number, string_value("a")),
+            }
+        });
+        assert_eq!(message, "expected `list`, found `integer`");
+    }
+}
