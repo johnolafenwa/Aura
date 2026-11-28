@@ -23018,6 +23018,26 @@ pub extern "C-unwind" fn aura_direct_file_write_all_try(
 }
 
 fn direct_file_write_all(file: *mut OpaqueValue, text: *mut OpaqueValue) -> io::Result<()> {
+    let text_box = text;
+    // The usual write fits the file's buffer. It is a copy that never
+    // waits, so the text is read where it lies; any other write, and any
+    // value of another kind, takes the general way below.
+    // One box given for both is no file, and is not read under itself.
+    // SAFETY: both pointers are live boxes, as the callers' contracts say.
+    let buffered = unsafe {
+        with_value(text, |text| match text {
+            Value::String(text) if !std::ptr::eq(file, text_box) => {
+                with_value(file, |file| match file {
+                    Value::File(file) => file.write_buffered(text.as_bytes()),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+    };
+    if let Some(written) = buffered {
+        return written;
+    }
     let text = match unsafe { value_ref(text) } {
         Value::String(text) => text,
         other => runtime_error(format!(

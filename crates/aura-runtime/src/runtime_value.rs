@@ -15748,19 +15748,30 @@ impl FileValue {
         self.write_bytes(text.as_bytes())
     }
 
+    /// Buffers `bytes` when they fit beside the bytes already buffered, or
+    /// reports that the file is closed. `None`, with nothing written, when
+    /// the bytes do not fit, the file has no buffer, or another writer
+    /// holds it. It never waits and never leaves the calling thread, so a
+    /// caller may hold a borrow of `bytes` across it.
+    pub fn write_buffered(&self, bytes: &[u8]) -> Option<io::Result<()>> {
+        let mut file = try_lock_mutex(&self.inner.file)?;
+        let Some(open) = file.as_mut() else {
+            return Some(Err(closed_resource_error()));
+        };
+        if open.buffered && open.pending.len() + bytes.len() <= FILE_WRITE_BUFFER_BYTES {
+            open.pending.extend_from_slice(bytes);
+            return Some(Ok(()));
+        }
+        None
+    }
+
     /// Buffers `bytes` when they fit beside the bytes already buffered.
     /// Otherwise one trip to the blocking pool writes the buffer out and
     /// then buffers `bytes`, or writes them too when they would fill the
     /// buffer on their own.
     pub fn write_bytes(&self, bytes: &[u8]) -> io::Result<()> {
-        if let Some(mut file) = try_lock_mutex(&self.inner.file) {
-            let Some(open) = file.as_mut() else {
-                return Err(closed_resource_error());
-            };
-            if open.buffered && open.pending.len() + bytes.len() <= FILE_WRITE_BUFFER_BYTES {
-                open.pending.extend_from_slice(bytes);
-                return Ok(());
-            }
+        if let Some(written) = self.write_buffered(bytes) {
+            return written;
         }
         let state = self.inner.clone();
         let bytes = bytes.to_vec();

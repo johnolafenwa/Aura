@@ -13312,6 +13312,10 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "file-write-all-file-type" => {
                 super::aura_direct_file_write_all(bool_value(true), string_value("text"));
             }
+            "file-write-all-same-value" => {
+                let text = string_value("text");
+                super::aura_direct_file_write_all(text, text);
+            }
             "file-write-bytes-file-type" => {
                 super::aura_direct_file_write_bytes(bool_value(true), int_vec(&[1, 2]));
             }
@@ -14775,6 +14779,10 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         (
             "file-write-all-file-type",
             "expected `fs.File`, found `bool`",
+        ),
+        (
+            "file-write-all-same-value",
+            "expected `fs.File`, found `str`",
         ),
         (
             "file-write-bytes-file-type",
