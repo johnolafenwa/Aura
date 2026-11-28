@@ -112,6 +112,16 @@ def mixed(batch: list[str]) -> int64:
             total += 1
     return total
 
+def note(seen: mut list[str], word: str):
+    seen.append(word.clone())
+
+def noted(line: str) -> int64:
+    mut seen: list[str] = []
+    fields = line.split(",")
+    note(seen, fields[2])
+    note(seen, fields[0])
+    return seen.len()
+
 def blank(text: str) -> bool:
     return text.trim() == ""
 
@@ -134,6 +144,7 @@ def regrown(seed: int64) -> str:
     return line
 
 def main():
+    print(noted("a,b,c"))
     print(blank(" "))
     print(tag_name(" A"))
     print(padded(1))
@@ -229,6 +240,29 @@ fn a_temporary_list_read_once_is_a_part() {
     assert!(read.copied);
     assert_eq!(read.index, 1);
     assert_eq!(part.window_end, read.end);
+}
+
+#[test]
+fn a_part_handed_to_a_call_made_for_its_effect_is_a_part() {
+    // The unit such a call gives is read and dropped inside the window.
+    let found = parts("noted");
+    let [part] = found.as_slice() else {
+        panic!("expected one split, found {found:?}");
+    };
+    assert_eq!(part.receiver, "line");
+    assert_eq!(
+        part.loans.iter().map(|loan| loan.index).collect::<Vec<_>>(),
+        [2, 0]
+    );
+    let module = module();
+    let block = function(&module, "noted")
+        .blocks
+        .iter()
+        .find(|block| block.label == part.block)
+        .expect("the split's block");
+    assert!(block.instructions[part.split..=part.window_end]
+        .iter()
+        .any(|instruction| matches!(instruction, crate::mir::Instruction::Eval { .. })));
 }
 
 #[test]

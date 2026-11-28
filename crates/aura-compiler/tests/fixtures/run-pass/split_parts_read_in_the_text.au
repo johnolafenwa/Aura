@@ -94,6 +94,31 @@ def dated(line: str) -> int64:
     return to_int(date[1]) * 100 + to_int(fields[1])
 
 
+def note(seen: mut list[str], word: str):
+    seen.append(word.to_upper())
+
+
+def noted(line: str) -> str:
+    mut seen: list[str] = []
+    fields = line.split(",")
+    note(seen, fields[2])
+    note(seen, fields[0])
+    note(seen, fields[2])
+    return " ".join(seen)
+
+
+def noted_short(line: str) -> str:
+    mut seen: list[str] = []
+    fields = line.split(",")
+    note(seen, fields[0])
+    note(seen, fields[4])
+    return " ".join(seen)
+
+
+def noted_short_task():
+    print(noted_short("a,b"))
+
+
 def pick(values: list[int64], text: str) -> int64:
     return values[text.len()]
 
@@ -237,7 +262,9 @@ def main() -> int32:
     print(copied(" kept\n"))
     print(f"{inner(12)} {late("  ")} {late(" ab ")}")
     print(dated("2026-11-28,7"))
-    for task in [fresh_short_task, callee_trap_task]:
+    print(noted("x,y,é"))
+    print(noted(batch[0].replace(" ", ",")))
+    for task in [fresh_short_task, callee_trap_task, noted_short_task]:
         match control.recover(task):
             case Err(trap):
                 print(trap.message)
