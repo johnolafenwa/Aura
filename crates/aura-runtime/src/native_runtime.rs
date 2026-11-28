@@ -8210,10 +8210,10 @@ unsafe fn unlink_only_reference(value: *mut OpaqueValue) -> bool {
     // SAFETY: the caller passes a live box. Its links are read only once
     // it is seen to be confined, as `remove_last` reads them.
     let header = unsafe { &*value };
-    if !header.shared_lock.load(Ordering::Acquire).is_null()
-        || header.owner.get() != stack
-        || header.ref_count.load(Ordering::Relaxed) != 1
-    {
+    // The count is read first, and alone: `remove_last` sees that the box
+    // is confined and that this task's ledger links it before it reads or
+    // changes a link, so those two looks are not made twice.
+    if header.ref_count.load(Ordering::Relaxed) != 1 {
         return false;
     }
     // SAFETY: the stack belongs to the running task, and the box is live.
@@ -10597,10 +10597,20 @@ fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
     let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
         return None;
     };
-    if !std::ptr::eq::<Type>(&*vector.element_type, &**element_type)
-        || !unsafe { &*header.runtime_type_name.get() }
-            .as_ref()
-            .is_some_and(|name| std::ptr::eq(name.as_str(), tag.name.as_str()) || *name == tag.name)
+    // A spare that still has the shape this very tag gave it has the tag's
+    // name and element type: every write to a value and every change of
+    // its name clears the shape. Any other is compared.
+    let shaped = std::ptr::eq(header.shape_tag.load(Ordering::Relaxed), tag);
+    debug_assert!(
+        !shaped
+            || (*vector.element_type == **element_type
+                && unsafe { &*header.runtime_type_name.get() }.as_ref() == Some(&tag.name))
+    );
+    if !shaped
+        && (!std::ptr::eq::<Type>(&*vector.element_type, &**element_type)
+            || !unsafe { &*header.runtime_type_name.get() }
+                .as_ref()
+                .is_some_and(|name| name.is_same(&tag.name) || *name == tag.name))
     {
         return None;
     }
