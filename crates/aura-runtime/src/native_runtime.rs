@@ -10497,6 +10497,18 @@ thread_local! {
     static SPARE_LIST: SpareList = const { SpareList(std::cell::Cell::new(std::ptr::null_mut())) };
 }
 
+/// This thread's spare list slot, or `None` once the thread has dropped
+/// it. The slot is read where it lies, so taking the spare is straight
+/// code in each function that makes a list, not a call per list.
+#[inline(always)]
+fn spare_list_slot<'a>() -> Option<&'a SpareList> {
+    let slot = SPARE_LIST.try_with(std::ptr::from_ref).ok()?;
+    // SAFETY: the slot lives until the thread ends, and the caller is done
+    // with it before it returns: it does not keep the reference, hand it to
+    // another thread, or run the thread's destructors while it holds it.
+    Some(unsafe { &*slot })
+}
+
 /// Keeps `value`, a list box whose last reference was just dropped, as the
 /// thread's spare list instead of freeing it, when it is a confined list
 /// whose unshared storage holds unboxed scalars, freeing the spare it
@@ -10572,56 +10584,51 @@ unsafe fn keep_spare_list(value: *mut OpaqueValue) -> bool {
 /// The thread's spare list (see [`SpareList`]) as a new empty list of the
 /// type `tag` names, registered as `boxed_value_with_type` registers a new
 /// box, or `None` when there is no spare of that type.
+#[inline(always)]
 fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
     let element_type = tag.list_element.as_ref()?;
-    SPARE_LIST
-        .try_with(|spare| {
-            let boxed = spare.0.get();
-            if boxed.is_null() {
-                return None;
-            }
-            // SAFETY: the slot owns the box, and nothing else reaches it.
-            let header = unsafe { &*boxed };
-            let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
-                return None;
-            };
-            if !std::ptr::eq::<Type>(&*vector.element_type, &**element_type)
-                || !unsafe { &*header.runtime_type_name.get() }
-                    .as_ref()
-                    .is_some_and(|name| {
-                        std::ptr::eq(name.as_str(), tag.name.as_str()) || *name == tag.name
-                    })
-            {
-                return None;
-            }
-            spare.0.set(std::ptr::null_mut());
-            header.ref_count.store(1, Ordering::Relaxed);
-            // `keep_spare_list` left the view of the empty list in the
-            // box, and nothing reached the box since.
-            #[cfg(debug_assertions)]
-            {
-                let (form, elements, len, room) = vector.elements.view();
-                debug_assert_eq!(
-                    (form.access(), elements, len, room as u32),
-                    (
-                        header.list_access.load(Ordering::Relaxed),
-                        header.list_elements.get(),
-                        header.list_len.get(),
-                        header.list_capacity.load(Ordering::Relaxed)
-                    )
-                );
-            }
-            header
-                .shape_tag
-                .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
-            // No ledger links a spare (see `keep_spare_list`), and no
-            // other thread reaches it, so it links as a new box does.
-            debug_assert!(header.owner.get().is_null());
-            link_new_box(boxed);
-            Some(boxed)
-        })
-        .ok()
-        .flatten()
+    let spare = spare_list_slot()?;
+    let boxed = spare.0.get();
+    if boxed.is_null() {
+        return None;
+    }
+    // SAFETY: the slot owns the box, and nothing else reaches it.
+    let header = unsafe { &*boxed };
+    let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    if !std::ptr::eq::<Type>(&*vector.element_type, &**element_type)
+        || !unsafe { &*header.runtime_type_name.get() }
+            .as_ref()
+            .is_some_and(|name| std::ptr::eq(name.as_str(), tag.name.as_str()) || *name == tag.name)
+    {
+        return None;
+    }
+    spare.0.set(std::ptr::null_mut());
+    header.ref_count.store(1, Ordering::Relaxed);
+    // `keep_spare_list` left the view of the empty list in the
+    // box, and nothing reached the box since.
+    #[cfg(debug_assertions)]
+    {
+        let (form, elements, len, room) = vector.elements.view();
+        debug_assert_eq!(
+            (form.access(), elements, len, room as u32),
+            (
+                header.list_access.load(Ordering::Relaxed),
+                header.list_elements.get(),
+                header.list_len.get(),
+                header.list_capacity.load(Ordering::Relaxed)
+            )
+        );
+    }
+    header
+        .shape_tag
+        .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
+    // No ledger links a spare (see `keep_spare_list`), and no
+    // other thread reaches it, so it links as a new box does.
+    debug_assert!(header.owner.get().is_null());
+    link_new_box(boxed);
+    Some(boxed)
 }
 
 /// An empty list of the list type the tag in `cell` names, as
@@ -12529,6 +12536,50 @@ fn with_vec_element<T>(
     })
 }
 
+/// A new `list[uint8]` of `bytes`, with the name and shape a tag of
+/// `list[uint8]` gives a list, as `aura_direct_vec_empty_tagged` makes a
+/// list, so the tag generated code puts on it next finds nothing to do.
+/// The thread's spare list of that type is taken first, and the bytes go
+/// into the storage it kept.
+fn tagged_byte_list(bytes: &[u8]) -> *mut OpaqueValue {
+    static TAG: OnceLock<Arc<RuntimeTypeTag>> = OnceLock::new();
+    let tag: &RuntimeTypeTag = TAG.get_or_init(|| {
+        let name = canonical_runtime_type_name(&Type::Named(
+            "list".to_string(),
+            vec![Type::named("uint8")],
+        ));
+        shared_runtime_type_tag(name.as_bytes())
+    });
+    let shape = std::ptr::from_ref(tag).cast_mut();
+    if let Some(boxed) = take_spare_list(tag) {
+        if !bytes.is_empty() {
+            with_vector_mut(boxed, |vector| match &mut vector.elements {
+                ListElements::Uint8(values) => values.extend_from_slice(bytes),
+                elements => *elements = ListElements::from_uint8(bytes.to_vec()),
+            });
+            // The write forgot the shape, which the bytes keep.
+            // SAFETY: the box is live.
+            unsafe { &*boxed }.shape_tag.store(shape, Ordering::Relaxed);
+        }
+        return boxed;
+    }
+    let element_type = tag
+        .list_element
+        .clone()
+        .expect("a list tag keeps its element type");
+    let boxed = boxed_value_with_type(
+        Value::Vec(VecValue {
+            element_type,
+            elements: ListElements::from_uint8(bytes.to_vec()),
+            str_view: Default::default(),
+        }),
+        Some(tag.name.clone()),
+    );
+    // SAFETY: the box is new and live.
+    unsafe { &*boxed }.shape_tag.store(shape, Ordering::Relaxed);
+    boxed
+}
+
 /// `text.to_bytes()` of the `str` whose `len` bytes are at `ptr`, which
 /// generated code holds as words, with no box made for the text. A text
 /// `to_bytes` cannot copy stops the program as `to_bytes` does.
@@ -12550,13 +12601,7 @@ pub unsafe extern "C-unwind" fn aura_direct_string_to_bytes_view(
         // A list of the size any codec may make takes the bytes in one
         // copy, with the program's one copy of its element type.
         if bytes.len() <= crate::bytes_codec::MAX_CODEC_OUTPUT_LEN {
-            static UINT8: OnceLock<SharedType> = OnceLock::new();
-            let element_type = UINT8.get_or_init(|| SharedType::from(Type::named("uint8")));
-            return boxed_value(Value::Vec(VecValue {
-                element_type: element_type.clone(),
-                elements: ListElements::from_uint8(bytes.to_vec()),
-                str_view: Default::default(),
-            }));
+            return tagged_byte_list(bytes);
         }
         // SAFETY: the bytes of a `str` are UTF-8.
         let text = unsafe { str::from_utf8_unchecked(bytes) };
