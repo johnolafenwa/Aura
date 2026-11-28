@@ -13312,6 +13312,10 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "file-write-all-file-type" => {
                 super::aura_direct_file_write_all(bool_value(true), string_value("text"));
             }
+            "file-write-all-same-value" => {
+                let text = string_value("text");
+                super::aura_direct_file_write_all(text, text);
+            }
             "file-write-bytes-file-type" => {
                 super::aura_direct_file_write_bytes(bool_value(true), int_vec(&[1, 2]));
             }
@@ -14775,6 +14779,10 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         (
             "file-write-all-file-type",
             "expected `fs.File`, found `bool`",
+        ),
+        (
+            "file-write-all-same-value",
+            "expected `fs.File`, found `str`",
         ),
         (
             "file-write-bytes-file-type",
@@ -31031,6 +31039,33 @@ fn an_int64_parse_for_a_word_slot_writes_the_number_or_reports_none() {
         0
     );
     assert_eq!(out, 5);
+}
+
+#[test]
+fn a_short_text_is_searched_by_the_first_byte_as_the_substring_search_does() {
+    use crate::text::Text;
+    let long = "ab&lt;".repeat(super::SHORT_SEARCH_BYTES);
+    let cases = [
+        ("", "&lt;", "<"),
+        ("no entity here", "&lt;", "<"),
+        ("&lt;b&gt; &amp;&lt; &l &lt", "&lt;", "<"),
+        ("&&lt;&&&lt;&", "&lt;", "<"),
+        ("aaaaa", "aa", "b"),
+        ("aaab", "aab", "c"),
+        ("abababa", "aba", "x"),
+        ("caf\u{e9}\u{e9} \u{1f600}\u{1f600}", "\u{e9}", "e"),
+        ("\u{1f600}\u{1f601}", "\u{1f601}", ""),
+        ("ends with pat", "pat", "tern"),
+        (long.as_str(), "&lt;", "<"),
+        (&long[..super::SHORT_SEARCH_BYTES], "&lt;", "<"),
+    ];
+    for (text, from, to) in cases {
+        let found = super::found_by_first_byte(text.as_bytes(), from.as_bytes());
+        let expected = memchr::memmem::find_iter(text.as_bytes(), from.as_bytes());
+        assert_eq!(found.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+        let replaced = super::replace_text(&Text::from(text), from, to);
+        assert_eq!(&*replaced, text.replace(from, to).as_str(), "{text}");
+    }
 }
 
 #[test]

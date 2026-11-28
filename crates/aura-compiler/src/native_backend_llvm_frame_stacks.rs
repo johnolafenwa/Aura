@@ -60,7 +60,9 @@ pub(super) fn share_frame_stacks(module: &Module<'_>) -> usize {
 }
 
 /// The function a call instruction calls by name, if it is one.
-fn direct_callee<'ctx>(instruction: InstructionValue<'ctx>) -> Option<FunctionValue<'ctx>> {
+pub(super) fn direct_callee<'ctx>(
+    instruction: InstructionValue<'ctx>,
+) -> Option<FunctionValue<'ctx>> {
     if instruction.get_opcode() != InstructionOpcode::Call {
         return None;
     }

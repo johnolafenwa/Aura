@@ -12478,6 +12478,54 @@ fn file_writes_keep_their_order_across_a_full_buffer() {
 }
 
 #[test]
+fn a_buffered_write_takes_only_what_fits_and_never_waits() {
+    let temp = TempDir::new("aura-file-write-buffered");
+    let path = temp.path().join("data.bin");
+    let file = unregistered_buffered_file(&path);
+    let first = vec![b'a'; FILE_WRITE_BUFFER_BYTES - 1];
+    file.write_buffered(&first)
+        .expect("a write that fits is buffered")
+        .expect("buffering cannot fail");
+    file.write_buffered(b"b")
+        .expect("a write that fills the buffer is buffered")
+        .expect("buffering cannot fail");
+    assert!(
+        file.write_buffered(b"c").is_none(),
+        "a write that does not fit is left to the caller"
+    );
+    assert!(fs::read(&path).expect("file should exist").is_empty());
+    {
+        // Another writer holds the file: the write is left to the caller.
+        let _held = file.inner.file.lock().expect("the file lock");
+        assert!(file.write_buffered(b"").is_none());
+    }
+    file.write_bytes(b"c").expect("the general write flushes");
+    file.close();
+    let mut expected = first;
+    expected.extend_from_slice(b"bc");
+    assert_eq!(fs::read(&path).expect("file should be readable"), expected);
+    let closed = file
+        .write_buffered(b"d")
+        .expect("a closed file answers at once")
+        .expect_err("a closed file cannot be written");
+    assert_eq!(closed.kind(), super::closed_resource_error().kind());
+
+    // A file with no buffer is left to the caller as well.
+    let plain_path = temp.path().join("plain.bin");
+    let plain = FileValue::unregistered(
+        fs::File::create(&plain_path).expect("the file should be created"),
+        false,
+    );
+    assert!(plain.write_buffered(b"x").is_none());
+    plain.write_bytes(b"x").expect("the general write writes");
+    assert_eq!(
+        fs::read(&plain_path).expect("file should be readable"),
+        b"x"
+    );
+    plain.close();
+}
+
+#[test]
 fn file_writes_on_a_read_handle_fail_at_once() {
     let temp = TempDir::new("aura-file-buffer-read-only");
     let path = temp.path().join("input.txt");

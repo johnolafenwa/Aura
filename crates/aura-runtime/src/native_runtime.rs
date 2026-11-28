@@ -9450,6 +9450,14 @@ fn replaced_text(text: &crate::text::Text, from: &str, to: &str) -> Option<crate
     // substring searcher.
     match from.as_bytes() {
         [byte] => replace_found(text, memchr::memchr_iter(*byte, text.as_bytes()), 1, to),
+        // In a short text, a substring searcher costs more to build than
+        // the search it speeds up.
+        pattern if text.len() <= SHORT_SEARCH_BYTES => replace_found(
+            text,
+            found_by_first_byte(text.as_bytes(), pattern),
+            pattern.len(),
+            to,
+        ),
         pattern => replace_found(
             text,
             memchr::memmem::find_iter(text.as_bytes(), pattern),
@@ -9457,6 +9465,27 @@ fn replaced_text(text: &crate::text::Text, from: &str, to: &str) -> Option<crate
             to,
         ),
     }
+}
+
+/// The longest text searched by a pattern's first byte. The search looks
+/// at each byte of the text at most once for each byte of the pattern, so
+/// the bound keeps it cheap for any pattern.
+const SHORT_SEARCH_BYTES: usize = 256;
+
+/// The starts of the occurrences of `pattern`, which is not empty, in
+/// `text`, from the left and without overlap, as `memmem::find_iter`
+/// lists them: each place the pattern's first byte is found is compared
+/// with the whole pattern.
+fn found_by_first_byte<'a>(text: &'a [u8], pattern: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    let mut from = 0;
+    std::iter::from_fn(move || loop {
+        let at = from + memchr::memchr(pattern[0], &text[from..])?;
+        if text[at..].starts_with(pattern) {
+            from = at + pattern.len();
+            return Some(at);
+        }
+        from = at + 1;
+    })
 }
 
 /// `text` with each occurrence that `found` lists, `from_len` bytes long,
@@ -23018,6 +23047,26 @@ pub extern "C-unwind" fn aura_direct_file_write_all_try(
 }
 
 fn direct_file_write_all(file: *mut OpaqueValue, text: *mut OpaqueValue) -> io::Result<()> {
+    let text_box = text;
+    // The usual write fits the file's buffer. It is a copy that never
+    // waits, so the text is read where it lies; any other write, and any
+    // value of another kind, takes the general way below.
+    // One box given for both is no file, and is not read under itself.
+    // SAFETY: both pointers are live boxes, as the callers' contracts say.
+    let buffered = unsafe {
+        with_value(text, |text| match text {
+            Value::String(text) if !std::ptr::eq(file, text_box) => {
+                with_value(file, |file| match file {
+                    Value::File(file) => file.write_buffered(text.as_bytes()),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+    };
+    if let Some(written) = buffered {
+        return written;
+    }
     let text = match unsafe { value_ref(text) } {
         Value::String(text) => text,
         other => runtime_error(format!(
