@@ -28349,6 +28349,36 @@ fn a_freed_scalar_list_is_the_next_empty_list_of_its_type() {
 }
 
 #[test]
+fn a_list_of_texts_freed_last_is_not_kept_as_the_spare() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let list = super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let lens = [2u32, 1]
+                .iter()
+                .flat_map(|len| len.to_le_bytes())
+                .collect::<Vec<_>>();
+            super::aura_direct_vec_push_str_literals(list, "shc".as_ptr(), lens.as_ptr(), 2);
+            // Its access code lies among the scalar ones, over values that
+            // are no scalars.
+            assert_eq!(list_view_access(list), super::DirectListAccess::Str as u32);
+            unsafe { super::aura_direct_release_last_owned_value(list) };
+            assert!(super::SPARE_LIST.with(|spare| spare.0.get().is_null()));
+            assert!(
+                super::with_direct_task_runtime_state(|state| state.owned_values().entries())
+                    .is_empty()
+            );
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
 fn a_scalar_list_extend_consumed_is_the_next_empty_list() {
     let result = run_lightweight_root_task(move || {
         super::with_direct_task_runtime_scope(|| {

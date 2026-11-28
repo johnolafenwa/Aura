@@ -10501,7 +10501,12 @@ unsafe fn keep_spare_list(value: *mut OpaqueValue) -> bool {
             // Room means the storage is unshared. Any form the list holds
             // is one an empty list of its type may hold too: popping every
             // element leaves it so.
-            debug_assert_eq!(vector.elements.view().0.access(), access);
+            // A list of texts shows its own access code over the form of
+            // values it holds, and is not kept: it has no scalars to empty.
+            debug_assert!(
+                access == DirectListAccess::Str as u32
+                    || vector.elements.view().0.access() == access
+            );
             // Elements generated code appended in place past the stored
             // length are scalars too, so dropping the length forgets them.
             let Some((elements, room)) =
