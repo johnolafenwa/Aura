@@ -1269,7 +1269,7 @@ impl<'a> NativeCodegen<'a> {
                     function.name
                 );
                 sinkless_functions.insert(function.name.clone(), sinkless_id);
-                if small_leaf(function) {
+                if small_leaf(function) || small_loop(function) {
                     object.mark_inline(sinkless_id);
                 }
             } else if small_leaf(function)
@@ -23109,37 +23109,84 @@ const LEAF_INLINE_BLOCKS: usize = 8;
 const LEAF_INLINE_INSTRUCTIONS: usize = 32;
 
 /// Whether a frameless `function` is small enough to inline everywhere:
-/// a few blocks that only branch forward. A loop is left where it is, since
-/// it runs as well in its own function as in its caller's.
+/// a few blocks none of which can reach itself. A loop is left where it
+/// is, since it runs as well in its own function as in its caller's (but
+/// see `small_loop`).
 fn small_leaf(function: &MirFunction) -> bool {
-    let position = |label: &String| {
-        function
-            .blocks
-            .iter()
-            .position(|block| &block.label == label)
-    };
-    let forward = function.blocks.iter().enumerate().all(|(index, block)| {
-        let targets = match &block.terminator {
-            Terminator::Goto(label) => vec![label],
-            Terminator::Branch {
-                then_label,
-                else_label,
-                ..
-            } => vec![then_label, else_label],
-            _ => Vec::new(),
-        };
-        targets
-            .into_iter()
-            .all(|label| position(label).is_some_and(|target| target > index))
-    });
-    forward
-        && function.blocks.len() <= LEAF_INLINE_BLOCKS
+    small_body(function) && !has_cycle(function)
+}
+
+/// Whether `function` has at most the blocks and instructions of a leaf
+/// that is inlined everywhere.
+fn small_body(function: &MirFunction) -> bool {
+    function.blocks.len() <= LEAF_INLINE_BLOCKS
         && function
             .blocks
             .iter()
             .map(|block| block.instructions.len())
             .sum::<usize>()
             <= LEAF_INLINE_INSTRUCTIONS
+}
+
+/// Whether a block of `function` can reach itself. The order of the
+/// blocks says nothing about it: the block after an `if` may come before
+/// the blocks of its sides.
+fn has_cycle(function: &MirFunction) -> bool {
+    let successors = function
+        .blocks
+        .iter()
+        .map(|block| {
+            (
+                block.label.as_str(),
+                direct_terminator_successors(&block.terminator),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    // 1 while a block is on the path being walked, 2 once it is done.
+    fn walk<'a>(
+        label: &'a str,
+        successors: &HashMap<&'a str, Vec<&'a str>>,
+        state: &mut HashMap<&'a str, u8>,
+    ) -> bool {
+        match state.get(label) {
+            Some(1) => return true,
+            Some(_) => return false,
+            None => {}
+        }
+        state.insert(label, 1);
+        let nexts = successors.get(label).cloned().unwrap_or_default();
+        let cyclic = nexts.into_iter().any(|next| walk(next, successors, state));
+        state.insert(label, 2);
+        cyclic
+    }
+    let mut state = HashMap::new();
+    function
+        .blocks
+        .iter()
+        .any(|block| walk(block.label.as_str(), &successors, &mut state))
+}
+
+/// Whether `function` is as small as a leaf inlined everywhere but for a
+/// loop that calls nothing of the program, like a method that steps a
+/// cursor past the empty slots of a list. The body of such a function
+/// that takes no sink is inlined into its direct callers too: the loop
+/// then reads the caller's values where they are, and LLVM's own cost
+/// model, which sees the checks and slow paths around each operation,
+/// leaves it out of line.
+fn small_loop(function: &MirFunction) -> bool {
+    small_body(function)
+        && has_cycle(function)
+        && function.blocks.iter().all(|block| {
+            block.instructions.iter().all(|instruction| {
+                !matches!(
+                    instruction,
+                    Instruction::Assign {
+                        value: Rvalue::Call { callee, .. },
+                        ..
+                    } if !matches!(callee, CallTarget::Runtime { .. })
+                )
+            })
+        })
 }
 
 /// A recovered entry can return an error directly if every instruction
