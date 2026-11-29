@@ -13696,11 +13696,10 @@ fn deadline_from_timeout_labeled(
     label: &str,
 ) -> io::Result<Option<Instant>> {
     // A call with no timeout has no deadline and does not read the clock.
-    timeout
-        .map(|duration| {
-            checked_deadline_after_with(Instant::now(), duration, label, host_deadline_after)
-        })
-        .transpose()
+    if timeout.is_none() {
+        return Ok(None);
+    }
+    deadline_from_timeout_with(timeout, label, Instant::now(), host_deadline_after)
 }
 
 fn deadline_from_timeout(timeout: Option<StdDuration>) -> io::Result<Option<Instant>> {
