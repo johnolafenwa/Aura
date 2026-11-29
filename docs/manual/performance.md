@@ -625,6 +625,30 @@ Aura is still slower than Python on `file_io` and `template_render`, and
 `csv_aggregate` is level with it. All 34 take 13.5
 seconds, against 51.8 for Python and 10.0 for Rust.
 
+Aura 0.18.0 is the first release with the speed rounds toward Rust:
+`str` and `Result` values travel as machine words, list and dictionary
+operations work in place, elements and fields are lent instead of copied,
+and slow paths stay out of hot loops. Both compilers measured in the same
+four passes on 29 November 2026, median of twenty runs:
+
+| Measure | Aura 0.17.0 | Aura 0.18.0 |
+| --- | ---: | ---: |
+| All 34 programs, wall time | 15.5 s | 9.6 s |
+| Median Aura / Rust, wall time | 2.7x | 1.5x |
+| Median Aura / Python 3.13, wall time | 0.33x | 0.16x |
+| Programs faster than Python | 32 | 33 |
+| Programs above 8x Rust | 0 | 0 |
+| Instructions, all 34 programs | 103.4 billion | 50.9 billion |
+| Median Aura / Rust, instructions | 3.4x | 1.5x |
+
+Every program but `docdb` runs fewer instructions, and `docdb` runs 1.7%
+more. `markdown_render` runs 80% fewer, `sort_records` 76% fewer and
+`graph_paths` 75% fewer. `template_render` takes 385 ms against Python's
+575 and is no longer slower than Python. Aura is still slower than Python
+on `file_io`, which waits on the disk. The highest ratio is `sql_engine`
+at 4.4x Rust's time. All 34 take 9.6 seconds, against 55.3 for Python and
+11.1 for Rust.
+
 ### Per-Call Attribution
 
 Eleven symbol-preserving xctrace recordings on the foundations host attribute

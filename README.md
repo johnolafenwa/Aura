@@ -55,7 +55,7 @@ error[AU5101]: cannot prove divisor is not zero
 
 ## Install
 
-Install the Aura 0.17 technical preview on Linux x64, Linux arm64, macOS x64,
+Install the Aura 0.18 technical preview on Linux x64, Linux arm64, macOS x64,
 or macOS arm64:
 
 ```bash
@@ -86,7 +86,7 @@ pinned tools.
 
 ## What Aura Is For
 
-Aura 0.17 targets applications for agents, ML infrastructure, and the control
+Aura 0.18 targets applications for agents, ML infrastructure, and the control
 planes around models. Before a program runs, the compiler checks types,
 access, mutation, ownership transfer, resource cleanup, and task boundaries.
 `aura verify` then proves what types cannot express: that contracts hold,
