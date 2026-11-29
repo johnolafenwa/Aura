@@ -1675,6 +1675,7 @@ impl DictEntries {
     }
 
     /// [`Self::value_of`] an integer key equal to `integer`.
+    #[inline(always)]
     pub fn value_of_i64(&self, integer: i64) -> Option<&Value> {
         if let Storage::Large(large) = &self.storage {
             return large.lookup_i64(integer).map(|(_, entry)| &entry.1);
