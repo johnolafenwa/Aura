@@ -19812,6 +19812,19 @@ unsafe fn adopt_field_box(boxed: *mut OpaqueValue) -> ElementBox {
         // SAFETY: the caller's contract.
         return unsafe { ElementBox::from_raw(boxed) };
     }
+    // SAFETY: the caller's contract.
+    unsafe { adopt_field_box_copy(boxed) }
+}
+
+/// [`adopt_field_box`] of a box others share: the field takes a copy, out
+/// of line so the two common ways save nothing for it.
+///
+/// # Safety
+///
+/// As for [`adopt_field_box`].
+#[cold]
+#[inline(never)]
+unsafe fn adopt_field_box_copy(boxed: *mut OpaqueValue) -> ElementBox {
     // SAFETY: the box is live, and the caller owns a reference.
     let copy = unsafe {
         let tag = explicit_runtime_type_tag(boxed);

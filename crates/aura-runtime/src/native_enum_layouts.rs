@@ -411,6 +411,7 @@ pub unsafe fn celled_enum_layout(
 /// # Safety
 ///
 /// As for [`celled_enum_layout`].
+#[inline]
 pub unsafe fn registered_enum_layout(
     cell: *const EnumLayoutCell,
 ) -> Result<&'static EnumLayout, String> {
