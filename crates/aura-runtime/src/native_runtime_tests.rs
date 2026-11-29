@@ -27546,6 +27546,134 @@ fn str_bytes_are_copied_from_their_words() {
 }
 
 #[test]
+fn str_bytes_come_named_and_shaped_as_their_tag_leaves_them() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("uint8")],
+            ));
+            let make = |text: &str| unsafe {
+                super::aura_direct_string_to_bytes_view(text.as_ptr(), text.len())
+            };
+            let bytes = |list: *mut OpaqueValue| -> Vec<u8> {
+                (0..super::aura_direct_vec_len(list))
+                    .map(|index| super::aura_direct_vec_index_scalar(list, index, 6) as u8)
+                    .collect()
+            };
+            let shape =
+                |list: *mut OpaqueValue| unsafe { &*list }.shape_tag.load(Ordering::Relaxed);
+            let type_name = |list: *mut OpaqueValue| {
+                unsafe { &*(*list).runtime_type_name.get() }
+                    .as_ref()
+                    .map(|name| name.as_str().to_string())
+            };
+
+            // The new list has what the tag gives it, so the tag changes
+            // nothing and names the same shape.
+            let first = make("abc");
+            assert_eq!(type_name(first).as_deref(), Some(name.as_str()));
+            let made_shape = shape(first);
+            assert!(!made_shape.is_null());
+            super::aura_direct_tag_value_type_cell(first, &cell, name.as_ptr(), name.len());
+            assert_eq!(shape(first), made_shape);
+            assert_eq!(
+                cell.load(Ordering::Relaxed).cast::<super::RuntimeTypeTag>(),
+                made_shape
+            );
+            assert_eq!(bytes(first), b"abc");
+
+            // Freed last, it is the spare the next `to_bytes` fills.
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            let second = make("hello, world");
+            assert_eq!(second, first);
+            assert_eq!(shape(second), made_shape);
+            assert_eq!(bytes(second), b"hello, world");
+            assert_eq!(list_view_len(second), 12);
+            unsafe { super::aura_direct_release_last_owned_value(second) };
+            // An empty text takes the spare as it is.
+            let third = make("");
+            assert_eq!(third, first);
+            assert_eq!(shape(third), made_shape);
+            assert_eq!(bytes(third), b"");
+            unsafe { super::aura_direct_release_last_owned_value(third) };
+
+            // A spare of the type that holds no bytes in place takes a
+            // list of its own.
+            let spare = super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            assert_eq!(spare, first);
+            super::with_vector_mut(spare, |vector| {
+                vector.elements = super::ListElements::Int64(Vec::with_capacity(4).into());
+            });
+            unsafe { super::aura_direct_release_last_owned_value(spare) };
+            let fourth = make("xy");
+            assert_eq!(bytes(fourth), b"xy");
+            assert_eq!(type_name(fourth).as_deref(), Some(name.as_str()));
+            unsafe { super::aura_direct_release_last_owned_value(fourth) };
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn a_spare_list_is_taken_by_its_shape_or_by_its_name_and_element_type() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let list_of = |element: &str| {
+                super::canonical_runtime_type_name(&Type::Named(
+                    "list".to_string(),
+                    vec![Type::named(element)],
+                ))
+            };
+            let (ints, bytes) = (list_of("int64"), list_of("uint8"));
+            let int_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let byte_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let empty_ints =
+                || super::aura_direct_vec_empty_tagged(&int_cell, ints.as_ptr(), ints.len());
+            let empty_bytes =
+                || super::aura_direct_vec_empty_tagged(&byte_cell, bytes.as_ptr(), bytes.len());
+            let shape =
+                |list: *mut OpaqueValue| unsafe { &*list }.shape_tag.load(Ordering::Relaxed);
+            let int64 = super::DirectScalarKind::Int64 as i64;
+
+            // A write that may change the shape clears it, so the spare
+            // is taken by its name and element type. An append keeps it.
+            let first = empty_ints();
+            super::aura_direct_vec_push_scalar(first, 1, int64);
+            assert!(!shape(first).is_null());
+            super::with_vector_mut(first, |vector| {
+                let _ = vector.elements.try_reserve(8);
+            });
+            assert!(shape(first).is_null());
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            let second = empty_ints();
+            assert_eq!(second, first);
+            // Taken, it has the tag's shape, and is taken by that next.
+            let tag = shape(second);
+            assert_eq!(
+                tag.cast::<std::ffi::c_void>(),
+                int_cell.load(Ordering::Relaxed)
+            );
+            unsafe { super::aura_direct_release_last_owned_value(second) };
+            assert_eq!(shape(second), tag);
+            let third = empty_ints();
+            assert_eq!(third, first);
+            assert_eq!(super::aura_direct_vec_len(third), 0);
+            // A list of another type takes neither way.
+            unsafe { super::aura_direct_release_last_owned_value(third) };
+            let other = empty_bytes();
+            assert_ne!(other, first);
+            assert_eq!(super::SPARE_LIST.with(|spare| spare.0.get()), first);
+            unsafe { super::aura_direct_release_last_owned_value(other) };
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
 fn str_bytes_extend_a_byte_list_from_their_words() {
     use super::DirectListAccess;
     let bytes = |list: *mut OpaqueValue| -> Vec<u8> {

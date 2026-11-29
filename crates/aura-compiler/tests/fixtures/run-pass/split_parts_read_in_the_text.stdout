@@ -22,6 +22,9 @@ bbnbnb
 kept
 4 0 2
 1107
+É X É
+100 7 100
 list index `5` is out of bounds for length `2`
 list index `9` is out of bounds for length `2`
+list index `4` is out of bounds for length `2`
 list index `1` is out of bounds for length `1`

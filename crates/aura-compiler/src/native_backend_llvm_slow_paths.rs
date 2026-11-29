@@ -67,6 +67,7 @@ impl FunctionIr {
         }
         // Nothing branches to the entry, so every target is a member.
         let members = members.to_vec();
+        self.cool_frame_continuations(entry);
         // A frame record's push is cold but runs on the first call of every
         // run that needs it, so it rejoins where it is.
         let frame_block = |ir: &Self, block: u32| {
@@ -319,6 +320,34 @@ impl FunctionIr {
             }
         }
         false
+    }
+
+    /// Marks cold the half of a cold block that goes on after its deferred
+    /// frame's push, when no loop holds it. The push splits the block, and
+    /// the half with the call is as cold as the block was, so the slow way
+    /// leaves the copy where that half rejoins warm code, not before its
+    /// call. Inside a loop the half stays as it is: there a way that
+    /// leaves the copy draws the first body into the loop, which costs
+    /// the loop more than the words read again.
+    fn cool_frame_continuations(&mut self, entry: u32) {
+        if self.frame_continuations.is_empty() {
+            return;
+        }
+        self.rebuild_predecessors();
+        let idom = self.dominators(entry);
+        let mut looped = HashSet::new();
+        for block in idom.keys() {
+            for header in self.terminator_targets(*block) {
+                if dominates(&idom, header, *block) {
+                    looped.extend(self.loop_blocks(header, *block));
+                }
+            }
+        }
+        for block in self.frame_continuations.clone() {
+            if !looped.contains(&block) {
+                self.blocks[block as usize].cold = true;
+            }
+        }
     }
 
     /// The variables `block` sets.

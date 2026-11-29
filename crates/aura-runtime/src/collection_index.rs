@@ -1287,6 +1287,14 @@ impl<T> IndexedEntries<T> {
         }
     }
 
+    /// Whether these are the entries of an object in a parsed JSON
+    /// document's tape. Every handle shares that storage and none writes
+    /// it: a write first takes eager storage of its own. So an entry of
+    /// it, once read as a value, stays where it is while a handle lives.
+    pub fn is_tape_backed(&self) -> bool {
+        matches!(self.storage, Storage::Lazy(_))
+    }
+
     /// The address of the storage, which clones share until a write.
     pub fn as_ptr(&self) -> *const T {
         if let Storage::Union(union) = &self.storage {

@@ -1212,6 +1212,96 @@ fn dict_lookups_read_a_parsed_objects_entries_in_its_tape() {
 }
 
 #[test]
+fn a_parsed_objects_entries_lend_their_tape_values_though_handles_share_them() {
+    use crate::native_runtime::{
+        aura_direct_end_shadow, aura_direct_map_next_slot, aura_direct_map_shadow_at,
+        aura_direct_retain_value, SHADOW_REFERENCE,
+    };
+    run_lightweight_root_task(|| {
+        with_direct_task_runtime_scope(|| {
+            let tape = crate::json_tape::JsonTape::parse(r#"{"a": 1, "b": "x", "c": [2]}"#, 8, 100)
+                .expect("parses");
+            let node = crate::json_tape::JsonNode::root(tape.clone());
+            let Some(fields @ Value::Map(_)) = node.payload() else {
+                panic!("a dict");
+            };
+            // Another handle to the same entries, as a copy of the dict
+            // or of the document holds.
+            let other = fields.clone();
+            let map = boxed_value(fields);
+            let entries_of = |value: &Value| match value {
+                Value::Map(map) => (map.entries.is_tape_backed(), map.entries.is_shared()),
+                _ => panic!("a dict"),
+            };
+            assert_eq!(entries_of(&unsafe { value_ref(map) }), (true, true));
+            let names = ["Int", "String", "Array"];
+            let walk = |ended: &dyn Fn(*mut crate::native_runtime::OpaqueValue)| {
+                let mut slot = 0;
+                let mut seen = Vec::new();
+                loop {
+                    let next = aura_direct_map_next_slot(map, slot);
+                    if next < 0 {
+                        break;
+                    }
+                    let shadow = aura_direct_map_shadow_at(map, next);
+                    // The box reads the entry where the entries keep it.
+                    assert_eq!(
+                        unsafe { &*shadow }.ref_count.load(Ordering::Acquire),
+                        SHADOW_REFERENCE + 1
+                    );
+                    match unsafe { value_ref(shadow) } {
+                        Value::EnumVariant(variant) => {
+                            assert!(matches!(variant.payloads, VariantPayloads::Json(_)));
+                            seen.push(variant.variant_name.as_str().to_string());
+                        }
+                        other => panic!("a variant, not {other:?}"),
+                    }
+                    ended(shadow);
+                    slot = next + 1;
+                }
+                assert_eq!(seen, names);
+            };
+            // The first walk makes the entries values, each a reference
+            // to the tape. A loan that ends with no other holder gives the
+            // bytes back unread: the tape's count is what it was.
+            assert_eq!(aura_direct_map_next_slot(map, 0), 0);
+            let count = std::sync::Arc::strong_count(&tape);
+            walk(&|shadow| unsafe { aura_direct_end_shadow(shadow) });
+            assert_eq!(std::sync::Arc::strong_count(&tape), count);
+            // A holder that kept the box gets a copy of its own, which
+            // holds the tape until it is released.
+            let kept = std::cell::RefCell::new(Vec::new());
+            walk(&|shadow| unsafe {
+                aura_direct_retain_value(shadow);
+                aura_direct_end_shadow(shadow);
+                assert_eq!((*shadow).ref_count.load(Ordering::Acquire), 1);
+                kept.borrow_mut().push(shadow);
+            });
+            assert_eq!(std::sync::Arc::strong_count(&tape), count + 3);
+            // The other handle goes, and a write through a third takes
+            // storage of its own; the loans read on as before.
+            drop(other);
+            let mut written = match unsafe { value_ref(map) } {
+                written @ Value::Map(_) => written,
+                _ => panic!("a dict"),
+            };
+            if let Value::Map(written) = &mut written {
+                written.entries.clear();
+            }
+            walk(&|shadow| unsafe { aura_direct_end_shadow(shadow) });
+            drop(written);
+            for boxed in kept.into_inner() {
+                unsafe { aura_direct_release_value(boxed) };
+            }
+            assert_eq!(std::sync::Arc::strong_count(&tape), count);
+            unsafe { aura_direct_release_value(map) };
+            Ok(Value::Unit)
+        })
+    })
+    .expect("the loans run");
+}
+
+#[test]
 fn scalar_entry_loans_read_a_parsed_objects_nodes_where_they_lie() {
     use crate::native_runtime::{aura_direct_json_as_scalar, aura_direct_map_get_scalar_lent};
     run_lightweight_root_task(|| {

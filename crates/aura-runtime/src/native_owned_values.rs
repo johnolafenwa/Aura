@@ -142,7 +142,9 @@ impl DirectOwnedValues {
     /// # Safety
     ///
     /// As for [`DirectOwnedValues::add`], and `value` is new.
-    #[inline]
+    // Inlined into each function that makes a box: the link is a few
+    // stores, fewer than the call's own cost.
+    #[inline(always)]
     pub(super) unsafe fn add_new(
         &mut self,
         owner: *mut DirectFrameStack,

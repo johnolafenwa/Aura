@@ -2072,6 +2072,10 @@ fn a_split_read_at_known_positions_finds_its_parts_in_the_text() {
         "aura_fn_kept",
         "aura_fn_short",
         "aura_view_aura_fn_short",
+        // Parts handed to calls made for their effect.
+        "aura_fn_noted",
+        "aura_view_aura_fn_noted",
+        "aura_fn_noted_short",
     ] {
         assert!(calls(name, "aura_direct_string_split_part_words"), "{name}");
         for list in [

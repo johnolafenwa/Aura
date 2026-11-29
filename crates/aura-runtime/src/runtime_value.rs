@@ -9511,6 +9511,10 @@ fn poll_blocking_io_result<T>(
         if yield_now_current_lightweight_task().is_none() {
             std::hint::spin_loop();
         }
+        // The pool's thread makes the result, so it is offered this
+        // thread's processor between checks: where the two share one, a
+        // check that only spins keeps the result from being made.
+        std::thread::yield_now();
     }
 }
 

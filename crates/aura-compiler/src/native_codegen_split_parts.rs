@@ -104,7 +104,12 @@ fn stays_in_window(instruction: &Instruction) -> bool {
             value,
             Rvalue::Try { .. } | Rvalue::Closure { .. } | Rvalue::StartTask { .. }
         ),
-        Instruction::Release { .. }
+        // A result that is read and dropped, as the unit of a call made
+        // for its effect is: the call before it stayed in the window.
+        Instruction::Eval {
+            value: Operand::Place(_),
+        }
+        | Instruction::Release { .. }
         | Instruction::BeginElementLoan { .. }
         | Instruction::EndLoan { .. }
         | Instruction::Lend { .. }

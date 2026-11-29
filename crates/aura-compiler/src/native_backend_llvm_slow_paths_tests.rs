@@ -690,3 +690,153 @@ fn a_call_of_a_function_of_the_module_may_be_inlined_so_the_word_is_read_again()
     assert!(body(&module, function).slow_copy_insts > 0);
     lowered(&module);
 }
+
+#[test]
+fn a_slow_way_that_pushes_a_deferred_frame_leaves_the_copy_after_its_call() {
+    // The cold way calls `slow`, and the deferred frame's record is pushed
+    // before the call, which splits the cold block in two. The half with
+    // the call is as cold as the block was, so the way leaves the copy
+    // once the call returns: both bodies' calls go on to one join, the
+    // first body's, and the copy's join is reached only by the warm way.
+    let mut module = LlvmModule::for_host().expect("the host should have an LLVM target");
+    let enter = module
+        .declare_function(
+            "enter",
+            Linkage::Import,
+            &signature(&[types::I64], &[types::I64]),
+        )
+        .expect("the import should declare");
+    let function = define(&mut module, "framed", true, move |builder, slow| {
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        let fast = builder.create_block();
+        let cold = builder.create_block();
+        let join = builder.create_block();
+        builder.switch_to_block(entry);
+        builder.seal_block(entry);
+        let input = builder.block_params(entry)[0];
+        let framed = Var(0);
+        builder.declare_var(framed, types::I64);
+        let zero = builder.iconst(types::I64, 0);
+        builder.def_var(framed, zero);
+        let enter = builder.import_function(enter);
+        builder.defer_frame(framed, input, enter, &[]);
+        let word = builder.load(types::I64, access(), input, 0);
+        builder.set_cold_block(cold);
+        builder.brif(word, fast, &[], cold, &[]);
+        builder.switch_to_block(fast);
+        builder.seal_block(fast);
+        builder.jump(join, &[]);
+        builder.switch_to_block(cold);
+        builder.seal_block(cold);
+        let callee = builder.import_function(slow);
+        builder.call(callee, &[input]);
+        builder.jump(join, &[]);
+        builder.switch_to_block(join);
+        builder.seal_block(join);
+        let again = builder.load(types::I64, access(), input, 0);
+        builder.return_(&[again]);
+    });
+    let ir = body(&module, function);
+    assert!(ir.slow_copy_insts > 0, "{}", ir.display());
+    let calls_slow = |inst: &u32| {
+        matches!(
+            &ir.insts[*inst as usize].op,
+            Op::Call(callee, _)
+                if module.functions[ir.func_refs[callee.0 as usize].0 as usize].name == "slow"
+        )
+    };
+    let joins = ir
+        .blocks
+        .iter()
+        .filter(|block| block.insts.iter().any(calls_slow))
+        .map(|block| {
+            let last = block.insts.last().expect("the block ends in a jump");
+            match &ir.insts[*last as usize].op {
+                Op::Jump(target, _) => target.0,
+                other => panic!("the call's block ends in {other:?}"),
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(joins.len(), 2, "{}", ir.display());
+    assert_eq!(joins[0], joins[1], "{}", ir.display());
+    lowered(&module);
+}
+
+#[test]
+fn a_slow_way_that_pushes_a_deferred_frame_in_a_loop_rejoins_where_it_is() {
+    // The same cold way inside a loop: the half of its block after the
+    // push stays as it was, so the way that pushes the record goes on in
+    // the copy, to the copy's join.
+    let mut module = LlvmModule::for_host().expect("the host should have an LLVM target");
+    let enter = module
+        .declare_function(
+            "enter",
+            Linkage::Import,
+            &signature(&[types::I64], &[types::I64]),
+        )
+        .expect("the import should declare");
+    let function = define(&mut module, "framed_loop", true, move |builder, slow| {
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        let header = builder.create_block();
+        let fast = builder.create_block();
+        let cold = builder.create_block();
+        let join = builder.create_block();
+        let done = builder.create_block();
+        builder.switch_to_block(entry);
+        builder.seal_block(entry);
+        let input = builder.block_params(entry)[0];
+        let framed = Var(0);
+        builder.declare_var(framed, types::I64);
+        let zero = builder.iconst(types::I64, 0);
+        builder.def_var(framed, zero);
+        let enter = builder.import_function(enter);
+        builder.defer_frame(framed, input, enter, &[]);
+        builder.jump(header, &[]);
+        builder.switch_to_block(header);
+        let word = builder.load(types::I64, access(), input, 0);
+        builder.set_cold_block(cold);
+        builder.brif(word, fast, &[], cold, &[]);
+        builder.switch_to_block(fast);
+        builder.seal_block(fast);
+        builder.jump(join, &[]);
+        builder.switch_to_block(cold);
+        builder.seal_block(cold);
+        let callee = builder.import_function(slow);
+        builder.call(callee, &[input]);
+        builder.jump(join, &[]);
+        builder.switch_to_block(join);
+        builder.seal_block(join);
+        let again = builder.load(types::I64, access(), input, 0);
+        builder.brif(again, header, &[], done, &[]);
+        builder.seal_block(header);
+        builder.switch_to_block(done);
+        builder.seal_block(done);
+        builder.return_(&[again]);
+    });
+    let ir = body(&module, function);
+    assert!(ir.slow_copy_insts > 0, "{}", ir.display());
+    let calls_slow = |inst: &u32| {
+        matches!(
+            &ir.insts[*inst as usize].op,
+            Op::Call(callee, _)
+                if module.functions[ir.func_refs[callee.0 as usize].0 as usize].name == "slow"
+        )
+    };
+    let joins = ir
+        .blocks
+        .iter()
+        .filter(|block| block.insts.iter().any(calls_slow))
+        .map(|block| {
+            let last = block.insts.last().expect("the block ends in a jump");
+            match &ir.insts[*last as usize].op {
+                Op::Jump(target, _) => target.0,
+                other => panic!("the call's block ends in {other:?}"),
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(joins.len(), 2, "{}", ir.display());
+    assert_ne!(joins[0], joins[1], "{}", ir.display());
+    lowered(&module);
+}
