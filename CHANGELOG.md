@@ -7,6 +7,37 @@ in this file.
 
 ## Unreleased
 
+## VS Code extension 0.18.0 — 2026-11-29
+
+- Bundles language server 0.18.0. The semantic interface version stays 20.
+- The grammar highlights `const`, typed `asm` blocks and their clauses,
+  `impl Trait for Class by field`, packed and aligned C records with
+  bit-fields, and the machine type modifiers.
+- Suites that a `build` condition leaves out of the current target are
+  dimmed. Hover and go to definition still work on the declarations in them.
+- **Aura: Freestanding** (`aura.freestanding`) and
+  **Aura: Freestanding Target** (`aura.freestandingTarget`) check, navigate
+  and verify kernel or firmware code in the freestanding profile. Hosted
+  checking stays the default.
+- A saved change to `Aura.toml` refreshes open documents.
+
+## 0.18.0 — 2026-11-29 (technical preview)
+
+Aura 0.18.0 evaluates code at compile time and selects code by target,
+adds class items (delegation to a field, property setters, `__drop__` and
+method decorators), C record layout control and bit-level integer
+operations, and gives freestanding builds typed assembly and a heap with
+`str`, lists, unions and dictionaries. `aura verify` models much more of
+the language, can cross-check its proofs with a second solver, and stops a
+solver that ignores its time limit. Tensors gain `float16` and attention
+that reads heads in place on CUDA, and the Metal device runs the newer
+operations. Packages, the network stack, the parsers and the proof cache
+are hardened against hostile input. Compiled programs run faster across
+the board: the 34 cross-language
+programs take 9.6 seconds against 15.5 with 0.17.0, run half the
+instructions, and the median program takes 1.5 times Rust's time against
+2.7.
+
 - `aura verify` decides more checks in time: with Z3, a check still open
   after one second is asked again in two fresh solvers, as a problem on its
   own and in a scope, and the first decisive answer wins. On the run-pass
