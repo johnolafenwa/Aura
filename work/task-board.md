@@ -2,16 +2,14 @@
 
 Last updated: 2026-11-29
 
-## Release 0.18.0-preview (in progress)
+## Release 0.18.0-preview (complete)
 
 - Target: John's 2026-11-29 request to release what has landed on
   `main`. Details are in `2026-11-29-v0.18.0-preview-release.md`.
-- Done: the release pull request holds the version sweep, the changelog
-  sections and the measurements against the published 0.17.0 archive,
-  cut from `main` at `87d88d77`.
-- Next: merge the release pull request on a green run, push the
-  `v0.18.0-preview` tag from John's checkout after he approves it, and
-  check the Release run, the extension and the Linux archive.
+- Done: PR #349 merged as `c97052ba`, tag `v0.18.0-preview` pushed on
+  2026-11-29, Release run `46297879184` green, archives, target packs and
+  extension 0.18.0 published. The packages are built and attached; their
+  publish pushes wait on secrets.
 
 ## Rust speed (in progress)
 
