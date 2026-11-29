@@ -666,10 +666,10 @@ struct Large<T> {
 /// [`Large::cursor`]: a word any thread may overwrite, since a wrong hint
 /// costs one compare and a stale one is never trusted without one.
 ///
-/// The second word says whether the last integer lookup that hashed found
-/// its key in the few slots after the one before it, which is what a walk
-/// in insertion order looks like. [`Large::lookup_i64`] tries the hint
-/// only then, so a dict read at keys in any order pays one test for it.
+/// The second word says whether the last lookup that hashed found its key
+/// in the few slots after the one before it, which is what a walk in
+/// insertion order looks like. A lookup tries the hint only then, so a
+/// dict read at keys in any order pays one test for it.
 #[derive(Debug, Default)]
 struct LookupCursor(
     std::sync::atomic::AtomicUsize,
@@ -696,13 +696,13 @@ impl LookupCursor {
         self.0.store(slot, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Whether integer lookups are finding their keys in slot order.
+    /// Whether lookups are finding their keys in slot order.
     #[inline(always)]
     fn walking(&self) -> bool {
         self.1.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Remembers `slot`, which a hashed integer lookup found, and whether
+    /// Remembers `slot`, which a hashed lookup found, and whether
     /// it lies in the slots the hint would have tried.
     #[inline(always)]
     fn set_hashed(&self, slot: usize) {
@@ -756,19 +756,23 @@ impl<T: Keyed> Large<T> {
         hash: impl FnOnce() -> u64,
         matches: impl Fn(&Value) -> bool,
     ) -> Option<usize> {
-        let start = self.cursor.get().wrapping_add(1);
-        for slot in start..self.slots.len().min(start.saturating_add(3)) {
-            if let Some(entry) = &self.slots[slot] {
-                if matches(entry.key()) {
-                    self.cursor.set(slot);
-                    return Some(slot);
+        // As in `lookup_i64`, the hint is tried only while the keys come in
+        // slot order.
+        if self.cursor.walking() {
+            let start = self.cursor.get().wrapping_add(1);
+            for slot in start..self.slots.len().min(start.saturating_add(CURSOR_REACH)) {
+                if let Some(entry) = &self.slots[slot] {
+                    if matches(entry.key()) {
+                        self.cursor.set(slot);
+                        return Some(slot);
+                    }
+                    break;
                 }
-                break;
             }
         }
         let found = self.find_hashed(hash(), |_, entry| matches(entry.key()));
         if let Some(slot) = found {
-            self.cursor.set(slot);
+            self.cursor.set_hashed(slot);
         }
         found
     }
