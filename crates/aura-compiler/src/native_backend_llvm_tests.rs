@@ -1714,11 +1714,13 @@ fn proved_integer_operations_tell_llvm_they_do_not_wrap() {
 /// A loop over `count` that adds the select of `flag` between 7 and the
 /// loaded word at `address` into a variable, entered through a block that
 /// tests `flag`. With `escape`, the block after the loop uses a value the
-/// loop defines. The flag says whether the loop got its copy.
+/// loop defines. With `passes`, the copy is to be unrolled that many
+/// times. The flag says whether the loop got its copy.
 fn define_versioned_loop(
     module: &mut LlvmModule,
     name: &str,
     escape: bool,
+    passes: Option<u32>,
 ) -> std::rc::Rc<std::cell::Cell<bool>> {
     let sig = signature(
         CallConv::C,
@@ -1770,6 +1772,9 @@ fn define_versioned_loop(
             builder.use_var(total)
         };
         builder.return_(&[returned]);
+        if let Some(passes) = passes {
+            builder.unroll_next_copy(passes);
+        }
         result.set(builder.version_blocks(
             &[header, body],
             &[(select, None)],
@@ -1782,9 +1787,11 @@ fn define_versioned_loop(
 #[test]
 fn versioned_blocks_get_a_copy_that_keeps_the_true_side_of_their_selects() {
     let mut module = module();
-    let copied = define_versioned_loop(&mut module, "versioned", false);
+    let copied = define_versioned_loop(&mut module, "versioned", false, None);
     let ir = ir(&module);
     assert!(copied.get(), "{ir}");
+    // Nothing asked for the copy to be unrolled.
+    assert!(!ir.contains("llvm.loop"), "{ir}");
     // The entry tests the flag, that it equals 1, and that the count
     // equals 3 before it picks a copy.
     assert_eq!(ir.matches("icmp eq i64").count(), 2, "{ir}");
@@ -1798,6 +1805,35 @@ fn versioned_blocks_get_a_copy_that_keeps_the_true_side_of_their_selects() {
         ir.contains("!{!\"branch_weights\", i32 2000, i32 1}"),
         "{ir}"
     );
+}
+
+#[test]
+fn a_copy_to_unroll_names_its_count_on_its_back_edge_alone() {
+    let mut module = module();
+    let copied = define_versioned_loop(&mut module, "unrolled", false, Some(8));
+    let ir = ir(&module);
+    assert!(copied.get(), "{ir}");
+    // The copy's back edge carries the loop's own node with the count,
+    // and the original loop, which runs when the checks fail, none.
+    assert_eq!(ir.matches(", !llvm.loop !").count(), 1, "{ir}");
+    assert_eq!(
+        ir.matches("!{!\"llvm.loop.unroll.count\", i32 8}").count(),
+        1,
+        "{ir}"
+    );
+    let node = ir
+        .lines()
+        .find(|line| line.contains(" = distinct !{!") && line.contains(", !"))
+        .unwrap_or_else(|| panic!("the loop should have a node of its own:\n{ir}"));
+    let name = node.split(' ').next().unwrap_or_default();
+    assert!(node.contains(&format!("distinct !{{{name}, ")), "{node}");
+    // A request holds for the next copy only, and one that is not made
+    // unrolls nothing.
+    let mut module = self::module();
+    let copied = define_versioned_loop(&mut module, "escaping", true, Some(8));
+    let ir = self::ir(&module);
+    assert!(!copied.get(), "{ir}");
+    assert!(!ir.contains("llvm.loop"), "{ir}");
 }
 
 #[test]
@@ -2056,6 +2092,7 @@ fn a_loop_copied_before_the_loop_around_it_has_each_version_in_each_copy() {
             let returned = builder.use_var(total);
             builder.return_(&[returned]);
 
+            builder.unroll_next_copy(4);
             let inner_copied = builder.version_blocks(
                 &[inner, inner_body],
                 &[(own, None)],
@@ -2085,6 +2122,15 @@ fn a_loop_copied_before_the_loop_around_it_has_each_version_in_each_copy() {
     assert_eq!(ir.matches(", 9\n").count(), 3, "{ir}");
     assert_eq!(ir.matches(", 7\n").count(), 2, "{ir}");
     assert_eq!(ir.matches(", 5\n").count(), 2, "{ir}");
+    // The inner loop's own copy is unrolled, in each copy of the outer
+    // loop too, as three loops with a node each. The outer loop is not.
+    assert_eq!(ir.matches(", !llvm.loop !").count(), 3, "{ir}");
+    assert_eq!(ir.matches(" = distinct !{!").count(), 3, "{ir}");
+    assert_eq!(
+        ir.matches("!{!\"llvm.loop.unroll.count\", i32 4}").count(),
+        1,
+        "{ir}"
+    );
 }
 
 #[test]
@@ -2406,7 +2452,7 @@ fn square_roots_are_the_llvm_intrinsic() {
 #[test]
 fn blocks_whose_values_are_used_after_them_keep_one_copy_and_the_false_side() {
     let mut module = module();
-    let copied = define_versioned_loop(&mut module, "escaping", true);
+    let copied = define_versioned_loop(&mut module, "escaping", true, None);
     let ir = ir(&module);
     assert!(!copied.get(), "{ir}");
     assert!(!ir.contains("select"), "{ir}");

@@ -1144,6 +1144,53 @@ pub(super) enum ViewWord {
     Room,
 }
 
+/// The most passes of a loop that is unrolled.
+pub(super) const FEW_PASSES: i64 = 8;
+
+/// The most MIR instructions in a loop that is unrolled.
+const FEW_INSTRUCTIONS: usize = 128;
+
+/// The locals that decide whether the loop of `region` is unrolled, when
+/// the loop is small and each block it is entered at tests a counter of
+/// `proof` that the loop only steps up to a bound it does not change, and
+/// leaves the loop once the counter reaches the bound. The locals are
+/// each such counter and each bound that is not a constant. When each
+/// holds a constant from 0 to `FEW_PASSES` where the loop is entered (see
+/// `view_qualifies`), the loop, like `for i in range(5)` over a few
+/// parallel lists, runs at most that many times, and unrolled its
+/// indexes are constants.
+pub(super) fn few_passes(
+    function: &MirFunction,
+    region: &ListSnapshotRegion,
+    proof: &super::range_loops::RangeProof,
+) -> Option<Vec<String>> {
+    use super::range_loops::RangeBound;
+    let size = function
+        .blocks
+        .iter()
+        .filter(|block| region.blocks.contains(&block.label))
+        .map(|block| block.instructions.len())
+        .sum::<usize>();
+    if size > FEW_INSTRUCTIONS {
+        return None;
+    }
+    let mut entered = Vec::new();
+    for (_, header) in &region.entries {
+        let counted = proof
+            .counted
+            .iter()
+            .find(|counted| &counted.header == header && !region.blocks.contains(&counted.done))?;
+        match &counted.bound {
+            RangeBound::Int(count) if (0..=FEW_PASSES).contains(count) => {}
+            RangeBound::Int(_) => return None,
+            RangeBound::Place(place) => entered.push(place.clone()),
+        }
+        entered.push(counted.counter.clone());
+    }
+    // A loop with no entry of its own, a method's body, names none.
+    (!entered.is_empty()).then_some(entered)
+}
+
 /// A loop that reads the view of a list once, with the variables that hold
 /// the view's words inside it.
 #[derive(Clone, Debug)]
@@ -1193,6 +1240,10 @@ pub(super) struct ListSnapshot {
     /// Set when the list is a field of an instance: the variable that
     /// holds the field's box inside the loop.
     pub(super) field_box: Option<Var>,
+    /// The locals that must hold a small constant where the loop is
+    /// entered for its copy to be unrolled, when the loop is small and
+    /// counted (see `few_passes`).
+    pub(super) unroll: Option<Vec<String>>,
 }
 
 /// The layout of an `Array` a loop reads once (ADR-0091). The loop's copy
@@ -1926,6 +1977,20 @@ impl FunctionCompiler<'_> {
         let counted = snapshot.range.iter().flat_map(|proof| &proof.guards);
         let tested = snapshot.bounded.iter().flat_map(|proof| &proof.guards);
         {
+            // A counter or a bound that is not a small constant here may
+            // let the loop run many times. The checks of the loop's first
+            // list see the constant; those of the next ones follow a
+            // branch.
+            for place in snapshot.unroll.iter().flatten() {
+                let value = self.range_word(place)?;
+                let constant = self.builder.integer_constant(value);
+                let few = constant.is_some_and(|count| (0..=FEW_PASSES).contains(&count));
+                let seen = self
+                    .entry_bounds
+                    .entry((snapshot.ok, place.clone()))
+                    .or_insert(few);
+                *seen &= few;
+            }
             for guard in counted.chain(tested) {
                 use super::range_loops::{RangeBound, RangeGuard};
                 if let (RangeGuard::Within { bound, distance }, Some(carried_reach)) =
@@ -2229,6 +2294,31 @@ impl FunctionCompiler<'_> {
         }
     }
 
+    /// Whether the loop of `group` runs a known, small number of times:
+    /// it is small and counted for each list a counter indexes (see
+    /// `few_passes`), and each counter and bound held a small constant at
+    /// every entry, as the checks of one of the lists saw it.
+    fn few_passes_in(&self, group: &[usize]) -> bool {
+        let mut counted = group
+            .iter()
+            .map(|member| &self.list_snapshots[*member])
+            .filter(|snapshot| snapshot.range.is_some())
+            .peekable();
+        let few = |place: &String| {
+            group.iter().any(|member| {
+                let seen = (self.list_snapshots[*member].ok, place.clone());
+                self.entry_bounds.get(&seen) == Some(&true)
+            })
+        };
+        counted.peek().is_some()
+            && counted.all(|snapshot| {
+                snapshot
+                    .unroll
+                    .as_ref()
+                    .is_some_and(|bounds| bounds.iter().all(few))
+            })
+    }
+
     /// Gives each loop that reads a view once its copy for while the view
     /// qualifies. Loops inside others come first, so the copy of a loop
     /// around them, or across them, holds each of their versions.
@@ -2307,6 +2397,7 @@ impl FunctionCompiler<'_> {
             if selects.is_empty() {
                 continue;
             }
+            let unroll = self.few_passes_in(&group);
             if !self.list_snapshots[index].scalar_entries.is_empty() {
                 let scalar_selects = group
                     .iter()
@@ -2324,8 +2415,14 @@ impl FunctionCompiler<'_> {
                     .iter()
                     .map(|(pad, flag)| (*pad, *flag, Vec::new()))
                     .collect::<Vec<_>>();
+                if unroll {
+                    self.builder.unroll_next_copy(FEW_PASSES as u32);
+                }
                 self.builder
                     .version_blocks(&blocks, &scalar_selects, &scalar_entries);
+            }
+            if unroll {
+                self.builder.unroll_next_copy(FEW_PASSES as u32);
             }
             self.builder.version_blocks(&blocks, &selects, &entries);
             self.builder.seal_versions();

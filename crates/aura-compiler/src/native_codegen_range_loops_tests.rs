@@ -457,3 +457,121 @@ fn an_inner_start_nothing_bounds_is_not_a_counter() {
     assert!(!found.is_empty());
     assert!(found.iter().all(|(_, proof)| proof.is_none()), "{found:?}");
 }
+
+/// What decides whether the loop of `list` in `name` is unrolled (see
+/// `few_passes`), by the entry of the loop.
+fn unrolled(source: &str, name: &str, list: &str) -> Option<Vec<String>> {
+    let function = lower_source_to_mir(source)
+        .expect("the source should lower")
+        .functions
+        .into_iter()
+        .find(|function| function.name == name)
+        .expect("the function should exist");
+    let int64 = Type::named("int64");
+    let is_index = |place: &str| {
+        function
+            .local_types
+            .iter()
+            .any(|local| local.name == place && local.ty == int64)
+            || function
+                .params
+                .iter()
+                .any(|param| param.name == place && param.ty == int64)
+    };
+    let region = list_snapshot_regions(&function, |_| true, |_| false)
+        .into_iter()
+        .find(|region| region.list == list)
+        .expect("the list should have a loop");
+    let proof = range_proof(&function, &region, is_index)?;
+    super::super::list_snapshots::few_passes(&function, &region, &proof)
+}
+
+const SHORT_LOOPS: &str = r#"
+def to_five(xs: mut list[int64]):
+    mut i: int64 = 0
+    while i < 5:
+        xs[i] += 1
+        i += 1
+
+def to_nine(xs: mut list[int64]):
+    mut i: int64 = 0
+    while i < 9:
+        xs[i] += 1
+        i += 1
+
+def main():
+    mut xs = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    to_five(xs)
+    to_nine(xs)
+    print(xs)
+"#;
+
+#[test]
+fn a_proof_lists_the_counters_that_only_step_up_to_a_fixed_bound() {
+    // The outer counter of `pairs`. The inner one starts beside it and
+    // stops at a bound the outer loop sets, so it is not listed.
+    let xs = proof("pairs", "xs");
+    assert_eq!(xs.counted.len(), 1, "{xs:?}");
+    assert_eq!(xs.counted[0].header, "pairs_for_iter_0");
+    assert_eq!(xs.counted[0].done, "pairs_for_end_2");
+    assert!(
+        matches!(xs.counted[0].bound, RangeBound::Place(_)),
+        "{xs:?}"
+    );
+    // Both tests of `two_tests` bound the counter.
+    let both = proof("two_tests", "xs");
+    let bounds = both
+        .counted
+        .iter()
+        .map(|counted| (counted.counter.as_str(), &counted.bound))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        bounds,
+        vec![
+            ("i", &RangeBound::Place("n".to_string())),
+            ("i", &RangeBound::Place("m".to_string()))
+        ]
+    );
+    // Three deep, only the outermost counter starts from a constant.
+    let chained = proof("chained", "xs");
+    assert_eq!(chained.counted.len(), 1, "{chained:?}");
+    assert_eq!(chained.counted[0].header, "chained_for_iter_0");
+}
+
+#[test]
+fn a_small_loop_entered_at_a_counters_test_may_be_unrolled() {
+    // The loop's entry tests the outer counter against the stop of its
+    // `range`, and both must be small constants there.
+    let found = unrolled(SOURCE, "pairs", "xs").expect("`pairs` counts its outer loop");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(unrolled(SOURCE, "pairs", "ms"), Some(found));
+    // A bound that is a parameter is asked for too, and is no constant
+    // when the loop is entered.
+    let asked = Some(vec!["n".to_string(), "i".to_string()]);
+    assert_eq!(unrolled(SOURCE, "counted", "xs"), asked);
+    // A literal bound asks for the counter alone, up to eight passes.
+    assert_eq!(
+        unrolled(SHORT_LOOPS, "to_five", "xs"),
+        Some(vec!["i".to_string()])
+    );
+    assert_eq!(unrolled(SHORT_LOOPS, "to_nine", "xs"), None);
+}
+
+#[test]
+fn a_loop_that_is_large_or_entered_elsewhere_is_not_unrolled() {
+    // The counter starts from another local, so no counter is listed.
+    assert_eq!(unrolled(SOURCE, "pairs_from", "xs"), None);
+    // The loop is entered at a block that tests no counter.
+    assert_eq!(unrolled(SOURCE, "stepped", "xs"), None);
+    // No proof at all.
+    assert_eq!(unrolled(SOURCE, "backwards", "xs"), None);
+    // The same loop as `to_five` with a long body.
+    let mut source =
+        String::from("def long(xs: mut list[int64]):\n    mut i: int64 = 0\n    while i < 5:\n");
+    for step in 0..70 {
+        source.push_str(&format!("        xs[i] += {step}\n"));
+    }
+    source.push_str("        i += 1\n\ndef main():\n    mut xs = [1, 2, 3, 4, 5]\n");
+    source.push_str("    long(xs)\n    print(xs)\n");
+    assert_eq!(unrolled(&source, "long", "xs"), None);
+}

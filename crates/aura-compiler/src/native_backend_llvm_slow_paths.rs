@@ -146,6 +146,7 @@ impl FunctionIr {
                 sealed: true,
                 cold: original.cold,
                 versioned: original.versioned,
+                unrolled: original.unrolled,
                 in_layout: true,
                 version_decision: original.version_decision,
                 ..BlockIr::default()
@@ -515,7 +516,7 @@ impl FunctionIr {
 
     /// The immediate dominator of each block reachable from `entry`
     /// (Cooper, Harvey, and Kennedy's iteration). The entry is its own.
-    fn dominators(&self, entry: u32) -> HashMap<u32, u32> {
+    pub(super) fn dominators(&self, entry: u32) -> HashMap<u32, u32> {
         let order = self.reverse_postorder(entry);
         let position = order
             .iter()
@@ -705,7 +706,7 @@ enum Word {
 }
 
 /// Whether `block` lies under `def` in the dominator tree `idom`.
-fn dominates(idom: &HashMap<u32, u32>, def: u32, block: u32) -> bool {
+pub(super) fn dominates(idom: &HashMap<u32, u32>, def: u32, block: u32) -> bool {
     let mut current = block;
     loop {
         if current == def {

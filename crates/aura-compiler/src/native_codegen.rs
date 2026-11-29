@@ -3231,7 +3231,11 @@ impl<'a> NativeCodegen<'a> {
                 Some(_) => None,
                 None => list_snapshots::region_scalar_element(function, &region),
             };
+            let unroll = range
+                .as_ref()
+                .and_then(|proof| list_snapshots::few_passes(function, &region, proof));
             Some(list_snapshots::ListSnapshot {
+                unroll,
                 array,
                 range,
                 bounded,
@@ -3318,6 +3322,7 @@ impl<'a> NativeCodegen<'a> {
                 .copied();
             let scalar = list_snapshots::region_scalar_element(function, &region);
             list_snapshots.push(list_snapshots::ListSnapshot {
+                unroll: None,
                 array: None,
                 range: None,
                 bounded: None,
@@ -3589,6 +3594,7 @@ impl<'a> NativeCodegen<'a> {
             list_snapshots,
             spare_lists,
             snapshot_vals: HashMap::new(),
+            entry_bounds: HashMap::new(),
             current_snapshot_label: String::new(),
             current_snapshot_instruction: 0,
             pending_snapshot_pads: Vec::new(),
@@ -5110,6 +5116,11 @@ struct FunctionCompiler<'a> {
     /// The list boxes the block being compiled reads views of from its
     /// loops' variables, with the index of each one's snapshot.
     snapshot_vals: HashMap<Val, usize>,
+    /// Whether each bound a loop's unrolling depends on held a small
+    /// constant at every entry of the loop so far, by the variable of the
+    /// flag of the loop's list whose checks looked and the bound's local
+    /// (see `list_snapshots::few_passes`).
+    entry_bounds: HashMap<(Var, String), bool>,
     /// The MIR block being compiled.
     current_snapshot_label: String,
     /// The position in its block of the instruction being compiled.
