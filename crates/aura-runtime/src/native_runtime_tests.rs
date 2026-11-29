@@ -26828,6 +26828,37 @@ fn values_take_the_lock_only_once_shared() {
 }
 
 #[test]
+fn a_queue_is_read_under_its_lock_once_shared() {
+    let queue = boxed_value(Value::Channel(ChannelValue::new()));
+    let header = unsafe { &*queue };
+    let same = |read: Value| matches!(read, Value::Channel(_));
+    // Confined, frozen and shared queues all read as the queue itself.
+    assert!(matches!(
+        header.shared_read_access(),
+        super::DirectValueAccess::Confined
+    ));
+    assert!(same(unsafe { super::queue_value_ref(queue) }));
+    unsafe { super::share_direct_value(queue) };
+    {
+        let _read = header.shared_read_access();
+        let lock = header.shared_lock().unwrap();
+        assert!(lock.try_write().is_err());
+        assert!(lock.try_read().is_ok());
+    }
+    assert!(same(unsafe { super::queue_value_ref(queue) }));
+    assert!(header.shared_lock().unwrap().try_write().is_ok());
+    unsafe { release_value(queue) };
+    let frozen = boxed_value(Value::Channel(ChannelValue::new()));
+    unsafe { super::freeze_direct_value(frozen) };
+    assert!(matches!(
+        unsafe { &*frozen }.shared_read_access(),
+        super::DirectValueAccess::Confined
+    ));
+    assert!(same(unsafe { super::queue_value_ref(frozen) }));
+    unsafe { super::free_frozen_direct_value(frozen) };
+}
+
+#[test]
 fn the_access_of_a_locked_value_takes_its_lock_out_of_line() {
     // The frozen lock gives no access, for a read or a write alike.
     assert!(super::shared_value_access(&super::FROZEN_VALUE_LOCK, false).is_none());

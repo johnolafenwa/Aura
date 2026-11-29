@@ -2016,6 +2016,23 @@ impl OpaqueValue {
         }
     }
 
+    /// [`Self::access`] for reading a value that is nearly always shared
+    /// between tasks, such as a queue: the read lock is taken inline, where
+    /// [`shared_value_access`] would take it in a call.
+    #[inline(always)]
+    fn shared_read_access(&self) -> DirectValueAccess<'_> {
+        if self.list_capacity.load(Ordering::Relaxed) != 0 {
+            self.adopt_appended_elements();
+        }
+        match self.shared_lock() {
+            Some(lock) if !std::ptr::eq(lock, &FROZEN_VALUE_LOCK) => match lock.read() {
+                Ok(guard) => DirectValueAccess::SharedRead(guard),
+                Err(_) => runtime_error("direct runtime value lock was poisoned"),
+            },
+            _ => self.access_unlisted(false),
+        }
+    }
+
     /// [`Self::access_unlisted`], or `None` for a frozen value, for a
     /// writer that leaves a frozen value as it is.
     #[inline]
@@ -2814,10 +2831,16 @@ unsafe fn value_ref(ptr: *mut OpaqueValue) -> Value {
 unsafe fn queue_value_ref(ptr: *mut OpaqueValue) -> Value {
     #[cfg(test)]
     DIRECT_VALUE_CLONE_COUNT.with(|count| count.set(count.get() + 1));
-    with_value(ptr, |value| match value {
+    let header = match unsafe { ptr.as_ref() } {
+        Some(header) => header,
+        None => runtime_error("direct runtime received a null opaque value pointer"),
+    };
+    let _access = header.shared_read_access();
+    // SAFETY: as in `with_value`.
+    match unsafe { &*header.value.get() } {
         Value::Channel(channel) => Value::Channel(channel.clone()),
         other => other.clone(),
-    })
+    }
 }
 
 #[cfg(test)]
