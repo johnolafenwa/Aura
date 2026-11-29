@@ -19377,11 +19377,20 @@ fn small_callees_are_told_by_their_branches_and_not_by_block_order() {
     };
     // Branches that only go forward make no loop, wherever the blocks of
     // their sides lie.
-    for name in ["two_digits", "clamp", "Book.take", "depth"] {
+    for name in ["two_digits", "clamp", "Book.take"] {
         assert!(!super::has_cycle(function(name)), "{name}");
         assert!(super::small_leaf(function(name)), "{name}");
         assert!(!super::small_loop(function(name)), "{name}");
     }
+    // One whose blocks are out of order and that calls a function of the
+    // program keeps its own body: inlined through each other, such bodies
+    // multiply.
+    let depth = function("depth");
+    assert!(!super::has_cycle(depth));
+    assert!(!super::branches_only_forward(depth));
+    assert!(!super::calls_only_runtime(depth));
+    assert!(!super::small_leaf(depth));
+    assert!(!super::small_loop(depth));
     // A small loop that calls only the runtime runs inside its callers.
     for name in ["Book.settle", "find"] {
         assert!(super::has_cycle(function(name)), "{name}");

@@ -23112,8 +23112,57 @@ const LEAF_INLINE_INSTRUCTIONS: usize = 32;
 /// a few blocks none of which can reach itself. A loop is left where it
 /// is, since it runs as well in its own function as in its caller's (but
 /// see `small_loop`).
+///
+/// A body whose blocks are not laid out in forward order (the block after
+/// an `if` comes before the blocks of its sides) counts only when it
+/// calls nothing of the program. Such bodies are common in generic
+/// library classes, and inlining them through each other made a program
+/// that uses many of them, like one that calls every tensor function,
+/// take four times as long to build.
 fn small_leaf(function: &MirFunction) -> bool {
-    small_body(function) && !has_cycle(function)
+    small_body(function)
+        && !has_cycle(function)
+        && (branches_only_forward(function) || calls_only_runtime(function))
+}
+
+/// Whether every `if` and jump of `function` goes to a block that comes
+/// later in the order of its blocks.
+fn branches_only_forward(function: &MirFunction) -> bool {
+    let position = |label: &String| {
+        function
+            .blocks
+            .iter()
+            .position(|block| &block.label == label)
+    };
+    function.blocks.iter().enumerate().all(|(index, block)| {
+        let targets = match &block.terminator {
+            Terminator::Goto(label) => vec![label],
+            Terminator::Branch {
+                then_label,
+                else_label,
+                ..
+            } => vec![then_label, else_label],
+            _ => Vec::new(),
+        };
+        targets
+            .into_iter()
+            .all(|label| position(label).is_some_and(|target| target > index))
+    })
+}
+
+/// Whether `function` calls nothing but the runtime.
+fn calls_only_runtime(function: &MirFunction) -> bool {
+    function.blocks.iter().all(|block| {
+        block.instructions.iter().all(|instruction| {
+            !matches!(
+                instruction,
+                Instruction::Assign {
+                    value: Rvalue::Call { callee, .. },
+                    ..
+                } if !matches!(callee, CallTarget::Runtime { .. })
+            )
+        })
+    })
 }
 
 /// Whether `function` has at most the blocks and instructions of a leaf
@@ -23174,19 +23223,7 @@ fn has_cycle(function: &MirFunction) -> bool {
 /// model, which sees the checks and slow paths around each operation,
 /// leaves it out of line.
 fn small_loop(function: &MirFunction) -> bool {
-    small_body(function)
-        && has_cycle(function)
-        && function.blocks.iter().all(|block| {
-            block.instructions.iter().all(|instruction| {
-                !matches!(
-                    instruction,
-                    Instruction::Assign {
-                        value: Rvalue::Call { callee, .. },
-                        ..
-                    } if !matches!(callee, CallTarget::Runtime { .. })
-                )
-            })
-        })
+    small_body(function) && has_cycle(function) && calls_only_runtime(function)
 }
 
 /// A recovered entry can return an error directly if every instruction
