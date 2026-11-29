@@ -1,0 +1,97 @@
+copy class Entry:
+    dist: int64
+    node: int64
+
+
+def sift_down(heap: mut list[int64], start: int64):
+    size = heap.len()
+    mut i = start
+    while true:
+        left = 2 * i + 1
+        right = left + 1
+        mut smallest = i
+        if left < size and heap[left] < heap[smallest]:
+            smallest = left
+        if right < size and heap[right] < heap[smallest]:
+            smallest = right
+        if smallest == i:
+            break
+        heap.swap(smallest, i)
+        i = smallest
+
+
+def sift_entries(heap: mut list[Entry]):
+    size = heap.len()
+    mut i = 0
+    while true:
+        left = 2 * i + 1
+        right = left + 1
+        mut smallest = i
+        if left < size and heap[left].dist < heap[smallest].dist:
+            smallest = left
+        if right < size and heap[right].dist < heap[smallest].dist:
+            smallest = right
+        if smallest == i:
+            break
+        heap.swap(smallest, i)
+        i = smallest
+
+
+def strided(values: mut list[int64], start: int64) -> int64:
+    size = values.len()
+    mut total = 0
+    mut i = start
+    while true:
+        if i < size:
+            total += values[i]
+            values[i] = total
+        else:
+            break
+        i = 2 * i + 3
+    return total
+
+
+def after_a_pop(values: mut list[int64]) -> int64:
+    size = values.len()
+    values.pop()
+    mut total = 0
+    mut i = 0
+    while true:
+        if i < size:
+            total += values[i]
+        else:
+            break
+        i = 2 * i + 1
+    return total
+
+
+def main():
+    mut heap: list[int64] = [9, 4, 7, 1, 8, 2, 6]
+    sift_down(heap, 0)
+    print(heap)
+    # A start below zero counts from the end, as it does with every check.
+    heap[6] = 0
+    heap[2] = 12
+    sift_down(heap, -1)
+    print(heap)
+    # A shared list is copied before it is changed.
+    kept = heap.copy()
+    mut shared = heap.copy()
+    shared[0] = 20
+    sift_down(shared, 0)
+    print(kept)
+    print(shared)
+    mut none: list[int64] = []
+    sift_down(none, 0)
+    print(none)
+    mut entries: list[Entry] = []
+    for node in range(9):
+        entries.append(Entry(dist=(node * 7 + 3) % 11, node=node))
+    entries[0] = Entry(dist=50, node=0)
+    sift_entries(entries)
+    print([entry.node for entry in entries])
+    mut values: list[int64] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    print(strided(values, 0))
+    print(strided(values, -1))
+    print(values)
+    print(after_a_pop(values))

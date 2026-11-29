@@ -1,0 +1,18 @@
+def stale(values: mut list[int64]) -> int64:
+    size = values.len()
+    values.pop()
+    values.pop()
+    mut total = 0
+    mut i = 0
+    while true:
+        if i < size:
+            total += values[i]
+        else:
+            break
+        i = 2 * i + 1
+    return total
+
+
+def main():
+    mut values: list[int64] = [1, 2, 3, 4]
+    print(stale(values))

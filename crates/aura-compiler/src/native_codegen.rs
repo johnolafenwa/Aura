@@ -3183,6 +3183,24 @@ impl<'a> NativeCodegen<'a> {
                         )
                 }),
             };
+            // A list that keeps scalars or plain records in place makes
+            // each access one bounds check on the index it names.
+            let bounded = match (&array, variable_types.get(&region.list)) {
+                (None, Some(DirectType::Opaque(Type::Named(_, args))))
+                    if matches!(args.as_slice(), [element] if matches!(
+                        direct_type(element, &self.classes),
+                        Some(DirectType::Scalar(_) | DirectType::PlainClass(_))
+                    )) =>
+                {
+                    bounded_indexes::bounded_proof(function, &region, |place| {
+                        matches!(
+                            variable_types.get(place),
+                            Some(DirectType::Scalar(ScalarKind::Int64))
+                        )
+                    })
+                }
+                _ => None,
+            };
             let sink = mutable_param_indices.get(&region.list).copied();
             let scalar = match array {
                 Some(_) => None,
@@ -3191,6 +3209,7 @@ impl<'a> NativeCodegen<'a> {
             Some(list_snapshots::ListSnapshot {
                 array,
                 range,
+                bounded,
                 scalar,
                 sink,
                 region,
@@ -3276,6 +3295,7 @@ impl<'a> NativeCodegen<'a> {
             list_snapshots.push(list_snapshots::ListSnapshot {
                 array: None,
                 range: None,
+                bounded: None,
                 scalar,
                 sink,
                 region,
@@ -26285,6 +26305,8 @@ mod caller_chains;
 #[path = "native_codegen_classes.rs"]
 mod classes;
 
+#[path = "native_codegen_bounded_indexes.rs"]
+mod bounded_indexes;
 #[path = "native_codegen_element_loans.rs"]
 mod element_loans;
 #[path = "native_codegen_elements.rs"]
