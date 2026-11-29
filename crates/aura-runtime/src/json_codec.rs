@@ -1545,9 +1545,10 @@ pub(crate) fn write_string(output: &mut BoundedOutput, value: &str) -> Result<()
     let bytes = value.as_bytes();
     // Only ASCII bytes are escaped, and no byte of a multi-byte UTF-8
     // sequence is ASCII, so the text splits at escapes on byte offsets.
-    let Some(first) = bytes.iter().position(|&byte| json_escape_needed(byte)) else {
+    let first = plain_json_run(bytes);
+    if first == bytes.len() {
         return output.push_quoted(value);
-    };
+    }
     output.push_str("\"")?;
     let mut unescaped_start = 0usize;
     for (offset, &byte) in bytes.iter().enumerate().skip(first) {
@@ -1583,6 +1584,38 @@ pub(crate) fn write_string(output: &mut BoundedOutput, value: &str) -> Result<()
         output.push_str(&value[unescaped_start..])?;
     }
     output.push_str("\"")
+}
+
+/// How many bytes at the start of `bytes` a JSON string holds as they
+/// are: those before the first quote, backslash, or control character.
+/// Eight bytes at a time are tested as one word. A byte of the word is
+/// marked in its high bit when it is below 0x20, or equal to the quote or
+/// the backslash; the subtraction that marks it can carry a mark only
+/// upward from a marked byte, so the lowest mark is always a true one.
+#[inline]
+pub(crate) fn plain_json_run(bytes: &[u8]) -> usize {
+    const ONES: u64 = u64::from_ne_bytes([1; 8]);
+    const HIGH: u64 = ONES << 7;
+    let mut offset = 0;
+    while let Some(word) = bytes.get(offset..offset + 8) {
+        let word = u64::from_le_bytes(word.try_into().expect("eight bytes"));
+        let quote = word ^ (ONES * u64::from(b'"'));
+        let backslash = word ^ (ONES * u64::from(b'\\'));
+        let marks = ((word.wrapping_sub(ONES * 0x20) & !word)
+            | (quote.wrapping_sub(ONES) & !quote)
+            | (backslash.wrapping_sub(ONES) & !backslash))
+            & HIGH;
+        if marks != 0 {
+            return offset + (marks.trailing_zeros() / 8) as usize;
+        }
+        offset += 8;
+    }
+    let rest = &bytes[offset..];
+    offset
+        + rest
+            .iter()
+            .position(|&byte| json_escape_needed(byte))
+            .unwrap_or(rest.len())
 }
 
 /// Whether a JSON string escapes `byte`: a quote, a backslash, or a

@@ -890,3 +890,51 @@ fn dumps_escapes_beside_multi_byte_text_and_quotes_plain_text_whole() {
         );
     }
 }
+
+#[test]
+fn a_plain_run_ends_at_the_first_byte_a_json_string_escapes() {
+    let naive = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .position(|&byte| byte < 0x20 || byte == b'"' || byte == b'\\')
+            .unwrap_or(bytes.len())
+    };
+    // Every byte value at every place of a text of every length to three
+    // words, among plain bytes below and above the ASCII range.
+    for filler in [b'a', b' ', b'!', b'#', b'[', b']', 0x7f, 0x80, 0xa0, 0xff] {
+        for len in 0..=24 {
+            let mut bytes = vec![filler; len];
+            assert_eq!(plain_json_run(&bytes), len, "{bytes:?}");
+            for at in 0..len {
+                for byte in 0..=u8::MAX {
+                    bytes[at] = byte;
+                    assert_eq!(plain_json_run(&bytes), naive(&bytes), "{bytes:?}");
+                }
+                bytes[at] = filler;
+            }
+        }
+    }
+    // A byte just above a marked one is not taken for the first.
+    for pair in [[0x1f, 0x20], [b'"', b'#'], [b'\\', b']'], [0x00, 0x01]] {
+        let mut bytes = vec![b'x'; 16];
+        bytes[5] = pair[1];
+        bytes[6] = pair[0];
+        assert_eq!(plain_json_run(&bytes), naive(&bytes), "{bytes:?}");
+    }
+}
+
+#[test]
+fn text_of_every_length_round_trips_with_an_escape_at_every_place() {
+    for len in 0..=20 {
+        let plain = "a\u{e9}b".repeat(len).chars().take(len).collect::<String>();
+        for special in ['"', '\\', '\n', '\u{1}', '\u{1f}', ' ', '\u{7f}', '\u{80}'] {
+            for at in 0..=plain.chars().count() {
+                let mut text: String = plain.chars().take(at).collect();
+                text.push(special);
+                text.extend(plain.chars().skip(at));
+                let written = dumps(&JsonValue::String(text.clone()), None).unwrap();
+                assert_eq!(parse_ok(&written), JsonValue::String(text), "{written}");
+            }
+        }
+    }
+}

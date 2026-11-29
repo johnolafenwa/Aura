@@ -594,3 +594,48 @@ fn a_large_objects_lookups_use_one_key_index() {
     assert!(small.lookup_str("a").is_some());
     assert!(small.tape().key_index.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_tape_reads_text_of_every_length_with_an_escape_at_every_place() {
+    for len in 0..=20 {
+        let plain = "a\u{e9}b".repeat(len).chars().take(len).collect::<String>();
+        // A plain text is read where the source holds it.
+        let source = format!("\"{plain}\"");
+        assert_eq!(root(&source).as_str(), Some(plain.as_str()));
+        for special in ['"', '\\', '\n', '\u{1f}', '/'] {
+            for at in 0..=len {
+                let mut text: String = plain.chars().take(at).collect();
+                text.push(special);
+                text.extend(plain.chars().skip(at));
+                let written = json_codec::dumps(&JsonValue::String(text.clone()), None).unwrap();
+                assert_eq!(root(&written).as_str(), Some(text.as_str()), "{written}");
+                assert_eq!(
+                    dumps(&root(&written), None).as_deref(),
+                    Some(written.as_str())
+                );
+            }
+        }
+        // A raw control character or a text with no closing quote is refused
+        // wherever it lies.
+        for at in 0..=len {
+            let mut text: String = plain.chars().take(at).collect();
+            text.push('\u{1}');
+            text.extend(plain.chars().skip(at));
+            for source in [
+                format!("\"{text}\""),
+                format!("\"{plain}"),
+                format!("\"\\n{plain}"),
+            ] {
+                assert!(
+                    JsonTape::parse(
+                        &source,
+                        json_codec::MAX_JSON_DEPTH,
+                        json_codec::MAX_JSON_VALUE_NODES
+                    )
+                    .is_none(),
+                    "{source:?}"
+                );
+            }
+        }
+    }
+}
