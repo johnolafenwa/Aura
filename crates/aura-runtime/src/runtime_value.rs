@@ -10301,6 +10301,11 @@ impl LightweightWorkerCoordinator {
         lock_mutex(&self.fatal).clone()
     }
 
+    /// Whether a worker has failed, without a copy of its diagnostic.
+    fn has_fatal_diagnostic(&self) -> bool {
+        lock_mutex(&self.fatal).is_some()
+    }
+
     fn mark_cleanup_complete(&self, worker_index: usize) {
         if self.inboxes[worker_index]
             .cleanup_complete
@@ -10793,7 +10798,7 @@ impl LightweightTaskScheduler {
     }
 
     fn admit_reactor_keys(&mut self, keys: Vec<WaitKey>) {
-        for key in keys {
+        for &key in &keys {
             let Some(current) = self.waiting.get(&key.0) else {
                 continue;
             };
@@ -10813,6 +10818,7 @@ impl LightweightTaskScheduler {
                 self.arm_wait(key.0, registration);
             }
         }
+        self.reactor.recycle_keys(keys);
     }
 
     fn admit_reactor_events_nonblocking(&mut self) -> io::Result<()> {
@@ -10871,10 +10877,10 @@ impl LightweightTaskScheduler {
             if let Some(diagnostic) = self.reactor_failure.take() {
                 workers.fail(diagnostic);
             }
-            if workers.fatal_diagnostic().is_some() {
+            if workers.has_fatal_diagnostic() {
                 workers.begin_shutdown();
             }
-            if root.completed_result().is_some() {
+            if root.is_completed() {
                 workers.begin_shutdown();
             }
             if workers.shutdown.load(Ordering::SeqCst) {
@@ -19007,6 +19013,11 @@ impl TaskValue {
             TaskHandle::Completed(result) => Some(result.clone()),
             TaskHandle::Running => None,
         }
+    }
+
+    /// Whether the task has ended, without a copy of its result.
+    pub fn is_completed(&self) -> bool {
+        matches!(*lock_mutex(&self.inner.handle), TaskHandle::Completed(_))
     }
 
     pub fn completed_result_observed(&self) -> Option<TaskExecutionResult> {

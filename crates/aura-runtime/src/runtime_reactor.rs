@@ -275,6 +275,16 @@ impl FdWaiters {
         self.0.is_empty()
     }
 
+    /// Whether `key` is the one wait here.
+    fn is_only(&self, key: &WaitKey) -> bool {
+        matches!(self.0.as_slice(), [(only, _)] if only == key)
+    }
+
+    /// Drops every wait and keeps the room.
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
     fn position(&self, key: &WaitKey) -> Result<usize, usize> {
         self.0.binary_search_by(|(current, _)| current.cmp(key))
     }
@@ -366,6 +376,8 @@ pub struct RuntimeReactor {
     next_timer_sequence: u64,
     ready: VecDeque<WaitKey>,
     ready_set: IdHashSet<WaitKey>,
+    /// An empty list with room, for the keys of the next poll.
+    spare_keys: Vec<WaitKey>,
     #[cfg(unix)]
     fds: IdHashMap<RawFd, FdEntry>,
     #[cfg(unix)]
@@ -408,6 +420,7 @@ impl RuntimeReactor {
             next_timer_sequence: 0,
             ready: VecDeque::new(),
             ready_set: IdHashSet::default(),
+            spare_keys: Vec::new(),
             #[cfg(unix)]
             fds: IdHashMap::default(),
             #[cfg(unix)]
@@ -485,7 +498,7 @@ impl RuntimeReactor {
         let caller_deadline = max_wait.and_then(|duration| Instant::now().checked_add(duration));
         loop {
             let control_notified = self.drain_inbox()?;
-            self.mark_expired_timers(Instant::now());
+            self.mark_due_timers();
             if !self.ready.is_empty() {
                 return self.finish_ready();
             }
@@ -522,7 +535,7 @@ impl RuntimeReactor {
             }
 
             let control_notified = self.drain_inbox()?;
-            self.mark_expired_timers(Instant::now());
+            self.mark_due_timers();
             if !self.ready.is_empty() {
                 return self.finish_ready();
             }
@@ -603,7 +616,7 @@ impl RuntimeReactor {
     /// polls for fd fairness.
     pub fn poll_local_nonblocking(&mut self) -> io::Result<Vec<WaitKey>> {
         self.drain_inbox()?;
-        self.mark_expired_timers(Instant::now());
+        self.mark_due_timers();
         if self.ready.is_empty() {
             Ok(Vec::new())
         } else {
@@ -711,6 +724,14 @@ impl RuntimeReactor {
     }
 
     fn drain_inbox(&mut self) -> io::Result<bool> {
+        // Every notification sets the flag under the inbox lock, and only
+        // the drain below clears it, so a clear flag means an empty inbox.
+        // One that lands after this read is met as one that lands after
+        // the drain: before this thread blocks, `begin_blocking_poll`
+        // looks again under the lock.
+        if !self.inbox.signaled.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         let (commands, control_notified) = {
             let mut state = lock_unpoisoned(&self.inbox.state);
             state.wake_armed = false;
@@ -744,13 +765,27 @@ impl RuntimeReactor {
         }
     }
 
+    /// Gives back a list of keys a poll returned, so that the next poll
+    /// that has keys to return fills it instead of a new one.
+    pub fn recycle_keys(&mut self, mut keys: Vec<WaitKey>) {
+        if keys.capacity() > self.spare_keys.capacity() {
+            keys.clear();
+            self.spare_keys = keys;
+        }
+    }
+
     fn finish_ready(&mut self) -> io::Result<Vec<WaitKey>> {
-        let ready: Vec<_> = self.ready.drain(..).collect();
+        let mut ready = std::mem::take(&mut self.spare_keys);
+        ready.extend(self.ready.drain(..));
         self.ready_set.clear();
         let mut first_error = None;
         for key in &ready {
-            if self.is_waiting(*key) {
-                self.active_epochs.remove(&key.0);
+            if let std::collections::hash_map::Entry::Occupied(epoch) =
+                self.active_epochs.entry(key.0)
+            {
+                if *epoch.get() == key.1 {
+                    epoch.remove();
+                }
             }
             if let Err(error) = self.cleanup_sources(*key) {
                 first_error.get_or_insert(error);
@@ -760,6 +795,14 @@ impl RuntimeReactor {
             Err(error)
         } else {
             Ok(ready)
+        }
+    }
+
+    /// Marks the timers due by now. With no timer there is none to mark,
+    /// and the clock is not read.
+    fn mark_due_timers(&mut self) {
+        if !self.deadlines.is_empty() {
+            self.mark_expired_timers(Instant::now());
         }
     }
 
@@ -817,8 +860,12 @@ impl RuntimeReactor {
     }
 
     fn cleanup_sources(&mut self, key: WaitKey) -> io::Result<()> {
-        self.timer_versions.remove(&key);
-        self.compact_stale_timers_if_needed();
+        // A timer has an entry in both tables, so with no timer at all
+        // there is nothing of this key's to drop from either.
+        if !self.deadlines.is_empty() {
+            self.timer_versions.remove(&key);
+            self.compact_stale_timers_if_needed();
+        }
         #[cfg(unix)]
         {
             // Each removal below unlinks its descriptor from the key, so
@@ -888,10 +935,10 @@ impl RuntimeReactor {
             ));
         }
 
-        if self
+        if let Some(entry) = self
             .fds
-            .get(&fd)
-            .is_some_and(|entry| entry.waiters.is_empty())
+            .get_mut(&fd)
+            .filter(|entry| entry.waiters.is_empty())
         {
             // Re-arming checks the descriptor's readiness now, as a new
             // registration would. It always takes a fresh token, so an event
@@ -899,16 +946,13 @@ impl RuntimeReactor {
             // waiter: the descriptor may have been closed while idle and its
             // number reused (kqueue then accepts the re-arm for the new file,
             // while epoll reports the registration gone).
-            let token = self.allocate_fd_token()?;
+            let token = next_fd_token(&mut self.next_fd_token)?;
             let mut source = SourceFd(&fd);
-            let rearmed = retry_on_interrupt(|| {
-                self.poll
-                    .registry()
-                    .reregister(&mut source, token, interest.as_mio())
-            });
+            let registry = self.poll.registry();
+            let rearmed =
+                retry_on_interrupt(|| registry.reregister(&mut source, token, interest.as_mio()));
             match rearmed {
                 Ok(()) => {
-                    let entry = self.fds.get_mut(&fd).expect("checked above");
                     let stale = std::mem::replace(&mut entry.token, token);
                     entry.waiters.merge(key, interest);
                     entry.interest = interest;
@@ -974,14 +1018,20 @@ impl RuntimeReactor {
         }
     }
 
+    /// Takes `key` out of the waits on `fd`. The caller has already taken
+    /// the key's own list of descriptors.
     #[cfg(unix)]
     fn remove_fd_waiter(&mut self, key: WaitKey, fd: RawFd) -> io::Result<()> {
-        let Some(entry) = self.fds.get(&fd) else {
-            self.unlink_key_fd(key, fd);
+        let Some(entry) = self.fds.get_mut(&fd) else {
             return Ok(());
         };
+        if entry.waiters.is_only(&key) {
+            // The last waiter leaves the descriptor registered and idle.
+            // Events that arrive meanwhile find no waiter to wake.
+            entry.waiters.clear();
+            return Ok(());
+        }
         if !entry.waiters.contains_key(&key) {
-            self.unlink_key_fd(key, fd);
             return Ok(());
         }
 
@@ -1017,13 +1067,7 @@ impl RuntimeReactor {
             let entry = self.fds.get_mut(&fd).expect("checked above");
             entry.waiters.remove(&key);
             entry.interest = interest;
-        } else {
-            // The last waiter leaves the descriptor registered and idle.
-            // Events that arrive meanwhile find no waiter to wake.
-            let entry = self.fds.get_mut(&fd).expect("checked above");
-            entry.waiters.remove(&key);
         }
-        self.unlink_key_fd(key, fd);
         Ok(())
     }
 
@@ -1064,14 +1108,7 @@ impl RuntimeReactor {
 
     #[cfg(unix)]
     fn allocate_fd_token(&mut self) -> io::Result<Token> {
-        let token = Token(self.next_fd_token);
-        let Some(next_fd_token) = self.next_fd_token.checked_add(1) else {
-            return Err(io::Error::other(
-                "runtime reactor descriptor token exhausted",
-            ));
-        };
-        self.next_fd_token = next_fd_token;
-        Ok(token)
+        next_fd_token(&mut self.next_fd_token)
     }
 
     #[cfg(test)]
@@ -1094,6 +1131,19 @@ impl RuntimeReactor {
     fn fd_interest(&self, fd: RawFd) -> Option<IoInterest> {
         self.fds.get(&fd).map(|entry| entry.interest)
     }
+}
+
+/// The token `next` names, which then names the one after it.
+#[cfg(unix)]
+fn next_fd_token(next: &mut usize) -> io::Result<Token> {
+    let token = Token(*next);
+    let Some(following) = next.checked_add(1) else {
+        return Err(io::Error::other(
+            "runtime reactor descriptor token exhausted",
+        ));
+    };
+    *next = following;
+    Ok(token)
 }
 
 /// Queues `key` to wake once, while its wait is the current one.
@@ -1624,6 +1674,79 @@ mod tests {
         assert_eq!(calls, 2);
     }
 
+    #[test]
+    fn a_recycled_key_list_carries_the_keys_of_the_next_poll() {
+        let mut reactor = RuntimeReactor::new().unwrap();
+        let handle = reactor.handle();
+        let first = WaitKey(1, 1);
+        let second = WaitKey(2, 1);
+        reactor.begin_wait(first).unwrap();
+        reactor.begin_wait(second).unwrap();
+
+        handle.wake(first).unwrap();
+        let keys = reactor.poll_local_nonblocking().unwrap();
+        assert_eq!(keys, [first]);
+        let room = (keys.as_ptr(), keys.capacity());
+        reactor.recycle_keys(keys);
+        // A smaller list does not replace the one kept.
+        reactor.recycle_keys(Vec::new());
+
+        handle.wake(second).unwrap();
+        let keys = reactor.poll_local_nonblocking().unwrap();
+        assert_eq!(keys, [second]);
+        assert_eq!((keys.as_ptr(), keys.capacity()), room);
+        assert!(!reactor.is_waiting(first));
+        assert!(!reactor.is_waiting(second));
+    }
+
+    #[test]
+    fn a_wait_that_ends_leaves_the_timer_of_another() {
+        let mut reactor = RuntimeReactor::new().unwrap();
+        let handle = reactor.handle();
+        let timed = WaitKey(1, 1);
+        let woken = WaitKey(2, 1);
+        let both = WaitKey(3, 1);
+        let far = Instant::now() + Duration::from_secs(3600);
+        reactor.begin_wait(timed).unwrap();
+        reactor
+            .add_deadline(timed, Instant::now() + Duration::from_millis(20))
+            .unwrap();
+        reactor.begin_wait(woken).unwrap();
+        reactor.begin_wait(both).unwrap();
+        reactor.add_deadline(both, far).unwrap();
+
+        handle.wake(woken).unwrap();
+        handle.wake(both).unwrap();
+        assert_eq!(reactor.poll(None).unwrap(), [woken, both]);
+        // The wait that ended took its own timer with it and no other.
+        assert!(!reactor.timer_versions.contains_key(&both));
+        assert!(reactor.timer_versions.contains_key(&timed));
+        assert_eq!(reactor.poll(None).unwrap(), [timed]);
+        assert!(reactor.timer_versions.is_empty());
+    }
+
+    #[test]
+    fn an_inbox_with_no_notification_is_not_drained() {
+        let mut reactor = RuntimeReactor::new().unwrap();
+        let handle = reactor.handle();
+        let key = WaitKey(1, 1);
+        reactor.begin_wait(key).unwrap();
+        assert!(!reactor.drain_inbox().unwrap());
+
+        handle.notify_control().unwrap();
+        assert!(reactor.inbox.signaled.load(Ordering::Acquire));
+        assert!(reactor.drain_inbox().unwrap());
+        assert!(!reactor.inbox.signaled.load(Ordering::Acquire));
+        assert!(!reactor.drain_inbox().unwrap());
+
+        handle.wake(key).unwrap();
+        assert!(!reactor.drain_inbox().unwrap());
+        assert_eq!(reactor.take_ready(), [key]);
+        // With no timer the clock is not consulted and nothing is ready.
+        reactor.mark_due_timers();
+        assert!(reactor.ready.is_empty());
+    }
+
     fn socket_pair() -> (std::net::TcpStream, std::net::TcpStream) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1713,6 +1836,45 @@ mod tests {
         // registration. A high duplicate prevents unrelated parallel tests
         // from immediately reusing the process-wide fd number.
         static CLOSED_FD_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+        #[test]
+        fn the_one_waiter_of_a_descriptor_leaves_it_idle_and_the_rest_stay() {
+            let mut reactor = RuntimeReactor::new().unwrap();
+            let (mut writer, reader) = UnixStream::pair().unwrap();
+            let fd = reader.as_raw_fd();
+            let first = WaitKey(1, 1);
+            let second = WaitKey(2, 1);
+            reactor.begin_wait(first).unwrap();
+            reactor.begin_wait(second).unwrap();
+            reactor.add_fd(first, fd, IoInterest::READABLE).unwrap();
+            reactor.add_fd(second, fd, IoInterest::READABLE).unwrap();
+            assert!(!reactor.fds[&fd].waiters.is_only(&first));
+
+            // One of two leaves: the other is still the descriptor's wait.
+            reactor.cancel_wait(first).unwrap();
+            assert!(reactor.fds[&fd].waiters.is_only(&second));
+            assert!(!reactor.key_fds.contains_key(&first));
+            // A key that does not wait on the descriptor changes nothing.
+            reactor.remove_fd_waiter(first, fd).unwrap();
+            reactor.remove_fd_waiter(first, fd + 1000).unwrap();
+            assert!(reactor.fds[&fd].waiters.is_only(&second));
+
+            // The last one leaves the descriptor registered and idle.
+            reactor.cancel_wait(second).unwrap();
+            assert!(reactor.fds[&fd].waiters.is_empty());
+            assert!(reactor.key_fds.is_empty());
+
+            // The next wait on it re-arms the registration and wakes.
+            let third = WaitKey(3, 1);
+            reactor.begin_wait(third).unwrap();
+            reactor.add_fd(third, fd, IoInterest::READABLE).unwrap();
+            writer.write_all(b"x").unwrap();
+            assert_eq!(
+                reactor.poll(Some(Duration::from_secs(10))).unwrap(),
+                [third]
+            );
+            assert!(reactor.fds[&fd].waiters.is_empty());
+        }
 
         fn duplicate_high_fd(fd: RawFd) -> RawFd {
             let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10_000) };
