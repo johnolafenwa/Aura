@@ -26828,6 +26828,17 @@ fn values_take_the_lock_only_once_shared() {
 }
 
 #[test]
+fn only_the_bare_placeholder_is_an_unknown_element_type() {
+    assert!(super::is_unknown_runtime_type(&Type::named("Unknown")));
+    assert!(!super::is_unknown_runtime_type(&Type::Named(
+        "Unknown".to_string(),
+        vec![Type::named("int64")]
+    )));
+    assert!(!super::is_unknown_runtime_type(&Type::named("str")));
+    assert!(!super::is_unknown_runtime_type(&Type::named("Unknow")));
+}
+
+#[test]
 fn a_queue_is_read_under_its_lock_once_shared() {
     let queue = boxed_value(Value::Channel(ChannelValue::new()));
     let header = unsafe { &*queue };

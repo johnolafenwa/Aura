@@ -6493,6 +6493,7 @@ fn value_type_name(value: impl Borrow<Value>) -> String {
 
 /// Whether a collection's element type is still the placeholder an empty
 /// literal starts with. It compares without building a `Type`.
+#[inline]
 fn is_unknown_runtime_type(ty: &Type) -> bool {
     matches!(ty, Type::Named(name, args) if name == "Unknown" && args.is_empty())
 }
