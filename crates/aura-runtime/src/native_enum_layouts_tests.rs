@@ -1911,6 +1911,83 @@ fn a_released_variant_frees_its_payload_boxes_with_it() {
 }
 
 #[test]
+fn a_payload_box_another_reference_holds_goes_in_as_a_copy_with_its_type() {
+    in_task(|| {
+        let prefix = "SharedIn";
+        let layout = layout(prefix, FIRST_TEST_ACCESS + 93);
+        let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+        unsafe { celled_enum_layout(cell, descriptor(prefix).as_bytes(), layout.access()) }
+            .expect("registered");
+        let slot = |made: *mut crate::native_runtime::OpaqueValue, variant: usize, at: usize| {
+            let block = unsafe { &*made }.list_elements.get() as *mut u8;
+            let offset = layout.box_offsets(variant)[at];
+            unsafe { (*block.add(offset).cast::<Option<ElementBox>>()).as_ref() }
+                .map(ElementBox::as_ptr)
+                .expect("a payload box")
+        };
+        // A typed box with a second reference: the payload takes a copy
+        // that keeps the box's type, and the caller's reference goes.
+        let held = crate::native_runtime::boxed_typed_value(
+            typed(
+                prefix,
+                FIRST_TEST_ACCESS + 93,
+                "Named",
+                vec![text("kept"), int32(4)],
+            ),
+            layout.runtime_type(),
+        );
+        let other = unsafe { aura_direct_retain_value(held) };
+        let point = unsafe { aura_direct_enum_new_typed(cell, 0) };
+        let pair = unsafe { aura_direct_enum_new_typed_boxes(cell, 3, [point, held].as_ptr(), 2) };
+        let copy = slot(pair, 3, 1);
+        assert_ne!(copy, held);
+        assert_eq!(unsafe { &*held }.ref_count.load(Ordering::Relaxed), 1);
+        assert_eq!(unsafe { &*copy }.ref_count.load(Ordering::Relaxed), 1);
+        assert_eq!(unsafe { value_ref(copy) }, unsafe { value_ref(held) });
+        assert_eq!(
+            unsafe { crate::native_runtime::explicit_runtime_type_name(copy) }.as_deref(),
+            Some(&**layout.runtime_type())
+        );
+        // The copy outlives the reference left behind.
+        unsafe { aura_direct_release_value(other) };
+        assert_eq!(
+            unsafe { value_ref(copy) },
+            typed(
+                prefix,
+                FIRST_TEST_ACCESS + 93,
+                "Named",
+                vec![text("kept"), int32(4)]
+            )
+        );
+        // The same for a field put into a slot of a variant made empty,
+        // with a type only the box records.
+        let named = unsafe { aura_direct_enum_new_typed(cell, 2) };
+        let text_box = crate::native_runtime::boxed_typed_value(text("t"), "SharedInNote");
+        let second = unsafe { aura_direct_retain_value(text_box) };
+        let field = unsafe { &*named }.list_elements.get() as *mut u8;
+        unsafe {
+            aura_direct_instance_put_field(
+                field
+                    .add(layout.box_offsets(2)[0])
+                    .cast::<Option<ElementBox>>(),
+                text_box,
+            )
+        };
+        let put = slot(named, 2, 0);
+        assert_ne!(put, text_box);
+        assert_eq!(unsafe { &*text_box }.ref_count.load(Ordering::Relaxed), 1);
+        assert_eq!(unsafe { value_ref(put) }, text("t"));
+        assert_eq!(
+            unsafe { crate::native_runtime::explicit_runtime_type_name(put) }.as_deref(),
+            Some("SharedInNote")
+        );
+        unsafe { aura_direct_release_value(second) };
+        unsafe { aura_direct_release_value(named) };
+        unsafe { aura_direct_release_last_owned_variant(pair) };
+    });
+}
+
+#[test]
 fn a_long_chain_of_variants_is_released_without_recursion() {
     in_task(|| {
         let prefix = "Chained";
