@@ -182,3 +182,24 @@ fn a_text_made_from_bytes_is_checked_once_and_refuses_what_is_not_utf8() {
     }
     assert!(Text::from_utf8(&[0xff]).is_none());
 }
+
+#[test]
+fn texts_of_every_short_length_are_copied_whole() {
+    let source: String = (0..80_u8).map(|byte| char::from(b'!' + byte)).collect();
+    for len in 0..=source.len() {
+        let part = &source[..len];
+        // Into a zeroed array past the part's end, as the inline copies are.
+        let mut copy = [0_u8; 81];
+        // SAFETY: the array has room for the part.
+        unsafe { super::copy_bytes(part.as_bytes(), copy.as_mut_ptr().add(1)) };
+        assert_eq!(&copy[1..=len], part.as_bytes(), "{len}");
+        assert!(copy[0] == 0 && copy[len + 1..].iter().all(|byte| *byte == 0));
+        assert_eq!(Text::from(part), part);
+        assert_eq!(Text::from_utf8(part.as_bytes()).unwrap(), part);
+        for start in [0, 1, 7, 16, 28, 29, 40] {
+            let mut text = Text::from(&source[..start.min(source.len())]);
+            text.push_str(part);
+            assert_eq!(String::from(text), format!("{}{part}", &source[..start]));
+        }
+    }
+}

@@ -21,6 +21,44 @@ use std::ops::Deref;
 /// take.
 pub const INLINE_CAPACITY: usize = 29;
 
+/// Copies `src` to `dst` as `copy_nonoverlapping` does, for an append to
+/// a text. A copy of at most 32 bytes, as nearly every part is, moves its bytes as two
+/// overlapping loads and stores of the widest size that fits, with no
+/// call; a longer one calls the system copy.
+///
+/// # Safety
+///
+/// `dst` is valid for `src.len()` byte writes and does not overlap `src`.
+#[inline(always)]
+pub(crate) unsafe fn copy_bytes(src: &[u8], dst: *mut u8) {
+    let len = src.len();
+    let from = src.as_ptr();
+    // SAFETY: each load reads bytes of `src`, and each store writes bytes
+    // the caller gives, both inside the first `len`: the two halves
+    // overlap when `len` is not twice the width. Both loads come before
+    // the stores, and the ranges do not overlap, so the bytes are `src`'s.
+    unsafe {
+        macro_rules! halves {
+            ($word:ty) => {{
+                let width = std::mem::size_of::<$word>();
+                let head = from.cast::<$word>().read_unaligned();
+                let tail = from.add(len - width).cast::<$word>().read_unaligned();
+                dst.cast::<$word>().write_unaligned(head);
+                dst.add(len - width).cast::<$word>().write_unaligned(tail);
+            }};
+        }
+        match len {
+            0 => {}
+            1 => dst.write(from.read()),
+            2..=3 => halves!(u16),
+            4..=7 => halves!(u32),
+            8..=15 => halves!(u64),
+            16..=32 => halves!(u128),
+            _ => std::ptr::copy_nonoverlapping(from, dst, len),
+        }
+    }
+}
+
 /// The text of a `str` value. It compares, orders, and hashes as its
 /// bytes do.
 pub struct Text(Repr);
@@ -209,7 +247,7 @@ impl Text {
     /// Appends `other`, whose flag the caller knows, when it fits in the
     /// storage the text already has, and returns whether it did. A text
     /// without the room is left as it is.
-    #[inline]
+    #[inline(always)]
     pub fn push_within_capacity(&mut self, other: &str, other_ascii: bool) -> bool {
         match &mut self.0 {
             Repr::Inline { ascii, len, bytes } => {
@@ -218,7 +256,8 @@ impl Text {
                 if end > INLINE_CAPACITY {
                     return false;
                 }
-                bytes[start..end].copy_from_slice(other.as_bytes());
+                // SAFETY: the bytes from `start` to `end` are the value's.
+                unsafe { copy_bytes(other.as_bytes(), bytes.as_mut_ptr().add(start)) };
                 *len = end as u8;
                 *ascii &= other_ascii;
             }
@@ -226,7 +265,14 @@ impl Text {
                 if text.capacity() - text.len() < other.len() {
                     return false;
                 }
-                text.push_str(other);
+                // SAFETY: the storage has room for `other` past the length,
+                // and the bytes written are UTF-8 that follows UTF-8.
+                unsafe {
+                    let bytes = text.as_mut_vec();
+                    let len = bytes.len();
+                    copy_bytes(other.as_bytes(), bytes.as_mut_ptr().add(len));
+                    bytes.set_len(len + other.len());
+                }
                 *ascii &= other_ascii;
             }
         }
