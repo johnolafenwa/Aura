@@ -2050,19 +2050,19 @@ impl OpaqueValue {
             );
             return Some(DirectValueAccess::Confined);
         };
-        shared_value_access(lock, write)
+        if std::ptr::eq(lock, &FROZEN_VALUE_LOCK) {
+            return None;
+        }
+        Some(shared_value_access(lock, write))
     }
 }
 
-/// [`OpaqueValue::access_unless_frozen`] of a value with a lock: none for a
-/// frozen value, or else the lock taken. It stays out of line, so the
-/// confined way, which takes no lock, inlines into every access.
+/// [`OpaqueValue::access_unless_frozen`] of a value shared between threads:
+/// its lock taken. It stays out of line, so the confined and frozen ways,
+/// which take no lock, inline into every access.
 #[inline(never)]
-fn shared_value_access(lock: &RwLock<()>, write: bool) -> Option<DirectValueAccess<'_>> {
-    if std::ptr::eq(lock, &FROZEN_VALUE_LOCK) {
-        return None;
-    }
-    Some(if write {
+fn shared_value_access(lock: &RwLock<()>, write: bool) -> DirectValueAccess<'_> {
+    if write {
         match lock.write() {
             Ok(guard) => DirectValueAccess::SharedWrite(guard),
             Err(_) => runtime_error("direct runtime value lock was poisoned"),
@@ -2072,7 +2072,7 @@ fn shared_value_access(lock: &RwLock<()>, write: bool) -> Option<DirectValueAcce
             Ok(guard) => DirectValueAccess::SharedRead(guard),
             Err(_) => runtime_error("direct runtime value lock was poisoned"),
         }
-    })
+    }
 }
 
 /// The lock a frozen value names in place of its own. Nothing ever takes

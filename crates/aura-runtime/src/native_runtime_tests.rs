@@ -26860,29 +26860,27 @@ fn a_queue_is_read_under_its_lock_once_shared() {
 
 #[test]
 fn the_access_of_a_locked_value_takes_its_lock_out_of_line() {
-    // The frozen lock gives no access, for a read or a write alike.
-    assert!(super::shared_value_access(&super::FROZEN_VALUE_LOCK, false).is_none());
-    assert!(super::shared_value_access(&super::FROZEN_VALUE_LOCK, true).is_none());
-    // Another lock is taken for the access, and given back with it.
+    // A shared value's lock is taken for the access, and given back with it.
     let lock = std::sync::RwLock::new(());
     {
         let read = super::shared_value_access(&lock, false);
-        assert!(matches!(
-            read,
-            Some(super::DirectValueAccess::SharedRead(_))
-        ));
+        assert!(matches!(read, super::DirectValueAccess::SharedRead(_)));
         assert!(lock.try_write().is_err());
         assert!(lock.try_read().is_ok());
     }
     {
         let write = super::shared_value_access(&lock, true);
-        assert!(matches!(
-            write,
-            Some(super::DirectValueAccess::SharedWrite(_))
-        ));
+        assert!(matches!(write, super::DirectValueAccess::SharedWrite(_)));
         assert!(lock.try_read().is_err());
     }
     assert!(lock.try_write().is_ok());
+    // A frozen value takes no lock, for a read or a write alike.
+    let frozen = boxed_value(Value::Bool(true));
+    unsafe { super::freeze_direct_value(frozen) };
+    let header = unsafe { &*frozen };
+    assert!(header.access_unless_frozen(false).is_none());
+    assert!(header.access_unless_frozen(true).is_none());
+    unsafe { super::free_frozen_direct_value(frozen) };
 }
 
 unsafe extern "C-unwind" fn direct_task_returns_shared_flag(
