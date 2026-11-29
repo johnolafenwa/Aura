@@ -762,6 +762,11 @@ struct NativeCodegen<'a> {
     /// call cycle (see `define_frame_entry`). `None` in a freestanding
     /// build, which keeps no records.
     frame_entry: Option<FuncHandle>,
+    /// Copies of `cycle_frame_entry` and `frame_entry` that stay out of
+    /// line, which the pushes in cold blocks call, so a function with many
+    /// cold ways keeps one copy of each push (see `define_frame_entry`).
+    cold_cycle_frame_entry: Option<FuncHandle>,
+    cold_frame_entry: Option<FuncHandle>,
     /// The functions a frameless function may call (see `total_leaves`).
     total_leaves: HashSet<String>,
     /// The functions whose calls lend a caller chain link, and their chain
@@ -1118,6 +1123,31 @@ impl<'a> NativeCodegen<'a> {
         if let Some(entry) = frame_entry {
             object.mark_inline(entry);
         }
+        let cold_cycle_frame_entry = match cycle_frame_entry {
+            None => None,
+            Some(_) => Some(try_or_string_error!(
+                object.declare_function(
+                    "aura_enter_cycle_frame_cold",
+                    Linkage::Local,
+                    &cycle_frame_entry_signature(),
+                ),
+                "failed to declare the cold call-cycle frame entry: {}"
+            )),
+        };
+        let cold_frame_entry = match frame_entry {
+            None => None,
+            Some(_) => Some(try_or_string_error!(
+                object.declare_function(
+                    "aura_enter_deferred_frame_cold",
+                    Linkage::Local,
+                    &cycle_frame_entry_signature(),
+                ),
+                "failed to declare the cold deferred frame entry: {}"
+            )),
+        };
+        for entry in cold_cycle_frame_entry.into_iter().chain(cold_frame_entry) {
+            object.mark_cold(entry);
+        }
 
         let mut functions = HashMap::new();
         let mut function_thunks = HashMap::new();
@@ -1449,6 +1479,8 @@ impl<'a> NativeCodegen<'a> {
             recursive_functions,
             cycle_frame_entry,
             frame_entry,
+            cold_cycle_frame_entry,
+            cold_frame_entry,
             total_leaves,
             chain_callees,
             chain_twins,
@@ -1581,9 +1613,20 @@ impl<'a> NativeCodegen<'a> {
     /// its caller, so the stack check reads that caller's stack pointer,
     /// the one its entry would have read.
     fn define_cycle_frame_entry(&mut self) -> std::result::Result<(), String> {
-        let Some(entry) = self.cycle_frame_entry else {
-            return Ok(());
-        };
+        for entry in self
+            .cold_cycle_frame_entry
+            .into_iter()
+            .chain(self.cycle_frame_entry)
+        {
+            self.define_cycle_frame_entry_body(entry)?;
+        }
+        Ok(())
+    }
+
+    fn define_cycle_frame_entry_body(
+        &mut self,
+        entry: FuncHandle,
+    ) -> std::result::Result<(), String> {
         let safepoints = self.safepoints_enabled;
         self.define_body(
             entry,
@@ -1611,11 +1654,16 @@ impl<'a> NativeCodegen<'a> {
     /// call cycle, which it runs where a way first calls out (see
     /// `defers_frame`): the record goes on the frame stack in place, or
     /// through the runtime while the stack's flags ask for it, as an entry
-    /// push does. It is inlined into its caller.
+    /// push does. It is inlined into its caller, except in a cold block,
+    /// which calls its copy that stays out of line.
     fn define_frame_entry(&mut self) -> std::result::Result<(), String> {
-        let Some(entry) = self.frame_entry else {
-            return Ok(());
-        };
+        for entry in self.cold_frame_entry.into_iter().chain(self.frame_entry) {
+            self.define_frame_entry_body(entry)?;
+        }
+        Ok(())
+    }
+
+    fn define_frame_entry_body(&mut self, entry: FuncHandle) -> std::result::Result<(), String> {
         self.define_body(
             entry,
             &cycle_frame_entry_signature(),
@@ -2416,6 +2464,16 @@ impl<'a> NativeCodegen<'a> {
                 _ => runtime_refs[RuntimeFn::EnterCall],
             };
             builder.defer_frame(framed, descriptor, enter, &frame_free);
+            // The pushes in cold blocks call the same push kept out of line.
+            let cold_enter = match (self.cold_cycle_frame_entry, self.cold_frame_entry) {
+                (Some(entry), _) if on_cycle => Some(entry),
+                (_, Some(entry)) => Some(entry),
+                _ => None,
+            };
+            if let Some(entry) = cold_enter {
+                let entry = builder.import_function(entry);
+                builder.defer_cold_frame(entry);
+            }
             framed
         });
         if function.receiver == Some(MirReceiverKind::BorrowMut) {

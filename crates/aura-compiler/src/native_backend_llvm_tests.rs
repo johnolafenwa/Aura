@@ -346,6 +346,100 @@ fn a_call_on_a_way_that_ends_in_a_trap_leaves_the_frame_deferred() {
 }
 
 #[test]
+fn a_deferred_frame_pushed_in_a_cold_block_calls_the_cold_entry() {
+    let mut module = module();
+    let unary = signature(CallConv::C, &[types::I64], &[types::I64]);
+    let enter = module
+        .declare_function("enter", Linkage::Import, &unary)
+        .unwrap();
+    let cold_enter = module
+        .declare_function("cold_enter", Linkage::Import, &unary)
+        .unwrap();
+    let other = module
+        .declare_function("other", Linkage::Import, &unary)
+        .unwrap();
+    crate::native_backend::without_optimization(|| {
+        define(
+            &mut module,
+            "pushes",
+            Linkage::Export,
+            &unary,
+            move |builder| {
+                let entry = builder.create_block();
+                builder.append_block_params_for_function_params(entry);
+                builder.switch_to_block(entry);
+                builder.seal_block(entry);
+                let param = builder.block_params(entry)[0];
+                let (enter, cold_enter, other) = (
+                    builder.import_function(enter),
+                    builder.import_function(cold_enter),
+                    builder.import_function(other),
+                );
+                let framed = Var(0);
+                builder.declare_var(framed, types::I64);
+                let zero = builder.iconst(types::I64, 0);
+                builder.def_var(framed, zero);
+                builder.defer_frame(framed, param, enter, &[]);
+                builder.defer_cold_frame(cold_enter);
+                let (slow, warm) = (builder.create_block(), builder.create_block());
+                builder.set_cold_block(slow);
+                builder.brif(param, slow, &[], warm, &[]);
+                builder.switch_to_block(slow);
+                builder.seal_block(slow);
+                builder.call(other, &[param]);
+                builder.return_(&[param]);
+                builder.switch_to_block(warm);
+                builder.seal_block(warm);
+                builder.call(other, &[param]);
+                builder.return_(&[zero]);
+            },
+        );
+    });
+    let ir = ir(&module);
+    // The cold way calls the push kept out of line, the warm way its own.
+    assert_eq!(ir.matches("call i64 @cold_enter").count(), 1, "{ir}");
+    assert_eq!(ir.matches("call i64 @enter").count(), 1, "{ir}");
+    assert_eq!(ir.matches("call i64 @other").count(), 2, "{ir}");
+}
+
+#[test]
+fn a_cold_function_stays_out_of_line() {
+    let mut module = module();
+    let unary = signature(CallConv::C, &[types::I64], &[types::I64]);
+    let push = module
+        .declare_function("push", Linkage::Local, &unary)
+        .unwrap();
+    module.mark_cold(push);
+    define(&mut module, "push", Linkage::Local, &unary, |builder| {
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        builder.seal_block(entry);
+        let param = builder.block_params(entry)[0];
+        builder.return_(&[param]);
+    });
+    define(
+        &mut module,
+        "caller",
+        Linkage::Export,
+        &unary,
+        move |builder| {
+            let entry = builder.create_block();
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            builder.seal_block(entry);
+            let param = builder.block_params(entry)[0];
+            let push = builder.import_function(push);
+            let pushed = builder.call(push, &[param]).results[0];
+            builder.return_(&[pushed]);
+        },
+    );
+    let ir = ir(&module);
+    assert!(ir.contains("cold"), "{ir}");
+    assert!(ir.contains("noinline"), "{ir}");
+}
+
+#[test]
 fn a_deferred_frame_is_pushed_before_the_calls_that_need_it() {
     let mut module = module();
     let unary = signature(CallConv::C, &[types::I64], &[types::I64]);
