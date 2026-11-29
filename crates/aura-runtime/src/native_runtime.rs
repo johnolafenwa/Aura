@@ -2735,13 +2735,18 @@ unsafe fn free_direct_value(value: *mut OpaqueValue) {
 /// A heap block for `layout`, zeroed when `zeroed` is set: the payloads of
 /// an enum variant or the fields of a class instance kept in a typed
 /// layout. Free it with [`free_layout_block`] and the same layout.
+/// The block comes from the crate's global allocator, named here, as
+/// [`new_box_block`] takes a box's, so a small block's few instructions
+/// join the code that makes the value.
+#[inline]
 fn allocate_layout_block(layout: std::alloc::Layout, zeroed: bool) -> std::ptr::NonNull<u8> {
+    use std::alloc::GlobalAlloc;
     // SAFETY: a layout block is at least one byte.
     let block = unsafe {
         if zeroed {
-            std::alloc::alloc_zeroed(layout)
+            crate::ALLOCATOR.alloc_zeroed(layout)
         } else {
-            std::alloc::alloc(layout)
+            crate::ALLOCATOR.alloc(layout)
         }
     };
     std::ptr::NonNull::new(block).unwrap_or_else(|| std::alloc::handle_alloc_error(layout))
@@ -2753,9 +2758,10 @@ fn allocate_layout_block(layout: std::alloc::Layout, zeroed: bool) -> std::ptr::
 ///
 /// `block` came from [`allocate_layout_block`] with `layout`, and nothing
 /// uses it again.
+#[inline]
 unsafe fn free_layout_block(block: std::ptr::NonNull<u8>, layout: std::alloc::Layout) {
-    // SAFETY: the caller's contract.
-    unsafe { std::alloc::dealloc(block.as_ptr(), layout) };
+    // SAFETY: the caller's contract; `ALLOCATOR` is the global allocator.
+    unsafe { crate::ALLOCATOR.dealloc_inline(block.as_ptr(), layout) };
 }
 
 unsafe fn with_value<T>(ptr: *mut OpaqueValue, read: impl FnOnce(&Value) -> T) -> T {
