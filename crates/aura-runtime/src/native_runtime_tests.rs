@@ -30755,6 +30755,51 @@ fn replace_copies_text_without_the_pattern_and_rewrites_every_match() {
 }
 
 #[test]
+fn a_literal_affix_is_stripped_into_a_new_text_or_null() {
+    let word = string_value("hello, there and everywhere");
+    let strip = |text: *mut OpaqueValue, part: &str, kind: i64| {
+        super::aura_direct_string_strip_literal(text, part.as_ptr(), part.len(), kind)
+    };
+    for (part, kind, expected) in [
+        ("hello", 1, Some(", there and everywhere")),
+        ("there", 1, None),
+        ("where", 2, Some("hello, there and every")),
+        ("hello", 2, None),
+        ("", 1, Some("hello, there and everywhere")),
+        ("hello, there and everywhere", 2, Some("")),
+    ] {
+        let kept = strip(word, part, kind);
+        match expected {
+            Some(expected) => {
+                assert_eq!(
+                    unsafe { value_ref(kept) },
+                    Value::String(expected.into()),
+                    "{part} {kind}"
+                );
+                // The box is a `str` box like any other: generated code
+                // reads its words through its view.
+                let mut len = 0;
+                let words = super::aura_direct_string_words(kept, &mut len);
+                assert_eq!(
+                    unsafe { std::slice::from_raw_parts(words, len as usize) },
+                    expected.as_bytes()
+                );
+                unsafe { release_value(kept) };
+            }
+            None => assert!(kept.is_null(), "{part} {kind}"),
+        }
+    }
+    unsafe { release_value(word) };
+    let number = int_value(3);
+    let address = number as usize;
+    let message = capture_direct_boundary_error_message(move || {
+        super::aura_direct_string_strip_literal(address as *mut OpaqueValue, "a".as_ptr(), 1, 1);
+    });
+    assert_eq!(message, "expected `str`, found `integer`");
+    unsafe { release_value(number) };
+}
+
+#[test]
 fn literal_affix_tests_and_str_element_copies_read_text_in_place() {
     let word = string_value("hello,");
     for (part, kind, expected) in [

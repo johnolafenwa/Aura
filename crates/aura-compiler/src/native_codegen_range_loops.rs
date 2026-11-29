@@ -56,7 +56,7 @@ use crate::runtime_ops::{ListOp, RuntimeOp, ScalarElement};
 const MAX_DISTANCE: i64 = 1 << 20;
 
 /// What a counter is compared against.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub(super) enum RangeBound {
     /// A local the loop does not assign.
     Place(String),
@@ -65,12 +65,15 @@ pub(super) enum RangeBound {
 }
 
 /// A condition native code checks where the loop is entered.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub(super) enum RangeGuard {
     /// The local holds at least `least`.
     AtLeast { place: String, least: i64 },
     /// `bound + distance` is at most the list's length.
     Within { bound: RangeBound, distance: i64 },
+    /// The local holds less than `bound` (see
+    /// `native_codegen_bounded_indexes`).
+    Below { place: String, bound: RangeBound },
 }
 
 /// The guards that imply the rest: for each local the greatest value it
@@ -120,12 +123,12 @@ pub(super) struct RangeProof {
     pub(super) exact: HashSet<(String, usize)>,
 }
 
-fn root(place: &str) -> &str {
+pub(super) fn root(place: &str) -> &str {
     place.split(['.', '[']).next().unwrap_or(place)
 }
 
 /// The local an instruction assigns, when it is an assignment to one.
-fn assigned(instruction: &Instruction) -> Option<(&str, &Rvalue)> {
+pub(super) fn assigned(instruction: &Instruction) -> Option<(&str, &Rvalue)> {
     match instruction {
         Instruction::Assign { target, value } => Some((target.as_str(), value)),
         _ => None,
@@ -133,7 +136,7 @@ fn assigned(instruction: &Instruction) -> Option<(&str, &Rvalue)> {
 }
 
 /// Whether `instruction` may change the local `name`.
-fn changes(instruction: &Instruction, name: &str) -> bool {
+pub(super) fn changes(instruction: &Instruction, name: &str) -> bool {
     if matches!(assigned(instruction), Some((target, _)) if root(target) == name) {
         return true;
     }
@@ -147,7 +150,7 @@ fn changes(instruction: &Instruction, name: &str) -> bool {
 /// Whether anything but plain reads and assignments reaches the local
 /// `name`: a loan, a closure or a task that captures it, a cleanup, or a
 /// call that writes it back.
-fn escapes(function: &MirFunction, name: &str) -> bool {
+pub(super) fn escapes(function: &MirFunction, name: &str) -> bool {
     function
         .blocks
         .iter()
@@ -183,7 +186,7 @@ fn escapes(function: &MirFunction, name: &str) -> bool {
 
 /// Whether the terminator of a block may change the local `name`: any
 /// terminator but a jump, a branch, or a return that names it.
-fn terminator_changes(terminator: &Terminator, name: &str) -> bool {
+pub(super) fn terminator_changes(terminator: &Terminator, name: &str) -> bool {
     !matches!(
         terminator,
         Terminator::Goto(_) | Terminator::Branch { .. } | Terminator::Return(_)
@@ -192,7 +195,7 @@ fn terminator_changes(terminator: &Terminator, name: &str) -> bool {
         .any(|place| root(place) == name)
 }
 
-fn int_constant(operand: &Operand) -> Option<i64> {
+pub(super) fn int_constant(operand: &Operand) -> Option<i64> {
     match operand {
         Operand::Int(value) => i64::try_from(*value).ok(),
         _ => None,
@@ -200,7 +203,7 @@ fn int_constant(operand: &Operand) -> Option<i64> {
 }
 
 /// How far back through a block's temporaries a value is followed.
-const MAX_CHAIN: u8 = 8;
+pub(super) const MAX_CHAIN: u8 = 8;
 
 /// A value as a local plus a constant, or as a constant alone.
 type Affine<'f> = (Option<&'f str>, i64);
@@ -281,7 +284,7 @@ fn affine_value<'f>(
 }
 
 /// The list an instruction measures, when it is `target = list.len()`.
-fn length_of(value: &Rvalue) -> Option<&str> {
+pub(super) fn length_of(value: &Rvalue) -> Option<&str> {
     match value {
         Rvalue::Call {
             callee:

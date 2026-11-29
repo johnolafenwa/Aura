@@ -1,0 +1,6 @@
+error[AU4003]: list index `3` is out of bounds for length `2`
+ --> crates/aura-compiler/tests/fixtures/run-fail/bounded_index_past_a_shrunk_list.au:9:29
+  |
+9 |             total += values[i]
+  |                             ^
+  = note: Aura call chain (innermost first): stale at 1:1 -> main at 16:1

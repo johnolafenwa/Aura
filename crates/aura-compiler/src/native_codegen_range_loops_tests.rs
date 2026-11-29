@@ -222,7 +222,7 @@ fn at_least(guards: &[RangeGuard]) -> Vec<i64> {
         .iter()
         .filter_map(|guard| match guard {
             RangeGuard::AtLeast { least, .. } => Some(*least),
-            RangeGuard::Within { .. } => None,
+            _ => None,
         })
         .collect::<Vec<_>>();
     found.sort_unstable();
@@ -234,7 +234,7 @@ fn within(guards: &[RangeGuard]) -> Vec<i64> {
         .iter()
         .filter_map(|guard| match guard {
             RangeGuard::Within { distance, .. } => Some(*distance),
-            RangeGuard::AtLeast { .. } => None,
+            _ => None,
         })
         .collect::<Vec<_>>();
     found.sort_unstable();

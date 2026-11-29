@@ -1125,6 +1125,9 @@ pub(super) struct ListSnapshot {
     /// The element accesses that stay in range while the guards hold
     /// (see `native_codegen_range_loops`).
     pub(super) range: Option<super::range_loops::RangeProof>,
+    /// The element accesses whose index the loop tests against a length
+    /// of the list (see `native_codegen_bounded_indexes`).
+    pub(super) bounded: Option<super::bounded_indexes::BoundedProof>,
     /// The kind of scalar the loop's element accesses name (see
     /// `region_scalar_element`). The loop's copy runs only for that
     /// kind's access code, which the copy then knows.
@@ -1850,8 +1853,10 @@ impl FunctionCompiler<'_> {
                     })
                     .max()
             });
-        if let Some(proof) = &snapshot.range {
-            for guard in &proof.guards {
+        let counted = snapshot.range.iter().flat_map(|proof| &proof.guards);
+        let tested = snapshot.bounded.iter().flat_map(|proof| &proof.guards);
+        {
+            for guard in counted.chain(tested) {
                 use super::range_loops::{RangeBound, RangeGuard};
                 if let (RangeGuard::Within { bound, distance }, Some(carried_reach)) =
                     (guard, carried_reach)
@@ -1886,6 +1891,14 @@ impl FunctionCompiler<'_> {
                         let limit = self.builder.iadd_imm(len, -*distance);
                         self.builder
                             .icmp(IntCC::SignedLessThanOrEqual, bound, limit)
+                    }
+                    RangeGuard::Below { place, bound } => {
+                        let value = self.range_word(place)?;
+                        let bound = match bound {
+                            RangeBound::Place(place) => self.range_word(place)?,
+                            RangeBound::Int(value) => self.builder.iconst(types::I64, *value),
+                        };
+                        self.builder.icmp(IntCC::SignedLessThan, value, bound)
                     }
                 };
                 qualifies = self.builder.band(qualifies, holds);
@@ -2033,13 +2046,17 @@ impl FunctionCompiler<'_> {
     /// no bounds check, as an index into `list_snapshots`.
     pub(super) fn range_covered(&self, list: Val) -> Option<usize> {
         let index = *self.snapshot_vals.get(&list)?;
-        let proof = self.list_snapshots[index].range.as_ref()?;
-        proof
-            .covered
-            .contains(&(
-                self.current_snapshot_label.clone(),
-                self.current_snapshot_instruction,
-            ))
+        let snapshot = &self.list_snapshots[index];
+        let position = (
+            self.current_snapshot_label.clone(),
+            self.current_snapshot_instruction,
+        );
+        let counted = snapshot.range.as_ref().map(|proof| &proof.covered);
+        let tested = snapshot.bounded.as_ref().map(|proof| &proof.covered);
+        counted
+            .into_iter()
+            .chain(tested)
+            .any(|covered| covered.contains(&position))
             .then_some(index)
     }
 
@@ -2051,10 +2068,12 @@ impl FunctionCompiler<'_> {
             self.current_snapshot_instruction,
         );
         self.list_snapshots.iter().position(|snapshot| {
-            snapshot
-                .range
-                .as_ref()
-                .is_some_and(|proof| proof.exact.contains(&position))
+            let counted = snapshot.range.as_ref().map(|proof| &proof.exact);
+            let tested = snapshot.bounded.as_ref().map(|proof| &proof.exact);
+            counted
+                .into_iter()
+                .chain(tested)
+                .any(|exact| exact.contains(&position))
         })
     }
 
