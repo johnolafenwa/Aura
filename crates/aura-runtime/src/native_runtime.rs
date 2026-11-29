@@ -9180,6 +9180,39 @@ pub extern "C-unwind" fn aura_direct_string_affix_literal(
     })
 }
 
+/// `str.strip_prefix` (`kind` 1) or `str.strip_suffix` with a literal
+/// argument, which needs no box: a new `str` box of the text kept, or null
+/// when the text does not start or end with the literal. Generated code
+/// keeps the `str | None` as words, so no box is made for the union.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_string_strip_literal(
+    value: *mut OpaqueValue,
+    part_ptr: *const u8,
+    part_len: usize,
+    kind: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let part = literal_str(part_ptr, part_len);
+        // SAFETY: generated code passes a live box.
+        unsafe {
+            with_value(value, |value| match value {
+                Value::String(text) => {
+                    let kept = if kind == 1 {
+                        text.strip_prefix(part)
+                    } else {
+                        text.strip_suffix(part)
+                    };
+                    kept.map_or(std::ptr::null_mut(), boxed_str_copy)
+                }
+                other => runtime_error(format!(
+                    "expected `str`, found `{}`",
+                    value_type_name(other)
+                )),
+            })
+        }
+    })
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_string_contains(
     value: *mut OpaqueValue,

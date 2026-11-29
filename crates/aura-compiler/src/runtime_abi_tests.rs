@@ -206,6 +206,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
                     | RuntimeFn::StringSlice
                     | RuntimeFn::StringScalarAt
                     | RuntimeFn::StringAffixLiteral
+                    | RuntimeFn::StringStripLiteral
                     | RuntimeFn::StringReplaceLiteral
                     | RuntimeFn::StringReplaceLiteralOwned
                     | RuntimeFn::StringSplitLiteral

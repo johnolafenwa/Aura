@@ -1,0 +1,62 @@
+def closing(inner: str) -> str:
+    match own inner.strip_prefix("/"):
+        case str as rest:
+            return rest.trim().to_upper()
+        case None:
+            return inner.clone()
+
+
+def bare(part: str) -> str:
+    match own part.strip_suffix("="):
+        case str as name:
+            return name
+        case None:
+            return "-"
+
+
+def rest_len(text: str) -> int64:
+    match text.strip_prefix("ab"):
+        case str as rest:
+            return rest.len()
+        case None:
+            return -1
+
+
+def kept(text: str) -> str | None:
+    return text.strip_suffix("!")
+
+
+def dynamic(text: str, prefix: str) -> str:
+    match own text.strip_prefix(prefix):
+        case str as rest:
+            return rest
+        case None:
+            return "none"
+
+
+def main():
+    print(closing("/ div "))
+    print(closing("div"))
+    print(closing("/"))
+    print(bare("href="))
+    print(bare("href"))
+    print(bare("="))
+    print(rest_len("abc"))
+    print(rest_len("ab"))
+    print(rest_len("ba"))
+    print(kept("hey!"))
+    print(kept("hey"))
+    mut found: list[str | None] = []
+    for word in ["x1", "y2", "x", ""]:
+        found.append(word.strip_prefix("x"))
+    print(found)
+    print(dynamic("prefix-rest", "prefix-"))
+    print(dynamic("prefix-rest", "rest"))
+    # A text far past the words a box keeps in itself.
+    long = "<<" + "long text ".repeat(8) + ">>"
+    print(closing("/" + long))
+    stripped = long.strip_suffix(">>")
+    if stripped is not None:
+        print(stripped.len())
+    if long.strip_prefix(">>") is None:
+        print("no prefix")

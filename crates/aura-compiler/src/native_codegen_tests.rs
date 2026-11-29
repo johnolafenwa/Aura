@@ -2049,6 +2049,53 @@ fn nested_field_list_reads_follow_the_field_s_boxes() {
 }
 
 #[test]
+fn a_literal_strip_keeps_its_optional_text_in_words() {
+    let source =
+        include_str!("../tests/fixtures/run-pass/strip_literal_keeps_its_union_in_words.au");
+    let mir = lower_source_to_mir(source).expect("literal strips lower");
+    let object = emit_unoptimized_object(&mir).expect("literal strips emit");
+    // Mach-O symbol names carry a leading underscore.
+    let calls = |name: &str, callee: &str| {
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|symbol| symbol.ends_with(callee))
+    };
+    // A strip by a literal returns the text kept, or null, and the union
+    // is never a box of its own.
+    for name in [
+        "aura_fn_closing",
+        "aura_fn_bare",
+        "aura_fn_rest_len",
+        "aura_fn_kept",
+        "aura_fn_main",
+    ] {
+        assert!(calls(name, "aura_direct_string_strip_literal"), "{name}");
+        for boxed in [
+            "aura_direct_string_strip_prefix",
+            "aura_direct_string_strip_suffix",
+        ] {
+            assert!(!calls(name, boxed), "{name} calls {boxed}");
+        }
+    }
+    // A match on the result reads its tag and its payload from the words.
+    for name in ["aura_fn_closing", "aura_fn_bare", "aura_fn_rest_len"] {
+        for read in [
+            "aura_direct_union_tag",
+            "aura_direct_union_payload_take",
+            "aura_direct_union_payload_copy",
+        ] {
+            assert!(!calls(name, read), "{name} calls {read}");
+        }
+    }
+    // An affix that is no literal is a box the general helper reads.
+    assert!(calls("aura_fn_dynamic", "aura_direct_string_strip_prefix"));
+    assert!(!calls(
+        "aura_fn_dynamic",
+        "aura_direct_string_strip_literal"
+    ));
+}
+
+#[test]
 fn a_split_read_at_known_positions_finds_its_parts_in_the_text() {
     let source = include_str!("../tests/fixtures/run-pass/split_parts_read_in_the_text.au");
     let mir = lower_source_to_mir(source).expect("split part reads lower");

@@ -19787,6 +19787,56 @@ impl<'a> FunctionCompiler<'a> {
                 ty: DirectType::Scalar(ScalarKind::Bool),
             });
         }
+        if let (
+            RuntimeOp::Str(affix @ (StrOp::StripPrefix | StrOp::StripSuffix)),
+            [MirArg {
+                value: Operand::String(literal),
+                ..
+            }],
+        ) = (op, args)
+        {
+            // The inline `str | None` the call gives back, with the index
+            // of its `str` member.
+            let kept_ty = DirectType::Opaque(Type::named("str"));
+            let inline = op
+                .result_type(Some(&Type::named("str")), &[])
+                .and_then(|ty| direct_type(&ty, &self.classes))
+                .and_then(|ty| match ty {
+                    DirectType::Union(union) if union.members.len() == 2 => {
+                        let kept = union
+                            .members
+                            .iter()
+                            .position(|member| member.ty == kept_ty)?;
+                        Some((union, kept as i64))
+                    }
+                    _ => None,
+                });
+            if let Some((union, kept_index)) = inline {
+                // A literal argument is read where the program keeps it,
+                // and the helper returns the box of the text kept, or
+                // null: the payload word of the union, whose tag follows
+                // from it, so no box is made for the union.
+                let object = self.ensure_opaque(object)?;
+                let (ptr, len) = self.string_constant(literal.as_bytes())?;
+                let kind = i64::from(affix == StrOp::StripPrefix);
+                let kind = self.builder.iconst(types::I64, kind);
+                let call = self.builder.call(
+                    self.runtime[RuntimeFn::StringStripLiteral],
+                    &[object.values[0], ptr, len, kind],
+                );
+                let kept = call.results[0];
+                let missing = self.builder.icmp_imm(IntCC::Equal, kept, 0);
+                let kept_tag = self.builder.iconst(types::I64, kept_index);
+                let none_tag = self.builder.iconst(types::I64, 1 - kept_index);
+                let tag = self.builder.select(missing, none_tag, kept_tag);
+                let stripped = ValueRef {
+                    values: vec![tag, kept],
+                    ty: DirectType::Union(union),
+                };
+                self.mark_temporary_union_owned(&stripped);
+                return Ok(stripped);
+            }
+        }
         match op {
             RuntimeOp::Scalar(scalar) => self.compile_scalar_runtime_op(scalar, object, args),
             RuntimeOp::Value(value) => self.compile_value_runtime_op(value, object, args),
