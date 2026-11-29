@@ -460,6 +460,21 @@ fn boxes_made_and_freed_the_short_way_free_every_box() {
     assert_frees_everything("leak-short-boxes", source, expected, 0);
 }
 
+/// Loops that keep the box of the list they drop for the empty list they
+/// make next, left by their end, by a `return`, and by a recovered trap,
+/// with lists kept elsewhere and lists that share storage among them: the
+/// native run frees every box, the kept one too.
+#[test]
+fn loops_that_keep_the_list_they_drop_free_every_box() {
+    let source = include_str!(
+        "../../aura-compiler/tests/fixtures/run-pass/loops_keep_the_list_they_drop.au"
+    );
+    let expected = include_str!(
+        "../../aura-compiler/tests/fixtures/run-pass/loops_keep_the_list_they_drop.stdout"
+    );
+    assert_frees_everything("leak-spare-lists", source, expected, 0);
+}
+
 /// An overflow in a function that reads an element a list keeps in place
 /// where it lies, called by a loop and by a key sort, names both frames
 /// and frees every box.

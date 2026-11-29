@@ -1030,6 +1030,9 @@ struct BlockIr {
     cold: bool,
     /// A copy of a loop that runs while its checks hold at entry.
     versioned: bool,
+    /// How many times the loop this block heads is unrolled (see
+    /// [`FunctionBackend::unroll_next_copy`]), or 0.
+    unrolled: u32,
     in_layout: bool,
     /// Holds a branch that picks among copies where they are entered:
     /// the branch earlier copies left, which runs when a later copy's
@@ -1093,6 +1096,9 @@ struct FunctionIr {
     pending_copies: Vec<(u32, u32)>,
     /// How many instructions the body may grow to through copies.
     version_budget: Option<usize>,
+    /// How many times the loops the next `version_blocks` call copies
+    /// are unrolled (see [`FunctionBackend::unroll_next_copy`]), or 0.
+    pending_unroll: u32,
     current: Option<u32>,
     params_block: Option<u32>,
     /// The source position of the instructions built from here on.
@@ -1246,6 +1252,7 @@ impl FunctionIr {
             block_copies: HashMap::new(),
             pending_copies: Vec::new(),
             version_budget: None,
+            pending_unroll: 0,
             current: None,
             params_block: None,
             location: None,
@@ -1342,6 +1349,8 @@ impl FunctionIr {
         selects: &[(Val, Option<i64>)],
         entries: &[crate::native_backend::VersionEntry],
     ) -> bool {
+        // Only the loops of this call's copy, made or not, are unrolled.
+        let unroll = std::mem::take(&mut self.pending_unroll);
         // The copies keep the order of the layout, where each value is
         // defined before the blocks that use it. A block may be created
         // long before it gets its first instruction, so the order of the
@@ -1432,6 +1441,7 @@ impl FunctionIr {
                 sealed: true,
                 cold: original.cold,
                 versioned: true,
+                unrolled: original.unrolled,
                 in_layout: true,
                 ..BlockIr::default()
             };
@@ -1502,6 +1512,15 @@ impl FunctionIr {
                 .last()
                 .expect("an entry ends in a branch");
             let earlier = self.insts[last as usize].op.clone();
+            if unroll != 0 {
+                // The blocks the pad enters head the loops, and so does
+                // each copy an earlier call made of one.
+                let mut heads = Vec::new();
+                self.entered(&earlier, &set, &mut heads);
+                for head in heads {
+                    self.blocks[block_map[&head] as usize].unrolled = unroll;
+                }
+            }
             let pick = self.pick(&earlier, &set).expect("checked above");
             let mut condition = *condition;
             if !equal.is_empty() {
@@ -1554,6 +1573,19 @@ impl FunctionIr {
             self.blocks[pad.0 as usize].insts.push(branch);
         }
         true
+    }
+
+    /// Adds to `heads` the blocks of `set` that `op`, the branch an entry
+    /// pad ends in, enters, through the branches that pick among copies.
+    fn entered(&self, op: &Op, set: &HashSet<u32>, heads: &mut Vec<u32>) {
+        for target in op_targets(op) {
+            let block = &self.blocks[target.0 as usize];
+            if block.version_decision {
+                self.entered(&self.insts[block.insts[0] as usize].op, set, heads);
+            } else if set.contains(&target.0) {
+                heads.push(target.0);
+            }
+        }
     }
 
     /// The versions of the blocks of `set` that `op`, the branch an entry
@@ -1806,6 +1838,10 @@ impl FunctionBackend for LlvmFunction<'_> {
         entries: &[crate::native_backend::VersionEntry],
     ) -> bool {
         self.ir.version_blocks(blocks, selects, entries)
+    }
+
+    fn unroll_next_copy(&mut self, passes: u32) {
+        self.ir.pending_unroll = passes;
     }
 
     fn seal_versions(&mut self) {
@@ -3175,6 +3211,11 @@ struct FunctionLowerer<'ctx, 'm, 'o> {
     trap_block: Option<BasicBlock<'ctx>>,
     /// The function's DWARF, in a debug build.
     scope: Option<FunctionScope<'ctx>>,
+    /// The dominator tree of a body with a loop to unroll (see
+    /// [`Self::hint_unroll`]).
+    unrolled: Option<HashMap<u32, u32>>,
+    /// The node of each such loop, by its header.
+    unroll_nodes: std::cell::RefCell<HashMap<u32, inkwell::llvm_sys::prelude::LLVMMetadataRef>>,
 }
 
 /// Where a debug build's function is defined.
@@ -3205,6 +3246,12 @@ impl<'ctx, 'm, 'o> FunctionLowerer<'ctx, 'm, 'o> {
             slots: Vec::new(),
             trap_block: None,
             scope: None,
+            unrolled: ir
+                .layout
+                .iter()
+                .any(|block| ir.blocks[*block as usize].unrolled != 0)
+                .then(|| ir.dominators(ir.layout[0])),
+            unroll_nodes: std::cell::RefCell::default(),
         }
     }
 
@@ -4152,10 +4199,11 @@ impl<'ctx, 'm, 'o> FunctionLowerer<'ctx, 'm, 'o> {
             }
             Op::Jump(target, args) => {
                 self.branch_args(*target, args)?;
-                built(
+                let branch = built(
                     self.builder
                         .build_unconditional_branch(self.target(*target)?),
                 )?;
+                self.hint_unroll(branch, inst.block, &[*target]);
             }
             Op::Brif(condition, then_block, then_args, else_block, else_args) => {
                 let condition = self.truth(*condition)?;
@@ -4181,6 +4229,7 @@ impl<'ctx, 'm, 'o> FunctionLowerer<'ctx, 'm, 'o> {
                     else_target,
                 ))?;
                 self.weigh_cold_edges(branch, *then_block, *else_block);
+                self.hint_unroll(branch, inst.block, &[*then_block, *else_block]);
                 if split_else {
                     self.builder.position_at_end(else_target);
                     self.branch_args(*else_block, else_args)?;
@@ -4233,6 +4282,65 @@ impl<'ctx, 'm, 'o> FunctionLowerer<'ctx, 'm, 'o> {
             .set_metadata(tag, self.context.get_kind_id("tbaa"))
             .is_ok();
         debug_assert!(attached, "alias tags are metadata nodes");
+    }
+
+    /// Marks `branch`, which ends block `from`, as a back edge of each
+    /// loop to unroll that it closes: a target that heads such a loop and
+    /// lies above `from` in the dominator tree. LLVM then unrolls the loop
+    /// as many times as the emitter asked, or as many as the loop runs
+    /// when it finds that count a smaller constant, which leaves no loop.
+    /// Unlike a request to unroll in full, the count bounds what a loop
+    /// that runs more often than the emitter expected grows to.
+    fn hint_unroll(&self, branch: InstructionValue<'ctx>, from: u32, targets: &[Blk]) {
+        use inkwell::llvm_sys::core::{
+            LLVMConstInt, LLVMGetMDKindIDInContext, LLVMInt32TypeInContext, LLVMMDNodeInContext2,
+            LLVMMDStringInContext2, LLVMMetadataAsValue, LLVMSetMetadata, LLVMValueAsMetadata,
+        };
+        use inkwell::llvm_sys::debuginfo::{LLVMMetadataReplaceAllUsesWith, LLVMTemporaryMDNode};
+        const HINT: &str = "llvm.loop.unroll.count";
+        const KIND: &str = "llvm.loop";
+        let Some(idom) = &self.unrolled else {
+            return;
+        };
+        let head = targets.iter().find(|target| {
+            self.ir.blocks[target.0 as usize].unrolled != 0
+                && slow_paths::dominates(idom, target.0, from)
+        });
+        let Some(head) = head else {
+            return;
+        };
+        let passes = self.ir.blocks[head.0 as usize].unrolled;
+        let context = self.context.raw();
+        let mut nodes = self.unroll_nodes.borrow_mut();
+        // Every back edge of one loop names the same node.
+        let node = *nodes.entry(head.0).or_insert_with(|| {
+            // SAFETY: the context is live and owns every node made here.
+            // The temporary node stands for the loop's own node as its
+            // first operand, which is how LLVM tells one loop's node from
+            // another's, and replacing it frees it.
+            unsafe {
+                let own = LLVMTemporaryMDNode(context, std::ptr::null_mut(), 0);
+                let count = LLVMConstInt(LLVMInt32TypeInContext(context), u64::from(passes), 0);
+                let mut hint = [
+                    LLVMMDStringInContext2(context, HINT.as_ptr().cast(), HINT.len()),
+                    LLVMValueAsMetadata(count),
+                ];
+                let hint = LLVMMDNodeInContext2(context, hint.as_mut_ptr(), hint.len());
+                let mut operands = [own, hint];
+                let node = LLVMMDNodeInContext2(context, operands.as_mut_ptr(), operands.len());
+                LLVMMetadataReplaceAllUsesWith(own, node);
+                node
+            }
+        });
+        // SAFETY: the branch and the node are live values of the context.
+        unsafe {
+            let kind = LLVMGetMDKindIDInContext(context, KIND.as_ptr().cast(), KIND.len() as u32);
+            LLVMSetMetadata(
+                branch.as_value_ref(),
+                kind,
+                LLVMMetadataAsValue(context, node),
+            );
+        }
     }
 
     /// Weighs a branch against the edge to a cold block. A branch whose

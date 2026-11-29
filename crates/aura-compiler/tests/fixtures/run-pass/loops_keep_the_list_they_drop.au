@@ -1,0 +1,144 @@
+# A loop that makes a new list each pass and drops the one before it keeps
+# the dropped list's box, emptied, for the next empty list of its type. A
+# list that something else still holds, a list that shares its storage,
+# and a list with no storage are released as before, and a return or a
+# trap in the middle of the loop frees the kept box.
+import control
+
+
+class Keeper:
+    held: list[list[int64]]
+    last: list[int64]
+
+
+def steps(rounds: int64) -> int64:
+    mut total = 0
+    mut current: list[int64] = [1]
+    for round in range(rounds):
+        mut following: list[int64] = []
+        for value in current:
+            following.append(value + round)
+            if value % 2 == 0:
+                following.append(value // 2)
+        total += following.len()
+        if following.len() > 30:
+            following = [round, round + 1]
+        current = following
+    return total * 1000 + current[0]
+
+
+def halves(rounds: int64) -> float64:
+    mut total = 0.0
+    mut current: list[float64] = [1.5]
+    for round in range(rounds):
+        mut following: list[float64] = []
+        for value in current:
+            following.append(value / 2.0 + (round as float64))
+        following.append(0.25)
+        for value in following:
+            total += value
+        current = following
+    return total
+
+
+def flags(rounds: int64) -> int64:
+    mut seen = 0
+    mut current: list[bool] = [true]
+    for round in range(rounds):
+        mut following: list[bool] = []
+        for flag in current:
+            following.append(not flag)
+        following.append(round % 3 == 0)
+        for flag in following:
+            if flag:
+                seen += 1
+        current = following
+    return seen
+
+
+def kept_elsewhere(rounds: int64) -> str:
+    mut keeper = Keeper(held=[], last=[])
+    mut current: list[int64] = [7]
+    for round in range(rounds):
+        mut following: list[int64] = []
+        for value in current:
+            following.append(value + 1)
+        following.append(round)
+        if round % 2 == 0:
+            keeper.held.append(current.copy())
+        else:
+            keeper.last = current.copy()
+        current = following
+    mut total = 0
+    for row in keeper.held:
+        for value in row:
+            total += value
+    return f"{keeper.held.len()} {total} {keeper.last.len()} {current.len()}"
+
+
+def shared_then_dropped(rounds: int64) -> int64:
+    mut total = 0
+    mut current: list[int64] = [3]
+    for round in range(rounds):
+        mut following: list[int64] = []
+        for value in current:
+            following.append(value * 2 % 1000)
+        following.append(round)
+        twin = current.copy()
+        current = following
+        total += twin[0] + twin.len()
+    return total
+
+
+def never_grown(rounds: int64) -> int64:
+    mut total = 0
+    mut current: list[int64] = []
+    for round in range(rounds):
+        mut following: list[int64] = []
+        if round % 4 == 0:
+            following.append(round)
+        total += current.len() * 10 + following.len()
+        current = following
+    return total
+
+
+def leaves_early(rounds: int64, stop: int64) -> int64:
+    mut current: list[int64] = [1]
+    for round in range(rounds):
+        mut following: list[int64] = []
+        for value in current:
+            following.append(value + round)
+        following.append(round)
+        current = following
+        if current.len() == stop:
+            return current[0] * 100 + round
+    return -1
+
+
+def trips(rounds: int64) -> int64:
+    mut current: list[int64] = [5, 4, 3]
+    mut total = 0
+    for round in range(rounds):
+        mut following: list[int64] = []
+        for value in current:
+            following.append(value - 1)
+        current = following
+        total += 100 // current[0]
+    return total
+
+
+def main():
+    print(steps(40))
+    print(f"{halves(25):.6f}")
+    print(flags(30))
+    print(kept_elsewhere(9))
+    print(shared_then_dropped(12))
+    print(never_grown(13))
+    print(leaves_early(20, 6))
+    print(leaves_early(3, 60))
+    match control.recover(lambda: trips(10)):
+        case Result.Ok(total):
+            print(f"no trap: {total}")
+        case Result.Err(error):
+            print(f"trapped: {error.message}")
+    print(steps(12))

@@ -19365,6 +19365,48 @@ fn a_large_leaf_is_left_to_the_optimizer() {
 }
 
 #[test]
+fn small_callees_are_told_by_their_branches_and_not_by_block_order() {
+    let source =
+        include_str!("../tests/fixtures/run-pass/small_callees_with_branches_and_loops.au");
+    let mir = lower_source_to_mir(source).expect("the fixture should lower");
+    let function = |name: &str| {
+        mir.functions
+            .iter()
+            .find(|function| function.name == name)
+            .unwrap_or_else(|| panic!("`{name}` should lower"))
+    };
+    // Branches that only go forward make no loop, wherever the blocks of
+    // their sides lie.
+    for name in ["two_digits", "clamp", "Book.take"] {
+        assert!(!super::has_cycle(function(name)), "{name}");
+        assert!(super::small_leaf(function(name)), "{name}");
+        assert!(!super::small_loop(function(name)), "{name}");
+    }
+    // One whose blocks are out of order and that calls a function of the
+    // program keeps its own body: inlined through each other, such bodies
+    // multiply.
+    let depth = function("depth");
+    assert!(!super::has_cycle(depth));
+    assert!(!super::branches_only_forward(depth));
+    assert!(!super::calls_only_runtime(depth));
+    assert!(!super::small_leaf(depth));
+    assert!(!super::small_loop(depth));
+    // A small loop that calls only the runtime runs inside its callers.
+    for name in ["Book.settle", "find"] {
+        assert!(super::has_cycle(function(name)), "{name}");
+        assert!(!super::small_leaf(function(name)), "{name}");
+        assert!(super::small_loop(function(name)), "{name}");
+    }
+    // One that calls a function of the program keeps its own body.
+    for name in ["Book.drain", "deepest"] {
+        assert!(super::has_cycle(function(name)), "{name}");
+        assert!(!super::small_leaf(function(name)), "{name}");
+        assert!(!super::small_loop(function(name)), "{name}");
+    }
+    emit_host_object(&mir).expect("the fixture should emit");
+}
+
+#[test]
 fn a_leaf_with_a_loop_is_left_to_the_optimizer() {
     let source = "def triangle(n: int64) -> int64:\n    mut total = 0\n    mut i = 0\n    while i < n:\n        total = total + i\n        i = i + 1\n    return total\n\ndef main() -> None:\n    print(triangle(4))\n";
     let mir = lower_source_to_mir(source).expect("the loop should lower");

@@ -1,0 +1,122 @@
+# A small loop that counts from a constant to a small constant over the
+# lists it indexes runs unrolled. Lists that share storage until one is
+# written, one list read through two parameters, elements of one list of
+# lists, a loop that counts further, and lists too short for the loop all
+# give the answers the loops as written give.
+import control
+
+
+def advance(
+    xs: mut list[float64],
+    vxs: mut list[float64],
+    masses: list[float64],
+    dt: float64,
+):
+    for i in range(4):
+        for j in range(i + 1, 4):
+            dx = xs[i] - xs[j]
+            mag = dt / (dx * dx + 1.0)
+            vxs[i] -= dx * masses[j] * mag
+            vxs[j] += dx * masses[i] * mag
+    for i in range(4):
+        xs[i] += dt * vxs[i]
+
+
+def blend(out: mut list[int64], left: list[int64], right: list[int64]):
+    for i in range(3):
+        out[i] = left[i] * 3 + right[i]
+        out[i] += left[2 - i]
+
+
+def shift(values: mut list[int64], by: list[int64]) -> int64:
+    mut total = 0
+    for i in range(1, 5):
+        before = values[i - 1]
+        values[i] += before + by[i]
+        total += values[i]
+    return total
+
+
+def swap_ends(values: mut list[int64], other: mut list[int64]):
+    for i in range(2):
+        values.swap(i, 3 - i)
+        moved = values[i]
+        other[i] += moved
+
+
+def long_walk(out: mut list[int64], source: list[int64], count: int64):
+    for i in range(count):
+        before = out[i]
+        out[i] = before * 2 + source[count - 1 - i]
+
+
+def show(values: list[float64]) -> str:
+    mut parts: list[str] = []
+    for value in values:
+        parts.append(f"{value:.6f}")
+    return " ".join(parts)
+
+
+def too_short() -> str:
+    mut short = [1.0, 2.0, 3.0]
+    mut short_v = [0.0, 0.0, 0.0, 0.0]
+    advance(short, short_v, [1.0, 0.5, 0.25, 2.0], 0.01)
+    return show(short_v)
+
+
+def main():
+    mut xs = [0.0, 1.5, -2.25, 4.0]
+    mut vxs = [0.5, -0.25, 0.125, 1.0]
+    masses = [1.0, 0.5, 0.25, 2.0]
+    for _ in range(3):
+        advance(xs, vxs, masses, 0.01)
+    print(show(xs))
+    print(show(vxs))
+
+    # A copy shares the storage until one of the two is written.
+    mut twin = xs.copy()
+    mut twin_v = vxs.copy()
+    twin_masses = twin.copy()
+    advance(twin, twin_v, twin_masses, 0.5)
+    print(show(twin))
+    print(show(xs))
+    shared_masses = vxs.copy()
+    advance(xs, vxs, shared_masses, 0.5)
+    print(show(xs))
+    print(show(vxs))
+
+    # One list read through two parameters.
+    mut out = [0, 0, 0]
+    seed = [1, 2, 3]
+    blend(out, seed, seed)
+    print(out)
+    shared = out.copy()
+    blend(out, shared, shared)
+    print(out)
+    print(shared)
+
+    mut values = [1, 2, 3, 4, 5]
+    by = values.copy()
+    print(shift(values, by))
+    print(values)
+
+    # Two elements of one list of lists.
+    mut rows = [[1, 2, 3, 4], [10, 20, 30, 40]]
+    swap_ends(rows[0], rows[1])
+    print(rows)
+    third = rows[0].copy()
+    rows.append(third)
+    swap_ends(rows[2], rows[0])
+    print(rows)
+
+    mut longer = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    source = longer.copy()
+    long_walk(longer, source, 12)
+    print(longer)
+
+    # A list too short for the loop stops at the access that leaves it.
+    match control.recover(lambda: too_short()):
+        case Result.Ok(shown):
+            print(f"no trap: {shown}")
+        case Result.Err(error):
+            print(f"trapped: {error.message}")

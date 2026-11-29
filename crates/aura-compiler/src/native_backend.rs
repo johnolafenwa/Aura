@@ -802,6 +802,12 @@ pub(crate) trait FunctionBackend {
     /// How many blocks the function has, so the next block made is
     /// `Blk(block_count())`.
     fn block_count(&self) -> u32;
+    /// Says that each loop the next `version_blocks` call copies, one
+    /// that an entry of the call enters, runs at most `passes` times, so
+    /// the optimizer is to unroll it that many times in the copy, which
+    /// leaves no loop once it finds the count. It is a hint: a loop that
+    /// runs more often keeps its meaning.
+    fn unroll_next_copy(&mut self, passes: u32);
     /// Gives `blocks` a second copy that runs while a condition holds.
     ///
     /// Each `(pad, condition)` of `entries` is a block outside `blocks` that

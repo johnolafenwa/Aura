@@ -1,0 +1,87 @@
+# Small functions that branch, and small methods whose loops call nothing
+# of the program, run inside their callers. A small function whose loop
+# calls another function keeps its own body. Each gives the answers and
+# the traps it gave as a call.
+import control
+
+
+class Book:
+    quantities: list[int64]
+    best: int64
+    total: int64
+
+    def settle(mut self):
+        while self.best < self.quantities.len() and self.quantities[self.best] == 0:
+            self.best += 1
+
+    def take(mut self, amount: int64) -> int64:
+        taken = min(amount, self.quantities[self.best])
+        self.quantities[self.best] -= taken
+        self.total += taken
+        return taken
+
+    def drain(mut self, amount: int64) -> int64:
+        mut left = amount
+        while left > 0:
+            self.settle()
+            if self.best >= self.quantities.len():
+                break
+            left -= self.take(left)
+        return amount - left
+
+
+def two_digits(value: int64) -> str:
+    if value < 10:
+        return f"0{value}"
+    return f"{value}"
+
+
+def clamp(value: int64, low: int64, high: int64) -> int64:
+    if value < low:
+        return low
+    elif value > high:
+        return high
+    return value
+
+
+def find(parents: mut list[int64], node: int64) -> int64:
+    mut at = node
+    while parents[at] != at:
+        above = parents[parents[at]]
+        parents[at] = above
+        at = parents[at]
+    return at
+
+
+def depth(parents: list[int64], node: int64) -> int64:
+    if parents[node] == node:
+        return 0
+    return 1 + depth(parents, parents[node])
+
+
+def deepest(parents: list[int64]) -> int64:
+    mut most = 0
+    for node in range(parents.len()):
+        most = max(most, depth(parents, node))
+    return most
+
+
+def main():
+    mut book = Book(quantities=[0, 3, 0, 0, 5, 2], best=0, total=0)
+    print(book.drain(4))
+    print(book.drain(100))
+    print(f"{book.best} {book.total} {book.quantities}")
+    print(two_digits(7) + ":" + two_digits(42))
+    print(clamp(-5, 0, 9) + clamp(50, 0, 9) * 10 + clamp(4, 0, 9) * 100)
+    mut parents = [0, 0, 1, 2, 3, 4, 6, 6]
+    print(deepest(parents))
+    mut roots = 0
+    for node in range(parents.len()):
+        roots += find(parents, node)
+    print(f"{roots} {parents} {deepest(parents)}")
+    mut broken = [1, 2, 9]
+    match control.recover(lambda: find(broken, 0)):
+        case Result.Ok(root):
+            print(f"root {root}")
+        case Result.Err(error):
+            print(f"trapped: {error.message}")

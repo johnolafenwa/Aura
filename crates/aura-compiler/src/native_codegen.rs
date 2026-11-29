@@ -1269,7 +1269,7 @@ impl<'a> NativeCodegen<'a> {
                     function.name
                 );
                 sinkless_functions.insert(function.name.clone(), sinkless_id);
-                if small_leaf(function) {
+                if small_leaf(function) || small_loop(function) {
                     object.mark_inline(sinkless_id);
                 }
             } else if small_leaf(function)
@@ -3231,7 +3231,11 @@ impl<'a> NativeCodegen<'a> {
                 Some(_) => None,
                 None => list_snapshots::region_scalar_element(function, &region),
             };
+            let unroll = range
+                .as_ref()
+                .and_then(|proof| list_snapshots::few_passes(function, &region, proof));
             Some(list_snapshots::ListSnapshot {
+                unroll,
                 array,
                 range,
                 bounded,
@@ -3318,6 +3322,7 @@ impl<'a> NativeCodegen<'a> {
                 .copied();
             let scalar = list_snapshots::region_scalar_element(function, &region);
             list_snapshots.push(list_snapshots::ListSnapshot {
+                unroll: None,
                 array: None,
                 range: None,
                 bounded: None,
@@ -3341,6 +3346,51 @@ impl<'a> NativeCodegen<'a> {
             Some(_) => HashSet::new(),
             None => str_slots::formatted_reads(function),
         };
+        // The list a loop drops, kept for the empty list it makes next.
+        // A freestanding program's lists have no such boxes.
+        let spare_lists = match self.freestanding {
+            Some(_) => None,
+            None => {
+                let successors = function
+                    .blocks
+                    .iter()
+                    .map(|block| {
+                        (
+                            block.label.as_str(),
+                            direct_terminator_successors(&block.terminator),
+                        )
+                    })
+                    .collect::<HashMap<_, _>>();
+                spare_lists::spare_list_plan(
+                    function,
+                    |local| match variable_types.get(local) {
+                        Some(DirectType::Opaque(list @ Type::Named(name, args)))
+                            if name == "list" && !runtime_type_is_wildcard(list) =>
+                        {
+                            let [element] = args.as_slice() else {
+                                return None;
+                            };
+                            (ScalarElement::of(element).is_some()
+                                && matches!(
+                                    direct_type(element, &self.classes),
+                                    Some(DirectType::Scalar(_))
+                                ))
+                            .then(|| element.clone())
+                        }
+                        _ => None,
+                    },
+                    &successors,
+                )
+            }
+        }
+        .map(|plan| {
+            let variable = Var(variable_index as u32);
+            variable_index += 1;
+            builder.declare_var(variable, types::I64);
+            let zero = builder.iconst(types::I64, 0);
+            builder.def_var(variable, zero);
+            (plan, variable)
+        });
         let mut compiler = FunctionCompiler {
             raw_cells: HashMap::new(),
             addressed_members: HashMap::new(),
@@ -3542,7 +3592,9 @@ impl<'a> NativeCodegen<'a> {
             class_check_snapshot: None,
             layout_checks: Vec::new(),
             list_snapshots,
+            spare_lists,
             snapshot_vals: HashMap::new(),
+            entry_bounds: HashMap::new(),
             current_snapshot_label: String::new(),
             current_snapshot_instruction: 0,
             pending_snapshot_pads: Vec::new(),
@@ -5057,9 +5109,18 @@ struct FunctionCompiler<'a> {
     confined_instances: HashSet<String>,
     /// The loops that read a list's view once (see `list_snapshots`).
     list_snapshots: Vec<list_snapshots::ListSnapshot>,
+    /// The lists whose release keeps the box for the next empty list of
+    /// their type, and the variable that holds the kept box or 0 (see
+    /// `native_codegen_spare_lists`).
+    spare_lists: Option<(spare_lists::SpareListPlan, Var)>,
     /// The list boxes the block being compiled reads views of from its
     /// loops' variables, with the index of each one's snapshot.
     snapshot_vals: HashMap<Val, usize>,
+    /// Whether each bound a loop's unrolling depends on held a small
+    /// constant at every entry of the loop so far, by the variable of the
+    /// flag of the loop's list whose checks looked and the bound's local
+    /// (see `list_snapshots::few_passes`).
+    entry_bounds: HashMap<(Var, String), bool>,
     /// The MIR block being compiled.
     current_snapshot_label: String,
     /// The position in its block of the instruction being compiled.
@@ -6083,6 +6144,142 @@ impl<'a> FunctionCompiler<'a> {
             self.builder.def_var(var, zero);
         }
         Ok(())
+    }
+
+    /// Keeps the box of local list `place` for the next empty list of its
+    /// type instead of releasing it, when it is what that literal makes
+    /// but for its storage (see `native_codegen_spare_lists`), and
+    /// releases it otherwise. `false`, with nothing built, for a local
+    /// that takes no part.
+    fn keep_spare_list(&mut self, place: &str) -> std::result::Result<bool, String> {
+        let Some((plan, kept)) = &self.spare_lists else {
+            return Ok(false);
+        };
+        let kept = *kept;
+        if !plan.released.contains(place)
+            || self.lent_places.contains(place)
+            || self.lent_elements.contains_key(place)
+        {
+            return Ok(false);
+        }
+        let list_type = Type::Named("list".to_string(), vec![plan.element.clone()]);
+        let encoded = crate::native_runtime::canonical_runtime_type_name(&list_type);
+        let vars = self.local_vars(place)?;
+        let [var] = vars.as_slice() else {
+            return Ok(false);
+        };
+        let var = *var;
+        let layout = aura_runtime::native_runtime::direct_list_layout();
+        let trusted = MemFlags::trusted();
+        let list = self.builder.use_var(var);
+        let held = self.builder.use_var(kept);
+        let cell = self.tag_cell(&encoded)?;
+        let tag = self.builder.load(types::I64, trusted, cell, 0);
+        let check = self.builder.create_block();
+        let keep = self.builder.create_block();
+        let release = self.builder.create_block();
+        let done = self.builder.create_block();
+        // One box is kept at a time, and the cell is empty until the
+        // first list of the type is made.
+        let boxed = self.builder.icmp_imm(IntCC::NotEqual, list, 0);
+        let free = self.builder.icmp_imm(IntCC::Equal, held, 0);
+        let filled = self.builder.icmp_imm(IntCC::NotEqual, tag, 0);
+        let may = self.builder.band(boxed, free);
+        let may = self.builder.band(may, filled);
+        self.builder.brif(may, check, &[], release, &[]);
+
+        self.builder.switch_to_block(check);
+        self.builder.seal_block(check);
+        let ownership = ownership_layout();
+        let shape = self
+            .builder
+            .load(types::I64, trusted, list, ownership.shape_tag_offset);
+        let count = self
+            .builder
+            .uload32(trusted, list, ownership.ref_count_offset);
+        let room = self.builder.uload32(
+            MemFlags::trusted_in(AliasClass::BoxRoom),
+            list,
+            layout.capacity_offset,
+        );
+        let shaped = self.builder.icmp(IntCC::Equal, shape, tag);
+        let alone = self.builder.icmp_imm(IntCC::Equal, count, 1);
+        let unshared = self.builder.icmp_imm(IntCC::NotEqual, room, 0);
+        let fits = self.builder.band(shaped, alone);
+        let fits = self.builder.band(fits, unshared);
+        self.builder.brif(fits, keep, &[], release, &[]);
+
+        self.builder.switch_to_block(keep);
+        self.builder.seal_block(keep);
+        let zero = self.builder.iconst(types::I64, 0);
+        self.builder.store(
+            MemFlags::trusted_in(AliasClass::BoxLen),
+            zero,
+            list,
+            layout.len_offset,
+        );
+        self.builder.def_var(kept, list);
+        self.builder.def_var(var, zero);
+        self.builder.jump(done, &[]);
+
+        self.builder.switch_to_block(release);
+        self.builder.seal_block(release);
+        self.release_root(place)?;
+        self.builder.jump(done, &[]);
+
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        Ok(true)
+    }
+
+    /// An empty list of the type `encoded` names: the box `kept` holds,
+    /// which `keep_spare_list` emptied, or a new one from the runtime.
+    fn take_spare_list(
+        &mut self,
+        kept: Var,
+        cell: Val,
+        type_ptr: Val,
+        type_len: Val,
+        encoded: String,
+    ) -> Val {
+        let held = self.builder.use_var(kept);
+        let take = self.builder.create_block();
+        let make = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.append_block_param(done, types::I64);
+        self.builder.brif(held, take, &[], make, &[]);
+
+        self.builder.switch_to_block(take);
+        self.builder.seal_block(take);
+        let zero = self.builder.iconst(types::I64, 0);
+        self.builder.def_var(kept, zero);
+        self.builder.jump(done, &[held]);
+
+        self.builder.switch_to_block(make);
+        self.builder.seal_block(make);
+        let made = self.builder.call(
+            self.runtime[RuntimeFn::VecEmptyTagged],
+            &[cell, type_ptr, type_len],
+        );
+        self.builder.jump(done, &[made.results[0]]);
+
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        let list = self.builder.block_params(done)[0];
+        // Either way the box has the tag: the kept one still had its
+        // shape, and nothing reached it since.
+        self.last_runtime_type_tag = None;
+        self.runtime_type_tagged = Some((done, list, encoded));
+        list
+    }
+
+    /// Releases the box `keep_spare_list` kept, where the function
+    /// returns.
+    fn release_spare_list(&mut self) {
+        if let Some(kept) = self.spare_lists.as_ref().map(|(_, kept)| *kept) {
+            let held = self.builder.use_var(kept);
+            self.release_opaque_handle(held);
+        }
     }
 
     /// Releases, in name order, the roots the MIR does not track whose
@@ -7317,7 +7514,11 @@ impl<'a> FunctionCompiler<'a> {
             Instruction::Release { place } if self.release_result_slot(place)? => {}
             // A found int64 kept as a word is in no box.
             Instruction::Release { place } if self.map_word_slots.contains_key(place) => {}
-            Instruction::Release { place } => self.release_root(place)?,
+            Instruction::Release { place } => {
+                if !self.keep_spare_list(place)? {
+                    self.release_root(place)?;
+                }
+            }
             // A part of a lent element is copied, since the element's box
             // belongs to its list, and the copy is released at the end.
             Instruction::Lend { place, temp, .. }
@@ -8223,6 +8424,7 @@ impl<'a> FunctionCompiler<'a> {
             self.release_root_words(root)?;
         }
         self.release_boxed_copy_roots()?;
+        self.release_spare_list();
         self.release_made_str_slots();
         if let Some(framed) = self.deferred_frame {
             let pushed = self.builder.use_var(framed);
@@ -9049,6 +9251,7 @@ impl<'a> FunctionCompiler<'a> {
         // A `str` literal of a list whose type is known joins it from where
         // the program keeps its text.
         let resolved_is_str = resolved_element_type == Type::named("str");
+        let list_element = resolved_element_type.clone();
         let list_type = Type::Named("list".to_string(), vec![resolved_element_type]);
         let wildcard = runtime_type_is_wildcard(&list_type);
         let scalar = scalar_element.filter(|_| matches!(element_direct_ty, DirectType::Scalar(_)));
@@ -9067,6 +9270,17 @@ impl<'a> FunctionCompiler<'a> {
             let encoded = crate::native_runtime::canonical_runtime_type_name(&list_type);
             let (type_ptr, type_len) = self.string_constant(encoded.as_bytes())?;
             let cell = self.tag_cell(&encoded)?;
+            let kept = self
+                .spare_lists
+                .as_ref()
+                .filter(|(plan, _)| {
+                    elements.is_empty() && scalar.is_some() && plan.element == list_element
+                })
+                .map(|(_, variable)| *variable);
+            if let Some(kept) = kept {
+                let list = self.take_spare_list(kept, cell, type_ptr, type_len, encoded);
+                return Ok(self.owned_opaque_result(vec![list], list_type));
+            }
             let call = match room {
                 Some(room) => {
                     let room = self.builder.iconst(types::I64, room as i64);
@@ -22895,16 +23109,32 @@ const LEAF_INLINE_BLOCKS: usize = 8;
 const LEAF_INLINE_INSTRUCTIONS: usize = 32;
 
 /// Whether a frameless `function` is small enough to inline everywhere:
-/// a few blocks that only branch forward. A loop is left where it is, since
-/// it runs as well in its own function as in its caller's.
+/// a few blocks none of which can reach itself. A loop is left where it
+/// is, since it runs as well in its own function as in its caller's (but
+/// see `small_loop`).
+///
+/// A body whose blocks are not laid out in forward order (the block after
+/// an `if` comes before the blocks of its sides) counts only when it
+/// calls nothing of the program. Such bodies are common in generic
+/// library classes, and inlining them through each other made a program
+/// that uses many of them, like one that calls every tensor function,
+/// take four times as long to build.
 fn small_leaf(function: &MirFunction) -> bool {
+    small_body(function)
+        && !has_cycle(function)
+        && (branches_only_forward(function) || calls_only_runtime(function))
+}
+
+/// Whether every `if` and jump of `function` goes to a block that comes
+/// later in the order of its blocks.
+fn branches_only_forward(function: &MirFunction) -> bool {
     let position = |label: &String| {
         function
             .blocks
             .iter()
             .position(|block| &block.label == label)
     };
-    let forward = function.blocks.iter().enumerate().all(|(index, block)| {
+    function.blocks.iter().enumerate().all(|(index, block)| {
         let targets = match &block.terminator {
             Terminator::Goto(label) => vec![label],
             Terminator::Branch {
@@ -22917,15 +23147,83 @@ fn small_leaf(function: &MirFunction) -> bool {
         targets
             .into_iter()
             .all(|label| position(label).is_some_and(|target| target > index))
-    });
-    forward
-        && function.blocks.len() <= LEAF_INLINE_BLOCKS
+    })
+}
+
+/// Whether `function` calls nothing but the runtime.
+fn calls_only_runtime(function: &MirFunction) -> bool {
+    function.blocks.iter().all(|block| {
+        block.instructions.iter().all(|instruction| {
+            !matches!(
+                instruction,
+                Instruction::Assign {
+                    value: Rvalue::Call { callee, .. },
+                    ..
+                } if !matches!(callee, CallTarget::Runtime { .. })
+            )
+        })
+    })
+}
+
+/// Whether `function` has at most the blocks and instructions of a leaf
+/// that is inlined everywhere.
+fn small_body(function: &MirFunction) -> bool {
+    function.blocks.len() <= LEAF_INLINE_BLOCKS
         && function
             .blocks
             .iter()
             .map(|block| block.instructions.len())
             .sum::<usize>()
             <= LEAF_INLINE_INSTRUCTIONS
+}
+
+/// Whether a block of `function` can reach itself. The order of the
+/// blocks says nothing about it: the block after an `if` may come before
+/// the blocks of its sides.
+fn has_cycle(function: &MirFunction) -> bool {
+    let successors = function
+        .blocks
+        .iter()
+        .map(|block| {
+            (
+                block.label.as_str(),
+                direct_terminator_successors(&block.terminator),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    // 1 while a block is on the path being walked, 2 once it is done.
+    fn walk<'a>(
+        label: &'a str,
+        successors: &HashMap<&'a str, Vec<&'a str>>,
+        state: &mut HashMap<&'a str, u8>,
+    ) -> bool {
+        match state.get(label) {
+            Some(1) => return true,
+            Some(_) => return false,
+            None => {}
+        }
+        state.insert(label, 1);
+        let nexts = successors.get(label).cloned().unwrap_or_default();
+        let cyclic = nexts.into_iter().any(|next| walk(next, successors, state));
+        state.insert(label, 2);
+        cyclic
+    }
+    let mut state = HashMap::new();
+    function
+        .blocks
+        .iter()
+        .any(|block| walk(block.label.as_str(), &successors, &mut state))
+}
+
+/// Whether `function` is as small as a leaf inlined everywhere but for a
+/// loop that calls nothing of the program, like a method that steps a
+/// cursor past the empty slots of a list. The body of such a function
+/// that takes no sink is inlined into its direct callers too: the loop
+/// then reads the caller's values where they are, and LLVM's own cost
+/// model, which sees the checks and slow paths around each operation,
+/// leaves it out of line.
+fn small_loop(function: &MirFunction) -> bool {
+    small_body(function) && has_cycle(function) && calls_only_runtime(function)
 }
 
 /// A recovered entry can return an error directly if every instruction
@@ -26376,6 +26674,8 @@ fn collect_task_start_targets(
 mod reachability;
 #[path = "native_codegen_result_slots.rs"]
 mod result_slots;
+#[path = "native_codegen_spare_lists.rs"]
+mod spare_lists;
 #[path = "native_codegen_split_loops.rs"]
 mod split_loops;
 #[path = "native_codegen_split_parts.rs"]

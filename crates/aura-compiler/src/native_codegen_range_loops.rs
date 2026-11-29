@@ -121,6 +121,19 @@ pub(super) struct RangeProof {
     /// Each checked `int64` sum or difference that cannot overflow: its
     /// block and its position in the block.
     pub(super) exact: HashSet<(String, usize)>,
+    /// Each counter the loop only steps up to a bound it does not
+    /// change: the block that tests it, the block the test leads to when
+    /// the counter is not below the bound, the counter, and the bound.
+    pub(super) counted: Vec<CountedLoop>,
+}
+
+/// One counter of [`RangeProof::counted`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct CountedLoop {
+    pub(super) header: String,
+    pub(super) done: String,
+    pub(super) counter: String,
+    pub(super) bound: RangeBound,
 }
 
 pub(super) fn root(place: &str) -> &str {
@@ -331,6 +344,7 @@ struct Counter {
     limit: Limit,
     header: String,
     then_label: String,
+    else_label: String,
 }
 
 /// The scalar element access `instruction` makes: the list, the index
@@ -384,7 +398,7 @@ fn counters(
         let Terminator::Branch {
             condition: Operand::Place(condition),
             then_label,
-            ..
+            else_label,
         } = &block.terminator
         else {
             continue;
@@ -551,6 +565,7 @@ fn counters(
             limit,
             header: block.label.clone(),
             then_label: then_label.clone(),
+            else_label: else_label.clone(),
         });
     }
     found
@@ -959,6 +974,19 @@ fn proof_with(
         guards: strongest(guards),
         covered,
         exact,
+        counted: counters
+            .iter()
+            .filter(|counter| counter.least_reset.is_none() && counter.derived.is_empty())
+            .filter_map(|counter| match &counter.limit {
+                Limit::Fixed(bound) => Some(CountedLoop {
+                    header: counter.header.clone(),
+                    done: counter.else_label.clone(),
+                    counter: counter.name.clone(),
+                    bound: bound.clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
     }))
 }
 
