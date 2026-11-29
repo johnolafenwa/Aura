@@ -371,6 +371,67 @@ fn root(place: &str) -> &str {
     place.split('.').next().unwrap_or(place)
 }
 
+/// The followed loans among `uses` that only lend the box a list of boxes
+/// keeps one whole element in: a read-only loan of `list[i]` on a local
+/// list, lent or passed on as it is. `boxed` says whether the local and
+/// the loan hold a list native code follows and a box (see
+/// `FunctionCompiler::begin_native_element_loan`, which follows such a
+/// loan to the element's slot).
+///
+/// In a list that keeps its elements in boxes, such a loan finds its box
+/// with one bound check, which stops the program when it fails, and each
+/// use reads that box. So it never takes the runtime walk, the one way a
+/// read-only loan may move a list's elements: by counting a miss, or by
+/// taking an element out for a lend. A loan another selection begins on
+/// may still take that walk from the list's root, so it is left out.
+pub(super) fn box_lending_loans(
+    function: &MirFunction,
+    uses: &HashMap<String, LoanUse>,
+    boxed: impl Fn(&str, &str) -> bool,
+) -> HashSet<String> {
+    let instructions = || function.blocks.iter().flat_map(|block| &block.instructions);
+    // A temporary a lend fills holds a box that is not the local's own.
+    let lent = instructions()
+        .filter_map(|instruction| match instruction {
+            Instruction::Lend { temp, .. } => Some(temp.as_str()),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
+    let mut found = HashSet::new();
+    for instruction in instructions() {
+        let Instruction::BeginElementLoan {
+            loan,
+            source,
+            projection,
+            mutable: false,
+            ..
+        } = instruction
+        else {
+            continue;
+        };
+        let lends = uses.get(loan).is_some_and(|usage| {
+            !usage.mutable
+                && usage.keeps
+                && usage.parent.is_none()
+                && (usage.lends || usage.projects)
+        });
+        if lends
+            && projection.is_empty()
+            && !source.contains(['.', '['])
+            && !lent.contains(source.as_str())
+            && boxed(source, loan)
+        {
+            found.insert(loan.clone());
+        }
+    }
+    for instruction in instructions() {
+        if let Instruction::ReborrowElement { parent, .. } = instruction {
+            found.remove(parent);
+        }
+    }
+    found
+}
+
 /// The parameters of `module`'s functions that a direct call may pass an
 /// element a list keeps in place as the element's bytes, with no box of
 /// its own, by function and position, each with the fields its function
@@ -2009,6 +2070,18 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(other_block);
         self.builder.seal_block(other_block);
+    }
+
+    /// Whether `loan` was followed to the slot of an element's box, as
+    /// every loan of `box_lending_loans` is.
+    pub(super) fn follows_box_slot(&self, loan: &str) -> bool {
+        matches!(
+            self.native_loans.get(loan),
+            Some(NativeLoan {
+                target: LoanTarget::Slot,
+                ..
+            })
+        )
     }
 
     /// Checks the one selection of `loan`'s view in the runtime, as the
