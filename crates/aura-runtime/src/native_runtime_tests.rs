@@ -35302,3 +35302,17 @@ fn strip_and_split_once_read_locked_texts_as_they_read_confined_ones() {
         }
     }
 }
+
+#[test]
+fn an_int64_is_written_in_decimal_two_digits_at_a_time() {
+    let mut values = vec![i64::MIN, i64::MIN + 1, i64::MAX, 0, -1, 1];
+    for digits in 1..19 {
+        let power = 10_i64.pow(digits);
+        values.extend([power - 1, power, power + 1, -power, 1 - power, power + 7]);
+    }
+    values.extend((-1000..=1000).step_by(7));
+    for value in values {
+        let mut digits = [0_u8; super::I64_DECIMAL_BYTES];
+        assert_eq!(super::i64_decimal(value, &mut digits), value.to_string());
+    }
+}

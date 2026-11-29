@@ -8828,17 +8828,32 @@ const I64_DECIMAL_BYTES: usize = 20;
 /// integer. Generated code passes a hint, and this bounds it.
 const FORMAT_RESERVE_LIMIT: usize = 4096;
 
-/// `value` in decimal, written right to left into `digits`.
+/// The two decimal digits of each number below 100, in order.
+const DECIMAL_PAIRS: &[u8; 200] = b"\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+/// `value` in decimal, written right to left into `digits`, two digits at
+/// a time.
 fn i64_decimal(value: i64, digits: &mut [u8; I64_DECIMAL_BYTES]) -> &str {
     let mut start = digits.len();
     let mut magnitude = value.unsigned_abs();
-    loop {
+    while magnitude >= 100 {
+        let pair = (magnitude % 100) as usize * 2;
+        magnitude /= 100;
+        start -= 2;
+        digits[start..start + 2].copy_from_slice(&DECIMAL_PAIRS[pair..pair + 2]);
+    }
+    if magnitude >= 10 {
+        let pair = magnitude as usize * 2;
+        start -= 2;
+        digits[start..start + 2].copy_from_slice(&DECIMAL_PAIRS[pair..pair + 2]);
+    } else {
         start -= 1;
-        digits[start] = b'0' + (magnitude % 10) as u8;
-        magnitude /= 10;
-        if magnitude == 0 {
-            break;
-        }
+        digits[start] = b'0' + magnitude as u8;
     }
     if value < 0 {
         start -= 1;
