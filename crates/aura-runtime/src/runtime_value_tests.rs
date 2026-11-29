@@ -21330,6 +21330,48 @@ fn a_task_is_completed_once_its_result_is_stored() {
     assert!(lightweight.completed_result().is_some());
 }
 
+#[test]
+fn a_task_registers_once_for_each_queue_and_role_it_uses() {
+    // Outside a task there is no one to register.
+    let outside = ChannelValue::new();
+    outside.register_current_sender();
+    assert!(outside.registered_sender_tasks().is_empty());
+
+    let queues: Vec<ChannelValue> = (0..super::REGISTERED_QUEUE_ROLE_MEMO + 2)
+        .map(|_| ChannelValue::new())
+        .collect();
+    let seen = queues.clone();
+    run_lightweight_root_task(move || {
+        let memo_len = || {
+            super::with_current_lightweight_task_context(|context| {
+                context.registered_queue_roles.borrow().len()
+            })
+            .expect("a task is running")
+        };
+        let first = &seen[0];
+        first.register_current_sender();
+        first.register_current_sender();
+        assert_eq!(first.registered_sender_tasks().len(), 1);
+        assert!(first.registered_receiver_tasks().is_empty());
+        assert_eq!(memo_len(), 1);
+        // The other role of the same queue is its own entry.
+        first.register_current_receiver();
+        first.register_current_receiver();
+        assert_eq!(first.registered_receiver_tasks().len(), 1);
+        assert_eq!(memo_len(), 2);
+        // Past the memo's size a queue is still registered, each time.
+        for queue in &seen[1..] {
+            queue.register_current_sender();
+            queue.register_current_sender();
+            assert_eq!(queue.registered_sender_tasks().len(), 1);
+        }
+        assert_eq!(memo_len(), super::REGISTERED_QUEUE_ROLE_MEMO);
+        Ok(Value::Unit)
+    })
+    .expect("the task runs");
+    assert_eq!(queues[0].registered_sender_tasks().len(), 0);
+}
+
 fn prepared_test_task() -> super::PreparedLightweightTask {
     let (_task, request) =
         super::prepare_lightweight_task(None, None, true, Box::new(|| Ok(Value::Unit)), None)

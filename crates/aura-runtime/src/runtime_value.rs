@@ -13283,6 +13283,22 @@ impl ChannelValue {
     /// Registers the running task in `tasks` unless it already did so for
     /// this queue and role.
     fn register_current_task(&self, tasks: &Mutex<WeakTaskRegistry>, sender: bool) {
+        // Nearly every call finds the queue and role in the task's memo,
+        // which is read where the context lies: the look runs no code that
+        // could reach the context again.
+        let queue = Arc::as_ptr(&self.inner);
+        let known = CURRENT_LIGHTWEIGHT_TASK_CONTEXT.with(|slot| {
+            slot.borrow().as_ref().is_some_and(|context| {
+                context
+                    .registered_queue_roles
+                    .borrow()
+                    .iter()
+                    .any(|(known, role)| *role == sender && std::ptr::eq(known.as_ptr(), queue))
+            })
+        });
+        if known {
+            return;
+        }
         let task = with_current_lightweight_task_context(|context| {
             let mut roles = context.registered_queue_roles.borrow_mut();
             let queue = Arc::as_ptr(&self.inner);
