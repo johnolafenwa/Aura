@@ -2774,6 +2774,16 @@ fn a_copied_call_is_not_inlined_when_its_function_has_other_uses() {
     large.inline_calls_copied_with_their_loops();
     assert!(!large.functions[callee.0 as usize].inline);
 
+    // A cold function, which stays out of line, so the module still
+    // verifies.
+    let mut cold = module();
+    let callee = define_copied_call(&mut cold, 0, false);
+    cold.mark_cold(callee);
+    cold.inline_calls_copied_with_their_loops();
+    assert!(!cold.functions[callee.0 as usize].inline);
+    let optimized = optimized_ir(&cold);
+    assert!(optimized.contains("i64 @callee(i64 7)"), "{optimized}");
+
     // A debug build, which keeps every function.
     let mut debug = module();
     let callee = define_copied_call(&mut debug, 0, false);

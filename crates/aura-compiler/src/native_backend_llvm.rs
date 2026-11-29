@@ -541,8 +541,11 @@ impl LlvmModule {
                 .body
                 .as_ref()
                 .is_some_and(|body| body.weight() <= COPIED_CALL_INLINE_WEIGHT);
+            // A cold function stays out of line, and LLVM refuses a
+            // function marked both `noinline` and `alwaysinline`.
             if decl.linkage == Linkage::Local
                 && small
+                && !decl.cold
                 && copies[index] > 0
                 && calls[index] == copies[index] + 1
                 && !address_taken[index]
