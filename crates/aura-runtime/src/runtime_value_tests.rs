@@ -4656,6 +4656,91 @@ fn injected_deadline_overflow_is_invalid_input_instead_of_a_sentinel() {
 }
 
 #[test]
+fn a_call_with_no_timeout_has_no_deadline_and_a_timeout_has_one() {
+    assert_eq!(
+        super::deadline_from_timeout_labeled(None, "unused").expect("no timeout is valid"),
+        None
+    );
+    let before = Instant::now();
+    let deadline =
+        super::deadline_from_timeout_labeled(Some(StdDuration::from_secs(5)), "read timeout")
+            .expect("a short timeout is in range")
+            .expect("a timeout has a deadline");
+    assert!(deadline >= before + StdDuration::from_secs(5));
+    let error = super::deadline_from_timeout_labeled(Some(StdDuration::MAX), "read timeout")
+        .expect_err("a timeout past the host clock's range is refused");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn a_line_is_decoded_without_its_ending_and_reports_bad_text_as_a_whole() {
+    for (bytes, text) in [
+        (&b"get key\r\n"[..], "get key"),
+        (b"get key\n", "get key"),
+        (b"get key", "get key"),
+        (b"a\rb\r\r\n\n", "a\rb"),
+        (b"\n", ""),
+        (b"", ""),
+        ("caf\u{e9} \u{4e16}\r\n".as_bytes(), "caf\u{e9} \u{4e16}"),
+    ] {
+        assert_eq!(super::decode_trimmed_line(bytes).unwrap(), text);
+        assert_eq!(
+            super::trim_line_endings(super::io_decode_utf8(bytes).unwrap()),
+            text
+        );
+    }
+    // A sequence the line ending cuts short is invalid, not incomplete:
+    // the error is that of the whole line.
+    for bytes in [&b"ab\xe2\x82\n"[..], b"\xff\r\n", b"ok\xc3"] {
+        let error = super::decode_trimmed_line(bytes).expect_err("not UTF-8");
+        let whole = super::io_decode_utf8(bytes).expect_err("not UTF-8");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), whole.to_string());
+    }
+}
+
+#[test]
+fn a_wait_on_a_descriptor_alone_is_ready_only_by_its_descriptor_or_deadline() {
+    let descriptor_only = |deadline| super::TaskWaitRegistration {
+        recv_channels: Vec::new(),
+        ignore_closed_recv_channels: false,
+        send_channels: Vec::new(),
+        task_waits: Vec::new(),
+        deadline,
+        cancellation: Some(CancellationContext::default()),
+        fd_wait: Some(super::FdWaitRegistration {
+            fd: 0,
+            events: crate::host_io::POLLIN,
+        }),
+    };
+    let quiet = descriptor_only(None);
+    assert!(!quiet.source_is_ready());
+    assert_eq!(quiet.ready_reason(false), None);
+    assert_eq!(
+        quiet.ready_reason(true),
+        Some(super::RuntimeSchedulerWakeReason::Ready)
+    );
+    let expired = descriptor_only(Some(Instant::now() - StdDuration::from_millis(1)));
+    assert_eq!(
+        expired.ready_reason(true),
+        Some(super::RuntimeSchedulerWakeReason::TimedOut)
+    );
+
+    let ready_channel = ChannelValue::new();
+    assert_eq!(
+        ready_channel.try_send(Value::Unit),
+        super::TrySendResult::Sent
+    );
+    let mut with_queue = descriptor_only(None);
+    with_queue.recv_channels.push(ready_channel);
+    assert!(with_queue.source_is_ready());
+    assert_eq!(
+        with_queue.ready_reason(false),
+        Some(super::RuntimeSchedulerWakeReason::Ready)
+    );
+}
+
+#[test]
 fn injected_tls_handshake_cap_overflow_fails_closed() {
     let error = super::tls_handshake_deadline_with(None, Instant::now(), |_, _| None)
         .expect_err("the TLS handshake cap must never fail open to an unlimited deadline");

@@ -9772,19 +9772,12 @@ impl TaskWaitRegistration {
         {
             return Some(RuntimeSchedulerWakeReason::Cancelled);
         }
-        if self
-            .recv_channels
-            .iter()
-            .any(|channel| channel.is_ready_for_scheduler_recv(self.ignore_closed_recv_channels))
-            || self
-                .send_channels
-                .iter()
-                .any(ChannelValue::is_ready_for_scheduler_send)
-            || self
-                .task_waits
-                .iter()
-                .any(|task| task.completed_result().is_some())
-        {
+        // A wait on a descriptor alone, the usual one, names no channel
+        // and no task.
+        let has_sources = !(self.recv_channels.is_empty()
+            && self.send_channels.is_empty()
+            && self.task_waits.is_empty());
+        if has_sources && self.source_is_ready() {
             return Some(RuntimeSchedulerWakeReason::Ready);
         }
         if self
@@ -9797,6 +9790,22 @@ impl TaskWaitRegistration {
             return Some(RuntimeSchedulerWakeReason::Ready);
         }
         None
+    }
+
+    /// Whether a channel or a task this wait names is ready.
+    #[inline(never)]
+    fn source_is_ready(&self) -> bool {
+        self.recv_channels
+            .iter()
+            .any(|channel| channel.is_ready_for_scheduler_recv(self.ignore_closed_recv_channels))
+            || self
+                .send_channels
+                .iter()
+                .any(ChannelValue::is_ready_for_scheduler_send)
+            || self
+                .task_waits
+                .iter()
+                .any(|task| task.completed_result().is_some())
     }
 
     fn subscribe_reactor(&self, subscription: &ReactorSubscription) {
@@ -13666,7 +13675,12 @@ fn deadline_from_timeout_labeled(
     timeout: Option<StdDuration>,
     label: &str,
 ) -> io::Result<Option<Instant>> {
-    deadline_from_timeout_with(timeout, label, Instant::now(), host_deadline_after)
+    // A call with no timeout has no deadline and does not read the clock.
+    timeout
+        .map(|duration| {
+            checked_deadline_after_with(Instant::now(), duration, label, host_deadline_after)
+        })
+        .transpose()
 }
 
 fn deadline_from_timeout(timeout: Option<StdDuration>) -> io::Result<Option<Instant>> {
@@ -13981,6 +13995,19 @@ pub fn io_decode_utf8(bytes: &[u8]) -> io::Result<String> {
     })
 }
 
+/// The text of a line of `bytes` without its line ending, in one copy.
+/// The whole line is checked, so a line that is not UTF-8 reports the
+/// same error as `io_decode_utf8` does.
+fn decode_trimmed_line(bytes: &[u8]) -> io::Result<String> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(text
+            .trim_end_matches('\n')
+            .trim_end_matches('\r')
+            .to_string()),
+        Err(_) => io_decode_utf8(bytes),
+    }
+}
+
 fn trim_line_endings(text: String) -> String {
     text.trim_end_matches('\n')
         .trim_end_matches('\r')
@@ -14194,7 +14221,7 @@ where
         }
     }
 
-    Ok(Some(trim_line_endings(io_decode_utf8(&buffer)?)))
+    Ok(Some(decode_trimmed_line(&buffer)?))
 }
 
 fn read_line_with_deadline<R>(
@@ -14279,9 +14306,9 @@ where
     R: Read,
 {
     fn take_line(pending: &mut Vec<u8>, end: usize) -> io::Result<Option<String>> {
-        let text = io_decode_utf8(&pending[..end]);
+        let text = decode_trimmed_line(&pending[..end]);
         pending.drain(..end);
-        Ok(Some(trim_line_endings(text?)))
+        Ok(Some(text?))
     }
 
     let mut searched = 0;
