@@ -3341,6 +3341,51 @@ impl<'a> NativeCodegen<'a> {
             Some(_) => HashSet::new(),
             None => str_slots::formatted_reads(function),
         };
+        // The list a loop drops, kept for the empty list it makes next.
+        // A freestanding program's lists have no such boxes.
+        let spare_lists = match self.freestanding {
+            Some(_) => None,
+            None => {
+                let successors = function
+                    .blocks
+                    .iter()
+                    .map(|block| {
+                        (
+                            block.label.as_str(),
+                            direct_terminator_successors(&block.terminator),
+                        )
+                    })
+                    .collect::<HashMap<_, _>>();
+                spare_lists::spare_list_plan(
+                    function,
+                    |local| match variable_types.get(local) {
+                        Some(DirectType::Opaque(list @ Type::Named(name, args)))
+                            if name == "list" && !runtime_type_is_wildcard(list) =>
+                        {
+                            let [element] = args.as_slice() else {
+                                return None;
+                            };
+                            (ScalarElement::of(element).is_some()
+                                && matches!(
+                                    direct_type(element, &self.classes),
+                                    Some(DirectType::Scalar(_))
+                                ))
+                            .then(|| element.clone())
+                        }
+                        _ => None,
+                    },
+                    &successors,
+                )
+            }
+        }
+        .map(|plan| {
+            let variable = Var(variable_index as u32);
+            variable_index += 1;
+            builder.declare_var(variable, types::I64);
+            let zero = builder.iconst(types::I64, 0);
+            builder.def_var(variable, zero);
+            (plan, variable)
+        });
         let mut compiler = FunctionCompiler {
             raw_cells: HashMap::new(),
             addressed_members: HashMap::new(),
@@ -3542,6 +3587,7 @@ impl<'a> NativeCodegen<'a> {
             class_check_snapshot: None,
             layout_checks: Vec::new(),
             list_snapshots,
+            spare_lists,
             snapshot_vals: HashMap::new(),
             current_snapshot_label: String::new(),
             current_snapshot_instruction: 0,
@@ -5057,6 +5103,10 @@ struct FunctionCompiler<'a> {
     confined_instances: HashSet<String>,
     /// The loops that read a list's view once (see `list_snapshots`).
     list_snapshots: Vec<list_snapshots::ListSnapshot>,
+    /// The lists whose release keeps the box for the next empty list of
+    /// their type, and the variable that holds the kept box or 0 (see
+    /// `native_codegen_spare_lists`).
+    spare_lists: Option<(spare_lists::SpareListPlan, Var)>,
     /// The list boxes the block being compiled reads views of from its
     /// loops' variables, with the index of each one's snapshot.
     snapshot_vals: HashMap<Val, usize>,
@@ -6083,6 +6133,142 @@ impl<'a> FunctionCompiler<'a> {
             self.builder.def_var(var, zero);
         }
         Ok(())
+    }
+
+    /// Keeps the box of local list `place` for the next empty list of its
+    /// type instead of releasing it, when it is what that literal makes
+    /// but for its storage (see `native_codegen_spare_lists`), and
+    /// releases it otherwise. `false`, with nothing built, for a local
+    /// that takes no part.
+    fn keep_spare_list(&mut self, place: &str) -> std::result::Result<bool, String> {
+        let Some((plan, kept)) = &self.spare_lists else {
+            return Ok(false);
+        };
+        let kept = *kept;
+        if !plan.released.contains(place)
+            || self.lent_places.contains(place)
+            || self.lent_elements.contains_key(place)
+        {
+            return Ok(false);
+        }
+        let list_type = Type::Named("list".to_string(), vec![plan.element.clone()]);
+        let encoded = crate::native_runtime::canonical_runtime_type_name(&list_type);
+        let vars = self.local_vars(place)?;
+        let [var] = vars.as_slice() else {
+            return Ok(false);
+        };
+        let var = *var;
+        let layout = aura_runtime::native_runtime::direct_list_layout();
+        let trusted = MemFlags::trusted();
+        let list = self.builder.use_var(var);
+        let held = self.builder.use_var(kept);
+        let cell = self.tag_cell(&encoded)?;
+        let tag = self.builder.load(types::I64, trusted, cell, 0);
+        let check = self.builder.create_block();
+        let keep = self.builder.create_block();
+        let release = self.builder.create_block();
+        let done = self.builder.create_block();
+        // One box is kept at a time, and the cell is empty until the
+        // first list of the type is made.
+        let boxed = self.builder.icmp_imm(IntCC::NotEqual, list, 0);
+        let free = self.builder.icmp_imm(IntCC::Equal, held, 0);
+        let filled = self.builder.icmp_imm(IntCC::NotEqual, tag, 0);
+        let may = self.builder.band(boxed, free);
+        let may = self.builder.band(may, filled);
+        self.builder.brif(may, check, &[], release, &[]);
+
+        self.builder.switch_to_block(check);
+        self.builder.seal_block(check);
+        let ownership = ownership_layout();
+        let shape = self
+            .builder
+            .load(types::I64, trusted, list, ownership.shape_tag_offset);
+        let count = self
+            .builder
+            .uload32(trusted, list, ownership.ref_count_offset);
+        let room = self.builder.uload32(
+            MemFlags::trusted_in(AliasClass::BoxRoom),
+            list,
+            layout.capacity_offset,
+        );
+        let shaped = self.builder.icmp(IntCC::Equal, shape, tag);
+        let alone = self.builder.icmp_imm(IntCC::Equal, count, 1);
+        let unshared = self.builder.icmp_imm(IntCC::NotEqual, room, 0);
+        let fits = self.builder.band(shaped, alone);
+        let fits = self.builder.band(fits, unshared);
+        self.builder.brif(fits, keep, &[], release, &[]);
+
+        self.builder.switch_to_block(keep);
+        self.builder.seal_block(keep);
+        let zero = self.builder.iconst(types::I64, 0);
+        self.builder.store(
+            MemFlags::trusted_in(AliasClass::BoxLen),
+            zero,
+            list,
+            layout.len_offset,
+        );
+        self.builder.def_var(kept, list);
+        self.builder.def_var(var, zero);
+        self.builder.jump(done, &[]);
+
+        self.builder.switch_to_block(release);
+        self.builder.seal_block(release);
+        self.release_root(place)?;
+        self.builder.jump(done, &[]);
+
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        Ok(true)
+    }
+
+    /// An empty list of the type `encoded` names: the box `kept` holds,
+    /// which `keep_spare_list` emptied, or a new one from the runtime.
+    fn take_spare_list(
+        &mut self,
+        kept: Var,
+        cell: Val,
+        type_ptr: Val,
+        type_len: Val,
+        encoded: String,
+    ) -> Val {
+        let held = self.builder.use_var(kept);
+        let take = self.builder.create_block();
+        let make = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.append_block_param(done, types::I64);
+        self.builder.brif(held, take, &[], make, &[]);
+
+        self.builder.switch_to_block(take);
+        self.builder.seal_block(take);
+        let zero = self.builder.iconst(types::I64, 0);
+        self.builder.def_var(kept, zero);
+        self.builder.jump(done, &[held]);
+
+        self.builder.switch_to_block(make);
+        self.builder.seal_block(make);
+        let made = self.builder.call(
+            self.runtime[RuntimeFn::VecEmptyTagged],
+            &[cell, type_ptr, type_len],
+        );
+        self.builder.jump(done, &[made.results[0]]);
+
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        let list = self.builder.block_params(done)[0];
+        // Either way the box has the tag: the kept one still had its
+        // shape, and nothing reached it since.
+        self.last_runtime_type_tag = None;
+        self.runtime_type_tagged = Some((done, list, encoded));
+        list
+    }
+
+    /// Releases the box `keep_spare_list` kept, where the function
+    /// returns.
+    fn release_spare_list(&mut self) {
+        if let Some(kept) = self.spare_lists.as_ref().map(|(_, kept)| *kept) {
+            let held = self.builder.use_var(kept);
+            self.release_opaque_handle(held);
+        }
     }
 
     /// Releases, in name order, the roots the MIR does not track whose
@@ -7317,7 +7503,11 @@ impl<'a> FunctionCompiler<'a> {
             Instruction::Release { place } if self.release_result_slot(place)? => {}
             // A found int64 kept as a word is in no box.
             Instruction::Release { place } if self.map_word_slots.contains_key(place) => {}
-            Instruction::Release { place } => self.release_root(place)?,
+            Instruction::Release { place } => {
+                if !self.keep_spare_list(place)? {
+                    self.release_root(place)?;
+                }
+            }
             // A part of a lent element is copied, since the element's box
             // belongs to its list, and the copy is released at the end.
             Instruction::Lend { place, temp, .. }
@@ -8223,6 +8413,7 @@ impl<'a> FunctionCompiler<'a> {
             self.release_root_words(root)?;
         }
         self.release_boxed_copy_roots()?;
+        self.release_spare_list();
         self.release_made_str_slots();
         if let Some(framed) = self.deferred_frame {
             let pushed = self.builder.use_var(framed);
@@ -9049,6 +9240,7 @@ impl<'a> FunctionCompiler<'a> {
         // A `str` literal of a list whose type is known joins it from where
         // the program keeps its text.
         let resolved_is_str = resolved_element_type == Type::named("str");
+        let list_element = resolved_element_type.clone();
         let list_type = Type::Named("list".to_string(), vec![resolved_element_type]);
         let wildcard = runtime_type_is_wildcard(&list_type);
         let scalar = scalar_element.filter(|_| matches!(element_direct_ty, DirectType::Scalar(_)));
@@ -9067,6 +9259,17 @@ impl<'a> FunctionCompiler<'a> {
             let encoded = crate::native_runtime::canonical_runtime_type_name(&list_type);
             let (type_ptr, type_len) = self.string_constant(encoded.as_bytes())?;
             let cell = self.tag_cell(&encoded)?;
+            let kept = self
+                .spare_lists
+                .as_ref()
+                .filter(|(plan, _)| {
+                    elements.is_empty() && scalar.is_some() && plan.element == list_element
+                })
+                .map(|(_, variable)| *variable);
+            if let Some(kept) = kept {
+                let list = self.take_spare_list(kept, cell, type_ptr, type_len, encoded);
+                return Ok(self.owned_opaque_result(vec![list], list_type));
+            }
             let call = match room {
                 Some(room) => {
                     let room = self.builder.iconst(types::I64, room as i64);
@@ -26376,6 +26579,8 @@ fn collect_task_start_targets(
 mod reachability;
 #[path = "native_codegen_result_slots.rs"]
 mod result_slots;
+#[path = "native_codegen_spare_lists.rs"]
+mod spare_lists;
 #[path = "native_codegen_split_loops.rs"]
 mod split_loops;
 #[path = "native_codegen_split_parts.rs"]
