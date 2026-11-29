@@ -1477,7 +1477,8 @@ impl ListElements {
     }
 
     /// [`Self::push_plain`] for a list that keeps values of `layout` in
-    /// storage no other list shares, after taking in the length `left`
+    /// storage no other list shares, or a list of values that has none
+    /// yet, after taking in the length `left`
     /// that generated code left when it appended or popped in place (see
     /// [`Self::adopt_appended`]). Returns the element address, the length
     /// and the room of the list's view. `None`, with the list unchanged,
@@ -1493,6 +1494,12 @@ impl ListElements {
         src: *const u64,
         left: Option<usize>,
     ) -> Option<(usize, usize, usize)> {
+        // A list of values with no element yet takes the layout with its
+        // first one, as [`Self::push_plain`] gives it. Its view has no
+        // room, so generated code left nothing to take in.
+        if left.is_none() && matches!(self, Self::Values(values) if values.is_empty()) {
+            *self = Self::Typed(Box::new(TypedElements::new(layout)));
+        }
         let Self::Typed(typed) = self else {
             return None;
         };
@@ -1510,7 +1517,8 @@ impl ListElements {
             }
         }
         if words.capacity() == 0 {
-            words.reserve(4 * stride);
+            // The first storage is made at its size, with no growth.
+            *words = Vec::with_capacity(4 * stride);
         }
         // SAFETY: the caller's contract.
         words.extend_from_slice(unsafe { std::slice::from_raw_parts(src, stride) });

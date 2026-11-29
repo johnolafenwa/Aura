@@ -13194,7 +13194,8 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_push_plain(
 }
 
 /// [`grow_scalar_list`] for a list that keeps the plain records of `cell`
-/// in place.
+/// in place, or a list of values that has no element yet, which then keeps
+/// them in place.
 ///
 /// # Safety
 ///
@@ -13220,6 +13221,7 @@ unsafe fn grow_plain_list(
     let left = (header.list_capacity.load(Ordering::Relaxed) != 0).then(|| header.list_len.get());
     // SAFETY: the caller's contract.
     let layout = unsafe { plain_layout_in(cell) };
+    let typed = matches!(vector.elements, ListElements::Typed(_));
     // SAFETY: the caller's contract, and `left` is the length generated
     // code left in the view.
     let Some((elements, len, room)) =
@@ -13227,6 +13229,15 @@ unsafe fn grow_plain_list(
     else {
         return false;
     };
+    if !typed {
+        // The first record gave an empty list of values its form, as the
+        // general path does, which then forgets the shape and names the
+        // form in the view.
+        header
+            .shape_tag
+            .store(std::ptr::null_mut(), Ordering::Relaxed);
+        header.list_access.store(layout.access(), Ordering::Relaxed);
+    }
     header.list_elements.set(elements);
     header.list_len.set(len);
     header

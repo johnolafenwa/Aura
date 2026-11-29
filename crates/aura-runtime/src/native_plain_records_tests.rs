@@ -223,6 +223,84 @@ fn a_full_list_of_records_grows_from_what_generated_code_left() {
 }
 
 #[test]
+fn an_empty_list_takes_its_first_record_in_place() {
+    let name = "PlainTestFirst";
+    let (cell, layout) = registered(name, FIRST_TEST_ACCESS + 950);
+    let view = super::direct_list_layout();
+    let words_of = |list: *mut OpaqueValue| unsafe {
+        let word = |offset: i32| *(list as *const u8).add(offset as usize).cast::<usize>();
+        let room = *(list as *const u8)
+            .add(view.capacity_offset as usize)
+            .cast::<u32>();
+        (word(view.len_offset), room, word(view.elements_offset))
+    };
+    let push = |list: *mut OpaqueValue, id: i64| {
+        let words = encoded(layout, &record(name, id, id as f64));
+        unsafe { aura_direct_vec_push_plain(list, words.as_ptr().cast(), cell) };
+    };
+    let first = |list: *mut OpaqueValue| {
+        let mut words = vec![0u64; layout.stride_words()];
+        unsafe { aura_direct_vec_read_plain(list, 0, 0, 0, words.as_mut_ptr().cast(), cell) };
+        decoded(layout, &words)
+    };
+    let empty_of = |elements: ListElements| {
+        boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named(name)),
+            elements,
+            str_view: Default::default(),
+        }))
+    };
+
+    // A new list keeps values, with no storage and no room in its view.
+    // Its first record gives it the record's form, room for four, and a
+    // view generated code appends the next three through.
+    let list = aura_direct_vec_empty();
+    assert_eq!(list_form(list), ListForm::Values.access());
+    // A shape recorded for the empty list does not outlast its form.
+    let shape = std::ptr::dangling_mut::<super::RuntimeTypeTag>();
+    unsafe { &*list }
+        .shape_tag
+        .store(shape, std::sync::atomic::Ordering::Relaxed);
+    push(list, 3);
+    // The view names the form before any other call refreshes it.
+    let header = unsafe { &*list };
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    assert_eq!(header.list_access.load(relaxed), FIRST_TEST_ACCESS + 950);
+    assert!(header.shape_tag.load(relaxed).is_null());
+    let (len, room, elements) = words_of(list);
+    assert_eq!((len, room), (1, 4));
+    assert_ne!(elements, 0);
+    assert_eq!(list_form(list), FIRST_TEST_ACCESS + 950);
+    assert_eq!(first(list), record(name, 3, 3.0));
+
+    // An empty list in another form takes the general path to the same
+    // form, and so does one another thread may read.
+    let scalars = empty_of(ListElements::Int64(Default::default()));
+    push(scalars, 4);
+    assert_eq!(list_form(scalars), FIRST_TEST_ACCESS + 950);
+    assert_eq!(first(scalars), record(name, 4, 4.0));
+    let shared = empty_of(ListElements::new());
+    unsafe { super::share_direct_value(shared) };
+    push(shared, 5);
+    let Value::Vec(vector) = (unsafe { value_ref(shared) }) else {
+        panic!("a list stays a list");
+    };
+    assert_eq!(vector.elements.form(), ListForm::Typed(layout.access()));
+    assert_eq!(vector.elements.to_vec(), vec![record(name, 5, 5.0)]);
+    // A list of values that holds one keeps its form.
+    let mut one = ListElements::from(vec![record(name, 6, 6.0)]);
+    one.values_mut();
+    let values = empty_of(one);
+    push(values, 7);
+    assert_eq!(list_form(values), ListForm::Values.access());
+    unsafe {
+        for list in [list, scalars, shared, values] {
+            super::aura_direct_release_value(list);
+        }
+    }
+}
+
+#[test]
 fn registered_records_live_in_lists_and_cross_with_one_call() {
     let name = "PlainTestReadWrite";
     let (cell, layout) = registered(name, FIRST_TEST_ACCESS);
