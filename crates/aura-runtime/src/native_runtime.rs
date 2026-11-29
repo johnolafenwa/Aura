@@ -11195,9 +11195,15 @@ unsafe fn str_push_storage<'a>(
     if !header.shared_lock.load(Ordering::Acquire).is_null() {
         return None;
     }
-    // The access of a confined box: it takes in what generated code
+    // What a confined box's access does: it takes in what generated code
     // appended in place, and debug builds check the thread.
-    let _access = header.access(true);
+    #[cfg(all(debug_assertions, not(test)))]
+    assert!(
+        header.owner_thread == LIST_ELEMENT_THREAD
+            || header.owner_thread == direct_value_thread_identity(),
+        "direct runtime value reached another thread without being shared"
+    );
+    header.settle_held_list_for_write();
     // SAFETY: the box is confined to this thread and the caller's contract
     // rules out another access.
     let Value::Vec(vector) = (unsafe { &mut *header.value.get() }) else {

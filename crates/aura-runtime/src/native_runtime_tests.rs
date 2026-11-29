@@ -34458,6 +34458,31 @@ fn a_pushed_str_box_moves_its_text_into_the_list() {
 }
 
 #[test]
+fn a_str_pushed_in_place_shows_in_the_list_view_and_a_shared_list_takes_the_lock() {
+    // A confined list of texts takes the text where its next element lies
+    // and shows the new length in its view.
+    let list = string_vec(&["a"]);
+    super::aura_direct_vec_push_in_place(list, string_value("b"));
+    let header = unsafe { &*list };
+    assert_eq!(header.list_len.get(), 2);
+    assert_eq!(
+        header.list_access.load(Ordering::Relaxed),
+        super::DirectListAccess::Values as u32
+    );
+    assert_eq!(header.list_capacity.load(Ordering::Relaxed), 0);
+    // A shared list is written under its lock, by the general append.
+    unsafe { super::share_direct_value(list) };
+    super::aura_direct_vec_push_in_place(list, string_value("c"));
+    assert!(header.shared_lock().unwrap().try_write().is_ok());
+    let expected = string_vec(&["a", "b", "c"]);
+    assert_eq!(unsafe { value_ref(list) }, unsafe { value_ref(expected) });
+    unsafe {
+        release_value(expected);
+        release_value(list);
+    }
+}
+
+#[test]
 fn join_reads_the_parts_in_place_and_keeps_the_ascii_flag() {
     let join = |separator: &str, parts: &[&str]| {
         let separator = string_value(separator);
