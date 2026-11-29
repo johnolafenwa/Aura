@@ -12205,8 +12205,14 @@ impl<'a> FunctionCompiler<'a> {
             match part {
                 MirFormatPart::Literal(text) => {
                     let (ptr, len) = self.string_constant(text.as_bytes())?;
-                    self.builder
-                        .call(self.runtime[RuntimeFn::FormatPushStr], &[handle, ptr, len]);
+                    // An ASCII literal's flag is known here, so the runtime
+                    // does not scan its bytes for it.
+                    let push = if text.is_ascii() {
+                        RuntimeFn::FormatPushAscii
+                    } else {
+                        RuntimeFn::FormatPushStr
+                    };
+                    self.builder.call(self.runtime[push], &[handle, ptr, len]);
                 }
                 MirFormatPart::Int64(value) => {
                     let value = self.load_operand(value)?;

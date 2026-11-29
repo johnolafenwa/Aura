@@ -30444,6 +30444,32 @@ fn literal_text_decodes_non_ascii_and_rejects_invalid_bytes() {
 }
 
 #[test]
+fn an_ascii_literal_part_keeps_the_builder_s_flag() {
+    // ASCII parts on an ASCII start stay ASCII; after a wide part the flag
+    // stays false whatever ASCII part follows.
+    let builder = super::aura_direct_format_begin("ab".as_ptr(), 2);
+    unsafe { super::aura_direct_format_push_ascii(builder, "cd".as_ptr(), 2) };
+    unsafe { super::aura_direct_format_push_ascii(builder, "".as_ptr(), 0) };
+    match unsafe { take_value(builder) } {
+        Value::String(text) => {
+            assert_eq!(text, "abcd");
+            assert!(text.is_ascii());
+        }
+        other => panic!("expected a string, found {other:?}"),
+    }
+    let builder = super::aura_direct_format_begin("é".as_ptr(), "é".len());
+    let long = "x".repeat(100);
+    unsafe { super::aura_direct_format_push_ascii(builder, long.as_ptr(), long.len()) };
+    match unsafe { take_value(builder) } {
+        Value::String(text) => {
+            assert_eq!(text, format!("é{long}"));
+            assert!(!text.is_ascii());
+        }
+        other => panic!("expected a string, found {other:?}"),
+    }
+}
+
+#[test]
 fn registered_float32_slots_render_through_print_and_str() {
     // The record is per process, so the test names a class no other test uses.
     let record = "f\tFloat32SlotsProbe\tlevel";

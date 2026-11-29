@@ -8813,6 +8813,26 @@ pub extern "C-unwind" fn aura_direct_format_push_str(
     })
 }
 
+/// [`aura_direct_format_push_str`] of a literal part generated code knows
+/// is ASCII, so its bytes are not scanned for the flag.
+///
+/// # Safety
+///
+/// As for [`aura_direct_format_push_str`], and every byte is ASCII.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_format_push_ascii(
+    builder: *mut OpaqueValue,
+    ptr: *const u8,
+    len: usize,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract; ASCII is UTF-8.
+        let part = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(ptr, len)) };
+        debug_assert!(part.is_ascii());
+        push_format_text_with(builder, part, true);
+    })
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_format_push_i64(builder: *mut OpaqueValue, value: i64) {
     task_runtime_boundary(|| {

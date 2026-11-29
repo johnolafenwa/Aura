@@ -1,0 +1,23 @@
+# f-string literal parts: ASCII ones and wide ones, in builders that start
+# ASCII or wide, short or long, so the text and its scalar length stay right.
+
+
+def label(i: int64, word: str) -> str:
+    return f"{word} #{i}: ok"
+
+
+def wide(i: int64, word: str) -> str:
+    return f"{word} é {i} ü"
+
+
+def main():
+    mut total = 0
+    for i in range(3):
+        a = label(i, "item")
+        b = wide(i, "mot")
+        c = f"{b} then plain text that runs past the inline room of a str {i}"
+        print(a)
+        print(b)
+        print(c)
+        total += a.len() + b.len() + c.len()
+    print(f"total {total}")

@@ -15705,6 +15705,29 @@ def main() -> int32:
 }
 
 #[test]
+fn direct_fstring_literal_parts_say_when_they_are_ascii() {
+    let source = r#"
+def main() -> int32:
+    mut i: int64 = 7
+    mut name = "x"
+    print(f"{i} and {name}")
+    print(f"{i} é {name}")
+    return 0
+"#;
+    let mir = lower_source_to_mir(source).expect("the f-strings should lower");
+    let object = emit_host_object(&mir).expect("the f-strings should compile directly");
+    let referenced = exact_referenced_symbols(&object);
+    // The ASCII part ` and ` needs no scan for its flag; the part ` é `
+    // takes the general push, which finds it.
+    for required in [
+        "aura_direct_format_push_ascii",
+        "aura_direct_format_push_str",
+    ] {
+        assert!(referenced.contains(required), "{required}: {referenced:?}");
+    }
+}
+
+#[test]
 fn direct_str_appends_build_in_the_local_box() {
     let appending = r#"
 def main() -> int32:
