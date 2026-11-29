@@ -26827,6 +26827,33 @@ fn values_take_the_lock_only_once_shared() {
     unsafe { release_value(value) };
 }
 
+#[test]
+fn the_access_of_a_locked_value_takes_its_lock_out_of_line() {
+    // The frozen lock gives no access, for a read or a write alike.
+    assert!(super::shared_value_access(&super::FROZEN_VALUE_LOCK, false).is_none());
+    assert!(super::shared_value_access(&super::FROZEN_VALUE_LOCK, true).is_none());
+    // Another lock is taken for the access, and given back with it.
+    let lock = std::sync::RwLock::new(());
+    {
+        let read = super::shared_value_access(&lock, false);
+        assert!(matches!(
+            read,
+            Some(super::DirectValueAccess::SharedRead(_))
+        ));
+        assert!(lock.try_write().is_err());
+        assert!(lock.try_read().is_ok());
+    }
+    {
+        let write = super::shared_value_access(&lock, true);
+        assert!(matches!(
+            write,
+            Some(super::DirectValueAccess::SharedWrite(_))
+        ));
+        assert!(lock.try_read().is_err());
+    }
+    assert!(lock.try_write().is_ok());
+}
+
 unsafe extern "C-unwind" fn direct_task_returns_shared_flag(
     args: *const i64,
     arg_count: usize,

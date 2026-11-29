@@ -2033,21 +2033,29 @@ impl OpaqueValue {
             );
             return Some(DirectValueAccess::Confined);
         };
-        if std::ptr::eq(lock, &FROZEN_VALUE_LOCK) {
-            return None;
-        }
-        Some(if write {
-            match lock.write() {
-                Ok(guard) => DirectValueAccess::SharedWrite(guard),
-                Err(_) => runtime_error("direct runtime value lock was poisoned"),
-            }
-        } else {
-            match lock.read() {
-                Ok(guard) => DirectValueAccess::SharedRead(guard),
-                Err(_) => runtime_error("direct runtime value lock was poisoned"),
-            }
-        })
+        shared_value_access(lock, write)
     }
+}
+
+/// [`OpaqueValue::access_unless_frozen`] of a value with a lock: none for a
+/// frozen value, or else the lock taken. It stays out of line, so the
+/// confined way, which takes no lock, inlines into every access.
+#[inline(never)]
+fn shared_value_access(lock: &RwLock<()>, write: bool) -> Option<DirectValueAccess<'_>> {
+    if std::ptr::eq(lock, &FROZEN_VALUE_LOCK) {
+        return None;
+    }
+    Some(if write {
+        match lock.write() {
+            Ok(guard) => DirectValueAccess::SharedWrite(guard),
+            Err(_) => runtime_error("direct runtime value lock was poisoned"),
+        }
+    } else {
+        match lock.read() {
+            Ok(guard) => DirectValueAccess::SharedRead(guard),
+            Err(_) => runtime_error("direct runtime value lock was poisoned"),
+        }
+    })
 }
 
 /// The lock a frozen value names in place of its own. Nothing ever takes
