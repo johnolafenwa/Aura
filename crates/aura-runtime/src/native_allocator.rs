@@ -456,8 +456,21 @@ unsafe impl GlobalAlloc for AuraAllocator {
         };
         let block = small_block(class);
         if !block.is_null() {
-            // SAFETY: the block is at least `layout.size()` bytes.
-            unsafe { ptr::write_bytes(block, 0, layout.size()) };
+            // A block of the first few sizes, the payloads of most variants
+            // and the fields of most instances, is zeroed whole in a few
+            // stores, with no call. Every block of a class has the class's
+            // size and is aligned to `STEP`.
+            // SAFETY: the block is at least `layout.size()` bytes, and
+            // `class_size(class)` bytes aligned to `STEP`.
+            unsafe {
+                match class {
+                    0 => block.cast::<[u64; 2]>().write([0; 2]),
+                    1 => block.cast::<[u64; 4]>().write([0; 4]),
+                    2 => block.cast::<[u64; 6]>().write([0; 6]),
+                    3 => block.cast::<[u64; 8]>().write([0; 8]),
+                    _ => ptr::write_bytes(block, 0, layout.size()),
+                }
+            }
         }
         block
     }

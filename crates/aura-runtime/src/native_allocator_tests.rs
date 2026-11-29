@@ -21,6 +21,31 @@ fn a_freed_small_block_is_reused_for_the_same_size_class() {
 }
 
 #[test]
+fn a_zeroed_small_block_is_zero_whatever_it_held() {
+    let allocator = AuraAllocator;
+    // Sizes in each of the classes zeroed by stores, and past them.
+    for size in [1, 8, 16, 17, 31, 32, 40, 48, 49, 64, 65, 100] {
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        let class = class_of(layout).unwrap();
+        // SAFETY: the test owns every block it makes and frees each once.
+        unsafe {
+            let dirty = allocator.alloc(layout);
+            dirty.write_bytes(0xa5, class_size(class));
+            allocator.dealloc(dirty, layout);
+            let block = allocator.alloc_zeroed(layout);
+            assert_eq!(block, dirty, "the block of the class is reused");
+            assert!(
+                std::slice::from_raw_parts(block, size)
+                    .iter()
+                    .all(|byte| *byte == 0),
+                "size {size}"
+            );
+            allocator.dealloc(block, layout);
+        }
+    }
+}
+
+#[test]
 fn a_full_list_hands_half_its_blocks_to_the_shared_list() {
     let allocator = AuraAllocator;
     // A size no other test uses, made on a thread of its own.
