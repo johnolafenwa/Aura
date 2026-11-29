@@ -217,7 +217,7 @@ is the same and the wait is shorter, often several times shorter. The optimizer 
 three stories.
 
 The straight line, degree 1, stops improving almost at once, with a
-training loss of 0.17 and a held-out loss of 0.22. Both are poor. A line
+training loss of 0.1715 and a held-out loss of 0.22. Both are poor. A line
 can't follow a wave, and no amount of training will change that. This is
 *underfitting*: the model is too simple for the pattern.
 
