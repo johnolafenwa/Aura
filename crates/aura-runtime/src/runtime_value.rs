@@ -5852,6 +5852,9 @@ pub struct TlsStreamValue {
 
 struct TaskState {
     handle: Mutex<TaskHandle>,
+    /// Whether `handle` holds a result. It is set under the handle's lock,
+    /// and the scheduler reads it each turn without the lock.
+    completed: AtomicBool,
     lightweight: bool,
     result_is_repeatable: bool,
     result_observation_claimed: AtomicBool,
@@ -7252,6 +7255,11 @@ pub(crate) fn trim_idle_task_stack_pool() -> bool {
         .try_with(|pool| {
             let (surplus, remaining) = {
                 let mut pool = lock_mutex(pool);
+                // A pool within the idle bound, as it is on nearly every
+                // idle turn, has nothing to take out.
+                if !pool.above_idle_bound() {
+                    return false;
+                }
                 let surplus = pool.trim_for_idle();
                 (surplus, pool.above_idle_bound())
             };
@@ -9772,19 +9780,12 @@ impl TaskWaitRegistration {
         {
             return Some(RuntimeSchedulerWakeReason::Cancelled);
         }
-        if self
-            .recv_channels
-            .iter()
-            .any(|channel| channel.is_ready_for_scheduler_recv(self.ignore_closed_recv_channels))
-            || self
-                .send_channels
-                .iter()
-                .any(ChannelValue::is_ready_for_scheduler_send)
-            || self
-                .task_waits
-                .iter()
-                .any(|task| task.completed_result().is_some())
-        {
+        // A wait on a descriptor alone, the usual one, names no channel
+        // and no task.
+        let has_sources = !(self.recv_channels.is_empty()
+            && self.send_channels.is_empty()
+            && self.task_waits.is_empty());
+        if has_sources && self.source_is_ready() {
             return Some(RuntimeSchedulerWakeReason::Ready);
         }
         if self
@@ -9797,6 +9798,22 @@ impl TaskWaitRegistration {
             return Some(RuntimeSchedulerWakeReason::Ready);
         }
         None
+    }
+
+    /// Whether a channel or a task this wait names is ready.
+    #[inline(never)]
+    fn source_is_ready(&self) -> bool {
+        self.recv_channels
+            .iter()
+            .any(|channel| channel.is_ready_for_scheduler_recv(self.ignore_closed_recv_channels))
+            || self
+                .send_channels
+                .iter()
+                .any(ChannelValue::is_ready_for_scheduler_send)
+            || self
+                .task_waits
+                .iter()
+                .any(|task| task.completed_result().is_some())
     }
 
     fn subscribe_reactor(&self, subscription: &ReactorSubscription) {
@@ -9841,6 +9858,7 @@ impl TaskWaitRegistration {
 fn new_lightweight_task_state(result_is_repeatable: bool) -> Arc<TaskState> {
     Arc::new(TaskState {
         handle: Mutex::new(TaskHandle::Running),
+        completed: AtomicBool::new(false),
         lightweight: true,
         result_is_repeatable,
         result_observation_claimed: AtomicBool::new(false),
@@ -9864,6 +9882,7 @@ fn complete_lightweight_task_state(task_state: &Arc<TaskState>, result: TaskExec
     {
         let mut state = lock_mutex(&task_state.handle);
         *state = TaskHandle::Completed(result.clone());
+        task_state.completed.store(true, Ordering::SeqCst);
     }
     wake_reactor_subscribers(&task_state.completion_reactor_subscribers);
     notify_group_failure_wake_flags(task_state, &result);
@@ -10793,7 +10812,7 @@ impl LightweightTaskScheduler {
     }
 
     fn admit_reactor_keys(&mut self, keys: Vec<WaitKey>) {
-        for key in keys {
+        for &key in &keys {
             let Some(current) = self.waiting.get(&key.0) else {
                 continue;
             };
@@ -10813,6 +10832,7 @@ impl LightweightTaskScheduler {
                 self.arm_wait(key.0, registration);
             }
         }
+        self.reactor.recycle_keys(keys);
     }
 
     fn admit_reactor_events_nonblocking(&mut self) -> io::Result<()> {
@@ -10871,10 +10891,9 @@ impl LightweightTaskScheduler {
             if let Some(diagnostic) = self.reactor_failure.take() {
                 workers.fail(diagnostic);
             }
-            if workers.fatal_diagnostic().is_some() {
-                workers.begin_shutdown();
-            }
-            if root.completed_result().is_some() {
+            // A worker that fails begins the shutdown itself (see `fail`),
+            // so a fatal diagnostic needs no look of its own here.
+            if root.is_completed() {
                 workers.begin_shutdown();
             }
             if workers.shutdown.load(Ordering::SeqCst) {
@@ -13264,6 +13283,22 @@ impl ChannelValue {
     /// Registers the running task in `tasks` unless it already did so for
     /// this queue and role.
     fn register_current_task(&self, tasks: &Mutex<WeakTaskRegistry>, sender: bool) {
+        // Nearly every call finds the queue and role in the task's memo,
+        // which is read where the context lies: the look runs no code that
+        // could reach the context again.
+        let queue = Arc::as_ptr(&self.inner);
+        let known = CURRENT_LIGHTWEIGHT_TASK_CONTEXT.with(|slot| {
+            slot.borrow().as_ref().is_some_and(|context| {
+                context
+                    .registered_queue_roles
+                    .borrow()
+                    .iter()
+                    .any(|(known, role)| *role == sender && std::ptr::eq(known.as_ptr(), queue))
+            })
+        });
+        if known {
+            return;
+        }
         let task = with_current_lightweight_task_context(|context| {
             let mut roles = context.registered_queue_roles.borrow_mut();
             let queue = Arc::as_ptr(&self.inner);
@@ -13660,6 +13695,10 @@ fn deadline_from_timeout_labeled(
     timeout: Option<StdDuration>,
     label: &str,
 ) -> io::Result<Option<Instant>> {
+    // A call with no timeout has no deadline and does not read the clock.
+    if timeout.is_none() {
+        return Ok(None);
+    }
     deadline_from_timeout_with(timeout, label, Instant::now(), host_deadline_after)
 }
 
@@ -13975,6 +14014,19 @@ pub fn io_decode_utf8(bytes: &[u8]) -> io::Result<String> {
     })
 }
 
+/// The text of a line of `bytes` without its line ending, in one copy.
+/// The whole line is checked, so a line that is not UTF-8 reports the
+/// same error as `io_decode_utf8` does.
+fn decode_trimmed_line(bytes: &[u8]) -> io::Result<String> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(text
+            .trim_end_matches('\n')
+            .trim_end_matches('\r')
+            .to_string()),
+        Err(_) => io_decode_utf8(bytes),
+    }
+}
+
 fn trim_line_endings(text: String) -> String {
     text.trim_end_matches('\n')
         .trim_end_matches('\r')
@@ -14188,7 +14240,7 @@ where
         }
     }
 
-    Ok(Some(trim_line_endings(io_decode_utf8(&buffer)?)))
+    Ok(Some(decode_trimmed_line(&buffer)?))
 }
 
 fn read_line_with_deadline<R>(
@@ -14273,9 +14325,9 @@ where
     R: Read,
 {
     fn take_line(pending: &mut Vec<u8>, end: usize) -> io::Result<Option<String>> {
-        let text = io_decode_utf8(&pending[..end]);
+        let text = decode_trimmed_line(&pending[..end]);
         pending.drain(..end);
-        Ok(Some(trim_line_endings(text?)))
+        Ok(Some(text?))
     }
 
     let mut searched = 0;
@@ -19009,6 +19061,12 @@ impl TaskValue {
         }
     }
 
+    /// Whether the task has ended, without a copy of its result or a
+    /// wait for its lock.
+    pub fn is_completed(&self) -> bool {
+        self.inner.completed.load(Ordering::SeqCst)
+    }
+
     pub fn completed_result_observed(&self) -> Option<TaskExecutionResult> {
         let result = self.completed_result()?;
         self.observe_result(&result);
@@ -19030,6 +19088,7 @@ impl TaskValue {
     ) -> Self {
         let inner = Arc::new(TaskState {
             handle: Mutex::new(TaskHandle::Running),
+            completed: AtomicBool::new(false),
             lightweight: false,
             result_is_repeatable,
             result_observation_claimed: AtomicBool::new(false),
@@ -19050,6 +19109,7 @@ impl TaskValue {
             };
             let mut task_state = lock_mutex(&state.handle);
             *task_state = TaskHandle::Completed(result.clone());
+            state.completed.store(true, Ordering::SeqCst);
             drop(task_state);
             wake_reactor_subscribers(&state.completion_reactor_subscribers);
             notify_group_failure_wake_flags(&state, &result);

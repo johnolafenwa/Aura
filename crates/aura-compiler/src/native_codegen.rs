@@ -3124,17 +3124,42 @@ impl<'a> NativeCodegen<'a> {
             }
             entry_loops.insert(list, (entry_loop, at, next));
         }
-        let list_snapshots = list_snapshots::list_snapshot_regions(function, |list| {
-            list != "self"
-                && !explicit_locals.loans.contains(list)
-                && (matches!(
-                    variable_types.get(list),
-                    Some(DirectType::Opaque(Type::Named(name, args)))
-                        if name == "list"
-                            && matches!(args.as_slice(), [element]
-                                if !matches!(element, Type::Named(element, _) if element == "str"))
-                ) || array_view_code(variable_types.get(list)).is_some())
-        })
+        // The loans that lend a box of a local list native code follows
+        // loans of (see `loan_list` and `loan_target`).
+        let box_lending_loans =
+            element_loans::box_lending_loans(function, &native_loan_uses, |list, loan| {
+                let element = match variable_types.get(list) {
+                    Some(DirectType::Opaque(Type::Named(name, args))) if name == "list" => {
+                        args.first()
+                    }
+                    _ => None,
+                };
+                element.is_some_and(|element| {
+                    !matches!(
+                        direct_type(element, &self.classes),
+                        Some(DirectType::PlainClass(_))
+                    )
+                }) && matches!(variable_types.get(loan), Some(DirectType::Opaque(ty))
+                    if !matches!(ty, Type::Named(name, _) if name == "str"))
+                    && !lent_elements.contains_key(list)
+                    && !lookup_slots.contains(list)
+                    && !lent_places.contains(list)
+            });
+        let list_snapshots = list_snapshots::list_snapshot_regions(
+            function,
+            |list| {
+                list != "self"
+                    && !explicit_locals.loans.contains(list)
+                    && (matches!(
+                        variable_types.get(list),
+                        Some(DirectType::Opaque(Type::Named(name, args)))
+                            if name == "list"
+                                && matches!(args.as_slice(), [element]
+                                    if !matches!(element, Type::Named(element, _) if element == "str"))
+                    ) || array_view_code(variable_types.get(list)).is_some())
+            },
+            |loan| box_lending_loans.contains(loan),
+        )
         .into_iter()
         .filter_map(|region| {
             // An Array's loop reads its layout once when every element
@@ -3457,6 +3482,7 @@ impl<'a> NativeCodegen<'a> {
                 &self.block_params,
             ),
             native_loan_uses,
+            box_lending_loans,
             stand_in_slots: HashMap::new(),
             element_lend_temps,
             native_loans: HashMap::new(),
@@ -5218,6 +5244,9 @@ struct FunctionCompiler<'a> {
     /// temporaries their lends lend to one runtime operation. See
     /// `element_loans::native_element_loans`.
     native_loan_uses: HashMap<String, element_loans::LoanUse>,
+    /// The followed loans that only lend a box in a slot of a local list
+    /// (see `element_loans::box_lending_loans`).
+    box_lending_loans: HashSet<String>,
     /// The followed loans passed only to parameters that read scalar
     /// fields, with those fields (see `element_loans::block_passed_loans`).
     block_loans: HashMap<String, element_loans::BlockParam>,
@@ -14093,7 +14122,13 @@ impl<'a> FunctionCompiler<'a> {
             alternative.elements.push(selector.clone());
         }
         self.view_places.insert(loan.to_string(), resolved);
-        if self.begin_native_element_loan(loan)? {
+        let followed = self.begin_native_element_loan(loan)?;
+        // A loop may have read its list's view once on this loan's word.
+        debug_assert!(
+            !self.box_lending_loans.contains(loan) || self.follows_box_slot(loan),
+            "loan `{loan}` was to lend a box in its list's slot"
+        );
+        if followed {
             return Ok(());
         }
         self.load_deferred_entry_key(loan)?;

@@ -160,7 +160,7 @@ fn proof(name: &str, list: &str) -> Option<BoundedProof> {
             .iter()
             .any(|local| local.name == place && local.ty == int64)
     };
-    let region = list_snapshot_regions(&function, |_| true)
+    let region = list_snapshot_regions(&function, |_| true, |_| false)
         .into_iter()
         .find(|region| region.list == list)
         .unwrap_or_else(|| panic!("`{list}` in `{name}` should have a loop"));

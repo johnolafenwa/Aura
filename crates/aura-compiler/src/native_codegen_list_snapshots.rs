@@ -69,6 +69,10 @@ pub(super) struct ListSnapshotRegion {
     /// Whether an operation in the loop may write the list through the
     /// runtime, so the view is read once only when the list has room.
     pub(super) writes: bool,
+    /// Whether a read-only loan in the loop lends a box where the list
+    /// keeps it (see [`ViewUse::Lends`]), so the view is read once only
+    /// when the list has room or keeps its elements in boxes.
+    pub(super) lends: bool,
     /// The temporaries the loop lends the list to, when the list is a
     /// field of an instance (see `field_list_snapshot_regions`).
     pub(super) temps: HashSet<String>,
@@ -105,11 +109,22 @@ enum ViewUse {
     Reads,
     /// May write an element of the list through the runtime.
     Writes,
+    /// Lends one whole element's box through a read-only loan that native
+    /// code follows. In a list that keeps its elements in boxes the loan
+    /// finds the box in its slot or stops the program at the bound check,
+    /// so it never reaches the runtime call that counts a miss and may
+    /// move the elements. In any other form it may, as a write may.
+    Lends,
 }
 
 /// The use `instruction` makes of `list` when it is one of the operations
-/// a loop may hold, or `None`.
-fn view_use(instruction: &Instruction, list: &str) -> Option<ViewUse> {
+/// a loop may hold, or `None`. `lends_box` says whether a read-only loan
+/// of a whole element lends the element's box (see [`ViewUse::Lends`]).
+fn view_use(
+    instruction: &Instruction,
+    list: &str,
+    lends_box: &impl Fn(&str) -> bool,
+) -> Option<ViewUse> {
     match instruction {
         Instruction::IndexInRange { list: named, index } if named == list && root(index) != list => {
             Some(ViewUse::Reads)
@@ -118,12 +133,18 @@ fn view_use(instruction: &Instruction, list: &str) -> Option<ViewUse> {
             loan,
             source,
             selector,
+            projection,
+            mutable,
             ..
         } if source == list
             && root(loan) != list
             && !matches!(selector, Operand::Place(place) | Operand::MovePlace(place) if root(place) == list) =>
         {
-            Some(ViewUse::Writes)
+            if !mutable && projection.is_empty() && lends_box(loan) {
+                Some(ViewUse::Lends)
+            } else {
+                Some(ViewUse::Writes)
+            }
         }
         Instruction::Assign {
             target,
@@ -306,10 +327,13 @@ fn reaches_list(instruction: &Instruction, list: &str) -> bool {
 }
 
 /// The loops of `function` that read the view of a list once. `candidate`
-/// says which locals hold a list native code may read this way.
+/// says which locals hold a list native code may read this way, and
+/// `lends_box` which loans native code follows to a whole element's box
+/// (see [`ViewUse::Lends`]).
 pub(super) fn list_snapshot_regions(
     function: &MirFunction,
     candidate: impl Fn(&str) -> bool,
+    lends_box: impl Fn(&str) -> bool,
 ) -> Vec<ListSnapshotRegion> {
     let mut lists = Vec::new();
     let mut seen = HashSet::new();
@@ -355,25 +379,41 @@ pub(super) fn list_snapshot_regions(
         if instructions().any(|instruction| reaches_list(instruction, &list)) {
             continue;
         }
-        // A loan of an element begun anywhere may write the list later.
-        let loans_elements = instructions().any(|instruction| {
-            matches!(instruction, Instruction::BeginElementLoan { source, .. } if root(source) == list)
-        });
+        // A loan of an element begun anywhere may write the list later,
+        // unless it only lends the element's box. A loop keeps the view
+        // through such a loan when the loan begins inside it, where the
+        // view the loop found is the one the loan selects from.
+        let loans = |instruction: &Instruction| matches!(instruction, Instruction::BeginElementLoan { source, .. } if root(source) == list);
+        let begins_lend = |instruction: &Instruction| {
+            view_use(instruction, &list, &lends_box) == Some(ViewUse::Lends)
+        };
+        let loans_elements =
+            instructions().any(|instruction| loans(instruction) && !begins_lend(instruction));
+        let lend_begins = function
+            .blocks
+            .iter()
+            .filter(|block| block.instructions.iter().any(begins_lend))
+            .map(|block| block.label.as_str())
+            .collect::<Vec<_>>();
         // The blocks whose every mention of the list is an operation that
         // keeps its view, with whether one may write it and whether one
-        // uses it at all.
+        // uses it at all. A loan that lends a box counts as a write here,
+        // and is told apart in `lending`.
         let mut clean = HashMap::<&str, (bool, bool)>::new();
+        let mut lending = HashSet::<&str>::new();
         'blocks: for block in &function.blocks {
             let mut writes = false;
+            let mut lends = false;
             let mut uses = false;
             for instruction in &block.instructions {
                 if !mentioned_roots(instruction).contains(list.as_str()) {
                     continue;
                 }
-                match view_use(instruction, &list) {
+                match view_use(instruction, &list, &lends_box) {
                     Some(use_) => {
                         uses = true;
                         writes |= use_ == ViewUse::Writes;
+                        lends |= use_ == ViewUse::Lends;
                     }
                     None => continue 'blocks,
                 }
@@ -384,7 +424,10 @@ pub(super) fn list_snapshot_regions(
             {
                 continue;
             }
-            clean.insert(block.label.as_str(), (writes, uses));
+            clean.insert(block.label.as_str(), (writes || lends, uses));
+            if lends && !writes {
+                lending.insert(block.label.as_str());
+            }
         }
         let first = regions.len();
         for component in strongly_connected(&clean, &successors) {
@@ -400,7 +443,13 @@ pub(super) fn list_snapshot_regions(
             if !component.iter().any(|label| clean[label].1) {
                 continue;
             }
-            let writes = loans_elements || component.iter().any(|label| clean[label].0);
+            // A block that only lends boxes writes nothing.
+            let writes = loans_elements
+                || lend_begins.iter().any(|label| !component.contains(label))
+                || component
+                    .iter()
+                    .any(|label| clean[label].0 && !lending.contains(label));
+            let lends = !writes && component.iter().any(|label| lending.contains(label));
             let mut entries = Vec::new();
             for block in &function.blocks {
                 if component.contains(block.label.as_str()) {
@@ -423,6 +472,7 @@ pub(super) fn list_snapshot_regions(
                 blocks: component.iter().map(|label| label.to_string()).collect(),
                 entries,
                 writes,
+                lends,
                 temps: HashSet::new(),
                 method: false,
                 carry: None,
@@ -665,7 +715,7 @@ fn keeps_receiver_body(
                 }
                 _ if lent.is_some_and(|(temp, _)| mentioned_roots(instruction).contains(temp)) => {
                     let (temp, field) = lent.expect("checked above");
-                    match view_use(instruction, temp) {
+                    match view_use(instruction, temp, &|_| false) {
                         Some(ViewUse::Reads) => {}
                         Some(ViewUse::Writes) if stores_scalar(instruction) => {
                             stores.insert(field.to_string());
@@ -864,7 +914,7 @@ pub(super) fn field_list_snapshot_regions(
                         if !measures(instruction) {
                             reads_elements.insert(block.label.as_str());
                         }
-                        match view_use(instruction, temp) {
+                        match view_use(instruction, temp, &|_| false) {
                             Some(ViewUse::Reads) => {}
                             // A store of an element of the list's own kind.
                             Some(ViewUse::Writes) if stores_scalar(instruction) => writes = true,
@@ -937,6 +987,7 @@ pub(super) fn field_list_snapshot_regions(
                 blocks: component.iter().map(|label| label.to_string()).collect(),
                 entries,
                 writes: component.iter().any(|label| clean[label].1),
+                lends: false,
                 temps,
                 method: false,
                 carry: None,
@@ -991,6 +1042,7 @@ fn method_region(
             .collect(),
         entries: Vec::new(),
         writes: false,
+        lends: false,
         temps: HashSet::new(),
         method: true,
         carry: None,
@@ -1822,6 +1874,24 @@ impl FunctionCompiler<'_> {
             );
             let has_room = self.builder.icmp_imm(IntCC::NotEqual, room, 0);
             qualifies = self.builder.band(qualifies, has_room);
+        } else if snapshot.region.lends && !carried_room {
+            // A loan that lends a box never misses in a list of boxes
+            // (see `ViewUse::Lends`). In another form it may, and the
+            // runtime may then move the elements, unless the storage is
+            // unshared, as for a write.
+            let room = self.builder.uload32(
+                MemFlags::trusted_in(AliasClass::BoxRoom),
+                handle,
+                layout.capacity_offset,
+            );
+            let has_room = self.builder.icmp_imm(IntCC::NotEqual, room, 0);
+            let boxes = self.builder.icmp_imm(
+                IntCC::Equal,
+                access,
+                aura_runtime::native_runtime::DirectListAccess::Boxes as i64,
+            );
+            let keeps = self.builder.bor(has_room, boxes);
+            qualifies = self.builder.band(qualifies, keeps);
         }
         // The other loop checked the same sink.
         let sink = match carried {

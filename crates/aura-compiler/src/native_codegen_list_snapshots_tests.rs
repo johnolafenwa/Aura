@@ -134,7 +134,7 @@ fn function(name: &str) -> MirFunction {
 
 fn regions(name: &str) -> Vec<ListSnapshotRegion> {
     let function = function(name);
-    list_snapshot_regions(&function, |_| true)
+    list_snapshot_regions(&function, |_| true, |_| false)
 }
 
 #[test]
@@ -185,7 +185,10 @@ fn a_for_loop_over_a_list_reads_its_view_once_too() {
         .all(|region| region.list == "ps" && !region.writes));
     // A list the caller does not let native code read this way has none.
     let function = function("reads");
-    assert_eq!(list_snapshot_regions(&function, |_| false), Vec::new());
+    assert_eq!(
+        list_snapshot_regions(&function, |_| false, |_| false),
+        Vec::new()
+    );
 }
 
 #[test]
@@ -293,7 +296,7 @@ fn loops_after_other_loops_compile_taking_their_words() {
         .expect("the loops should compile");
     super::super::emit_host_object(&module).expect("the loops should compile optimized");
     let twice = array_function("twice");
-    let found = list_snapshot_regions(&twice, |_| true);
+    let found = list_snapshot_regions(&twice, |_| true, |_| false);
     assert!(
         found.iter().any(|region| region.carry.is_some()),
         "{found:?}"
@@ -364,7 +367,7 @@ fn array_function(name: &str) -> MirFunction {
 #[test]
 fn a_loop_of_array_element_accesses_reads_the_layout_once() {
     let smooth = array_function("smooth");
-    let found = list_snapshot_regions(&smooth, |_| true);
+    let found = list_snapshot_regions(&smooth, |_| true, |_| false);
     let source = found
         .iter()
         .find(|region| region.list == "source")
@@ -379,7 +382,7 @@ fn a_loop_of_array_element_accesses_reads_the_layout_once() {
     assert_eq!(super::array_region_rank(&smooth, target, |_| true), Some(2));
 
     let total = array_function("total");
-    let found = list_snapshot_regions(&total, |_| true);
+    let found = list_snapshot_regions(&total, |_| true, |_| false);
     let [region] = found.as_slice() else {
         panic!("one loop reads `values`: {found:?}");
     };
@@ -391,7 +394,7 @@ fn a_loop_of_array_element_accesses_reads_the_layout_once() {
 #[test]
 fn a_loop_with_two_ranks_or_another_member_keeps_reading_the_view() {
     let mixed = array_function("mixed");
-    let found = list_snapshot_regions(&mixed, |_| true);
+    let found = list_snapshot_regions(&mixed, |_| true, |_| false);
     for region in &found {
         assert_eq!(
             super::array_region_rank(&mixed, region, |_| true),
@@ -401,7 +404,7 @@ fn a_loop_with_two_ranks_or_another_member_keeps_reading_the_view() {
     }
     // The element count may be read in the loop.
     let measured = array_function("measured");
-    let found = list_snapshot_regions(&measured, |_| true);
+    let found = list_snapshot_regions(&measured, |_| true, |_| false);
     let [region] = found.as_slice() else {
         panic!("one loop reads `values`: {found:?}");
     };
@@ -410,7 +413,10 @@ fn a_loop_with_two_ranks_or_another_member_keeps_reading_the_view() {
         Some(1)
     );
     let summed = array_function("summed");
-    assert_eq!(list_snapshot_regions(&summed, |_| true), Vec::new());
+    assert_eq!(
+        list_snapshot_regions(&summed, |_| true, |_| false),
+        Vec::new()
+    );
 }
 
 #[test]
@@ -803,4 +809,52 @@ fn a_loop_that_swaps_elements_may_write_the_list() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].list, "heap");
     assert!(found[0].writes);
+}
+
+const LENDING_SOURCE: &str =
+    include_str!("../tests/fixtures/run-pass/loops_lend_boxes_of_shared_lists.au");
+
+fn lending_regions(name: &str, lends_box: bool) -> Vec<ListSnapshotRegion> {
+    let function = lower_source_to_mir(LENDING_SOURCE)
+        .expect("the source should lower")
+        .functions
+        .into_iter()
+        .find(|function| function.name == name)
+        .expect("the function should exist");
+    list_snapshot_regions(&function, |list| list != "picks", |_| lends_box)
+}
+
+#[test]
+fn a_loop_that_lends_boxes_writes_nothing() {
+    // `weigh(counters[pick])` lends the element's box, which a list of
+    // boxes hands over with no runtime call, whoever shares its storage.
+    let found = lending_regions("lends", true);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].list, "counters");
+    assert!(found[0].lends && !found[0].writes, "{found:?}");
+    // A loan native code does not follow to a box may take the runtime
+    // walk, which may write the list.
+    let found = lending_regions("lends", false);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].writes && !found[0].lends, "{found:?}");
+    // A loop that only reads lends nothing.
+    let found = regions("reads");
+    assert!(!found[0].lends, "{found:?}");
+}
+
+#[test]
+fn a_loan_begun_outside_a_loop_may_write_its_list() {
+    // The loan before the loop selects from the view it found there, which
+    // the loop's own check says nothing about.
+    let found = lending_regions("held", true);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].writes && !found[0].lends, "{found:?}");
+}
+
+#[test]
+fn loops_that_lend_boxes_compile_with_their_copies() {
+    let module = lower_source_to_mir(LENDING_SOURCE).expect("the source should lower");
+    crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
+        .expect("the loops should compile");
+    super::super::emit_host_object(&module).expect("the loops should compile optimized");
 }

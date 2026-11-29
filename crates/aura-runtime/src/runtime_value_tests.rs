@@ -4656,6 +4656,91 @@ fn injected_deadline_overflow_is_invalid_input_instead_of_a_sentinel() {
 }
 
 #[test]
+fn a_call_with_no_timeout_has_no_deadline_and_a_timeout_has_one() {
+    assert_eq!(
+        super::deadline_from_timeout_labeled(None, "unused").expect("no timeout is valid"),
+        None
+    );
+    let before = Instant::now();
+    let deadline =
+        super::deadline_from_timeout_labeled(Some(StdDuration::from_secs(5)), "read timeout")
+            .expect("a short timeout is in range")
+            .expect("a timeout has a deadline");
+    assert!(deadline >= before + StdDuration::from_secs(5));
+    let error = super::deadline_from_timeout_labeled(Some(StdDuration::MAX), "read timeout")
+        .expect_err("a timeout past the host clock's range is refused");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn a_line_is_decoded_without_its_ending_and_reports_bad_text_as_a_whole() {
+    for (bytes, text) in [
+        (&b"get key\r\n"[..], "get key"),
+        (b"get key\n", "get key"),
+        (b"get key", "get key"),
+        (b"a\rb\r\r\n\n", "a\rb"),
+        (b"\n", ""),
+        (b"", ""),
+        ("caf\u{e9} \u{4e16}\r\n".as_bytes(), "caf\u{e9} \u{4e16}"),
+    ] {
+        assert_eq!(super::decode_trimmed_line(bytes).unwrap(), text);
+        assert_eq!(
+            super::trim_line_endings(super::io_decode_utf8(bytes).unwrap()),
+            text
+        );
+    }
+    // A sequence the line ending cuts short is invalid, not incomplete:
+    // the error is that of the whole line.
+    for bytes in [&b"ab\xe2\x82\n"[..], b"\xff\r\n", b"ok\xc3"] {
+        let error = super::decode_trimmed_line(bytes).expect_err("not UTF-8");
+        let whole = super::io_decode_utf8(bytes).expect_err("not UTF-8");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), whole.to_string());
+    }
+}
+
+#[test]
+fn a_wait_on_a_descriptor_alone_is_ready_only_by_its_descriptor_or_deadline() {
+    let descriptor_only = |deadline| super::TaskWaitRegistration {
+        recv_channels: Vec::new(),
+        ignore_closed_recv_channels: false,
+        send_channels: Vec::new(),
+        task_waits: Vec::new(),
+        deadline,
+        cancellation: Some(CancellationContext::default()),
+        fd_wait: Some(super::FdWaitRegistration {
+            fd: 0,
+            events: crate::host_io::POLLIN,
+        }),
+    };
+    let quiet = descriptor_only(None);
+    assert!(!quiet.source_is_ready());
+    assert_eq!(quiet.ready_reason(false), None);
+    assert_eq!(
+        quiet.ready_reason(true),
+        Some(super::RuntimeSchedulerWakeReason::Ready)
+    );
+    let expired = descriptor_only(Some(Instant::now() - StdDuration::from_millis(1)));
+    assert_eq!(
+        expired.ready_reason(true),
+        Some(super::RuntimeSchedulerWakeReason::TimedOut)
+    );
+
+    let ready_channel = ChannelValue::new();
+    assert_eq!(
+        ready_channel.try_send(Value::Unit),
+        super::TrySendResult::Sent
+    );
+    let mut with_queue = descriptor_only(None);
+    with_queue.recv_channels.push(ready_channel);
+    assert!(with_queue.source_is_ready());
+    assert_eq!(
+        with_queue.ready_reason(false),
+        Some(super::RuntimeSchedulerWakeReason::Ready)
+    );
+}
+
+#[test]
 fn injected_tls_handshake_cap_overflow_fails_closed() {
     let error = super::tls_handshake_deadline_with(None, Instant::now(), |_, _| None)
         .expect_err("the TLS handshake cap must never fail open to an unlimited deadline");
@@ -21175,6 +21260,116 @@ fn the_task_stack_pool_keeps_a_bounded_number_of_stacks_and_bytes() {
     assert!(large.above_idle_bound());
     assert_eq!(large.trim_for_idle().len(), 1);
     assert_eq!(large.bytes, 0);
+}
+
+#[test]
+fn an_idle_trim_leaves_a_pool_within_the_idle_bound_alone() {
+    // The pool is this thread's own, and a test thread starts with none.
+    thread::spawn(|| {
+        let size = 256 * 1024;
+        let home = super::TASK_STACK_POOL.with(Arc::clone);
+        let give = |count: usize| {
+            for _ in 0..count {
+                let stack = super::allocate_lightweight_task_stack(size).expect("stack");
+                super::recycle_task_stack(super::PooledTaskStack {
+                    stack,
+                    size,
+                    home: Some(home.clone()),
+                });
+            }
+        };
+        assert!(!super::trim_idle_task_stack_pool());
+        give(super::TASK_STACK_POOL_IDLE_STACKS);
+        assert!(!super::trim_idle_task_stack_pool());
+        assert_eq!(
+            lock_mutex(&home).stacks.len(),
+            super::TASK_STACK_POOL_IDLE_STACKS
+        );
+
+        // Above the bound a batch goes, and the caller is told to come back
+        // while more remain.
+        give(super::TASK_STACK_POOL_TRIM_BATCH + 1);
+        assert!(super::trim_idle_task_stack_pool());
+        assert_eq!(
+            lock_mutex(&home).stacks.len(),
+            super::TASK_STACK_POOL_IDLE_STACKS + 1
+        );
+        assert!(!super::trim_idle_task_stack_pool());
+        assert_eq!(
+            lock_mutex(&home).stacks.len(),
+            super::TASK_STACK_POOL_IDLE_STACKS
+        );
+    })
+    .join()
+    .expect("the pool test thread");
+}
+
+#[test]
+fn a_task_is_completed_once_its_result_is_stored() {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let task = TaskValue::from_handle(thread::spawn(move || {
+        release_rx.recv().expect("the test releases the task");
+        Ok(Value::Bool(true))
+    }));
+    assert!(!task.is_completed());
+    assert!(task.completed_result().is_none());
+    release_tx.send(()).expect("the task waits for its release");
+    assert_eq!(
+        wait_task_ready(&task).expect("the released task completes"),
+        Value::Bool(true)
+    );
+    assert!(task.is_completed());
+
+    let state = super::new_lightweight_task_state(true);
+    let lightweight = TaskValue {
+        inner: state.clone(),
+    };
+    assert!(!lightweight.is_completed());
+    super::complete_lightweight_task_state(&state, super::TaskExecutionResult::Cancelled);
+    assert!(lightweight.is_completed());
+    assert!(lightweight.completed_result().is_some());
+}
+
+#[test]
+fn a_task_registers_once_for_each_queue_and_role_it_uses() {
+    // Outside a task there is no one to register.
+    let outside = ChannelValue::new();
+    outside.register_current_sender();
+    assert!(outside.registered_sender_tasks().is_empty());
+
+    let queues: Vec<ChannelValue> = (0..super::REGISTERED_QUEUE_ROLE_MEMO + 2)
+        .map(|_| ChannelValue::new())
+        .collect();
+    let seen = queues.clone();
+    run_lightweight_root_task(move || {
+        let memo_len = || {
+            super::with_current_lightweight_task_context(|context| {
+                context.registered_queue_roles.borrow().len()
+            })
+            .expect("a task is running")
+        };
+        let first = &seen[0];
+        first.register_current_sender();
+        first.register_current_sender();
+        assert_eq!(first.registered_sender_tasks().len(), 1);
+        assert!(first.registered_receiver_tasks().is_empty());
+        assert_eq!(memo_len(), 1);
+        // The other role of the same queue is its own entry.
+        first.register_current_receiver();
+        first.register_current_receiver();
+        assert_eq!(first.registered_receiver_tasks().len(), 1);
+        assert_eq!(memo_len(), 2);
+        // Past the memo's size a queue is still registered, each time.
+        for queue in &seen[1..] {
+            queue.register_current_sender();
+            queue.register_current_sender();
+            assert_eq!(queue.registered_sender_tasks().len(), 1);
+        }
+        assert_eq!(memo_len(), super::REGISTERED_QUEUE_ROLE_MEMO);
+        Ok(Value::Unit)
+    })
+    .expect("the task runs");
+    assert_eq!(queues[0].registered_sender_tasks().len(), 0);
 }
 
 fn prepared_test_task() -> super::PreparedLightweightTask {

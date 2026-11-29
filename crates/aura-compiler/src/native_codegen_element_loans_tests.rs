@@ -281,3 +281,42 @@ fn block_params_read_only_scalar_fields() {
         ]
     );
 }
+
+/// A read-only loan of a whole element of a local list, passed on as it
+/// is, lends the element's box. A loan of a place inside the element, one
+/// another selection begins on, and one the caller turns away do not.
+#[test]
+fn box_lending_loans_lend_whole_elements_of_local_lists() {
+    use super::{box_lending_loans, native_element_loans};
+    use crate::mir::{Instruction, Rvalue};
+    let source = include_str!("../tests/fixtures/run-pass/loops_lend_boxes_of_shared_lists.au");
+    let module = lower_source_to_mir(source).expect("the source should lower");
+    let lending = |name: &str, boxed: bool| {
+        let function = module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the function should exist");
+        let (uses, _) = native_element_loans(
+            function,
+            // Every parameter here is borrowed.
+            |instruction| match instruction {
+                Instruction::Assign {
+                    value: Rvalue::Call { args, .. },
+                    ..
+                } => args.iter().map(|arg| &arg.value).collect(),
+                _ => Vec::new(),
+            },
+            |_| true,
+        );
+        box_lending_loans(function, &uses, |_, _| boxed).len()
+    };
+    assert_eq!(lending("lends", true), 1);
+    assert_eq!(lending("held", true), 2);
+    assert_eq!(lending("row_weight", true), 1);
+    assert_eq!(lending("lends", false), 0);
+    // `counters[pick].name` selects a place inside the element.
+    assert_eq!(lending("named", true), 0);
+    // `row[pick]` begins on the loan of `rows[pick]`.
+    assert_eq!(lending("nested", true), 0);
+}

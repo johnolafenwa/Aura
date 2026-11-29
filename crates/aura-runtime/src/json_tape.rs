@@ -981,6 +981,9 @@ impl TapeParser<'_> {
     fn string(&mut self) -> Option<u32> {
         self.index += 1;
         let start = self.index;
+        // The text up to its first quote, backslash, or control character
+        // is passed a word at a time.
+        self.index += crate::json_codec::plain_json_run(self.bytes.get(start..)?);
         loop {
             match *self.bytes.get(self.index)? {
                 b'"' => {
@@ -999,12 +1002,7 @@ impl TapeParser<'_> {
         self.text.push_str(&source[start..self.index]);
         loop {
             let run = self.index;
-            while let Some(&byte) = self.bytes.get(self.index) {
-                if byte == b'"' || byte == b'\\' || byte < 0x20 {
-                    break;
-                }
-                self.index += 1;
-            }
+            self.index += crate::json_codec::plain_json_run(self.bytes.get(run..)?);
             self.text.try_reserve(self.index - run).ok()?;
             self.text.push_str(&source[run..self.index]);
             match *self.bytes.get(self.index)? {

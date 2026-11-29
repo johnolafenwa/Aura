@@ -2788,6 +2788,24 @@ unsafe fn value_ref(ptr: *mut OpaqueValue) -> Value {
     with_value(ptr, Clone::clone)
 }
 
+/// [`value_ref`] of a box that generated code passes as a `Queue`. The
+/// queue is copied by its one count, without the general copy of a value.
+/// A box that holds anything else is copied as `value_ref` copies it, for
+/// its caller's type error.
+///
+/// # Safety
+///
+/// As for [`value_ref`].
+#[inline]
+unsafe fn queue_value_ref(ptr: *mut OpaqueValue) -> Value {
+    #[cfg(test)]
+    DIRECT_VALUE_CLONE_COUNT.with(|count| count.set(count.get() + 1));
+    with_value(ptr, |value| match value {
+        Value::Channel(channel) => Value::Channel(channel.clone()),
+        other => other.clone(),
+    })
+}
+
 #[cfg(test)]
 fn direct_value_clone_count() -> usize {
     DIRECT_VALUE_CLONE_COUNT.with(Cell::get)
@@ -4760,7 +4778,19 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
 
 /// The ABI of a dynamic host builtin, or `None` for every other name.
 pub fn dynamic_host_abi(name: &str) -> Option<&'static DynamicHostAbi> {
-    DYNAMIC_HOST_ABI.iter().find(|abi| abi.name == name)
+    // A call looks its builtin up once for the count of its arguments and
+    // once for each argument, so the entry found last is tried first.
+    static LAST: AtomicPtr<DynamicHostAbi> = AtomicPtr::new(std::ptr::null_mut());
+    // SAFETY: the cell holds null or the address of an entry of the table,
+    // which lives as long as the program.
+    if let Some(last) = unsafe { LAST.load(Ordering::Relaxed).as_ref() } {
+        if last.name == name {
+            return Some(last);
+        }
+    }
+    let found = DYNAMIC_HOST_ABI.iter().find(|abi| abi.name == name)?;
+    LAST.store(std::ptr::from_ref(found).cast_mut(), Ordering::Relaxed);
+    Some(found)
 }
 
 impl DirectHostArgBuffer {
@@ -9912,6 +9942,9 @@ pub extern "C-unwind" fn aura_direct_string_join(
 
 /// The `str` elements of a list with `separator` between them.
 fn join_parts(elements: &ListElements, separator: &crate::text::Text) -> crate::text::Text {
+    if let Some(values) = elements.as_values() {
+        return join_values(values, separator);
+    }
     let count = elements.len();
     let part = |index: usize| match elements.value_at(index) {
         Some(Value::String(part)) => part,
@@ -9932,6 +9965,36 @@ fn join_parts(elements: &ListElements, separator: &crate::text::Text) -> crate::
             joined.push_str(separator);
         }
         joined.push_str(part(index));
+    }
+    crate::text::Text::from_string_with(joined, ascii)
+}
+
+/// [`join_parts`] of a list that keeps its elements as `Value`s, as nearly
+/// every `list[str]` does: the parts are read straight from the slice.
+fn join_values(values: &[Value], separator: &crate::text::Text) -> crate::text::Text {
+    let mut len = separator.len().checked_mul(values.len().saturating_sub(1));
+    let mut ascii = values.len() < 2 || separator.is_ascii();
+    for value in values {
+        let Value::String(part) = value else {
+            runtime_error("`join` requires `list[str]`");
+        };
+        len = len.and_then(|len| len.checked_add(part.len()));
+        ascii &= part.is_ascii();
+    }
+    // Refused with `AU4005` before it is built when over the string limit.
+    let mut joined = crate::text_methods::reserved_string(len)
+        .unwrap_or_else(|error| runtime_diagnostic_error(error));
+    let separator = separator.as_str();
+    let mut parts = values.iter();
+    if let Some(Value::String(first)) = parts.next() {
+        joined.push_str(first);
+    }
+    for value in parts {
+        // The first pass found every element a `str`.
+        if let Value::String(part) = value {
+            joined.push_str(separator);
+            joined.push_str(part);
+        }
     }
     crate::text::Text::from_string_with(joined, ascii)
 }
@@ -12819,9 +12882,34 @@ pub extern "C-unwind" fn aura_direct_vec_str_element(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         crate::runtime_value::representation_stats::note_clone();
-        let element = with_vec_element(list, index, line, column, Value::clone);
-        // SAFETY: `with_vec_element` checked the handle.
-        unsafe { &*list }.note_str_view_miss();
+        // SAFETY: `with_vector` below checks the handle before any read of
+        // the header matters.
+        let confined = unsafe { list.as_ref() }.filter(|header| header.shared_lock().is_none());
+        let element = with_vector(list, |vector| {
+            let len = vector.elements.len();
+            let Some(position) = normalize_vec_index(index, len).filter(|position| *position < len)
+            else {
+                direct_vec_index_error(index, len, line, column)
+            };
+            match (&vector.elements, confined) {
+                (ListElements::Values(values), Some(header)) => {
+                    let element = values[position].clone();
+                    // The miss is counted under this access: the list is
+                    // confined, so nothing changes it in between.
+                    if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Values as u32
+                    {
+                        // SAFETY: `list` is the live, confined list read
+                        // here, under this access.
+                        unsafe { header.note_str_view_miss_in(vector, values) };
+                    }
+                    element
+                }
+                (elements, _) => match elements.value_at(position) {
+                    Some(value) => value.clone(),
+                    None => elements.at(position).into_owned(),
+                },
+            }
+        });
         boxed_value(element)
     })
 }
@@ -21569,7 +21657,7 @@ pub extern "C-unwind" fn aura_direct_channel_send(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let value = unsafe { consume_owned_value(value) };
-        match unsafe { value_ref(channel) } {
+        match unsafe { queue_value_ref(channel) } {
             Value::Channel(channel) => {
                 match channel.send_with_cancellation(value, Some(&current_cancellation())) {
                     Ok(()) => boxed_value(result_ok(Value::Unit)),
@@ -21604,7 +21692,7 @@ pub extern "C-unwind" fn aura_direct_channel_send_discarded(
 ) {
     task_runtime_boundary(|| {
         let value = unsafe { consume_owned_value(value) };
-        match unsafe { value_ref(channel) } {
+        match unsafe { queue_value_ref(channel) } {
             Value::Channel(channel) => {
                 // An unsent value is dropped, as the discarded `Result`
                 // that held it would have been.
@@ -21625,7 +21713,7 @@ pub extern "C-unwind" fn aura_direct_channel_send_discarded_i64(
     channel: *mut OpaqueValue,
     value: i64,
 ) {
-    task_runtime_boundary(|| match unsafe { value_ref(channel) } {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
         Value::Channel(channel) => {
             let value = Value::Int(IntegerValue::from_i64(value));
             let _ = channel.send_with_cancellation(value, Some(&current_cancellation()));
@@ -21646,7 +21734,7 @@ pub extern "C-unwind" fn aura_direct_channel_send_timeout_value(
     task_runtime_boundary(|| {
         let value = unsafe { consume_owned_value(value) };
         let timeout = duration_from_ptr(duration, "put(timeout=...)");
-        match unsafe { value_ref(channel) } {
+        match unsafe { queue_value_ref(channel) } {
             Value::Channel(channel) => match direct_timer_result_or_trap(channel.send_with_timeout(
                 value,
                 Some(timeout),
@@ -21681,7 +21769,7 @@ pub extern "C-unwind" fn aura_direct_channel_try_send(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let value = unsafe { consume_owned_value(value) };
-        match unsafe { value_ref(channel) } {
+        match unsafe { queue_value_ref(channel) } {
             Value::Channel(channel) => match channel.try_send_result(value) {
                 Ok(()) => boxed_value(result_ok(Value::Unit)),
                 Err(SendValueError::Closed(value)) => {
@@ -21707,7 +21795,7 @@ pub extern "C-unwind" fn aura_direct_channel_try_send(
 
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_channel_recv(channel: *mut OpaqueValue) -> *mut OpaqueValue {
-    task_runtime_boundary(|| match unsafe { value_ref(channel) } {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
         Value::Channel(channel) => boxed_value(
             match direct_timer_result_or_trap(
                 channel.recv_result_with_cancellation(None, Some(&current_cancellation())),
@@ -21731,7 +21819,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_in_task_group(
     task_group: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        let channel_value = unsafe { value_ref(channel) };
+        let channel_value = unsafe { queue_value_ref(channel) };
         let task_group_value = unsafe { value_ref(task_group) };
         match (channel_value, task_group_value) {
             (Value::Channel(channel), Value::TaskGroup(group)) => boxed_value(
@@ -21758,7 +21846,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_in_task_group(
 pub extern "C-unwind" fn aura_direct_channel_recv_with_registered_producers(
     channel: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
-    task_runtime_boundary(|| match unsafe { value_ref(channel) } {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
         Value::Channel(channel) => boxed_value(
             match recv_for_registered_producers_iteration(&channel, &current_cancellation()) {
                 RecvValueResult::Value(value) => queue_receive_item(value),
@@ -21791,7 +21879,7 @@ fn received_item_box(result: RecvValueResult) -> *mut OpaqueValue {
 pub extern "C-unwind" fn aura_direct_channel_recv_item(
     channel: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
-    task_runtime_boundary(|| match unsafe { value_ref(channel) } {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
         Value::Channel(channel) => received_item_box(direct_timer_result_or_trap(
             channel.recv_result_with_cancellation(None, Some(&current_cancellation())),
         )),
@@ -21809,7 +21897,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_in_task_group_item(
     task_group: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        let channel_value = unsafe { value_ref(channel) };
+        let channel_value = unsafe { queue_value_ref(channel) };
         let task_group_value = unsafe { value_ref(task_group) };
         match (channel_value, task_group_value) {
             (Value::Channel(channel), Value::TaskGroup(group)) => received_item_box(
@@ -21833,7 +21921,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_in_task_group_item(
 pub extern "C-unwind" fn aura_direct_channel_recv_with_registered_producers_item(
     channel: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
-    task_runtime_boundary(|| match unsafe { value_ref(channel) } {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
         Value::Channel(channel) => received_item_box(recv_for_registered_producers_iteration(
             &channel,
             &current_cancellation(),
@@ -21852,7 +21940,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_timeout_value(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let timeout = duration_from_ptr(duration, "get(timeout=...)");
-        match unsafe { value_ref(channel) } {
+        match unsafe { queue_value_ref(channel) } {
             Value::Channel(channel) => {
                 boxed_value(
                     match direct_timer_result_or_trap(channel.recv_result_with_cancellation(
@@ -21880,7 +21968,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_or_none(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let cancellation = current_cancellation();
-        match unsafe { value_ref(channel) } {
+        match unsafe { queue_value_ref(channel) } {
             Value::Channel(channel) => boxed_value(
                 match if cancellation.is_cancelled() {
                     RecvValueResult::Cancelled
@@ -21914,7 +22002,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_or_none_timeout_value(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let timeout = duration_from_ptr(duration, "poll(timeout=...)");
-        match unsafe { value_ref(channel) } {
+        match unsafe { queue_value_ref(channel) } {
             Value::Channel(channel) => {
                 boxed_value(
                     match direct_timer_result_or_trap(channel.recv_result_with_cancellation(
@@ -21944,7 +22032,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_or_value(
     task_runtime_boundary(|| {
         let cancellation = current_cancellation();
         let default = unsafe { consume_owned_value(default) };
-        match unsafe { value_ref(channel) } {
+        match unsafe { queue_value_ref(channel) } {
             Value::Channel(channel) => boxed_value(
                 match if cancellation.is_cancelled() {
                     RecvValueResult::Cancelled
@@ -21980,7 +22068,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_or_value_timeout_value(
     task_runtime_boundary(|| {
         let default = unsafe { consume_owned_value(default) };
         let timeout = duration_from_ptr(duration, "get_or(timeout=...)");
-        match unsafe { value_ref(channel) } {
+        match unsafe { queue_value_ref(channel) } {
             Value::Channel(channel) => {
                 boxed_value(
                     match direct_timer_result_or_trap(channel.recv_result_with_cancellation(
@@ -22004,7 +22092,7 @@ pub extern "C-unwind" fn aura_direct_channel_recv_or_value_timeout_value(
 
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_channel_close(channel: *mut OpaqueValue) -> *mut OpaqueValue {
-    task_runtime_boundary(|| match unsafe { value_ref(channel) } {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
         Value::Channel(channel) => {
             channel.close();
             boxed_value(Value::Unit)
