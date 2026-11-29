@@ -5852,6 +5852,9 @@ pub struct TlsStreamValue {
 
 struct TaskState {
     handle: Mutex<TaskHandle>,
+    /// Whether `handle` holds a result. It is set under the handle's lock,
+    /// and the scheduler reads it each turn without the lock.
+    completed: AtomicBool,
     lightweight: bool,
     result_is_repeatable: bool,
     result_observation_claimed: AtomicBool,
@@ -7252,6 +7255,11 @@ pub(crate) fn trim_idle_task_stack_pool() -> bool {
         .try_with(|pool| {
             let (surplus, remaining) = {
                 let mut pool = lock_mutex(pool);
+                // A pool within the idle bound, as it is on nearly every
+                // idle turn, has nothing to take out.
+                if !pool.above_idle_bound() {
+                    return false;
+                }
                 let surplus = pool.trim_for_idle();
                 (surplus, pool.above_idle_bound())
             };
@@ -9850,6 +9858,7 @@ impl TaskWaitRegistration {
 fn new_lightweight_task_state(result_is_repeatable: bool) -> Arc<TaskState> {
     Arc::new(TaskState {
         handle: Mutex::new(TaskHandle::Running),
+        completed: AtomicBool::new(false),
         lightweight: true,
         result_is_repeatable,
         result_observation_claimed: AtomicBool::new(false),
@@ -9873,6 +9882,7 @@ fn complete_lightweight_task_state(task_state: &Arc<TaskState>, result: TaskExec
     {
         let mut state = lock_mutex(&task_state.handle);
         *state = TaskHandle::Completed(result.clone());
+        task_state.completed.store(true, Ordering::SeqCst);
     }
     wake_reactor_subscribers(&task_state.completion_reactor_subscribers);
     notify_group_failure_wake_flags(task_state, &result);
@@ -10308,11 +10318,6 @@ impl LightweightWorkerCoordinator {
 
     fn fatal_diagnostic(&self) -> Option<Diagnostic> {
         lock_mutex(&self.fatal).clone()
-    }
-
-    /// Whether a worker has failed, without a copy of its diagnostic.
-    fn has_fatal_diagnostic(&self) -> bool {
-        lock_mutex(&self.fatal).is_some()
     }
 
     fn mark_cleanup_complete(&self, worker_index: usize) {
@@ -10886,9 +10891,8 @@ impl LightweightTaskScheduler {
             if let Some(diagnostic) = self.reactor_failure.take() {
                 workers.fail(diagnostic);
             }
-            if workers.has_fatal_diagnostic() {
-                workers.begin_shutdown();
-            }
+            // A worker that fails begins the shutdown itself (see `fail`),
+            // so a fatal diagnostic needs no look of its own here.
             if root.is_completed() {
                 workers.begin_shutdown();
             }
@@ -19042,9 +19046,10 @@ impl TaskValue {
         }
     }
 
-    /// Whether the task has ended, without a copy of its result.
+    /// Whether the task has ended, without a copy of its result or a
+    /// wait for its lock.
     pub fn is_completed(&self) -> bool {
-        matches!(*lock_mutex(&self.inner.handle), TaskHandle::Completed(_))
+        self.inner.completed.load(Ordering::SeqCst)
     }
 
     pub fn completed_result_observed(&self) -> Option<TaskExecutionResult> {
@@ -19068,6 +19073,7 @@ impl TaskValue {
     ) -> Self {
         let inner = Arc::new(TaskState {
             handle: Mutex::new(TaskHandle::Running),
+            completed: AtomicBool::new(false),
             lightweight: false,
             result_is_repeatable,
             result_observation_claimed: AtomicBool::new(false),
@@ -19088,6 +19094,7 @@ impl TaskValue {
             };
             let mut task_state = lock_mutex(&state.handle);
             *task_state = TaskHandle::Completed(result.clone());
+            state.completed.store(true, Ordering::SeqCst);
             drop(task_state);
             wake_reactor_subscribers(&state.completion_reactor_subscribers);
             notify_group_failure_wake_flags(&state, &result);

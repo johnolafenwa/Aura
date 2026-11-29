@@ -21262,6 +21262,74 @@ fn the_task_stack_pool_keeps_a_bounded_number_of_stacks_and_bytes() {
     assert_eq!(large.bytes, 0);
 }
 
+#[test]
+fn an_idle_trim_leaves_a_pool_within_the_idle_bound_alone() {
+    // The pool is this thread's own, and a test thread starts with none.
+    thread::spawn(|| {
+        let size = 256 * 1024;
+        let home = super::TASK_STACK_POOL.with(Arc::clone);
+        let give = |count: usize| {
+            for _ in 0..count {
+                let stack = super::allocate_lightweight_task_stack(size).expect("stack");
+                super::recycle_task_stack(super::PooledTaskStack {
+                    stack,
+                    size,
+                    home: Some(home.clone()),
+                });
+            }
+        };
+        assert!(!super::trim_idle_task_stack_pool());
+        give(super::TASK_STACK_POOL_IDLE_STACKS);
+        assert!(!super::trim_idle_task_stack_pool());
+        assert_eq!(
+            lock_mutex(&home).stacks.len(),
+            super::TASK_STACK_POOL_IDLE_STACKS
+        );
+
+        // Above the bound a batch goes, and the caller is told to come back
+        // while more remain.
+        give(super::TASK_STACK_POOL_TRIM_BATCH + 1);
+        assert!(super::trim_idle_task_stack_pool());
+        assert_eq!(
+            lock_mutex(&home).stacks.len(),
+            super::TASK_STACK_POOL_IDLE_STACKS + 1
+        );
+        assert!(!super::trim_idle_task_stack_pool());
+        assert_eq!(
+            lock_mutex(&home).stacks.len(),
+            super::TASK_STACK_POOL_IDLE_STACKS
+        );
+    })
+    .join()
+    .expect("the pool test thread");
+}
+
+#[test]
+fn a_task_is_completed_once_its_result_is_stored() {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let task = TaskValue::from_handle(thread::spawn(move || {
+        release_rx.recv().expect("the test releases the task");
+        Ok(Value::Bool(true))
+    }));
+    assert!(!task.is_completed());
+    assert!(task.completed_result().is_none());
+    release_tx.send(()).expect("the task waits for its release");
+    assert_eq!(
+        wait_task_ready(&task).expect("the released task completes"),
+        Value::Bool(true)
+    );
+    assert!(task.is_completed());
+
+    let state = super::new_lightweight_task_state(true);
+    let lightweight = TaskValue {
+        inner: state.clone(),
+    };
+    assert!(!lightweight.is_completed());
+    super::complete_lightweight_task_state(&state, super::TaskExecutionResult::Cancelled);
+    assert!(lightweight.is_completed());
+    assert!(lightweight.completed_result().is_some());
+}
+
 fn prepared_test_task() -> super::PreparedLightweightTask {
     let (_task, request) =
         super::prepare_lightweight_task(None, None, true, Box::new(|| Ok(Value::Unit)), None)
