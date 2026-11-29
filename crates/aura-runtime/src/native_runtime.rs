@@ -8927,6 +8927,14 @@ pub extern "C-unwind" fn aura_direct_format_begin_i64(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let leading = literal_str(ptr, len);
+        // An f-string with no part after the number is whole now, and a
+        // short one is kept in the text value itself, with no buffer to
+        // allocate and free.
+        if reserve == 0 {
+            if let Some(boxed) = short_format_i64(leading, value) {
+                return boxed;
+            }
+        }
         let mut output = String::with_capacity(
             len.saturating_add(I64_DECIMAL_BYTES)
                 .saturating_add(reserve.min(FORMAT_RESERVE_LIMIT)),
@@ -8942,6 +8950,26 @@ pub extern "C-unwind" fn aura_direct_format_begin_i64(
         }
         boxed_value(Value::String(output.into()))
     })
+}
+
+/// The `str` box of `leading` followed by `value` in decimal, kept in the
+/// text value itself, or `None` when the two do not fit there.
+#[inline(never)]
+fn short_format_i64(leading: &str, value: i64) -> Option<*mut OpaqueValue> {
+    let mut digits = [0_u8; I64_DECIMAL_BYTES];
+    let digits = i64_decimal(value, &mut digits);
+    let len = leading.len();
+    let whole = len.checked_add(digits.len())?;
+    if whole > crate::text::INLINE_CAPACITY {
+        return None;
+    }
+    let mut bytes = [0_u8; crate::text::INLINE_CAPACITY];
+    bytes[..len].copy_from_slice(leading.as_bytes());
+    bytes[len..whole].copy_from_slice(digits.as_bytes());
+    // SAFETY: a UTF-8 literal followed by ASCII digits is UTF-8.
+    Some(boxed_str_copy(unsafe {
+        str::from_utf8_unchecked(&bytes[..whole])
+    }))
 }
 
 #[cfg_attr(not(coverage), no_mangle)]

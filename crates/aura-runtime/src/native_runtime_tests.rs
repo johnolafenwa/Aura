@@ -30229,6 +30229,40 @@ fn direct_fused_format_start_matches_begin_and_push() {
     assert_eq!(message, "aura direct runtime received invalid UTF-8 bytes");
 }
 
+#[test]
+fn a_fused_format_start_with_nothing_after_keeps_a_short_text_in_place() {
+    let begin = |leading: &str, value: i64| {
+        let builder =
+            super::aura_direct_format_begin_i64(leading.as_ptr(), leading.len(), value, 0);
+        match unsafe { take_value(builder) } {
+            Value::String(text) => text,
+            other => panic!("expected a string, found {other:?}"),
+        }
+    };
+    // A text that fits the value is kept in it, with its flag.
+    for (leading, value) in [("ACC-", 1234_i64), ("", i64::MIN), ("n=", -7)] {
+        let text = begin(leading, value);
+        assert_eq!(text, format!("{leading}{value}"));
+        assert_eq!(text.capacity(), crate::text::INLINE_CAPACITY);
+        assert!(text.is_ascii());
+    }
+    let accented = begin("\u{e9}=", 5);
+    assert_eq!(accented, "\u{e9}=5");
+    assert!(!accented.is_ascii());
+    // Exactly full, and one byte over.
+    let full = "x".repeat(crate::text::INLINE_CAPACITY - 2);
+    assert_eq!(begin(&full, 10), format!("{full}10"));
+    assert_eq!(begin(&full, 100), format!("{full}100"));
+    assert!(begin(&full, 100).capacity() > crate::text::INLINE_CAPACITY);
+    // A text kept in place still takes a later part.
+    let builder = super::aura_direct_format_begin_i64(b"k".as_ptr(), 1, 9, 0);
+    super::aura_direct_format_push_str(builder, b"!".as_ptr(), 1);
+    match unsafe { take_value(builder) } {
+        Value::String(text) => assert_eq!(text, "k9!"),
+        other => panic!("expected a string, found {other:?}"),
+    }
+}
+
 /// Compares element `index` of `list` with `literal` through the runtime,
 /// as generated code does when the list view misses.
 fn compare_element_with_literal(list: *mut OpaqueValue, index: i64, op: i64, literal: &str) -> i64 {
