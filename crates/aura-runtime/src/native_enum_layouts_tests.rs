@@ -1988,6 +1988,67 @@ fn a_payload_box_another_reference_holds_goes_in_as_a_copy_with_its_type() {
 }
 
 #[test]
+fn a_dropped_variant_drops_what_its_heap_block_holds() {
+    in_task(|| {
+        let prefix = "DropsBlock";
+        let layout = layout(prefix, FIRST_TEST_ACCESS + 94);
+        let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+        unsafe { celled_enum_layout(cell, descriptor(prefix).as_bytes(), layout.access()) }
+            .expect("registered");
+        // A payload box the variant adopted, which another reference
+        // then holds too: dropping the variant gives up the variant's.
+        let named = unsafe { aura_direct_enum_new_typed(cell, 2) };
+        let block = unsafe { &*named }.list_elements.get() as *mut u8;
+        let payload = boxed_value(text("held"));
+        unsafe {
+            aura_direct_instance_put_field(
+                block
+                    .add(layout.box_offsets(2)[0])
+                    .cast::<Option<ElementBox>>(),
+                payload,
+            )
+        };
+        let other = unsafe { aura_direct_retain_value(payload) };
+        assert_eq!(unsafe { &*payload }.ref_count.load(Ordering::Relaxed), 2);
+        unsafe { aura_direct_release_value(named) };
+        assert_eq!(unsafe { &*payload }.ref_count.load(Ordering::Relaxed), 1);
+        assert_eq!(unsafe { value_ref(other) }, text("held"));
+        unsafe { aura_direct_release_value(other) };
+        // A variant of bytes in a heap block, and one whose boxes were
+        // released, drop as values too.
+        let circle = typed(
+            prefix,
+            FIRST_TEST_ACCESS + 94,
+            "Circle",
+            vec![Value::Float(2.5)],
+        );
+        drop(circle);
+        let mut pair = typed(
+            prefix,
+            FIRST_TEST_ACCESS + 94,
+            "Pair",
+            vec![
+                typed(prefix, FIRST_TEST_ACCESS + 94, "Point", Vec::new()),
+                typed(prefix, FIRST_TEST_ACCESS + 94, "Point", Vec::new()),
+            ],
+        );
+        let Value::EnumVariant(variant) = &mut pair else {
+            panic!("a variant");
+        };
+        let VariantPayloads::Typed(payloads) = &mut variant.payloads else {
+            panic!("typed payloads");
+        };
+        let mut released = Vec::new();
+        assert!(payloads.release_boxes(|boxed| released.push(boxed)));
+        assert!(payloads.holds_no_box());
+        drop(pair);
+        for boxed in released {
+            unsafe { release_untracked_value(boxed) };
+        }
+    });
+}
+
+#[test]
 fn a_long_chain_of_variants_is_released_without_recursion() {
     in_task(|| {
         let prefix = "Chained";
