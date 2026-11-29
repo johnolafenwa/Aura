@@ -10896,8 +10896,10 @@ pub extern "C-unwind" fn aura_direct_str_from_byte_slice(
     task_runtime_boundary(|| {
         let start = (has_start != 0).then_some(i128::from(start));
         let end = (has_end != 0).then_some(i128::from(end));
-        // The text, or `None` for bytes that are not UTF-8, when the slot
-        // form could read the bytes in place; otherwise the `Result`.
+        // The text's new box, or null for bytes that are not UTF-8, when
+        // the slot form could read the bytes in place; otherwise the
+        // `Result`. The box is made where the text is made, so the text
+        // moves once.
         let result = with_vector(vec, |vector| match (&vector.elements, slot != 0) {
             (ListElements::Uint8(bytes), true) => {
                 let (start, end) =
@@ -10906,15 +10908,16 @@ pub extern "C-unwind" fn aura_direct_str_from_byte_slice(
                 // ASCII bytes, nearly every text cut out of a buffer, are
                 // UTF-8 as they are, and one pass finds that out for both
                 // the check and the flag the text keeps.
-                let text = crate::text::Text::from_utf8(bytes);
-                Ok(Ok(text.map(Value::String)))
+                Ok(Ok(match crate::text::Text::from_utf8(bytes) {
+                    Some(text) => boxed_str_value(Value::String(text)),
+                    None => std::ptr::null_mut(),
+                }))
             }
             _ => slice_vec_owned(vector, start, end)
                 .map(|slice| Err(host_builtins::host_str_from_bytes_ref(&Value::Vec(slice)))),
         });
         match result {
-            Ok(Ok(Some(text))) => boxed_value(text),
-            Ok(Ok(None)) => std::ptr::null_mut(),
+            Ok(Ok(boxed)) => boxed,
             Ok(Err(Ok(result))) if slot != 0 => aura_direct_lookup_payload(boxed_value(result)),
             Ok(Err(Ok(result))) => boxed_value(result),
             Ok(Err(Err(error))) => runtime_diagnostic_error(error),

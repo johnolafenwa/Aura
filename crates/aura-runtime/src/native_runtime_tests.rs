@@ -30998,6 +30998,23 @@ fn byte_list(text: &str) -> *mut OpaqueValue {
     )
 }
 
+/// Checks that the new `str` box `boxed` holds `expected` and shows its
+/// text's words where the box holds them.
+fn assert_placed_text_view(boxed: *mut OpaqueValue, expected: &str) {
+    // SAFETY: the caller passes a live box no other thread reaches.
+    let header = unsafe { &*boxed };
+    let Value::String(text) = (unsafe { &*header.value.get() }) else {
+        panic!("expected a str box");
+    };
+    assert_eq!(text.as_str(), expected);
+    assert_eq!(header.list_elements.get(), text.as_str().as_ptr() as usize);
+    assert_eq!(header.list_len.get(), expected.len());
+    assert_eq!(
+        header.list_access.load(Ordering::Relaxed),
+        super::TEXT_VIEW_ACCESS
+    );
+}
+
 #[test]
 fn text_from_a_byte_slice_reads_the_bytes_in_place() {
     let text = |list, start, end, slot| {
@@ -31013,6 +31030,7 @@ fn text_from_a_byte_slice_reads_the_bytes_in_place() {
     // The text knows whether it is ASCII, as one made from a `str` does.
     for (start, end, expected) in [(3, 6, "llo"), (0, 3, "hé"), (0, 1, "h"), (4, 4, "")] {
         let cut = super::aura_direct_str_from_byte_slice(bytes, start, 1, end, 1, 3, 4, 1);
+        assert_placed_text_view(cut, expected);
         let Value::String(cut) = (unsafe { take_value(cut) }) else {
             panic!("expected a str");
         };
@@ -31027,6 +31045,15 @@ fn text_from_a_byte_slice_reads_the_bytes_in_place() {
         .as_deref(),
         Some("String(\"héllo\")")
     );
+    // A text too long to lie in its value has its view set too.
+    let long = "abcdefghij".repeat(5);
+    let long_bytes = byte_list(&long);
+    let cut = super::aura_direct_str_from_byte_slice(long_bytes, 2, 1, 47, 1, 3, 4, 1);
+    assert_placed_text_view(cut, &long[2..47]);
+    unsafe {
+        release_value(cut);
+        release_value(long_bytes);
+    }
     // Otherwise it is the `Result`.
     let ok = super::aura_direct_str_from_byte_slice(bytes, 3, 1, 6, 1, 3, 4, 0);
     assert_eq!(
