@@ -2212,8 +2212,15 @@ impl FunctionCompiler<'_> {
         };
         let slow_block = self.builder.create_block();
         let element = self.native_loan_element(place, slow_block)?;
-        self.load_class_slot(place, element, slow_block, &slot, ty, true)
-            .map(Some)
+        self.load_class_slot(
+            place,
+            element,
+            slow_block,
+            &slot,
+            ty,
+            classes::SlowFieldRead::View,
+        )
+        .map(Some)
     }
 
     /// The address and leaves of `place`, a followed loan of a scalar or

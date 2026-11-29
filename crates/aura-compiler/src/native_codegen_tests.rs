@@ -20056,6 +20056,36 @@ def main():
 }
 
 #[test]
+fn a_field_read_of_a_list_element_reads_the_instance_layout() {
+    let source = r#"
+class Node:
+    tag: str
+    depth: int64
+    kids: list[int64]
+
+def find(nodes: list[Node], name: str) -> int64:
+    mut k = nodes.len() - 1
+    while k >= 0:
+        if nodes[k].tag == name:
+            return k
+        k -= 1
+    return -1
+
+def main():
+    mut nodes: list[Node] = []
+    nodes.append(Node(tag="p", depth=0, kids=[]))
+    print(find(nodes, "p"))
+"#;
+    let mir = lower_source_to_mir(source).expect("the element field read should lower");
+    let object = emit_unoptimized_object(&mir).expect("the element field read should emit");
+    let referenced = exact_referenced_symbols(&object);
+    assert!(
+        referenced.contains("aura_direct_instance_copy_field"),
+        "a `str` field read of a list element kept in its class layout copies the field's box where it lies: {referenced:?}"
+    );
+}
+
+#[test]
 fn typed_enum_handle_payload_copies_into_a_fresh_box() {
     let source = r#"
 enum Holder:

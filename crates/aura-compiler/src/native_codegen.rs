@@ -8972,6 +8972,9 @@ impl<'a> FunctionCompiler<'a> {
             }
             Rvalue::Member { object, field } => {
                 let object = self.load_operand(object)?;
+                if let Some(value) = self.extract_class_field(&object, field)? {
+                    return Ok(value);
+                }
                 self.extract_field(object, field)
             }
             Rvalue::UnionTagTest {
