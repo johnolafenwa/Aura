@@ -319,3 +319,35 @@ fn host_calls_reject_wrong_arguments() {
     }
     assert!(time_host_function("time::__aura_nope").is_none());
 }
+
+#[test]
+fn numbers_are_written_padded_to_their_width() {
+    for width in [1, 2, 3, 4, 6, 9] {
+        for value in (0..20_000).chain([99_999, 123_456_789, 999_999_999, i64::MAX]) {
+            let mut out = String::from("x");
+            push_number(&mut out, value, width, b'0');
+            assert_eq!(out, format!("x{value:0width$}"), "{value} in {width}");
+            let mut spaced = String::new();
+            push_number(&mut spaced, value, width, b' ');
+            assert_eq!(spaced, format!("{value:width$}"), "{value} in {width}");
+        }
+    }
+    let mut out = String::new();
+    push_number(&mut out, -7, 3, b'0');
+    assert_eq!(out, "-07");
+}
+
+#[test]
+fn digits_are_read_up_to_their_most() {
+    let mut reader = Reader { rest: "2026-1x" };
+    assert_eq!(reader.digits(4, 4, "a year"), Ok(2026));
+    assert_eq!(reader.rest, "-1x");
+    reader.rest = "123456789012";
+    assert_eq!(reader.digits(1, 9, "a fraction"), Ok(123_456_789));
+    assert_eq!(reader.rest, "012");
+    reader.rest = "1x";
+    assert!(reader.digits(2, 2, "two digits").is_err());
+    assert_eq!(reader.rest, "1x");
+    reader.rest = "";
+    assert!(reader.digits(1, 2, "a digit").is_err());
+}
