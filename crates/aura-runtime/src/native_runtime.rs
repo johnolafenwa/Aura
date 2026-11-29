@@ -4760,7 +4760,19 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
 
 /// The ABI of a dynamic host builtin, or `None` for every other name.
 pub fn dynamic_host_abi(name: &str) -> Option<&'static DynamicHostAbi> {
-    DYNAMIC_HOST_ABI.iter().find(|abi| abi.name == name)
+    // A call looks its builtin up once for the count of its arguments and
+    // once for each argument, so the entry found last is tried first.
+    static LAST: AtomicPtr<DynamicHostAbi> = AtomicPtr::new(std::ptr::null_mut());
+    // SAFETY: the cell holds null or the address of an entry of the table,
+    // which lives as long as the program.
+    if let Some(last) = unsafe { LAST.load(Ordering::Relaxed).as_ref() } {
+        if last.name == name {
+            return Some(last);
+        }
+    }
+    let found = DYNAMIC_HOST_ABI.iter().find(|abi| abi.name == name)?;
+    LAST.store(std::ptr::from_ref(found).cast_mut(), Ordering::Relaxed);
+    Some(found)
 }
 
 impl DirectHostArgBuffer {
@@ -9912,6 +9924,9 @@ pub extern "C-unwind" fn aura_direct_string_join(
 
 /// The `str` elements of a list with `separator` between them.
 fn join_parts(elements: &ListElements, separator: &crate::text::Text) -> crate::text::Text {
+    if let Some(values) = elements.as_values() {
+        return join_values(values, separator);
+    }
     let count = elements.len();
     let part = |index: usize| match elements.value_at(index) {
         Some(Value::String(part)) => part,
@@ -9932,6 +9947,36 @@ fn join_parts(elements: &ListElements, separator: &crate::text::Text) -> crate::
             joined.push_str(separator);
         }
         joined.push_str(part(index));
+    }
+    crate::text::Text::from_string_with(joined, ascii)
+}
+
+/// [`join_parts`] of a list that keeps its elements as `Value`s, as nearly
+/// every `list[str]` does: the parts are read straight from the slice.
+fn join_values(values: &[Value], separator: &crate::text::Text) -> crate::text::Text {
+    let mut len = separator.len().checked_mul(values.len().saturating_sub(1));
+    let mut ascii = values.len() < 2 || separator.is_ascii();
+    for value in values {
+        let Value::String(part) = value else {
+            runtime_error("`join` requires `list[str]`");
+        };
+        len = len.and_then(|len| len.checked_add(part.len()));
+        ascii &= part.is_ascii();
+    }
+    // Refused with `AU4005` before it is built when over the string limit.
+    let mut joined = crate::text_methods::reserved_string(len)
+        .unwrap_or_else(|error| runtime_diagnostic_error(error));
+    let separator = separator.as_str();
+    let mut parts = values.iter();
+    if let Some(Value::String(first)) = parts.next() {
+        joined.push_str(first);
+    }
+    for value in parts {
+        // The first pass found every element a `str`.
+        if let Value::String(part) = value {
+            joined.push_str(separator);
+            joined.push_str(part);
+        }
     }
     crate::text::Text::from_string_with(joined, ascii)
 }
@@ -12819,9 +12864,34 @@ pub extern "C-unwind" fn aura_direct_vec_str_element(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         crate::runtime_value::representation_stats::note_clone();
-        let element = with_vec_element(list, index, line, column, Value::clone);
-        // SAFETY: `with_vec_element` checked the handle.
-        unsafe { &*list }.note_str_view_miss();
+        // SAFETY: `with_vector` below checks the handle before any read of
+        // the header matters.
+        let confined = unsafe { list.as_ref() }.filter(|header| header.shared_lock().is_none());
+        let element = with_vector(list, |vector| {
+            let len = vector.elements.len();
+            let Some(position) = normalize_vec_index(index, len).filter(|position| *position < len)
+            else {
+                direct_vec_index_error(index, len, line, column)
+            };
+            match (&vector.elements, confined) {
+                (ListElements::Values(values), Some(header)) => {
+                    let element = values[position].clone();
+                    // The miss is counted under this access: the list is
+                    // confined, so nothing changes it in between.
+                    if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Values as u32
+                    {
+                        // SAFETY: `list` is the live, confined list read
+                        // here, under this access.
+                        unsafe { header.note_str_view_miss_in(vector, values) };
+                    }
+                    element
+                }
+                (elements, _) => match elements.value_at(position) {
+                    Some(value) => value.clone(),
+                    None => elements.at(position).into_owned(),
+                },
+            }
+        });
         boxed_value(element)
     })
 }

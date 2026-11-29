@@ -34400,6 +34400,14 @@ fn join_reads_the_parts_in_place_and_keeps_the_ascii_flag() {
     assert_eq!(join(", ", &["a", "b", "c"]), "a, b, c");
     assert_eq!(join("", &["a", "\u{e9}", "c"]), "a\u{e9}c");
     assert_eq!(join("\u{2192}", &["a", "b"]), "a\u{2192}b");
+    assert_eq!(
+        join(
+            "; ",
+            &["", "a text too long to keep inline", "", "\u{4e16}"]
+        ),
+        "; a text too long to keep inline; ; \u{4e16}"
+    );
+    assert_eq!(join("--", &[""]), "");
     // A list that keeps each element in a box of its own.
     let parts = string_vec(&["x", "y"]);
     super::with_vector_mut(parts, |vector| {
@@ -34469,6 +34477,29 @@ fn dynamic_host_abi_parameters_name_how_each_argument_is_passed() {
     assert!(super::DYNAMIC_HOST_ABI
         .iter()
         .any(|abi| abi.params.contains(&owned)));
+}
+
+#[test]
+fn a_dynamic_host_abi_is_found_again_after_any_other_lookup() {
+    for _ in 0..2 {
+        for name in ["json::parse", "json::dumps", "json::parse"] {
+            let found = super::dynamic_host_abi(name).expect("a dynamic host builtin");
+            assert_eq!(found.name, name);
+            // The entry found last answers the same name again, from any
+            // copy of the name.
+            let copy = name.to_string();
+            let again = super::dynamic_host_abi(&copy).expect("the same builtin");
+            assert!(std::ptr::eq(found, again));
+            assert!(super::dynamic_host_abi("json::no_such_builtin").is_none());
+            assert!(super::dynamic_host_abi(&name[..name.len() - 1]).is_none());
+        }
+    }
+    for abi in super::DYNAMIC_HOST_ABI {
+        assert_eq!(
+            super::dynamic_host_abi(abi.name).map(|found| found.name),
+            Some(abi.name)
+        );
+    }
 }
 
 #[test]
