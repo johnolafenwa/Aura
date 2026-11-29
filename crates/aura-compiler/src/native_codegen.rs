@@ -20721,6 +20721,10 @@ impl<'a> FunctionCompiler<'a> {
         let args = mir_args.iter().collect::<Vec<_>>();
         let int64 = ScalarKind::Int64;
         let int32 = ScalarKind::Int32;
+        let pushed_literal = match args.first().map(|arg| &arg.value) {
+            Some(Operand::String(text)) if element_ty == Type::named("str") => Some(text),
+            _ => None,
+        };
         match op {
             ListOp::Slice | ListOp::SliceStep => {
                 self.compile_slice_runtime_op(runtime_op, object, mir_args)
@@ -20776,6 +20780,18 @@ impl<'a> FunctionCompiler<'a> {
                 if element_ty == Type::named("str")
                     && self.push_deferred_str_copy(list, &args[0].value) =>
             {
+                self.store_receiver_back(receiver_place, &object)?;
+                Ok(unit_value(&mut *self.builder))
+            }
+            ListOp::Push if pushed_literal.is_some() => {
+                // A `str` literal goes in read where the program keeps it,
+                // as a list literal's does, with no box of its own.
+                let text = pushed_literal.expect("checked above");
+                let (ptr, len) = self.string_constant(text.as_bytes())?;
+                self.builder.call(
+                    self.runtime[RuntimeFn::VecPushStrLiteral],
+                    &[list, ptr, len],
+                );
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }

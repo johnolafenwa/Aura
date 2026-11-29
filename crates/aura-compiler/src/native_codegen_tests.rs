@@ -20056,6 +20056,30 @@ def main():
 }
 
 #[test]
+fn an_append_of_a_str_literal_reads_the_literal_where_it_lies() {
+    let source = r#"
+def fill(texts: mut list[str]):
+    texts.append("")
+
+def main():
+    mut texts: list[str] = []
+    fill(texts)
+    print(texts.len())
+"#;
+    let mir = lower_source_to_mir(source).expect("the literal append should lower");
+    let object = emit_unoptimized_object(&mir).expect("the literal append should emit");
+    let referenced = exact_referenced_symbols(&object);
+    assert!(
+        referenced.contains("aura_direct_vec_push_str_literal"),
+        "a `str` literal appended to a list goes in by its bytes: {referenced:?}"
+    );
+    assert!(
+        !referenced.contains("aura_direct_vec_push_in_place"),
+        "a `str` literal appended to a list needs no box of its own: {referenced:?}"
+    );
+}
+
+#[test]
 fn a_field_read_of_a_list_element_reads_the_instance_layout() {
     let source = r#"
 class Node:
