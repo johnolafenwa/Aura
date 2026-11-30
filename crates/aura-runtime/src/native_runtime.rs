@@ -9019,6 +9019,11 @@ const I64_DECIMAL_BYTES: usize = 20;
 /// integer. Generated code passes a hint, and this bounds it.
 const FORMAT_RESERVE_LIMIT: usize = 4096;
 
+/// How far past the text value's own room the hint of a fused f-string
+/// start may reach for the text to start there (see
+/// [`aura_direct_format_begin_i64`]).
+const FORMAT_INLINE_SLACK: usize = 16;
+
 /// The two decimal digits of each number below 100, in order.
 pub(crate) const DECIMAL_PAIRS: &[u8; 200] = b"\
 0001020304050607080910111213141516171819\
@@ -9069,9 +9074,12 @@ pub extern "C-unwind" fn aura_direct_format_begin_i64(
         let leading = literal_str(ptr, len);
         // An f-string with no part after the number is whole now, and a
         // short one is kept in the text value itself, with no buffer to
-        // allocate and free.
-        if reserve == 0 {
-            if let Some(boxed) = short_format_i64(leading, value) {
+        // allocate and free. So is one whose later parts are likely to fit
+        // there too: the hint counts each later number at its widest, so
+        // a text up to `FORMAT_INLINE_SLACK` bytes over the room by the
+        // hint usually fits, and one that does not grows as any text does.
+        if reserve <= FORMAT_INLINE_SLACK + crate::text::INLINE_CAPACITY {
+            if let Some(boxed) = short_format_i64(leading, value, reserve) {
                 return boxed;
             }
         }
@@ -9097,14 +9105,16 @@ pub extern "C-unwind" fn aura_direct_format_begin_i64(
 /// are written where the text keeps them, right to left from the end the
 /// count of digits gives, two at a time.
 #[inline(never)]
-fn short_format_i64(leading: &str, value: i64) -> Option<*mut OpaqueValue> {
+fn short_format_i64(leading: &str, value: i64, reserve: usize) -> Option<*mut OpaqueValue> {
     let mut magnitude = value.unsigned_abs();
     let digits = magnitude.checked_ilog10().map_or(1, |log| log as usize + 1);
     let len = leading.len();
     let whole = len
         .checked_add(digits)?
         .checked_add(usize::from(value < 0))?;
-    if whole > crate::text::INLINE_CAPACITY {
+    if whole > crate::text::INLINE_CAPACITY
+        || whole + reserve > crate::text::INLINE_CAPACITY + FORMAT_INLINE_SLACK
+    {
         return None;
     }
     let mut bytes = [0_u8; crate::text::INLINE_CAPACITY];

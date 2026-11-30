@@ -31127,6 +31127,61 @@ fn a_fused_format_start_with_nothing_after_keeps_a_short_text_in_place() {
 }
 
 #[test]
+fn a_fused_format_start_whose_hint_nearly_fits_starts_in_the_text_value() {
+    let room = crate::text::INLINE_CAPACITY;
+    let slack = super::FORMAT_INLINE_SLACK;
+    let leading = "abcdefghijklmnopqrst";
+    let value = 12345_i64;
+    let whole = leading.len() + 5;
+    // Within the slack: the text starts in the value, and the parts after
+    // it append there while they fit and grow it once they do not.
+    for (reserve, parts) in [
+        (room + slack - whole, vec!["!", "?"]),
+        (room + slack - whole, vec!["a long part that does not fit"]),
+        (1, vec!["1234"]),
+        (1, vec!["12345"]),
+    ] {
+        let builder =
+            super::aura_direct_format_begin_i64(leading.as_ptr(), leading.len(), value, reserve);
+        match unsafe { value_ref(builder) } {
+            Value::String(text) => assert_eq!(text.capacity(), room),
+            other => panic!("expected a string, found {other:?}"),
+        }
+        let mut expected = format!("{leading}{value}");
+        for part in &parts {
+            super::aura_direct_format_push_str(builder, part.as_ptr(), part.len());
+            expected.push_str(part);
+        }
+        match unsafe { take_value(builder) } {
+            Value::String(text) => {
+                assert_eq!(text, expected);
+                assert_eq!(text.capacity() == room, expected.len() <= room);
+            }
+            other => panic!("expected a string, found {other:?}"),
+        }
+    }
+    // One byte past the slack, or a start that does not fit, takes a
+    // buffer of its own; a text that ends short is still kept in the value
+    // once it is whole.
+    for (leading, reserve) in [
+        (leading, room + slack - whole + 1),
+        (&*"x".repeat(room - 2), 0),
+        (&*"x".repeat(room - 4), usize::MAX),
+    ] {
+        let builder =
+            super::aura_direct_format_begin_i64(leading.as_ptr(), leading.len(), value, reserve);
+        match unsafe { take_value(builder) } {
+            Value::String(text) => {
+                let expected = format!("{leading}{value}");
+                assert_eq!(text, expected);
+                assert_eq!(text.capacity() > room, expected.len() > room);
+            }
+            other => panic!("expected a string, found {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_short_fused_format_writes_every_digit_count_where_the_text_keeps_it() {
     let mut values = vec![0_i64, i64::MIN, i64::MAX];
     let mut power = 1_i64;
