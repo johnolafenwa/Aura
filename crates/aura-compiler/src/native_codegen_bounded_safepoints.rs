@@ -127,28 +127,25 @@ fn loop_runs(
         {
             return None;
         }
-        let (counter, bound) =
-            header
-                .instructions
-                .iter()
-                .rev()
-                .find_map(|instruction| match instruction {
-                    Instruction::Assign {
-                        target,
-                        value:
-                            Rvalue::Binary {
-                                op: BinaryOp::Less,
-                                left: Operand::Place(counter),
-                                right,
-                                ..
-                            },
-                    } if target == condition => Some((counter.as_str(), right)),
-                    _ => None,
-                })?;
-        // The condition is the compare's, unchanged up to the branch.
+        // The condition is the last value the header gives it, a compare
+        // of the counter with the bound, unchanged up to the branch.
         let compare = header.instructions.iter().rposition(|instruction| {
             matches!(instruction, Instruction::Assign { target, .. } if target == condition)
         })?;
+        let Instruction::Assign {
+            value:
+                Rvalue::Binary {
+                    op: BinaryOp::Less,
+                    left: Operand::Place(counter),
+                    right: bound,
+                    ..
+                },
+            ..
+        } = &header.instructions[compare]
+        else {
+            return None;
+        };
+        let counter = counter.as_str();
         if header.instructions[compare + 1..]
             .iter()
             .any(|instruction| changes(instruction, condition) || changes(instruction, counter))
