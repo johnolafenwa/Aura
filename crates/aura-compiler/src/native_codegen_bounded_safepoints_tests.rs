@@ -1,6 +1,6 @@
 use crate::lower_source_to_mir;
 
-use super::safepoints_never_yield;
+use super::{safepoints_never_yield, short_counted_loops};
 use crate::ast::BinaryOp;
 use crate::mir::{Instruction, Operand, Rvalue, Terminator};
 
@@ -50,7 +50,22 @@ def over_list(values: list[int64]) -> int64:
         x += value
     return x
 
+def around(value: int64) -> int64:
+    mut x = value
+    for d in range(-1, 2):
+        x = x * 3 + d
+    return x
+
+def inside(value: int64, n: int64) -> int64:
+    mut x = value
+    for i in range(n):
+        for d in range(-1, 2):
+            x += i * d
+    return x
+
 def main():
+    print(around(1))
+    print(inside(1, 3))
     print(mix(1))
     print(two(1))
     print(nested(1))
@@ -358,4 +373,35 @@ fn a_counter_the_loop_does_not_count_by_may_yield() {
         .instructions
         .push(step(1));
     assert!(!safepoints_never_yield(&skipping, 4096));
+}
+
+#[test]
+fn a_loop_from_a_negated_literal_is_counted() {
+    // Three passes from -1 to 2.
+    assert!(never_yields("around", 6));
+    assert!(!never_yields("around", 5));
+}
+
+#[test]
+fn short_counted_loops_are_found_inside_one_another() {
+    let headers =
+        |name: &str, passes: u64, size: usize| short_counted_loops(&function(name), passes, size);
+    assert_eq!(headers("around", 8, 128), vec!["around_for_iter_0"]);
+    assert_eq!(headers("around", 2, 128), Vec::<String>::new());
+    assert_eq!(headers("around", 8, 1), Vec::<String>::new());
+    // Both loops of `nested`, the inner one among the outer's blocks.
+    assert_eq!(
+        headers("nested", 8, 128),
+        vec!["nested_for_iter_0", "nested_for_iter_5"]
+    );
+    // The inner loop alone is short enough.
+    assert_eq!(headers("nested", 8, 12).len(), 1);
+    assert_eq!(headers("mix", 8, 128), Vec::<String>::new());
+    assert_eq!(headers("mix", 16, 128), vec!["mix_for_iter_0"]);
+    assert_eq!(headers("by_parameter", 8, 128), Vec::<String>::new());
+    // A short loop inside one that counts to a parameter.
+    let short = headers("inside", 8, 128);
+    assert_eq!(short.len(), 1, "{short:?}");
+    assert_ne!(short[0], "inside_for_iter_0");
+    assert_eq!(headers("over_list", 8, 128), Vec::<String>::new());
 }

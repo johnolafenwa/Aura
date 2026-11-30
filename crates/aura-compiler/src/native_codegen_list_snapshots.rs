@@ -1148,7 +1148,7 @@ pub(super) enum ViewWord {
 pub(super) const FEW_PASSES: i64 = 8;
 
 /// The most MIR instructions in a loop that is unrolled.
-const FEW_INSTRUCTIONS: usize = 128;
+pub(super) const FEW_INSTRUCTIONS: usize = 128;
 
 /// The locals that decide whether the loop of `region` is unrolled, when
 /// the loop is small and each block it is entered at tests a counter of

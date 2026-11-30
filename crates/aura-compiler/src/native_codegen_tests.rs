@@ -19326,6 +19326,36 @@ def main():
     }
 }
 
+#[test]
+fn a_short_loop_counted_between_constants_asks_to_be_unrolled() {
+    let hints = |range: &str| {
+        let source = format!(
+            r#"
+def taps(at: int64, k: int64) -> int64:
+    mut total = 0
+    for d in range({range}):
+        total = total * 3 + at * d
+    return total
+
+def main():
+    print(taps(1, 2))
+"#
+        );
+        let mir = lower_source_to_mir(&source).expect("the loop should lower");
+        let validated = super::validated_for_emission(&mir).expect("MIR validates");
+        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", &source)
+            .expect("codegen initializes")
+            .emit_ir()
+            .expect("LLVM IR emits");
+        let taps = ir_definition(&ir, "aura_fn_taps").to_string();
+        taps.matches(", !llvm.loop !").count()
+    };
+    assert_eq!(hints("-1, 2"), 1, "three passes");
+    assert_eq!(hints("8"), 1, "eight passes");
+    assert_eq!(hints("9"), 0, "nine passes are too many");
+    assert_eq!(hints("k"), 0, "a passed bound is no constant");
+}
+
 const FRAMELESS_CALLER_SOURCE: &str = r#"
 copy class Vec2:
     x: float64
