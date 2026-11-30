@@ -5021,6 +5021,15 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
             return Ok(value.clone());
         }
         Value::Tuple(tuple) if tuple.elements.iter().all(is_flat_clone) => return Ok(value.clone()),
+        // A union of a leaf, such as an absent `Duration | None` field,
+        // copies as its union frame would rebuild it.
+        Value::Union(union) if is_flat_clone(&union.payload) => {
+            return Ok(shared_union_value(
+                union.union_type.clone(),
+                union.member_index,
+                union.payload.clone(),
+            ));
+        }
         value if is_flat_clone(value) => return Ok(value.clone()),
         // A function value shares its record and its environment.
         Value::Function(_) => return Ok(value.clone()),
