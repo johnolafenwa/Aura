@@ -2,7 +2,7 @@ use crate::lower_source_to_mir;
 
 use super::safepoints_never_yield;
 use crate::ast::BinaryOp;
-use crate::mir::{Instruction, Operand, Rvalue};
+use crate::mir::{Instruction, Operand, Rvalue, Terminator};
 
 const SOURCE: &str = r#"
 def mix(value: int64) -> int64:
@@ -228,4 +228,134 @@ fn a_counter_the_loop_sets_otherwise_may_yield() {
         value: Rvalue::Use(Operand::Bool(true)),
     });
     assert!(!safepoints_never_yield(&mix, 4096));
+}
+
+/// `mix` with `edit` applied to its block `label`.
+fn mix_with(label: &str, edit: impl Fn(&mut crate::mir::BasicBlock)) -> crate::mir::MirFunction {
+    let mut mix = function("mix");
+    let block = mix
+        .blocks
+        .iter_mut()
+        .find(|block| block.label == label)
+        .unwrap_or_else(|| panic!("mix has a block `{label}`"));
+    edit(block);
+    mix
+}
+
+/// `%t2 = %t2 + by`, a step of the counter of `mix`.
+fn step(by: u128) -> Instruction {
+    Instruction::Assign {
+        target: "%t2".to_string(),
+        value: Rvalue::Binary {
+            op: BinaryOp::Add,
+            left: Operand::Place("%t2".to_string()),
+            right: Operand::Int(by),
+            span: crate::diag::Span { line: 1, column: 1 },
+            trap: crate::mir::ArithmeticTrap::Overflow,
+        },
+    }
+}
+
+#[test]
+fn a_counter_stepped_or_started_in_two_places_is_bounded_by_the_least() {
+    // A second step, of two, past the first: each pass but the last still
+    // raises the counter by at least one.
+    let stepped = mix_with("mix_for_body_1", |block| block.instructions.push(step(2)));
+    assert!(safepoints_never_yield(&stepped, 19));
+    assert!(!safepoints_never_yield(&stepped, 18));
+    // A second start, of four: the loop counts from the lesser start.
+    let started = mix_with("entry", |block| {
+        block.instructions.push(Instruction::Assign {
+            target: "%t2".to_string(),
+            value: Rvalue::Use(Operand::Int(4)),
+        })
+    });
+    assert!(safepoints_never_yield(&started, 19));
+    assert!(!safepoints_never_yield(&started, 18));
+}
+
+#[test]
+fn a_counter_the_loop_does_not_count_by_may_yield() {
+    // The counter changed after the compare, in the header.
+    let after = mix_with("mix_for_iter_0", |block| block.instructions.push(step(1)));
+    assert!(!safepoints_never_yield(&after, 4096));
+    // The counter, or the bound, is a parameter.
+    for name in ["%t2", "%t3"] {
+        let mut passed = function("mix");
+        let mut param = passed.params[0].clone();
+        param.name = name.to_string();
+        passed.params.push(param);
+        assert!(!safepoints_never_yield(&passed, 4096), "{name}");
+    }
+    // The counter, or the bound, is read by a terminator that may change
+    // it, or written through a path.
+    for name in ["%t2", "%t3"] {
+        let mut matched = mix_with("mix_for_end_2", |block| {
+            block.terminator = Terminator::Match {
+                scrutinee: Operand::Place(name.to_string()),
+                arms: Vec::new(),
+                otherwise: "mix_tail".to_string(),
+            };
+        });
+        matched.blocks.push(crate::mir::BasicBlock {
+            label: "mix_tail".to_string(),
+            instructions: Vec::new(),
+            terminator: Terminator::Return(Operand::Place("x".to_string())),
+        });
+        assert!(!safepoints_never_yield(&matched, 4096), "{name}");
+        let pathed = mix_with("mix_for_body_1", |block| {
+            block.instructions.push(Instruction::Assign {
+                target: format!("{name}.part"),
+                value: Rvalue::Use(Operand::Int(1)),
+            })
+        });
+        assert!(!safepoints_never_yield(&pathed, 4096), "{name}");
+    }
+    // No step, no start, a bound that is not an integer, a condition the
+    // header does not compute.
+    let unstepped = mix_with("mix_for_range_next_3", |block| {
+        block
+            .instructions
+            .retain(|instruction| !matches!(instruction, Instruction::Assign { target, .. } if target == "%t2"))
+    });
+    assert!(!safepoints_never_yield(&unstepped, 4096));
+    let unstarted = mix_with("entry", |block| {
+        block
+            .instructions
+            .retain(|instruction| !matches!(instruction, Instruction::Assign { target, .. } if target == "%t2"))
+    });
+    assert!(!safepoints_never_yield(&unstarted, 4096));
+    let real = edited("mix", "%t5", |value| {
+        if let Rvalue::Binary { right, .. } = value {
+            *right = Operand::Float(16.0);
+        }
+    });
+    assert!(!safepoints_never_yield(&real, 4096));
+    let elsewhere = mix_with("mix_for_iter_0", |block| {
+        block.instructions.clear();
+        if let Terminator::Branch { condition, .. } = &mut block.terminator {
+            *condition = Operand::Place("%t2".to_string());
+        }
+    });
+    assert!(!safepoints_never_yield(&elsewhere, 4096));
+    // A way back to the header that skips the step: the step moves into
+    // the body, and the block before it may jump past the body.
+    let mut skipping = mix_with("mix_for_range_next_3", |block| {
+        block
+            .instructions
+            .retain(|instruction| !matches!(instruction, Instruction::Assign { target, .. } if target == "%t2"));
+        block.terminator = Terminator::Branch {
+            condition: Operand::Place("%t5".to_string()),
+            then_label: "mix_for_body_1".to_string(),
+            else_label: "mix_for_safepoint_4".to_string(),
+        };
+    });
+    skipping
+        .blocks
+        .iter_mut()
+        .find(|block| block.label == "mix_for_body_1")
+        .expect("mix has a body")
+        .instructions
+        .push(step(1));
+    assert!(!safepoints_never_yield(&skipping, 4096));
 }
