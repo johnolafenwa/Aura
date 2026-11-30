@@ -11295,9 +11295,15 @@ unsafe fn push_kept_instance(
         elements if elements.is_empty() && !is_unknown_runtime_type(&vector.element_type) => {}
         _ => return false,
     }
+    // A retag changes a list's name, its element type, or a float list's
+    // form. The first instance changes none of these, and a list of
+    // instances never narrows, so the list keeps the shape a tag gave it,
+    // and a later tag of it through the same cell needs no call.
+    let shape = header.shape_tag.load(Ordering::Relaxed);
     // SAFETY: the caller's contract.
     unsafe { vector.elements.push_instance(layout, words) };
     header.refresh_list_view();
+    header.shape_tag.store(shape, Ordering::Relaxed);
     true
 }
 
