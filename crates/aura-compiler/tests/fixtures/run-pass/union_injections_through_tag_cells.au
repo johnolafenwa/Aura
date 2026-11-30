@@ -1,0 +1,41 @@
+# Boxing an inline union reads the union's type from the module's tag cell,
+# and a `None` member is injected without a box of its own. The boxed values
+# still match, compare and print as the unions they are.
+
+
+def pick(flag: bool, value: int64) -> int64 | None:
+    if flag:
+        return value
+    return None
+
+
+def label(flag: bool, text: own str) -> str | None:
+    if flag:
+        return text
+    return None
+
+
+def main():
+    mut kept: list[int64 | None] = []
+    for i in range(6):
+        kept.append(pick(i % 3 != 0, i * 7))
+    mut total = 0
+    mut nones = 0
+    for item in kept:
+        match item:
+            case int64 as number:
+                total += number
+            case None:
+                nones += 1
+    print(f"total={total} nones={nones}")
+
+    mut names: list[str | None] = []
+    for i in range(4):
+        names.append(label(i % 2 == 0, f"n{i}"))
+    for name in names:
+        match name:
+            case str as text:
+                print(text)
+            case None:
+                print("none")
+    print(kept[0] == kept[3])

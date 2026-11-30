@@ -462,6 +462,8 @@ runtime_functions! {
     TupleElement => ("aura_direct_tuple_element", [I64, I64], Some(I64)),
     TupleTakeElement => ("aura_direct_tuple_take_element", [I64, I64], Some(I64)),
     UnionInject => ("aura_direct_union_inject", [I64, I64, I64, I64], Some(I64)),
+    UnionInjectCell => ("aura_direct_union_inject_cell", [I64, I64, I64, I64, I64], Some(I64)),
+    UnionInjectUnitCell => ("aura_direct_union_inject_unit_cell", [I64, I64, I64, I64], Some(I64)),
     UnionInjectCopy => ("aura_direct_union_inject_copy", [I64, I64, I64, I64], Some(I64)),
     UnionTagTest => ("aura_direct_union_tag_test", [I64, I64, I64, I64], Some(I64)),
     UnionTag => ("aura_direct_union_tag", [I64], Some(I64)),

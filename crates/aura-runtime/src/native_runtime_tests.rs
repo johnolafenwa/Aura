@@ -24074,6 +24074,102 @@ fn direct_none_test_recognizes_unit_and_unions_holding_none() {
 }
 
 #[test]
+fn union_injections_through_a_tag_cell_build_the_same_union() {
+    let target = coverage_union(vec![Type::named("int64"), Type::Unit]);
+    let int_index = coverage_union_member_index(&target, &Type::named("int64"));
+    let none_index = coverage_union_member_index(&target, &Type::Unit);
+    let union_name = super::canonical_runtime_type_name(&Type::Union(Box::new(target.clone())));
+    let cell: &'static std::sync::atomic::AtomicPtr<std::ffi::c_void> = Box::leak(Box::default());
+    // The first injection fills the cell; the later ones read it.
+    for round in 0..2 {
+        let payload = int_value(40 + round);
+        let injected = unsafe {
+            super::aura_direct_union_inject_cell(
+                cell,
+                union_name.as_ptr(),
+                union_name.len(),
+                int_index,
+                payload,
+            )
+        };
+        assert!(!cell.load(Ordering::Acquire).is_null());
+        assert_eq!(coverage_union_payload(injected), coverage_int(40 + round));
+        let expected = boxed_value(coverage_union_value(
+            &target,
+            int_index,
+            coverage_int(40 + round),
+        ));
+        assert_eq!(unsafe { value_ref(injected) }, unsafe { value_ref(expected) });
+        unsafe {
+            release_value(injected);
+            release_value(expected);
+        }
+        let none = unsafe {
+            super::aura_direct_union_inject_unit_cell(
+                cell,
+                union_name.as_ptr(),
+                union_name.len(),
+                none_index,
+            )
+        };
+        assert_eq!(coverage_union_payload(none), Value::Unit);
+        assert_eq!(
+            super::aura_direct_union_tag_test(
+                none,
+                union_name.as_ptr(),
+                union_name.len(),
+                none_index
+            ),
+            1
+        );
+        unsafe { release_value(none) };
+    }
+
+    let scalar_name = super::canonical_runtime_type_name(&Type::named("int64"));
+    type Case = (&'static str, Box<dyn FnOnce() + Send>);
+    let fresh = || -> &'static std::sync::atomic::AtomicPtr<std::ffi::c_void> { Box::leak(Box::default()) };
+    let cases: Vec<Case> = vec![
+        (
+            "direct runtime received a null type tag cell",
+            Box::new(|| unsafe {
+                super::aura_direct_union_inject_unit_cell(std::ptr::null(), b"x".as_ptr(), 1, 0);
+            }),
+        ),
+        (
+            "invalid union injection type",
+            Box::new(move || unsafe {
+                super::aura_direct_union_inject_cell(fresh(), b"bogus".as_ptr(), 5, 0, int_value(1));
+            }),
+        ),
+        (
+            "union injection requires a union type",
+            Box::new(move || unsafe {
+                super::aura_direct_union_inject_unit_cell(
+                    fresh(),
+                    scalar_name.as_ptr(),
+                    scalar_name.len(),
+                    0,
+                );
+            }),
+        ),
+        (
+            "union injection member index is out of range",
+            Box::new(move || unsafe {
+                super::aura_direct_union_inject_unit_cell(
+                    fresh(),
+                    union_name.as_ptr(),
+                    union_name.len(),
+                    9,
+                );
+            }),
+        ),
+    ];
+    for (expected, work) in cases {
+        assert_eq!(capture_unscoped_error_message(work), expected);
+    }
+}
+
+#[test]
 fn direct_union_tag_take_and_inject_reject_invalid_metadata_and_identities() {
     let target = coverage_union(vec![Type::named("int64"), Type::Unit]);
     let int_index = coverage_union_member_index(&target, &Type::named("int64"));

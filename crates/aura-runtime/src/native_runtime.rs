@@ -19057,6 +19057,93 @@ pub extern "C-unwind" fn aura_direct_union_inject(
     })
 }
 
+/// [`aura_direct_union_inject`] through the module's tag cell for the
+/// union's type, which keeps the decoded tag after the first injection,
+/// so an injection costs no lookup of the type by its text.
+///
+/// # Safety
+///
+/// `cell` is the module's tag cell for the type `type_ptr` and `type_len`
+/// name, and `payload` a box the caller hands over.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_union_inject_cell(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+    member_index: usize,
+    payload: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let tag = unsafe { union_injection_tag(cell, type_ptr, type_len, member_index) };
+        // Immediate owned calls pass a registered handle, as for
+        // `aura_direct_union_inject`.
+        let payload = unsafe { consume_owned_value(payload) };
+        inject_with_tag(tag, member_index, payload)
+    })
+}
+
+/// [`aura_direct_union_inject_cell`] of a unit member, such as `None`: the
+/// union holds `Unit`, so no box of it is made and taken apart first.
+///
+/// # Safety
+///
+/// As for [`aura_direct_union_inject_cell`], with no payload.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_union_inject_unit_cell(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+    member_index: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let tag = unsafe { union_injection_tag(cell, type_ptr, type_len, member_index) };
+        inject_with_tag(tag, member_index, Value::Unit)
+    })
+}
+
+/// The tag of the union type a cell keeps, checked as
+/// [`aura_direct_union_inject`] checks the type it looks up.
+///
+/// # Safety
+///
+/// `cell` is null or a tag cell, and `type_ptr` and `type_len` name a
+/// literal.
+unsafe fn union_injection_tag<'a>(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+    member_index: usize,
+) -> &'a RuntimeTypeTag {
+    // SAFETY: the caller's contract; the module's cells live as long as
+    // the program.
+    let Some(cell) = (unsafe { cell.as_ref() }) else {
+        runtime_error("direct runtime received a null type tag cell");
+    };
+    // SAFETY: the caller's contract.
+    let tag = celled_runtime_type_tag(cell, unsafe { slice::from_raw_parts(type_ptr, type_len) });
+    if !tag.descriptor {
+        runtime_error("invalid union injection type");
+    }
+    let Type::Union(union) = &*tag.parsed else {
+        runtime_error("union injection requires a union type");
+    };
+    if member_index >= union.members.len() {
+        runtime_error("union injection member index is out of range");
+    }
+    tag
+}
+
+/// The box of `payload` injected as member `member_index` of the union
+/// `tag` names.
+fn inject_with_tag(tag: &RuntimeTypeTag, member_index: usize, payload: Value) -> *mut OpaqueValue {
+    let injected =
+        crate::union_runtime::inject_shared_union_member(&tag.parsed, member_index, payload)
+            .unwrap_or_else(|message| runtime_error(message));
+    boxed_value_with_type(injected, Some(tag.name.clone()))
+}
+
 /// Gives the result of an erased generic call the type its call site
 /// expects, through a cell as in `aura_direct_tag_value_type_cell`. The
 /// erased body built a union over its type parameters (`T | int64`), and a

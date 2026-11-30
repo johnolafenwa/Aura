@@ -17597,6 +17597,9 @@ impl<'a> FunctionCompiler<'a> {
         let union_type = union.union_type.clone();
         let encoded = crate::native_runtime::canonical_runtime_type_name(&union_type);
         let (ptr, len) = self.string_constant(encoded.as_bytes())?;
+        // The module's cell for the union's type keeps its decoded tag, so
+        // only the first injection looks the type up.
+        let cell = self.tag_cell(&encoded)?;
         let result_ty = DirectType::Opaque(union_type.clone());
         let source = ValueRef {
             values: words.to_vec(),
@@ -17617,6 +17620,20 @@ impl<'a> FunctionCompiler<'a> {
                 // boxed member moves into the boxed value.
                 let handle = matches!(member.ty, DirectType::Opaque(_));
                 let borrowed_handle = !owned && handle;
+                if member.ty == DirectType::Scalar(ScalarKind::Unit) {
+                    // `None` and other unit members inject with no box: the
+                    // runtime makes the union around a `Unit` payload.
+                    let tag = codegen.builder.iconst(types::I64, index as i64);
+                    let call = codegen.builder.call(
+                        codegen.runtime[RuntimeFn::UnionInjectUnitCell],
+                        &[cell, ptr, len, tag],
+                    );
+                    codegen.shaped_boxes.insert(call.results[0]);
+                    return Ok(ValueRef {
+                        values: call.results,
+                        ty: DirectType::Opaque(union_type.clone()),
+                    });
+                }
                 // Boxing an inline callable retains its captures for the
                 // box. A moved union gives its own reference up here.
                 let owned_callable_words = (owned && matches!(member.ty, DirectType::Callable(_)))
@@ -17637,10 +17654,17 @@ impl<'a> FunctionCompiler<'a> {
                     )
                 } else {
                     codegen.mark_temporary_opaque_owned(&payload);
-                    (
-                        codegen.runtime[RuntimeFn::UnionInject],
-                        codegen.transfer_owned_opaque_value(&payload),
-                    )
+                    let tag = codegen.builder.iconst(types::I64, index as i64);
+                    let transferred = codegen.transfer_owned_opaque_value(&payload);
+                    let call = codegen.builder.call(
+                        codegen.runtime[RuntimeFn::UnionInjectCell],
+                        &[cell, ptr, len, tag, transferred],
+                    );
+                    codegen.shaped_boxes.insert(call.results[0]);
+                    return Ok(ValueRef {
+                        values: call.results,
+                        ty: DirectType::Opaque(union_type.clone()),
+                    });
                 };
                 let tag = codegen.builder.iconst(types::I64, index as i64);
                 let call = codegen.builder.call(inject, &[ptr, len, tag, transferred]);

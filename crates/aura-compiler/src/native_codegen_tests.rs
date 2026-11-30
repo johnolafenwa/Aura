@@ -20763,3 +20763,41 @@ fn a_str_payload_is_copied_from_the_words_its_box_shows() {
         }
     }
 }
+
+#[test]
+fn a_boxed_inline_union_injects_through_its_tag_cell_and_none_takes_no_box() {
+    let source = r#"
+def pick(flag: bool, value: int64) -> int64 | None:
+    if flag:
+        return value
+    return None
+
+
+def main() -> int32:
+    mut kept: list[int64 | None] = []
+    for i in range(4):
+        kept.append(pick(i % 2 == 0, i))
+    mut total = 0
+    for item in kept:
+        match item:
+            case int64 as number:
+                total += number
+            case None:
+                total += 100
+    print(total)
+    return 0
+"#;
+    let mir = lower_source_to_mir(source).expect("the union list program should lower");
+    let object = emit_host_object(&mir).expect("the union list program should compile directly");
+    let referenced = exact_referenced_symbols(&object);
+    for required in [
+        "aura_direct_union_inject_cell",
+        "aura_direct_union_inject_unit_cell",
+    ] {
+        assert!(referenced.contains(required), "{required}: {referenced:?}");
+    }
+    assert!(
+        !referenced.contains("aura_direct_union_inject"),
+        "{referenced:?}"
+    );
+}
