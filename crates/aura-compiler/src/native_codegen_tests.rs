@@ -10024,6 +10024,71 @@ def main() -> int32:
 }
 
 #[test]
+fn direct_empty_dict_literals_of_a_known_type_start_with_their_tag() {
+    let source = r#"
+def count(word: str) -> int64:
+    mut seen: dict[str, int64] = {}
+    seen[word.clone()] = word.len()
+    return seen.len()
+
+def main():
+    print(count("bb"))
+"#;
+    let mir = lower_source_to_mir(source).expect("an empty dict literal should lower to MIR");
+    let object = emit_host_object(&mir).expect("an empty dict literal should emit directly");
+    let referenced = object_referenced_symbols(&object);
+    assert!(
+        referenced
+            .iter()
+            .any(|symbol| symbol.contains("aura_direct_map_empty_tagged")),
+        "an empty dict of a known type is made with its tag: {referenced:?}"
+    );
+    assert!(
+        !referenced
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_map_empty")),
+        "no untyped empty dict is made: {referenced:?}"
+    );
+    assert!(
+        !referenced
+            .iter()
+            .any(|symbol| symbol.contains("aura_direct_tag_value_type")),
+        "the tag that follows the literal repeats nothing: {referenced:?}"
+    );
+}
+
+#[test]
+fn direct_empty_dict_literals_of_an_open_type_start_untyped() {
+    // A literal whose value type is still open has no tag to start with.
+    let open = Type::Named(
+        "dict".to_string(),
+        vec![Type::named("str"), Type::TypeParam("T".to_string())],
+    );
+    let module = module_with_main_call_result_type(
+        Rvalue::MapLiteral {
+            key_type: Type::named("str"),
+            value_type: Type::TypeParam("T".to_string()),
+            entries: Vec::new(),
+        },
+        open,
+    );
+    let object = emit_host_object(&module).expect("an open empty dict should emit directly");
+    let referenced = object_referenced_symbols(&object);
+    assert!(
+        referenced
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_map_empty")),
+        "an empty dict of an open type is made untyped: {referenced:?}"
+    );
+    assert!(
+        !referenced
+            .iter()
+            .any(|symbol| symbol.contains("aura_direct_map_empty_tagged")),
+        "an empty dict of an open type takes no tag: {referenced:?}"
+    );
+}
+
+#[test]
 fn direct_discarded_with_capacity_calls_preserve_each_collection_constructor() {
     let source = r#"
 def main():

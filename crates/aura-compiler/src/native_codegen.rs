@@ -9521,20 +9521,31 @@ impl<'a> FunctionCompiler<'a> {
                 *spelled.entry(text.as_str()).or_default() += 1;
             }
         }
-        let init = if entries.is_empty() {
+        let dict_type = Type::Named(
+            "dict".to_string(),
+            vec![resolved_key_type, resolved_value_type],
+        );
+        let init = if entries.is_empty() && !runtime_type_is_wildcard(&dict_type) {
+            // An empty dict of a known type starts with its type, as an
+            // empty list does, so the tag that follows its assignment
+            // repeats nothing.
+            let encoded = crate::native_runtime::canonical_runtime_type_name(&dict_type);
+            let (type_ptr, type_len) = self.string_constant(encoded.as_bytes())?;
+            let cell = self.tag_cell(&encoded)?;
+            let call = self.builder.call(
+                self.runtime[RuntimeFn::MapEmptyTagged],
+                &[cell, type_ptr, type_len],
+            );
+            self.last_runtime_type_tag = Some((call.inst, call.results[0], encoded));
+            call
+        } else if entries.is_empty() {
             self.builder.call(self.runtime[RuntimeFn::MapEmpty], &[])
         } else {
             let room = self.builder.iconst(types::I64, entries.len() as i64);
             self.builder
                 .call(self.runtime[RuntimeFn::MapWithCapacity], &[room])
         };
-        let map = self.owned_opaque_result(
-            init.results,
-            Type::Named(
-                "dict".to_string(),
-                vec![resolved_key_type, resolved_value_type],
-            ),
-        );
+        let map = self.owned_opaque_result(init.results, dict_type);
         for entry in entries {
             // A `str` key the source spells goes in as its bytes, with no box.
             if let (Operand::String(text), true) = (&entry.key, str_keys) {
