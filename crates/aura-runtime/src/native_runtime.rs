@@ -19667,24 +19667,7 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed(
             runtime_error("direct runtime received an invalid enum variant index");
         };
         let index = variant as usize;
-        let build = || {
-            let payloads = TypedPayloads::new(layout, index);
-            let boxed = boxed_value_with_type(
-                Value::EnumVariant(EnumVariantValue {
-                    enum_name: layout.enum_name().clone(),
-                    variant_name: variant_name.clone(),
-                    payloads: VariantPayloads::Typed(payloads),
-                }),
-                Some(layout.runtime_type().clone()),
-            );
-            // The box already has the shape its type's tag records.
-            // SAFETY: `boxed_value_with_type` returns a live box.
-            let header = unsafe { &*boxed };
-            header
-                .shape_tag
-                .store(layout.shape_tag(), Ordering::Relaxed);
-            boxed
-        };
+        let build = || boxed_typed_variant(layout, index, variant_name);
         let shared = layout.unit_box(
             index,
             || {
@@ -19714,6 +19697,61 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed(
         }
         build()
     })
+}
+
+/// A new box of variant `index` (named `variant_name`) of `layout`'s enum,
+/// kept in the layout with every payload zero or null, with the type's
+/// shape: the box `boxed_value_with_type` makes of that variant and the
+/// layout's type name, with the layout's shape tag stored after.
+///
+/// The box is written here, so the view is set without working it out
+/// from a value of any kind: `show_placed_view` of a typed variant sets
+/// the view's elements to the block's address where the box holds the
+/// variant (inside the box for a variant that keeps its block in itself),
+/// the length to the variant's index, no holders, and the layout's access
+/// code, which is never `None`. These are the same reads of the same
+/// payloads here, taken after the write as there.
+#[inline(always)]
+pub(crate) fn boxed_typed_variant(
+    layout: &'static EnumLayout,
+    index: usize,
+    variant_name: &RuntimeName,
+) -> *mut OpaqueValue {
+    let payloads = TypedPayloads::new(layout, index);
+    let boxed = new_box_block();
+    // SAFETY: the block is new, sized and aligned for a box, and nothing
+    // else reads it yet.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            Value::EnumVariant(EnumVariantValue {
+                enum_name: layout.enum_name().clone(),
+                variant_name: variant_name.clone(),
+                payloads: VariantPayloads::Typed(payloads),
+            }),
+            Some(layout.runtime_type().clone()),
+            EMPTY_VALUE_VIEW,
+        ));
+        let header = &*boxed;
+        let Value::EnumVariant(EnumVariantValue {
+            payloads: VariantPayloads::Typed(typed),
+            ..
+        }) = &*header.value.get()
+        else {
+            unreachable!("the box holds the typed variant just written")
+        };
+        debug_assert_ne!(typed.layout().access(), DirectListAccess::None as u32);
+        header.list_elements.set(typed.data());
+        header.list_len.set(typed.variant());
+        header
+            .list_access
+            .store(typed.layout().access(), Ordering::Relaxed);
+        // The box already has the shape its type's tag records.
+        header
+            .shape_tag
+            .store(layout.shape_tag(), Ordering::Relaxed);
+    }
+    link_new_box(boxed);
+    boxed
 }
 
 /// As [`aura_direct_enum_new_typed`], for a variant that takes payloads,
@@ -19749,20 +19787,10 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed_boxes(
         if offsets.is_empty() || offsets.len() != count {
             runtime_error("direct runtime received the wrong number of payload boxes");
         }
-        let boxed = boxed_value_with_type(
-            Value::EnumVariant(EnumVariantValue {
-                enum_name: layout.enum_name().clone(),
-                variant_name: variant_name.clone(),
-                payloads: VariantPayloads::Typed(TypedPayloads::new(layout, index)),
-            }),
-            Some(layout.runtime_type().clone()),
-        );
-        // SAFETY: `boxed_value_with_type` returns a live box, which is new
+        let boxed = boxed_typed_variant(layout, index, variant_name);
+        // SAFETY: `boxed_typed_variant` returns a live box, which is new
         // and confined, so its view shows its block.
         let header = unsafe { &*boxed };
-        header
-            .shape_tag
-            .store(layout.shape_tag(), Ordering::Relaxed);
         let block = header.list_elements.get() as *mut u8;
         for (position, &offset) in offsets.iter().enumerate() {
             // SAFETY: the caller's contract.

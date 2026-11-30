@@ -1874,6 +1874,79 @@ fn a_variant_takes_its_payload_boxes_as_it_is_built() {
 }
 
 #[test]
+fn a_typed_variant_box_is_the_box_the_general_path_makes() {
+    use crate::native_runtime::{boxed_typed_variant, boxed_value_with_type, OpaqueValue};
+    in_task(|| {
+        let prefix = "Placed";
+        let layout = layout(prefix, FIRST_TEST_ACCESS + 97);
+        let linked = || {
+            crate::native_runtime::with_direct_task_runtime_state(|state| {
+                state.owned_values().entries()
+            })
+        };
+        // A variant with no payloads, a scalar, a block on the heap, and
+        // two boxes kept in the variant itself.
+        for index in 0..4 {
+            let name = layout.variant_name(index).expect("a variant");
+            let made = boxed_typed_variant(layout, index, name);
+            let general = boxed_value_with_type(
+                Value::EnumVariant(EnumVariantValue {
+                    enum_name: layout.enum_name().clone(),
+                    variant_name: name.clone(),
+                    payloads: VariantPayloads::Typed(TypedPayloads::new(layout, index)),
+                }),
+                Some(layout.runtime_type().clone()),
+            );
+            unsafe { &*general }
+                .shape_tag
+                .store(layout.shape_tag(), Ordering::Relaxed);
+            let typed = |boxed: *mut OpaqueValue| match unsafe { &*(*boxed).value.get() } {
+                Value::EnumVariant(EnumVariantValue {
+                    payloads: VariantPayloads::Typed(typed),
+                    ..
+                }) => (typed.is_inline(), typed.data(), typed.variant()),
+                other => panic!("expected a typed variant, found {other:?}"),
+            };
+            let header = |boxed: *mut OpaqueValue| {
+                let h = unsafe { &*boxed };
+                let (inline, data, _) = typed(boxed);
+                // A block kept in the variant lies at the same place in
+                // each box; one on the heap lies apart in each.
+                let elements = h.list_elements.get();
+                assert_eq!(elements, data);
+                let place = if inline {
+                    elements - boxed as usize
+                } else {
+                    usize::from(data != 0)
+                };
+                (
+                    place,
+                    h.list_len.get(),
+                    h.list_access.load(Ordering::Relaxed),
+                    h.list_capacity.load(Ordering::Relaxed),
+                    h.array_holders.get(),
+                    h.ref_count.load(Ordering::Relaxed),
+                    h.shape_tag.load(Ordering::Relaxed),
+                    h.shared_lock.load(Ordering::Relaxed).is_null(),
+                    h.owner.get().is_null(),
+                    unsafe { &*h.runtime_type_name.get() }
+                        .as_ref()
+                        .map(|name| name.as_bytes().to_vec()),
+                )
+            };
+            assert_eq!(header(made), header(general), "variant {index}");
+            assert_eq!(typed(made).0, typed(general).0);
+            assert_eq!(typed(made).2, index);
+            assert_eq!(unsafe { value_ref(made) }, unsafe { value_ref(general) });
+            assert!(linked().contains(&(made as usize, 1)));
+            unsafe { aura_direct_release_value(made) };
+            unsafe { aura_direct_release_value(general) };
+            assert!(linked().is_empty());
+        }
+    });
+}
+
+#[test]
 fn a_released_variant_frees_its_payload_boxes_with_it() {
     in_task(|| {
         let prefix = "Freed";
