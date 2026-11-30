@@ -874,6 +874,35 @@ impl ListElements {
         Self::Values(SharedVec::new())
     }
 
+    /// An empty list in `form`, one of the forms an empty list of some
+    /// type starts in (values or a scalar form), with the address of its
+    /// first element as [`Self::view`] shows it. No storage is allocated,
+    /// so the address is the form's dangling one, the same for every empty
+    /// list of the form. Any other form gives the values form.
+    #[inline(always)]
+    pub fn empty_in(form: ListForm) -> (Self, usize) {
+        #[inline(always)]
+        fn empty<T>(make: fn(SharedVec<T>) -> ListElements) -> (ListElements, usize) {
+            let values = SharedVec::new();
+            let address = values.as_ptr() as usize;
+            (make(values), address)
+        }
+        match form {
+            ListForm::Int64 => empty(Self::Int64),
+            ListForm::Float64 => empty(Self::Float64),
+            ListForm::Bool => empty(Self::Bool),
+            ListForm::Int8 => empty(Self::Int8),
+            ListForm::Int16 => empty(Self::Int16),
+            ListForm::Int32 => empty(Self::Int32),
+            ListForm::Uint8 => empty(Self::Uint8),
+            ListForm::Uint16 => empty(Self::Uint16),
+            ListForm::Uint32 => empty(Self::Uint32),
+            ListForm::Uint64 => empty(Self::Uint64),
+            ListForm::Float32 => empty(Self::Float32),
+            _ => empty(Self::Values),
+        }
+    }
+
     /// Field `name` of element `index` of a list that keeps instances in
     /// place, read without copying the element: `Some(None)` when `index`
     /// is out of range. `None` for any other list, or a name the class

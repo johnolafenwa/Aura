@@ -3244,6 +3244,11 @@ pub(crate) struct RuntimeTypeTag {
     /// For a list type, its element type, shared once so that each new
     /// list of the type takes a reference to it instead of a copy.
     pub(crate) list_element: Option<SharedType>,
+    /// For a list type, the form an empty list of it starts in, as
+    /// [`empty_elements_for`] its element type gives it, worked out once so
+    /// that making an empty list compares no type name. `Values` for any
+    /// other type.
+    pub(crate) empty_list_form: crate::list_elements::ListForm,
     /// For a `list`, `set`, or `dict` type, its type arguments, shared once
     /// so that retagging a collection takes references to them instead of
     /// copies.
@@ -3355,6 +3360,11 @@ fn shared_runtime_type_tag(bytes: &[u8]) -> Arc<RuntimeTypeTag> {
         }
         _ => None,
     };
+    let empty_list_form = list_element
+        .as_ref()
+        .map_or(crate::list_elements::ListForm::Values, |element| {
+            empty_elements_for(element).form()
+        });
     let collection_args = match &parsed {
         Type::Named(name, args)
             if matches!(
@@ -3375,6 +3385,7 @@ fn shared_runtime_type_tag(bytes: &[u8]) -> Arc<RuntimeTypeTag> {
         descriptor,
         tagged_enum_name,
         list_element,
+        empty_list_form,
         collection_args,
     });
     let mut registry = registry
@@ -10848,33 +10859,7 @@ pub extern "C-unwind" fn aura_direct_vec_empty_tagged(
     type_ptr: *const u8,
     type_len: usize,
 ) -> *mut OpaqueValue {
-    task_runtime_boundary(|| unsafe {
-        let Some(cell) = cell.as_ref() else {
-            runtime_error("direct runtime received a null type tag cell");
-        };
-        let tag = celled_runtime_type_tag(cell, slice::from_raw_parts(type_ptr, type_len));
-        if let Some(boxed) = take_spare_list(tag) {
-            return boxed;
-        }
-        let Some(element_type) = tag.list_element.clone() else {
-            runtime_error(format!("an empty list cannot take the type `{}`", tag.name));
-        };
-        let elements = empty_elements_for(&element_type);
-        let boxed = boxed_value_with_type(
-            Value::Vec(VecValue {
-                element_type,
-                elements,
-                str_view: Default::default(),
-            }),
-            Some(tag.name.clone()),
-        );
-        // The new list has the shape the tag records, as a tag through the
-        // same cell would leave it.
-        (*boxed)
-            .shape_tag
-            .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
-        boxed
-    })
+    task_runtime_boundary(|| unsafe { empty_tagged_list::<false>(cell, type_ptr, type_len, 0) })
 }
 
 /// [`aura_direct_vec_empty_tagged`] with storage for `room` elements, which
@@ -10888,17 +10873,101 @@ pub extern "C-unwind" fn aura_direct_vec_empty_tagged_with_room(
     type_len: usize,
     room: usize,
 ) -> *mut OpaqueValue {
-    let boxed = aura_direct_vec_empty_tagged(cell, type_ptr, type_len);
-    // SAFETY: the box is new and live.
-    let header = unsafe { &*boxed };
-    let shape = header.shape_tag.load(Ordering::Relaxed);
-    // Storage that cannot be had is left for the first append to ask for,
-    // which reports it. The write refreshes the view, which then offers
-    // the room, and forgets the shape, which the room keeps.
-    with_vector_mut(boxed, |vector| {
-        let _ = vector.elements.try_reserve(room);
-    });
-    header.shape_tag.store(shape, Ordering::Relaxed);
+    task_runtime_boundary(|| unsafe { empty_tagged_list::<true>(cell, type_ptr, type_len, room) })
+}
+
+/// The two entries above: an empty list of the list type the tag in
+/// `cell` names, with storage for `room` elements when `ROOM`.
+///
+/// The thread's spare list is taken first. Otherwise the box is written
+/// here, with the view and the fields `boxed_value_with_type` gives a new
+/// box of the same value and name, then the tag's shape: an empty list's
+/// form comes from the tag (`empty_list_form`, which is what
+/// `empty_elements_for` gives its element type), and its view is the
+/// form's access code and dangling address with no length and no holders,
+/// which is what `show_placed_view` reads from it. With room, the storage
+/// is reserved before the box holds the list, and the view and room are
+/// what the reserving write's `refresh_list_view` would leave.
+///
+/// # Safety
+///
+/// `type_ptr` and `type_len` name the bytes of the list type's tag.
+#[inline(always)]
+unsafe fn empty_tagged_list<const ROOM: bool>(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+    room: usize,
+) -> *mut OpaqueValue {
+    // SAFETY: generated code passes null or the address of a tag cell.
+    let Some(cell) = (unsafe { cell.as_ref() }) else {
+        runtime_error("direct runtime received a null type tag cell");
+    };
+    // SAFETY: the caller's contract.
+    let tag = celled_runtime_type_tag(cell, unsafe { slice::from_raw_parts(type_ptr, type_len) });
+    if let Some(boxed) = take_spare_list(tag) {
+        // SAFETY: the box is new and live.
+        let header = unsafe { &*boxed };
+        // A spare shows the room its unshared storage has (see
+        // `keep_spare_list`), so when that covers `room` the reserve would
+        // change nothing, and the view and shape stay as they are.
+        if ROOM && room > header.list_capacity.load(Ordering::Relaxed) as usize {
+            // Storage that cannot be had is left for the first append to
+            // ask for, which reports it. The write refreshes the view,
+            // which then offers the room, and forgets the shape, which the
+            // room keeps.
+            with_vector_mut(boxed, |vector| {
+                let _ = vector.elements.try_reserve(room);
+            });
+            header
+                .shape_tag
+                .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
+        }
+        return boxed;
+    }
+    let Some(element_type) = tag.list_element.clone() else {
+        runtime_error(format!("an empty list cannot take the type `{}`", tag.name));
+    };
+    debug_assert_eq!(
+        empty_elements_for(&element_type).form(),
+        tag.empty_list_form
+    );
+    let (mut elements, address) = ListElements::empty_in(tag.empty_list_form);
+    let view = if ROOM {
+        // Storage that cannot be had is left for the first append to ask
+        // for, which reports it.
+        let _ = elements.try_reserve(room);
+        let (form, elements, len, room) = elements.view();
+        let room = u32::try_from(room).unwrap_or(u32::MAX);
+        (form.access(), elements, len, room, 0)
+    } else {
+        (tag.empty_list_form.access(), address, 0, 0, 0)
+    };
+    let boxed = new_box_block();
+    // SAFETY: the block is new, sized and aligned for a box, and nothing
+    // else reads it yet. A list keeps its elements outside the value, so
+    // the view taken before the move holds where the box lies.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            Value::Vec(VecValue {
+                element_type,
+                elements,
+                str_view: Default::default(),
+            }),
+            Some(tag.name.clone()),
+            view,
+        ));
+        let header = &*boxed;
+        if ROOM {
+            header.list_capacity.store(view.3, Ordering::Relaxed);
+        }
+        // The new list has the shape the tag records, as a tag through the
+        // same cell would leave it.
+        header
+            .shape_tag
+            .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
+    }
+    link_new_box(boxed);
     boxed
 }
 
