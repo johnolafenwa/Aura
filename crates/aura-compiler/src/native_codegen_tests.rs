@@ -2096,6 +2096,29 @@ fn a_literal_strip_keeps_its_optional_text_in_words() {
 }
 
 #[test]
+fn a_walk_over_a_field_holds_the_field_s_box_instead_of_a_copy() {
+    let source = include_str!("../tests/fixtures/run-pass/loops_over_parts_walk_the_text.au");
+    let mir = lower_source_to_mir(source).expect("walks lower");
+    let object = emit_unoptimized_object(&mir).expect("walks emit");
+    let calls = |name: &str, callee: &str| {
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|symbol| symbol.ends_with(callee))
+    };
+    // A walk over a box field of an instance kept in place takes a
+    // reference to the field's box where it lies, and copies no text.
+    for name in ["aura_fn_of_page", "aura_fn_pages", "aura_fn_page_sums_task"] {
+        assert!(
+            !calls(name, "aura_direct_instance_copy_field"),
+            "{name} copies the field it walks"
+        );
+        assert!(calls(name, "aura_owned_retain"), "{name}");
+    }
+    // A walk over a parameter or a local holds no reference of its own.
+    assert!(!calls("aura_fn_count_lines", "aura_owned_retain"));
+}
+
+#[test]
 fn a_split_read_at_known_positions_finds_its_parts_in_the_text() {
     let source = include_str!("../tests/fixtures/run-pass/split_parts_read_in_the_text.au");
     let mir = lower_source_to_mir(source).expect("split part reads lower");

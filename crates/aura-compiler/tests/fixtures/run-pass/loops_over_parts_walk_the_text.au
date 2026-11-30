@@ -13,6 +13,11 @@ class Page:
     body: str
 
 
+class Tagged[T]:
+    label: str
+    item: T
+
+
 def to_int(text: str) -> int64:
     match parse_int64(text):
         case Result.Ok(value):
@@ -83,6 +88,15 @@ def of_page(page: Page) -> int64:
         total += word.len()
     for part in page.title.split(" "):
         total += part.len() * 100
+    return total
+
+
+# A generic class keeps no layout native code reads, so the walk holds
+# the copy the runtime read gives.
+def tagged_words(tagged: Tagged[int64]) -> int64:
+    mut total = tagged.item
+    for word in tagged.label.split_whitespace():
+        total += word.byte_len() * 10
     return total
 
 
@@ -186,6 +200,7 @@ def main() -> int32:
     print(f"{until_stop("x\ny\nstop\nz")} {until_stop("")} {until_stop("x\r\n")}")
     page = Page(title="The Title", body=" some body\twords ")
     print(of_page(page))
+    print(tagged_words(Tagged[int64](label=" ab  cde f ", item=3)))
     print(pages([Page(title="a", body="1 2 3"), Page(title="b", body="40 x")]))
     print(changed())
     print(renamed("x y z"))

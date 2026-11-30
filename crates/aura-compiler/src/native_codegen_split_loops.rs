@@ -620,9 +620,7 @@ impl FunctionCompiler<'_> {
     ) -> std::result::Result<(), String> {
         let words = match kept {
             Some(kept) => {
-                let loaded = self.load_place(receiver)?;
-                let loaded = self.ensure_opaque(loaded)?;
-                let held = self.transfer_opaque_arg(&loaded);
+                let held = self.hold_loop_receiver(receiver)?;
                 self.builder.def_var(kept, held);
                 self.str_box_words(held)
             }
@@ -718,6 +716,49 @@ impl FunctionCompiler<'_> {
 }
 
 impl FunctionCompiler<'_> {
+    /// A reference of the loop's own to `receiver`, a part of a local
+    /// such as a field. A box field of an instance kept in place is read
+    /// where it lies and the loop takes a second reference to that box:
+    /// the region names neither the local nor what it borrows from (see
+    /// `split_loops`), so nothing puts another box in the field while the
+    /// loop runs, and the loop's reference keeps the box alive even when
+    /// the local goes. A text is changed in place only through its one
+    /// reference (see `format_append_builder` in the runtime), so the
+    /// text the walk points into stays as it is. The runtime read of an
+    /// instance out of its layout gives a copy, which is the loop's.
+    fn hold_loop_receiver(&mut self, receiver: &str) -> std::result::Result<Val, String> {
+        let copy = self.declare_word_var();
+        let null = self.builder.iconst(types::I64, 0);
+        self.builder.def_var(copy, null);
+        let copies = std::mem::replace(&mut self.field_read_copies, vec![copy]);
+        let count = std::mem::take(&mut self.field_read_count);
+        let borrowing = std::mem::replace(&mut self.borrow_field_reads, true);
+        let loaded = self.load_place(receiver);
+        let borrowed = self.field_read_count > 0;
+        self.borrow_field_reads = borrowing;
+        self.field_read_count = count;
+        self.field_read_copies = copies;
+        let loaded = self.ensure_opaque(loaded?)?;
+        if !borrowed {
+            return Ok(self.transfer_opaque_arg(&loaded));
+        }
+        // The runtime path's copy, or null where the field's box was read
+        // in place.
+        let copied = self.builder.use_var(copy);
+        let retain_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        self.builder.append_block_param(join_block, types::I64);
+        self.builder
+            .brif(copied, join_block, &[copied], retain_block, &[]);
+        self.builder.switch_to_block(retain_block);
+        self.builder.seal_block(retain_block);
+        let retained = self.retain_opaque_handle(loaded.values[0]);
+        self.builder.jump(join_block, &[retained]);
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        Ok(self.builder.block_params(join_block)[0])
+    }
+
     /// Gives up the reference a loop held to its receiver in `kept`.
     pub(super) fn release_loop_receiver(&mut self, kept: Var) {
         let held = self.builder.use_var(kept);
