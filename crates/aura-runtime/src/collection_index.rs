@@ -1215,17 +1215,26 @@ impl<T> IndexedEntries<T> {
     /// Panics when no entry is in `slot`.
     #[inline(always)]
     pub fn at_slot(&self, slot: usize) -> &T {
-        // A small collection's entry is one bounds test away, so that read
+        // An eager collection's entry is a bounds test away, so that read
         // joins the lookup that found the slot; the rest stays out of line.
-        if let Storage::Small(entries) = &self.storage {
-            if let Some(entry) = entries.get(slot) {
-                return entry;
+        match &self.storage {
+            Storage::Small(entries) => {
+                if let Some(entry) = entries.get(slot) {
+                    return entry;
+                }
             }
+            Storage::Large(large) => {
+                if let Some(Some(entry)) = large.slots.get(slot) {
+                    return entry;
+                }
+            }
+            Storage::Lazy(_) | Storage::Union(_) => {}
         }
         self.at_other_slot(slot)
     }
 
-    /// [`Self::at_slot`] of any storage but a small collection's.
+    /// [`Self::at_slot`] of a tape's or a union's entries, or of a slot
+    /// that holds no entry.
     #[inline(never)]
     fn at_other_slot(&self, slot: usize) -> &T {
         if let Storage::Union(union) = &self.storage {
