@@ -20062,13 +20062,13 @@ pub extern "C-unwind" fn aura_direct_instance_get_field(
         let cloned = unsafe {
             with_value(value, |value| {
                 if let Value::EnumVariant(variant) = value {
-                    let index = direct_enum_projection_index(variant, &field)
+                    let index = direct_enum_projection_index(variant, field)
                         .unwrap_or_else(|message| runtime_error(message));
                     let payload = variant.payloads.get(index).expect("a checked index");
                     return try_clone_array_containing_value(&payload);
                 }
                 if let Value::Union(union) = value {
-                    if !direct_union_projection(union, &field) {
+                    if !direct_union_projection(union, field) {
                         runtime_error("union payload projection does not select the active member");
                     }
                     return try_clone_array_containing_value(&union.payload);
@@ -20083,7 +20083,7 @@ pub extern "C-unwind" fn aura_direct_instance_get_field(
                 // A field read out of a class's block is a copy already.
                 instance
                     .fields
-                    .get(&field)
+                    .get(field)
                     .map(|field| match field {
                         Cow::Borrowed(field) => try_clone_array_containing_value(field),
                         Cow::Owned(field) => Ok(field),

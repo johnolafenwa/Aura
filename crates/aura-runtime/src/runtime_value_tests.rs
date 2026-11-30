@@ -1554,7 +1554,10 @@ fn a_union_of_a_leaf_copies_without_visiting_its_payload() {
     let leaves = [
         super::optional_present(duration.clone(), Value::Duration(250_000_000)),
         super::optional_absent(duration),
-        super::optional_present(Type::named("str"), Value::String("ca.pem".to_string().into())),
+        super::optional_present(
+            Type::named("str"),
+            Value::String("ca.pem".to_string().into()),
+        ),
     ];
     for source in leaves {
         // A copy of a leaf takes no Array storage, so even a budget of
@@ -1582,10 +1585,9 @@ fn a_union_of_a_leaf_copies_without_visiting_its_payload() {
         Type::Named("Array".to_string(), vec![Type::named("int32")]),
         array,
     );
-    let error = super::with_array_allocation_budget(0, || {
-        super::try_clone_array_containing_value(&holder)
-    })
-    .expect_err("an Array payload is copied, not shared");
+    let error =
+        super::with_array_allocation_budget(0, || super::try_clone_array_containing_value(&holder))
+            .expect_err("an Array payload is copied, not shared");
     assert_eq!(error.code, "AU4005");
     let copy = super::try_clone_array_containing_value(&holder).unwrap();
     assert_eq!(copy, holder);

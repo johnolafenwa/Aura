@@ -2398,7 +2398,7 @@ fn a_variant_of_two_payload_boxes_keeps_its_block_in_itself() {
         assert_eq!(unsafe { value_ref(boxed) }, tree);
         let copy = tree.clone();
         assert_eq!(copy, tree);
-        let moved = vec![copy];
+        let moved = [copy];
         assert_eq!(moved[0], tree);
         unsafe { aura_direct_release_value(boxed) };
 
