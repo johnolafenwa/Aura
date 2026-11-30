@@ -28888,6 +28888,290 @@ fn a_scalar_list_extend_consumed_is_the_next_empty_list() {
     assert_eq!(result.expect("root task should complete"), Value::Unit);
 }
 
+/// The fields of a box header that do not depend on where its value's
+/// storage lies: a view into the box itself is given as its offset there,
+/// and one elsewhere as `usize::MAX`.
+fn placed_header(boxed: *mut OpaqueValue) -> impl std::fmt::Debug + PartialEq {
+    let h = unsafe { &*boxed };
+    let elements = h.list_elements.get();
+    let inside =
+        (boxed as usize..boxed as usize + std::mem::size_of::<OpaqueValue>()).contains(&elements);
+    (
+        if inside {
+            elements - boxed as usize
+        } else {
+            usize::MAX
+        },
+        h.list_len.get(),
+        h.list_access.load(Ordering::Relaxed),
+        h.list_capacity.load(Ordering::Relaxed),
+        h.array_holders.get(),
+        h.ref_count.load(Ordering::Relaxed),
+        h.shape_tag.load(Ordering::Relaxed),
+        h.shared_lock.load(Ordering::Relaxed).is_null(),
+        h.owner.get().is_null(),
+        unsafe { &*h.runtime_type_name.get() }
+            .as_ref()
+            .map(|name| name.as_bytes().to_vec()),
+    )
+}
+
+#[test]
+fn an_untracked_box_is_the_box_allocate_box_makes() {
+    let values = || {
+        vec![
+            (Value::String("short".into()), None),
+            (
+                Value::String("a text too long to lie inside its value".into()),
+                Some(super::RuntimeName::from("str")),
+            ),
+            (
+                Value::Vec(super::VecValue {
+                    element_type: super::SharedType::named("int64"),
+                    elements: crate::list_elements::ListElements::Int64(vec![1, 2, 3].into()),
+                    str_view: Default::default(),
+                }),
+                Some(super::RuntimeName::from("list[int64]")),
+            ),
+            (Value::Int(IntegerValue::from_i64(7)), None),
+            (Value::Unit, Some(super::RuntimeName::from("Unit"))),
+            (
+                Value::Vec(super::VecValue {
+                    element_type: super::SharedType::named("str"),
+                    elements: vec![Value::String("x".into())].into(),
+                    str_view: Default::default(),
+                }),
+                None,
+            ),
+        ]
+    };
+    for ((value, name), (copy, copy_name)) in values().into_iter().zip(values()) {
+        let made = super::untracked_boxed_value(value, name);
+        let general = super::allocate_box(OpaqueValue::new(copy, copy_name));
+        assert_eq!(placed_header(made), placed_header(general));
+        // A view outside the box shows the value's own storage.
+        for boxed in [made, general] {
+            let h = unsafe { &*boxed };
+            let (access, elements, len, _, holders) =
+                super::list_view_of(unsafe { &*h.value.get() });
+            if access != super::DirectListAccess::None as u32 {
+                assert_eq!(
+                    (elements, len, holders),
+                    (h.list_elements.get(), h.list_len.get(), 0)
+                );
+            }
+        }
+        assert_eq!(unsafe { value_ref(made) }, unsafe { value_ref(general) });
+        unsafe { super::release_untracked_value(made) };
+        unsafe { super::release_untracked_value(general) };
+    }
+    // An element's box is made the same way.
+    let made = super::element_boxed_value(Value::String("el".into()));
+    let general = super::allocate_box(OpaqueValue::new(Value::String("el".into()), None));
+    assert_eq!(placed_header(made), placed_header(general));
+    unsafe { super::release_untracked_value(made) };
+    unsafe { super::release_untracked_value(general) };
+}
+
+#[test]
+fn an_empty_tagged_list_is_the_box_the_general_path_makes() {
+    // Each new empty list, with and without room, against the box
+    // `boxed_value_with_type` makes of the same list and name, tagged and
+    // reserved as the entries did before they wrote the box themselves.
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let drop_spare = || {
+                super::SPARE_LIST.with(|spare| {
+                    let boxed = spare.0.replace(std::ptr::null_mut());
+                    if !boxed.is_null() {
+                        drop(unsafe { Box::from_raw(boxed) });
+                    }
+                })
+            };
+            let entries =
+                || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+            let elements = [
+                Type::named("int64"),
+                Type::named("float64"),
+                Type::named("float32"),
+                Type::named("bool"),
+                Type::named("int8"),
+                Type::named("int16"),
+                Type::named("int32"),
+                Type::named("uint8"),
+                Type::named("uint16"),
+                Type::named("uint32"),
+                Type::named("uint64"),
+                Type::named("str"),
+                Type::named("Point"),
+                Type::Named("list".to_string(), vec![Type::named("int64")]),
+                Type::Tuple(vec![Type::named("int64"), Type::named("str")]),
+            ];
+            for element in elements {
+                let name = super::canonical_runtime_type_name(&Type::Named(
+                    "list".to_string(),
+                    vec![element.clone()],
+                ));
+                for room in [None, Some(0), Some(3), Some(70)] {
+                    drop_spare();
+                    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+                    let made = match room {
+                        None => {
+                            super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len())
+                        }
+                        Some(room) => super::aura_direct_vec_empty_tagged_with_room(
+                            &cell,
+                            name.as_ptr(),
+                            name.len(),
+                            room,
+                        ),
+                    };
+                    let tag =
+                        unsafe { &*cell.load(Ordering::Acquire).cast::<super::RuntimeTypeTag>() };
+                    let general = super::boxed_value_with_type(
+                        Value::Vec(super::VecValue {
+                            element_type: tag.list_element.clone().expect("a list tag"),
+                            elements: super::empty_elements_for(&element),
+                            str_view: Default::default(),
+                        }),
+                        Some(tag.name.clone()),
+                    );
+                    let shape = std::ptr::from_ref(tag).cast_mut();
+                    unsafe { &*general }
+                        .shape_tag
+                        .store(shape, Ordering::Relaxed);
+                    if let Some(room) = room {
+                        super::with_vector_mut(general, |vector| {
+                            let _ = vector.elements.try_reserve(room);
+                        });
+                        unsafe { &*general }
+                            .shape_tag
+                            .store(shape, Ordering::Relaxed);
+                    }
+                    let (a, b) = unsafe { (&*made, &*general) };
+                    // Storage that was reserved lies apart in each, and the
+                    // view of each shows its own.
+                    let reserved = |_: &super::OpaqueValue| room.is_some_and(|room| room > 0);
+                    let header = |h: &super::OpaqueValue| {
+                        (
+                            if reserved(h) {
+                                1
+                            } else {
+                                h.list_elements.get()
+                            },
+                            h.list_len.get(),
+                            h.list_access.load(Ordering::Relaxed),
+                            h.list_capacity.load(Ordering::Relaxed),
+                            h.array_holders.get(),
+                            h.ref_count.load(Ordering::Relaxed),
+                            h.shape_tag.load(Ordering::Relaxed),
+                            h.shared_lock.load(Ordering::Relaxed),
+                            h.owner.get().is_null(),
+                        )
+                    };
+                    assert_eq!(header(a), header(b), "{name} {room:?}");
+                    let names = |h: &super::OpaqueValue| {
+                        unsafe { &*h.runtime_type_name.get() }
+                            .as_ref()
+                            .map(|name| name.as_bytes().to_vec())
+                    };
+                    assert_eq!(names(a), names(b), "{name}");
+                    match (unsafe { value_ref(made) }, unsafe { value_ref(general) }) {
+                        (Value::Vec(a), Value::Vec(b)) => {
+                            assert!(std::ptr::eq::<Type>(&*a.element_type, &*b.element_type));
+                            assert_eq!(a.elements.form(), b.elements.form(), "{name}");
+                            let (form, address, len, room_a) = a.elements.view();
+                            let view_b = b.elements.view();
+                            assert_eq!((form, len, room_a), (view_b.0, view_b.2, view_b.3));
+                            assert_eq!(address, unsafe { &*made }.list_elements.get());
+                            assert_eq!(view_b.1, unsafe { &*general }.list_elements.get());
+                            if !reserved(unsafe { &*made }) {
+                                assert_eq!(address, view_b.1, "{name} {room:?}");
+                            }
+                            assert!(a.str_view.is_empty());
+                        }
+                        other => panic!("expected two lists, found {other:?}"),
+                    }
+                    // Both are linked in the task's ledger, and free alike.
+                    let linked = entries();
+                    assert!(linked.contains(&(made as usize, 1)), "{name}");
+                    assert!(linked.contains(&(general as usize, 1)), "{name}");
+                    unsafe { super::aura_direct_release_value(made) };
+                    unsafe { super::aura_direct_release_value(general) };
+                    assert!(entries().is_empty(), "{name}");
+                }
+            }
+            drop_spare();
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn a_spare_list_taken_with_room_grows_only_past_its_own() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("int64")],
+            ));
+            let int64 = super::DirectScalarKind::Int64 as i64;
+            let spare_with = |count: i64| {
+                let list = super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+                for bits in 0..count {
+                    super::aura_direct_vec_push_scalar(list, bits, int64);
+                }
+                let room = list_view_capacity(list);
+                unsafe { super::aura_direct_release_last_owned_value(list) };
+                assert_eq!(super::SPARE_LIST.with(|spare| spare.0.get()), list);
+                (list, room)
+            };
+            let with_room = |room| {
+                super::aura_direct_vec_empty_tagged_with_room(
+                    &cell,
+                    name.as_ptr(),
+                    name.len(),
+                    room,
+                )
+            };
+            let tag = || cell.load(Ordering::Acquire).cast::<super::RuntimeTypeTag>();
+            // Room the spare has already: the spare as it was kept.
+            let (spare, room) = spare_with(6);
+            assert!(room >= 6);
+            let view = (list_view_len(spare), unsafe { &*spare }.list_elements.get());
+            let list = with_room(room);
+            assert_eq!(list, spare);
+            assert_eq!(list_view_capacity(list), room);
+            assert_eq!(
+                (list_view_len(list), unsafe { &*list }.list_elements.get()),
+                view
+            );
+            assert_eq!(unsafe { &*list }.shape_tag.load(Ordering::Relaxed), tag());
+            for bits in 0..room as i64 {
+                assert!(append_like_generated_code(
+                    list,
+                    bits,
+                    super::DirectListAccess::Int64
+                ));
+            }
+            assert_eq!(super::aura_direct_vec_len(list), room as i64);
+            unsafe { super::aura_direct_release_last_owned_value(list) };
+            // More room than the spare has: its storage grows.
+            let (spare, room) = spare_with(2);
+            let list = with_room(room + 50);
+            assert_eq!(list, spare);
+            assert!(list_view_capacity(list) >= room + 50);
+            assert_eq!(list_view_len(list), 0);
+            assert_eq!(unsafe { &*list }.shape_tag.load(Ordering::Relaxed), tag());
+            unsafe { super::aura_direct_release_last_owned_value(list) };
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
 #[test]
 fn a_list_made_with_room_takes_its_literal_in_place() {
     let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());

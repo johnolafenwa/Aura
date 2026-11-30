@@ -2571,7 +2571,34 @@ unsafe fn show_placed_view(header: &OpaqueValue) {
 /// `release_untracked_value`.
 #[inline]
 fn untracked_boxed_value(value: Value, runtime_type_name: Option<RuntimeName>) -> *mut OpaqueValue {
-    allocate_box(OpaqueValue::new(value, runtime_type_name))
+    placed_untracked_box(value, runtime_type_name)
+}
+
+/// The box [`allocate_box`] makes of [`OpaqueValue::new`] of `value` and
+/// `runtime_type_name`, written where it lies, as `boxed_value_with_type`
+/// writes a box: the header is written once, from the allocator's inline
+/// path, and the view is worked out once from the value where the box
+/// holds it. `show_placed_view` there sets what `OpaqueValue::new` and
+/// `follow_inline_block` together set: the view of the value, a `str`'s
+/// words and a variant's block where they lie in the box, and no room.
+/// It links no ledger.
+#[inline(always)]
+fn placed_untracked_box(value: Value, runtime_type_name: Option<RuntimeName>) -> *mut OpaqueValue {
+    let boxed = new_box_block();
+    // SAFETY: the block is new, sized and aligned for a box, and nothing
+    // else reads it yet.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            value,
+            runtime_type_name,
+            EMPTY_VALUE_VIEW,
+        ));
+        show_placed_view(&*boxed);
+    }
+    #[cfg(coverage)]
+    DIRECT_VALUE_LIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+    crate::runtime_value::representation_stats::note_opaque_box();
+    boxed
 }
 
 fn allocate_box(value: OpaqueValue) -> *mut OpaqueValue {
@@ -2648,13 +2675,12 @@ const LIST_ELEMENT_THREAD: usize = 0;
 /// A box for an element of a list in the `Boxes` form, which no ledger
 /// tracks (see [`ElementBox`]).
 fn element_boxed_value(value: Value) -> *mut OpaqueValue {
-    #[allow(unused_mut)]
-    let mut element = OpaqueValue::new(value, None);
+    let boxed = placed_untracked_box(value, None);
     #[cfg(all(debug_assertions, not(test)))]
-    {
-        element.owner_thread = LIST_ELEMENT_THREAD;
+    // SAFETY: the box is new and nothing else reads it yet.
+    unsafe {
+        (*boxed).owner_thread = LIST_ELEMENT_THREAD;
     }
-    let boxed = allocate_box(element);
     // A variant kept in its layout has the layout's type from the start,
     // so generated code that reads the element as that type tags nothing.
     // SAFETY: the box is new and nothing else reads it yet.
@@ -3244,6 +3270,11 @@ pub(crate) struct RuntimeTypeTag {
     /// For a list type, its element type, shared once so that each new
     /// list of the type takes a reference to it instead of a copy.
     pub(crate) list_element: Option<SharedType>,
+    /// For a list type, the form an empty list of it starts in, as
+    /// [`empty_elements_for`] its element type gives it, worked out once so
+    /// that making an empty list compares no type name. `Values` for any
+    /// other type.
+    pub(crate) empty_list_form: crate::list_elements::ListForm,
     /// For a `list`, `set`, or `dict` type, its type arguments, shared once
     /// so that retagging a collection takes references to them instead of
     /// copies.
@@ -3355,6 +3386,11 @@ fn shared_runtime_type_tag(bytes: &[u8]) -> Arc<RuntimeTypeTag> {
         }
         _ => None,
     };
+    let empty_list_form = list_element
+        .as_ref()
+        .map_or(crate::list_elements::ListForm::Values, |element| {
+            empty_elements_for(element).form()
+        });
     let collection_args = match &parsed {
         Type::Named(name, args)
             if matches!(
@@ -3375,6 +3411,7 @@ fn shared_runtime_type_tag(bytes: &[u8]) -> Arc<RuntimeTypeTag> {
         descriptor,
         tagged_enum_name,
         list_element,
+        empty_list_form,
         collection_args,
     });
     let mut registry = registry
@@ -10848,33 +10885,7 @@ pub extern "C-unwind" fn aura_direct_vec_empty_tagged(
     type_ptr: *const u8,
     type_len: usize,
 ) -> *mut OpaqueValue {
-    task_runtime_boundary(|| unsafe {
-        let Some(cell) = cell.as_ref() else {
-            runtime_error("direct runtime received a null type tag cell");
-        };
-        let tag = celled_runtime_type_tag(cell, slice::from_raw_parts(type_ptr, type_len));
-        if let Some(boxed) = take_spare_list(tag) {
-            return boxed;
-        }
-        let Some(element_type) = tag.list_element.clone() else {
-            runtime_error(format!("an empty list cannot take the type `{}`", tag.name));
-        };
-        let elements = empty_elements_for(&element_type);
-        let boxed = boxed_value_with_type(
-            Value::Vec(VecValue {
-                element_type,
-                elements,
-                str_view: Default::default(),
-            }),
-            Some(tag.name.clone()),
-        );
-        // The new list has the shape the tag records, as a tag through the
-        // same cell would leave it.
-        (*boxed)
-            .shape_tag
-            .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
-        boxed
-    })
+    task_runtime_boundary(|| unsafe { empty_tagged_list::<false>(cell, type_ptr, type_len, 0) })
 }
 
 /// [`aura_direct_vec_empty_tagged`] with storage for `room` elements, which
@@ -10888,17 +10899,101 @@ pub extern "C-unwind" fn aura_direct_vec_empty_tagged_with_room(
     type_len: usize,
     room: usize,
 ) -> *mut OpaqueValue {
-    let boxed = aura_direct_vec_empty_tagged(cell, type_ptr, type_len);
-    // SAFETY: the box is new and live.
-    let header = unsafe { &*boxed };
-    let shape = header.shape_tag.load(Ordering::Relaxed);
-    // Storage that cannot be had is left for the first append to ask for,
-    // which reports it. The write refreshes the view, which then offers
-    // the room, and forgets the shape, which the room keeps.
-    with_vector_mut(boxed, |vector| {
-        let _ = vector.elements.try_reserve(room);
-    });
-    header.shape_tag.store(shape, Ordering::Relaxed);
+    task_runtime_boundary(|| unsafe { empty_tagged_list::<true>(cell, type_ptr, type_len, room) })
+}
+
+/// The two entries above: an empty list of the list type the tag in
+/// `cell` names, with storage for `room` elements when `ROOM`.
+///
+/// The thread's spare list is taken first. Otherwise the box is written
+/// here, with the view and the fields `boxed_value_with_type` gives a new
+/// box of the same value and name, then the tag's shape: an empty list's
+/// form comes from the tag (`empty_list_form`, which is what
+/// `empty_elements_for` gives its element type), and its view is the
+/// form's access code and dangling address with no length and no holders,
+/// which is what `show_placed_view` reads from it. With room, the storage
+/// is reserved before the box holds the list, and the view and room are
+/// what the reserving write's `refresh_list_view` would leave.
+///
+/// # Safety
+///
+/// `type_ptr` and `type_len` name the bytes of the list type's tag.
+#[inline(always)]
+unsafe fn empty_tagged_list<const ROOM: bool>(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+    room: usize,
+) -> *mut OpaqueValue {
+    // SAFETY: generated code passes null or the address of a tag cell.
+    let Some(cell) = (unsafe { cell.as_ref() }) else {
+        runtime_error("direct runtime received a null type tag cell");
+    };
+    // SAFETY: the caller's contract.
+    let tag = celled_runtime_type_tag(cell, unsafe { slice::from_raw_parts(type_ptr, type_len) });
+    if let Some(boxed) = take_spare_list(tag) {
+        // SAFETY: the box is new and live.
+        let header = unsafe { &*boxed };
+        // A spare shows the room its unshared storage has (see
+        // `keep_spare_list`), so when that covers `room` the reserve would
+        // change nothing, and the view and shape stay as they are.
+        if ROOM && room > header.list_capacity.load(Ordering::Relaxed) as usize {
+            // Storage that cannot be had is left for the first append to
+            // ask for, which reports it. The write refreshes the view,
+            // which then offers the room, and forgets the shape, which the
+            // room keeps.
+            with_vector_mut(boxed, |vector| {
+                let _ = vector.elements.try_reserve(room);
+            });
+            header
+                .shape_tag
+                .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
+        }
+        return boxed;
+    }
+    let Some(element_type) = tag.list_element.clone() else {
+        runtime_error(format!("an empty list cannot take the type `{}`", tag.name));
+    };
+    debug_assert_eq!(
+        empty_elements_for(&element_type).form(),
+        tag.empty_list_form
+    );
+    let (mut elements, address) = ListElements::empty_in(tag.empty_list_form);
+    let view = if ROOM {
+        // Storage that cannot be had is left for the first append to ask
+        // for, which reports it.
+        let _ = elements.try_reserve(room);
+        let (form, elements, len, room) = elements.view();
+        let room = u32::try_from(room).unwrap_or(u32::MAX);
+        (form.access(), elements, len, room, 0)
+    } else {
+        (tag.empty_list_form.access(), address, 0, 0, 0)
+    };
+    let boxed = new_box_block();
+    // SAFETY: the block is new, sized and aligned for a box, and nothing
+    // else reads it yet. A list keeps its elements outside the value, so
+    // the view taken before the move holds where the box lies.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            Value::Vec(VecValue {
+                element_type,
+                elements,
+                str_view: Default::default(),
+            }),
+            Some(tag.name.clone()),
+            view,
+        ));
+        let header = &*boxed;
+        if ROOM {
+            header.list_capacity.store(view.3, Ordering::Relaxed);
+        }
+        // The new list has the shape the tag records, as a tag through the
+        // same cell would leave it.
+        header
+            .shape_tag
+            .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
+    }
+    link_new_box(boxed);
     boxed
 }
 
@@ -19555,21 +19650,44 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed(
         // SAFETY: the caller's contract.
         let layout =
             unsafe { registered_class_layout(cell) }.unwrap_or_else(|error| runtime_error(error));
-        let boxed = boxed_value(Value::Instance(InstanceValue {
-            class_name: layout.runtime_name(),
-            fields: InstanceFields::Typed(TypedFields::new(layout)),
-        }));
-        // The box takes its class's tag as tagging it would: the name, and
-        // the shape the tag records.
-        let tag = layout.type_tag();
-        // SAFETY: the box is new and nothing else reads it yet.
-        let header = unsafe { &*boxed };
-        unsafe { *header.runtime_type_name.get() = Some(tag.name.clone()) };
-        header
+        boxed_typed_instance(layout)
+    })
+}
+
+/// A new box of an instance of `layout`'s class with every field moved
+/// out, which takes its class's tag as tagging it would: the box
+/// `boxed_value` makes of that instance, with the tag's name and the shape
+/// the tag records stored after.
+///
+/// The box is written here, so the view is set without working it out
+/// from a value of any kind: `show_placed_view` of an instance kept in its
+/// class's layout sets the view's elements to the block's address, which
+/// lies on the heap and moves with no value, no length, no holders, and
+/// the layout's access code, which is never `None`.
+#[inline(always)]
+pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueValue {
+    let fields = TypedFields::new(layout);
+    let view = (layout.access(), fields.data() as usize, 0, 0, 0);
+    debug_assert_ne!(view.0, DirectListAccess::None as u32);
+    let tag = layout.type_tag();
+    let boxed = new_box_block();
+    // SAFETY: the block is new, sized and aligned for a box, and nothing
+    // else reads it yet.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            Value::Instance(InstanceValue {
+                class_name: layout.runtime_name(),
+                fields: InstanceFields::Typed(fields),
+            }),
+            Some(tag.name.clone()),
+            view,
+        ));
+        (*boxed)
             .shape_tag
             .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
-        boxed
-    })
+    }
+    link_new_box(boxed);
+    boxed
 }
 
 /// A new variant `variant` of the enum whose layout `cell` holds, with
@@ -19598,24 +19716,7 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed(
             runtime_error("direct runtime received an invalid enum variant index");
         };
         let index = variant as usize;
-        let build = || {
-            let payloads = TypedPayloads::new(layout, index);
-            let boxed = boxed_value_with_type(
-                Value::EnumVariant(EnumVariantValue {
-                    enum_name: layout.enum_name().clone(),
-                    variant_name: variant_name.clone(),
-                    payloads: VariantPayloads::Typed(payloads),
-                }),
-                Some(layout.runtime_type().clone()),
-            );
-            // The box already has the shape its type's tag records.
-            // SAFETY: `boxed_value_with_type` returns a live box.
-            let header = unsafe { &*boxed };
-            header
-                .shape_tag
-                .store(layout.shape_tag(), Ordering::Relaxed);
-            boxed
-        };
+        let build = || boxed_typed_variant(layout, index, variant_name);
         let shared = layout.unit_box(
             index,
             || {
@@ -19645,6 +19746,61 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed(
         }
         build()
     })
+}
+
+/// A new box of variant `index` (named `variant_name`) of `layout`'s enum,
+/// kept in the layout with every payload zero or null, with the type's
+/// shape: the box `boxed_value_with_type` makes of that variant and the
+/// layout's type name, with the layout's shape tag stored after.
+///
+/// The box is written here, so the view is set without working it out
+/// from a value of any kind: `show_placed_view` of a typed variant sets
+/// the view's elements to the block's address where the box holds the
+/// variant (inside the box for a variant that keeps its block in itself),
+/// the length to the variant's index, no holders, and the layout's access
+/// code, which is never `None`. These are the same reads of the same
+/// payloads here, taken after the write as there.
+#[inline(always)]
+pub(crate) fn boxed_typed_variant(
+    layout: &'static EnumLayout,
+    index: usize,
+    variant_name: &RuntimeName,
+) -> *mut OpaqueValue {
+    let payloads = TypedPayloads::new(layout, index);
+    let boxed = new_box_block();
+    // SAFETY: the block is new, sized and aligned for a box, and nothing
+    // else reads it yet.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            Value::EnumVariant(EnumVariantValue {
+                enum_name: layout.enum_name().clone(),
+                variant_name: variant_name.clone(),
+                payloads: VariantPayloads::Typed(payloads),
+            }),
+            Some(layout.runtime_type().clone()),
+            EMPTY_VALUE_VIEW,
+        ));
+        let header = &*boxed;
+        let Value::EnumVariant(EnumVariantValue {
+            payloads: VariantPayloads::Typed(typed),
+            ..
+        }) = &*header.value.get()
+        else {
+            unreachable!("the box holds the typed variant just written")
+        };
+        debug_assert_ne!(typed.layout().access(), DirectListAccess::None as u32);
+        header.list_elements.set(typed.data());
+        header.list_len.set(typed.variant());
+        header
+            .list_access
+            .store(typed.layout().access(), Ordering::Relaxed);
+        // The box already has the shape its type's tag records.
+        header
+            .shape_tag
+            .store(layout.shape_tag(), Ordering::Relaxed);
+    }
+    link_new_box(boxed);
+    boxed
 }
 
 /// As [`aura_direct_enum_new_typed`], for a variant that takes payloads,
@@ -19680,20 +19836,10 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed_boxes(
         if offsets.is_empty() || offsets.len() != count {
             runtime_error("direct runtime received the wrong number of payload boxes");
         }
-        let boxed = boxed_value_with_type(
-            Value::EnumVariant(EnumVariantValue {
-                enum_name: layout.enum_name().clone(),
-                variant_name: variant_name.clone(),
-                payloads: VariantPayloads::Typed(TypedPayloads::new(layout, index)),
-            }),
-            Some(layout.runtime_type().clone()),
-        );
-        // SAFETY: `boxed_value_with_type` returns a live box, which is new
+        let boxed = boxed_typed_variant(layout, index, variant_name);
+        // SAFETY: `boxed_typed_variant` returns a live box, which is new
         // and confined, so its view shows its block.
         let header = unsafe { &*boxed };
-        header
-            .shape_tag
-            .store(layout.shape_tag(), Ordering::Relaxed);
         let block = header.list_elements.get() as *mut u8;
         for (position, &offset) in offsets.iter().enumerate() {
             // SAFETY: the caller's contract.
