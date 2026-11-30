@@ -3516,6 +3516,49 @@ unsafe fn tag_list_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool
     true
 }
 
+/// Tags a confined dict with a `dict` tag, the way
+/// [`set_explicit_runtime_type_tag`] does, and returns whether it did: the
+/// dict takes the tag's shared key and value types where its own differ,
+/// and the tag's name. A dict shows no view, so a change refreshes it as a
+/// write does.
+#[inline(always)]
+unsafe fn tag_map_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    // Only a `dict` tag keeps two collection arguments.
+    let [key_type, value_type] = tag.collection_args.as_slice() else {
+        return false;
+    };
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if !value.shared_lock.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    let Value::Map(map) = (unsafe { &mut *value.value.get() }) else {
+        return false;
+    };
+    let mut changed = false;
+    if map.key_type != *key_type {
+        map.key_type = key_type.clone();
+        changed = true;
+    }
+    if map.value_type != *value_type {
+        map.value_type = value_type.clone();
+        changed = true;
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    if !stored.as_ref().is_some_and(|name| name.is_same(&tag.name)) {
+        *stored = Some(tag.name.clone());
+    }
+    if changed {
+        value.refresh_list_view();
+    }
+    true
+}
+
 /// Tags a confined value with a tag that records only a name, such as
 /// `json.Value`, the way [`set_explicit_runtime_type_tag`] does, and
 /// returns whether it did. A channel or a task keeps a copy of its name,
@@ -18117,6 +18160,7 @@ pub extern "C-unwind" fn aura_direct_tag_value_type_cell(
         };
         let tag = celled_runtime_type_tag(cell, slice::from_raw_parts(type_ptr, type_len));
         if !tag_list_in_place(value, tag)
+            && !tag_map_in_place(value, tag)
             && !tag_variant_in_place(value, tag)
             && !tag_name_in_place(value, tag)
         {

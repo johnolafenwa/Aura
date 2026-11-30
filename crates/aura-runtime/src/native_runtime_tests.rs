@@ -30913,6 +30913,111 @@ fn a_confined_value_through_a_cell_takes_a_name_only_tag_as_the_general_path_doe
 }
 
 #[test]
+fn a_confined_dict_through_a_cell_takes_the_types_the_general_path_gives() {
+    use crate::collection_index::DictEntries;
+    use crate::runtime_value::SharedType;
+    let text = "dict[str, Point]";
+    let tag = super::interned_runtime_type_tag(text.as_bytes());
+    let shared = tag.collection_args.clone();
+    let starts: [(SharedType, SharedType, bool); 5] = [
+        (
+            Type::named("Unknown").into(),
+            Type::named("Unknown").into(),
+            false,
+        ),
+        (shared[0].clone(), shared[1].clone(), false),
+        (
+            Type::named("str").into(),
+            Type::named("Point").into(),
+            false,
+        ),
+        (
+            Type::named("str").into(),
+            Type::named("int64").into(),
+            false,
+        ),
+        (
+            Type::named("Unknown").into(),
+            Type::named("Unknown").into(),
+            true,
+        ),
+    ];
+    for (key_type, value_type, shared_map) in starts {
+        let start = || {
+            let mut entries = DictEntries::new();
+            entries.insert(
+                Value::String("a".into()),
+                Value::Int(IntegerValue::from_i32(1)),
+            );
+            let boxed = boxed_value(Value::Map(MapValue {
+                key_type: key_type.clone(),
+                value_type: value_type.clone(),
+                entries,
+            }));
+            if shared_map {
+                unsafe { super::share_direct_value(boxed) };
+            }
+            boxed
+        };
+        let (celled, general) = (start(), start());
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        super::aura_direct_tag_value_type_cell(celled, &cell, text.as_ptr(), text.len());
+        super::aura_direct_tag_value_type(general, text.as_ptr(), text.len());
+        let types = |boxed: *mut OpaqueValue| match unsafe { &*(*boxed).value.get() } {
+            Value::Map(map) => (map.key_type.clone(), map.value_type.clone()),
+            other => panic!("expected a dict, found {other:?}"),
+        };
+        let ((celled_key, celled_value), (general_key, general_value)) =
+            (types(celled), types(general));
+        assert_eq!(
+            (&*celled_key, &*celled_value),
+            (&*general_key, &*general_value)
+        );
+        assert_eq!(*celled_key, Type::named("str"));
+        assert_eq!(*celled_value, Type::named("Point"));
+        assert_eq!(
+            unsafe { super::explicit_runtime_type_name(celled) }.as_deref(),
+            Some(text)
+        );
+        assert_eq!(
+            unsafe { super::explicit_runtime_type_name(general) }.as_deref(),
+            Some(text)
+        );
+        assert_eq!(unsafe { value_ref(celled) }, unsafe { value_ref(general) });
+        let view = |boxed: *mut OpaqueValue| {
+            let header = unsafe { &*boxed };
+            (
+                header.list_access.load(Ordering::Relaxed),
+                header.list_elements.get(),
+                header.list_len.get(),
+            )
+        };
+        assert_eq!(view(celled), view(general));
+        assert_eq!(
+            unsafe { &*celled }.shape_tag.load(Ordering::Relaxed),
+            cell.load(Ordering::Relaxed).cast()
+        );
+        unsafe {
+            release_value(celled);
+            release_value(general);
+        }
+    }
+    // A list or set tag leaves a dict to the general path.
+    let map = boxed_value(Value::Map(MapValue {
+        key_type: Type::named("str").into(),
+        value_type: Type::named("int64").into(),
+        entries: DictEntries::new(),
+    }));
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    super::aura_direct_tag_value_type_cell(map, &cell, b"set[str]".as_ptr(), 8);
+    assert_eq!(
+        unsafe { super::explicit_runtime_type_name(map) }.as_deref(),
+        Some("set[str]")
+    );
+    unsafe { release_value(map) };
+}
+
+#[test]
 fn a_confined_variant_through_a_cell_takes_the_names_the_general_path_gives() {
     let variant = |enum_name: &str| {
         boxed_value(Value::EnumVariant(EnumVariantValue {
