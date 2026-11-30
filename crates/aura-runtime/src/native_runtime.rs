@@ -3516,6 +3516,38 @@ unsafe fn tag_list_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool
     true
 }
 
+/// Tags a confined value with a tag that records only a name, such as
+/// `json.Value`, the way [`set_explicit_runtime_type_tag`] does, and
+/// returns whether it did. A channel or a task keeps a copy of its name,
+/// so it takes the general path.
+#[inline(always)]
+unsafe fn tag_name_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    if !tag.shape_free {
+        return false;
+    }
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if !value.shared_lock.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    if matches!(
+        unsafe { &*value.value.get() },
+        Value::Channel(_) | Value::Task(_)
+    ) {
+        return false;
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    if !stored.as_ref().is_some_and(|name| name.is_same(&tag.name)) {
+        *stored = Some(tag.name.clone());
+    }
+    true
+}
+
 /// Tags a confined variant of the tag's own generic enum, the way
 /// [`set_explicit_runtime_type_tag`] does, and returns whether it did. Such
 /// a variant takes the tag's name and the tag's enum name, which is what
@@ -18084,7 +18116,10 @@ pub extern "C-unwind" fn aura_direct_tag_value_type_cell(
             runtime_error("direct runtime received a null type tag cell");
         };
         let tag = celled_runtime_type_tag(cell, slice::from_raw_parts(type_ptr, type_len));
-        if !tag_list_in_place(value, tag) && !tag_variant_in_place(value, tag) {
+        if !tag_list_in_place(value, tag)
+            && !tag_variant_in_place(value, tag)
+            && !tag_name_in_place(value, tag)
+        {
             set_explicit_runtime_type_tag(value, tag);
         }
         // The value now has the shape the tag records. The cell keeps the

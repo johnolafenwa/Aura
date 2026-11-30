@@ -30847,6 +30847,72 @@ fn a_confined_list_of_the_tag_element_type_takes_only_the_tag_name() {
 }
 
 #[test]
+fn a_confined_value_through_a_cell_takes_a_name_only_tag_as_the_general_path_does() {
+    let text = "Queue";
+    let tag = super::interned_runtime_type_tag(text.as_bytes());
+    assert!(tag.shape_free);
+    let makes: [fn() -> Value; 4] = [
+        || Value::Int(IntegerValue::from_i32(7)),
+        || Value::String("seven".into()),
+        || {
+            Value::EnumVariant(EnumVariantValue {
+                enum_name: "Queue".into(),
+                variant_name: "Empty".into(),
+                payloads: Vec::new().into(),
+            })
+        },
+        || Value::Channel(ChannelValue::new()),
+    ];
+    for make in makes {
+        for (first, shared) in [
+            (None, false),
+            (Some("Other"), false),
+            (Some(text), false),
+            (None, true),
+        ] {
+            let start = || {
+                let boxed = boxed_value(make());
+                if let Some(first) = first {
+                    super::aura_direct_tag_value_type(boxed, first.as_ptr(), first.len());
+                }
+                if shared {
+                    unsafe { super::share_direct_value(boxed) };
+                }
+                boxed
+            };
+            let (celled, general) = (start(), start());
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            super::aura_direct_tag_value_type_cell(celled, &cell, text.as_ptr(), text.len());
+            super::aura_direct_tag_value_type(general, text.as_ptr(), text.len());
+            assert_eq!(
+                unsafe { super::explicit_runtime_type_name(celled) }.as_deref(),
+                Some(text)
+            );
+            assert_eq!(
+                unsafe { super::explicit_runtime_type_name(general) }.as_deref(),
+                Some(text)
+            );
+            let channel_name = |boxed: *mut OpaqueValue| match unsafe { value_ref(boxed) } {
+                Value::Channel(channel) => channel.runtime_type_name(),
+                _ => None,
+            };
+            assert_eq!(channel_name(celled), channel_name(general));
+            if channel_name(celled).is_none() {
+                assert_eq!(unsafe { value_ref(celled) }, unsafe { value_ref(general) });
+            }
+            assert_eq!(
+                unsafe { &*celled }.shape_tag.load(Ordering::Relaxed),
+                cell.load(Ordering::Relaxed).cast()
+            );
+            unsafe {
+                release_value(celled);
+                release_value(general);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_confined_variant_through_a_cell_takes_the_names_the_general_path_gives() {
     let variant = |enum_name: &str| {
         boxed_value(Value::EnumVariant(EnumVariantValue {
