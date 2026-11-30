@@ -1921,6 +1921,76 @@ fn a_released_variant_frees_its_payload_boxes_with_it() {
 }
 
 #[test]
+fn a_drained_variant_box_frees_only_its_block_when_it_owns_nothing_else() {
+    use crate::native_runtime::{
+        boxed_value_with_type, free_direct_value, free_drained_variant_box, OpaqueValue,
+    };
+    fn unit(enum_name: RuntimeName, variant_name: RuntimeName) -> Value {
+        Value::EnumVariant(EnumVariantValue {
+            enum_name,
+            variant_name,
+            payloads: Vec::<Value>::new().into(),
+        })
+    }
+    fn fixed() -> Value {
+        unit(
+            RuntimeName::from_static("Drained"),
+            RuntimeName::from_static("Leaf"),
+        )
+    }
+    // Outside a task no ledger links a box. Static names and no lock leave
+    // only the block, which the call frees.
+    assert!(unsafe { free_drained_variant_box(boxed_value(fixed())) });
+    assert!(unsafe {
+        free_drained_variant_box(boxed_value_with_type(
+            fixed(),
+            Some(RuntimeName::from_static("Drained")),
+        ))
+    });
+    // Anything that owns more is left for the general drop.
+    let keeps = |boxed: *mut OpaqueValue| {
+        assert!(!unsafe { free_drained_variant_box(boxed) });
+        unsafe { free_direct_value(boxed) };
+    };
+    keeps(boxed_value(int64(3)));
+    keeps(boxed_value(unit(
+        RuntimeName::from("Drained"),
+        RuntimeName::from_static("Leaf"),
+    )));
+    keeps(boxed_value(unit(
+        RuntimeName::from_static("Drained"),
+        RuntimeName::from("Leaf"),
+    )));
+    keeps(boxed_value_with_type(
+        fixed(),
+        Some(RuntimeName::from("Drained")),
+    ));
+    let shared = boxed_value(fixed());
+    unsafe { share_direct_value(shared) };
+    keeps(shared);
+    // A box a task's ledger still links leaves the ledger as it is freed.
+    in_task(|| {
+        let linked = boxed_value(fixed());
+        assert!(!unsafe { free_drained_variant_box(linked) });
+        unsafe { free_direct_value(linked) };
+    });
+    // A tree of variants built in a layout is freed this way, node by node.
+    in_task(|| {
+        let prefix = "Drained";
+        let layout = layout(prefix, FIRST_TEST_ACCESS + 96);
+        let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+        unsafe { celled_enum_layout(cell, descriptor(prefix).as_bytes(), layout.access()) }
+            .expect("registered");
+        let mut tree = unsafe { aura_direct_enum_new_typed(cell, 0) };
+        for _ in 0..1000 {
+            let leaf = unsafe { aura_direct_enum_new_typed(cell, 1) };
+            tree = unsafe { aura_direct_enum_new_typed_boxes(cell, 3, [tree, leaf].as_ptr(), 2) };
+        }
+        unsafe { aura_direct_release_last_owned_variant(tree) };
+    });
+}
+
+#[test]
 fn a_payload_box_another_reference_holds_goes_in_as_a_copy_with_its_type() {
     in_task(|| {
         let prefix = "SharedIn";

@@ -16340,7 +16340,7 @@ pub extern "C-unwind" fn aura_direct_map_index_int64(
     line: i64,
     column: i64,
 ) -> i64 {
-    map_index_scalar(map, key, line, column, unbox_int64_of)
+    map_index_scalar(map, key, line, column, lookup_word_of)
 }
 
 /// `map[key]` for a dict of integer values narrower than 64 bits.
@@ -19057,6 +19057,93 @@ pub extern "C-unwind" fn aura_direct_union_inject(
     })
 }
 
+/// [`aura_direct_union_inject`] through the module's tag cell for the
+/// union's type, which keeps the decoded tag after the first injection,
+/// so an injection costs no lookup of the type by its text.
+///
+/// # Safety
+///
+/// `cell` is the module's tag cell for the type `type_ptr` and `type_len`
+/// name, and `payload` a box the caller hands over.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_union_inject_cell(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+    member_index: usize,
+    payload: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let tag = unsafe { union_injection_tag(cell, type_ptr, type_len, member_index) };
+        // Immediate owned calls pass a registered handle, as for
+        // `aura_direct_union_inject`.
+        let payload = unsafe { consume_owned_value(payload) };
+        inject_with_tag(tag, member_index, payload)
+    })
+}
+
+/// [`aura_direct_union_inject_cell`] of a unit member, such as `None`: the
+/// union holds `Unit`, so no box of it is made and taken apart first.
+///
+/// # Safety
+///
+/// As for [`aura_direct_union_inject_cell`], with no payload.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_union_inject_unit_cell(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+    member_index: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let tag = unsafe { union_injection_tag(cell, type_ptr, type_len, member_index) };
+        inject_with_tag(tag, member_index, Value::Unit)
+    })
+}
+
+/// The tag of the union type a cell keeps, checked as
+/// [`aura_direct_union_inject`] checks the type it looks up.
+///
+/// # Safety
+///
+/// `cell` is null or a tag cell, and `type_ptr` and `type_len` name a
+/// literal.
+unsafe fn union_injection_tag<'a>(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+    member_index: usize,
+) -> &'a RuntimeTypeTag {
+    // SAFETY: the caller's contract; the module's cells live as long as
+    // the program.
+    let Some(cell) = (unsafe { cell.as_ref() }) else {
+        runtime_error("direct runtime received a null type tag cell");
+    };
+    // SAFETY: the caller's contract.
+    let tag = celled_runtime_type_tag(cell, unsafe { slice::from_raw_parts(type_ptr, type_len) });
+    if !tag.descriptor {
+        runtime_error("invalid union injection type");
+    }
+    let Type::Union(union) = &*tag.parsed else {
+        runtime_error("union injection requires a union type");
+    };
+    if member_index >= union.members.len() {
+        runtime_error("union injection member index is out of range");
+    }
+    tag
+}
+
+/// The box of `payload` injected as member `member_index` of the union
+/// `tag` names.
+fn inject_with_tag(tag: &RuntimeTypeTag, member_index: usize, payload: Value) -> *mut OpaqueValue {
+    let injected =
+        crate::union_runtime::inject_shared_union_member(&tag.parsed, member_index, payload)
+            .unwrap_or_else(|message| runtime_error(message));
+    boxed_value_with_type(injected, Some(tag.name.clone()))
+}
+
 /// Gives the result of an erased generic call the type its call site
 /// expects, through a cell as in `aura_direct_tag_value_type_cell`. The
 /// erased body built a union over its type parameters (`T | int64`), and a
@@ -19689,7 +19776,7 @@ unsafe fn free_typed_variant(value: *mut OpaqueValue) {
         }) = unsafe { &mut *(*value).value.get() }
         {
             let first = pending.len();
-            payloads.release_boxes(|boxed| {
+            let drained = payloads.release_boxes(|boxed| {
                 // SAFETY: the variant's block held a reference to the box.
                 let header = unsafe { &*boxed };
                 if release_ref_count(&header.ref_count)
@@ -19700,11 +19787,59 @@ unsafe fn free_typed_variant(value: *mut OpaqueValue) {
             });
             // The first payload's box is freed first, with all it holds.
             pending[first..].reverse();
+            // SAFETY: the count reached zero, and a drained variant holds
+            // no payload.
+            if drained && unsafe { free_drained_variant_box(value) } {
+                next = pending.pop();
+                continue;
+            }
         }
         // SAFETY: the caller's contract, or the count reached zero above.
         unsafe { free_direct_value(value) };
         next = pending.pop();
     }
+}
+
+/// Frees the box of a variant whose payloads were all released, without
+/// the general drop of a box, and returns whether it did. The variant's
+/// payloads hold nothing once released (see `TypedPayloads::release_boxes`),
+/// so when its names and the box's type name are static text, no ledger
+/// links the box and it has no lock, nothing but the block is left to
+/// free. Any other box is left for [`free_direct_value`].
+///
+/// # Safety
+///
+/// The last reference to `value` is gone, and the box holds a variant
+/// whose payloads `release_boxes` released.
+#[inline(always)]
+unsafe fn free_drained_variant_box(value: *mut OpaqueValue) -> bool {
+    // SAFETY: the caller's contract: nothing else reads the box.
+    let header = unsafe { &*value };
+    if !header.owner.get().is_null() || !header.shared_lock.load(Ordering::Relaxed).is_null() {
+        return false;
+    }
+    // SAFETY: as above.
+    let (held, named) = unsafe { (&*header.value.get(), &*header.runtime_type_name.get()) };
+    let Value::EnumVariant(variant) = held else {
+        return false;
+    };
+    if !(variant.enum_name.is_static()
+        && variant.variant_name.is_static()
+        && named.as_ref().is_none_or(RuntimeName::is_static))
+    {
+        return false;
+    }
+    crate::runtime_value::representation_stats::note_box_freed();
+    #[cfg(coverage)]
+    {
+        let previous = DIRECT_VALUE_LIVE_COUNT.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous > 0, "direct runtime live-value counter underflow");
+    }
+    // SAFETY: the block came from the global allocator with a box's layout,
+    // and no field owns anything: static names, released payloads, no lock
+    // and no ledger link.
+    unsafe { free_box_block(value) };
+    true
 }
 
 /// The frozen box of variant `variant`, which takes no payloads, of the
@@ -22052,6 +22187,112 @@ pub extern "C-unwind" fn aura_direct_channel_recv_with_registered_producers_item
             &channel,
             &current_cancellation(),
         )),
+        other => runtime_error(format!(
+            "expected `Queue`, found `{}`",
+            value_type_name(other)
+        )),
+    })
+}
+
+/// A receive's `int64` item, written to `out`, and whether one came: 1
+/// for an item, 0 for any other outcome, which leaves `out` zero.
+/// Generated code calls the `_item_word` helpers for a receive slot of a
+/// `Queue[int64]`, so the item is never boxed.
+///
+/// # Safety
+///
+/// `out` points to writable storage for one aligned `i64`.
+unsafe fn received_item_word(result: RecvValueResult, out: *mut i64) -> i64 {
+    let found = match &result {
+        RecvValueResult::Value(value) => Some(value),
+        RecvValueResult::Closed | RecvValueResult::TimedOut | RecvValueResult::Cancelled => None,
+    };
+    // SAFETY: the caller's contract.
+    unsafe { map_lookup_word(found, out) }
+}
+
+/// [`aura_direct_channel_recv_item`] for a `Queue[int64]` receive slot
+/// that keeps the item as its word (see [`received_item_word`]).
+///
+/// # Safety
+///
+/// `out` points to writable storage for one aligned `i64`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_recv_item_word(
+    channel: *mut OpaqueValue,
+    out: *mut i64,
+) -> i64 {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
+        // SAFETY: the caller's contract.
+        Value::Channel(channel) => unsafe {
+            received_item_word(
+                direct_timer_result_or_trap(
+                    channel.recv_result_with_cancellation(None, Some(&current_cancellation())),
+                ),
+                out,
+            )
+        },
+        other => runtime_error(format!(
+            "expected `Queue`, found `{}`",
+            value_type_name(other)
+        )),
+    })
+}
+
+/// [`aura_direct_channel_recv_in_task_group_item`] for a `Queue[int64]`
+/// receive slot that keeps the item as its word.
+///
+/// # Safety
+///
+/// `out` points to writable storage for one aligned `i64`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_recv_in_task_group_item_word(
+    channel: *mut OpaqueValue,
+    task_group: *mut OpaqueValue,
+    out: *mut i64,
+) -> i64 {
+    task_runtime_boundary(|| {
+        let channel_value = unsafe { queue_value_ref(channel) };
+        let task_group_value = unsafe { value_ref(task_group) };
+        match (channel_value, task_group_value) {
+            // SAFETY: the caller's contract.
+            (Value::Channel(channel), Value::TaskGroup(group)) => unsafe {
+                received_item_word(
+                    recv_for_task_group_iteration(&channel, &current_cancellation(), &group),
+                    out,
+                )
+            },
+            (Value::Channel(_), other) => runtime_error(format!(
+                "expected `TaskGroup`, found `{}`",
+                value_type_name(other)
+            )),
+            (other, _) => runtime_error(format!(
+                "expected `Queue`, found `{}`",
+                value_type_name(other)
+            )),
+        }
+    })
+}
+
+/// [`aura_direct_channel_recv_with_registered_producers_item`] for a
+/// `Queue[int64]` receive slot that keeps the item as its word.
+///
+/// # Safety
+///
+/// `out` points to writable storage for one aligned `i64`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_recv_with_registered_producers_item_word(
+    channel: *mut OpaqueValue,
+    out: *mut i64,
+) -> i64 {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
+        // SAFETY: the caller's contract.
+        Value::Channel(channel) => unsafe {
+            received_item_word(
+                recv_for_registered_producers_iteration(&channel, &current_cancellation()),
+                out,
+            )
+        },
         other => runtime_error(format!(
             "expected `Queue`, found `{}`",
             value_type_name(other)

@@ -1,0 +1,63 @@
+# A receive of an `int64` matched only on `Item` keeps the item as its word
+# and whether one came, with no box. A zero item is still an item, a closed
+# or cancelled queue still yields none, and a `str` queue keeps its boxes.
+
+
+def produce(out: Queue[int64], n: int64):
+    for i in range(n):
+        _ = out.put(i - 2)
+    out.close()
+
+
+def double(jobs: Queue[int64], results: Queue[int64]):
+    for job in jobs:
+        _ = results.put(job * 2)
+    results.close()
+
+
+def main():
+    mut seen = 0
+    mut zeros = 0
+    mut total = 0
+    with TaskGroup() as group:
+        values = Queue[int64](capacity=2)
+        group.start_soon(produce, values, 5)
+        for value in values:
+            seen += 1
+            total += value
+            if value == 0:
+                zeros += 1
+    print(f"seen={seen} zeros={zeros} total={total}")
+
+    with TaskGroup() as group:
+        jobs = Queue[int64](capacity=2)
+        results = Queue[int64](capacity=2)
+        group.start_soon(double, jobs, results)
+        for i in range(4):
+            _ = jobs.put(9223372036854775807 // 4 - i)
+        jobs.close()
+        mut doubled = 0
+        for _ in range(5):
+            match results.get():
+                case QueueReceive.Item(value):
+                    doubled = doubled % 1000000007 + value % 1000000007
+                case _:
+                    print("results closed")
+        print(f"doubled={doubled}")
+
+    edge = Queue[int64]()
+    _ = edge.put(0)
+    _ = edge.put(-9223372036854775807 - 1)
+    edge.close()
+    for _ in range(3):
+        match edge.get():
+            case QueueReceive.Item(value):
+                print(f"item {value}")
+            case _:
+                print("none")
+
+    texts = Queue[str]()
+    _ = texts.put("boxed")
+    texts.close()
+    for text in texts:
+        print(text.to_upper())

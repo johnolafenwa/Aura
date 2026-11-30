@@ -1893,7 +1893,7 @@ impl RuntimeName {
     }
 
     #[inline]
-    fn is_static(&self) -> bool {
+    pub(crate) fn is_static(&self) -> bool {
         self.0.get() & RUNTIME_NAME_STATIC != 0
     }
 

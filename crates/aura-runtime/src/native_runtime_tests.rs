@@ -13031,6 +13031,34 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "queue-recv-registered-producers-item-type" => {
                 super::aura_direct_channel_recv_with_registered_producers_item(bool_value(true));
             }
+            "queue-recv-item-word-type" => unsafe {
+                super::aura_direct_channel_recv_item_word(bool_value(true), &mut 0);
+            },
+            "queue-recv-in-task-group-item-word-queue-type" => unsafe {
+                super::aura_direct_channel_recv_in_task_group_item_word(
+                    bool_value(true),
+                    super::aura_direct_task_group_new(),
+                    &mut 0,
+                );
+            },
+            "queue-recv-in-task-group-item-word-group-type" => unsafe {
+                super::aura_direct_channel_recv_in_task_group_item_word(
+                    super::aura_direct_channel_new(std::ptr::null_mut()),
+                    bool_value(true),
+                    &mut 0,
+                );
+            },
+            "queue-recv-registered-producers-item-word-type" => unsafe {
+                super::aura_direct_channel_recv_with_registered_producers_item_word(
+                    bool_value(true),
+                    &mut 0,
+                );
+            },
+            "queue-recv-item-word-not-int" => unsafe {
+                let channel = super::aura_direct_channel_new(std::ptr::null_mut());
+                super::aura_direct_channel_send_discarded(channel, bool_value(true));
+                super::aura_direct_channel_recv_item_word(channel, &mut 0);
+            },
             "queue-receive-payload-malformed" => {
                 super::aura_direct_lookup_payload(boxed_value(Value::EnumVariant(
                     EnumVariantValue {
@@ -13498,6 +13526,30 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
                     string_value("text"),
                 ));
                 super::aura_direct_map_index_f64(map, string_value("name"), 2, 7);
+            }
+            "map-index-int64-type" => {
+                let map = super::aura_direct_map_empty();
+                expect_lookup_missing(super::aura_direct_map_set_in_place(
+                    map,
+                    string_value("name"),
+                    string_value("text"),
+                ));
+                super::aura_direct_map_index_int64(map, string_value("name"), 2, 7);
+            }
+            "map-index-int64-wide" => {
+                let map = super::aura_direct_map_empty();
+                expect_lookup_missing(super::aura_direct_map_set_in_place(
+                    map,
+                    string_value("name"),
+                    boxed_value(Value::Int(
+                        IntegerValue::from_typed_unsigned(
+                            u128::from(u64::MAX),
+                            IntegerKind::Uint64,
+                        )
+                        .expect("a uint64"),
+                    )),
+                ));
+                super::aura_direct_map_index_int64(map, string_value("name"), 2, 7);
             }
             "vec-extend-type" => {
                 super::aura_direct_vec_extend_in_place(
@@ -14619,6 +14671,26 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "expected `Queue`, found `bool`",
         ),
         (
+            "queue-recv-item-word-type",
+            "expected `Queue`, found `bool`",
+        ),
+        (
+            "queue-recv-in-task-group-item-word-queue-type",
+            "expected `Queue`, found `bool`",
+        ),
+        (
+            "queue-recv-in-task-group-item-word-group-type",
+            "expected `TaskGroup`, found `bool`",
+        ),
+        (
+            "queue-recv-registered-producers-item-word-type",
+            "expected `Queue`, found `bool`",
+        ),
+        (
+            "queue-recv-item-word-not-int",
+            "direct backend expected `int64`, found `bool`",
+        ),
+        (
             "queue-receive-payload-malformed",
             "direct runtime received a malformed `QueueReceive`",
         ),
@@ -14886,6 +14958,14 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         (
             "map-index-scalar-type",
             "direct backend expected `float64`, found `str`",
+        ),
+        (
+            "map-index-int64-type",
+            "direct backend expected `int64`, found `str`",
+        ),
+        (
+            "map-index-int64-wide",
+            "integer value `18446744073709551615` does not fit in `int64`",
         ),
         (
             "vec-extend-type",
@@ -23347,6 +23427,66 @@ fn coverage_native_runtime_dynamic_json_and_process_stdio_errors_stay_structured
 }
 
 #[test]
+fn queue_item_word_helpers_write_the_item_or_say_none_came() {
+    let channel = super::aura_direct_channel_new(std::ptr::null_mut());
+    let group = super::aura_direct_task_group_new();
+    let mut out = -1_i64;
+    super::aura_direct_channel_send_discarded_i64(channel, i64::MIN);
+    super::aura_direct_channel_send_discarded_i64(channel, 0);
+    super::aura_direct_channel_send_discarded(channel, int_value(7));
+    assert_eq!(
+        unsafe { super::aura_direct_channel_recv_item_word(channel, &mut out) },
+        1
+    );
+    assert_eq!(out, i64::MIN);
+    // A zero item is told from no item by the result, not the word.
+    out = -1;
+    assert_eq!(
+        unsafe {
+            super::aura_direct_channel_recv_in_task_group_item_word(channel, group, &mut out)
+        },
+        1
+    );
+    assert_eq!(out, 0);
+    assert_eq!(
+        unsafe {
+            super::aura_direct_channel_recv_with_registered_producers_item_word(channel, &mut out)
+        },
+        1
+    );
+    assert_eq!(out, 7);
+    expect_unit(super::aura_direct_channel_close(channel));
+    for receive in [
+        |channel, _, out| unsafe { super::aura_direct_channel_recv_item_word(channel, out) },
+        |channel, group, out| unsafe {
+            super::aura_direct_channel_recv_in_task_group_item_word(channel, group, out)
+        },
+        |channel, _, out| unsafe {
+            super::aura_direct_channel_recv_with_registered_producers_item_word(channel, out)
+        },
+    ] as [fn(*mut OpaqueValue, *mut OpaqueValue, *mut i64) -> i64; 3]
+    {
+        out = -1;
+        assert_eq!(receive(channel, group, &mut out), 0);
+        assert_eq!(out, 0);
+    }
+
+    let cancelled_channel = super::aura_direct_channel_new(std::ptr::null_mut());
+    let cancelled_group = super::aura_direct_task_group_new();
+    unsafe { release_value(super::aura_direct_task_group_cancel(cancelled_group)) };
+    assert_eq!(
+        unsafe {
+            super::aura_direct_channel_recv_in_task_group_item_word(
+                cancelled_channel,
+                cancelled_group,
+                &mut out,
+            )
+        },
+        0
+    );
+}
+
+#[test]
 fn queue_item_helpers_return_the_item_box_or_null_and_discarded_sends_build_no_result() {
     unsafe fn take_int(value: *mut OpaqueValue) -> i128 {
         match unsafe { take_value(value) } {
@@ -23930,6 +24070,111 @@ fn direct_none_test_recognizes_unit_and_unions_holding_none() {
         release_value(none);
         release_value(some);
         release_value(plain);
+    }
+}
+
+#[test]
+fn union_injections_through_a_tag_cell_build_the_same_union() {
+    let target = coverage_union(vec![Type::named("int64"), Type::Unit]);
+    let int_index = coverage_union_member_index(&target, &Type::named("int64"));
+    let none_index = coverage_union_member_index(&target, &Type::Unit);
+    let union_name = super::canonical_runtime_type_name(&Type::Union(Box::new(target.clone())));
+    let cell: &'static std::sync::atomic::AtomicPtr<std::ffi::c_void> = Box::leak(Box::default());
+    // The first injection fills the cell; the later ones read it.
+    for round in 0..2 {
+        let payload = int_value(40 + round);
+        let injected = unsafe {
+            super::aura_direct_union_inject_cell(
+                cell,
+                union_name.as_ptr(),
+                union_name.len(),
+                int_index,
+                payload,
+            )
+        };
+        assert!(!cell.load(Ordering::Acquire).is_null());
+        assert_eq!(coverage_union_payload(injected), coverage_int(40 + round));
+        let expected = boxed_value(coverage_union_value(
+            &target,
+            int_index,
+            coverage_int(40 + round),
+        ));
+        assert_eq!(unsafe { value_ref(injected) }, unsafe {
+            value_ref(expected)
+        });
+        unsafe {
+            release_value(injected);
+            release_value(expected);
+        }
+        let none = unsafe {
+            super::aura_direct_union_inject_unit_cell(
+                cell,
+                union_name.as_ptr(),
+                union_name.len(),
+                none_index,
+            )
+        };
+        assert_eq!(coverage_union_payload(none), Value::Unit);
+        assert_eq!(
+            super::aura_direct_union_tag_test(
+                none,
+                union_name.as_ptr(),
+                union_name.len(),
+                none_index
+            ),
+            1
+        );
+        unsafe { release_value(none) };
+    }
+
+    let scalar_name = super::canonical_runtime_type_name(&Type::named("int64"));
+    type Case = (&'static str, Box<dyn FnOnce() + Send>);
+    let fresh =
+        || -> &'static std::sync::atomic::AtomicPtr<std::ffi::c_void> { Box::leak(Box::default()) };
+    let cases: Vec<Case> = vec![
+        (
+            "direct runtime received a null type tag cell",
+            Box::new(|| unsafe {
+                super::aura_direct_union_inject_unit_cell(std::ptr::null(), b"x".as_ptr(), 1, 0);
+            }),
+        ),
+        (
+            "invalid union injection type",
+            Box::new(move || unsafe {
+                super::aura_direct_union_inject_cell(
+                    fresh(),
+                    b"bogus".as_ptr(),
+                    5,
+                    0,
+                    int_value(1),
+                );
+            }),
+        ),
+        (
+            "union injection requires a union type",
+            Box::new(move || unsafe {
+                super::aura_direct_union_inject_unit_cell(
+                    fresh(),
+                    scalar_name.as_ptr(),
+                    scalar_name.len(),
+                    0,
+                );
+            }),
+        ),
+        (
+            "union injection member index is out of range",
+            Box::new(move || unsafe {
+                super::aura_direct_union_inject_unit_cell(
+                    fresh(),
+                    union_name.as_ptr(),
+                    union_name.len(),
+                    9,
+                );
+            }),
+        ),
+    ];
+    for (expected, work) in cases {
+        assert_eq!(capture_unscoped_error_message(work), expected);
     }
 }
 

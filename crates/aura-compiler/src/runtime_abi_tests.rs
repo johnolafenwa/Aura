@@ -225,6 +225,9 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
                     | RuntimeFn::ChannelRecvItem
                     | RuntimeFn::ChannelRecvInTaskGroupItem
                     | RuntimeFn::ChannelRecvWithRegisteredProducersItem
+                    | RuntimeFn::ChannelRecvItemWord
+                    | RuntimeFn::ChannelRecvInTaskGroupItemWord
+                    | RuntimeFn::ChannelRecvWithRegisteredProducersItemWord
             )
     }) {
         assert!(covered.contains(&helper), "{helper:?} has no runtime op");

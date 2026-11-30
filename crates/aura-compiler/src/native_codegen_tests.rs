@@ -16326,11 +16326,13 @@ fn direct_queue_receives_and_discarded_puts_build_no_variant() {
     let mir = lower_source_to_mir(QUEUE_SLOT_SOURCE).expect("the queue program should lower");
     let object = emit_host_object(&mir).expect("the queue program should compile directly");
     let referenced = exact_referenced_symbols(&object);
-    // A discarded put of an `int64` passes the integer, with no box.
+    // A discarded put of an `int64` passes the integer, with no box, and
+    // an `int64` item arrives as its word (a `str` item keeps its box: see
+    // `direct_queue_receives_of_text_keep_the_item_box`).
     for required in [
         "aura_direct_channel_send_discarded_i64",
-        "aura_direct_channel_recv_item",
-        "aura_direct_channel_recv_in_task_group_item",
+        "aura_direct_channel_recv_item_word",
+        "aura_direct_channel_recv_in_task_group_item_word",
     ] {
         assert!(
             referenced.contains(required),
@@ -16341,6 +16343,8 @@ fn direct_queue_receives_and_discarded_puts_build_no_variant() {
         "aura_direct_channel_send",
         "aura_direct_channel_recv",
         "aura_direct_channel_recv_in_task_group",
+        "aura_direct_channel_recv_item",
+        "aura_direct_channel_recv_in_task_group_item",
         "aura_direct_variant_matches",
         "aura_direct_variant_take_payload",
         "aura_direct_lookup_payload",
@@ -16350,6 +16354,96 @@ fn direct_queue_receives_and_discarded_puts_build_no_variant() {
             "queue slots must not reference `{forbidden}`: {referenced:?}"
         );
     }
+}
+
+#[test]
+fn direct_queue_receives_of_text_keep_the_item_box() {
+    // A `str` item owns its text, so it stays the box the queue handed
+    // over; only an `int64` item travels as its word.
+    let source = QUEUE_SLOT_SOURCE
+        .replace("Queue[int64]", "Queue[str]")
+        .replace("jobs.put(i)", "jobs.put(f\"{i}\")")
+        .replace("total += job", "total += job.len()")
+        .replace("others.put(3)", "others.put(\"abc\")")
+        .replace("total += value", "total += value.len()");
+    let mir = lower_source_to_mir(&source).expect("the text queue program should lower");
+    let main = mir
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .expect("main");
+    let (slots, words) = super::lookups::lookup_slots(main);
+    assert_eq!(slots.len(), 3, "{slots:?}");
+    assert!(words.is_empty(), "{words:?}");
+    let object = emit_host_object(&mir).expect("the text queue program should compile directly");
+    let referenced = exact_referenced_symbols(&object);
+    for required in [
+        "aura_direct_channel_recv_item",
+        "aura_direct_channel_recv_in_task_group_item",
+    ] {
+        assert!(referenced.contains(required), "{required}: {referenced:?}");
+    }
+    for forbidden in [
+        "aura_direct_channel_recv_item_word",
+        "aura_direct_channel_recv_in_task_group_item_word",
+    ] {
+        assert!(
+            !referenced.contains(forbidden),
+            "{forbidden}: {referenced:?}"
+        );
+    }
+}
+
+#[test]
+fn direct_queue_receives_of_int64_are_word_slots() {
+    let mir = lower_source_to_mir(QUEUE_SLOT_SOURCE).expect("the queue program should lower");
+    let main = mir
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .expect("main");
+    let (slots, words) = super::lookups::lookup_slots(main);
+    // Both receives keep their word; the discarded `put` keeps nothing.
+    assert_eq!(slots.len(), 3, "{slots:?}");
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!(words.is_subset(&slots));
+    // A worker's `for` loop over a queue its producers registered with
+    // receives into a word too.
+    let source = r#"
+def worker(jobs: Queue[int64], results: Queue[int64]):
+    for job in jobs:
+        _ = results.put(job * 2)
+
+
+def main() -> int32:
+    mut total = 0
+    with TaskGroup() as group:
+        jobs = Queue[int64](capacity=4)
+        results = Queue[int64](capacity=4)
+        group.start_soon(worker, jobs, results)
+        for i in range(3):
+            _ = jobs.put(i)
+        jobs.close()
+        for _ in range(3):
+            match results.get():
+                case QueueReceive.Item(value):
+                    total += value
+                case _:
+                    pass
+    print(total)
+    return 0
+"#;
+    let mir = lower_source_to_mir(source).expect("the worker program should lower");
+    let object = emit_host_object(&mir).expect("the worker program should compile directly");
+    let referenced = exact_referenced_symbols(&object);
+    assert!(
+        referenced.contains("aura_direct_channel_recv_with_registered_producers_item_word"),
+        "{referenced:?}"
+    );
+    assert!(
+        !referenced.contains("aura_direct_channel_recv_with_registered_producers_item"),
+        "{referenced:?}"
+    );
 }
 
 #[test]
@@ -20668,4 +20762,42 @@ fn a_str_payload_is_copied_from_the_words_its_box_shows() {
             );
         }
     }
+}
+
+#[test]
+fn a_boxed_inline_union_injects_through_its_tag_cell_and_none_takes_no_box() {
+    let source = r#"
+def pick(flag: bool, value: int64) -> int64 | None:
+    if flag:
+        return value
+    return None
+
+
+def main() -> int32:
+    mut kept: list[int64 | None] = []
+    for i in range(4):
+        kept.append(pick(i % 2 == 0, i))
+    mut total = 0
+    for item in kept:
+        match item:
+            case int64 as number:
+                total += number
+            case None:
+                total += 100
+    print(total)
+    return 0
+"#;
+    let mir = lower_source_to_mir(source).expect("the union list program should lower");
+    let object = emit_host_object(&mir).expect("the union list program should compile directly");
+    let referenced = exact_referenced_symbols(&object);
+    for required in [
+        "aura_direct_union_inject_cell",
+        "aura_direct_union_inject_unit_cell",
+    ] {
+        assert!(referenced.contains(required), "{required}: {referenced:?}");
+    }
+    assert!(
+        !referenced.contains("aura_direct_union_inject"),
+        "{referenced:?}"
+    );
 }

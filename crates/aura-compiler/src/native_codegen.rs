@@ -4450,6 +4450,21 @@ fn receive_item_function(op: RuntimeOp) -> Option<RuntimeFn> {
     }
 }
 
+/// The helper that receives an `int64` item into a word slot: it writes
+/// the item to the slot and says whether one came.
+fn receive_word_function(op: RuntimeOp) -> Option<RuntimeFn> {
+    match op {
+        RuntimeOp::Queue(QueueOp::Get) => Some(RuntimeFn::ChannelRecvItemWord),
+        RuntimeOp::Queue(QueueOp::GetInTaskGroup) => {
+            Some(RuntimeFn::ChannelRecvInTaskGroupItemWord)
+        }
+        RuntimeOp::Queue(QueueOp::GetWithRegisteredProducers) => {
+            Some(RuntimeFn::ChannelRecvWithRegisteredProducersItemWord)
+        }
+        _ => None,
+    }
+}
+
 /// Whether an op's result is its receiver's payload, which the helper
 /// returns boxed whatever its type: `Queue.get_or` and `Task.result_or`.
 fn runtime_op_returns_boxed_payload(op: RuntimeOp) -> bool {
@@ -17582,6 +17597,9 @@ impl<'a> FunctionCompiler<'a> {
         let union_type = union.union_type.clone();
         let encoded = crate::native_runtime::canonical_runtime_type_name(&union_type);
         let (ptr, len) = self.string_constant(encoded.as_bytes())?;
+        // The module's cell for the union's type keeps its decoded tag, so
+        // only the first injection looks the type up.
+        let cell = self.tag_cell(&encoded)?;
         let result_ty = DirectType::Opaque(union_type.clone());
         let source = ValueRef {
             values: words.to_vec(),
@@ -17602,6 +17620,20 @@ impl<'a> FunctionCompiler<'a> {
                 // boxed member moves into the boxed value.
                 let handle = matches!(member.ty, DirectType::Opaque(_));
                 let borrowed_handle = !owned && handle;
+                if member.ty == DirectType::Scalar(ScalarKind::Unit) {
+                    // `None` and other unit members inject with no box: the
+                    // runtime makes the union around a `Unit` payload.
+                    let tag = codegen.builder.iconst(types::I64, index as i64);
+                    let call = codegen.builder.call(
+                        codegen.runtime[RuntimeFn::UnionInjectUnitCell],
+                        &[cell, ptr, len, tag],
+                    );
+                    codegen.shaped_boxes.insert(call.results[0]);
+                    return Ok(ValueRef {
+                        values: call.results,
+                        ty: DirectType::Opaque(union_type.clone()),
+                    });
+                }
                 // Boxing an inline callable retains its captures for the
                 // box. A moved union gives its own reference up here.
                 let owned_callable_words = (owned && matches!(member.ty, DirectType::Callable(_)))
@@ -17622,10 +17654,17 @@ impl<'a> FunctionCompiler<'a> {
                     )
                 } else {
                     codegen.mark_temporary_opaque_owned(&payload);
-                    (
-                        codegen.runtime[RuntimeFn::UnionInject],
-                        codegen.transfer_owned_opaque_value(&payload),
-                    )
+                    let tag = codegen.builder.iconst(types::I64, index as i64);
+                    let transferred = codegen.transfer_owned_opaque_value(&payload);
+                    let call = codegen.builder.call(
+                        codegen.runtime[RuntimeFn::UnionInjectCell],
+                        &[cell, ptr, len, tag, transferred],
+                    );
+                    codegen.shaped_boxes.insert(call.results[0]);
+                    return Ok(ValueRef {
+                        values: call.results,
+                        ty: DirectType::Opaque(union_type.clone()),
+                    });
                 };
                 let tag = codegen.builder.iconst(types::I64, index as i64);
                 let call = codegen.builder.call(inject, &[ptr, len, tag, transferred]);
@@ -18129,6 +18168,20 @@ impl<'a> FunctionCompiler<'a> {
         target: &str,
         value: &Rvalue,
     ) -> std::result::Result<Option<ValueRef>, String> {
+        // A word slot's payload is its word, whether the slot is read or
+        // moved out (as a `for` loop over a queue moves its item): the slot
+        // holds no box to release.
+        if let Rvalue::VariantPayload {
+            scrutinee: Operand::Place(place) | Operand::MovePlace(place),
+            ..
+        } = value
+        {
+            if self.type_of_place(target)? == DirectType::Scalar(ScalarKind::Int64) {
+                if let Some(value) = self.map_lookup_word(place) {
+                    return Ok(Some(value));
+                }
+            }
+        }
         let Rvalue::VariantPayload {
             scrutinee: scrutinee @ Operand::Place(place),
             index,
@@ -18138,11 +18191,6 @@ impl<'a> FunctionCompiler<'a> {
             return Ok(None);
         };
         let target_ty = self.type_of_place(target)?;
-        if target_ty == DirectType::Scalar(ScalarKind::Int64) {
-            if let Some(value) = self.map_lookup_word(place) {
-                return Ok(Some(value));
-            }
-        }
         let lent = self.lent_places.contains(place.as_str());
         if self.recovery_slots.contains_key(place.as_str())
             || self.result_slots.contains_key(place.as_str())
@@ -18272,6 +18320,9 @@ impl<'a> FunctionCompiler<'a> {
             }
             if lookups::is_int64_parse(value) {
                 return self.compile_parse_word(value, address);
+            }
+            if lookups::is_queue_receive(value) {
+                return self.compile_dict_word_lookup(target, value, address);
             }
             return self.compile_map_word_lookup(value, address);
         }
@@ -20313,6 +20364,14 @@ impl<'a> FunctionCompiler<'a> {
             });
         }
         self.push_runtime_call_words(call, &mut words);
+        // A word slot asks for the received `int64` itself.
+        if let Some(found) = receive_word_function(op)
+            .filter(|_| self.lookup_payload == Some(false))
+            .and_then(|word| self.dict_lookup_words(word, &words))
+        {
+            self.lookup_payload = Some(true);
+            return Ok(found);
+        }
         if let Some(item) = receive_item_function(op).filter(|_| self.lookup_payload == Some(false))
         {
             // A receive slot holds the item's box, or null. A discarded
