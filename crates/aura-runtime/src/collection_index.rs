@@ -1213,8 +1213,21 @@ impl<T> IndexedEntries<T> {
     /// # Panics
     ///
     /// Panics when no entry is in `slot`.
-    #[inline]
+    #[inline(always)]
     pub fn at_slot(&self, slot: usize) -> &T {
+        // A small collection's entry is one bounds test away, so that read
+        // joins the lookup that found the slot; the rest stays out of line.
+        if let Storage::Small(entries) = &self.storage {
+            if let Some(entry) = entries.get(slot) {
+                return entry;
+            }
+        }
+        self.at_other_slot(slot)
+    }
+
+    /// [`Self::at_slot`] of any storage but a small collection's.
+    #[inline(never)]
+    fn at_other_slot(&self, slot: usize) -> &T {
         if let Storage::Union(union) = &self.storage {
             return union.slot(slot).expect("a probed union slot is live");
         }
