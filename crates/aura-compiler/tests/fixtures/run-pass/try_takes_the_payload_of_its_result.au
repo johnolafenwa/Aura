@@ -118,9 +118,13 @@ def try_row(kind: int64) -> Row:
             return Row(name=message.clone(), cells=[])
 
 
+# The optional zone keeps a stamp out of a result's words (a result of a
+# class of numbers only travels as the class's words), so its results are
+# boxes.
 class Stamp:
     seconds: int64
     offset: int64
+    zone: int64 | None = None
 
     def shifted(self, by: int64) -> Result[Stamp, str]:
         if by > 100:
