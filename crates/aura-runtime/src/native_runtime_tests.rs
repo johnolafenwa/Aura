@@ -28888,6 +28888,91 @@ fn a_scalar_list_extend_consumed_is_the_next_empty_list() {
     assert_eq!(result.expect("root task should complete"), Value::Unit);
 }
 
+/// The fields of a box header that do not depend on where its value's
+/// storage lies: a view into the box itself is given as its offset there,
+/// and one elsewhere as `usize::MAX`.
+fn placed_header(boxed: *mut OpaqueValue) -> impl std::fmt::Debug + PartialEq {
+    let h = unsafe { &*boxed };
+    let elements = h.list_elements.get();
+    let inside =
+        (boxed as usize..boxed as usize + std::mem::size_of::<OpaqueValue>()).contains(&elements);
+    (
+        if inside {
+            elements - boxed as usize
+        } else {
+            usize::MAX
+        },
+        h.list_len.get(),
+        h.list_access.load(Ordering::Relaxed),
+        h.list_capacity.load(Ordering::Relaxed),
+        h.array_holders.get(),
+        h.ref_count.load(Ordering::Relaxed),
+        h.shape_tag.load(Ordering::Relaxed),
+        h.shared_lock.load(Ordering::Relaxed).is_null(),
+        h.owner.get().is_null(),
+        unsafe { &*h.runtime_type_name.get() }
+            .as_ref()
+            .map(|name| name.as_bytes().to_vec()),
+    )
+}
+
+#[test]
+fn an_untracked_box_is_the_box_allocate_box_makes() {
+    let values = || {
+        vec![
+            (Value::String("short".into()), None),
+            (
+                Value::String("a text too long to lie inside its value".into()),
+                Some(super::RuntimeName::from("str")),
+            ),
+            (
+                Value::Vec(super::VecValue {
+                    element_type: super::SharedType::named("int64"),
+                    elements: crate::list_elements::ListElements::Int64(vec![1, 2, 3].into()),
+                    str_view: Default::default(),
+                }),
+                Some(super::RuntimeName::from("list[int64]")),
+            ),
+            (Value::Int(IntegerValue::from_i64(7)), None),
+            (Value::Unit, Some(super::RuntimeName::from("Unit"))),
+            (
+                Value::Vec(super::VecValue {
+                    element_type: super::SharedType::named("str"),
+                    elements: vec![Value::String("x".into())].into(),
+                    str_view: Default::default(),
+                }),
+                None,
+            ),
+        ]
+    };
+    for ((value, name), (copy, copy_name)) in values().into_iter().zip(values()) {
+        let made = super::untracked_boxed_value(value, name);
+        let general = super::allocate_box(OpaqueValue::new(copy, copy_name));
+        assert_eq!(placed_header(made), placed_header(general));
+        // A view outside the box shows the value's own storage.
+        for boxed in [made, general] {
+            let h = unsafe { &*boxed };
+            let (access, elements, len, _, holders) =
+                super::list_view_of(unsafe { &*h.value.get() });
+            if access != super::DirectListAccess::None as u32 {
+                assert_eq!(
+                    (elements, len, holders),
+                    (h.list_elements.get(), h.list_len.get(), 0)
+                );
+            }
+        }
+        assert_eq!(unsafe { value_ref(made) }, unsafe { value_ref(general) });
+        unsafe { super::release_untracked_value(made) };
+        unsafe { super::release_untracked_value(general) };
+    }
+    // An element's box is made the same way.
+    let made = super::element_boxed_value(Value::String("el".into()));
+    let general = super::allocate_box(OpaqueValue::new(Value::String("el".into()), None));
+    assert_eq!(placed_header(made), placed_header(general));
+    unsafe { super::release_untracked_value(made) };
+    unsafe { super::release_untracked_value(general) };
+}
+
 #[test]
 fn an_empty_tagged_list_is_the_box_the_general_path_makes() {
     // Each new empty list, with and without room, against the box

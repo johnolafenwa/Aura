@@ -1943,6 +1943,44 @@ fn a_typed_variant_box_is_the_box_the_general_path_makes() {
             unsafe { aura_direct_release_value(general) };
             assert!(linked().is_empty());
         }
+        // An untracked box of a variant that keeps its block in itself
+        // shows the block where the box holds it, as one made the old way.
+        for index in 0..4 {
+            let variant = || {
+                Value::EnumVariant(EnumVariantValue {
+                    enum_name: layout.enum_name().clone(),
+                    variant_name: layout.variant_name(index).expect("a variant").clone(),
+                    payloads: VariantPayloads::Typed(TypedPayloads::new(layout, index)),
+                })
+            };
+            let made = crate::native_runtime::untracked_boxed_value(variant(), None);
+            let general = crate::native_runtime::allocate_box(OpaqueValue::new(variant(), None));
+            let view = |boxed: *mut OpaqueValue| {
+                let h = unsafe { &*boxed };
+                let (inline, data, variant) = match unsafe { &*h.value.get() } {
+                    Value::EnumVariant(EnumVariantValue {
+                        payloads: VariantPayloads::Typed(typed),
+                        ..
+                    }) => (typed.is_inline(), typed.data(), typed.variant()),
+                    other => panic!("expected a typed variant, found {other:?}"),
+                };
+                assert_eq!(h.list_elements.get(), data);
+                (
+                    if inline {
+                        data - boxed as usize
+                    } else {
+                        usize::from(data != 0)
+                    },
+                    variant,
+                    h.list_len.get(),
+                    h.list_access.load(Ordering::Relaxed),
+                    h.owner.get().is_null(),
+                )
+            };
+            assert_eq!(view(made), view(general), "variant {index}");
+            unsafe { release_untracked_value(made) };
+            unsafe { release_untracked_value(general) };
+        }
     });
 }
 

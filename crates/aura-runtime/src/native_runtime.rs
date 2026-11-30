@@ -2571,7 +2571,34 @@ unsafe fn show_placed_view(header: &OpaqueValue) {
 /// `release_untracked_value`.
 #[inline]
 fn untracked_boxed_value(value: Value, runtime_type_name: Option<RuntimeName>) -> *mut OpaqueValue {
-    allocate_box(OpaqueValue::new(value, runtime_type_name))
+    placed_untracked_box(value, runtime_type_name)
+}
+
+/// The box [`allocate_box`] makes of [`OpaqueValue::new`] of `value` and
+/// `runtime_type_name`, written where it lies, as `boxed_value_with_type`
+/// writes a box: the header is written once, from the allocator's inline
+/// path, and the view is worked out once from the value where the box
+/// holds it. `show_placed_view` there sets what `OpaqueValue::new` and
+/// `follow_inline_block` together set: the view of the value, a `str`'s
+/// words and a variant's block where they lie in the box, and no room.
+/// It links no ledger.
+#[inline(always)]
+fn placed_untracked_box(value: Value, runtime_type_name: Option<RuntimeName>) -> *mut OpaqueValue {
+    let boxed = new_box_block();
+    // SAFETY: the block is new, sized and aligned for a box, and nothing
+    // else reads it yet.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            value,
+            runtime_type_name,
+            EMPTY_VALUE_VIEW,
+        ));
+        show_placed_view(&*boxed);
+    }
+    #[cfg(coverage)]
+    DIRECT_VALUE_LIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+    crate::runtime_value::representation_stats::note_opaque_box();
+    boxed
 }
 
 fn allocate_box(value: OpaqueValue) -> *mut OpaqueValue {
@@ -2648,13 +2675,12 @@ const LIST_ELEMENT_THREAD: usize = 0;
 /// A box for an element of a list in the `Boxes` form, which no ledger
 /// tracks (see [`ElementBox`]).
 fn element_boxed_value(value: Value) -> *mut OpaqueValue {
-    #[allow(unused_mut)]
-    let mut element = OpaqueValue::new(value, None);
+    let boxed = placed_untracked_box(value, None);
     #[cfg(all(debug_assertions, not(test)))]
-    {
-        element.owner_thread = LIST_ELEMENT_THREAD;
+    // SAFETY: the box is new and nothing else reads it yet.
+    unsafe {
+        (*boxed).owner_thread = LIST_ELEMENT_THREAD;
     }
-    let boxed = allocate_box(element);
     // A variant kept in its layout has the layout's type from the start,
     // so generated code that reads the element as that type tags nothing.
     // SAFETY: the box is new and nothing else reads it yet.
