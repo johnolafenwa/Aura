@@ -1051,7 +1051,7 @@ fn method_region(
 
 /// The strongly connected components of the graph of `nodes`, with the
 /// edges of `successors` between them, in Tarjan's order.
-fn strongly_connected<'f, T>(
+pub(super) fn strongly_connected<'f, T>(
     nodes: &HashMap<&'f str, T>,
     successors: &HashMap<&'f str, Vec<&'f str>>,
 ) -> Vec<HashSet<&'f str>> {
