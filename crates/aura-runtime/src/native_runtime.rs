@@ -8864,7 +8864,9 @@ pub extern "C-unwind" fn aura_direct_format_value(
 /// parts append in place instead of through one concatenation per part.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_format_begin(ptr: *const u8, len: usize) -> *mut OpaqueValue {
-    task_runtime_boundary(|| boxed_value(Value::String(literal_str(ptr, len).into())))
+    // The literal is checked in the copy the text keeps, so its bytes are
+    // read once.
+    task_runtime_boundary(|| boxed_str_value(Value::String(literal_text(ptr, len))))
 }
 
 /// Starts an f-string that appends to `text`, a `str` box the caller owns

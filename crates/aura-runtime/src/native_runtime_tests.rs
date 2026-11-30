@@ -31298,6 +31298,35 @@ fn a_fused_format_start_with_nothing_after_keeps_a_short_text_in_place() {
 }
 
 #[test]
+fn a_format_start_takes_its_literal_checked_in_the_text_copy() {
+    for len in 0..=crate::text::INLINE_CAPACITY + 3 {
+        for literal in ["a".repeat(len), "\u{e9}".repeat(len / 2)] {
+            let builder = super::aura_direct_format_begin(literal.as_ptr(), literal.len());
+            let (elements, view_len) =
+                unsafe { ((*builder).list_elements.get(), (*builder).list_len.get()) };
+            assert_eq!(view_len, literal.len());
+            assert_ne!(elements, 0);
+            super::aura_direct_format_push_str(builder, b"!".as_ptr(), 1);
+            match unsafe { take_value(builder) } {
+                Value::String(text) => {
+                    assert_eq!(text, format!("{literal}!"));
+                    assert_eq!(text.is_ascii(), literal.is_ascii());
+                }
+                other => panic!("expected a string, found {other:?}"),
+            }
+        }
+    }
+    // Bytes that are not UTF-8, short or long, are refused as before.
+    let long: &'static [u8] = &[0xc3; 40];
+    for bytes in [&[0xff_u8][..], &[b'a', 0xc3][..], long] {
+        let message = capture_direct_boundary_error_message(move || {
+            super::aura_direct_format_begin(bytes.as_ptr(), bytes.len());
+        });
+        assert_eq!(message, "aura direct runtime received invalid UTF-8 bytes");
+    }
+}
+
+#[test]
 fn a_fused_format_start_whose_hint_nearly_fits_starts_in_the_text_value() {
     let room = crate::text::INLINE_CAPACITY;
     let slack = super::FORMAT_INLINE_SLACK;
