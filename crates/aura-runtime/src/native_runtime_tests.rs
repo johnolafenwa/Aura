@@ -24099,7 +24099,9 @@ fn union_injections_through_a_tag_cell_build_the_same_union() {
             int_index,
             coverage_int(40 + round),
         ));
-        assert_eq!(unsafe { value_ref(injected) }, unsafe { value_ref(expected) });
+        assert_eq!(unsafe { value_ref(injected) }, unsafe {
+            value_ref(expected)
+        });
         unsafe {
             release_value(injected);
             release_value(expected);
@@ -24127,7 +24129,8 @@ fn union_injections_through_a_tag_cell_build_the_same_union() {
 
     let scalar_name = super::canonical_runtime_type_name(&Type::named("int64"));
     type Case = (&'static str, Box<dyn FnOnce() + Send>);
-    let fresh = || -> &'static std::sync::atomic::AtomicPtr<std::ffi::c_void> { Box::leak(Box::default()) };
+    let fresh =
+        || -> &'static std::sync::atomic::AtomicPtr<std::ffi::c_void> { Box::leak(Box::default()) };
     let cases: Vec<Case> = vec![
         (
             "direct runtime received a null type tag cell",
@@ -24138,7 +24141,13 @@ fn union_injections_through_a_tag_cell_build_the_same_union() {
         (
             "invalid union injection type",
             Box::new(move || unsafe {
-                super::aura_direct_union_inject_cell(fresh(), b"bogus".as_ptr(), 5, 0, int_value(1));
+                super::aura_direct_union_inject_cell(
+                    fresh(),
+                    b"bogus".as_ptr(),
+                    5,
+                    0,
+                    int_value(1),
+                );
             }),
         ),
         (
