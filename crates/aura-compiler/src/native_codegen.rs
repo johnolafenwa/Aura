@@ -2247,6 +2247,8 @@ impl<'a> NativeCodegen<'a> {
             cleanup_registration_vars.insert(place.clone(), registration_variable);
         }
 
+        // A call that passes its safepoints fewer times than the count
+        // starts from never yields, so it keeps no count.
         let safepoint_fuel = if self.safepoints_enabled
             && function.blocks.iter().any(|block| {
                 reachable_blocks.contains(&block.label)
@@ -2254,7 +2256,9 @@ impl<'a> NativeCodegen<'a> {
                         .instructions
                         .iter()
                         .any(|instruction| matches!(instruction, Instruction::Safepoint))
-            }) {
+            })
+            && !bounded_safepoints::safepoints_never_yield(function, NATIVE_LOOP_SAFEPOINT_INTERVAL)
+        {
             let variable = Var(variable_index as u32);
             variable_index += 1;
             builder.declare_var(variable, types::I64);
@@ -26775,6 +26779,8 @@ mod classes;
 
 #[path = "native_codegen_bounded_indexes.rs"]
 mod bounded_indexes;
+#[path = "native_codegen_bounded_safepoints.rs"]
+mod bounded_safepoints;
 #[path = "native_codegen_element_loans.rs"]
 mod element_loans;
 #[path = "native_codegen_elements.rs"]

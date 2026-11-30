@@ -434,6 +434,121 @@ pub(crate) fn sink_list_releases_past_element_reads(function: &mut MirFunction) 
     }
 }
 
+/// Reads a `str` field in place for the one comparison that reads the copy
+/// a `Member` read makes of it. Within one block,
+///
+/// ```text
+/// %c = Member(%o, field)
+/// Release %o            (when there is one)
+/// %r = %c <cmp> other
+/// Release %c
+/// ```
+///
+/// becomes `%r = %o.field <cmp> other` followed by the `Release %o`. The
+/// copy `%c` is named nowhere else in the function, and `other` and `%r`
+/// do not name `%o`, so the object is unchanged and alive from the read to
+/// the comparison, which only reads its operands and keeps neither. The
+/// object is released one instruction later, after the comparison instead
+/// of before it, with nothing between that could see the difference.
+pub(crate) fn compare_members_in_place(function: &mut MirFunction) {
+    use crate::mir::instruction_place_mentions;
+    let root = |place: &str| place.split(['.', '[']).next().unwrap_or(place).to_string();
+    let is_text = |name: &str| {
+        function
+            .local_types
+            .iter()
+            .any(|local| local.name == name && local.ty == Type::named("str"))
+    };
+    let mut mentions = HashMap::<String, usize>::new();
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            let mut places = Vec::new();
+            instruction_place_mentions(instruction, &mut places);
+            if let Instruction::Assign { target, .. } = instruction {
+                places.push(target);
+            }
+            for place in places.into_iter().map(root).collect::<BTreeSet<_>>() {
+                *mentions.entry(place).or_default() += 1;
+            }
+        }
+        for place in crate::mir::terminator_place_mentions(&block.terminator) {
+            *mentions.entry(root(place)).or_default() += 1;
+        }
+    }
+    let mut removed = BTreeSet::new();
+    for block in &mut function.blocks {
+        let mut index = 0;
+        while index < block.instructions.len() {
+            let Instruction::Assign {
+                target: copy,
+                value:
+                    Rvalue::Member {
+                        object: Operand::Place(object),
+                        field,
+                    },
+            } = &block.instructions[index]
+            else {
+                index += 1;
+                continue;
+            };
+            let (copy, object, field) = (copy.clone(), object.clone(), field.clone());
+            // The definition, the comparison, and the release.
+            if !copy.starts_with("%t")
+                || object.contains(['.', '['])
+                || !is_text(&copy)
+                || mentions.get(&copy) != Some(&3)
+            {
+                index += 1;
+                continue;
+            }
+            let released = matches!(
+                block.instructions.get(index + 1),
+                Some(Instruction::Release { place }) if *place == object
+            );
+            let compare = index + 1 + usize::from(released);
+            let names_object = |instruction: &Instruction| {
+                let mut places = Vec::new();
+                instruction_place_mentions(instruction, &mut places);
+                if let Instruction::Assign { target, .. } = instruction {
+                    places.push(target);
+                }
+                places.iter().any(|place| root(place) == object)
+            };
+            let fits = block.instructions.get(compare).is_some_and(|instruction| {
+                !names_object(instruction) && compares(instruction, &copy)
+            }) && matches!(
+                block.instructions.get(compare + 1),
+                Some(Instruction::Release { place }) if *place == copy
+            );
+            if !fits {
+                index += 1;
+                continue;
+            }
+            let read = format!("{object}.{field}");
+            replace_comparison_operand(&mut block.instructions[compare], &copy, &read);
+            // The comparison, then the object's release, in place of the
+            // read, the release, the comparison, and the copy's release.
+            let comparison = block.instructions[compare].clone();
+            let release = released.then(|| block.instructions[index + 1].clone());
+            block.instructions.splice(
+                index..compare + 2,
+                std::iter::once(comparison).chain(release),
+            );
+            removed.insert(copy);
+            index += 1;
+        }
+    }
+    function
+        .local_types
+        .retain(|local| !removed.contains(&local.name));
+}
+
+/// Whether `instruction` is a comparison with `copy` as an operand.
+fn compares(instruction: &Instruction, copy: &str) -> bool {
+    let mut probe = instruction.clone();
+    replace_comparison_operand(&mut probe, copy, copy)
+}
+
 /// How many times each place root is read, plus one for each definition by
 /// an `Assign` or a second `ReadLoan`, so a count of 1 for a `ReadLoan`
 /// target means one definition and exactly one read.

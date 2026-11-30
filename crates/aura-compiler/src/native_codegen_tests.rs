@@ -2096,6 +2096,29 @@ fn a_literal_strip_keeps_its_optional_text_in_words() {
 }
 
 #[test]
+fn a_walk_over_a_field_holds_the_field_s_box_instead_of_a_copy() {
+    let source = include_str!("../tests/fixtures/run-pass/loops_over_parts_walk_the_text.au");
+    let mir = lower_source_to_mir(source).expect("walks lower");
+    let object = emit_unoptimized_object(&mir).expect("walks emit");
+    let calls = |name: &str, callee: &str| {
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|symbol| symbol.ends_with(callee))
+    };
+    // A walk over a box field of an instance kept in place takes a
+    // reference to the field's box where it lies, and copies no text.
+    for name in ["aura_fn_of_page", "aura_fn_pages", "aura_fn_page_sums_task"] {
+        assert!(
+            !calls(name, "aura_direct_instance_copy_field"),
+            "{name} copies the field it walks"
+        );
+        assert!(calls(name, "aura_owned_retain"), "{name}");
+    }
+    // A walk over a parameter or a local holds no reference of its own.
+    assert!(!calls("aura_fn_count_lines", "aura_owned_retain"));
+}
+
+#[test]
 fn a_split_read_at_known_positions_finds_its_parts_in_the_text() {
     let source = include_str!("../tests/fixtures/run-pass/split_parts_read_in_the_text.au");
     let mir = lower_source_to_mir(source).expect("split part reads lower");
@@ -2474,6 +2497,48 @@ def main() -> int32:
             .any(|symbol| symbol.contains("aura_direct_yield_now_value")),
         "an automatic safepoint must not request a boxed Unit result: {referenced:?}"
     );
+}
+
+#[test]
+fn a_loop_counted_below_the_safepoint_interval_never_calls_the_scheduler() {
+    let source = |count: &str| {
+        format!(
+            r#"
+def mix(value: int64, n: int64) -> int64:
+    mut x = value
+    for _ in range({count}):
+        x = (x * 31 + 7) % 1000003
+    return x
+
+def worker(value: int64) -> int64:
+    return mix(value, 16)
+
+def main() -> int32:
+    with TaskGroup() as group:
+        task = group.start(worker, 8)
+        match task.result():
+            case TaskResult.Ready(result):
+                print(result)
+                return 0
+            case _:
+                return 1
+"#
+        )
+    };
+    let yields = |count: &str| {
+        let mir = lower_source_to_mir(&source(count)).expect("task source should lower to MIR");
+        let object = emit_host_object(&mir).expect("task source should compile directly");
+        object_referenced_symbols(&object)
+            .iter()
+            .any(|symbol| symbol.contains("aura_direct_yield_now"))
+    };
+    // Sixteen passes never use up the count a call starts with.
+    assert!(
+        !yields("16"),
+        "a loop of 16 passes keeps no safepoint count"
+    );
+    // A count the caller passes may.
+    assert!(yields("n"), "a loop of a passed count keeps its safepoint");
 }
 
 #[test]
@@ -20118,17 +20183,31 @@ def find(nodes: list[Node], name: str) -> int64:
         k -= 1
     return -1
 
+def label(nodes: list[Node]) -> str:
+    return nodes[0].tag + "!"
+
 def main():
     mut nodes: list[Node] = []
     nodes.append(Node(tag="p", depth=0, kids=[]))
     print(find(nodes, "p"))
+    print(label(nodes))
 "#;
     let mir = lower_source_to_mir(source).expect("the element field read should lower");
     let object = emit_unoptimized_object(&mir).expect("the element field read should emit");
-    let referenced = exact_referenced_symbols(&object);
+    let referenced = object_function_referenced_symbols(&object, "aura_fn_label");
     assert!(
-        referenced.contains("aura_direct_instance_copy_field"),
+        referenced
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_instance_copy_field")),
         "a `str` field read of a list element kept in its class layout copies the field's box where it lies: {referenced:?}"
+    );
+    // A read that is only compared is compared where the field lies.
+    let referenced = object_function_referenced_symbols(&object, "aura_fn_find");
+    assert!(
+        !referenced
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_instance_copy_field")),
+        "{referenced:?}"
     );
 }
 
