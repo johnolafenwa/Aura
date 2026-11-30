@@ -288,7 +288,10 @@ fn a_result_of_a_plain_class_travels_as_the_class_words() {
     let plan = planned(&module);
     let mut twins = plan.twins.iter().map(String::as_str).collect::<Vec<_>>();
     twins.sort_unstable();
-    assert_eq!(twins, ["Stamp.shifted", "checked", "from_unix", "run", "span"]);
+    assert_eq!(
+        twins,
+        ["Stamp.shifted", "checked", "from_unix", "run", "span"]
+    );
     let classes = classes(&module);
     // A class of numbers, or of such classes, is its words.
     let (ok, err) =
