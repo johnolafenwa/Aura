@@ -13031,6 +13031,34 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "queue-recv-registered-producers-item-type" => {
                 super::aura_direct_channel_recv_with_registered_producers_item(bool_value(true));
             }
+            "queue-recv-item-word-type" => unsafe {
+                super::aura_direct_channel_recv_item_word(bool_value(true), &mut 0);
+            },
+            "queue-recv-in-task-group-item-word-queue-type" => unsafe {
+                super::aura_direct_channel_recv_in_task_group_item_word(
+                    bool_value(true),
+                    super::aura_direct_task_group_new(),
+                    &mut 0,
+                );
+            },
+            "queue-recv-in-task-group-item-word-group-type" => unsafe {
+                super::aura_direct_channel_recv_in_task_group_item_word(
+                    super::aura_direct_channel_new(std::ptr::null_mut()),
+                    bool_value(true),
+                    &mut 0,
+                );
+            },
+            "queue-recv-registered-producers-item-word-type" => unsafe {
+                super::aura_direct_channel_recv_with_registered_producers_item_word(
+                    bool_value(true),
+                    &mut 0,
+                );
+            },
+            "queue-recv-item-word-not-int" => unsafe {
+                let channel = super::aura_direct_channel_new(std::ptr::null_mut());
+                super::aura_direct_channel_send_discarded(channel, bool_value(true));
+                super::aura_direct_channel_recv_item_word(channel, &mut 0);
+            },
             "queue-receive-payload-malformed" => {
                 super::aura_direct_lookup_payload(boxed_value(Value::EnumVariant(
                     EnumVariantValue {
@@ -14617,6 +14645,26 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         (
             "queue-recv-registered-producers-item-type",
             "expected `Queue`, found `bool`",
+        ),
+        (
+            "queue-recv-item-word-type",
+            "expected `Queue`, found `bool`",
+        ),
+        (
+            "queue-recv-in-task-group-item-word-queue-type",
+            "expected `Queue`, found `bool`",
+        ),
+        (
+            "queue-recv-in-task-group-item-word-group-type",
+            "expected `TaskGroup`, found `bool`",
+        ),
+        (
+            "queue-recv-registered-producers-item-word-type",
+            "expected `Queue`, found `bool`",
+        ),
+        (
+            "queue-recv-item-word-not-int",
+            "direct backend expected `int64`, found `bool`",
         ),
         (
             "queue-receive-payload-malformed",
@@ -23344,6 +23392,66 @@ fn coverage_native_runtime_dynamic_json_and_process_stdio_errors_stay_structured
             );
         }
     }
+}
+
+#[test]
+fn queue_item_word_helpers_write_the_item_or_say_none_came() {
+    let channel = super::aura_direct_channel_new(std::ptr::null_mut());
+    let group = super::aura_direct_task_group_new();
+    let mut out = -1_i64;
+    super::aura_direct_channel_send_discarded_i64(channel, i64::MIN);
+    super::aura_direct_channel_send_discarded_i64(channel, 0);
+    super::aura_direct_channel_send_discarded(channel, int_value(7));
+    assert_eq!(
+        unsafe { super::aura_direct_channel_recv_item_word(channel, &mut out) },
+        1
+    );
+    assert_eq!(out, i64::MIN);
+    // A zero item is told from no item by the result, not the word.
+    out = -1;
+    assert_eq!(
+        unsafe {
+            super::aura_direct_channel_recv_in_task_group_item_word(channel, group, &mut out)
+        },
+        1
+    );
+    assert_eq!(out, 0);
+    assert_eq!(
+        unsafe {
+            super::aura_direct_channel_recv_with_registered_producers_item_word(channel, &mut out)
+        },
+        1
+    );
+    assert_eq!(out, 7);
+    expect_unit(super::aura_direct_channel_close(channel));
+    for receive in [
+        |channel, _, out| unsafe { super::aura_direct_channel_recv_item_word(channel, out) },
+        |channel, group, out| unsafe {
+            super::aura_direct_channel_recv_in_task_group_item_word(channel, group, out)
+        },
+        |channel, _, out| unsafe {
+            super::aura_direct_channel_recv_with_registered_producers_item_word(channel, out)
+        },
+    ] as [fn(*mut OpaqueValue, *mut OpaqueValue, *mut i64) -> i64; 3]
+    {
+        out = -1;
+        assert_eq!(receive(channel, group, &mut out), 0);
+        assert_eq!(out, 0);
+    }
+
+    let cancelled_channel = super::aura_direct_channel_new(std::ptr::null_mut());
+    let cancelled_group = super::aura_direct_task_group_new();
+    unsafe { release_value(super::aura_direct_task_group_cancel(cancelled_group)) };
+    assert_eq!(
+        unsafe {
+            super::aura_direct_channel_recv_in_task_group_item_word(
+                cancelled_channel,
+                cancelled_group,
+                &mut out,
+            )
+        },
+        0
+    );
 }
 
 #[test]

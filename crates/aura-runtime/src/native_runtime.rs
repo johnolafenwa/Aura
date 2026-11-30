@@ -22059,6 +22059,112 @@ pub extern "C-unwind" fn aura_direct_channel_recv_with_registered_producers_item
     })
 }
 
+/// A receive's `int64` item, written to `out`, and whether one came: 1
+/// for an item, 0 for any other outcome, which leaves `out` zero.
+/// Generated code calls the `_item_word` helpers for a receive slot of a
+/// `Queue[int64]`, so the item is never boxed.
+///
+/// # Safety
+///
+/// `out` points to writable storage for one aligned `i64`.
+unsafe fn received_item_word(result: RecvValueResult, out: *mut i64) -> i64 {
+    let found = match &result {
+        RecvValueResult::Value(value) => Some(value),
+        RecvValueResult::Closed | RecvValueResult::TimedOut | RecvValueResult::Cancelled => None,
+    };
+    // SAFETY: the caller's contract.
+    unsafe { map_lookup_word(found, out) }
+}
+
+/// [`aura_direct_channel_recv_item`] for a `Queue[int64]` receive slot
+/// that keeps the item as its word (see [`received_item_word`]).
+///
+/// # Safety
+///
+/// `out` points to writable storage for one aligned `i64`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_recv_item_word(
+    channel: *mut OpaqueValue,
+    out: *mut i64,
+) -> i64 {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
+        // SAFETY: the caller's contract.
+        Value::Channel(channel) => unsafe {
+            received_item_word(
+                direct_timer_result_or_trap(
+                    channel.recv_result_with_cancellation(None, Some(&current_cancellation())),
+                ),
+                out,
+            )
+        },
+        other => runtime_error(format!(
+            "expected `Queue`, found `{}`",
+            value_type_name(other)
+        )),
+    })
+}
+
+/// [`aura_direct_channel_recv_in_task_group_item`] for a `Queue[int64]`
+/// receive slot that keeps the item as its word.
+///
+/// # Safety
+///
+/// `out` points to writable storage for one aligned `i64`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_recv_in_task_group_item_word(
+    channel: *mut OpaqueValue,
+    task_group: *mut OpaqueValue,
+    out: *mut i64,
+) -> i64 {
+    task_runtime_boundary(|| {
+        let channel_value = unsafe { queue_value_ref(channel) };
+        let task_group_value = unsafe { value_ref(task_group) };
+        match (channel_value, task_group_value) {
+            // SAFETY: the caller's contract.
+            (Value::Channel(channel), Value::TaskGroup(group)) => unsafe {
+                received_item_word(
+                    recv_for_task_group_iteration(&channel, &current_cancellation(), &group),
+                    out,
+                )
+            },
+            (Value::Channel(_), other) => runtime_error(format!(
+                "expected `TaskGroup`, found `{}`",
+                value_type_name(other)
+            )),
+            (other, _) => runtime_error(format!(
+                "expected `Queue`, found `{}`",
+                value_type_name(other)
+            )),
+        }
+    })
+}
+
+/// [`aura_direct_channel_recv_with_registered_producers_item`] for a
+/// `Queue[int64]` receive slot that keeps the item as its word.
+///
+/// # Safety
+///
+/// `out` points to writable storage for one aligned `i64`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_recv_with_registered_producers_item_word(
+    channel: *mut OpaqueValue,
+    out: *mut i64,
+) -> i64 {
+    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
+        // SAFETY: the caller's contract.
+        Value::Channel(channel) => unsafe {
+            received_item_word(
+                recv_for_registered_producers_iteration(&channel, &current_cancellation()),
+                out,
+            )
+        },
+        other => runtime_error(format!(
+            "expected `Queue`, found `{}`",
+            value_type_name(other)
+        )),
+    })
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_channel_recv_timeout_value(
     channel: *mut OpaqueValue,

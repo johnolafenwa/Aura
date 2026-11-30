@@ -4450,6 +4450,21 @@ fn receive_item_function(op: RuntimeOp) -> Option<RuntimeFn> {
     }
 }
 
+/// The helper that receives an `int64` item into a word slot: it writes
+/// the item to the slot and says whether one came.
+fn receive_word_function(op: RuntimeOp) -> Option<RuntimeFn> {
+    match op {
+        RuntimeOp::Queue(QueueOp::Get) => Some(RuntimeFn::ChannelRecvItemWord),
+        RuntimeOp::Queue(QueueOp::GetInTaskGroup) => {
+            Some(RuntimeFn::ChannelRecvInTaskGroupItemWord)
+        }
+        RuntimeOp::Queue(QueueOp::GetWithRegisteredProducers) => {
+            Some(RuntimeFn::ChannelRecvWithRegisteredProducersItemWord)
+        }
+        _ => None,
+    }
+}
+
 /// Whether an op's result is its receiver's payload, which the helper
 /// returns boxed whatever its type: `Queue.get_or` and `Task.result_or`.
 fn runtime_op_returns_boxed_payload(op: RuntimeOp) -> bool {
@@ -18129,6 +18144,20 @@ impl<'a> FunctionCompiler<'a> {
         target: &str,
         value: &Rvalue,
     ) -> std::result::Result<Option<ValueRef>, String> {
+        // A word slot's payload is its word, whether the slot is read or
+        // moved out (as a `for` loop over a queue moves its item): the slot
+        // holds no box to release.
+        if let Rvalue::VariantPayload {
+            scrutinee: Operand::Place(place) | Operand::MovePlace(place),
+            ..
+        } = value
+        {
+            if self.type_of_place(target)? == DirectType::Scalar(ScalarKind::Int64) {
+                if let Some(value) = self.map_lookup_word(place) {
+                    return Ok(Some(value));
+                }
+            }
+        }
         let Rvalue::VariantPayload {
             scrutinee: scrutinee @ Operand::Place(place),
             index,
@@ -18138,11 +18167,6 @@ impl<'a> FunctionCompiler<'a> {
             return Ok(None);
         };
         let target_ty = self.type_of_place(target)?;
-        if target_ty == DirectType::Scalar(ScalarKind::Int64) {
-            if let Some(value) = self.map_lookup_word(place) {
-                return Ok(Some(value));
-            }
-        }
         let lent = self.lent_places.contains(place.as_str());
         if self.recovery_slots.contains_key(place.as_str())
             || self.result_slots.contains_key(place.as_str())
@@ -18272,6 +18296,9 @@ impl<'a> FunctionCompiler<'a> {
             }
             if lookups::is_int64_parse(value) {
                 return self.compile_parse_word(value, address);
+            }
+            if lookups::is_queue_receive(value) {
+                return self.compile_dict_word_lookup(target, value, address);
             }
             return self.compile_map_word_lookup(value, address);
         }
@@ -20313,6 +20340,14 @@ impl<'a> FunctionCompiler<'a> {
             });
         }
         self.push_runtime_call_words(call, &mut words);
+        // A word slot asks for the received `int64` itself.
+        if let Some(found) = receive_word_function(op)
+            .filter(|_| self.lookup_payload == Some(false))
+            .and_then(|word| self.dict_lookup_words(word, &words))
+        {
+            self.lookup_payload = Some(true);
+            return Ok(found);
+        }
         if let Some(item) = receive_item_function(op).filter(|_| self.lookup_payload == Some(false))
         {
             // A receive slot holds the item's box, or null. A discarded

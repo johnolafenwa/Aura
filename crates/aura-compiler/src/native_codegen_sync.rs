@@ -187,10 +187,10 @@ impl FunctionCompiler<'_> {
         })
     }
 
-    /// Assigns a `dict` `get` to `target`, a slot that keeps a found int64
-    /// at `address` and whether it was found beside it. A `get` that
-    /// compiled to a path that makes the found value's box, or the
-    /// `Lookup`, reads the int64 out of it.
+    /// Assigns a `dict` `get`, or a queue receive of an int64, to
+    /// `target`, a slot that keeps a found int64 at `address` and whether
+    /// it was found beside it. A `get` that compiled to a path that makes
+    /// the found value's box, or the `Lookup`, reads the int64 out of it.
     pub(super) fn compile_dict_word_lookup(
         &mut self,
         target: &str,

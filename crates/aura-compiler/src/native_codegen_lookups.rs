@@ -55,6 +55,9 @@ enum SlotKind {
     MapWord,
     /// A `QueueReceive` from a queue receive that waits for an item.
     Receive,
+    /// A `QueueReceive[int64]` from a queue receive that waits for an
+    /// item, kept as the int64 and whether an item came.
+    ReceiveWord,
     /// The `Result` of a queue `put`, which nothing reads.
     Discarded,
     /// The `Result` of `str.from_bytes` or a number parse, whose error
@@ -81,7 +84,7 @@ impl SlotKind {
             // A null slot stands for every variant but `Item`, so an arm
             // for another variant must go where the match does without it,
             // as a `for` loop's `Closed` and `Cancelled` arms do.
-            SlotKind::Receive => {
+            SlotKind::Receive | SlotKind::ReceiveWord => {
                 matches!(enum_name, None | Some("QueueReceive"))
                     && (variant_name == Some("Item")
                         || (matches!(variant_name, Some("Closed" | "TimedOut" | "Cancelled"))
@@ -99,7 +102,11 @@ impl SlotKind {
     /// `variant_name` reads.
     fn keeps_payload_of(self, variant_name: &str) -> bool {
         match self {
-            SlotKind::Lookup | SlotKind::MapWord | SlotKind::Receive | SlotKind::Recovery => true,
+            SlotKind::Lookup
+            | SlotKind::MapWord
+            | SlotKind::Receive
+            | SlotKind::ReceiveWord
+            | SlotKind::Recovery => true,
             SlotKind::Result | SlotKind::ParseWord => variant_name == "Ok",
             SlotKind::Discarded => false,
         }
@@ -187,11 +194,18 @@ fn is_temporary(place: &str) -> bool {
 /// otherwise only matched on the variants its slot tells apart, unpacked
 /// in one place at most once per lookup, and released.
 pub(super) fn lookup_slots(function: &MirFunction) -> (HashSet<String>, HashSet<String>) {
-    // A `Lookup` of an int64 is kept as the int64 and whether it was found.
+    // A `Lookup` of an int64 is kept as the int64 and whether it was found,
+    // and so is a `QueueReceive` of an int64.
     let words = function
         .local_types
         .iter()
         .filter(|local| is_int64_lookup(&local.ty))
+        .map(|local| local.name.as_str())
+        .collect::<HashSet<_>>();
+    let received_words = function
+        .local_types
+        .iter()
+        .filter(|local| is_of_int64(&local.ty, "QueueReceive"))
         .map(|local| local.name.as_str())
         .collect::<HashSet<_>>();
     payload_slots(function, |target, value| match slot_kind(value) {
@@ -199,9 +213,19 @@ pub(super) fn lookup_slots(function: &MirFunction) -> (HashSet<String>, HashSet<
         Some(SlotKind::Lookup) if words.contains(target) && is_dict_get(value) => {
             Some(SlotKind::MapWord)
         }
+        // A received int64 is a number the receiver owns alone: the queue
+        // hands it over and keeps nothing, and an int64 has no identity to
+        // share, so the word is all the item is.
+        Some(SlotKind::Receive) if received_words.contains(target) => Some(SlotKind::ReceiveWord),
         Some(SlotKind::Result) if is_int64_parse(value) => Some(SlotKind::ParseWord),
         kind => kind,
     })
+}
+
+/// Whether `value` is a queue receive that waits for an item, whose
+/// `int64` a slot may keep as a word.
+pub(super) fn is_queue_receive(value: &Rvalue) -> bool {
+    slot_kind(value) == Some(SlotKind::Receive)
 }
 
 /// Whether `value` is a `parse_int64` call, whose number a slot may keep as
@@ -223,10 +247,15 @@ pub(super) fn is_int64_parse(value: &Rvalue) -> bool {
 
 /// Whether `ty` is `Lookup[int64]`.
 fn is_int64_lookup(ty: &crate::sema::Type) -> bool {
+    is_of_int64(ty, "Lookup")
+}
+
+/// Whether `ty` is `wrapper[int64]`.
+fn is_of_int64(ty: &crate::sema::Type, wrapper: &str) -> bool {
     matches!(
         ty,
         crate::sema::Type::Named(name, args)
-            if name == "Lookup"
+            if name == wrapper
                 && matches!(
                     args.as_slice(),
                     [crate::sema::Type::Named(value, value_args)]
@@ -412,7 +441,11 @@ fn payload_slots(
     let word_candidates = candidates
         .iter()
         .filter_map(|(&name, c)| {
-            matches!(c.kind, Some(SlotKind::MapWord | SlotKind::ParseWord)).then_some(name)
+            matches!(
+                c.kind,
+                Some(SlotKind::MapWord | SlotKind::ParseWord | SlotKind::ReceiveWord)
+            )
+            .then_some(name)
         })
         .collect::<HashSet<_>>();
     let mut slots = candidates
