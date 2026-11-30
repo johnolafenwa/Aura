@@ -680,7 +680,17 @@ fn borrowing_entry_loans_read_the_dict_value_in_place() {
                 panic!("a dict");
             };
             let entry = stored.entries.value_of(&text("ring")).expect("the entry");
-            assert_eq!(typed_payloads(entry).data(), lent_block);
+            // The variant keeps its block in itself, so the loan's block is
+            // the entry's bytes where the box holds them: the same payload
+            // box, not a copy.
+            let payload = |value: &Value| {
+                typed_payloads(value)
+                    .payload_box(0)
+                    .map(ElementBox::as_ptr)
+                    .expect("a payload box")
+            };
+            assert_eq!(payload(entry), payload(unsafe { &*header.value.get() }));
+            assert_eq!(header.list_elements.get(), lent_block);
             assert_eq!(read(shadow), expected);
             // Ending the loan leaves the dict's value as it was.
             unsafe { aura_direct_end_shadow(shadow) };
@@ -1096,9 +1106,9 @@ fn a_variant_of_one_scalar_keeps_its_block_in_itself() {
     let value = typed("Inline", access, "Circle", vec![Value::Float(2.5)]);
     let payloads = typed_payloads(&value);
     assert!(payloads.is_inline());
-    // A variant with a box among its payloads keeps a heap block.
+    // So does one of a box and a narrow scalar, two words in all.
     let named = typed("Inline", access, "Named", vec![text("a"), int32(1)]);
-    assert!(!typed_payloads(&named).is_inline());
+    assert!(typed_payloads(&named).is_inline());
     assert_eq!(
         payloads.scalar_bits(0).map(|(_, bits)| bits),
         Some(2.5_f64.to_bits() as i64)
@@ -2298,4 +2308,168 @@ fn class_drop_explicit_copy_preserves_typed_variant_and_forks_payload_owner() {
         assert!(matches!(method, DropMethod::Interpreted(name) if name == "Ticket.__drop__"));
         assert_eq!(receiver.fields.get("id").as_deref(), Some(&int64(17)));
     }
+}
+
+/// `Tree`: a leaf, a node of two trees, and a node of three, whose block
+/// is wider than two words.
+fn tree_descriptor() -> &'static str {
+    let env = LayoutEnv {
+        classes: Default::default(),
+        enums: [(
+            "WordsTree".to_string(),
+            EnumDefinition {
+                type_params: Vec::new(),
+                variants: vec![
+                    ("Leaf".to_string(), Vec::new()),
+                    (
+                        "Node".to_string(),
+                        vec![Type::named("WordsTree"), Type::named("WordsTree")],
+                    ),
+                    (
+                        "Wide".to_string(),
+                        vec![
+                            Type::named("WordsTree"),
+                            Type::named("WordsTree"),
+                            Type::named("WordsTree"),
+                        ],
+                    ),
+                ],
+            },
+        )]
+        .into(),
+    };
+    let mut builder = LayoutBuilder::new(&env);
+    let root = builder
+        .boxed_enum_layout(&Type::named("WordsTree"), scalar)
+        .expect("a layout")
+        .expect("an enum");
+    Box::leak(encode_layouts(builder.table(), root).into_boxed_str())
+}
+
+fn tree_layout(access: u32) -> &'static EnumLayout {
+    register_enum_layout(tree_descriptor(), access).expect("the enum is laid out")
+}
+
+#[test]
+fn a_variant_of_two_payload_boxes_keeps_its_block_in_itself() {
+    in_task(|| {
+        let access = FIRST_TEST_ACCESS + 95;
+        let layout = tree_layout(access);
+        let leaf = || {
+            Value::EnumVariant(EnumVariantValue {
+                enum_name: layout.enum_name().clone(),
+                variant_name: RuntimeName::from("Leaf"),
+                payloads: VariantPayloads::Typed(TypedPayloads::new(layout, 0)),
+            })
+        };
+        let node = |left: Value, right: Value| {
+            Value::EnumVariant(EnumVariantValue {
+                enum_name: layout.enum_name().clone(),
+                variant_name: RuntimeName::from("Node"),
+                payloads: VariantPayloads::Typed(
+                    TypedPayloads::from_values(layout, "Node", vec![left, right])
+                        .expect("the payloads fit"),
+                ),
+            })
+        };
+        let tree = node(leaf(), node(leaf(), leaf()));
+        assert!(typed_payloads(&tree).is_inline());
+        assert!(!typed_payloads(&tree).holds_no_box());
+        let wide = Value::EnumVariant(EnumVariantValue {
+            enum_name: layout.enum_name().clone(),
+            variant_name: RuntimeName::from("Wide"),
+            payloads: VariantPayloads::Typed(
+                TypedPayloads::from_values(layout, "Wide", vec![leaf(), leaf(), leaf()])
+                    .expect("the payloads fit"),
+            ),
+        });
+        assert!(!typed_payloads(&wide).is_inline());
+
+        // A box that takes the variant points its view inside itself, where
+        // the payload boxes lie.
+        let boxed = boxed_value(tree.clone());
+        let header = unsafe { &*boxed };
+        let block = header.list_elements.get();
+        let start = boxed as usize;
+        assert!((start..start + std::mem::size_of_val(header)).contains(&block));
+        let held = unsafe { &*header.value.get() };
+        assert_eq!(block, typed_payloads(held).data());
+        // Reads, copies, and moves keep the payloads.
+        assert_eq!(unsafe { value_ref(boxed) }, tree);
+        let copy = tree.clone();
+        assert_eq!(copy, tree);
+        let moved = vec![copy];
+        assert_eq!(moved[0], tree);
+        unsafe { aura_direct_release_value(boxed) };
+
+        // Releasing the boxes empties the words, and the variant then holds
+        // none; a variant whose payload boxes are moved out holds none too.
+        let mut released = node(leaf(), leaf());
+        let Value::EnumVariant(variant) = &mut released else {
+            panic!("a variant");
+        };
+        let VariantPayloads::Typed(payloads) = &mut variant.payloads else {
+            panic!("typed payloads");
+        };
+        let mut boxes = Vec::new();
+        assert!(payloads.release_boxes(|boxed| boxes.push(boxed)));
+        assert_eq!(boxes.len(), 2);
+        assert!(payloads.holds_no_box());
+        drop(released);
+        for boxed in boxes {
+            unsafe { release_untracked_value(boxed) };
+        }
+        let mut taken = node(leaf(), node(leaf(), leaf()));
+        let Value::EnumVariant(variant) = &mut taken else {
+            panic!("a variant");
+        };
+        let VariantPayloads::Typed(payloads) = &mut variant.payloads else {
+            panic!("typed payloads");
+        };
+        assert!(payloads.take_box(0).is_some());
+        assert!(!payloads.holds_no_box());
+        assert_eq!(payloads.take(1), Some(node(leaf(), leaf())));
+        assert!(payloads.holds_no_box());
+        drop(taken);
+        let parts = node(leaf(), leaf());
+        let Value::EnumVariant(variant) = parts else {
+            panic!("a variant");
+        };
+        let crate::runtime_value::PayloadParts::Typed(payloads) = variant.payloads.into_parts()
+        else {
+            panic!("typed payloads");
+        };
+        assert_eq!(payloads.into_vec(), vec![leaf(), leaf()]);
+
+        // Generated code builds the variant from boxes, and releasing it
+        // frees the tree, keeping a payload another reference holds.
+        let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+        unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+            .expect("registered");
+        let pair = || {
+            let left = unsafe { aura_direct_enum_new_typed(cell, 0) };
+            let right = unsafe { aura_direct_enum_new_typed(cell, 0) };
+            unsafe { aura_direct_enum_new_typed_boxes(cell, 1, [left, right].as_ptr(), 2) }
+        };
+        let kept = pair();
+        unsafe { retain_untracked_value(kept) };
+        let outer =
+            unsafe { aura_direct_enum_new_typed_boxes(cell, 1, [pair(), kept].as_ptr(), 2) };
+        assert_eq!(
+            unsafe { value_ref(outer) },
+            node(node(leaf(), leaf()), node(leaf(), leaf()))
+        );
+        unsafe { aura_direct_release_last_owned_variant(outer) };
+        assert_eq!(unsafe { &*kept }.ref_count.load(Ordering::Relaxed), 1);
+        assert_eq!(unsafe { value_ref(kept) }, node(leaf(), leaf()));
+        unsafe { release_untracked_value(kept) };
+        // A chain far longer than the task's stack is freed without
+        // recursion.
+        let mut chain = unsafe { aura_direct_enum_new_typed(cell, 0) };
+        for _ in 0..200_000 {
+            let leaf = unsafe { aura_direct_enum_new_typed(cell, 0) };
+            chain = unsafe { aura_direct_enum_new_typed_boxes(cell, 1, [leaf, chain].as_ptr(), 2) };
+        }
+        unsafe { aura_direct_release_value(chain) };
+    });
 }
