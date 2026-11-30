@@ -214,3 +214,112 @@ def main():
     // `kept` reads the list after the `if`, so it keeps it in the entry.
     assert_eq!(empty_literals("kept")[0], 1);
 }
+
+#[test]
+fn a_member_read_only_compared_is_compared_where_the_field_lies() {
+    use crate::mir::{Instruction, Operand, Rvalue};
+    let source = r#"
+class Node:
+    tag: str
+    depth: int64
+
+def find(nodes: list[Node], name: str) -> int64:
+    mut k = nodes.len() - 1
+    while k >= 0:
+        if nodes[k].tag == name:
+            return k
+        k -= 1
+    return -1
+
+def label(nodes: list[Node]) -> str:
+    return nodes[0].tag + "!"
+
+def shown(nodes: list[Node]) -> bool:
+    print(nodes[0].tag)
+    return nodes[0].tag != ""
+
+def deep(nodes: list[Node]) -> bool:
+    return nodes[0].depth == 3
+
+def main():
+    nodes = [Node(tag="p", depth=3)]
+    print(find(nodes, "p"))
+    print(label(nodes))
+    print(shown(nodes))
+    print(deep(nodes))
+"#;
+    let module = crate::lower_source_to_mir(source).expect("the cases lower");
+    let function = |name: &str| {
+        module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the function lowers")
+    };
+    let members = |name: &str| {
+        function(name)
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter(|instruction| {
+                matches!(
+                    instruction,
+                    Instruction::Assign {
+                        value: Rvalue::Member { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    // `find` compares the field of the element it read, and releases the
+    // element after the comparison.
+    assert_eq!(members("find"), 0);
+    let block = function("find")
+        .blocks
+        .iter()
+        .find(|block| {
+            block.instructions.iter().any(|instruction| {
+                matches!(instruction, Instruction::Assign {
+                    value: Rvalue::Binary { left: Operand::Place(place), .. },
+                    ..
+                } if place.ends_with(".tag"))
+            })
+        })
+        .expect("the comparison reads the field");
+    let compare = block
+        .instructions
+        .iter()
+        .position(|instruction| {
+            matches!(
+                instruction,
+                Instruction::Assign {
+                    value: Rvalue::Binary { .. },
+                    ..
+                }
+            )
+        })
+        .expect("the block compares");
+    let Instruction::Assign {
+        value: Rvalue::Binary {
+            left: Operand::Place(read),
+            ..
+        },
+        ..
+    } = &block.instructions[compare]
+    else {
+        unreachable!("found above");
+    };
+    let element = read.trim_end_matches(".tag");
+    assert!(
+        matches!(&block.instructions[compare + 1], Instruction::Release { place } if place == element),
+        "{:?}",
+        block.instructions
+    );
+    // A read that is concatenated, printed, or of a scalar field keeps its
+    // `Member` read; the comparison in `shown` reads a second element read
+    // of its own and goes in place.
+    assert_eq!(members("label"), 1);
+    assert_eq!(members("shown"), 1);
+    assert_eq!(members("deep"), 1);
+}

@@ -20141,17 +20141,31 @@ def find(nodes: list[Node], name: str) -> int64:
         k -= 1
     return -1
 
+def label(nodes: list[Node]) -> str:
+    return nodes[0].tag + "!"
+
 def main():
     mut nodes: list[Node] = []
     nodes.append(Node(tag="p", depth=0, kids=[]))
     print(find(nodes, "p"))
+    print(label(nodes))
 "#;
     let mir = lower_source_to_mir(source).expect("the element field read should lower");
     let object = emit_unoptimized_object(&mir).expect("the element field read should emit");
-    let referenced = exact_referenced_symbols(&object);
+    let referenced = object_function_referenced_symbols(&object, "aura_fn_label");
     assert!(
-        referenced.contains("aura_direct_instance_copy_field"),
+        referenced
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_instance_copy_field")),
         "a `str` field read of a list element kept in its class layout copies the field's box where it lies: {referenced:?}"
+    );
+    // A read that is only compared is compared where the field lies.
+    let referenced = object_function_referenced_symbols(&object, "aura_fn_find");
+    assert!(
+        !referenced
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_instance_copy_field")),
+        "{referenced:?}"
     );
 }
 
