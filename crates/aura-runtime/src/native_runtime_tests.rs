@@ -30688,6 +30688,96 @@ fn direct_empty_tagged_lists_start_in_their_element_form() {
 }
 
 #[test]
+fn a_list_tag_shares_its_element_type_and_a_fresh_variant_takes_the_tag_name() {
+    let tag = |text: &str| super::interned_runtime_type_tag(text.as_bytes());
+    // A list tag keeps one shared copy of its element type, so an empty
+    // list made from the tag has the very element type a retag compares
+    // by address, for a common and an uncommon element type alike.
+    for text in ["list[int64]", "list[Point]", "list[list[str]]"] {
+        let list_tag = tag(text);
+        let element = list_tag.list_element.as_ref().expect("a list tag");
+        assert!(std::ptr::eq::<Type>(
+            &**element,
+            &*list_tag.collection_args[0]
+        ));
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let empty = super::aura_direct_vec_empty_tagged(&cell, text.as_ptr(), text.len());
+        match unsafe { &*(*empty).value.get() } {
+            Value::Vec(vector) => {
+                assert!(std::ptr::eq::<Type>(&*vector.element_type, &**element));
+            }
+            other => panic!("expected a list, found {other:?}"),
+        }
+        assert!(!super::retag_changes(
+            unsafe { &*(*empty).value.get() },
+            &list_tag
+        ));
+        unsafe { release_value(empty) };
+    }
+    // A set or dict tag has no list element type, and a list does not take
+    // its shape from one.
+    assert!(tag("set[Point]").list_element.is_none());
+    assert!(tag("dict[str, Point]").list_element.is_none());
+    let list = Value::Vec(VecValue {
+        element_type: crate::runtime_value::SharedType::from(Type::named("Point")),
+        elements: crate::list_elements::ListElements::new(),
+        str_view: Default::default(),
+    });
+    assert!(super::retag_changes(&list, &tag("set[Point]")));
+    assert!(super::retag_changes(&list, &tag("Point")));
+    assert!(!super::retag_changes(&list, &tag("list[Point]")));
+
+    // An untagged variant of the tag's own enum takes the tag's interned
+    // name, which is what rebuilding it from its base gives.
+    let enum_name_of = |boxed: *mut OpaqueValue| match unsafe { value_ref(boxed) } {
+        Value::EnumVariant(variant) => variant.enum_name,
+        other => panic!("expected a variant, found {other:?}"),
+    };
+    let variant = |enum_name: &str| {
+        boxed_value(Value::EnumVariant(EnumVariantValue {
+            enum_name: enum_name.into(),
+            variant_name: "Both".into(),
+            payloads: vec![Value::Int(IntegerValue::from_i32(7))].into(),
+        }))
+    };
+    let pair_tag = tag("Pair[int64]");
+    let tagged = pair_tag
+        .tagged_enum_name
+        .clone()
+        .expect("a generic enum tag");
+    let fresh = variant("Pair");
+    super::aura_direct_tag_value_type(fresh, b"Pair[int64]".as_ptr(), 11);
+    let name = enum_name_of(fresh);
+    assert!(name.is_same(&tagged));
+    assert_eq!(&*name, &*super::tagged_enum_name("Pair", "Pair[int64]"));
+    // The same again keeps it.
+    super::aura_direct_tag_value_type(fresh, b"Pair[int64]".as_ptr(), 11);
+    assert!(enum_name_of(fresh).is_same(&tagged));
+    // A variant tagged with another descriptor, a variant whose enum name
+    // is a prefix of the tag's, and one of another enum are rebuilt from
+    // their own base.
+    let other_tag = variant("Pair");
+    super::aura_direct_tag_value_type(other_tag, b"Pair[str]".as_ptr(), 9);
+    super::aura_direct_tag_value_type(other_tag, b"Pair[int64]".as_ptr(), 11);
+    assert_eq!(&*enum_name_of(other_tag), &*tagged);
+    let prefix = variant("Pai");
+    super::aura_direct_tag_value_type(prefix, b"Pair[int64]".as_ptr(), 11);
+    assert_eq!(
+        &*enum_name_of(prefix),
+        &*super::tagged_enum_name("Pai", "Pair[int64]")
+    );
+    let another = variant("Quad");
+    super::aura_direct_tag_value_type(another, b"Pair[int64]".as_ptr(), 11);
+    assert_eq!(
+        &*enum_name_of(another),
+        &*super::tagged_enum_name("Quad", "Pair[int64]")
+    );
+    for boxed in [fresh, other_tag, prefix, another] {
+        unsafe { release_value(boxed) };
+    }
+}
+
+#[test]
 fn direct_retags_skip_values_that_already_have_the_shape() {
     use crate::collection_index::{DictEntries, SetElements};
     use crate::list_elements::ListElements;

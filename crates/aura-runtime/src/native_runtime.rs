@@ -3380,18 +3380,7 @@ fn shared_runtime_type_tag(bytes: &[u8]) -> Arc<RuntimeTypeTag> {
         }
         _ => None,
     };
-    let list_element = match &parsed {
-        Type::Named(name, args) if name == "list" && args.len() == 1 => {
-            Some(SharedType::from(args[0].clone()))
-        }
-        _ => None,
-    };
-    let empty_list_form = list_element
-        .as_ref()
-        .map_or(crate::list_elements::ListForm::Values, |element| {
-            empty_elements_for(element).form()
-        });
-    let collection_args = match &parsed {
+    let collection_args: Vec<SharedType> = match &parsed {
         Type::Named(name, args)
             if matches!(
                 (name.as_str(), args.len()),
@@ -3402,6 +3391,20 @@ fn shared_runtime_type_tag(bytes: &[u8]) -> Arc<RuntimeTypeTag> {
         }
         _ => Vec::new(),
     };
+    // The same shared copy as the collection argument, so a list made
+    // empty from the tag already has the element type a retag compares
+    // by address.
+    let list_element = match &parsed {
+        Type::Named(name, args) if name == "list" && args.len() == 1 => {
+            collection_args.first().cloned()
+        }
+        _ => None,
+    };
+    let empty_list_form = list_element
+        .as_ref()
+        .map_or(crate::list_elements::ListForm::Values, |element| {
+            empty_elements_for(element).form()
+        });
     let tag = Arc::new(RuntimeTypeTag {
         name: RuntimeName::from_static(Box::leak(name.to_owned().into_boxed_str())),
         parsed: Arc::new(parsed),
@@ -3485,12 +3488,15 @@ unsafe fn set_explicit_runtime_type_tag(ptr: *mut OpaqueValue, tag: &RuntimeType
 #[inline]
 fn retag_changes(value: &Value, tag: &RuntimeTypeTag) -> bool {
     match (value, &*tag.parsed) {
-        (Value::Vec(vector), Type::Named(name, args)) => match args.as_slice() {
-            [element] if name == "list" => {
-                !same_type(&vector.element_type, tag.collection_args.first(), element)
-                    || is_float32_element(element)
+        // The tag keeps a list type's element type and the form an empty
+        // list of it starts in, so a list compares no type name. A
+        // `list[float32]` may still need its elements narrowed.
+        (Value::Vec(vector), _) => match &tag.list_element {
+            Some(element) => {
+                vector.element_type != *element
+                    || tag.empty_list_form == crate::list_elements::ListForm::Float32
             }
-            _ => true,
+            None => true,
         },
         (Value::Set(set), Type::Named(name, args)) => match args.as_slice() {
             [element] if name == "set" => {
@@ -3623,6 +3629,24 @@ fn retag_value(value: &mut Value, tag: &RuntimeTypeTag) {
             // tagged. A matching descriptor means the rebuilt name would
             // equal the current one.
             let enum_name = variant.enum_name.as_str();
+            // A fresh variant of the tag's own enum. The tag's name is
+            // `base SEPARATOR runtime_type_name`, so its length places the
+            // separator after `enum_name`: `enum_name` is `base`, a type
+            // name with no separator, which the search below would find
+            // untagged and rebuild into the tag's name. So it searches
+            // nothing.
+            if let Some(tagged) = &tag.tagged_enum_name {
+                if tagged.len()
+                    == enum_name.len()
+                        + DIRECT_RUNTIME_TYPE_SEPARATOR.len_utf8()
+                        + runtime_type_name.len()
+                    && tagged.starts_with(enum_name)
+                {
+                    debug_assert!(!enum_name.contains(DIRECT_RUNTIME_TYPE_SEPARATOR));
+                    variant.enum_name = tagged.clone();
+                    return;
+                }
+            }
             let separator =
                 memchr::memchr(DIRECT_RUNTIME_TYPE_SEPARATOR as u8, enum_name.as_bytes());
             let base = match separator {
