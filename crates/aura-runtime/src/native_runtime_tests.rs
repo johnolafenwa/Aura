@@ -31126,6 +31126,49 @@ fn a_fused_format_start_with_nothing_after_keeps_a_short_text_in_place() {
     }
 }
 
+#[test]
+fn a_short_fused_format_writes_every_digit_count_where_the_text_keeps_it() {
+    let mut values = vec![0_i64, i64::MIN, i64::MAX];
+    let mut power = 1_i64;
+    for _ in 0..18 {
+        power *= 10;
+        values.extend([power - 1, power, power + 1, -(power - 1), -power]);
+    }
+    for value in values {
+        let digits = value.to_string().len();
+        for leading in ["", "k", "\u{e9}", "user:"] {
+            let begin = |leading: &str| {
+                let boxed =
+                    super::aura_direct_format_begin_i64(leading.as_ptr(), leading.len(), value, 0);
+                let (elements, len) =
+                    unsafe { ((*boxed).list_elements.get(), (*boxed).list_len.get()) };
+                let text = match unsafe { take_value(boxed) } {
+                    Value::String(text) => text,
+                    other => panic!("expected a string, found {other:?}"),
+                };
+                (text, elements, len)
+            };
+            let (text, elements, len) = begin(leading);
+            let expected = format!("{leading}{value}");
+            assert_eq!(text, expected);
+            assert_eq!(text.is_ascii(), expected.is_ascii());
+            assert_eq!(len, expected.len());
+            assert_ne!(elements, 0);
+            // Padded to exactly full, and to one byte over.
+            let room = crate::text::INLINE_CAPACITY.saturating_sub(digits + leading.len());
+            for pad in [room, room + 1] {
+                let padded = format!("{}{leading}", "x".repeat(pad));
+                let (text, _, _) = begin(&padded);
+                assert_eq!(text, format!("{padded}{value}"));
+                assert_eq!(
+                    text.capacity() == crate::text::INLINE_CAPACITY,
+                    padded.len() + digits <= crate::text::INLINE_CAPACITY
+                );
+            }
+        }
+    }
+}
+
 /// Compares element `index` of `list` with `literal` through the runtime,
 /// as generated code does when the list view misses.
 fn compare_element_with_literal(list: *mut OpaqueValue, index: i64, op: i64, literal: &str) -> i64 {

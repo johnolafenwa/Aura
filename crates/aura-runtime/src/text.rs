@@ -104,6 +104,25 @@ impl Text {
         }
     }
 
+    /// The text of the first `len` bytes of `bytes`, kept in the value
+    /// itself, with its flag found as [`From<&str>`] finds it.
+    ///
+    /// # Safety
+    ///
+    /// `len` is at most [`INLINE_CAPACITY`], the first `len` bytes are
+    /// UTF-8, and every byte after them is zero.
+    #[inline(always)]
+    pub(crate) unsafe fn from_inline_bytes(bytes: [u8; INLINE_CAPACITY], len: usize) -> Self {
+        debug_assert!(len <= INLINE_CAPACITY);
+        debug_assert!(bytes[len..].iter().all(|byte| *byte == 0));
+        debug_assert!(std::str::from_utf8(&bytes[..len]).is_ok());
+        Self(Repr::Inline {
+            ascii: inline_bytes_are_ascii(&bytes),
+            len: len as u8,
+            bytes,
+        })
+    }
+
     /// The text `bytes` hold, or `None` when they are not UTF-8. A short
     /// text is checked in the copy the value keeps, as [`From<&str>`]
     /// finds its flag there, so ASCII bytes are read once. That path is

@@ -9093,23 +9093,59 @@ pub extern "C-unwind" fn aura_direct_format_begin_i64(
 }
 
 /// The `str` box of `leading` followed by `value` in decimal, kept in the
-/// text value itself, or `None` when the two do not fit there.
+/// text value itself, or `None` when the two do not fit there. The digits
+/// are written where the text keeps them, right to left from the end the
+/// count of digits gives, two at a time.
 #[inline(never)]
 fn short_format_i64(leading: &str, value: i64) -> Option<*mut OpaqueValue> {
-    let mut digits = [0_u8; I64_DECIMAL_BYTES];
-    let digits = i64_decimal(value, &mut digits);
+    let mut magnitude = value.unsigned_abs();
+    let digits = magnitude.checked_ilog10().map_or(1, |log| log as usize + 1);
     let len = leading.len();
-    let whole = len.checked_add(digits.len())?;
+    let whole = len
+        .checked_add(digits)?
+        .checked_add(usize::from(value < 0))?;
     if whole > crate::text::INLINE_CAPACITY {
         return None;
     }
     let mut bytes = [0_u8; crate::text::INLINE_CAPACITY];
     bytes[..len].copy_from_slice(leading.as_bytes());
-    bytes[len..whole].copy_from_slice(digits.as_bytes());
-    // SAFETY: a UTF-8 literal followed by ASCII digits is UTF-8.
-    Some(boxed_str_copy(unsafe {
-        str::from_utf8_unchecked(&bytes[..whole])
-    }))
+    let mut end = whole;
+    while magnitude >= 100 {
+        let pair = (magnitude % 100) as usize * 2;
+        magnitude /= 100;
+        end -= 2;
+        bytes[end..end + 2].copy_from_slice(&DECIMAL_PAIRS[pair..pair + 2]);
+    }
+    if magnitude >= 10 {
+        let pair = magnitude as usize * 2;
+        end -= 2;
+        bytes[end..end + 2].copy_from_slice(&DECIMAL_PAIRS[pair..pair + 2]);
+    } else {
+        end -= 1;
+        bytes[end] = b'0' + magnitude as u8;
+    }
+    if value < 0 {
+        end -= 1;
+        bytes[end] = b'-';
+    }
+    debug_assert_eq!(end, len);
+    // SAFETY: a UTF-8 literal followed by ASCII digits is UTF-8, within the
+    // inline capacity, and the bytes after them are still zero.
+    let text = unsafe { crate::text::Text::from_inline_bytes(bytes, whole) };
+    let boxed = new_box_block();
+    // SAFETY: as in `boxed_str_value`.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            Value::String(text),
+            None,
+            EMPTY_VALUE_VIEW,
+        ));
+        if let Value::String(text) = &*(*boxed).value.get() {
+            place_text_view(&*boxed, text);
+        }
+    }
+    link_new_box(boxed);
+    Some(boxed)
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
