@@ -19689,7 +19689,7 @@ unsafe fn free_typed_variant(value: *mut OpaqueValue) {
         }) = unsafe { &mut *(*value).value.get() }
         {
             let first = pending.len();
-            payloads.release_boxes(|boxed| {
+            let drained = payloads.release_boxes(|boxed| {
                 // SAFETY: the variant's block held a reference to the box.
                 let header = unsafe { &*boxed };
                 if release_ref_count(&header.ref_count)
@@ -19700,11 +19700,59 @@ unsafe fn free_typed_variant(value: *mut OpaqueValue) {
             });
             // The first payload's box is freed first, with all it holds.
             pending[first..].reverse();
+            // SAFETY: the count reached zero, and a drained variant holds
+            // no payload.
+            if drained && unsafe { free_drained_variant_box(value) } {
+                next = pending.pop();
+                continue;
+            }
         }
         // SAFETY: the caller's contract, or the count reached zero above.
         unsafe { free_direct_value(value) };
         next = pending.pop();
     }
+}
+
+/// Frees the box of a variant whose payloads were all released, without
+/// the general drop of a box, and returns whether it did. The variant's
+/// payloads hold nothing once released (see `TypedPayloads::release_boxes`),
+/// so when its names and the box's type name are static text, no ledger
+/// links the box and it has no lock, nothing but the block is left to
+/// free. Any other box is left for [`free_direct_value`].
+///
+/// # Safety
+///
+/// The last reference to `value` is gone, and the box holds a variant
+/// whose payloads `release_boxes` released.
+#[inline(always)]
+unsafe fn free_drained_variant_box(value: *mut OpaqueValue) -> bool {
+    // SAFETY: the caller's contract: nothing else reads the box.
+    let header = unsafe { &*value };
+    if !header.owner.get().is_null() || !header.shared_lock.load(Ordering::Relaxed).is_null() {
+        return false;
+    }
+    // SAFETY: as above.
+    let (held, named) = unsafe { (&*header.value.get(), &*header.runtime_type_name.get()) };
+    let Value::EnumVariant(variant) = held else {
+        return false;
+    };
+    if !(variant.enum_name.is_static()
+        && variant.variant_name.is_static()
+        && named.as_ref().is_none_or(RuntimeName::is_static))
+    {
+        return false;
+    }
+    crate::runtime_value::representation_stats::note_box_freed();
+    #[cfg(coverage)]
+    {
+        let previous = DIRECT_VALUE_LIVE_COUNT.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous > 0, "direct runtime live-value counter underflow");
+    }
+    // SAFETY: the block came from the global allocator with a box's layout,
+    // and no field owns anything: static names, released payloads, no lock
+    // and no ledger link.
+    unsafe { free_box_block(value) };
+    true
 }
 
 /// The frozen box of variant `variant`, which takes no payloads, of the
