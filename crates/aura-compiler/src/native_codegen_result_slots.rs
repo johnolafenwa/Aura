@@ -53,9 +53,22 @@ pub(super) struct ResultSlot {
     err: String,
 }
 
+/// Whether a value of type `ty` is words that own nothing: a scalar, or a
+/// plain class whose fields are such words, which a slot keeps as they are,
+/// as a local keeps them, instead of boxing the instance for a boxed
+/// `Result` to hold.
+fn plain_words(ty: &DirectType) -> bool {
+    match ty {
+        DirectType::Scalar(_) => true,
+        DirectType::PlainClass(class) => class.fields.iter().all(|field| plain_words(&field.ty)),
+        _ => false,
+    }
+}
+
 /// The direct types of the payloads of the `Result` type `ty` when a slot
-/// can hold them: each a scalar, `None`, one box, or an inline union of
-/// those, such as `Item | None`, which keeps its tag and payload words.
+/// can hold them: each a scalar, `None`, one box, a plain class of
+/// numbers, or an inline union of scalars and boxes, such as
+/// `Item | None`, which keeps its tag and payload words.
 pub(super) fn slot_parts(
     ty: &Type,
     classes: &HashMap<String, MirClass>,
@@ -72,6 +85,7 @@ pub(super) fn slot_parts(
     let part = |ty: &Type| {
         direct_type(ty, classes).filter(|direct| match direct {
             DirectType::Scalar(_) | DirectType::Opaque(_) => true,
+            DirectType::PlainClass(_) => plain_words(direct),
             // A callable member's words need its descriptor to release,
             // and the slot's empty words name none.
             DirectType::Union(union) => union
