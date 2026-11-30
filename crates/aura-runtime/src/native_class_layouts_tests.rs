@@ -307,6 +307,70 @@ fn a_new_typed_instance_has_the_shape_of_its_class_tag() {
 }
 
 #[test]
+fn a_typed_instance_box_is_the_box_the_general_path_makes() {
+    use crate::native_runtime::{boxed_typed_instance, OpaqueValue};
+    in_task(|| {
+        let layout = layout("Placed", FIRST_TEST_ACCESS + 0x2f0);
+        let linked = || {
+            crate::native_runtime::with_direct_task_runtime_state(|state| {
+                state.owned_values().entries()
+            })
+        };
+        let made = boxed_typed_instance(layout);
+        // The old way: a box of the instance, then the class's tag.
+        let general = boxed_value(Value::Instance(InstanceValue {
+            class_name: layout.runtime_name(),
+            fields: InstanceFields::Typed(TypedFields::new(layout)),
+        }));
+        let tag = layout.type_tag();
+        unsafe { *(*general).runtime_type_name.get() = Some(tag.name.clone()) };
+        unsafe { &*general }
+            .shape_tag
+            .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
+        let header = |boxed: *mut OpaqueValue| {
+            let h = unsafe { &*boxed };
+            let data = match unsafe { &*h.value.get() } {
+                Value::Instance(InstanceValue {
+                    fields: InstanceFields::Typed(typed),
+                    ..
+                }) => typed.data() as usize,
+                other => panic!("expected a typed instance, found {other:?}"),
+            };
+            // Each block lies apart, and the view shows its own.
+            assert_eq!(h.list_elements.get(), data);
+            (
+                h.list_len.get(),
+                h.list_access.load(Ordering::Relaxed),
+                h.list_capacity.load(Ordering::Relaxed),
+                h.array_holders.get(),
+                h.ref_count.load(Ordering::Relaxed),
+                h.shape_tag.load(Ordering::Relaxed),
+                h.shared_lock.load(Ordering::Relaxed).is_null(),
+                h.owner.get().is_null(),
+                unsafe { &*h.runtime_type_name.get() }
+                    .as_ref()
+                    .map(|name| name.as_bytes().to_vec()),
+            )
+        };
+        assert_eq!(header(made), header(general));
+        assert_eq!(header(made).1, layout.access());
+        // Every field is moved out, so the values are compared by class.
+        let class = |boxed: *mut OpaqueValue| match unsafe { &*(*boxed).value.get() } {
+            Value::Instance(instance) => (
+                instance.class_name.as_bytes().to_vec(),
+                instance.fields.typed().map(|typed| typed.layout().access()),
+            ),
+            other => panic!("expected an instance, found {other:?}"),
+        };
+        assert_eq!(class(made), class(general));
+        assert!(linked().contains(&(made as usize, 1)));
+        unsafe { aura_direct_release_value(made) };
+        unsafe { aura_direct_release_value(general) };
+        assert!(linked().is_empty());
+    });
+}
+
+#[test]
 fn only_classes_without_parameters_or_recursion_keep_their_fields_in_place() {
     let env = LayoutEnv {
         classes: [

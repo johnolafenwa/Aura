@@ -19624,21 +19624,44 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed(
         // SAFETY: the caller's contract.
         let layout =
             unsafe { registered_class_layout(cell) }.unwrap_or_else(|error| runtime_error(error));
-        let boxed = boxed_value(Value::Instance(InstanceValue {
-            class_name: layout.runtime_name(),
-            fields: InstanceFields::Typed(TypedFields::new(layout)),
-        }));
-        // The box takes its class's tag as tagging it would: the name, and
-        // the shape the tag records.
-        let tag = layout.type_tag();
-        // SAFETY: the box is new and nothing else reads it yet.
-        let header = unsafe { &*boxed };
-        unsafe { *header.runtime_type_name.get() = Some(tag.name.clone()) };
-        header
+        boxed_typed_instance(layout)
+    })
+}
+
+/// A new box of an instance of `layout`'s class with every field moved
+/// out, which takes its class's tag as tagging it would: the box
+/// `boxed_value` makes of that instance, with the tag's name and the shape
+/// the tag records stored after.
+///
+/// The box is written here, so the view is set without working it out
+/// from a value of any kind: `show_placed_view` of an instance kept in its
+/// class's layout sets the view's elements to the block's address, which
+/// lies on the heap and moves with no value, no length, no holders, and
+/// the layout's access code, which is never `None`.
+#[inline(always)]
+pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueValue {
+    let fields = TypedFields::new(layout);
+    let view = (layout.access(), fields.data() as usize, 0, 0, 0);
+    debug_assert_ne!(view.0, DirectListAccess::None as u32);
+    let tag = layout.type_tag();
+    let boxed = new_box_block();
+    // SAFETY: the block is new, sized and aligned for a box, and nothing
+    // else reads it yet.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            Value::Instance(InstanceValue {
+                class_name: layout.runtime_name(),
+                fields: InstanceFields::Typed(fields),
+            }),
+            Some(tag.name.clone()),
+            view,
+        ));
+        (*boxed)
             .shape_tag
             .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
-        boxed
-    })
+    }
+    link_new_box(boxed);
+    boxed
 }
 
 /// A new variant `variant` of the enum whose layout `cell` holds, with
