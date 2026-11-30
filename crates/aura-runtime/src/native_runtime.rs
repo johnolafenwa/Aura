@@ -16309,13 +16309,15 @@ fn missing_dict_key(rendered_key: &str, line: i64, column: i64) -> ! {
 
 /// `map[key]` for a dict of scalar values: `read` gives the found value as
 /// the scalar generated code keeps, so the value never goes in a box. A
-/// missing key reports what `aura_direct_map_index` reports.
+/// missing key reports what `aura_direct_map_index` reports. `read` is a
+/// type of its own for each entry point, not a function pointer, so the
+/// read compiles into the lookup instead of being called through it.
 fn map_index_scalar<T>(
     map: *mut OpaqueValue,
     key: *mut OpaqueValue,
     line: i64,
     column: i64,
-    read: fn(&Value) -> T,
+    read: impl Fn(&Value) -> T,
 ) -> T {
     task_runtime_boundary(|| {
         let found = with_map(map, |map| unsafe {
