@@ -56,6 +56,15 @@ pub(super) enum SlotKind {
     Handle,
 }
 
+/// How [`FunctionCompiler::load_class_slot`] reads a field of an instance
+/// that is not in its layout: by its place, by its place through the views
+/// it may name, or as the named field of the instance box it was given.
+pub(super) enum SlowFieldRead {
+    Place,
+    View,
+    Field(ValueRef),
+}
+
 /// A field box lent as it is: the variable that is 1 while the temporary
 /// holds the field's own box, and the one that holds the slot's address.
 #[derive(Clone, Copy, Debug)]
@@ -825,9 +834,53 @@ impl FunctionCompiler<'_> {
         let slow_block = self.builder.create_block();
         self.skip_class_check = self.confined_instances.contains(root);
         self.class_check_snapshot = self.instance_snapshot(root);
-        let loaded = self.load_class_slot(place, object, slow_block, slot, ty, false);
+        let loaded =
+            self.load_class_slot(place, object, slow_block, slot, ty, SlowFieldRead::Place);
         self.skip_class_check = false;
         loaded
+    }
+
+    /// Reads `field` of the instance box `object` a `Member` rvalue reads,
+    /// where the class's layout keeps it, with the runtime read as before
+    /// for an instance out of its layout or a null box. `None` when
+    /// generated code cannot reach the field in the block. The read copies
+    /// a box field, as the runtime read does, since the value outlives the
+    /// rvalue.
+    pub(super) fn extract_class_field(
+        &mut self,
+        object: &ValueRef,
+        field: &str,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        if sync::handle_class_field(&object.ty, &self.classes).is_some() {
+            return Ok(None);
+        }
+        let Some(ty) = direct_field_type_with_enums(&object.ty, field, &self.classes, &self.enums)
+        else {
+            return Ok(None);
+        };
+        if self.plain_record(&ty)?.is_some() {
+            return Ok(None);
+        }
+        let Some((_, slot)) = self.class_slot(&object.ty, &[field], &ty)? else {
+            return Ok(None);
+        };
+        let slow_block = self.builder.create_block();
+        let check_block = self.builder.create_block();
+        let boxed = object.values[0];
+        self.builder.brif(boxed, check_block, &[], slow_block, &[]);
+        self.builder.switch_to_block(check_block);
+        self.builder.seal_block(check_block);
+        let borrowing = std::mem::replace(&mut self.borrow_field_reads, false);
+        let loaded = self.load_class_slot(
+            field,
+            boxed,
+            slow_block,
+            &slot,
+            ty,
+            SlowFieldRead::Field(object.clone()),
+        );
+        self.borrow_field_reads = borrowing;
+        loaded.map(Some)
     }
 
     /// The list access code of a list that keeps instances of `ty` in
@@ -1028,7 +1081,7 @@ impl FunctionCompiler<'_> {
         // The payload words follow the tag; an instance is one box.
         let object = self.load_root(root)?.values[1];
         let slow_block = self.builder.create_block();
-        self.load_class_slot(place, object, slow_block, &slot, ty, false)
+        self.load_class_slot(place, object, slow_block, &slot, ty, SlowFieldRead::Place)
             .map(Some)
     }
 
@@ -1044,7 +1097,7 @@ impl FunctionCompiler<'_> {
         slow_block: Blk,
         slot: &ClassSlot,
         ty: DirectType,
-        through_view: bool,
+        slow_read: SlowFieldRead,
     ) -> std::result::Result<ValueRef, String> {
         let fast_block = self.builder.create_block();
         let join_block = self.builder.create_block();
@@ -1095,10 +1148,10 @@ impl FunctionCompiler<'_> {
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
         let caller_owned = self.layout_scratch.clone();
-        let loaded = if through_view {
-            self.load_view_place(place)?
-        } else {
-            self.load_static_place_slowly(place)?
+        let loaded = match slow_read {
+            SlowFieldRead::View => self.load_view_place(place)?,
+            SlowFieldRead::Place => self.load_static_place_slowly(place)?,
+            SlowFieldRead::Field(object) => self.extract_field(object, place)?,
         };
         let loaded = self.coerce_value(loaded, &ty)?;
         let loaded =

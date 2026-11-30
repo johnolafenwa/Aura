@@ -1,0 +1,34 @@
+class Tokens:
+    texts: list[str]
+    count: int64
+
+
+def fill(tokens: mut Tokens, n: int64):
+    for i in range(n):
+        if i % 2 == 0:
+            tokens.texts.append("")
+        else:
+            tokens.texts.append("word")
+        tokens.count += 1
+
+
+def main():
+    mut names: list[str] = []
+    names.append("first")
+    names.append("")
+    names.append("a text longer than the inline capacity of a str")
+    print(names.len())
+    print(names[0] + "|" + names[1] + "|" + names[2])
+    mut tokens = Tokens(texts=["seed"], count=0)
+    fill(tokens, 5)
+    print(tokens.count)
+    print("|".join(tokens.texts))
+    mut grid: list[list[str]] = [[], ["x"]]
+    grid[1].append("y")
+    grid[0].append("")
+    print(grid[0].len() + grid[1].len())
+    print("".join(grid[1]))
+    copied = names[0:3]
+    names.append("last")
+    print(copied.len())
+    print(names.len())

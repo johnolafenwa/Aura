@@ -21,6 +21,45 @@ fn a_freed_small_block_is_reused_for_the_same_size_class() {
 }
 
 #[test]
+fn every_small_size_rounds_up_to_its_class() {
+    for size in 0..=MAX_SIZE {
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        let class = class_of(layout).unwrap();
+        assert_eq!(class, size.max(1).div_ceil(STEP) - 1, "size {size}");
+        assert!(class < CLASSES && class_size(class) >= size, "size {size}");
+    }
+    let larger = Layout::from_size_align(MAX_SIZE + 1, 8).unwrap();
+    assert_eq!(class_of(larger), None);
+    let aligned = Layout::from_size_align(16, 2 * STEP).unwrap();
+    assert_eq!(class_of(aligned), None);
+}
+
+#[test]
+fn a_zeroed_small_block_is_zero_whatever_it_held() {
+    let allocator = AuraAllocator;
+    // Sizes in each of the classes zeroed by stores, and past them.
+    for size in [1, 8, 16, 17, 31, 32, 40, 48, 49, 64, 65, 100] {
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        let class = class_of(layout).unwrap();
+        // SAFETY: the test owns every block it makes and frees each once.
+        unsafe {
+            let dirty = allocator.alloc(layout);
+            dirty.write_bytes(0xa5, class_size(class));
+            allocator.dealloc(dirty, layout);
+            let block = allocator.alloc_zeroed(layout);
+            assert_eq!(block, dirty, "the block of the class is reused");
+            assert!(
+                std::slice::from_raw_parts(block, size)
+                    .iter()
+                    .all(|byte| *byte == 0),
+                "size {size}"
+            );
+            allocator.dealloc(block, layout);
+        }
+    }
+}
+
+#[test]
 fn a_full_list_hands_half_its_blocks_to_the_shared_list() {
     let allocator = AuraAllocator;
     // A size no other test uses, made on a thread of its own.
@@ -344,36 +383,46 @@ fn a_block_freed_inline_goes_where_dealloc_puts_it() {
         assert!(!big.is_null());
         allocator.dealloc_inline(big, large);
     }
-    // A thread finds its lists on its first inline free and reads them
-    // from then on, and lists that are dropped are forgotten at once, so
-    // a block freed after them is shared, not pushed onto them.
+    // A thread finds its lists on its first block and reads them from
+    // then on, and lists that are dropped are forgotten at once, so a
+    // block freed after them is shared, not pushed onto them.
     let class = class_of(layout).unwrap();
+    let other_lists = || ThreadBlocks {
+        lists: [const {
+            BlockList {
+                head: Cell::new(ptr::null_mut()),
+                len: Cell::new(0),
+                mark: Cell::new(ptr::null_mut()),
+            }
+        }; CLASSES],
+        cut: Cell::new(ptr::null_mut()),
+        end: Cell::new(ptr::null_mut()),
+    };
     std::thread::spawn(move || {
-        assert!(LIVE_BLOCKS.with(Cell::get).is_null());
         // SAFETY: the thread owns the blocks and frees each once.
         unsafe {
-            let (one, two) = (AuraAllocator.alloc(layout), AuraAllocator.alloc(layout));
-            AuraAllocator.dealloc_inline(one, layout);
+            let one = AuraAllocator.alloc(layout);
             let live = LIVE_BLOCKS.with(Cell::get);
             assert_eq!(live, THREAD_BLOCKS.with(ptr::from_ref));
+            let two = AuraAllocator.alloc(layout);
+            AuraAllocator.dealloc_inline(one, layout);
             AuraAllocator.dealloc_inline(two, layout);
             assert_eq!(LIVE_BLOCKS.with(Cell::get), live);
             THREAD_BLOCKS.with(|lists| assert_eq!(lists.lists[class].head.get(), two.cast()));
+            // Lists of the test's own, dropped while the cell names lists:
+            // the drop of any lists clears it, and the next block finds
+            // the thread's lists again, as does the next free.
+            drop(other_lists());
+            assert!(LIVE_BLOCKS.with(Cell::get).is_null());
+            let three = AuraAllocator.alloc(layout);
+            assert_eq!(three, two, "the block comes from the thread's list");
+            assert_eq!(LIVE_BLOCKS.with(Cell::get), live);
+            drop(other_lists());
+            AuraAllocator.dealloc(three, layout);
+            assert_eq!(LIVE_BLOCKS.with(Cell::get), live);
+            THREAD_BLOCKS.with(|lists| assert_eq!(lists.lists[class].head.get(), three.cast()));
         }
-        // Lists of the test's own, dropped while the cell names lists:
-        // the drop of any lists clears it.
-        let other = ThreadBlocks {
-            lists: [const {
-                BlockList {
-                    head: Cell::new(ptr::null_mut()),
-                    len: Cell::new(0),
-                    mark: Cell::new(ptr::null_mut()),
-                }
-            }; CLASSES],
-            cut: Cell::new(ptr::null_mut()),
-            end: Cell::new(ptr::null_mut()),
-        };
-        drop(other);
+        drop(other_lists());
         assert!(LIVE_BLOCKS.with(Cell::get).is_null());
         assert_eq!(find_live_blocks(), THREAD_BLOCKS.with(ptr::from_ref));
     })

@@ -100,8 +100,10 @@ impl SharedList {
 /// The list for blocks of `layout`, by index, when the lists keep them.
 #[inline]
 fn class_of(layout: Layout) -> Option<usize> {
+    // `size.max(1).div_ceil(STEP) - 1`, in two instructions: a size of 0
+    // goes with the sizes up to `STEP`.
     (layout.size() <= MAX_SIZE && layout.align() <= STEP)
-        .then(|| layout.size().max(1).div_ceil(STEP) - 1)
+        .then(|| layout.size().saturating_sub(1) / STEP)
 }
 
 #[inline]
@@ -202,6 +204,7 @@ impl ThreadBlocks {
     /// of a shared batch, whose rest becomes the list, or one cut from the
     /// thread's chunk.
     #[cold]
+    #[inline(never)]
     fn refill(&self, class: usize) -> *mut u8 {
         let batch = take_shared_batch(class);
         if !batch.is_null() {
@@ -269,7 +272,9 @@ impl ThreadBlocks {
     fn push_inline(&self, class: usize, block: *mut u8) {
         let list = &self.lists[class];
         if list.len.get() == CAPACITY {
-            self.share_half(class);
+            // Out of line, so the push itself saves no registers for the
+            // call.
+            return self.push_on_full(class, block);
         }
         let free = block.cast::<FreeBlock>();
         // SAFETY: the caller hands over a block it no longer uses, at least
@@ -281,6 +286,15 @@ impl ThreadBlocks {
         if len == CAPACITY / 2 + 1 {
             list.mark.set(free);
         }
+    }
+
+    /// [`Self::push`] onto the full list of `class`: the newer half goes
+    /// to the shared list first.
+    #[cold]
+    #[inline(never)]
+    fn push_on_full(&self, class: usize, block: *mut u8) {
+        self.share_half(class);
+        self.push_inline(class, block);
     }
 
     /// Hands the newer half of the full list of `class` to its shared
@@ -375,13 +389,76 @@ fn find_live_blocks() -> *const ThreadBlocks {
         .unwrap_or(ptr::null())
 }
 
+/// The thread's lists, when [`LIVE_BLOCKS`] names them: one load, with no
+/// state to test. Null until a slow way finds them, and once they are gone.
+#[inline(always)]
+fn live_blocks() -> *const ThreadBlocks {
+    LIVE_BLOCKS.try_with(Cell::get).unwrap_or(ptr::null())
+}
+
 /// A block of `class`: the thread's, or once the thread's lists are gone, a
 /// shared one or a new system block.
-#[inline]
+#[inline(always)]
 fn small_block(class: usize) -> *mut u8 {
-    THREAD_BLOCKS
-        .try_with(|blocks| blocks.pop(class))
-        .unwrap_or_else(|_| unlisted_block(class))
+    // SAFETY: as in `AuraAllocator::dealloc_inline`, a pointer
+    // `LIVE_BLOCKS` holds names the thread's lists while they are alive.
+    match unsafe { live_blocks().as_ref() } {
+        Some(blocks) => blocks.pop(class),
+        None => small_block_unnamed(class),
+    }
+}
+
+/// [`small_block`] while [`LIVE_BLOCKS`] names no lists: the lists are
+/// found, and named, the first time the thread asks for a block.
+#[cold]
+#[inline(never)]
+fn small_block_unnamed(class: usize) -> *mut u8 {
+    // SAFETY: a pointer just found names the thread's lists, alive.
+    match unsafe { find_live_blocks().as_ref() } {
+        Some(blocks) => blocks.pop(class),
+        None => unlisted_block(class),
+    }
+}
+
+/// [`AuraAllocator::dealloc_inline`] while [`LIVE_BLOCKS`] names no lists.
+///
+/// # Safety
+///
+/// `block` is a block of `class` the caller no longer uses.
+#[cold]
+#[inline(never)]
+unsafe fn free_small_block_unnamed(class: usize, block: *mut u8) {
+    // SAFETY: a pointer just found names the thread's lists, alive.
+    match unsafe { find_live_blocks().as_ref() } {
+        Some(blocks) => blocks.push(class, block),
+        None => {
+            // A thread whose lists are gone shares the block.
+            let free = block.cast::<FreeBlock>();
+            // SAFETY: the caller hands the block over.
+            unsafe { share_batch(class, free, free, 1) };
+        }
+    }
+}
+
+/// The system allocator's block for a layout the lists do not keep, out of
+/// line so the small blocks' ways save no registers for its call.
+#[inline(never)]
+unsafe fn system_alloc(layout: Layout, zeroed: bool) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        if zeroed {
+            System.alloc_zeroed(layout)
+        } else {
+            System.alloc(layout)
+        }
+    }
+}
+
+/// Frees a block of [`system_alloc`], out of line as it is.
+#[inline(never)]
+unsafe fn system_dealloc(block: *mut u8, layout: Layout) {
+    // SAFETY: the caller's contract.
+    unsafe { System.dealloc(block, layout) }
 }
 
 #[cold]
@@ -418,22 +495,16 @@ impl AuraAllocator {
     pub(crate) unsafe fn dealloc_inline(&self, block: *mut u8, layout: Layout) {
         let Some(class) = class_of(layout) else {
             // SAFETY: the caller's contract.
-            return unsafe { System.dealloc(block, layout) };
+            return unsafe { system_dealloc(block, layout) };
         };
-        let mut blocks = LIVE_BLOCKS.try_with(Cell::get).unwrap_or(ptr::null());
-        if blocks.is_null() {
-            blocks = find_live_blocks();
-        }
-        // SAFETY: a pointer `LIVE_BLOCKS` holds, or one just found, names
-        // the thread's lists while they are alive: their drop clears the
-        // cell before it touches them, and nothing between the read and
-        // the push ends the thread.
-        match unsafe { blocks.as_ref() } {
+        // SAFETY: a pointer `LIVE_BLOCKS` holds names the thread's lists
+        // while they are alive: their drop clears the cell before it
+        // touches them, and nothing between the read and the push ends the
+        // thread.
+        match unsafe { live_blocks().as_ref() } {
             Some(blocks) => blocks.push_inline(class, block),
-            // A thread whose lists are gone shares the block, as
-            // `dealloc` does.
             // SAFETY: the caller's contract.
-            None => unsafe { self.dealloc(block, layout) },
+            None => unsafe { free_small_block_unnamed(class, block) },
         }
     }
 }
@@ -444,7 +515,7 @@ unsafe impl GlobalAlloc for AuraAllocator {
         match class_of(layout) {
             Some(class) => small_block(class),
             // SAFETY: the caller's contract.
-            None => unsafe { System.alloc(layout) },
+            None => unsafe { system_alloc(layout, false) },
         }
     }
 
@@ -452,30 +523,33 @@ unsafe impl GlobalAlloc for AuraAllocator {
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let Some(class) = class_of(layout) else {
             // SAFETY: the caller's contract.
-            return unsafe { System.alloc_zeroed(layout) };
+            return unsafe { system_alloc(layout, true) };
         };
         let block = small_block(class);
         if !block.is_null() {
-            // SAFETY: the block is at least `layout.size()` bytes.
-            unsafe { ptr::write_bytes(block, 0, layout.size()) };
+            // A block of the first few sizes, the payloads of most variants
+            // and the fields of most instances, is zeroed whole in a few
+            // stores, with no call. Every block of a class has the class's
+            // size and is aligned to `STEP`.
+            // SAFETY: the block is at least `layout.size()` bytes, and
+            // `class_size(class)` bytes aligned to `STEP`.
+            unsafe {
+                match class {
+                    0 => block.cast::<[u64; 2]>().write([0; 2]),
+                    1 => block.cast::<[u64; 4]>().write([0; 4]),
+                    2 => block.cast::<[u64; 6]>().write([0; 6]),
+                    3 => block.cast::<[u64; 8]>().write([0; 8]),
+                    _ => ptr::write_bytes(block, 0, layout.size()),
+                }
+            }
         }
         block
     }
 
     #[inline]
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
-        let Some(class) = class_of(layout) else {
-            // SAFETY: the caller's contract.
-            return unsafe { System.dealloc(block, layout) };
-        };
-        if THREAD_BLOCKS
-            .try_with(|blocks| blocks.push(class, block))
-            .is_err()
-        {
-            let free = block.cast::<FreeBlock>();
-            // SAFETY: the caller hands the block over.
-            unsafe { share_batch(class, free, free, 1) };
-        }
+        // SAFETY: the caller's contract.
+        unsafe { self.dealloc_inline(block, layout) }
     }
 
     #[inline]

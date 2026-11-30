@@ -13,6 +13,7 @@ NM_OUTPUT = """\
 0000000000001000 T main
 0000000000001040 t rustls::client::ClientConnection::new
 0000000000001100 t core::ptr::drop_in_place<serde_json::value::Value>
+0000000000001108 t serde_json::de::from_str
 0000000000001110 r ring_core_0_17_14__k25519
 0000000000001200 t aura_direct_print_value
 not a symbol line
@@ -29,6 +30,7 @@ class NativeBinaryCheckTests(unittest.TestCase):
             'main',
             'rustls::client::ClientConnection::new',
             'core::ptr::drop_in_place<serde_json::value::Value>',
+            'serde_json::de::from_str',
             'ring_core_0_17_14__k25519',
             'aura_direct_print_value',
         ])
@@ -37,13 +39,24 @@ class NativeBinaryCheckTests(unittest.TestCase):
         sizes = dict(checker.symbol_sizes(self.rows))
         self.assertEqual(sizes['main'], 0x40)
         self.assertEqual(sizes['rustls::client::ClientConnection::new'], 0xc0)
-        self.assertEqual(sizes['core::ptr::drop_in_place<serde_json::value::Value>'], 0x10)
+        self.assertEqual(sizes['core::ptr::drop_in_place<serde_json::value::Value>'], 0x8)
+        self.assertEqual(sizes['serde_json::de::from_str'], 0x8)
         self.assertNotIn('ring_core_0_17_14__k25519', sizes)
         self.assertEqual(sizes['aura_direct_print_value'], 0)
 
     def test_attribution_groups_symbols_and_keeps_other(self):
         totals = checker.attribute(self.rows, COMPONENTS)
-        self.assertEqual(totals, {'rustls': 0xc0, 'serde_json': 0x10, 'ring': 0, 'other': 0x40})
+        self.assertEqual(totals, {'rustls': 0xc0, 'serde_json': 0x8, 'ring': 0, 'other': 0x48})
+
+    def test_drop_glue_named_after_a_component_type_is_not_that_component(self):
+        rows = checker.parse_nm(
+            '0000000000001000 T main\n'
+            '0000000000001040 t core::ptr::drop_in_place<core::option::Option<'
+            'flate2::crc::CrcWriter<alloc::vec::Vec<u8>>>>\n')
+        components = {'gzip': ['flate2::']}
+        self.assertEqual(checker.present_components(rows, components), set())
+        self.assertEqual(checker.check_subject('hello', {'absent': ['gzip']}, rows, 100,
+                                               components, None, 10), [])
 
     def test_presence_includes_data_symbols(self):
         self.assertEqual(checker.present_components(self.rows, COMPONENTS),

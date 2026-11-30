@@ -1,0 +1,41 @@
+class Node:
+    tag: str
+    depth: int64
+    kids: list[int64]
+
+
+def find(nodes: list[Node], name: str) -> int64:
+    mut k = nodes.len() - 1
+    while k >= 0:
+        if nodes[k].tag == name:
+            return k
+        k -= 1
+    return -1
+
+
+def depth_sum(nodes: list[Node]) -> int64:
+    mut total = 0
+    for k in range(nodes.len()):
+        total += nodes[k].depth
+    return total
+
+
+def main():
+    mut nodes: list[Node] = []
+    for name in ["html", "body", "p", "a", "p"]:
+        depth = nodes.len()
+        nodes.append(Node(tag=name.clone(), depth=depth, kids=[]))
+    print(find(nodes, "p"))
+    print(find(nodes, "html"))
+    print(find(nodes, "div"))
+    print(depth_sum(nodes))
+    shared = nodes.pop(2)
+    mut others: list[Node] = [shared]
+    others.append(Node(tag="span", depth=9, kids=[1]))
+    print(find(others, "p"))
+    print(find(others, "span"))
+    print(depth_sum(others))
+    nodes[2].tag = "em"
+    print(find(nodes, "p"))
+    print(find(others, "p"))
+    print(nodes[2].tag + others[0].tag)

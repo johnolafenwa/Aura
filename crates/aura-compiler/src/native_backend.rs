@@ -753,6 +753,10 @@ pub(crate) trait ModuleBackend {
     /// function, into every caller.
     fn mark_inline(&mut self, function: FuncHandle);
 
+    /// Asks the code generator to keep `function`, a small local function
+    /// that only cold ways call, out of line in every caller.
+    fn mark_cold(&mut self, function: FuncHandle);
+
     /// Makes `function`, an export, a weak definition: another object's
     /// definition of the symbol replaces it at link time. Its body is
     /// compiled as written, so a byte loop stays a loop and never becomes
@@ -904,6 +908,10 @@ pub(crate) trait FunctionBackend {
     /// is set, and then sets it: the function pushes its frame record only
     /// on the ways that call out.
     fn defer_frame(&mut self, framed: Var, descriptor: Val, enter: FuncRef, free: &[FuncRef]);
+    /// After `defer_frame`: a push in a cold block calls `enter` instead,
+    /// a callee with the same effect that stays out of line, so the many
+    /// cold ways of a function share one copy of the push.
+    fn defer_cold_frame(&mut self, enter: FuncRef);
     /// Whether a block the entry reaches without crossing a cold block,
     /// and that does not end in a trap, calls a callee not in `free`.
     #[cfg(test)]

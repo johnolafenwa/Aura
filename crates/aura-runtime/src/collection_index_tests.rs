@@ -1260,6 +1260,41 @@ fn int64_fast_paths_agree_with_value_lookups_on_large_dicts() {
     assert_eq!(shared.len(), 38);
 }
 
+/// A `str` lookup, like an `int64` one, tries the slot after the last one
+/// found only while the keys come in slot order, and finds the same
+/// entries either way.
+#[test]
+fn str_lookups_try_the_next_slot_only_during_a_walk() {
+    let text = |key: i64| Value::String(format!("key:{key}").into());
+    let mut entries = DictEntries::new();
+    for key in 0..40i64 {
+        entries.insert(text(key), int(key));
+    }
+    let walking = |entries: &DictEntries| match &entries.storage {
+        Storage::Large(large) => large.cursor.walking(),
+        _ => panic!("expected a large dict"),
+    };
+    assert!(!walking(&entries));
+    for key in [30i64, 2, 17, 39, 11, 0, 25] {
+        assert_eq!(entries.position(&text(key)), Some(key as usize));
+        assert!(!walking(&entries), "after {key}");
+    }
+    assert_eq!(entries.position(&text(99)), None);
+    assert_eq!(entries.position_str("key:99"), None);
+    assert!(!walking(&entries));
+    assert_eq!(entries.position(&text(0)), Some(0));
+    for key in 1..40i64 {
+        assert_eq!(
+            entries.position_str(&format!("key:{key}")),
+            Some(key as usize)
+        );
+        assert!(walking(&entries), "after {key}");
+    }
+    // A key behind the walk hashes and ends it.
+    assert_eq!(entries.position(&text(3)), Some(3));
+    assert!(!walking(&entries));
+}
+
 /// An `int64` lookup tries the slot after the last one found only while
 /// the keys come in slot order, and finds the same entries either way.
 #[test]

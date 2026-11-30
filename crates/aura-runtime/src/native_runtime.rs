@@ -2735,13 +2735,18 @@ unsafe fn free_direct_value(value: *mut OpaqueValue) {
 /// A heap block for `layout`, zeroed when `zeroed` is set: the payloads of
 /// an enum variant or the fields of a class instance kept in a typed
 /// layout. Free it with [`free_layout_block`] and the same layout.
+/// The block comes from the crate's global allocator, named here, as
+/// [`new_box_block`] takes a box's, so a small block's few instructions
+/// join the code that makes the value.
+#[inline]
 fn allocate_layout_block(layout: std::alloc::Layout, zeroed: bool) -> std::ptr::NonNull<u8> {
+    use std::alloc::GlobalAlloc;
     // SAFETY: a layout block is at least one byte.
     let block = unsafe {
         if zeroed {
-            std::alloc::alloc_zeroed(layout)
+            crate::ALLOCATOR.alloc_zeroed(layout)
         } else {
-            std::alloc::alloc(layout)
+            crate::ALLOCATOR.alloc(layout)
         }
     };
     std::ptr::NonNull::new(block).unwrap_or_else(|| std::alloc::handle_alloc_error(layout))
@@ -2753,9 +2758,10 @@ fn allocate_layout_block(layout: std::alloc::Layout, zeroed: bool) -> std::ptr::
 ///
 /// `block` came from [`allocate_layout_block`] with `layout`, and nothing
 /// uses it again.
+#[inline]
 unsafe fn free_layout_block(block: std::ptr::NonNull<u8>, layout: std::alloc::Layout) {
-    // SAFETY: the caller's contract.
-    unsafe { std::alloc::dealloc(block.as_ptr(), layout) };
+    // SAFETY: the caller's contract; `ALLOCATOR` is the global allocator.
+    unsafe { crate::ALLOCATOR.dealloc_inline(block.as_ptr(), layout) };
 }
 
 unsafe fn with_value<T>(ptr: *mut OpaqueValue, read: impl FnOnce(&Value) -> T) -> T {
@@ -8807,6 +8813,26 @@ pub extern "C-unwind" fn aura_direct_format_push_str(
     })
 }
 
+/// [`aura_direct_format_push_str`] of a literal part generated code knows
+/// is ASCII, so its bytes are not scanned for the flag.
+///
+/// # Safety
+///
+/// As for [`aura_direct_format_push_str`], and every byte is ASCII.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_format_push_ascii(
+    builder: *mut OpaqueValue,
+    ptr: *const u8,
+    len: usize,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract; ASCII is UTF-8.
+        let part = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(ptr, len)) };
+        debug_assert!(part.is_ascii());
+        push_format_text_with(builder, part, true);
+    })
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_format_push_i64(builder: *mut OpaqueValue, value: i64) {
     task_runtime_boundary(|| {
@@ -8822,17 +8848,32 @@ const I64_DECIMAL_BYTES: usize = 20;
 /// integer. Generated code passes a hint, and this bounds it.
 const FORMAT_RESERVE_LIMIT: usize = 4096;
 
-/// `value` in decimal, written right to left into `digits`.
+/// The two decimal digits of each number below 100, in order.
+pub(crate) const DECIMAL_PAIRS: &[u8; 200] = b"\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+/// `value` in decimal, written right to left into `digits`, two digits at
+/// a time.
 fn i64_decimal(value: i64, digits: &mut [u8; I64_DECIMAL_BYTES]) -> &str {
     let mut start = digits.len();
     let mut magnitude = value.unsigned_abs();
-    loop {
+    while magnitude >= 100 {
+        let pair = (magnitude % 100) as usize * 2;
+        magnitude /= 100;
+        start -= 2;
+        digits[start..start + 2].copy_from_slice(&DECIMAL_PAIRS[pair..pair + 2]);
+    }
+    if magnitude >= 10 {
+        let pair = magnitude as usize * 2;
+        start -= 2;
+        digits[start..start + 2].copy_from_slice(&DECIMAL_PAIRS[pair..pair + 2]);
+    } else {
         start -= 1;
-        digits[start] = b'0' + (magnitude % 10) as u8;
-        magnitude /= 10;
-        if magnitude == 0 {
-            break;
-        }
+        digits[start] = b'0' + magnitude as u8;
     }
     if value < 0 {
         start -= 1;
@@ -10896,8 +10937,10 @@ pub extern "C-unwind" fn aura_direct_str_from_byte_slice(
     task_runtime_boundary(|| {
         let start = (has_start != 0).then_some(i128::from(start));
         let end = (has_end != 0).then_some(i128::from(end));
-        // The text, or `None` for bytes that are not UTF-8, when the slot
-        // form could read the bytes in place; otherwise the `Result`.
+        // The text's new box, or null for bytes that are not UTF-8, when
+        // the slot form could read the bytes in place; otherwise the
+        // `Result`. The box is made where the text is made, so the text
+        // moves once.
         let result = with_vector(vec, |vector| match (&vector.elements, slot != 0) {
             (ListElements::Uint8(bytes), true) => {
                 let (start, end) =
@@ -10906,15 +10949,16 @@ pub extern "C-unwind" fn aura_direct_str_from_byte_slice(
                 // ASCII bytes, nearly every text cut out of a buffer, are
                 // UTF-8 as they are, and one pass finds that out for both
                 // the check and the flag the text keeps.
-                let text = crate::text::Text::from_utf8(bytes);
-                Ok(Ok(text.map(Value::String)))
+                Ok(Ok(match crate::text::Text::from_utf8(bytes) {
+                    Some(text) => boxed_str_value(Value::String(text)),
+                    None => std::ptr::null_mut(),
+                }))
             }
             _ => slice_vec_owned(vector, start, end)
                 .map(|slice| Err(host_builtins::host_str_from_bytes_ref(&Value::Vec(slice)))),
         });
         match result {
-            Ok(Ok(Some(text))) => boxed_value(text),
-            Ok(Ok(None)) => std::ptr::null_mut(),
+            Ok(Ok(boxed)) => boxed,
             Ok(Err(Ok(result))) if slot != 0 => aura_direct_lookup_payload(boxed_value(result)),
             Ok(Err(Ok(result))) => boxed_value(result),
             Ok(Err(Err(error))) => runtime_diagnostic_error(error),
@@ -19768,6 +19812,19 @@ unsafe fn adopt_field_box(boxed: *mut OpaqueValue) -> ElementBox {
         // SAFETY: the caller's contract.
         return unsafe { ElementBox::from_raw(boxed) };
     }
+    // SAFETY: the caller's contract.
+    unsafe { adopt_field_box_copy(boxed) }
+}
+
+/// [`adopt_field_box`] of a box others share: the field takes a copy, out
+/// of line so the two common ways save nothing for it.
+///
+/// # Safety
+///
+/// As for [`adopt_field_box`].
+#[cold]
+#[inline(never)]
+unsafe fn adopt_field_box_copy(boxed: *mut OpaqueValue) -> ElementBox {
     // SAFETY: the box is live, and the caller owns a reference.
     let copy = unsafe {
         let tag = explicit_runtime_type_tag(boxed);

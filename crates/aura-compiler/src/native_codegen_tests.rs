@@ -15705,6 +15705,29 @@ def main() -> int32:
 }
 
 #[test]
+fn direct_fstring_literal_parts_say_when_they_are_ascii() {
+    let source = r#"
+def main() -> int32:
+    mut i: int64 = 7
+    mut name = "x"
+    print(f"{i} and {name}")
+    print(f"{i} é {name}")
+    return 0
+"#;
+    let mir = lower_source_to_mir(source).expect("the f-strings should lower");
+    let object = emit_host_object(&mir).expect("the f-strings should compile directly");
+    let referenced = exact_referenced_symbols(&object);
+    // The ASCII part ` and ` needs no scan for its flag; the part ` é `
+    // takes the general push, which finds it.
+    for required in [
+        "aura_direct_format_push_ascii",
+        "aura_direct_format_push_str",
+    ] {
+        assert!(referenced.contains(required), "{required}: {referenced:?}");
+    }
+}
+
+#[test]
 fn direct_str_appends_build_in_the_local_box() {
     let appending = r#"
 def main() -> int32:
@@ -20053,6 +20076,60 @@ def main():
     assert!(params.contains(&("same".to_string(), 1)), "{params:?}");
     assert!(!params.contains(&("copied".to_string(), 0)), "{params:?}");
     assert!(!params.contains(&("copied".to_string(), 1)), "{params:?}");
+}
+
+#[test]
+fn an_append_of_a_str_literal_reads_the_literal_where_it_lies() {
+    let source = r#"
+def fill(texts: mut list[str]):
+    texts.append("")
+
+def main():
+    mut texts: list[str] = []
+    fill(texts)
+    print(texts.len())
+"#;
+    let mir = lower_source_to_mir(source).expect("the literal append should lower");
+    let object = emit_unoptimized_object(&mir).expect("the literal append should emit");
+    let referenced = exact_referenced_symbols(&object);
+    assert!(
+        referenced.contains("aura_direct_vec_push_str_literal"),
+        "a `str` literal appended to a list goes in by its bytes: {referenced:?}"
+    );
+    assert!(
+        !referenced.contains("aura_direct_vec_push_in_place"),
+        "a `str` literal appended to a list needs no box of its own: {referenced:?}"
+    );
+}
+
+#[test]
+fn a_field_read_of_a_list_element_reads_the_instance_layout() {
+    let source = r#"
+class Node:
+    tag: str
+    depth: int64
+    kids: list[int64]
+
+def find(nodes: list[Node], name: str) -> int64:
+    mut k = nodes.len() - 1
+    while k >= 0:
+        if nodes[k].tag == name:
+            return k
+        k -= 1
+    return -1
+
+def main():
+    mut nodes: list[Node] = []
+    nodes.append(Node(tag="p", depth=0, kids=[]))
+    print(find(nodes, "p"))
+"#;
+    let mir = lower_source_to_mir(source).expect("the element field read should lower");
+    let object = emit_unoptimized_object(&mir).expect("the element field read should emit");
+    let referenced = exact_referenced_symbols(&object);
+    assert!(
+        referenced.contains("aura_direct_instance_copy_field"),
+        "a `str` field read of a list element kept in its class layout copies the field's box where it lies: {referenced:?}"
+    );
 }
 
 #[test]

@@ -10,6 +10,12 @@ runtime components, and enforces three rules:
 - a subject with a recorded size for this platform is at most
   `budget_percent` larger than that size.
 
+Drop glue (`core::ptr::drop_in_place<T>`) belongs to no component. LLVM
+merges functions with the same body and keeps one name, so the glue that
+frees a plain byte buffer can carry the name of a type from a library the
+program never calls. A component that is really linked shows functions of
+its own.
+
 `--attribute` prints the per-component symbol bytes instead of checking.
 """
 from __future__ import annotations
@@ -63,7 +69,12 @@ def symbol_sizes(rows):
     return sized
 
 
+DROP_GLUE = 'core::ptr::drop_in_place<'
+
+
 def component_of(name, components):
+    if name.startswith(DROP_GLUE):
+        return None
     for component, patterns in components.items():
         if any(pattern in name for pattern in patterns):
             return component

@@ -4369,6 +4369,7 @@ fn normalize_slice_endpoint(
     Ok(normalized as usize)
 }
 
+#[inline]
 pub fn normalize_slice_bounds(
     start: Option<i128>,
     end: Option<i128>,

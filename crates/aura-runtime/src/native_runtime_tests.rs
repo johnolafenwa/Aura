@@ -30444,6 +30444,32 @@ fn literal_text_decodes_non_ascii_and_rejects_invalid_bytes() {
 }
 
 #[test]
+fn an_ascii_literal_part_keeps_the_builder_s_flag() {
+    // ASCII parts on an ASCII start stay ASCII; after a wide part the flag
+    // stays false whatever ASCII part follows.
+    let builder = super::aura_direct_format_begin("ab".as_ptr(), 2);
+    unsafe { super::aura_direct_format_push_ascii(builder, "cd".as_ptr(), 2) };
+    unsafe { super::aura_direct_format_push_ascii(builder, "".as_ptr(), 0) };
+    match unsafe { take_value(builder) } {
+        Value::String(text) => {
+            assert_eq!(text, "abcd");
+            assert!(text.is_ascii());
+        }
+        other => panic!("expected a string, found {other:?}"),
+    }
+    let builder = super::aura_direct_format_begin("é".as_ptr(), "é".len());
+    let long = "x".repeat(100);
+    unsafe { super::aura_direct_format_push_ascii(builder, long.as_ptr(), long.len()) };
+    match unsafe { take_value(builder) } {
+        Value::String(text) => {
+            assert_eq!(text, format!("é{long}"));
+            assert!(!text.is_ascii());
+        }
+        other => panic!("expected a string, found {other:?}"),
+    }
+}
+
+#[test]
 fn registered_float32_slots_render_through_print_and_str() {
     // The record is per process, so the test names a class no other test uses.
     let record = "f\tFloat32SlotsProbe\tlevel";
@@ -30998,6 +31024,23 @@ fn byte_list(text: &str) -> *mut OpaqueValue {
     )
 }
 
+/// Checks that the new `str` box `boxed` holds `expected` and shows its
+/// text's words where the box holds them.
+fn assert_placed_text_view(boxed: *mut OpaqueValue, expected: &str) {
+    // SAFETY: the caller passes a live box no other thread reaches.
+    let header = unsafe { &*boxed };
+    let Value::String(text) = (unsafe { &*header.value.get() }) else {
+        panic!("expected a str box");
+    };
+    assert_eq!(text.as_str(), expected);
+    assert_eq!(header.list_elements.get(), text.as_str().as_ptr() as usize);
+    assert_eq!(header.list_len.get(), expected.len());
+    assert_eq!(
+        header.list_access.load(Ordering::Relaxed),
+        super::TEXT_VIEW_ACCESS
+    );
+}
+
 #[test]
 fn text_from_a_byte_slice_reads_the_bytes_in_place() {
     let text = |list, start, end, slot| {
@@ -31013,6 +31056,7 @@ fn text_from_a_byte_slice_reads_the_bytes_in_place() {
     // The text knows whether it is ASCII, as one made from a `str` does.
     for (start, end, expected) in [(3, 6, "llo"), (0, 3, "hé"), (0, 1, "h"), (4, 4, "")] {
         let cut = super::aura_direct_str_from_byte_slice(bytes, start, 1, end, 1, 3, 4, 1);
+        assert_placed_text_view(cut, expected);
         let Value::String(cut) = (unsafe { take_value(cut) }) else {
             panic!("expected a str");
         };
@@ -31027,6 +31071,15 @@ fn text_from_a_byte_slice_reads_the_bytes_in_place() {
         .as_deref(),
         Some("String(\"héllo\")")
     );
+    // A text too long to lie in its value has its view set too.
+    let long = "abcdefghij".repeat(5);
+    let long_bytes = byte_list(&long);
+    let cut = super::aura_direct_str_from_byte_slice(long_bytes, 2, 1, 47, 1, 3, 4, 1);
+    assert_placed_text_view(cut, &long[2..47]);
+    unsafe {
+        release_value(cut);
+        release_value(long_bytes);
+    }
     // Otherwise it is the `Result`.
     let ok = super::aura_direct_str_from_byte_slice(bytes, 3, 1, 6, 1, 3, 4, 0);
     assert_eq!(
@@ -35273,5 +35326,19 @@ fn strip_and_split_once_read_locked_texts_as_they_read_confined_ones() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn an_int64_is_written_in_decimal_two_digits_at_a_time() {
+    let mut values = vec![i64::MIN, i64::MIN + 1, i64::MAX, 0, -1, 1];
+    for digits in 1..19 {
+        let power = 10_i64.pow(digits);
+        values.extend([power - 1, power, power + 1, -power, 1 - power, power + 7]);
+    }
+    values.extend((-1000..=1000).step_by(7));
+    for value in values {
+        let mut digits = [0_u8; super::I64_DECIMAL_BYTES];
+        assert_eq!(super::i64_decimal(value, &mut digits), value.to_string());
     }
 }

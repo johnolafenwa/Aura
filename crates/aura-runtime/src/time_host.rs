@@ -47,16 +47,35 @@ fn push_number(out: &mut String, value: i64, width: usize, fill: u8) {
         let _ = write!(out, "{value:0width$}");
         return;
     }
+    let pairs = crate::native_runtime::DECIMAL_PAIRS;
+    // Most fields are two digits: they go in as one pair, with no copy of
+    // a length unknown here.
+    if width == 2 && value < 100 {
+        let pair = value as usize * 2;
+        let mut two = [pairs[pair], pairs[pair + 1]];
+        if value < 10 {
+            two[0] = fill;
+        }
+        // SAFETY: both bytes are an ASCII digit or the ASCII `fill`.
+        out.push_str(unsafe { std::str::from_utf8_unchecked(&two) });
+        return;
+    }
     let mut digits = [fill; 20];
     let mut at = digits.len();
     let mut rest = value as u64;
-    loop {
+    while rest >= 100 {
+        let pair = (rest % 100) as usize * 2;
+        rest /= 100;
+        at -= 2;
+        digits[at..at + 2].copy_from_slice(&pairs[pair..pair + 2]);
+    }
+    if rest >= 10 {
+        let pair = rest as usize * 2;
+        at -= 2;
+        digits[at..at + 2].copy_from_slice(&pairs[pair..pair + 2]);
+    } else {
         at -= 1;
-        digits[at] = b'0' + (rest % 10) as u8;
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
+        digits[at] = b'0' + rest as u8;
     }
     let start = at.min(digits.len() - width.min(digits.len()));
     // SAFETY: every byte is an ASCII digit or the ASCII `fill`.
@@ -262,20 +281,34 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     /// Reads from `min` to `max` ASCII digits as a number.
     fn digits(&mut self, min: usize, max: usize, what: &str) -> std::result::Result<i64, String> {
-        let count = self
-            .rest
-            .bytes()
-            .take(max)
-            .take_while(u8::is_ascii_digit)
-            .count();
-        if count < min {
-            return Err(format!("expected {what} at `{}`", self.preview()));
+        // One pass reads the digits and their number.
+        let bytes = self.rest.as_bytes();
+        let mut count = 0;
+        let mut value = 0_i64;
+        while count < max && count < bytes.len() && bytes[count].is_ascii_digit() {
+            value = value * 10 + i64::from(bytes[count] - b'0');
+            count += 1;
         }
-        let (digits, rest) = self.rest.split_at(count);
-        self.rest = rest;
-        Ok(digits
-            .bytes()
-            .fold(0, |value, digit| value * 10 + i64::from(digit - b'0')))
+        if count < min {
+            return Err(self.expected(what));
+        }
+        self.rest = &self.rest[count..];
+        Ok(value)
+    }
+
+    /// The error of a read that found something other than `what`, out of
+    /// line so the reads that succeed save nothing for it.
+    #[cold]
+    #[inline(never)]
+    fn expected(&self, what: &str) -> String {
+        format!("expected {what} at `{}`", self.preview())
+    }
+
+    /// [`Self::expected`] of the character `expected`.
+    #[cold]
+    #[inline(never)]
+    fn expected_literal(&self, expected: char) -> String {
+        format!("expected `{expected}` at `{}`", self.preview())
     }
 
     fn preview(&self) -> String {
@@ -288,7 +321,7 @@ impl<'a> Reader<'a> {
                 self.rest = rest;
                 Ok(())
             }
-            None => Err(format!("expected `{expected}` at `{}`", self.preview())),
+            None => Err(self.expected_literal(expected)),
         }
     }
 

@@ -170,6 +170,7 @@ runtime_functions! {
     FormatAppendBegin => ("aura_direct_format_append_begin", [I64], Some(I64)),
     FormatAppendStr => ("aura_direct_format_append_str", [I64, I64, I64], Some(I64)),
     FormatPushStr => ("aura_direct_format_push_str", [I64, I64, I64], None),
+    FormatPushAscii => ("aura_direct_format_push_ascii", [I64, I64, I64], None),
     FormatPushI64 => ("aura_direct_format_push_i64", [I64, I64], None),
     FormatBeginI64 => ("aura_direct_format_begin_i64", [I64, I64, I64, I64], Some(I64)),
     FormatPushValue => ("aura_direct_format_push_value", [I64, I64], None),

@@ -125,6 +125,7 @@ struct FunctionDecl {
     body: Option<FunctionIr>,
     read_only: bool,
     inline: bool,
+    cold: bool,
     weak_routine: bool,
     machine: Option<Box<crate::machine_attributes::MachineAttributes>>,
     source: Option<FunctionSource>,
@@ -277,6 +278,7 @@ impl ModuleBackend for LlvmModule {
                     body: None,
                     read_only: false,
                     inline: false,
+                    cold: false,
                     weak_routine: false,
                     machine: None,
                     source: None,
@@ -350,6 +352,10 @@ impl ModuleBackend for LlvmModule {
         self.functions[function.0 as usize].inline = true;
     }
 
+    fn mark_cold(&mut self, function: FuncHandle) {
+        self.functions[function.0 as usize].cold = true;
+    }
+
     fn mark_weak_routine(&mut self, function: FuncHandle) {
         self.functions[function.0 as usize].weak_routine = true;
     }
@@ -372,6 +378,7 @@ impl ModuleBackend for LlvmModule {
             module: self,
             ir: FunctionIr::new(signature.clone()),
             deferred_frame: None,
+            cold_frame_enter: None,
             frame_branches: Vec::new(),
         };
         // The body's own error comes first. The definition is checked only
@@ -534,8 +541,11 @@ impl LlvmModule {
                 .body
                 .as_ref()
                 .is_some_and(|body| body.weight() <= COPIED_CALL_INLINE_WEIGHT);
+            // A cold function stays out of line, and LLVM refuses a
+            // function marked both `noinline` and `alwaysinline`.
             if decl.linkage == Linkage::Local
                 && small
+                && !decl.cold
                 && copies[index] > 0
                 && calls[index] == copies[index] + 1
                 && !address_taken[index]
@@ -1742,6 +1752,9 @@ struct LlvmFunction<'a> {
     /// See [`FunctionBackend::defer_frame`]: the variable, the descriptor,
     /// the callee that pushes it, and the callees that need no frame.
     deferred_frame: Option<(Var, Val, FuncRef, Vec<FuncRef>)>,
+    /// See [`FunctionBackend::defer_cold_frame`]: the callee a push in a
+    /// cold block runs instead of the deferred frame's own.
+    cold_frame_enter: Option<FuncRef>,
     /// Each `frame_branch`, as its instruction and `then` block.
     frame_branches: Vec<(u32, Blk)>,
 }
@@ -1766,6 +1779,10 @@ impl LlvmFunction<'_> {
             self.frame_branch(pushed, after, push);
             self.switch_to_block(push);
             self.seal_block(push);
+            let enter = match self.cold_frame_enter {
+                Some(cold) if self.ir.blocks[current as usize].cold => cold,
+                _ => enter,
+            };
             self.call(enter, &[descriptor]);
             let one = self.iconst(ScalarType::I64, 1);
             self.def_var(framed, one);
@@ -1856,6 +1873,13 @@ impl FunctionBackend for LlvmFunction<'_> {
         let mut free = free.to_vec();
         free.push(enter);
         self.deferred_frame = Some((framed, descriptor, enter, free));
+    }
+
+    fn defer_cold_frame(&mut self, enter: FuncRef) {
+        if let Some((_, _, _, free)) = &mut self.deferred_frame {
+            free.push(enter);
+        }
+        self.cold_frame_enter = Some(enter);
     }
 
     #[cfg(test)]
@@ -2983,6 +3007,8 @@ impl<'ctx, 'm> ObjectLowerer<'ctx, 'm> {
             });
         let always_inline =
             context.create_enum_attribute(Attribute::get_named_enum_kind_id("alwaysinline"), 0);
+        let cold = ["cold", "noinline"]
+            .map(|name| context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0));
         let no_unwind =
             context.create_enum_attribute(Attribute::get_named_enum_kind_id("nounwind"), 0);
         let no_red_zone =
@@ -3060,6 +3086,11 @@ impl<'ctx, 'm> ObjectLowerer<'ctx, 'm> {
                 }
                 if decl.inline {
                     function.add_attribute(AttributeLoc::Function, always_inline);
+                }
+                if decl.cold {
+                    for attribute in &cold {
+                        function.add_attribute(AttributeLoc::Function, *attribute);
+                    }
                 }
                 function
             })
