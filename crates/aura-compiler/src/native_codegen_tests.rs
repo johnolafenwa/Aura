@@ -15677,7 +15677,7 @@ fn direct_lookup_matches_keep_the_found_value_without_a_lookup() {
     let referenced = exact_referenced_symbols(&object);
     for required in [
         "aura_direct_map_get_str_payload",
-        "aura_direct_tag_value_type_cell",
+        "aura_direct_map_empty_tagged",
     ] {
         assert!(
             referenced.contains(required),
