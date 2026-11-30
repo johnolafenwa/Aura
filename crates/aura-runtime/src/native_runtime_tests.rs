@@ -26827,6 +26827,73 @@ fn values_take_the_lock_only_once_shared() {
     unsafe { release_value(value) };
 }
 
+#[test]
+fn only_the_bare_placeholder_is_an_unknown_element_type() {
+    assert!(super::is_unknown_runtime_type(&Type::named("Unknown")));
+    assert!(!super::is_unknown_runtime_type(&Type::Named(
+        "Unknown".to_string(),
+        vec![Type::named("int64")]
+    )));
+    assert!(!super::is_unknown_runtime_type(&Type::named("str")));
+    assert!(!super::is_unknown_runtime_type(&Type::named("Unknow")));
+}
+
+#[test]
+fn a_queue_is_read_under_its_lock_once_shared() {
+    let queue = boxed_value(Value::Channel(ChannelValue::new()));
+    let header = unsafe { &*queue };
+    let same = |read: Value| matches!(read, Value::Channel(_));
+    // Confined, frozen and shared queues all read as the queue itself.
+    assert!(matches!(
+        header.shared_read_access(),
+        super::DirectValueAccess::Confined
+    ));
+    assert!(same(unsafe { super::queue_value_ref(queue) }));
+    unsafe { super::share_direct_value(queue) };
+    {
+        let _read = header.shared_read_access();
+        let lock = header.shared_lock().unwrap();
+        assert!(lock.try_write().is_err());
+        assert!(lock.try_read().is_ok());
+    }
+    assert!(same(unsafe { super::queue_value_ref(queue) }));
+    assert!(header.shared_lock().unwrap().try_write().is_ok());
+    unsafe { release_value(queue) };
+    let frozen = boxed_value(Value::Channel(ChannelValue::new()));
+    unsafe { super::freeze_direct_value(frozen) };
+    assert!(matches!(
+        unsafe { &*frozen }.shared_read_access(),
+        super::DirectValueAccess::Confined
+    ));
+    assert!(same(unsafe { super::queue_value_ref(frozen) }));
+    unsafe { super::free_frozen_direct_value(frozen) };
+}
+
+#[test]
+fn the_access_of_a_locked_value_takes_its_lock_out_of_line() {
+    // A shared value's lock is taken for the access, and given back with it.
+    let lock = std::sync::RwLock::new(());
+    {
+        let read = super::shared_value_access(&lock, false);
+        assert!(matches!(read, super::DirectValueAccess::SharedRead(_)));
+        assert!(lock.try_write().is_err());
+        assert!(lock.try_read().is_ok());
+    }
+    {
+        let write = super::shared_value_access(&lock, true);
+        assert!(matches!(write, super::DirectValueAccess::SharedWrite(_)));
+        assert!(lock.try_read().is_err());
+    }
+    assert!(lock.try_write().is_ok());
+    // A frozen value takes no lock, for a read or a write alike.
+    let frozen = boxed_value(Value::Bool(true));
+    unsafe { super::freeze_direct_value(frozen) };
+    let header = unsafe { &*frozen };
+    assert!(header.access_unless_frozen(false).is_none());
+    assert!(header.access_unless_frozen(true).is_none());
+    unsafe { super::free_frozen_direct_value(frozen) };
+}
+
 unsafe extern "C-unwind" fn direct_task_returns_shared_flag(
     args: *const i64,
     arg_count: usize,
@@ -30169,6 +30236,40 @@ fn direct_fused_format_start_matches_begin_and_push() {
         super::aura_direct_format_begin_i64([0xff_u8].as_ptr(), 1, 3, 0);
     });
     assert_eq!(message, "aura direct runtime received invalid UTF-8 bytes");
+}
+
+#[test]
+fn a_fused_format_start_with_nothing_after_keeps_a_short_text_in_place() {
+    let begin = |leading: &str, value: i64| {
+        let builder =
+            super::aura_direct_format_begin_i64(leading.as_ptr(), leading.len(), value, 0);
+        match unsafe { take_value(builder) } {
+            Value::String(text) => text,
+            other => panic!("expected a string, found {other:?}"),
+        }
+    };
+    // A text that fits the value is kept in it, with its flag.
+    for (leading, value) in [("ACC-", 1234_i64), ("", i64::MIN), ("n=", -7)] {
+        let text = begin(leading, value);
+        assert_eq!(text, format!("{leading}{value}"));
+        assert_eq!(text.capacity(), crate::text::INLINE_CAPACITY);
+        assert!(text.is_ascii());
+    }
+    let accented = begin("\u{e9}=", 5);
+    assert_eq!(accented, "\u{e9}=5");
+    assert!(!accented.is_ascii());
+    // Exactly full, and one byte over.
+    let full = "x".repeat(crate::text::INLINE_CAPACITY - 2);
+    assert_eq!(begin(&full, 10), format!("{full}10"));
+    assert_eq!(begin(&full, 100), format!("{full}100"));
+    assert!(begin(&full, 100).capacity() > crate::text::INLINE_CAPACITY);
+    // A text kept in place still takes a later part.
+    let builder = super::aura_direct_format_begin_i64(b"k".as_ptr(), 1, 9, 0);
+    super::aura_direct_format_push_str(builder, b"!".as_ptr(), 1);
+    match unsafe { take_value(builder) } {
+        Value::String(text) => assert_eq!(text, "k9!"),
+        other => panic!("expected a string, found {other:?}"),
+    }
 }
 
 /// Compares element `index` of `list` with `literal` through the runtime,
@@ -34428,6 +34529,31 @@ fn a_pushed_str_box_moves_its_text_into_the_list() {
         other => panic!("expected a list, found {other:?}"),
     }
     unsafe { release_value(list) };
+}
+
+#[test]
+fn a_str_pushed_in_place_shows_in_the_list_view_and_a_shared_list_takes_the_lock() {
+    // A confined list of texts takes the text where its next element lies
+    // and shows the new length in its view.
+    let list = string_vec(&["a"]);
+    super::aura_direct_vec_push_in_place(list, string_value("b"));
+    let header = unsafe { &*list };
+    assert_eq!(header.list_len.get(), 2);
+    assert_eq!(
+        header.list_access.load(Ordering::Relaxed),
+        super::DirectListAccess::Values as u32
+    );
+    assert_eq!(header.list_capacity.load(Ordering::Relaxed), 0);
+    // A shared list is written under its lock, by the general append.
+    unsafe { super::share_direct_value(list) };
+    super::aura_direct_vec_push_in_place(list, string_value("c"));
+    assert!(header.shared_lock().unwrap().try_write().is_ok());
+    let expected = string_vec(&["a", "b", "c"]);
+    assert_eq!(unsafe { value_ref(list) }, unsafe { value_ref(expected) });
+    unsafe {
+        release_value(expected);
+        release_value(list);
+    }
 }
 
 #[test]

@@ -679,7 +679,9 @@ impl TypedPayloads {
     /// its block, so its drop looks for no nested variant.
     #[inline]
     pub fn holds_no_box(&self) -> bool {
-        self.layout.variants[self.variant()].bytes_only || self.block().is_none()
+        // No heap block is no block, or a block in `bits`, which holds
+        // bytes only, so the plan is read only for a heap block.
+        self.data.is_none() || self.layout.variants[self.variant()].bytes_only
     }
 
     /// Whether `leaf` holds for the value of every payload box that is not
@@ -957,9 +959,24 @@ impl Drop for PartialTypedPayloads {
 }
 
 impl Drop for TypedPayloads {
+    // A variant with no heap block, which every variant freed from
+    // generated code is once its boxes are released, drops nothing, so
+    // that test inlines and the rest stays out of line.
+    #[inline]
     fn drop(&mut self) {
+        if let Some(data) = self.data {
+            self.drop_block(data);
+        }
+    }
+}
+
+impl TypedPayloads {
+    /// [`Drop::drop`] of a variant whose payloads lie in the heap block
+    /// `data`: drops each payload and frees the block.
+    #[inline(never)]
+    fn drop_block(&mut self, data: NonNull<u8>) {
         let plan = &self.layout.variants[self.variant()];
-        let (Some(data), Some(block)) = (self.data, plan.block) else {
+        let Some(block) = plan.block else {
             return;
         };
         if plan.bytes_only {

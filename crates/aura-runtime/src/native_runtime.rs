@@ -2016,6 +2016,23 @@ impl OpaqueValue {
         }
     }
 
+    /// [`Self::access`] for reading a value that is nearly always shared
+    /// between tasks, such as a queue: the read lock is taken inline, where
+    /// [`shared_value_access`] would take it in a call.
+    #[inline(always)]
+    fn shared_read_access(&self) -> DirectValueAccess<'_> {
+        if self.list_capacity.load(Ordering::Relaxed) != 0 {
+            self.adopt_appended_elements();
+        }
+        match self.shared_lock() {
+            Some(lock) if !std::ptr::eq(lock, &FROZEN_VALUE_LOCK) => match lock.read() {
+                Ok(guard) => DirectValueAccess::SharedRead(guard),
+                Err(_) => runtime_error("direct runtime value lock was poisoned"),
+            },
+            _ => self.access_unlisted(false),
+        }
+    }
+
     /// [`Self::access_unlisted`], or `None` for a frozen value, for a
     /// writer that leaves a frozen value as it is.
     #[inline]
@@ -2036,17 +2053,25 @@ impl OpaqueValue {
         if std::ptr::eq(lock, &FROZEN_VALUE_LOCK) {
             return None;
         }
-        Some(if write {
-            match lock.write() {
-                Ok(guard) => DirectValueAccess::SharedWrite(guard),
-                Err(_) => runtime_error("direct runtime value lock was poisoned"),
-            }
-        } else {
-            match lock.read() {
-                Ok(guard) => DirectValueAccess::SharedRead(guard),
-                Err(_) => runtime_error("direct runtime value lock was poisoned"),
-            }
-        })
+        Some(shared_value_access(lock, write))
+    }
+}
+
+/// [`OpaqueValue::access_unless_frozen`] of a value shared between threads:
+/// its lock taken. It stays out of line, so the confined and frozen ways,
+/// which take no lock, inline into every access.
+#[inline(never)]
+fn shared_value_access(lock: &RwLock<()>, write: bool) -> DirectValueAccess<'_> {
+    if write {
+        match lock.write() {
+            Ok(guard) => DirectValueAccess::SharedWrite(guard),
+            Err(_) => runtime_error("direct runtime value lock was poisoned"),
+        }
+    } else {
+        match lock.read() {
+            Ok(guard) => DirectValueAccess::SharedRead(guard),
+            Err(_) => runtime_error("direct runtime value lock was poisoned"),
+        }
     }
 }
 
@@ -2806,10 +2831,16 @@ unsafe fn value_ref(ptr: *mut OpaqueValue) -> Value {
 unsafe fn queue_value_ref(ptr: *mut OpaqueValue) -> Value {
     #[cfg(test)]
     DIRECT_VALUE_CLONE_COUNT.with(|count| count.set(count.get() + 1));
-    with_value(ptr, |value| match value {
+    let header = match unsafe { ptr.as_ref() } {
+        Some(header) => header,
+        None => runtime_error("direct runtime received a null opaque value pointer"),
+    };
+    let _access = header.shared_read_access();
+    // SAFETY: as in `with_value`.
+    match unsafe { &*header.value.get() } {
         Value::Channel(channel) => Value::Channel(channel.clone()),
         other => other.clone(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -6462,6 +6493,7 @@ fn value_type_name(value: impl Borrow<Value>) -> String {
 
 /// Whether a collection's element type is still the placeholder an empty
 /// literal starts with. It compares without building a `Type`.
+#[inline]
 fn is_unknown_runtime_type(ty: &Type) -> bool {
     matches!(ty, Type::Named(name, args) if name == "Unknown" && args.is_empty())
 }
@@ -8896,6 +8928,14 @@ pub extern "C-unwind" fn aura_direct_format_begin_i64(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let leading = literal_str(ptr, len);
+        // An f-string with no part after the number is whole now, and a
+        // short one is kept in the text value itself, with no buffer to
+        // allocate and free.
+        if reserve == 0 {
+            if let Some(boxed) = short_format_i64(leading, value) {
+                return boxed;
+            }
+        }
         let mut output = String::with_capacity(
             len.saturating_add(I64_DECIMAL_BYTES)
                 .saturating_add(reserve.min(FORMAT_RESERVE_LIMIT)),
@@ -8911,6 +8951,26 @@ pub extern "C-unwind" fn aura_direct_format_begin_i64(
         }
         boxed_value(Value::String(output.into()))
     })
+}
+
+/// The `str` box of `leading` followed by `value` in decimal, kept in the
+/// text value itself, or `None` when the two do not fit there.
+#[inline(never)]
+fn short_format_i64(leading: &str, value: i64) -> Option<*mut OpaqueValue> {
+    let mut digits = [0_u8; I64_DECIMAL_BYTES];
+    let digits = i64_decimal(value, &mut digits);
+    let len = leading.len();
+    let whole = len.checked_add(digits.len())?;
+    if whole > crate::text::INLINE_CAPACITY {
+        return None;
+    }
+    let mut bytes = [0_u8; crate::text::INLINE_CAPACITY];
+    bytes[..len].copy_from_slice(leading.as_bytes());
+    bytes[len..whole].copy_from_slice(digits.as_bytes());
+    // SAFETY: a UTF-8 literal followed by ASCII digits is UTF-8.
+    Some(boxed_str_copy(unsafe {
+        str::from_utf8_unchecked(&bytes[..whole])
+    }))
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
@@ -11187,9 +11247,15 @@ unsafe fn str_push_storage<'a>(
     if !header.shared_lock.load(Ordering::Acquire).is_null() {
         return None;
     }
-    // The access of a confined box: it takes in what generated code
+    // What a confined box's access does: it takes in what generated code
     // appended in place, and debug builds check the thread.
-    let _access = header.access(true);
+    #[cfg(all(debug_assertions, not(test)))]
+    assert!(
+        header.owner_thread == LIST_ELEMENT_THREAD
+            || header.owner_thread == direct_value_thread_identity(),
+        "direct runtime value reached another thread without being shared"
+    );
+    header.settle_held_list_for_write();
     // SAFETY: the box is confined to this thread and the caller's contract
     // rules out another access.
     let Value::Vec(vector) = (unsafe { &mut *header.value.get() }) else {

@@ -1502,12 +1502,25 @@ pub enum PayloadParts {
 /// another, from a list, so a long chain such as a linked list built of
 /// `indirect` variants does not drop by recursion.
 impl Drop for VariantPayloads {
+    // The test for a typed variant with no box inlines, so freeing one
+    // costs no call; the walk for nested variants stays out of line.
+    #[inline]
     fn drop(&mut self) {
         // A typed variant freed from generated code released its boxes
         // already, and one of bytes holds none: neither holds a variant.
         if matches!(self, Self::Typed(typed) if typed.holds_no_box()) {
             return;
         }
+        self.drop_nested_variants();
+    }
+}
+
+impl VariantPayloads {
+    /// [`Drop::drop`] of payloads that may hold a variant: a variant that
+    /// holds a variant in turn is walked with a list of its own instead of
+    /// by recursion.
+    #[inline(never)]
+    fn drop_nested_variants(&mut self) {
         if !self.holds_nested_variant() {
             return;
         }
