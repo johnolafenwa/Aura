@@ -337,3 +337,65 @@ fn a_module_without_the_accessor_or_without_a_body_is_left_alone() {
         .expect("an empty module should lower");
     assert_eq!(pass_frame_stacks(&lowered, &HashSet::new()), 0);
 }
+
+#[test]
+fn a_function_that_calls_itself_takes_the_address_though_one_way_reads_none() {
+    // `walk` returns its argument on one way, as a leaf of a tree does, and
+    // on the other reads the address and calls itself, as a node does.
+    // Its calls of itself are most of its calls, so it gets a body symbol
+    // and hands its address on; a caller that holds none, as `late` does,
+    // reads once when it calls in.
+    let (mut module, stack, _) = module_with(RuntimeFn::YieldNow.symbol());
+    let one = signature(&[types::I64], &[types::I64]);
+    let walk = module
+        .declare_function("walk", Linkage::Export, &one)
+        .expect("the function should declare");
+    module
+        .define_function(
+            walk,
+            &one,
+            Box::new(move |builder| {
+                let entry = builder.create_block();
+                builder.append_block_params_for_function_params(entry);
+                let node = builder.create_block();
+                let leaf = builder.create_block();
+                builder.switch_to_block(entry);
+                builder.seal_block(entry);
+                let stack = builder.import_function(stack);
+                let walk = builder.import_function(walk);
+                let value = builder.block_params(entry)[0];
+                let more = builder.icmp_imm(IntCC::NotEqual, value, 0);
+                builder.brif(more, node, &[], leaf, &[]);
+                builder.switch_to_block(node);
+                builder.seal_block(node);
+                let read = builder.call(stack, &[]).results[0];
+                let less = builder.iadd_imm(value, -1);
+                let below = builder.call(walk, &[less]).results[0];
+                let result = builder.iadd(below, read);
+                builder.return_(&[result]);
+                builder.switch_to_block(leaf);
+                builder.seal_block(leaf);
+                builder.return_(&[value]);
+                builder.verify()
+            }),
+        )
+        .expect("the function should define");
+    define(&mut module, "late", &one, move |builder| {
+        late(builder, stack, false)
+    });
+    assert_eq!(
+        module.frame_stack_takers(),
+        HashSet::from(["walk".to_string()])
+    );
+
+    let (ir, handed) = passed(&module);
+    assert_eq!(handed, 1, "{ir}");
+    assert!(ir.contains("define hidden i64 @walk.fs("), "{ir}");
+    // The body reads nothing: the address it takes stands in for its read
+    // and goes to its call of itself.
+    let body = definition(&ir, "walk.fs");
+    assert_eq!(reads(&body), 0, "{ir}");
+    assert!(body.iter().any(|line| line.contains("@walk.fs(")), "{ir}");
+    assert_eq!(reads(&definition(&ir, "walk")), 1, "{ir}");
+    assert!(!ir.contains("@late.fs("), "{ir}");
+}

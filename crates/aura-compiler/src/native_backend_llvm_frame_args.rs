@@ -31,7 +31,10 @@
 //!
 //! A function that returns on some way without a read (its frame is
 //! pushed only where it calls out) keeps one symbol: the address would be
-//! read for every call of it.
+//! read for every call of it. A function that calls itself, such as a walk
+//! of a tree whose leaves push no frame, gets a body symbol all the same
+//! when it reads on some way: most of its calls come from itself, holding
+//! the address, and only a call from outside reads one it might not need.
 
 use std::collections::{HashMap, HashSet};
 
@@ -61,7 +64,8 @@ impl LlvmModule {
     /// The names of the functions that get a body symbol: each one with a
     /// body that calls nothing that switches stacks by name and, on every
     /// way from its entry to a return, calls the accessor or another such
-    /// function. A way that ends in a trap may call neither.
+    /// function, or that calls itself and does so on some way. A way that
+    /// ends in a trap may call neither.
     pub(super) fn frame_stack_takers(&self) -> HashSet<String> {
         let accessor = RuntimeFn::FrameStack.symbol();
         let mut takes = vec![false; self.functions.len()];
@@ -91,7 +95,23 @@ impl LlvmModule {
                         .filter_map(callee)
                         .any(|callee| takes[callee] || self.functions[callee].name == accessor)
                 };
-                if !switches && body.reads_on_every_way(&reads) {
+                // A function that calls itself is mostly entered from
+                // itself, on a way that reads, so its leaves take the
+                // address their caller holds and only a call from outside
+                // reads where the function might not have.
+                let calls_itself = || {
+                    body.layout.iter().any(|block| {
+                        body.blocks[*block as usize]
+                            .insts
+                            .iter()
+                            .filter_map(callee)
+                            .any(|callee| callee == index)
+                    })
+                };
+                let reads_somewhere = || body.layout.iter().any(|block| reads(*block));
+                if !switches
+                    && (body.reads_on_every_way(&reads) || (calls_itself() && reads_somewhere()))
+                {
                     takes[index] = true;
                     changed = true;
                 }
