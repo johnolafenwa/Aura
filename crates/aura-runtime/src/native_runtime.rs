@@ -16340,7 +16340,7 @@ pub extern "C-unwind" fn aura_direct_map_index_int64(
     line: i64,
     column: i64,
 ) -> i64 {
-    map_index_scalar(map, key, line, column, unbox_int64_of)
+    map_index_scalar(map, key, line, column, lookup_word_of)
 }
 
 /// `map[key]` for a dict of integer values narrower than 64 bits.

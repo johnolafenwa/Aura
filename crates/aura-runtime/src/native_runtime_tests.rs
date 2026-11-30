@@ -13527,6 +13527,30 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
                 ));
                 super::aura_direct_map_index_f64(map, string_value("name"), 2, 7);
             }
+            "map-index-int64-type" => {
+                let map = super::aura_direct_map_empty();
+                expect_lookup_missing(super::aura_direct_map_set_in_place(
+                    map,
+                    string_value("name"),
+                    string_value("text"),
+                ));
+                super::aura_direct_map_index_int64(map, string_value("name"), 2, 7);
+            }
+            "map-index-int64-wide" => {
+                let map = super::aura_direct_map_empty();
+                expect_lookup_missing(super::aura_direct_map_set_in_place(
+                    map,
+                    string_value("name"),
+                    boxed_value(Value::Int(
+                        IntegerValue::from_typed_unsigned(
+                            u128::from(u64::MAX),
+                            IntegerKind::Uint64,
+                        )
+                        .expect("a uint64"),
+                    )),
+                ));
+                super::aura_direct_map_index_int64(map, string_value("name"), 2, 7);
+            }
             "vec-extend-type" => {
                 super::aura_direct_vec_extend_in_place(
                     super::aura_direct_vec_empty(),
@@ -14934,6 +14958,14 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         (
             "map-index-scalar-type",
             "direct backend expected `float64`, found `str`",
+        ),
+        (
+            "map-index-int64-type",
+            "direct backend expected `int64`, found `str`",
+        ),
+        (
+            "map-index-int64-wide",
+            "integer value `18446744073709551615` does not fit in `int64`",
         ),
         (
             "vec-extend-type",
