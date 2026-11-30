@@ -30778,6 +30778,149 @@ fn a_list_tag_shares_its_element_type_and_a_fresh_variant_takes_the_tag_name() {
 }
 
 #[test]
+fn a_confined_list_of_the_tag_element_type_takes_only_the_tag_name() {
+    let name_of = |boxed: *mut OpaqueValue| unsafe { super::explicit_runtime_type_name(boxed) };
+    let element_of = |boxed: *mut OpaqueValue| match unsafe { &*(*boxed).value.get() } {
+        Value::Vec(vector) => vector.element_type.clone(),
+        other => panic!("expected a list, found {other:?}"),
+    };
+    let list_of = |element_type: crate::runtime_value::SharedType, values: Vec<Value>| {
+        boxed_value(Value::Vec(VecValue {
+            element_type,
+            elements: crate::list_elements::ListElements::from(values),
+            str_view: Default::default(),
+        }))
+    };
+    for text in ["list[int64]", "list[Point]", "list[float32]"] {
+        let tag = super::interned_runtime_type_tag(text.as_bytes());
+        let shared = tag.list_element.clone().expect("a list tag");
+        let element = (*shared).clone();
+        let values = || vec![Value::Float(1.5), Value::Float(2.5)];
+        // The tag's own element type, an equal one of the list's own, and a
+        // list shared between threads: each ends with the tag's name, the
+        // tag's element type, and the shape, as the general path leaves
+        // them.
+        let own = list_of(shared.clone(), values());
+        let equal = list_of(crate::runtime_value::SharedType::from(element), values());
+        let shared_list = list_of(shared.clone(), values());
+        unsafe { super::share_direct_value(shared_list) };
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        for boxed in [own, equal, shared_list] {
+            super::aura_direct_tag_value_type_cell(boxed, &cell, text.as_ptr(), text.len());
+            assert_eq!(name_of(boxed).as_deref(), Some(text));
+            assert_eq!(*element_of(boxed), *shared);
+            assert_eq!(
+                unsafe { &*boxed }.shape_tag.load(Ordering::Relaxed),
+                cell.load(Ordering::Relaxed).cast()
+            );
+            // A float32 list is narrowed by the general path.
+            let narrowed = matches!(
+                unsafe { &*(*boxed).value.get() },
+                Value::Vec(vector) if vector.elements.form() == crate::list_elements::ListForm::Float32
+            );
+            assert_eq!(narrowed, text == "list[float32]");
+            assert_eq!(
+                unsafe { value_ref(boxed) },
+                Value::Vec(VecValue {
+                    element_type: shared.clone(),
+                    elements: crate::list_elements::ListElements::from(values()),
+                    str_view: Default::default(),
+                })
+            );
+        }
+        for boxed in [own, equal, shared_list] {
+            unsafe { release_value(boxed) };
+        }
+    }
+    // A value that is not a list, and a list given a tag that is not a list
+    // type, take the general path.
+    let int = boxed_value(Value::Int(IntegerValue::from_i32(3)));
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    super::aura_direct_tag_value_type_cell(int, &cell, b"list[int64]".as_ptr(), 11);
+    assert_eq!(name_of(int).as_deref(), Some("list[int64]"));
+    unsafe { release_value(int) };
+    let list = list_of(Type::named("int64").into(), Vec::new());
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    super::aura_direct_tag_value_type_cell(list, &cell, b"Items".as_ptr(), 5);
+    assert_eq!(name_of(list).as_deref(), Some("Items"));
+    unsafe { release_value(list) };
+}
+
+#[test]
+fn a_confined_variant_through_a_cell_takes_the_names_the_general_path_gives() {
+    let variant = |enum_name: &str| {
+        boxed_value(Value::EnumVariant(EnumVariantValue {
+            enum_name: enum_name.into(),
+            variant_name: "Both".into(),
+            payloads: vec![Value::Int(IntegerValue::from_i32(7))].into(),
+        }))
+    };
+    let names = |boxed: *mut OpaqueValue| {
+        let enum_name = match unsafe { value_ref(boxed) } {
+            Value::EnumVariant(variant) => variant.enum_name.to_string(),
+            other => panic!("expected a variant, found {other:?}"),
+        };
+        (enum_name, unsafe {
+            super::explicit_runtime_type_name(boxed)
+        })
+    };
+    let text = "Pair[int64]";
+    // Untagged, tagged the same, tagged otherwise, of an enum whose name
+    // is a prefix of the tag's, of another enum, and shared between
+    // threads: through a cell each ends as the general path leaves it.
+    let starts: [(&str, Option<&str>, bool); 6] = [
+        ("Pair", None, false),
+        ("Pair", Some(text), false),
+        ("Pair", Some("Pair[str]"), false),
+        ("Pai", None, false),
+        ("Quad", None, false),
+        ("Pair", None, true),
+    ];
+    for (enum_name, first, shared) in starts {
+        let make = || {
+            let boxed = variant(enum_name);
+            if let Some(first) = first {
+                super::aura_direct_tag_value_type(boxed, first.as_ptr(), first.len());
+            }
+            if shared {
+                unsafe { super::share_direct_value(boxed) };
+            }
+            boxed
+        };
+        let (celled, general) = (make(), make());
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        super::aura_direct_tag_value_type_cell(celled, &cell, text.as_ptr(), text.len());
+        super::aura_direct_tag_value_type(general, text.as_ptr(), text.len());
+        assert_eq!(names(celled), names(general), "{enum_name} {first:?}");
+        assert_eq!(names(celled).1.as_deref(), Some(text));
+        assert_eq!(unsafe { value_ref(celled) }, unsafe { value_ref(general) });
+        assert_eq!(
+            unsafe { &*celled }.shape_tag.load(Ordering::Relaxed),
+            cell.load(Ordering::Relaxed).cast()
+        );
+        // Tagging again changes nothing.
+        super::aura_direct_tag_value_type_cell(celled, &cell, text.as_ptr(), text.len());
+        assert_eq!(names(celled), names(general));
+        unsafe {
+            release_value(celled);
+            release_value(general);
+        }
+    }
+    let tagged = super::interned_runtime_type_tag(text.as_bytes())
+        .tagged_enum_name
+        .clone()
+        .expect("a generic enum tag");
+    let fresh = variant("Pair");
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    super::aura_direct_tag_value_type_cell(fresh, &cell, text.as_ptr(), text.len());
+    match unsafe { value_ref(fresh) } {
+        Value::EnumVariant(variant) => assert!(variant.enum_name.is_same(&tagged)),
+        other => panic!("expected a variant, found {other:?}"),
+    }
+    unsafe { release_value(fresh) };
+}
+
+#[test]
 fn direct_retags_skip_values_that_already_have_the_shape() {
     use crate::collection_index::{DictEntries, SetElements};
     use crate::list_elements::ListElements;

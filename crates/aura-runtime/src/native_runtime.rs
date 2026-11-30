@@ -3481,6 +3481,84 @@ unsafe fn set_explicit_runtime_type_tag(ptr: *mut OpaqueValue, tag: &RuntimeType
     unsafe { value_mut(ptr, |value| retag_value(value, tag)) }
 }
 
+/// Tags a confined list that already has the tag's element type, the
+/// way [`set_explicit_runtime_type_tag`] does, and returns whether it did.
+/// Such a list takes only the tag's name: its element type is the tag's
+/// shared copy, and only a `list[float32]` could still change form, which
+/// this leaves to the general path, as it does any other value.
+#[inline(always)]
+unsafe fn tag_list_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    let Some(element) = &tag.list_element else {
+        return false;
+    };
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if tag.empty_list_form == crate::list_elements::ListForm::Float32
+        || !value.shared_lock.load(Ordering::Acquire).is_null()
+    {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    let Value::Vec(vector) = (unsafe { &*value.value.get() }) else {
+        return false;
+    };
+    if !std::ptr::eq::<Type>(&*vector.element_type, &**element) {
+        return false;
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    if !stored.as_ref().is_some_and(|name| name.is_same(&tag.name)) {
+        *stored = Some(tag.name.clone());
+    }
+    true
+}
+
+/// Tags a confined variant of the tag's own generic enum, the way
+/// [`set_explicit_runtime_type_tag`] does, and returns whether it did. Such
+/// a variant takes the tag's name and the tag's enum name, which is what
+/// [`retag_value`] rebuilds from its base; neither moves its payloads, so
+/// the view the box shows stays as it is.
+#[inline(always)]
+unsafe fn tag_variant_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    let Some(tagged) = &tag.tagged_enum_name else {
+        return false;
+    };
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if !value.shared_lock.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    let Value::EnumVariant(variant) = (unsafe { &mut *value.value.get() }) else {
+        return false;
+    };
+    let enum_name = variant.enum_name.as_str();
+    if !std::ptr::eq(tagged.as_str(), enum_name) {
+        // As in `retag_value`: the length places the separator after an
+        // untagged `enum_name` of the tag's own enum.
+        if tagged.len()
+            != enum_name.len() + DIRECT_RUNTIME_TYPE_SEPARATOR.len_utf8() + tag.name.len()
+            || !tagged.starts_with(enum_name)
+        {
+            return false;
+        }
+        debug_assert!(!enum_name.contains(DIRECT_RUNTIME_TYPE_SEPARATOR));
+        variant.enum_name = tagged.clone();
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    if !stored.as_ref().is_some_and(|name| name.is_same(&tag.name)) {
+        *stored = Some(tag.name.clone());
+    }
+    true
+}
+
 /// Whether [`retag_value`] could change `value`. It answers exactly for
 /// the collections, tuples and enum variants generated code tags most, and
 /// `true` for everything else. It matches on the value first, so a value
@@ -17960,7 +18038,9 @@ pub extern "C-unwind" fn aura_direct_tag_value_type_cell(
             runtime_error("direct runtime received a null type tag cell");
         };
         let tag = celled_runtime_type_tag(cell, slice::from_raw_parts(type_ptr, type_len));
-        set_explicit_runtime_type_tag(value, tag);
+        if !tag_list_in_place(value, tag) && !tag_variant_in_place(value, tag) {
+            set_explicit_runtime_type_tag(value, tag);
+        }
         // The value now has the shape the tag records. The cell keeps the
         // tag for the life of the process, so its address names it.
         if let Some(value) = value.as_ref() {
