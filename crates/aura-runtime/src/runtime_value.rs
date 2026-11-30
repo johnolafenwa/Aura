@@ -1857,7 +1857,10 @@ unsafe impl Sync for RuntimeName {}
 
 impl RuntimeName {
     /// The name `name`, which shares the text. Text whose address or
-    /// length does not fit the word is copied once instead.
+    /// length does not fit the word is copied once instead. The word is a
+    /// few instructions where the name is made, as a value of a parsed
+    /// document names its enum and variant for every node.
+    #[inline]
     pub fn from_static(name: &'static str) -> Self {
         let address = name.as_ptr() as usize;
         if address <= RUNTIME_NAME_ADDRESS && name.len() <= RUNTIME_NAME_MAX_LEN && address != 0 {
@@ -1865,6 +1868,13 @@ impl RuntimeName {
             // SAFETY: the top bit is set.
             return Self(unsafe { std::num::NonZeroUsize::new_unchecked(word) });
         }
+        Self::copied(name)
+    }
+
+    /// [`Self::from_static`] of text that does not fit the word.
+    #[cold]
+    #[inline(never)]
+    fn copied(name: &str) -> Self {
         Self::shared(name.to_owned())
     }
 

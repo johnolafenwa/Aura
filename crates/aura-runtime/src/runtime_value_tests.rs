@@ -20844,6 +20844,12 @@ fn runtime_names_behave_like_their_text() {
     assert_eq!((borrowed, fixed.as_ref() as &str), ("Lookup", "Lookup"));
     // A copy shares the text instead of copying it.
     assert!(std::ptr::eq(shared.as_ptr(), shared.clone().as_ptr()));
+    // Static text keeps its place; text too long for the word is copied.
+    let long: &'static str = Box::leak("n".repeat(40_000).into_boxed_str());
+    let copied = RuntimeName::from_static(long);
+    assert_eq!(copied, *long);
+    assert!(!std::ptr::eq(copied.as_ptr(), long.as_ptr()));
+    assert!(std::ptr::eq(copied.as_ptr(), copied.clone().as_ptr()));
 }
 
 #[test]

@@ -1,0 +1,120 @@
+# Results whose payload is a class of numbers travel between a function and
+# its caller as a tag and the class's own words, as a local keeps them, with
+# no box for the instance or the `Result`. They are built, moved, matched,
+# unwrapped with `try`, discarded, and boxed again where they escape.
+import control
+
+enum Error:
+    Invalid(message: str)
+    Code(value: int64)
+
+copy class Stamp:
+    seconds: int64
+    offset: int64
+
+    def shifted(self, minutes: int64) -> Result[Stamp, Error]:
+        if minutes > 1439:
+            return Result.Err(Error.Invalid(message=f"offset {minutes} is too far"))
+        return Result.Ok(Stamp(seconds=self.seconds, offset=minutes))
+
+copy class Window:
+    start: Stamp
+    end: Stamp
+
+copy class Point:
+    x: float64
+    y: float64
+
+def checked(seconds: int64, offset: int64) -> Result[Stamp, Error]:
+    if seconds < 0:
+        return Result.Err(Error.Code(value=seconds))
+    return Result.Ok(Stamp(seconds=seconds, offset=offset))
+
+def from_unix(seconds: int64) -> Result[Stamp, Error]:
+    if seconds > 1000:
+        return Result.Err(Error.Invalid(message=f"{seconds} is too late"))
+    return checked(seconds, 0)
+
+def span(seconds: int64, minutes: int64) -> Result[Window, Error]:
+    start = try from_unix(seconds)
+    return Result.Ok(Window(start=start, end=try start.shifted(minutes)))
+
+def halfway(left: float64, right: float64) -> Result[Point, str]:
+    if left > right:
+        return Result.Err("backwards")
+    return Result.Ok(Point(x=(left + right) / 2.0, y=right - left))
+
+def total(n: int64, minutes: int64) -> Result[int64, Error]:
+    mut sum = 0
+    for i in range(n):
+        start = try (try from_unix(i * 100)).shifted(minutes + i)
+        found = try span(i, minutes)
+        sum += start.seconds + start.offset + found.end.offset
+    return Result.Ok(sum)
+
+def reason(error: Error) -> str:
+    match error:
+        case Error.Invalid(message):
+            return f"invalid: {message}"
+        case Error.Code(value):
+            return f"code {value}"
+
+def describe(result: Result[Stamp, Error]) -> str:
+    match result:
+        case Result.Ok(stamp):
+            return f"stamp {stamp.seconds} at {stamp.offset}"
+        case Result.Err(error):
+            return reason(error)
+
+def trapping(seconds: int64) -> int64:
+    match from_unix(seconds):
+        case Result.Ok(stamp):
+            assert stamp.seconds != 7, f"trap at {stamp.seconds}"
+            return stamp.seconds
+        case Result.Err(_):
+            return -1
+
+def recovered(seconds: int64) -> str:
+    match control.recover(trapping, seconds):
+        case Ok(number):
+            return f"ok {number}"
+        case Err(trap):
+            return f"trapped {trap.message}"
+
+def main():
+    for seconds in [5, -2, 2000]:
+        print(describe(from_unix(seconds)))
+        match from_unix(seconds):
+            case Result.Ok(stamp):
+                print(f"matched {stamp.seconds}")
+            case Result.Err(_):
+                print("matched an error")
+    for (n, minutes) in [(3, 10), (4, 1437), (12, 0)]:
+        match total(n, minutes):
+            case Result.Ok(sum):
+                print(f"total {n} {minutes}: {sum}")
+            case Result.Err(error):
+                print(f"total {n} {minutes}: {reason(error)}")
+    match span(3, 2000):
+        case Result.Ok(found):
+            print(f"span {found.start.seconds} {found.end.offset}")
+        case Result.Err(error):
+            print(f"span {reason(error)}")
+    match span(3, 60):
+        case Result.Ok(found):
+            print(f"span {found.start.seconds} {found.end.offset}")
+        case Result.Err(error):
+            print(f"span {reason(error)}")
+    for (left, right) in [(1.0, 4.0), (5.0, 2.0)]:
+        match halfway(left, right):
+            case Result.Ok(point):
+                print(f"point {point.x} {point.y}")
+            case Result.Err(message):
+                print(f"point err {message}")
+    _ = from_unix(9)
+    _ = span(1, 1)
+    kept: list[Result[Stamp, Error]] = [from_unix(4), checked(-9, 0), from_unix(5000)]
+    for result in kept:
+        print(describe(result))
+    for seconds in [3, 7, 4000]:
+        print(recovered(seconds))

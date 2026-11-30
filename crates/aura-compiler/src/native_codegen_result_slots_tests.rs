@@ -230,3 +230,81 @@ fn only_a_call_that_names_a_function_runs_a_known_function() {
     assert_eq!(called_function(&call), Some("scalar"));
     assert_eq!(called_function(&Rvalue::Use(Operand::Unit)), None);
 }
+
+const PLAIN: &str = r#"
+enum Error:
+    Invalid(message: str)
+
+copy class Stamp:
+    seconds: int64
+    offset: int64
+
+    def shifted(self, minutes: int64) -> Result[Stamp, Error]:
+        if minutes > 1439:
+            return Result.Err(Error.Invalid(message="far"))
+        return Result.Ok(Stamp(seconds=self.seconds, offset=minutes))
+
+copy class Window:
+    start: Stamp
+    end: Stamp
+
+class Labelled:
+    label: int64 | None
+
+def checked(seconds: int64, offset: int64) -> Result[Stamp, Error]:
+    if seconds < 0:
+        return Result.Err(Error.Invalid(message="early"))
+    return Result.Ok(Stamp(seconds=seconds, offset=offset))
+
+def from_unix(seconds: int64) -> Result[Stamp, Error]:
+    if seconds > 1000000:
+        return Result.Err(Error.Invalid(message="late"))
+    return checked(seconds, 0)
+
+def span(seconds: int64) -> Result[Window, Error]:
+    start = try from_unix(seconds)
+    return Result.Ok(Window(start=start, end=try start.shifted(5)))
+
+def run(n: int64) -> Result[int64, Error]:
+    mut total = 0
+    for i in range(n):
+        start = try (try from_unix(i)).shifted(i % 7)
+        found = try span(i)
+        total += start.seconds + start.offset + found.end.offset
+    return Result.Ok(total)
+
+def main():
+    match run(10):
+        case Result.Ok(total):
+            print(total)
+        case Result.Err(Error.Invalid(message)):
+            print(message)
+"#;
+
+#[test]
+fn a_result_of_a_plain_class_travels_as_the_class_words() {
+    let mir = lower_source_to_mir(PLAIN).expect("the source should lower");
+    let module = validated_for_emission(&mir).expect("the source should validate");
+    let plan = planned(&module);
+    let mut twins = plan.twins.iter().map(String::as_str).collect::<Vec<_>>();
+    twins.sort_unstable();
+    assert_eq!(
+        twins,
+        ["Stamp.shifted", "checked", "from_unix", "run", "span"]
+    );
+    let classes = classes(&module);
+    // A class of numbers, or of such classes, is its words.
+    let (ok, err) =
+        slot_parts(&result(named("Stamp"), named("str")), &classes).expect("a slot holds it");
+    assert_eq!(twin_results(&ok, &err).len(), 4);
+    let (ok, err) =
+        slot_parts(&result(named("Window"), named("str")), &classes).expect("a slot holds it");
+    assert_eq!(twin_results(&ok, &err).len(), 6);
+    // A class with a union field keeps the union's words, which a slot
+    // does not take apart.
+    assert!(matches!(
+        super::super::direct_type(&named("Labelled"), &classes),
+        Some(DirectType::PlainClass(_))
+    ));
+    assert!(slot_parts(&result(named("Labelled"), named("str")), &classes).is_none());
+}
