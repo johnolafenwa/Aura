@@ -10926,6 +10926,18 @@ fn direct_runtime_scalar_and_concurrency_helpers_cover_remaining_surface() {
         )),
         11
     );
+    // The field name is read in place, and bytes that are not text still
+    // stop the program with the runtime's message.
+    let instance_address = instance as usize;
+    let message = capture_direct_boundary_error_message(move || {
+        let invalid_name = [0xff_u8];
+        super::aura_direct_instance_get_field(
+            instance_address as *mut OpaqueValue,
+            invalid_name.as_ptr(),
+            invalid_name.len(),
+        );
+    });
+    assert_eq!(message, "aura direct runtime received invalid UTF-8 bytes");
     let empty_instance = super::aura_direct_instance_empty(b"Counter".as_ptr(), "Counter".len());
     assert_eq!(
         expect_int(super::aura_direct_instance_get_field(

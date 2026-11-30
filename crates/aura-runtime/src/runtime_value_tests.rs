@@ -1549,6 +1549,51 @@ fn array_containing_language_copy_reports_outer_shape_and_storage_allocation_fai
 }
 
 #[test]
+fn a_union_of_a_leaf_copies_without_visiting_its_payload() {
+    let duration = Type::named("Duration");
+    let leaves = [
+        super::optional_present(duration.clone(), Value::Duration(250_000_000)),
+        super::optional_absent(duration),
+        super::optional_present(
+            Type::named("str"),
+            Value::String("ca.pem".to_string().into()),
+        ),
+    ];
+    for source in leaves {
+        // A copy of a leaf takes no Array storage, so even a budget of
+        // none copies it.
+        let copy = super::with_array_allocation_budget(0, || {
+            super::try_clone_array_containing_value(&source)
+        })
+        .expect("a union of a leaf copies its payload");
+        assert_eq!(copy, source);
+        let (Value::Union(source), Value::Union(copy)) = (&source, &copy) else {
+            panic!("the copy stays a union");
+        };
+        assert!(Arc::ptr_eq(&source.union_type, &copy.union_type));
+    }
+
+    // A union holding an Array still copies the Array's storage.
+    let array = Value::Array(
+        ArrayValue::new(
+            vec![2].into_boxed_slice(),
+            ArrayStorage::Int32(vec![4, 9].into_boxed_slice().into()),
+        )
+        .unwrap(),
+    );
+    let holder = super::optional_present(
+        Type::Named("Array".to_string(), vec![Type::named("int32")]),
+        array,
+    );
+    let error =
+        super::with_array_allocation_budget(0, || super::try_clone_array_containing_value(&holder))
+            .expect_err("an Array payload is copied, not shared");
+    assert_eq!(error.code, "AU4005");
+    let copy = super::try_clone_array_containing_value(&holder).unwrap();
+    assert_eq!(copy, holder);
+}
+
+#[test]
 fn adr0038_partial_capture_copies_release_every_projected_value_after_failure() {
     fn channel_value(channel: &ChannelValue) -> Value {
         Value::Channel(channel.clone())

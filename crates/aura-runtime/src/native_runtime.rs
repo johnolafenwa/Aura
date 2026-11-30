@@ -16309,13 +16309,15 @@ fn missing_dict_key(rendered_key: &str, line: i64, column: i64) -> ! {
 
 /// `map[key]` for a dict of scalar values: `read` gives the found value as
 /// the scalar generated code keeps, so the value never goes in a box. A
-/// missing key reports what `aura_direct_map_index` reports.
+/// missing key reports what `aura_direct_map_index` reports. `read` is a
+/// type of its own for each entry point, not a function pointer, so the
+/// read compiles into the lookup instead of being called through it.
 fn map_index_scalar<T>(
     map: *mut OpaqueValue,
     key: *mut OpaqueValue,
     line: i64,
     column: i64,
-    read: fn(&Value) -> T,
+    read: impl Fn(&Value) -> T,
 ) -> T {
     task_runtime_boundary(|| {
         let found = with_map(map, |map| unsafe {
@@ -20055,17 +20057,18 @@ pub extern "C-unwind" fn aura_direct_instance_get_field(
     field_len: usize,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        let field = decode_bytes(field_ptr, field_len);
+        // The name is read where the program keeps it, with no copy.
+        let field = literal_str(field_ptr, field_len);
         let cloned = unsafe {
             with_value(value, |value| {
                 if let Value::EnumVariant(variant) = value {
-                    let index = direct_enum_projection_index(variant, &field)
+                    let index = direct_enum_projection_index(variant, field)
                         .unwrap_or_else(|message| runtime_error(message));
                     let payload = variant.payloads.get(index).expect("a checked index");
                     return try_clone_array_containing_value(&payload);
                 }
                 if let Value::Union(union) = value {
-                    if !direct_union_projection(union, &field) {
+                    if !direct_union_projection(union, field) {
                         runtime_error("union payload projection does not select the active member");
                     }
                     return try_clone_array_containing_value(&union.payload);
@@ -20080,7 +20083,7 @@ pub extern "C-unwind" fn aura_direct_instance_get_field(
                 // A field read out of a class's block is a copy already.
                 instance
                     .fields
-                    .get(&field)
+                    .get(field)
                     .map(|field| match field {
                         Cow::Borrowed(field) => try_clone_array_containing_value(field),
                         Cow::Owned(field) => Ok(field),

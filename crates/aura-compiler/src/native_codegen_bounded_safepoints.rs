@@ -36,7 +36,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::BinaryOp;
+use crate::ast::{BinaryOp, UnaryOp};
 use crate::mir::{Instruction, MirFunction, Operand, Rvalue, Terminator};
 
 use super::range_loops::{changes, escapes, int_constant, terminator_changes};
@@ -107,6 +107,92 @@ fn loop_runs(
     component: &HashSet<&str>,
     successors: &HashMap<&str, Vec<&str>>,
 ) -> Option<u64> {
+    // The loop may be entered at a block past the header, which then
+    // runs once more than the header's passes.
+    counted_loop(function, component, successors, false)
+        .and_then(|(_, passes)| u64::try_from(passes + 2).ok())
+}
+
+/// The headers of the loops of `function` counted at most `passes` times
+/// whose blocks hold at most `size` instructions, as the module
+/// documentation counts them but with loops inside them allowed: each
+/// such loop's header takes its way into the loop at most `passes` times
+/// per entry of the loop. A loop inside another is found the same way
+/// among the other's blocks but its header and those it is entered at. Native code asks the optimizer to
+/// unroll these loops, which then leaves no loop where it finds the count
+/// (see `FunctionBackend::unroll_loop`).
+pub(super) fn short_counted_loops(function: &MirFunction, passes: u64, size: usize) -> Vec<String> {
+    let successors = function
+        .blocks
+        .iter()
+        .map(|block| {
+            (
+                block.label.as_str(),
+                super::direct_terminator_successors(&block.terminator),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    let mut found = Vec::new();
+    let mut work = vec![function
+        .blocks
+        .iter()
+        .map(|block| (block.label.as_str(), ()))
+        .collect::<HashMap<_, _>>()];
+    while let Some(nodes) = work.pop() {
+        for component in super::list_snapshots::strongly_connected(&nodes, &successors) {
+            let cyclic = component.len() > 1
+                || component
+                    .iter()
+                    .any(|label| successors[label].contains(label));
+            if !cyclic {
+                continue;
+            }
+            // The loops inside this one lie among its blocks but those it
+            // is entered at, and its header.
+            let counted = counted_loop(function, &component, &successors, true);
+            let entered = |label: &str| {
+                label == function.entry
+                    || function.blocks.iter().any(|block| {
+                        !component.contains(block.label.as_str())
+                            && successors[block.label.as_str()].contains(&label)
+                    })
+            };
+            work.push(
+                component
+                    .iter()
+                    .filter(|label| {
+                        counted.is_none_or(|(header, _)| **label != header) && !entered(label)
+                    })
+                    .map(|label| (*label, ()))
+                    .collect(),
+            );
+            let Some((header, runs)) = counted else {
+                continue;
+            };
+            let instructions = function
+                .blocks
+                .iter()
+                .filter(|block| component.contains(block.label.as_str()))
+                .map(|block| block.instructions.len())
+                .sum::<usize>();
+            if runs <= i128::from(passes) && instructions <= size {
+                found.push(header.to_string());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The header of the counted loop `component` and the most times the
+/// header takes its way into the loop per entry of the loop. With
+/// `nested`, the blocks past the header may hold loops of their own.
+fn counted_loop<'f>(
+    function: &'f MirFunction,
+    component: &HashSet<&str>,
+    successors: &HashMap<&str, Vec<&str>>,
+    nested: bool,
+) -> Option<(&'f str, i128)> {
     let blocks = function
         .blocks
         .iter()
@@ -192,7 +278,7 @@ fn loop_runs(
             .copied()
             .filter(|label| *label != header.label)
             .collect::<HashSet<_>>();
-        if !acyclic(&rest, successors) {
+        if !nested && !acyclic(&rest, successors) {
             return None;
         }
         let advances = |label: &str| {
@@ -225,9 +311,7 @@ fn loop_runs(
         } else {
             (span + i128::from(step) - 1) / i128::from(step)
         };
-        // The loop may be entered at a block past the header, which then
-        // runs once more than the header's passes.
-        u64::try_from(passes + 2).ok()
+        Some((header.label.as_str(), passes))
     })
 }
 
@@ -253,8 +337,9 @@ fn advance(value: &Rvalue, counter: &str) -> Option<i64> {
     }
 }
 
-/// The constant `value` is: a literal, or a copy of a local the function
-/// sets only to one constant (see [`greatest_constant`]).
+/// The constant `value` is: a literal, a negated literal, or a copy of a
+/// local the function sets only to one constant (see
+/// [`greatest_constant`]).
 fn constant_of(function: &MirFunction, value: &Rvalue, depth: usize) -> Option<i64> {
     match value {
         Rvalue::Use(Operand::Place(place)) => {
@@ -262,6 +347,13 @@ fn constant_of(function: &MirFunction, value: &Rvalue, depth: usize) -> Option<i
             (greatest_constant(function, place, depth)? == least).then_some(least)
         }
         Rvalue::Use(operand) => int_constant(operand),
+        // `range(-1, 2)` starts from the negated literal. A literal is
+        // from 0 to the greatest `int64`, whose negation fits.
+        Rvalue::Unary {
+            op: UnaryOp::Neg,
+            value,
+            ..
+        } => int_constant(value).map(|value| -value),
         _ => None,
     }
 }

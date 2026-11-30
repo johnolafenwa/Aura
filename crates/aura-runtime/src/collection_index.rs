@@ -1213,6 +1213,7 @@ impl<T> IndexedEntries<T> {
     /// # Panics
     ///
     /// Panics when no entry is in `slot`.
+    #[inline]
     pub fn at_slot(&self, slot: usize) -> &T {
         if let Storage::Union(union) = &self.storage {
             return union.slot(slot).expect("a probed union slot is live");

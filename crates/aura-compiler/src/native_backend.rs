@@ -812,6 +812,10 @@ pub(crate) trait FunctionBackend {
     /// leaves no loop once it finds the count. It is a hint: a loop that
     /// runs more often keeps its meaning.
     fn unroll_next_copy(&mut self, passes: u32);
+    /// Says that the loop `header` heads runs at most `passes` times each
+    /// time it is entered, so the optimizer is to unroll it that many
+    /// times, as [`Self::unroll_next_copy`] asks for a copy.
+    fn unroll_loop(&mut self, header: Blk, passes: u32);
     /// Gives `blocks` a second copy that runs while a condition holds.
     ///
     /// Each `(pad, condition)` of `entries` is a block outside `blocks` that

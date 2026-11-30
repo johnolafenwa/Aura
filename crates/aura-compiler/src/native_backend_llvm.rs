@@ -1861,6 +1861,10 @@ impl FunctionBackend for LlvmFunction<'_> {
         self.ir.pending_unroll = passes;
     }
 
+    fn unroll_loop(&mut self, header: Blk, passes: u32) {
+        self.ir.blocks[header.0 as usize].unrolled = passes;
+    }
+
     fn seal_versions(&mut self) {
         self.ir.seal_versions();
     }

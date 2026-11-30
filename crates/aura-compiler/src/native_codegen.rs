@@ -2015,6 +2015,18 @@ impl<'a> NativeCodegen<'a> {
             }
             blocks.insert(block.label.clone(), builder.create_block());
         }
+        // A small loop counted a few times between constants, like `for d
+        // in range(-1, 2)`, is unrolled, so what its passes share is worked
+        // out once. It is a hint: no check changes.
+        for header in bounded_safepoints::short_counted_loops(
+            function,
+            list_snapshots::FEW_PASSES as u64,
+            list_snapshots::FEW_INSTRUCTIONS,
+        ) {
+            if let Some(block) = blocks.get(&header) {
+                builder.unroll_loop(*block, list_snapshots::FEW_PASSES as u32);
+            }
+        }
 
         let entry = match blocks.get(&function.entry) {
             Some(entry) => *entry,
