@@ -20057,7 +20057,8 @@ pub extern "C-unwind" fn aura_direct_instance_get_field(
     field_len: usize,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        let field = decode_bytes(field_ptr, field_len);
+        // The name is read where the program keeps it, with no copy.
+        let field = literal_str(field_ptr, field_len);
         let cloned = unsafe {
             with_value(value, |value| {
                 if let Value::EnumVariant(variant) = value {
