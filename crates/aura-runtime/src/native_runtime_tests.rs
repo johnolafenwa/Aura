@@ -28974,6 +28974,86 @@ fn an_untracked_box_is_the_box_allocate_box_makes() {
 }
 
 #[test]
+fn an_empty_tagged_dict_is_an_empty_dict_tagged_after() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let entries =
+                || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+            for (key, value) in [
+                (Type::named("str"), Type::named("int64")),
+                (Type::named("int64"), Type::named("str")),
+                (
+                    Type::named("str"),
+                    Type::Named("list".to_string(), vec![Type::named("float64")]),
+                ),
+            ] {
+                let name = super::canonical_runtime_type_name(&Type::Named(
+                    "dict".to_string(),
+                    vec![key, value],
+                ));
+                let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+                let made = super::aura_direct_map_empty_tagged(&cell, name.as_ptr(), name.len());
+                let general = super::aura_direct_map_empty();
+                super::aura_direct_tag_value_type_cell(general, &cell, name.as_ptr(), name.len());
+                let (a, b) = unsafe { (&*made, &*general) };
+                let header = |h: &OpaqueValue| {
+                    (
+                        h.list_elements.get(),
+                        h.list_len.get(),
+                        h.list_access.load(Ordering::Relaxed),
+                        h.list_capacity.load(Ordering::Relaxed),
+                        h.array_holders.get(),
+                        h.ref_count.load(Ordering::Relaxed),
+                        h.shape_tag.load(Ordering::Relaxed),
+                        h.owner.get().is_null(),
+                        unsafe { &*h.runtime_type_name.get() }
+                            .as_ref()
+                            .map(|name| name.as_bytes().to_vec()),
+                    )
+                };
+                assert_eq!(header(a), header(b), "{name}");
+                match (unsafe { &*a.value.get() }, unsafe { &*b.value.get() }) {
+                    (Value::Map(a), Value::Map(b)) => {
+                        // The tag's shared copies, as the tag assigns them.
+                        assert!(std::ptr::eq::<Type>(&*a.key_type, &*b.key_type));
+                        assert!(std::ptr::eq::<Type>(&*a.value_type, &*b.value_type));
+                        assert!(a.entries.is_empty() && b.entries.is_empty());
+                    }
+                    other => panic!("expected two dicts, found {other:?}"),
+                }
+                assert!(entries().contains(&(made as usize, 1)));
+                unsafe { super::aura_direct_release_value(made) };
+                unsafe { super::aura_direct_release_value(general) };
+                assert!(entries().is_empty());
+            }
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+    for name in [
+        "int64".to_string(),
+        super::canonical_runtime_type_name(&Type::Named(
+            "list".to_string(),
+            vec![Type::named("int64")],
+        )),
+    ] {
+        let bytes = name.clone();
+        let message = capture_direct_boundary_error_message(move || {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            super::aura_direct_map_empty_tagged(&cell, bytes.as_ptr(), bytes.len());
+        });
+        assert_eq!(
+            message,
+            format!("an empty dict cannot take the type `{name}`")
+        );
+    }
+    let message = capture_direct_boundary_error_message(|| {
+        super::aura_direct_map_empty_tagged(std::ptr::null(), b"int64".as_ptr(), 5);
+    });
+    assert_eq!(message, "direct runtime received a null type tag cell");
+}
+
+#[test]
 fn an_empty_tagged_list_is_the_box_the_general_path_makes() {
     // Each new empty list, with and without room, against the box
     // `boxed_value_with_type` makes of the same list and name, tagged and

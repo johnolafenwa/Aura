@@ -339,6 +339,7 @@ runtime_functions! {
     ArrayReadAt => ("aura_direct_array_read_at", [I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
     ArrayWriteAt => ("aura_direct_array_write_at", [I64, I64, I64, I64, I64, I64, I64, I64, I64], None),
     MapEmpty => ("aura_direct_map_empty", [], Some(I64)),
+    MapEmptyTagged => ("aura_direct_map_empty_tagged", [I64, I64, I64], Some(I64)),
     MapLen => ("aura_direct_map_len", [I64], Some(I64)),
     MapIsEmpty => ("aura_direct_map_is_empty", [I64], Some(I64)),
     MapGet => ("aura_direct_map_get", [I64, I64], Some(I64)),

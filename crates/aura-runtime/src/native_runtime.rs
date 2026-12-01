@@ -14930,6 +14930,42 @@ pub extern "C-unwind" fn aura_direct_map_empty() -> *mut OpaqueValue {
     })
 }
 
+/// An empty dict of the dict type the tag in `cell` names, as
+/// `aura_direct_map_empty` and then `aura_direct_tag_value_type_cell` with
+/// the same cell would make it, in one call: the key and value types are
+/// the tag's shared copies of its arguments, which that tag would assign,
+/// the name is the tag's, and the box has the tag's shape. An empty dict
+/// shows no view either way.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_map_empty_tagged(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| unsafe {
+        let Some(cell) = cell.as_ref() else {
+            runtime_error("direct runtime received a null type tag cell");
+        };
+        let tag = celled_runtime_type_tag(cell, slice::from_raw_parts(type_ptr, type_len));
+        // Only a `dict` tag shares two type arguments.
+        let [key_type, value_type] = tag.collection_args.as_slice() else {
+            runtime_error(format!("an empty dict cannot take the type `{}`", tag.name));
+        };
+        let boxed = boxed_value_with_type(
+            Value::Map(MapValue {
+                key_type: key_type.clone(),
+                value_type: value_type.clone(),
+                entries: DictEntries::new(),
+            }),
+            Some(tag.name.clone()),
+        );
+        (*boxed)
+            .shape_tag
+            .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
+        boxed
+    })
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_len(map: *mut OpaqueValue) -> i64 {
     task_runtime_boundary(
