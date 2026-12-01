@@ -10345,21 +10345,69 @@ fn join_values(values: &[Value], separator: &crate::text::Text) -> crate::text::
         ascii &= part.is_ascii();
     }
     // Refused with `AU4005` before it is built when over the string limit.
-    let mut joined = crate::text_methods::reserved_string(len)
+    let total = len.unwrap_or(usize::MAX);
+    let joined = crate::text_methods::reserved_string(len)
         .unwrap_or_else(|error| runtime_diagnostic_error(error));
-    let separator = separator.as_str();
-    let mut parts = values.iter();
-    if let Some(Value::String(first)) = parts.next() {
-        joined.push_str(first);
-    }
-    for value in parts {
-        // The first pass found every element a `str`.
+    let mut bytes = joined.into_bytes();
+    let separator = separator.as_bytes();
+    let base = bytes.as_mut_ptr();
+    let mut at = 0;
+    for (index, value) in values.iter().enumerate() {
+        // The first pass found every element a `str`, and `total` is the
+        // sum of their lengths and the separators', which the storage
+        // has room for, so each copy below stays inside it.
         if let Value::String(part) = value {
-            joined.push_str(separator);
-            joined.push_str(part);
+            if index > 0 {
+                // SAFETY: as above.
+                unsafe { copy_join_bytes(separator, base.add(at)) };
+                at += separator.len();
+            }
+            let part = part.as_bytes();
+            // SAFETY: as above.
+            unsafe { copy_join_bytes(part, base.add(at)) };
+            at += part.len();
         }
     }
+    assert_eq!(at, total, "a joined str has the length its parts add up to");
+    // SAFETY: `at` bytes were written, each part and separator whole.
+    unsafe { bytes.set_len(at) };
+    // SAFETY: whole `str`s laid end to end are UTF-8.
+    let joined = unsafe { String::from_utf8_unchecked(bytes) };
     crate::text::Text::from_string_with(joined, ascii)
+}
+
+/// Copies `src` to `dst`. A part of a join is mostly a few bytes, which
+/// this copies with at most two loads and two stores instead of a call.
+///
+/// # Safety
+///
+/// `dst` is valid for writes of `src.len()` bytes and does not overlap
+/// `src`.
+#[inline(always)]
+unsafe fn copy_join_bytes(src: &[u8], dst: *mut u8) {
+    let len = src.len();
+    let from = src.as_ptr();
+    // SAFETY: every access below lies in `src` or in the `len` bytes at
+    // `dst`, as the caller's contract allows, and is unaligned-tolerant.
+    unsafe {
+        if (8..=16).contains(&len) {
+            let head = from.cast::<u64>().read_unaligned();
+            let tail = from.add(len - 8).cast::<u64>().read_unaligned();
+            dst.cast::<u64>().write_unaligned(head);
+            dst.add(len - 8).cast::<u64>().write_unaligned(tail);
+        } else if (4..8).contains(&len) {
+            let head = from.cast::<u32>().read_unaligned();
+            let tail = from.add(len - 4).cast::<u32>().read_unaligned();
+            dst.cast::<u32>().write_unaligned(head);
+            dst.add(len - 4).cast::<u32>().write_unaligned(tail);
+        } else if len < 4 {
+            for offset in 0..len {
+                *dst.add(offset) = *from.add(offset);
+            }
+        } else {
+            std::ptr::copy_nonoverlapping(from, dst, len);
+        }
+    }
 }
 
 #[cfg_attr(not(coverage), no_mangle)]

@@ -35987,6 +35987,39 @@ fn join_reads_the_parts_in_place_and_keeps_the_ascii_flag() {
 }
 
 #[test]
+fn join_copies_parts_and_separators_of_every_length_whole() {
+    // Parts and separators of 0 to 40 bytes cover each way a piece is
+    // copied: byte by byte, two 4-byte and two 8-byte words that overlap,
+    // and the general copy.
+    let pieces: Vec<String> = (0..=40)
+        .map(|len| {
+            (0..len)
+                .map(|offset| char::from(b'a' + ((len + offset) % 26) as u8))
+                .collect()
+        })
+        .collect();
+    for separator in [
+        "",
+        " ",
+        "\u{e9}",
+        "abcd",
+        "-sep-ar8",
+        "<separator-17-b>",
+        "\u{2192}\u{2192}",
+    ] {
+        let parts: Vec<&str> = pieces.iter().map(String::as_str).collect();
+        let list = string_vec(&parts);
+        let joined_separator = string_value(separator);
+        let joined = expect_string(super::aura_direct_string_join(joined_separator, list));
+        assert_eq!(joined, parts.join(separator), "separator {separator:?}");
+        unsafe {
+            release_value(list);
+            release_value(joined_separator);
+        }
+    }
+}
+
+#[test]
 fn direct_case_changes_and_joins_check_the_string_limit_before_building() {
     // A text that is not ASCII takes the checked Unicode case mapping.
     assert_eq!(
