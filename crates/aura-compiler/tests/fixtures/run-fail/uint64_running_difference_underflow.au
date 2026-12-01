@@ -1,0 +1,13 @@
+# A running difference in a loop that falls below zero in `uint64` reports
+# the negative value it would have had, which native code finds from the
+# wrapped difference.
+def drain(start: uint64, steps: list[uint64]) -> uint64:
+    mut left = start
+    for step in steps:
+        left -= step
+    return left
+
+
+def main():
+    print(drain(10 as uint64, [1 as uint64, 2 as uint64]))
+    print(drain(5 as uint64, [3 as uint64, 18446744073709551615 as uint64]))

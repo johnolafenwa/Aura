@@ -9773,8 +9773,50 @@ impl<'a> FunctionCompiler<'a> {
             let wide = self.keep_in_copy(snapshot, none, wide);
             overflow = self.builder.icmp_imm(IntCC::NotEqual, wide, 0);
         }
-        self.emit_integer_overflow_failure_branch(overflow, kind, op, left, right, span)?;
+        if matches!(op, WideOverflowOp::Add | WideOverflowOp::Sub) {
+            // A sum or difference that overflows is off by exactly 2^64,
+            // so the runtime reports it from the wrapped result, and the
+            // operands need not stay live until the check: LLVM adds in
+            // place.
+            self.emit_wrapped_overflow_failure_branch(overflow, kind, op, result, span);
+        } else {
+            self.emit_integer_overflow_failure_branch(overflow, kind, op, left, right, span)?;
+        }
         Ok(result)
+    }
+
+    /// The overflow branch of the sum or difference `op` whose wrapped
+    /// result is `result` (see `wide_integer_overflow_message`, which takes
+    /// op code 4 for a sum and 5 for a difference reported this way).
+    fn emit_wrapped_overflow_failure_branch(
+        &mut self,
+        overflow: Val,
+        kind: WideIntegerKind,
+        op: WideOverflowOp,
+        result: Val,
+        span: Option<Span>,
+    ) {
+        let fail_block = self.builder.create_block();
+        if self.freestanding.is_some() {
+            self.builder.set_cold_block(fail_block);
+        }
+        let continue_block = self.builder.create_block();
+        self.builder
+            .brif(overflow, fail_block, &[], continue_block, &[]);
+        self.builder.switch_to_block(fail_block);
+        self.push_frameless_frame();
+        let kind_code = self.builder.iconst(types::I64, kind as i64);
+        let op_code = self.builder.iconst(types::I64, op as i64 + 4);
+        let unused = self.builder.iconst(types::I64, 0);
+        let (line, column) = self.span_values(span);
+        self.call_failure(
+            RuntimeFn::FailIntegerOverflow,
+            &[kind_code, op_code, result, unused, line, column],
+        );
+        self.builder.trap(TrapCode::IntegerOverflow);
+        self.builder.seal_block(fail_block);
+        self.builder.switch_to_block(continue_block);
+        self.builder.seal_block(continue_block);
     }
 
     /// The signed sum or difference `left op right` in a lane method (see

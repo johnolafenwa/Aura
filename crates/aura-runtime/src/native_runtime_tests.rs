@@ -6136,6 +6136,87 @@ fn wide_integer_overflow_messages_match_mir_diagnostics_exactly() {
 }
 
 #[test]
+fn a_wrapped_sum_or_difference_reports_the_value_its_operands_report() {
+    let signed = [
+        i64::MIN,
+        i64::MIN + 1,
+        -(1 << 62),
+        -3,
+        -1,
+        0,
+        1,
+        2,
+        1 << 62,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    let mut checked = 0;
+    for &left in &signed {
+        for &right in &signed {
+            for (op, overflows, wrapped) in [
+                (
+                    0,
+                    left.checked_add(right).is_none(),
+                    left.wrapping_add(right),
+                ),
+                (
+                    1,
+                    left.checked_sub(right).is_none(),
+                    left.wrapping_sub(right),
+                ),
+            ] {
+                if !overflows {
+                    continue;
+                }
+                checked += 1;
+                assert_eq!(
+                    super::wide_integer_overflow_message(0, op + 4, wrapped as u64, 0),
+                    super::wide_integer_overflow_message(0, op, left as u64, right as u64),
+                    "{left} op {op} {right}"
+                );
+            }
+        }
+    }
+    let unsigned = [0, 1, 2, 1 << 63, u64::MAX - 1, u64::MAX];
+    for &left in &unsigned {
+        for &right in &unsigned {
+            for (op, overflows, wrapped) in [
+                (
+                    0,
+                    left.checked_add(right).is_none(),
+                    left.wrapping_add(right),
+                ),
+                (
+                    1,
+                    left.checked_sub(right).is_none(),
+                    left.wrapping_sub(right),
+                ),
+            ] {
+                if !overflows {
+                    continue;
+                }
+                checked += 1;
+                assert_eq!(
+                    super::wide_integer_overflow_message(1, op + 4, wrapped, 0),
+                    super::wide_integer_overflow_message(1, op, left, right),
+                    "{left} op {op} {right}"
+                );
+            }
+        }
+    }
+    // Both edges of each sign, and of each unsigned direction.
+    assert!(checked > 40, "{checked}");
+    assert_eq!(
+        super::wide_integer_overflow_message(0, 4, 0, 0),
+        "integer value `-18446744073709551616` does not fit in `int64`"
+    );
+    assert_eq!(
+        super::wide_integer_overflow_message(1, 5, u64::MAX, 0),
+        "integer value `-1` does not fit in `uint64`"
+    );
+}
+
+#[test]
 fn direct_stdout_result_helpers_accept_empty_writes_and_flushes() {
     super::write_stdout_result("").expect("empty direct stdout writes should succeed");
     super::flush_stdout_result().expect("direct stdout flushes should succeed");

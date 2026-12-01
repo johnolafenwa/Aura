@@ -28524,6 +28524,12 @@ pub extern "C-unwind" fn aura_direct_fail_narrow_overflow(
     })
 }
 
+/// The op code of a sum, and of a difference, that generated code reports
+/// by its wrapped result alone (in `left`), so neither operand has to stay
+/// live until the check. An overflow moves the true value by exactly 2^64.
+const WRAPPED_SUM: i64 = 4;
+const WRAPPED_DIFFERENCE: i64 = 5;
+
 fn wide_integer_overflow_message(kind: i64, op: i64, left: u64, right: u64) -> String {
     let (value, type_name) = match kind {
         0 => {
@@ -28534,6 +28540,11 @@ fn wide_integer_overflow_message(kind: i64, op: i64, left: u64, right: u64) -> S
                 1 => left - right,
                 2 => left * right,
                 3 => left / right,
+                // A signed sum or difference that overflows wraps to the
+                // other sign: past the top to a negative word, past the
+                // bottom to one at least zero.
+                WRAPPED_SUM | WRAPPED_DIFFERENCE if left < 0 => left + (1 << 64),
+                WRAPPED_SUM | WRAPPED_DIFFERENCE => left - (1 << 64),
                 other => runtime_error(format!("unknown signed overflow opcode `{other}`")),
             };
             (value.to_string(), "int64")
@@ -28547,6 +28558,9 @@ fn wide_integer_overflow_message(kind: i64, op: i64, left: u64, right: u64) -> S
                 1 => format!("-{}", right - left),
                 2 => (left * right).to_string(),
                 3 => (left / right).to_string(),
+                // An unsigned sum wraps past the top, a difference below zero.
+                WRAPPED_SUM => (left + (1 << 64)).to_string(),
+                WRAPPED_DIFFERENCE => format!("-{}", (1 << 64) - left),
                 other => runtime_error(format!("unknown unsigned overflow opcode `{other}`")),
             };
             (value, "uint64")
