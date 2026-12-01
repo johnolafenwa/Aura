@@ -13145,10 +13145,14 @@ fn tagged_byte_list(bytes: &[u8]) -> *mut OpaqueValue {
     let shape = std::ptr::from_ref(tag).cast_mut();
     if let Some(boxed) = take_spare_list(tag) {
         if !bytes.is_empty() {
-            with_vector_mut(boxed, |vector| match &mut vector.elements {
-                ListElements::Uint8(values) => values.extend_from_slice(bytes),
-                elements => *elements = ListElements::from_uint8(bytes.to_vec()),
-            });
+            // SAFETY: the spare is ours alone, live and confined, and
+            // nothing accesses it.
+            if !unsafe { fill_spare_byte_list(boxed, bytes) } {
+                with_vector_mut(boxed, |vector| match &mut vector.elements {
+                    ListElements::Uint8(values) => values.extend_from_slice(bytes),
+                    elements => *elements = ListElements::from_uint8(bytes.to_vec()),
+                });
+            }
             // The write forgot the shape, which the bytes keep.
             // SAFETY: the box is live.
             unsafe { &*boxed }.shape_tag.store(shape, Ordering::Relaxed);
@@ -13170,6 +13174,41 @@ fn tagged_byte_list(bytes: &[u8]) -> *mut OpaqueValue {
     // SAFETY: the box is new and live.
     unsafe { &*boxed }.shape_tag.store(shape, Ordering::Relaxed);
     boxed
+}
+
+/// Copies `bytes` into the spare byte list `boxed` [`take_spare_list`] just
+/// handed out, when it keeps unshared bytes, and shows them in its view:
+/// what [`with_vector_mut`] would do, without the access a box someone
+/// else may reach needs. Returns false, changing nothing, for any other
+/// spare.
+///
+/// # Safety
+///
+/// `boxed` is live, confined to this thread, and reached by nothing else,
+/// as a spare list just taken is.
+unsafe fn fill_spare_byte_list(boxed: *mut OpaqueValue, bytes: &[u8]) -> bool {
+    // SAFETY: the caller's contract.
+    let header = unsafe { &*boxed };
+    if !header.shared_lock.load(Ordering::Relaxed).is_null() {
+        return false;
+    }
+    // SAFETY: nothing else reaches the box, so no other reference into its
+    // value exists.
+    let Value::Vec(vector) = (unsafe { &mut *header.value.get() }) else {
+        return false;
+    };
+    let ListElements::Uint8(values) = &mut vector.elements else {
+        return false;
+    };
+    let Some(values) = values.unshared_mut() else {
+        return false;
+    };
+    // A spare is empty (see `keep_spare_list`), and generated code wrote
+    // nothing past its length since nothing reached it.
+    values.clear();
+    values.extend_from_slice(bytes);
+    header.refresh_list_view();
+    true
 }
 
 /// `text.to_bytes()` of the `str` whose `len` bytes are at `ptr`, which

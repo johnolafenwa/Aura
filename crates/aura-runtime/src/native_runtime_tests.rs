@@ -28077,6 +28077,46 @@ fn str_bytes_come_named_and_shaped_as_their_tag_leaves_them() {
 }
 
 #[test]
+fn a_spare_byte_list_filled_in_place_shows_its_bytes_in_its_view() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let make = |text: &str| unsafe {
+                super::aura_direct_string_to_bytes_view(text.as_ptr(), text.len())
+            };
+            // The view words the box shows are the ones its storage gives,
+            // as a write through `with_vector_mut` would leave them.
+            let view_matches_storage = |list: *mut OpaqueValue| {
+                let header = unsafe { &*list };
+                let expected = super::list_view_of(unsafe { &*header.value.get() });
+                let shown = (
+                    header.list_access.load(Ordering::Relaxed),
+                    header.list_elements.get(),
+                    header.list_len.get(),
+                    header.list_capacity.load(Ordering::Relaxed),
+                    header.array_holders.get(),
+                );
+                assert_eq!(shown, expected);
+            };
+            let first = make("a longer line of bytes than the next one");
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            for text in ["short", "x", "a line that is longer than the first one was"] {
+                let list = make(text);
+                assert_eq!(list, first, "{text}");
+                view_matches_storage(list);
+                assert_eq!(list_view_len(list), text.len());
+                let copied = (0..super::aura_direct_vec_len(list))
+                    .map(|index| super::aura_direct_vec_index_scalar(list, index, 6) as u8)
+                    .collect::<Vec<_>>();
+                assert_eq!(copied, text.as_bytes());
+                unsafe { super::aura_direct_release_last_owned_value(list) };
+            }
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
 fn a_spare_list_is_taken_by_its_shape_or_by_its_name_and_element_type() {
     let result = run_lightweight_root_task(move || {
         super::with_direct_task_runtime_scope(|| {
