@@ -11255,6 +11255,9 @@ pub extern "C-unwind" fn aura_direct_vec_slice(
                 (has_end != 0).then_some(i128::from(end)),
             )
         });
+        // SAFETY: generated code passed a live list, which the read took
+        // in, and the read has ended.
+        unsafe { give_scalar_list_its_room_back(vec) };
         match result {
             Ok(slice) => boxed_value(Value::Vec(slice)),
             Err(mut error) => {
@@ -11263,6 +11266,53 @@ pub extern "C-unwind" fn aura_direct_vec_slice(
             }
         }
     })
+}
+
+/// Gives a confined list of scalars the room the access of a read took
+/// back (see [`OpaqueValue::adopt_appended_elements`]), after a read that
+/// copied the elements it needed and keeps nothing of the storage, such as
+/// a slice. Its storage, form and length are as the access left them, so
+/// only the room changes: the room the storage has while nothing else
+/// shares it, as the next write would show it. A loop that writes the list
+/// after such a read then finds the room it reads its view once with (see
+/// `native_codegen_list_snapshots`).
+///
+/// # Safety
+///
+/// `list` is null or a live box, and no access to it is in progress.
+unsafe fn give_scalar_list_its_room_back(list: *mut OpaqueValue) {
+    // SAFETY: the caller's contract.
+    let Some(header) = (unsafe { list.as_ref() }) else {
+        return;
+    };
+    if header.shared_lock().is_some() || header.list_capacity.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    // SAFETY: the box is confined to this thread and no access is in
+    // progress, so no `&mut Value` exists.
+    let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
+        return;
+    };
+    let (form, elements, len, room) = vector.elements.view();
+    // A list of values, boxes or records may hold what the read copied
+    // out; scalars are only bits. The view generated code reads is the one
+    // the storage gives.
+    let scalar = !matches!(
+        form,
+        crate::list_elements::ListForm::Values
+            | crate::list_elements::ListForm::Boxes
+            | crate::list_elements::ListForm::Typed(_)
+            | crate::list_elements::ListForm::Instances(_)
+    );
+    if scalar
+        && form.access() == header.list_access.load(Ordering::Relaxed)
+        && elements == header.list_elements.get()
+        && len == header.list_len.get()
+    {
+        header
+            .list_capacity
+            .store(u32::try_from(room).unwrap_or(u32::MAX), Ordering::Relaxed);
+    }
 }
 
 /// `list[start:end:step]`.

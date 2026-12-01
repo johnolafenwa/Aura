@@ -27486,6 +27486,60 @@ fn list_view_reads_scalar_elements_in_place() {
 }
 
 #[test]
+fn a_slice_of_a_confined_scalar_list_leaves_it_its_room() {
+    let room = |list: *mut OpaqueValue| unsafe { &*list }.list_capacity.load(Ordering::Relaxed);
+    let list = super::aura_direct_vec_empty();
+    for value in 0..6 {
+        super::aura_direct_vec_push_scalar(list, value, 0);
+    }
+    let held = room(list);
+    assert!(held >= 6, "{held}");
+    // The slice copies its elements and the list keeps the room it had,
+    // so code that writes it in place still may.
+    let slice = super::aura_direct_vec_slice(list, 1, 1, 4, 1, 3, 9);
+    assert_eq!(room(list), held);
+    assert_eq!(super::aura_direct_vec_len(slice), 3);
+    super::aura_direct_vec_push_scalar(list, 6, 0);
+    assert_eq!(super::aura_direct_vec_len(list), 7);
+    super::aura_direct_vec_set_index_scalar(slice, 0, 40, 3, 9, 0);
+    assert_eq!(super::aura_direct_vec_index_scalar(slice, 0, 0), 40);
+    assert_eq!(super::aura_direct_vec_index_scalar(list, 1, 0), 1);
+    // A read of any other kind takes the room back, as every access does.
+    assert_eq!(super::aura_direct_vec_index_scalar(list, 6, 0), 6);
+    assert_eq!(room(list), 0);
+    // Room already there, or no list, changes nothing.
+    let again = super::aura_direct_vec_slice(list, 0, 1, 2, 1, 3, 9);
+    let given = room(list);
+    assert!(given >= 7, "{given}");
+    unsafe { super::give_scalar_list_its_room_back(list) };
+    assert_eq!(room(list), given);
+    unsafe { super::give_scalar_list_its_room_back(std::ptr::null_mut()) };
+    // A copy shares the storage, which then has no room to give.
+    let copy = super::aura_direct_clone_value(list);
+    let shared = super::aura_direct_vec_slice(list, 0, 1, 2, 1, 3, 9);
+    assert_eq!(room(list), 0);
+    // A list of strings may hold what the slice copied out, and keeps none.
+    let names = string_vec(&["a", "b", "c"]);
+    let first = super::aura_direct_vec_slice(names, 0, 1, 1, 1, 3, 9);
+    assert_eq!(room(names), 0);
+    // A box that is not a list, and a shared list, are left alone.
+    let number = int_value(3);
+    unsafe { super::give_scalar_list_its_room_back(number) };
+    assert_eq!(room(number), 0);
+    let locked = super::aura_direct_vec_empty();
+    super::aura_direct_vec_push_scalar(locked, 4, 0);
+    unsafe { super::share_direct_value(locked) };
+    let part = super::aura_direct_vec_slice(locked, 0, 1, 1, 1, 3, 9);
+    assert_eq!(room(locked), 0);
+    assert_eq!(super::aura_direct_vec_index_scalar(part, 0, 0), 4);
+    for value in [
+        list, slice, again, copy, shared, names, first, number, locked, part,
+    ] {
+        unsafe { release_value(value) };
+    }
+}
+
+#[test]
 fn shared_lists_are_never_read_in_place() {
     use super::DirectListAccess;
     let list = super::aura_direct_vec_empty();
