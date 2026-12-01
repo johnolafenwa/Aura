@@ -21029,3 +21029,56 @@ def main() -> int32:
         "{referenced:?}"
     );
 }
+
+#[test]
+fn a_floor_quotient_divides_by_the_divisor_its_remainder_divides_by() {
+    let source = r#"
+def grid(cell: int64, width: int64) -> int64:
+    return (cell // width) * 1000 + cell % width
+
+def main():
+    print(grid(25, 7))
+"#;
+    let mir = lower_source_to_mir(source).expect("the divisions should lower");
+    let validated = super::validated_for_emission(&mir).expect("MIR validates");
+    let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+        .expect("codegen initializes")
+        .emit_ir()
+        .expect("LLVM IR emits");
+    let body = ir_definition(&ir, "aura_fn_grid").to_string();
+    // Each `sdiv` and `srem` divides by a divisor that reads -1 as 1 and
+    // keeps every other width as it is, so LLVM pairs them into one
+    // division.
+    let divisor_of = |line: &str| {
+        line.rsplit(", ")
+            .next()
+            .expect("a divisor operand")
+            .trim()
+            .to_string()
+    };
+    let divisors = body
+        .lines()
+        .filter(|line| line.contains("= sdiv i64 ") || line.contains("= srem i64 "))
+        .map(divisor_of)
+        .collect::<Vec<_>>();
+    assert!(
+        body.lines().any(|line| line.contains("= sdiv i64 ")),
+        "{body}"
+    );
+    assert!(divisors.len() >= 3, "{body}");
+    let kept = divisors
+        .iter()
+        .map(|divisor| {
+            let definition = body
+                .lines()
+                .find(|line| line.trim_start().starts_with(&format!("{divisor} = ")))
+                .unwrap_or_else(|| panic!("{divisor} is defined in:\n{body}"));
+            assert!(
+                definition.contains("= select i1 ") && definition.contains(", i64 1, i64 "),
+                "{definition}\n{body}"
+            );
+            divisor_of(definition)
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(kept.len(), 1, "{body}");
+}
