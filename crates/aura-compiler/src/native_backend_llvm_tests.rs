@@ -1632,6 +1632,80 @@ fn a_function_nothing_reaches_weighs_nothing_in_the_split() {
 }
 
 #[test]
+fn a_callee_of_another_unit_is_copied_up_to_the_copy_weight_and_no_further() {
+    use super::units::{function_weight, COPY_WEIGHT, UNIT_WEIGHT};
+    let mut module = module();
+    let unary = signature(CallConv::C, &[types::I64], &[types::I64]);
+    let chain = |length: usize| {
+        move |builder: &mut dyn FunctionBackend| {
+            let entry = builder.create_block();
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            let mut value = builder.block_params(entry)[0];
+            for _ in 0..length {
+                value = builder.iadd_imm(value, 1);
+            }
+            builder.return_(&[value]);
+        }
+    };
+    // `light` weighs the copy weight exactly, `heavy` one more, and
+    // `filler` a few units, so `caller` lands in another unit than both.
+    let light = define(
+        &mut module,
+        "light",
+        Linkage::Local,
+        &unary,
+        chain(COPY_WEIGHT - 1),
+    );
+    let heavy = define(
+        &mut module,
+        "heavy",
+        Linkage::Local,
+        &unary,
+        chain(COPY_WEIGHT),
+    );
+    let filler = define(
+        &mut module,
+        "filler",
+        Linkage::Local,
+        &unary,
+        chain(UNIT_WEIGHT * 3),
+    );
+    define(
+        &mut module,
+        "caller",
+        Linkage::Export,
+        &unary,
+        move |builder| {
+            let entry = builder.create_block();
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            let mut value = builder.block_params(entry)[0];
+            for callee in [light, heavy, filler] {
+                let callee = builder.import_function(callee);
+                value = builder.call(callee, &[value]).results[0];
+            }
+            builder.return_(&[value]);
+        },
+    );
+    let weight = |name: &str| function_weight(&module.functions[function_index(&module, name)]);
+    assert_eq!(weight("light"), COPY_WEIGHT);
+    assert_eq!(weight("heavy"), COPY_WEIGHT + 1);
+    let partition = Partition::split(&module);
+    let caller = defining_unit(&partition, &module, "caller");
+    assert_ne!(caller, defining_unit(&partition, &module, "light"));
+    assert_ne!(caller, defining_unit(&partition, &module, "heavy"));
+    assert_eq!(
+        partition.function(caller, function_index(&module, "light")),
+        Placement::Copy
+    );
+    assert_eq!(
+        partition.function(caller, function_index(&module, "heavy")),
+        Placement::Elsewhere
+    );
+}
+
+#[test]
 fn an_import_without_a_call_ties_no_units_together() {
     let LargeModule { mut module, count } = large_module(40, 250);
     let unary = signature(CallConv::C, &[types::I64], &[types::I64]);

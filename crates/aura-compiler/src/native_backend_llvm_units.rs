@@ -35,8 +35,11 @@ pub(super) const UNIT_WEIGHT: usize = 3_000;
 pub(super) const MAX_UNITS: usize = 16;
 
 /// A function of another unit with at most this many recorded
-/// instructions gets a copy in each unit that calls it.
-pub(super) const COPY_WEIGHT: usize = 64;
+/// instructions gets a copy in each unit that calls it. A predicate of a
+/// few comparisons joined by `and` and `or` records over 128, most of
+/// them variable bookkeeping LLVM folds away, and inlined it is a handful
+/// of instructions.
+pub(super) const COPY_WEIGHT: usize = 256;
 
 /// How one unit holds a function or data object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

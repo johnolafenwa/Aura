@@ -1,0 +1,132 @@
+# A short predicate built from comparisons joined by `and` and `or`,
+# called in loops of a tokenizer large enough to be written as several
+# units, with the predicate and its caller in different ones.
+
+WORD = 0
+NUMBER = 1
+SYMBOL = 2
+SPACE = 3
+
+
+def is_word_byte(c: uint8) -> bool:
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+
+def is_digit(c: uint8) -> bool:
+    return c >= 48 and c <= 57
+
+
+def is_space(c: uint8) -> bool:
+    return c == 32 or c == 9 or c == 10 or c == 13
+
+
+def text_of(data: list[uint8], start: int64, end: int64) -> str:
+    match own str.from_bytes(data[start:end]):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return ""
+
+
+class Tokens:
+    kinds: list[int64]
+    texts: list[str]
+    numbers: list[int64]
+
+
+def tokenize(source: str) -> Tokens:
+    data = source.to_bytes()
+    n = data.len()
+    mut tokens = Tokens(kinds=[], texts=[], numbers=[])
+    mut i = 0
+    while i < n:
+        c = data[i]
+        if is_space(c):
+            start = i
+            while i < n and is_space(data[i]):
+                i += 1
+            tokens.kinds.append(SPACE)
+            tokens.texts.append("")
+            tokens.numbers.append(i - start)
+        elif is_digit(c):
+            mut value = 0
+            while i < n and is_digit(data[i]):
+                value = value * 10 + (data[i] as int64) - 48
+                i += 1
+            tokens.kinds.append(NUMBER)
+            tokens.texts.append("")
+            tokens.numbers.append(value)
+        elif is_word_byte(c):
+            start = i
+            while i < n and (is_word_byte(data[i]) or is_digit(data[i])):
+                i += 1
+            tokens.kinds.append(WORD)
+            tokens.texts.append(text_of(data, start, i))
+            tokens.numbers.append(0)
+        else:
+            tokens.kinds.append(SYMBOL)
+            if (c == 60 or c == 62 or c == 33) and i + 1 < n and data[i + 1] == 61:
+                tokens.texts.append(text_of(data, i, i + 2))
+                i += 2
+            else:
+                tokens.texts.append(text_of(data, i, i + 1))
+                i += 1
+            tokens.numbers.append(0)
+    return tokens
+
+
+def describe(tokens: Tokens) -> str:
+    mut out = ""
+    for index in range(tokens.kinds.len()):
+        kind = tokens.kinds[index]
+        if kind == WORD:
+            out = out + "w:" + tokens.texts[index] + " "
+        elif kind == NUMBER:
+            out = out + "n:" + str(tokens.numbers[index]) + " "
+        elif kind == SYMBOL:
+            out = out + "s:" + tokens.texts[index] + " "
+    return out
+
+
+def count_words(text: str) -> int64:
+    data = text.to_bytes()
+    mut words = 0
+    mut inside = false
+    for c in data:
+        if is_word_byte(c):
+            if not inside:
+                words += 1
+            inside = true
+        else:
+            inside = false
+    return words
+
+
+def main():
+    lines = [
+        "SELECT name, total FROM orders WHERE total >= 250 AND region != 'x'",
+        "insert into t_1 values (42, 7)",
+        "a<=b c>d _under_score Zz09 9z",
+        "",
+        "   tabs\tand\nnewlines\r\n",
+        "@#$ <> != == !",
+    ]
+    mut all_words = 0
+    mut all_tokens = 0
+    for line in lines:
+        tokens = tokenize(line)
+        print(describe(tokens))
+        all_words += count_words(line)
+        all_tokens += tokens.kinds.len()
+    print(all_words)
+    print(all_tokens)
+    mut checks = 0
+    for b in range(256):
+        c = b as uint8
+        if is_word_byte(c):
+            checks += 1
+        if is_digit(c):
+            checks += 1000
+        if is_space(c):
+            checks += 1000000
+    print(checks)
