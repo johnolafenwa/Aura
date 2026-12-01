@@ -1434,6 +1434,77 @@ fn other_lists_take_an_appended_instance_in_its_own_box() {
     assert!(failure.contains("null field value"), "{failure}");
 }
 
+#[test]
+fn a_tagged_list_keeps_its_shape_when_instances_lie_in_it() {
+    in_task(|| {
+        let prefix = "Shaped";
+        let meta = register_class_layout(descriptor(prefix, "Meta"), FIRST_TEST_ACCESS + 91)
+            .expect("the class is laid out");
+        let cell = cell_of(meta);
+        let shape_of = |list: *mut OpaqueValue| unsafe { &*list }.shape_tag.load(Ordering::Relaxed);
+        let tag_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let name = format!("list[{prefix}Meta]");
+        let list = crate::native_runtime::aura_direct_vec_empty_tagged(
+            &tag_cell,
+            name.as_ptr(),
+            name.len(),
+        );
+        let tag: *mut crate::native_runtime::RuntimeTypeTag =
+            tag_cell.load(Ordering::Relaxed).cast();
+        assert!(!tag.is_null());
+        assert_eq!(shape_of(list), tag);
+        // The first instance and the next lie in the list; neither changes
+        // what a tag through the same cell would set.
+        push_meta(list, cell, "a", 1);
+        assert!(matches!(list_elements(list), ListElements::Instances(_)));
+        assert_eq!(shape_of(list), tag);
+        push_meta(list, cell, "b", 2);
+        assert_eq!(shape_of(list), tag);
+        let before = unsafe { value_ref(list) };
+        crate::native_runtime::aura_direct_tag_value_type_cell(
+            list,
+            &tag_cell,
+            name.as_ptr(),
+            name.len(),
+        );
+        assert_eq!(unsafe { value_ref(list) }, before);
+        assert_eq!(
+            unsafe { crate::native_runtime::explicit_runtime_type_name(list) }.as_deref(),
+            Some(name.as_str())
+        );
+        unsafe { aura_direct_release_value(list) };
+        // A list no tag shaped stays unshaped.
+        let plain = meta_list(prefix);
+        push_meta(plain, cell, "c", 3);
+        assert!(matches!(list_elements(plain), ListElements::Instances(_)));
+        assert!(shape_of(plain).is_null());
+        unsafe { aura_direct_release_value(plain) };
+        // An instance that does not lie in the list is a general write,
+        // which clears the shape.
+        let book = layout(prefix, FIRST_TEST_ACCESS + 92);
+        let books = crate::native_runtime::aura_direct_vec_empty_tagged(
+            &tag_cell,
+            name.as_ptr(),
+            name.len(),
+        );
+        assert_eq!(shape_of(books), tag);
+        let mut words = vec![0u64; book.stride_words()];
+        for offset in book.box_offsets() {
+            words[offset / 8] = boxed_value(text("t")) as u64;
+        }
+        unsafe {
+            crate::native_runtime::aura_direct_vec_push_instance(
+                books,
+                cell_of(book),
+                words.as_mut_ptr(),
+            )
+        };
+        assert!(!matches!(list_elements(books), ListElements::Instances(_)));
+        assert!(shape_of(books).is_null());
+        unsafe { aura_direct_release_value(books) };
+    });
+}
+
 fn meta_value(prefix: &str, name: &str, count: i64) -> Value {
     meta(prefix, name, count)
 }

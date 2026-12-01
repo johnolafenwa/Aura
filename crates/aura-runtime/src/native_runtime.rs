@@ -3380,18 +3380,7 @@ fn shared_runtime_type_tag(bytes: &[u8]) -> Arc<RuntimeTypeTag> {
         }
         _ => None,
     };
-    let list_element = match &parsed {
-        Type::Named(name, args) if name == "list" && args.len() == 1 => {
-            Some(SharedType::from(args[0].clone()))
-        }
-        _ => None,
-    };
-    let empty_list_form = list_element
-        .as_ref()
-        .map_or(crate::list_elements::ListForm::Values, |element| {
-            empty_elements_for(element).form()
-        });
-    let collection_args = match &parsed {
+    let collection_args: Vec<SharedType> = match &parsed {
         Type::Named(name, args)
             if matches!(
                 (name.as_str(), args.len()),
@@ -3402,6 +3391,20 @@ fn shared_runtime_type_tag(bytes: &[u8]) -> Arc<RuntimeTypeTag> {
         }
         _ => Vec::new(),
     };
+    // The same shared copy as the collection argument, so a list made
+    // empty from the tag already has the element type a retag compares
+    // by address.
+    let list_element = match &parsed {
+        Type::Named(name, args) if name == "list" && args.len() == 1 => {
+            collection_args.first().cloned()
+        }
+        _ => None,
+    };
+    let empty_list_form = list_element
+        .as_ref()
+        .map_or(crate::list_elements::ListForm::Values, |element| {
+            empty_elements_for(element).form()
+        });
     let tag = Arc::new(RuntimeTypeTag {
         name: RuntimeName::from_static(Box::leak(name.to_owned().into_boxed_str())),
         parsed: Arc::new(parsed),
@@ -3478,6 +3481,159 @@ unsafe fn set_explicit_runtime_type_tag(ptr: *mut OpaqueValue, tag: &RuntimeType
     unsafe { value_mut(ptr, |value| retag_value(value, tag)) }
 }
 
+/// Tags a confined list that already has the tag's element type, the
+/// way [`set_explicit_runtime_type_tag`] does, and returns whether it did.
+/// Such a list takes only the tag's name: its element type is the tag's
+/// shared copy, and only a `list[float32]` could still change form, which
+/// this leaves to the general path, as it does any other value.
+#[inline(always)]
+unsafe fn tag_list_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    let Some(element) = &tag.list_element else {
+        return false;
+    };
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if tag.empty_list_form == crate::list_elements::ListForm::Float32
+        || !value.shared_lock.load(Ordering::Acquire).is_null()
+    {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    let Value::Vec(vector) = (unsafe { &*value.value.get() }) else {
+        return false;
+    };
+    if !std::ptr::eq::<Type>(&*vector.element_type, &**element) {
+        return false;
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    if !stored.as_ref().is_some_and(|name| name.is_same(&tag.name)) {
+        *stored = Some(tag.name.clone());
+    }
+    true
+}
+
+/// Tags a confined dict with a `dict` tag, the way
+/// [`set_explicit_runtime_type_tag`] does, and returns whether it did: the
+/// dict takes the tag's shared key and value types where its own differ,
+/// and the tag's name. A dict shows no view, so a change refreshes it as a
+/// write does.
+#[inline(always)]
+unsafe fn tag_map_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    // Only a `dict` tag keeps two collection arguments.
+    let [key_type, value_type] = tag.collection_args.as_slice() else {
+        return false;
+    };
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if !value.shared_lock.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    let Value::Map(map) = (unsafe { &mut *value.value.get() }) else {
+        return false;
+    };
+    let mut changed = false;
+    if map.key_type != *key_type {
+        map.key_type = key_type.clone();
+        changed = true;
+    }
+    if map.value_type != *value_type {
+        map.value_type = value_type.clone();
+        changed = true;
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    if !stored.as_ref().is_some_and(|name| name.is_same(&tag.name)) {
+        *stored = Some(tag.name.clone());
+    }
+    if changed {
+        value.refresh_list_view();
+    }
+    true
+}
+
+/// Tags a confined value with a tag that records only a name, such as
+/// `json.Value`, the way [`set_explicit_runtime_type_tag`] does, and
+/// returns whether it did. A channel or a task keeps a copy of its name,
+/// so it takes the general path.
+#[inline(always)]
+unsafe fn tag_name_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    if !tag.shape_free {
+        return false;
+    }
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if !value.shared_lock.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    if matches!(
+        unsafe { &*value.value.get() },
+        Value::Channel(_) | Value::Task(_)
+    ) {
+        return false;
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    if !stored.as_ref().is_some_and(|name| name.is_same(&tag.name)) {
+        *stored = Some(tag.name.clone());
+    }
+    true
+}
+
+/// Tags a confined variant of the tag's own generic enum, the way
+/// [`set_explicit_runtime_type_tag`] does, and returns whether it did. Such
+/// a variant takes the tag's name and the tag's enum name, which is what
+/// [`retag_value`] rebuilds from its base; neither moves its payloads, so
+/// the view the box shows stays as it is.
+#[inline(always)]
+unsafe fn tag_variant_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    let Some(tagged) = &tag.tagged_enum_name else {
+        return false;
+    };
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if !value.shared_lock.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    let Value::EnumVariant(variant) = (unsafe { &mut *value.value.get() }) else {
+        return false;
+    };
+    let enum_name = variant.enum_name.as_str();
+    if !std::ptr::eq(tagged.as_str(), enum_name) {
+        // As in `retag_value`: the length places the separator after an
+        // untagged `enum_name` of the tag's own enum.
+        if tagged.len()
+            != enum_name.len() + DIRECT_RUNTIME_TYPE_SEPARATOR.len_utf8() + tag.name.len()
+            || !tagged.starts_with(enum_name)
+        {
+            return false;
+        }
+        debug_assert!(!enum_name.contains(DIRECT_RUNTIME_TYPE_SEPARATOR));
+        variant.enum_name = tagged.clone();
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    if !stored.as_ref().is_some_and(|name| name.is_same(&tag.name)) {
+        *stored = Some(tag.name.clone());
+    }
+    true
+}
+
 /// Whether [`retag_value`] could change `value`. It answers exactly for
 /// the collections, tuples and enum variants generated code tags most, and
 /// `true` for everything else. It matches on the value first, so a value
@@ -3485,12 +3641,15 @@ unsafe fn set_explicit_runtime_type_tag(ptr: *mut OpaqueValue, tag: &RuntimeType
 #[inline]
 fn retag_changes(value: &Value, tag: &RuntimeTypeTag) -> bool {
     match (value, &*tag.parsed) {
-        (Value::Vec(vector), Type::Named(name, args)) => match args.as_slice() {
-            [element] if name == "list" => {
-                !same_type(&vector.element_type, tag.collection_args.first(), element)
-                    || is_float32_element(element)
+        // The tag keeps a list type's element type and the form an empty
+        // list of it starts in, so a list compares no type name. A
+        // `list[float32]` may still need its elements narrowed.
+        (Value::Vec(vector), _) => match &tag.list_element {
+            Some(element) => {
+                vector.element_type != *element
+                    || tag.empty_list_form == crate::list_elements::ListForm::Float32
             }
-            _ => true,
+            None => true,
         },
         (Value::Set(set), Type::Named(name, args)) => match args.as_slice() {
             [element] if name == "set" => {
@@ -3623,6 +3782,24 @@ fn retag_value(value: &mut Value, tag: &RuntimeTypeTag) {
             // tagged. A matching descriptor means the rebuilt name would
             // equal the current one.
             let enum_name = variant.enum_name.as_str();
+            // A fresh variant of the tag's own enum. The tag's name is
+            // `base SEPARATOR runtime_type_name`, so its length places the
+            // separator after `enum_name`: `enum_name` is `base`, a type
+            // name with no separator, which the search below would find
+            // untagged and rebuild into the tag's name. So it searches
+            // nothing.
+            if let Some(tagged) = &tag.tagged_enum_name {
+                if tagged.len()
+                    == enum_name.len()
+                        + DIRECT_RUNTIME_TYPE_SEPARATOR.len_utf8()
+                        + runtime_type_name.len()
+                    && tagged.starts_with(enum_name)
+                {
+                    debug_assert!(!enum_name.contains(DIRECT_RUNTIME_TYPE_SEPARATOR));
+                    variant.enum_name = tagged.clone();
+                    return;
+                }
+            }
             let separator =
                 memchr::memchr(DIRECT_RUNTIME_TYPE_SEPARATOR as u8, enum_name.as_bytes());
             let base = match separator {
@@ -8687,7 +8864,9 @@ pub extern "C-unwind" fn aura_direct_format_value(
 /// parts append in place instead of through one concatenation per part.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_format_begin(ptr: *const u8, len: usize) -> *mut OpaqueValue {
-    task_runtime_boundary(|| boxed_value(Value::String(literal_str(ptr, len).into())))
+    // The literal is checked in the copy the text keeps, so its bytes are
+    // read once.
+    task_runtime_boundary(|| boxed_str_value(Value::String(literal_text(ptr, len))))
 }
 
 /// Starts an f-string that appends to `text`, a `str` box the caller owns
@@ -8917,6 +9096,11 @@ const I64_DECIMAL_BYTES: usize = 20;
 /// integer. Generated code passes a hint, and this bounds it.
 const FORMAT_RESERVE_LIMIT: usize = 4096;
 
+/// How far past the text value's own room the hint of a fused f-string
+/// start may reach for the text to start there (see
+/// [`aura_direct_format_begin_i64`]).
+const FORMAT_INLINE_SLACK: usize = 16;
+
 /// The two decimal digits of each number below 100, in order.
 pub(crate) const DECIMAL_PAIRS: &[u8; 200] = b"\
 0001020304050607080910111213141516171819\
@@ -8967,9 +9151,12 @@ pub extern "C-unwind" fn aura_direct_format_begin_i64(
         let leading = literal_str(ptr, len);
         // An f-string with no part after the number is whole now, and a
         // short one is kept in the text value itself, with no buffer to
-        // allocate and free.
-        if reserve == 0 {
-            if let Some(boxed) = short_format_i64(leading, value) {
+        // allocate and free. So is one whose later parts are likely to fit
+        // there too: the hint counts each later number at its widest, so
+        // a text up to `FORMAT_INLINE_SLACK` bytes over the room by the
+        // hint usually fits, and one that does not grows as any text does.
+        if reserve <= FORMAT_INLINE_SLACK + crate::text::INLINE_CAPACITY {
+            if let Some(boxed) = short_format_i64(leading, value, reserve) {
                 return boxed;
             }
         }
@@ -8991,23 +9178,61 @@ pub extern "C-unwind" fn aura_direct_format_begin_i64(
 }
 
 /// The `str` box of `leading` followed by `value` in decimal, kept in the
-/// text value itself, or `None` when the two do not fit there.
+/// text value itself, or `None` when the two do not fit there. The digits
+/// are written where the text keeps them, right to left from the end the
+/// count of digits gives, two at a time.
 #[inline(never)]
-fn short_format_i64(leading: &str, value: i64) -> Option<*mut OpaqueValue> {
-    let mut digits = [0_u8; I64_DECIMAL_BYTES];
-    let digits = i64_decimal(value, &mut digits);
+fn short_format_i64(leading: &str, value: i64, reserve: usize) -> Option<*mut OpaqueValue> {
+    let mut magnitude = value.unsigned_abs();
+    let digits = magnitude.checked_ilog10().map_or(1, |log| log as usize + 1);
     let len = leading.len();
-    let whole = len.checked_add(digits.len())?;
-    if whole > crate::text::INLINE_CAPACITY {
+    let whole = len
+        .checked_add(digits)?
+        .checked_add(usize::from(value < 0))?;
+    if whole > crate::text::INLINE_CAPACITY
+        || whole + reserve > crate::text::INLINE_CAPACITY + FORMAT_INLINE_SLACK
+    {
         return None;
     }
     let mut bytes = [0_u8; crate::text::INLINE_CAPACITY];
     bytes[..len].copy_from_slice(leading.as_bytes());
-    bytes[len..whole].copy_from_slice(digits.as_bytes());
-    // SAFETY: a UTF-8 literal followed by ASCII digits is UTF-8.
-    Some(boxed_str_copy(unsafe {
-        str::from_utf8_unchecked(&bytes[..whole])
-    }))
+    let mut end = whole;
+    while magnitude >= 100 {
+        let pair = (magnitude % 100) as usize * 2;
+        magnitude /= 100;
+        end -= 2;
+        bytes[end..end + 2].copy_from_slice(&DECIMAL_PAIRS[pair..pair + 2]);
+    }
+    if magnitude >= 10 {
+        let pair = magnitude as usize * 2;
+        end -= 2;
+        bytes[end..end + 2].copy_from_slice(&DECIMAL_PAIRS[pair..pair + 2]);
+    } else {
+        end -= 1;
+        bytes[end] = b'0' + magnitude as u8;
+    }
+    if value < 0 {
+        end -= 1;
+        bytes[end] = b'-';
+    }
+    debug_assert_eq!(end, len);
+    // SAFETY: a UTF-8 literal followed by ASCII digits is UTF-8, within the
+    // inline capacity, and the bytes after them are still zero.
+    let text = unsafe { crate::text::Text::from_inline_bytes(bytes, whole) };
+    let boxed = new_box_block();
+    // SAFETY: as in `boxed_str_value`.
+    unsafe {
+        boxed.write(OpaqueValue::with_view(
+            Value::String(text),
+            None,
+            EMPTY_VALUE_VIEW,
+        ));
+        if let Value::String(text) = &*(*boxed).value.get() {
+            place_text_view(&*boxed, text);
+        }
+    }
+    link_new_box(boxed);
+    Some(boxed)
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
@@ -11271,9 +11496,15 @@ unsafe fn push_kept_instance(
         elements if elements.is_empty() && !is_unknown_runtime_type(&vector.element_type) => {}
         _ => return false,
     }
+    // A retag changes a list's name, its element type, or a float list's
+    // form. The first instance changes none of these, and a list of
+    // instances never narrows, so the list keeps the shape a tag gave it,
+    // and a later tag of it through the same cell needs no call.
+    let shape = header.shape_tag.load(Ordering::Relaxed);
     // SAFETY: the caller's contract.
     unsafe { vector.elements.push_instance(layout, words) };
     header.refresh_list_view();
+    header.shape_tag.store(shape, Ordering::Relaxed);
     true
 }
 
@@ -17930,7 +18161,13 @@ pub extern "C-unwind" fn aura_direct_tag_value_type_cell(
             runtime_error("direct runtime received a null type tag cell");
         };
         let tag = celled_runtime_type_tag(cell, slice::from_raw_parts(type_ptr, type_len));
-        set_explicit_runtime_type_tag(value, tag);
+        if !tag_list_in_place(value, tag)
+            && !tag_map_in_place(value, tag)
+            && !tag_variant_in_place(value, tag)
+            && !tag_name_in_place(value, tag)
+        {
+            set_explicit_runtime_type_tag(value, tag);
+        }
         // The value now has the shape the tag records. The cell keeps the
         // tag for the life of the process, so its address names it.
         if let Some(value) = value.as_ref() {
