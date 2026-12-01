@@ -623,7 +623,10 @@ impl JsonNode {
             let candidate = self.tape.node(index);
             if candidate.a as usize == key.len() {
                 let start = candidate.b as usize;
-                if text.get(start..start + key.len()) == Some(key.as_bytes()) {
+                // Keys are short: compared in words, not by a call.
+                if text.get(start..start + key.len()).is_some_and(|candidate| {
+                    crate::collection_index::short_bytes_eq(candidate, key.as_bytes())
+                }) {
                     return Some(index + 1);
                 }
             }

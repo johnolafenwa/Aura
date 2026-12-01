@@ -15718,6 +15718,54 @@ pub extern "C-unwind" fn aura_direct_map_get_scalar_lent(
     })
 }
 
+/// What [`aura_direct_json_node_lookup_str`] answers for a value that is
+/// no tape object confined to this thread: both low bits set, which no lent word,
+/// box, or null has. Generated code then looks the key's box up.
+pub(crate) const JSON_TAPE_MISS: usize = LENT_NODE_BIT | 1;
+
+/// The node under a `str` key generated code holds as `key_len` bytes at
+/// `key_ptr`, as a view of a `str` parameter is, so no box is made for the
+/// key, for [`aura_direct_map_get_scalar_lent`] and
+/// [`aura_direct_map_get_node_shadow`]: the node's address with
+/// [`LENT_NODE_BIT`] set, or null for a missing key, in a tape object
+/// confined to this thread, and [`JSON_TAPE_MISS`] for any other value.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_json_node_lookup_str(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let key = literal_str(key_ptr, key_len);
+        match unsafe { tape_str_address(map, key) } {
+            Some(Some(address)) => (address | LENT_NODE_BIT) as *mut OpaqueValue,
+            Some(None) => std::ptr::null_mut(),
+            None => JSON_TAPE_MISS as *mut OpaqueValue,
+        }
+    })
+}
+
+/// [`tape_node_address`] for a `str` key the caller holds.
+///
+/// # Safety
+///
+/// `map` is a live box.
+unsafe fn tape_str_address(map: *mut OpaqueValue, key: &str) -> Option<Option<usize>> {
+    // A confined object, nearly every one, needs no access.
+    if let Some(value) = unsafe { confined_unlisted_value(map) } {
+        return Some(tape_object_of(value)?.lookup_address(key));
+    }
+    unsafe {
+        with_lendable_value(map, false, |value, confined| {
+            Some(
+                tape_object_of(value)
+                    .filter(|_| confined)?
+                    .lookup_address(key),
+            )
+        })
+    }
+}
+
 /// The address of the node under the boxed `str` key `key` in the tape
 /// object `map` reads (see [`tape_object_of`]): `Some(None)` when the
 /// object holds no such key, and `None` when `map` is no tape object
@@ -15727,6 +15775,17 @@ pub extern "C-unwind" fn aura_direct_map_get_scalar_lent(
 ///
 /// `map` and `key` are live boxes.
 unsafe fn tape_node_address(map: *mut OpaqueValue, key: *mut OpaqueValue) -> Option<Option<usize>> {
+    // A confined object and key, nearly every lookup, need no access (see
+    // `confined_unlisted_value`); any other pair takes the general way.
+    if let (Some(value), Some(key)) =
+        unsafe { (confined_unlisted_value(map), confined_unlisted_value(key)) }
+    {
+        let object = tape_object_of(value)?;
+        return match key {
+            Value::String(text) => Some(object.lookup_address(text)),
+            _ => None,
+        };
+    }
     unsafe {
         with_lendable_value(map, false, |value, confined| {
             let object = tape_object_of(value).filter(|_| confined)?;

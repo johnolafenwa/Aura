@@ -17043,6 +17043,35 @@ def main():
 }
 
 #[test]
+fn json_fields_read_under_a_borrowed_name_look_the_name_up_from_its_bytes() {
+    let source = include_str!("../tests/fixtures/run-pass/json_fields_read_by_a_borrowed_name.au");
+    let mir = lower_source_to_mir(source).expect("the reads should lower");
+    let object = emit_unoptimized_object(&mir).expect("the reads should compile directly");
+    let calls = |name: &str, callee: &str| {
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|symbol| symbol.trim_start_matches('_') == callee)
+    };
+    // The twin that holds the name as words finds the field in a parsed
+    // document from the name's bytes, and looks the name's box up in any
+    // other dict; the function's own body only has the box.
+    for (name, by_box) in [
+        ("field_int", "aura_direct_map_get_scalar_lent"),
+        ("field_str", "aura_direct_map_get_node_shadow"),
+        ("field_len", "aura_direct_map_get_node_shadow"),
+    ] {
+        let twin = format!("aura_view_aura_fn_{name}");
+        let own = format!("aura_fn_{name}");
+        assert!(calls(&twin, "aura_direct_json_node_lookup_str"), "{twin}");
+        assert!(calls(&twin, by_box), "{twin}");
+        assert!(calls(&own, by_box), "{own}");
+        assert!(!calls(&own, "aura_direct_json_node_lookup_str"), "{own}");
+    }
+    // A name that is no `str` parameter is looked up by its box.
+    assert!(!calls("aura_fn_show", "aura_direct_json_node_lookup_str"));
+}
+
+#[test]
 fn matched_json_fields_read_their_node_and_entry_appends_follow_their_entry() {
     let source = r#"
 import json

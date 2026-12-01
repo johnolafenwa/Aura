@@ -1369,6 +1369,116 @@ fn scalar_entry_loans_read_a_parsed_objects_nodes_where_they_lie() {
 }
 
 #[test]
+fn scalar_entry_loans_read_the_same_nodes_through_a_shared_key_or_a_frozen_object() {
+    use crate::native_runtime::{aura_direct_json_as_scalar, aura_direct_map_get_scalar_lent};
+    run_lightweight_root_task(|| {
+        with_direct_task_runtime_scope(|| {
+            let parse = || {
+                let tape = crate::json_tape::JsonTape::parse(r#"{"a": 7, "bb": 9}"#, 8, 100)
+                    .expect("parses");
+                boxed_value(crate::json_tape::JsonNode::root(tape).into_value())
+            };
+            let scalar = |word| {
+                let mut out = 0;
+                let held = aura_direct_json_as_scalar(word, 0, &mut out);
+                (held, out)
+            };
+            let confined = parse();
+            let frozen = parse();
+            unsafe { crate::native_runtime::freeze_direct_value(frozen) };
+            for share_key in [false, true] {
+                let [key_a, key_b, key_z] = ["a", "bb", "z"].map(|key| boxed_value(text(key)));
+                if share_key {
+                    for key in [key_a, key_b, key_z] {
+                        unsafe { share_direct_value(key) };
+                    }
+                }
+                for object in [confined, frozen] {
+                    let lent = aura_direct_map_get_scalar_lent(object, key_a);
+                    assert_eq!(lent as usize & 3, 2, "a node's address");
+                    assert_eq!(scalar(lent), (1, 7));
+                    let other = aura_direct_map_get_scalar_lent(object, key_b);
+                    assert_eq!(scalar(other), (1, 9));
+                    assert!(aura_direct_map_get_scalar_lent(object, key_z).is_null());
+                }
+                for key in [key_a, key_b, key_z] {
+                    unsafe { aura_direct_release_value(key) };
+                }
+            }
+            unsafe { aura_direct_release_value(confined) };
+            Ok(Value::Unit)
+        })
+    })
+    .expect("the lookups run");
+}
+
+#[test]
+fn a_json_node_lookup_by_a_keys_bytes_finds_the_node_a_lookup_by_its_box_lends() {
+    use crate::native_runtime::{
+        aura_direct_json_node_lookup_str, aura_direct_map_empty, aura_direct_map_get_node_shadow,
+        aura_direct_map_get_scalar_lent, aura_direct_map_insert_in_place, JSON_TAPE_MISS,
+    };
+    let _layout = json_layout(FIRST_TEST_ACCESS + 68);
+    run_lightweight_root_task(|| {
+        with_direct_task_runtime_scope(|| {
+            let parse = || {
+                let tape = crate::json_tape::JsonTape::parse(
+                    r#"{"n": 7, "s": "x", "a longer key name": 9}"#,
+                    8,
+                    100,
+                )
+                .expect("parses");
+                crate::json_tape::JsonNode::root(tape)
+            };
+            let confined = boxed_value(parse().into_value());
+            let fields = boxed_value(parse().payload().expect("a dict"));
+            let frozen = boxed_value(parse().into_value());
+            unsafe { crate::native_runtime::freeze_direct_value(frozen) };
+            let keys = ["n", "s", "a longer key name", "missing", ""];
+            // A confined or frozen document, or the dict over its tape, finds
+            // the node the lookups by a box lend.
+            for object in [confined, fields, frozen] {
+                for key in keys {
+                    let boxed = boxed_value(text(key));
+                    let found = aura_direct_json_node_lookup_str(object, key.as_ptr(), key.len());
+                    assert_eq!(
+                        found,
+                        aura_direct_map_get_scalar_lent(object, boxed),
+                        "{key}"
+                    );
+                    assert_eq!(
+                        found,
+                        aura_direct_map_get_node_shadow(object, boxed),
+                        "{key}"
+                    );
+                    assert_ne!(found as usize, JSON_TAPE_MISS, "{key}");
+                    unsafe { aura_direct_release_value(boxed) };
+                }
+            }
+            // Any other value is left to the lookup by a box: one another
+            // thread can reach, a dict of values, and a value that is no
+            // dict.
+            let shared = boxed_value(parse().into_value());
+            unsafe { share_direct_value(shared) };
+            let plain = aura_direct_map_empty();
+            aura_direct_map_insert_in_place(plain, boxed_value(text("n")), boxed_value(int64(3)));
+            let number = boxed_value(int64(1));
+            for object in [shared, plain, number] {
+                for key in keys {
+                    let found = aura_direct_json_node_lookup_str(object, key.as_ptr(), key.len());
+                    assert_eq!(found as usize, JSON_TAPE_MISS, "{key}");
+                }
+            }
+            for boxed in [confined, fields, shared, plain, number] {
+                unsafe { aura_direct_release_value(boxed) };
+            }
+            Ok(Value::Unit)
+        })
+    })
+    .expect("the lookups run");
+}
+
+#[test]
 fn matched_entry_loans_read_text_and_array_lengths_at_a_parsed_objects_nodes() {
     use crate::native_runtime::{
         aura_direct_end_shadow, aura_direct_json_array_len, aura_direct_json_string_copy,

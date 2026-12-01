@@ -1,0 +1,84 @@
+# A json field read under a `str` parameter finds the field from the
+# name's bytes, in a parsed document, a literal, or a dict that changed.
+import json
+
+
+def field_int(doc: json.Value, name: str) -> int64:
+    match doc:
+        case json.Value.Object(fields):
+            match fields.lookup(name):
+                case Lookup.Found(value):
+                    match json.as_int(value):
+                        case int64 as number:
+                            return number
+                        case None:
+                            return -1
+                case Lookup.Missing:
+                    return -2
+        case _:
+            return -3
+
+
+def field_str(doc: json.Value, name: str) -> str:
+    match doc:
+        case json.Value.Object(fields):
+            match fields.lookup(name):
+                case Lookup.Found(value):
+                    match value:
+                        case json.Value.String(text):
+                            return text.clone()
+                        case _:
+                            return "<not a str>"
+                case Lookup.Missing:
+                    return "<missing>"
+        case _:
+            return "<not an object>"
+
+
+def field_len(doc: json.Value, name: str) -> int64:
+    match doc:
+        case json.Value.Object(fields):
+            match fields.lookup(name):
+                case Lookup.Found(value):
+                    match value:
+                        case json.Value.Array(items):
+                            return items.len()
+                        case _:
+                            return -1
+                case Lookup.Missing:
+                    return -2
+        case _:
+            return -3
+
+
+def show(label: str, doc: json.Value, names: list[str]):
+    for name in names:
+        print(f"{label} {name}: {field_int(doc, name)} {field_str(doc, name)} {field_len(doc, name)}")
+    print(f"{label} literal: {field_int(doc, "score")} {field_str(doc, "city")} {field_len(doc, "tags")}")
+
+
+def main():
+    names = ["score", "city", "tags", "a longer field name", "missing", ""]
+    match own json.parse("{\"score\": 41, \"city\": \"Lagos\", \"tags\": [1, 2, 3], \"a longer field name\": 5, \"\": \"empty\"}"):
+        case Result.Ok(parsed):
+            show("parsed", parsed, names)
+            mut changed = parsed
+            match mut changed:
+                case json.Value.Object(fields):
+                    fields["score"] = json.Value.Int(42)
+                    fields["extra"] = json.Value.String("new")
+                case _:
+                    pass
+            show("changed", changed, names)
+            print(field_str(changed, "extra"))
+        case Result.Err(error):
+            print(error)
+    literal = json.Value.Object(
+        {
+            "score": json.Value.Int(7),
+            "city": json.Value.String("Oslo"),
+            "tags": json.Value.Array([json.Value.Null]),
+        }
+    )
+    show("literal", literal, names)
+    show("array", json.Value.Array([]), names)

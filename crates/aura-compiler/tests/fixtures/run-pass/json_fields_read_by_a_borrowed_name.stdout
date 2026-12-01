@@ -1,0 +1,29 @@
+parsed score: 41 <not a str> -1
+parsed city: -1 Lagos -1
+parsed tags: -1 <not a str> 3
+parsed a longer field name: 5 <not a str> -1
+parsed missing: -2 <missing> -2
+parsed : -1 empty -1
+parsed literal: 41 Lagos 3
+changed score: 42 <not a str> -1
+changed city: -1 Lagos -1
+changed tags: -1 <not a str> 3
+changed a longer field name: 5 <not a str> -1
+changed missing: -2 <missing> -2
+changed : -1 empty -1
+changed literal: 42 Lagos 3
+new
+literal score: 7 <not a str> -1
+literal city: -1 Oslo -1
+literal tags: -1 <not a str> 1
+literal a longer field name: -2 <missing> -2
+literal missing: -2 <missing> -2
+literal : -2 <missing> -2
+literal literal: 7 Oslo 1
+array score: -3 <not an object> -3
+array city: -3 <not an object> -3
+array tags: -3 <not an object> -3
+array a longer field name: -3 <not an object> -3
+array missing: -3 <not an object> -3
+array : -3 <not an object> -3
+array literal: -3 <not an object> -3

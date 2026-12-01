@@ -373,6 +373,7 @@ runtime_functions! {
     MapGetShadow => ("aura_direct_map_get_shadow", [I64, I64], Some(I64)),
     MapGetNodeShadow => ("aura_direct_map_get_node_shadow", [I64, I64], Some(I64)),
     JsonStringCopy => ("aura_direct_json_string_copy", [I64, I64], Some(I64)),
+    JsonNodeLookupStr => ("aura_direct_json_node_lookup_str", [I64, I64, I64], Some(I64)),
     JsonArrayLen => ("aura_direct_json_array_len", [I64], Some(I64)),
     MapNextSlot => ("aura_direct_map_next_slot", [I64, I64], Some(I64)),
     MapShadowAt => ("aura_direct_map_shadow_at", [I64, I64], Some(I64)),

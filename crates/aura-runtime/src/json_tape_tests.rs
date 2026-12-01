@@ -491,6 +491,46 @@ fn a_key_is_found_among_keys_of_its_length_and_others() {
 }
 
 #[test]
+fn a_key_of_any_length_is_found_only_by_all_of_its_bytes() {
+    // Keys of every length up to past sixteen, each beside keys of its
+    // length that differ from it in the first, a middle, or the last byte.
+    for len in 1..=20 {
+        let key: String = (0..len)
+            .map(|at| char::from(b'a' + (at % 26) as u8))
+            .collect();
+        let changed = |at: usize| {
+            let mut bytes = key.clone().into_bytes();
+            bytes[at] = b'Z';
+            String::from_utf8(bytes).expect("ascii")
+        };
+        let mut others = vec![changed(0)];
+        for other in [changed(len / 2), changed(len - 1)] {
+            if !others.contains(&other) {
+                others.push(other);
+            }
+        }
+        let mut fields: Vec<String> = others
+            .iter()
+            .enumerate()
+            .map(|(at, other)| format!("\"{other}\": {at}"))
+            .collect();
+        fields.push(format!("\"{key}\": 9"));
+        let object = root(&format!("{{{}}}", fields.join(", ")));
+        let int_at = |key: &str| {
+            let address = object.lookup_address(key)?;
+            // SAFETY: `object` keeps the tape alive.
+            unsafe { scalar_bits_at(address, 0) }
+        };
+        assert_eq!(int_at(&key), Some(9), "{key}");
+        for (at, other) in others.iter().enumerate() {
+            assert_eq!(int_at(other), Some(at as i64), "{other}");
+        }
+        assert_eq!(int_at(&key[..len - 1]), None, "{key}");
+        assert_eq!(int_at(&format!("{key}a")), None, "{key}");
+    }
+}
+
+#[test]
 fn a_tape_value_renders_from_the_tape_as_its_values_render() {
     let cases = [
         ("null", "json.Value.Null"),
