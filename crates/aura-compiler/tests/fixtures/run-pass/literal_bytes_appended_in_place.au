@@ -1,0 +1,55 @@
+# The bytes of a literal appended in place are read as constants once the
+# copy is unrolled: every length up to the in-place limit and one past it,
+# escapes in a loop, and a list whose room runs out partway.
+def add_text(out: mut list[uint8], text: str):
+    out.extend(text.to_bytes())
+
+
+def escape(out: mut list[uint8], data: list[uint8]):
+    for c in data:
+        if c == 38:
+            add_text(out, "&amp;")
+        elif c == 60:
+            add_text(out, "&lt;")
+        elif c == 62:
+            add_text(out, "&gt;")
+        elif c == 34:
+            add_text(out, "&quot;")
+        else:
+            out.append(c)
+
+
+def show(bytes: list[uint8]) -> str:
+    match str.from_bytes(bytes):
+        case Result.Ok(text):
+            return text.clone()
+        case Result.Err(_):
+            return "not utf-8"
+
+
+def main():
+    mut out: list[uint8] = []
+    escape(out, "a < b & \"c\" > d".to_bytes())
+    print(show(out))
+    mut sizes: list[uint8] = []
+    sizes.extend("a".to_bytes())
+    sizes.extend("bc".to_bytes())
+    sizes.extend("def".to_bytes())
+    sizes.extend("ghij".to_bytes())
+    sizes.extend("klmnopq".to_bytes())
+    sizes.extend("rstuvwxy".to_bytes())
+    sizes.extend("0123456789abcdef".to_bytes())
+    sizes.extend("0123456789abcdef0123456789abcde".to_bytes())
+    sizes.extend("0123456789abcdef0123456789abcdef".to_bytes())
+    sizes.extend("0123456789abcdef0123456789abcdef!".to_bytes())
+    sizes.extend("\u{e9}\u{f6}".to_bytes())
+    print(show(sizes))
+    print(sizes.len())
+    mut many: list[uint8] = []
+    for i in range(40):
+        if i % 3 == 0:
+            many.extend("&amp;".to_bytes())
+        else:
+            many.extend("xy".to_bytes())
+    print(show(many))
+    print(many.len())

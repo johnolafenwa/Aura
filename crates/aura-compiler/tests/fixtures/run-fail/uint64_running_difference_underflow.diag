@@ -1,0 +1,6 @@
+error[AU4002]: integer value `-18446744073709551613` does not fit in `uint64`
+ --> crates/aura-compiler/tests/fixtures/run-fail/uint64_running_difference_underflow.au:7:9
+  |
+7 |         left -= step
+  |         ^
+  = note: Aura call chain (innermost first): drain at 4:1 -> main at 11:1

@@ -1,0 +1,12 @@
+# A running sum in a loop that passes the top of `int64` reports the value
+# it would have had, which native code finds from the wrapped sum.
+def total(values: list[int64]) -> int64:
+    mut sum = 0
+    for value in values:
+        sum += value
+    return sum
+
+
+def main():
+    print(total([1, 2, 3]))
+    print(total([4611686018427387904, 4611686018427387903, 2, 7]))

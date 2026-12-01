@@ -1,0 +1,6 @@
+error[AU4002]: integer value `9223372036854775809` does not fit in `int64`
+ --> crates/aura-compiler/tests/fixtures/run-fail/int64_running_sum_overflow.au:6:9
+  |
+6 |         sum += value
+  |         ^
+  = note: Aura call chain (innermost first): total at 3:1 -> main at 10:1

@@ -11255,6 +11255,9 @@ pub extern "C-unwind" fn aura_direct_vec_slice(
                 (has_end != 0).then_some(i128::from(end)),
             )
         });
+        // SAFETY: generated code passed a live list, which the read took
+        // in, and the read has ended.
+        unsafe { give_scalar_list_its_room_back(vec) };
         match result {
             Ok(slice) => boxed_value(Value::Vec(slice)),
             Err(mut error) => {
@@ -11263,6 +11266,53 @@ pub extern "C-unwind" fn aura_direct_vec_slice(
             }
         }
     })
+}
+
+/// Gives a confined list of scalars the room the access of a read took
+/// back (see [`OpaqueValue::adopt_appended_elements`]), after a read that
+/// copied the elements it needed and keeps nothing of the storage, such as
+/// a slice. Its storage, form and length are as the access left them, so
+/// only the room changes: the room the storage has while nothing else
+/// shares it, as the next write would show it. A loop that writes the list
+/// after such a read then finds the room it reads its view once with (see
+/// `native_codegen_list_snapshots`).
+///
+/// # Safety
+///
+/// `list` is null or a live box, and no access to it is in progress.
+unsafe fn give_scalar_list_its_room_back(list: *mut OpaqueValue) {
+    // SAFETY: the caller's contract.
+    let Some(header) = (unsafe { list.as_ref() }) else {
+        return;
+    };
+    if header.shared_lock().is_some() || header.list_capacity.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    // SAFETY: the box is confined to this thread and no access is in
+    // progress, so no `&mut Value` exists.
+    let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
+        return;
+    };
+    let (form, elements, len, room) = vector.elements.view();
+    // A list of values, boxes or records may hold what the read copied
+    // out; scalars are only bits. The view generated code reads is the one
+    // the storage gives.
+    let scalar = !matches!(
+        form,
+        crate::list_elements::ListForm::Values
+            | crate::list_elements::ListForm::Boxes
+            | crate::list_elements::ListForm::Typed(_)
+            | crate::list_elements::ListForm::Instances(_)
+    );
+    if scalar
+        && form.access() == header.list_access.load(Ordering::Relaxed)
+        && elements == header.list_elements.get()
+        && len == header.list_len.get()
+    {
+        header
+            .list_capacity
+            .store(u32::try_from(room).unwrap_or(u32::MAX), Ordering::Relaxed);
+    }
 }
 
 /// `list[start:end:step]`.
@@ -28474,6 +28524,12 @@ pub extern "C-unwind" fn aura_direct_fail_narrow_overflow(
     })
 }
 
+/// The op code of a sum, and of a difference, that generated code reports
+/// by its wrapped result alone (in `left`), so neither operand has to stay
+/// live until the check. An overflow moves the true value by exactly 2^64.
+const WRAPPED_SUM: i64 = 4;
+const WRAPPED_DIFFERENCE: i64 = 5;
+
 fn wide_integer_overflow_message(kind: i64, op: i64, left: u64, right: u64) -> String {
     let (value, type_name) = match kind {
         0 => {
@@ -28484,6 +28540,11 @@ fn wide_integer_overflow_message(kind: i64, op: i64, left: u64, right: u64) -> S
                 1 => left - right,
                 2 => left * right,
                 3 => left / right,
+                // A signed sum or difference that overflows wraps to the
+                // other sign: past the top to a negative word, past the
+                // bottom to one at least zero.
+                WRAPPED_SUM | WRAPPED_DIFFERENCE if left < 0 => left + (1 << 64),
+                WRAPPED_SUM | WRAPPED_DIFFERENCE => left - (1 << 64),
                 other => runtime_error(format!("unknown signed overflow opcode `{other}`")),
             };
             (value.to_string(), "int64")
@@ -28497,6 +28558,9 @@ fn wide_integer_overflow_message(kind: i64, op: i64, left: u64, right: u64) -> S
                 1 => format!("-{}", right - left),
                 2 => (left * right).to_string(),
                 3 => (left / right).to_string(),
+                // An unsigned sum wraps past the top, a difference below zero.
+                WRAPPED_SUM => (left + (1 << 64)).to_string(),
+                WRAPPED_DIFFERENCE => format!("-{}", (1 << 64) - left),
                 other => runtime_error(format!("unknown unsigned overflow opcode `{other}`")),
             };
             (value, "uint64")

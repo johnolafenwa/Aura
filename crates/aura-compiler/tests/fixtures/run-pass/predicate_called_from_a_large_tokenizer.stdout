@@ -1,0 +1,9 @@
+w:SELECT w:name s:, w:total w:FROM w:orders w:WHERE w:total s:>= n:250 w:AND w:region s:!= s:' w:x s:' 
+w:insert w:into w:t_1 w:values s:( n:42 s:, n:7 s:) 
+w:a s:<= w:b w:c s:> w:d w:_under_score w:Zz09 n:9 w:z 
+
+w:tabs w:and w:newlines 
+s:@ s:# s:$ s:< s:> s:!= s:= s:= s:! 
+24
+76
+4010053

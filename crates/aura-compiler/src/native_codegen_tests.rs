@@ -19515,6 +19515,140 @@ def main():
 }
 
 #[test]
+fn a_sum_or_difference_that_overflows_is_reported_by_its_wrapped_result() {
+    let source = r#"
+def mixed(a: int64, b: int64, c: uint64, d: uint64) -> int64:
+    signed = (a + b) - (b * a)
+    unsigned = (c + d) - d
+    return signed + (unsigned as int64) - (-a)
+
+def main():
+    print(mixed(7, 2, 9 as uint64, 3 as uint64))
+"#;
+    let mir = lower_source_to_mir(source).expect("the arithmetic should lower");
+    let validated = super::validated_for_emission(&mir).expect("MIR validates");
+    let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+        .expect("codegen initializes")
+        .emit_ir()
+        .expect("LLVM IR emits");
+    let mixed = ir_definition(&ir, "aura_fn_mixed");
+    let reports = mixed
+        .lines()
+        .filter_map(|line| {
+            let at = line.find("@aura_direct_fail_integer_overflow(")?;
+            let args = &line[at..];
+            let args = &args[args.find('(')? + 1..args.rfind(')')?];
+            Some(
+                args.split(", ")
+                    .map(|arg| arg.trim_start_matches("i64 ").to_string())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    // A sum or difference passes its wrapped result, which the checked
+    // operation computes, and no second operand: op code 4 for a sum and
+    // 5 for a difference, of an `int64` (kind 0) or a `uint64` (kind 1).
+    // A product still passes both operands.
+    let wrapped = |kind: &str, op: &str| {
+        reports
+            .iter()
+            .filter(|args| args[0] == kind && args[1] == op)
+            .inspect(|args| {
+                assert_eq!(args[3], "0", "{args:?}\n{mixed}");
+                let result = &args[2];
+                assert!(
+                    mixed.contains(&format!("{result} = extractvalue")),
+                    "{args:?}\n{mixed}"
+                );
+            })
+            .count()
+    };
+    assert_eq!(wrapped("0", "4"), 2, "{mixed}");
+    assert_eq!(wrapped("0", "5"), 3, "{mixed}");
+    assert_eq!(wrapped("1", "4"), 1, "{mixed}");
+    assert_eq!(wrapped("1", "5"), 1, "{mixed}");
+    let products = reports
+        .iter()
+        .filter(|args| args[1] == "2")
+        .collect::<Vec<_>>();
+    assert_eq!(products.len(), 1, "{mixed}");
+    assert!(
+        products[0][2].starts_with('%') && products[0][3].starts_with('%'),
+        "{mixed}"
+    );
+    assert!(
+        reports
+            .iter()
+            .all(|args| ["2", "4", "5"].contains(&args[1].as_str())),
+        "{mixed}"
+    );
+}
+
+#[test]
+fn the_bytes_of_a_literal_appended_in_place_are_read_at_element_addresses() {
+    let source = r#"
+def tag(out: mut list[uint8]):
+    out.extend("&amp;".to_bytes())
+
+def put(out: mut list[uint8], text: str):
+    out.extend(text.to_bytes())
+
+def main():
+    mut out: list[uint8] = []
+    tag(out)
+    put(out, "&lt;")
+    print(out.len())
+"#;
+    let mir = lower_source_to_mir(source).expect("the appends should lower");
+    let validated = super::validated_for_emission(&mir).expect("MIR validates");
+    let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+        .expect("codegen initializes")
+        .emit_ir()
+        .expect("LLVM IR emits");
+    // Each byte the in-place copy reads is a GEP from the text's address:
+    // from the literal's global itself, whose bytes LLVM reads as
+    // constants once the copy is unrolled, or from a parameter's words.
+    let byte_reads = |function: &str| {
+        let body = ir_definition(&ir, function).to_string();
+        let geps = body
+            .lines()
+            .filter(|line| line.contains("= getelementptr i8, ptr"))
+            .filter_map(|line| line.split(" = ").next().map(str::trim))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let reads = body
+            .lines()
+            .filter(|line| line.contains("= load i8, ptr "))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        (body, geps, reads)
+    };
+    let (tag, geps, reads) = byte_reads("aura_fn_tag");
+    let literal_geps = tag
+        .lines()
+        .filter(|line| {
+            line.contains("= getelementptr i8, ptr inttoptr (i64 ptrtoint (ptr @aura_data_")
+        })
+        .filter_map(|line| line.split(" = ").next().map(str::trim))
+        .collect::<Vec<_>>();
+    assert!(!literal_geps.is_empty(), "{tag}");
+    assert!(
+        reads.iter().any(|read| literal_geps
+            .iter()
+            .any(|gep| read.ends_with(&format!("ptr {gep}, align 1")))),
+        "{tag}"
+    );
+    assert!(geps.len() > literal_geps.len(), "{tag}");
+    let (put, geps, reads) = byte_reads("aura_view_aura_fn_put");
+    assert!(
+        reads.iter().any(|read| geps
+            .iter()
+            .any(|gep| read.ends_with(&format!("ptr {gep}, align 1")))),
+        "{put}"
+    );
+}
+
+#[test]
 fn a_short_loop_counted_between_constants_asks_to_be_unrolled() {
     let hints = |range: &str| {
         let source = format!(
