@@ -795,6 +795,72 @@ fn small_and_large_dicts_match_str_and_integer_keys_by_value() {
     assert!(!set.insert(typed_seven));
 }
 
+#[test]
+fn a_small_dict_finds_short_str_keys_by_their_bytes_alone() {
+    let union_type = Type::normalize_union(
+        vec![Type::named("str"), Type::named("int64")],
+        "main",
+        &BTreeMap::new(),
+    )
+    .expect("normalized union");
+    let Type::Union(members) = &union_type else {
+        panic!("expected a union type");
+    };
+    let member_index = members
+        .members
+        .iter()
+        .position(|member| *member == Type::named("str"))
+        .expect("str member");
+    let in_union = |key: &str| {
+        Value::Union(Box::new(UnionValue {
+            union_type: union_type.clone().into(),
+            member_index,
+            payload: text(key),
+        }))
+    };
+    // A key that went to the heap while short, and one whose inline bytes
+    // past its end are stale.
+    let mut heap = crate::text::Text::from("");
+    heap.reserve(40);
+    heap.push_str("d");
+    let mut stale = crate::text::Text::from("primes");
+    stale.clear();
+    stale.push_str("pr");
+    let mut entries = DictEntries::new();
+    entries.insert(int(1), int(0));
+    entries.insert(in_union("x"), int(1));
+    entries.insert(Value::String(heap), int(2));
+    entries.insert(Value::String(stale), int(3));
+    for (index, key) in ["total", "steps", "eightchr", "a nine ch"]
+        .iter()
+        .enumerate()
+    {
+        entries.insert(text(key), int(4 + index as i64));
+    }
+    assert!(matches!(entries.storage, Storage::Small(_)));
+    let expected = [
+        ("x", Some(1)),
+        ("d", Some(2)),
+        ("pr", Some(3)),
+        ("total", Some(4)),
+        ("steps", Some(5)),
+        ("eightchr", Some(6)),
+        ("a nine ch", Some(7)),
+        ("", None),
+        ("primes", None),
+        ("p", None),
+        ("tota", None),
+        ("totaL", None),
+        ("eightchR", None),
+        ("1", None),
+    ];
+    for (key, slot) in expected {
+        assert_eq!(entries.position(&text(key)), slot, "{key}");
+        assert_eq!(entries.position(&in_union(key)), slot, "{key} in a union");
+    }
+    assert_eq!(entries.position(&int(1)), Some(0));
+}
+
 /// SipHash-2-4 with key bytes 0..16 over messages of bytes 0..n, from the
 /// reference implementation's test vectors.
 #[test]

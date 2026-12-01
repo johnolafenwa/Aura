@@ -29609,6 +29609,62 @@ fn direct_map_index_reads_scalars_without_a_box() {
 }
 
 #[test]
+fn direct_map_index_reads_a_shared_or_frozen_dict_or_key_as_a_confined_one() {
+    let build = || {
+        let map = super::aura_direct_map_empty();
+        for (name, value) in [("total", -3), ("x", 7), ("a longer name", 11)] {
+            expect_lookup_missing(super::aura_direct_map_set_in_place(
+                map,
+                string_value(name),
+                int_value(value),
+            ));
+        }
+        map
+    };
+    let read = |map: *mut OpaqueValue, name: &str, share_key: bool| {
+        let key = string_value(name);
+        if share_key {
+            unsafe { super::share_direct_value(key) };
+        }
+        let found = super::aura_direct_map_index_int64(map, key, 1, 1);
+        unsafe { release_value(key) };
+        found
+    };
+    let confined = build();
+    let shared = build();
+    unsafe { super::share_direct_value(shared) };
+    let frozen = build();
+    unsafe { super::freeze_direct_value(frozen) };
+    for map in [confined, shared, frozen] {
+        for share_key in [false, true] {
+            assert_eq!(read(map, "total", share_key), -3);
+            assert_eq!(read(map, "x", share_key), 7);
+            assert_eq!(read(map, "a longer name", share_key), 11);
+        }
+    }
+    // A probe for an entry loan reads the same slot through a shared key;
+    // a shared dict lends no slot.
+    for share_key in [false, true] {
+        for mutable in [0, 1] {
+            let key = string_value("x");
+            if share_key {
+                unsafe { super::share_direct_value(key) };
+            }
+            let slot = super::aura_direct_map_probe_slot(confined, key, mutable);
+            assert_eq!(unsafe { super::aura_direct_value_slot_int64(slot) }, 7);
+            assert!(super::aura_direct_map_probe_slot(shared, key, mutable) as usize == 1);
+            unsafe { release_value(key) };
+            let missing = string_value("y");
+            assert!(super::aura_direct_map_probe_slot(confined, missing, mutable).is_null());
+            unsafe { release_value(missing) };
+        }
+    }
+    for map in [confined, shared] {
+        unsafe { release_value(map) };
+    }
+}
+
+#[test]
 fn direct_lookup_word_gets_write_the_found_int64() {
     let names = super::aura_direct_map_empty();
     let codes = super::aura_direct_map_empty();

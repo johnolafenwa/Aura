@@ -16682,6 +16682,13 @@ fn map_index_scalar<T>(
     read: impl Fn(&Value) -> T,
 ) -> T {
     task_runtime_boundary(|| {
+        // A confined dict and key, nearly every lookup, need no access: no
+        // other thread reaches them, and a `str` key has no appended
+        // elements to take in. A missing key takes the path below, which
+        // reports it.
+        if let Some(found) = unsafe { confined_map_value(map, key) } {
+            return read(found);
+        }
         let found = with_map(map, |map| unsafe {
             with_value(key, |key| {
                 map.entries
@@ -16692,6 +16699,48 @@ fn map_index_scalar<T>(
         });
         found.unwrap_or_else(|rendered_key| missing_dict_key(&rendered_key, line, column))
     })
+}
+
+/// The value `ptr` holds when its box is confined to this thread and holds
+/// no list, read as [`with_value`] would read it; `None` otherwise.
+///
+/// # Safety
+///
+/// `ptr` is null or a live box, and generated code holds no write access
+/// to it while the result is read.
+#[inline(always)]
+unsafe fn confined_unlisted_value<'a>(ptr: *mut OpaqueValue) -> Option<&'a Value> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { ptr.as_ref()? };
+    // A box with appended elements is a list, which `with_value` would
+    // first take them into.
+    if header.shared_lock().is_some() || header.list_capacity.load(Ordering::Relaxed) != 0 {
+        return None;
+    }
+    // SAFETY: the box is confined to this thread, so no other thread
+    // reaches it, and it is only read here.
+    Some(unsafe { &*header.value.get() })
+}
+
+/// The value under `key` in `map` when both boxes are confined to this
+/// thread and `map` holds a dict, as [`with_map`] and [`with_value`] would
+/// read it; `None` otherwise.
+///
+/// # Safety
+///
+/// As [`confined_unlisted_value`] for both boxes.
+#[inline(always)]
+unsafe fn confined_map_value<'a>(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+) -> Option<&'a Value> {
+    // SAFETY: the caller's contract.
+    let (Value::Map(entries), key) =
+        (unsafe { (confined_unlisted_value(map)?, confined_unlisted_value(key)?) })
+    else {
+        return None;
+    };
+    entries.entries.value_of(key)
 }
 
 /// `map[key]` for a dict of `int64` values.
@@ -17749,6 +17798,10 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot(
     mutable: i64,
 ) -> *mut Value {
     task_runtime_boundary(|| unsafe {
+        // A confined key, nearly every one, needs no access.
+        if let Some(key) = confined_unlisted_value(key) {
+            return map_probe_slot(map, mutable != 0, |entries| entries.position(key));
+        }
         with_value(key, |key| {
             map_probe_slot(map, mutable != 0, |entries| entries.position(key))
         })
