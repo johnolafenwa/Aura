@@ -1441,3 +1441,89 @@ fn str_positions_find_keys_stored_bare_or_inside_a_union() {
         assert_eq!(entries.position(&text("hel")), None, "{count}");
     }
 }
+
+#[test]
+fn a_small_dict_scan_passes_other_kinds_and_leaves_heap_and_union_keys_to_position() {
+    // Keys of other kinds sit between the inline `str` keys the scan tests
+    // by tag, so each is passed over by its tag alone.
+    let mut entries = DictEntries::new();
+    entries.insert(int(3), int(0));
+    entries.insert(text("x"), int(1));
+    entries.insert(Value::Float(2.5), int(2));
+    entries.insert(text("steps"), int(3));
+    entries.insert(Value::Bool(true), int(4));
+    entries.insert(text("a key of more than eight bytes"), int(5));
+    assert!(matches!(entries.storage, Storage::Small(_)));
+    let lookups = [
+        ("x", Some(1)),
+        ("steps", Some(3)),
+        ("step", None),
+        ("stepS", None),
+        ("", None),
+        ("a key of more than eight bytes", Some(5)),
+        ("a key of more than eight byteS", None),
+    ];
+    for (key, slot) in lookups {
+        assert_eq!(entries.position_scanning_small(&text(key)), slot, "{key}");
+        assert_eq!(entries.position(&text(key)), slot, "{key}");
+    }
+    assert_eq!(entries.position_scanning_small(&int(3)), Some(0));
+    assert_eq!(entries.position_scanning_small(&Value::Float(2.5)), Some(2));
+    assert_eq!(entries.position_scanning_small(&Value::Bool(true)), Some(4));
+    assert_eq!(entries.position_scanning_small(&int(4)), None);
+
+    // A short key that went to the heap, as a stored key or as the key
+    // looked up, ends the scan, and the general lookup still finds it.
+    let heap = |key: &str| {
+        let mut text = crate::text::Text::from("");
+        text.reserve(40);
+        text.push_str(key);
+        Value::String(text)
+    };
+    let mut with_heap = entries.clone();
+    with_heap.insert(heap("late"), int(6));
+    for (key, slot) in lookups.into_iter().chain([("late", Some(6))]) {
+        assert_eq!(with_heap.position_scanning_small(&text(key)), slot, "{key}");
+        assert_eq!(with_heap.position_scanning_small(&heap(key)), slot, "{key}");
+    }
+
+    // So does a union key.
+    let union_type = Type::normalize_union(
+        vec![Type::named("str"), Type::named("int64")],
+        "main",
+        &BTreeMap::new(),
+    )
+    .expect("normalized union");
+    let Type::Union(members) = &union_type else {
+        panic!("expected a union type");
+    };
+    let member_index = members
+        .members
+        .iter()
+        .position(|member| *member == Type::named("str"))
+        .expect("str member");
+    let mut with_union = DictEntries::new();
+    with_union.insert(text("a"), int(0));
+    with_union.insert(
+        Value::Union(Box::new(UnionValue {
+            union_type: union_type.clone().into(),
+            member_index,
+            payload: text("u"),
+        })),
+        int(1),
+    );
+    with_union.insert(text("b"), int(2));
+    assert_eq!(with_union.position_scanning_small(&text("a")), Some(0));
+    assert_eq!(with_union.position_scanning_small(&text("u")), Some(1));
+    assert_eq!(with_union.position_scanning_small(&text("b")), Some(2));
+    assert_eq!(with_union.position_scanning_small(&text("c")), None);
+
+    // A large dict takes the general lookup at once.
+    let mut large = DictEntries::new();
+    for index in 0..64 {
+        large.insert(text(&format!("k{index}")), int(index));
+    }
+    assert!(!matches!(large.storage, Storage::Small(_)));
+    assert_eq!(large.position_scanning_small(&text("k7")), Some(7));
+    assert_eq!(large.position_scanning_small(&text("k64")), None);
+}

@@ -483,6 +483,36 @@ fn key_has_bytes(candidate: &Value, bytes: &[u8], key: &Value) -> bool {
     }
 }
 
+/// What [`scan_for_short_str`] found.
+enum ShortStrScan {
+    Found(usize),
+    Missing,
+    /// A union key, which only the general equality compares, or a key on
+    /// the heap, whose bytes only a loop puts in one word.
+    General,
+}
+
+/// The slot of the entry of a small dict whose key is a `str` holding the
+/// bytes `short` holds. Each entry tests its key's tag for a `str`, then its
+/// length and one masked word. The scan calls nothing and loops over no
+/// text, so it needs few registers: a union key or a key on the heap ends
+/// it, and the general lookup answers.
+#[inline(always)]
+fn scan_for_short_str<T: Keyed>(entries: &[T], short: crate::text::ShortBytes) -> ShortStrScan {
+    for (slot, entry) in entries.iter().enumerate() {
+        match entry.key() {
+            Value::String(candidate) => match candidate.inline_has_short_bytes(short) {
+                Some(true) => return ShortStrScan::Found(slot),
+                Some(false) => {}
+                None => return ShortStrScan::General,
+            },
+            Value::Union(_) => return ShortStrScan::General,
+            _ => {}
+        }
+    }
+    ShortStrScan::Missing
+}
+
 /// `a == b`, comparing up to sixteen bytes in two overlapping words
 /// instead of calling `memcmp`. Keys, enum names, and variant names are
 /// mostly short.
@@ -1380,6 +1410,26 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
             }
             _ => Self::from(entries),
         }
+    }
+
+    /// [`Self::position`] for a caller that looks up keys of small dicts
+    /// in a hot path, such as `d[k]` in generated code: a short inline `str`
+    /// key in a small dict of inline `str` keys and keys of other kinds is
+    /// scanned here, inline in the caller with no call, and every other
+    /// lookup takes [`Self::position`].
+    #[inline(always)]
+    pub fn position_scanning_small(&self, key: &Value) -> Option<usize> {
+        // The storage is tested first: a large dict pays one test.
+        if let (Storage::Small(entries), Value::String(text)) = (&self.storage, key) {
+            if let Some(short) = text.inline_short_bytes() {
+                match scan_for_short_str(entries, short) {
+                    ShortStrScan::Found(slot) => return Some(slot),
+                    ShortStrScan::Missing => return None,
+                    ShortStrScan::General => {}
+                }
+            }
+        }
+        self.position(key)
     }
 
     /// The slot of the entry whose key equals `key`, for [`Self::at_slot`].

@@ -242,3 +242,23 @@ fn a_short_text_matches_the_word_of_exactly_its_own_bytes() {
         assert_eq!(heap.short_bytes() == Some(short), len == 2);
     }
 }
+
+#[test]
+fn inline_short_words_leave_texts_on_the_heap_to_the_caller() {
+    let mut heap = Text::from("");
+    heap.reserve(40);
+    heap.push_str("ab");
+    let mut stale = Text::from("abcdefgh");
+    stale.clear();
+    stale.push_str("ab");
+    let key = Text::from("ab");
+    let short = key.inline_short_bytes().expect("an inline short text");
+    assert_eq!(key.short_bytes(), Some(short));
+    assert_eq!(stale.inline_short_bytes(), Some(short));
+    assert_eq!(heap.inline_short_bytes(), None);
+    assert_eq!(Text::from("abcdefghi").inline_short_bytes(), None);
+    assert_eq!(stale.inline_has_short_bytes(short), Some(true));
+    assert_eq!(Text::from("ac").inline_has_short_bytes(short), Some(false));
+    assert_eq!(Text::from("abc").inline_has_short_bytes(short), Some(false));
+    assert_eq!(heap.inline_has_short_bytes(short), None);
+}

@@ -16894,7 +16894,10 @@ unsafe fn confined_map_value<'a>(
     else {
         return None;
     };
-    entries.entries.value_of(key)
+    // `d[k]` of a small dict, nearly always with a short `str` key, scans
+    // it inline (see `IndexedEntries::position_scanning_small`).
+    let slot = entries.entries.position_scanning_small(key)?;
+    Some(&entries.entries.at_slot(slot).1)
 }
 
 /// `map[key]` for a dict of `int64` values.
@@ -17926,7 +17929,9 @@ pub extern "C-unwind" fn aura_direct_map_value_slot(
 ) -> *mut Value {
     task_runtime_boundary(|| unsafe {
         with_value(key, |key| {
-            map_value_slot(map, mutable != 0, |entries| entries.position(key))
+            map_value_slot(map, mutable != 0, |entries| {
+                entries.position_scanning_small(key)
+            })
         })
     })
 }
@@ -17954,7 +17959,9 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot(
     task_runtime_boundary(|| unsafe {
         // A confined key, nearly every one, needs no access.
         if let Some(key) = confined_unlisted_value(key) {
-            return map_probe_slot(map, mutable != 0, |entries| entries.position(key));
+            return map_probe_slot(map, mutable != 0, |entries| {
+                entries.position_scanning_small(key)
+            });
         }
         with_value(key, |key| {
             map_probe_slot(map, mutable != 0, |entries| entries.position(key))
@@ -17987,6 +17994,7 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot_view(
     })
 }
 
+#[inline(always)]
 fn map_probe_slot(
     map: *mut OpaqueValue,
     mutable: bool,
@@ -18014,6 +18022,7 @@ fn map_probe_slot(
     }
 }
 
+#[inline(always)]
 fn map_value_slot(
     map: *mut OpaqueValue,
     mutable: bool,

@@ -265,6 +265,36 @@ impl Text {
         }
     }
 
+    /// [`Text::short_bytes`] of an inline text, or `None` for a text on
+    /// the heap, so a caller that only compares inline words needs no loop
+    /// over a heap text's bytes.
+    #[inline(always)]
+    pub(crate) fn inline_short_bytes(&self) -> Option<ShortBytes> {
+        match &self.0 {
+            Repr::Inline { len, bytes, .. } if *len <= 8 => {
+                let mask = ShortBytes::mask(*len);
+                Some(ShortBytes {
+                    word: first_word(bytes) & mask,
+                    mask,
+                    len: *len,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Text::has_short_bytes`] of an inline text, or `None` for a text on
+    /// the heap.
+    #[inline(always)]
+    pub(crate) fn inline_has_short_bytes(&self, short: ShortBytes) -> Option<bool> {
+        match &self.0 {
+            Repr::Inline { len, bytes, .. } => {
+                Some(*len == short.len && first_word(bytes) & short.mask == short.word)
+            }
+            Repr::Heap { .. } => None,
+        }
+    }
+
     pub fn into_string(self) -> String {
         match self.0 {
             Repr::Heap { text, .. } => text,
