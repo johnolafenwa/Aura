@@ -1,0 +1,177 @@
+# A walk of a parsed object's entries by slot lends each entry where the
+# document's tape keeps it, whatever the loop body does around the walk:
+# reads that make the entries values, the object passed to a function
+# that walks it, a nested walk of the same object, a function that hands
+# a copy of the object to a task, copies kept past the walk and the
+# document, a write to a copy, and an object that repeats a key or holds
+# more entries than a walk reads from the tape.
+import json
+
+
+def describe(value: json.Value) -> str:
+    return json.dumps(value)
+
+
+def count_fields(fields: dict[str, json.Value]) -> int64:
+    mut found = 0
+    for key in fields.keys():
+        match fields.lookup(key):
+            case Lookup.Found(item):
+                found += len(describe(item))
+            case Lookup.Missing:
+                pass
+    return found
+
+
+def entry_count(fields: dict[str, json.Value]) -> int64:
+    return len(fields)
+
+
+def shared_count(fields: dict[str, json.Value]) -> int64:
+    with TaskGroup() as group:
+        task = group.start(entry_count, fields.copy())
+        return task.result_or(-1, timeout=5s)
+
+
+def walk_reading(doc: json.Value) -> str:
+    mut out = ""
+    match doc:
+        case json.Value.Object(fields):
+            for key in fields.keys():
+                match fields.lookup(key):
+                    case Lookup.Found(item):
+                        # The test makes the entries values while the
+                        # walk lends the entry it is at from the tape.
+                        has_a = "a" in fields
+                        out = out + describe(item) + f" {len(fields)} {has_a};"
+                    case Lookup.Missing:
+                        out = out + "?"
+        case _:
+            out = "not an object"
+    return out
+
+
+def walk_passing(doc: json.Value) -> str:
+    # The dict goes to a function, which walks it too.
+    mut out = ""
+    match doc:
+        case json.Value.Object(fields):
+            for key in fields.keys():
+                match fields.lookup(key):
+                    case Lookup.Found(item):
+                        out = out + describe(item) + f" {count_fields(fields)};"
+                    case Lookup.Missing:
+                        out = out + "?"
+        case _:
+            out = "not an object"
+    return out
+
+
+def walk_nested(doc: json.Value) -> str:
+    mut out = ""
+    match doc:
+        case json.Value.Object(fields):
+            for key in fields.keys():
+                match fields.lookup(key):
+                    case Lookup.Found(item):
+                        out = out + "("
+                        for other in fields.keys():
+                            match fields.lookup(other):
+                                case Lookup.Found(inner):
+                                    out = out + describe(inner) + " "
+                                case Lookup.Missing:
+                                    out = out + "?"
+                        out = out + ")=" + describe(item) + ";"
+                    case Lookup.Missing:
+                        out = out + "?"
+        case _:
+            out = "not an object"
+    return out
+
+
+def walk_sharing(doc: json.Value) -> str:
+    mut out = ""
+    match doc:
+        case json.Value.Object(fields):
+            for key in fields.keys():
+                match fields.lookup(key):
+                    case Lookup.Found(item):
+                        out = out + describe(item) + f" {shared_count(fields)};"
+                    case Lookup.Missing:
+                        out = out + "?"
+        case _:
+            out = "not an object"
+    return out
+
+
+def keep_parts(text: str) -> list[dict[str, json.Value]]:
+    # A view is never stored, so what the walk keeps is copies: of the
+    # walked object and of the objects its entries hold. They outlive the
+    # document, which goes when this returns.
+    mut kept: list[dict[str, json.Value]] = []
+    match own json.parse(text):
+        case Result.Ok(doc):
+            match doc:
+                case json.Value.Object(fields):
+                    for key in fields.keys():
+                        match fields.lookup(key):
+                            case Lookup.Found(item):
+                                match item:
+                                    case json.Value.Object(inner):
+                                        kept.append(inner.copy())
+                                    case _:
+                                        kept.append(fields.copy())
+                            case Lookup.Missing:
+                                pass
+                case _:
+                    pass
+        case Result.Err(error):
+            print(error)
+    return kept
+
+
+def walk_writing_a_copy(doc: json.Value) -> str:
+    mut out = ""
+    match doc:
+        case json.Value.Object(fields):
+            mut copy = fields.copy()
+            for key in fields.keys():
+                match fields.lookup(key):
+                    case Lookup.Found(item):
+                        copy["!"] = json.Value.Int(7)
+                        copy.clear()
+                        out = out + describe(item) + f" {len(copy)};"
+                    case Lookup.Missing:
+                        out = out + "?"
+        case _:
+            out = "not an object"
+    return out
+
+
+def parsed(text: str) -> json.Value:
+    match own json.parse(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(error):
+            print(error)
+            return json.Value.Null
+
+
+def main():
+    small = "{\"a\": 1, \"z\": null, \"s\": \"x\", \"l\": [2, {\"b\": 3}], \"o\": {\"c\": null}, \"f\": 1.5}"
+    print(walk_reading(parsed(small)))
+    print(walk_passing(parsed(small)))
+    print(walk_nested(parsed("{\"a\": 1, \"b\": [2], \"c\": null}")))
+    print(walk_sharing(parsed("{\"a\": 1, \"b\": {\"c\": 2}}")))
+    for part in keep_parts(small):
+        print(count_fields(part))
+    print(walk_writing_a_copy(parsed(small)))
+    # A repeated key keeps its first place and its last value.
+    print(walk_reading(parsed("{\"a\": 1, \"b\": 2, \"a\": 3}")))
+    print(walk_passing(parsed("{\"a\": 1, \"b\": 2, \"a\": 3}")))
+    print(walk_nested(parsed("{\"k\": [1], \"k\": null, \"j\": 0, \"k\": {\"x\": 1}}")))
+    mut keys: list[str] = []
+    for i in range(20):
+        keys.append(f"\"k{i}\": {i}")
+    print(walk_reading(parsed("{" + ", ".join(keys) + "}")))
+    print(walk_passing(parsed("{" + ", ".join(keys) + "}")))
