@@ -6383,12 +6383,18 @@ impl OpenFile {
     /// read on the calling thread. `None` at the end of the file.
     fn read_chunk(&mut self, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
         let buffered = self.read.unread().len().min(max_bytes);
-        let mut chunk = Vec::new();
+        // Storage for up to a buffer's worth is taken at once, so a chunk
+        // read from the file does not grow through every smaller size.
+        let mut chunk = Vec::with_capacity(max_bytes.min(FILE_READ_BUFFER_BYTES));
         chunk.extend_from_slice(&self.read.unread()[..buffered]);
         self.read.consume(buffered);
         if chunk.len() < max_bytes {
             let missing = (max_bytes - chunk.len()) as u64;
             (&mut self.file).take(missing).read_to_end(&mut chunk)?;
+        }
+        // A short last chunk does not keep the storage it did not fill.
+        if chunk.len() < chunk.capacity() / 2 {
+            chunk.shrink_to_fit();
         }
         Ok((!chunk.is_empty()).then_some(chunk))
     }

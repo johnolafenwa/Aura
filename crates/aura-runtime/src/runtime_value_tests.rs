@@ -13054,6 +13054,39 @@ fn file_read_lines_keeps_the_lines_before_an_invalid_line_in_a_checked_buffer() 
 }
 
 #[test]
+fn a_file_chunk_takes_its_storage_at_once_and_keeps_no_more_than_twice_its_bytes() {
+    let temp = TempDir::new("aura-file-read-chunk-storage");
+    let path = temp.path().join("data.bin");
+    let contents = (0..FILE_READ_BUFFER_BYTES + 100)
+        .map(|index| (index % 249) as u8)
+        .collect::<Vec<_>>();
+    fs::write(&path, &contents).expect("fixture should be written");
+
+    let file = open_for_reading(&path);
+    let full = file
+        .read_chunk(i64::try_from(FILE_READ_BUFFER_BYTES).expect("fits"))
+        .expect("chunk read should succeed")
+        .expect("the file has a first chunk");
+    assert_eq!(full, contents[..FILE_READ_BUFFER_BYTES]);
+    assert!(full.capacity() >= FILE_READ_BUFFER_BYTES);
+    // The 100 bytes left fill a chunk that asked for far more.
+    let short = file
+        .read_chunk(i64::try_from(FILE_READ_BUFFER_BYTES).expect("fits"))
+        .expect("chunk read should succeed")
+        .expect("the file has a last chunk");
+    assert_eq!(short, contents[FILE_READ_BUFFER_BYTES..]);
+    assert!(
+        short.capacity() < 2 * short.len().max(1) + 64,
+        "{}",
+        short.capacity()
+    );
+    assert_eq!(
+        file.read_chunk(10).expect("a read at the end succeeds"),
+        None
+    );
+}
+
+#[test]
 fn file_read_chunk_returns_full_chunks_then_the_remainder() {
     let temp = TempDir::new("aura-file-read-chunk");
     let path = temp.path().join("data.bin");
