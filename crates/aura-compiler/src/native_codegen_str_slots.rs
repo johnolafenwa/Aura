@@ -2676,7 +2676,9 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(byte_block);
         self.builder.seal_block(byte_block);
-        let from = self.builder.iadd(ptr, index);
+        // An element address, so the bytes of a literal read as constants
+        // once the copy is unrolled.
+        let from = self.builder.element_address(ptr, index);
         let byte = self.builder.uload8(types::I64, flags, from, 0);
         let byte = self.builder.ireduce(types::I8, byte);
         let to = self.builder.element_address(target, index);

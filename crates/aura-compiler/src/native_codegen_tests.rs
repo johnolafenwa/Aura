@@ -19515,6 +19515,70 @@ def main():
 }
 
 #[test]
+fn the_bytes_of_a_literal_appended_in_place_are_read_at_element_addresses() {
+    let source = r#"
+def tag(out: mut list[uint8]):
+    out.extend("&amp;".to_bytes())
+
+def put(out: mut list[uint8], text: str):
+    out.extend(text.to_bytes())
+
+def main():
+    mut out: list[uint8] = []
+    tag(out)
+    put(out, "&lt;")
+    print(out.len())
+"#;
+    let mir = lower_source_to_mir(source).expect("the appends should lower");
+    let validated = super::validated_for_emission(&mir).expect("MIR validates");
+    let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+        .expect("codegen initializes")
+        .emit_ir()
+        .expect("LLVM IR emits");
+    // Each byte the in-place copy reads is a GEP from the text's address:
+    // from the literal's global itself, whose bytes LLVM reads as
+    // constants once the copy is unrolled, or from a parameter's words.
+    let byte_reads = |function: &str| {
+        let body = ir_definition(&ir, function).to_string();
+        let geps = body
+            .lines()
+            .filter(|line| line.contains("= getelementptr i8, ptr"))
+            .filter_map(|line| line.split(" = ").next().map(str::trim))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let reads = body
+            .lines()
+            .filter(|line| line.contains("= load i8, ptr "))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        (body, geps, reads)
+    };
+    let (tag, geps, reads) = byte_reads("aura_fn_tag");
+    let literal_geps = tag
+        .lines()
+        .filter(|line| {
+            line.contains("= getelementptr i8, ptr inttoptr (i64 ptrtoint (ptr @aura_data_")
+        })
+        .filter_map(|line| line.split(" = ").next().map(str::trim))
+        .collect::<Vec<_>>();
+    assert!(!literal_geps.is_empty(), "{tag}");
+    assert!(
+        reads.iter().any(|read| literal_geps
+            .iter()
+            .any(|gep| read.ends_with(&format!("ptr {gep}, align 1")))),
+        "{tag}"
+    );
+    assert!(geps.len() > literal_geps.len(), "{tag}");
+    let (put, geps, reads) = byte_reads("aura_view_aura_fn_put");
+    assert!(
+        reads.iter().any(|read| geps
+            .iter()
+            .any(|gep| read.ends_with(&format!("ptr {gep}, align 1")))),
+        "{put}"
+    );
+}
+
+#[test]
 fn a_short_loop_counted_between_constants_asks_to_be_unrolled() {
     let hints = |range: &str| {
         let source = format!(
