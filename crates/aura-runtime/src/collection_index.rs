@@ -1606,7 +1606,9 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     }
 
     pub fn clear(&mut self) {
-        if matches!(self.storage, Storage::Union(_)) {
+        // A tape's entries or a union are shared and never written: the
+        // handle lets go of them without making them values first.
+        if matches!(self.storage, Storage::Lazy(_) | Storage::Union(_)) {
             *self = Self::default();
             return;
         }

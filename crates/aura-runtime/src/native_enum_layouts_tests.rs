@@ -1312,6 +1312,98 @@ fn a_parsed_objects_entries_lend_their_tape_values_though_handles_share_them() {
 }
 
 #[test]
+fn a_walk_over_a_small_parsed_object_lends_its_nodes_and_makes_no_entries() {
+    use crate::native_runtime::{
+        aura_direct_end_shadow, aura_direct_map_next_slot, aura_direct_map_shadow_at,
+        aura_direct_retain_value, SHADOW_REFERENCE,
+    };
+    let _layout = json_layout(FIRST_TEST_ACCESS + 68);
+    run_lightweight_root_task(|| {
+        with_direct_task_runtime_scope(|| {
+            let walk_source = |source: &str| {
+                let tape = crate::json_tape::JsonTape::parse(source, 8, 100).expect("parses");
+                let node = crate::json_tape::JsonNode::root(tape.clone());
+                let count = std::sync::Arc::strong_count(&tape);
+                let Some(fields @ Value::Map(_)) = node.payload() else {
+                    panic!("a dict");
+                };
+                let expected: Vec<Value> = match &fields {
+                    Value::Map(map) => {
+                        match crate::json_tape::JsonNode::root(tape.clone()).payload() {
+                            Some(Value::Map(made)) => made
+                                .entries
+                                .iter()
+                                .map(|(_, value)| value.clone())
+                                .collect(),
+                            _ => unreachable!("{map:?}"),
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                let map = boxed_value(fields);
+                let mut seen = Vec::new();
+                let mut kept = Vec::new();
+                let mut slot = 0;
+                loop {
+                    let next = aura_direct_map_next_slot(map, slot);
+                    if next < 0 {
+                        break;
+                    }
+                    let shadow = aura_direct_map_shadow_at(map, next);
+                    let lent = unsafe { &*shadow }.ref_count.load(Ordering::Acquire)
+                        == SHADOW_REFERENCE + 1;
+                    seen.push((unsafe { value_ref(shadow) }, lent));
+                    // Every other box is kept by a holder, which takes a copy.
+                    if next % 2 == 1 {
+                        unsafe { aura_direct_retain_value(shadow) };
+                        unsafe { aura_direct_end_shadow(shadow) };
+                        kept.push(shadow);
+                    } else {
+                        unsafe { aura_direct_end_shadow(shadow) };
+                    }
+                    slot = next + 1;
+                }
+                let values: Vec<Value> = seen.iter().map(|(value, _)| value.clone()).collect();
+                assert_eq!(values, expected, "{source}");
+                // A handle that clears the shared entries lets go of them
+                // and leaves the tape's entries as they were.
+                let mut cleared = unsafe { value_ref(map) };
+                if let Value::Map(cleared) = &mut cleared {
+                    cleared.entries.clear();
+                    assert_eq!(cleared.entries.len(), 0);
+                }
+                drop(cleared);
+                let made = match unsafe { value_ref(map) } {
+                    Value::Map(map) => map.entries.unrealized_json().is_none(),
+                    _ => panic!("a dict"),
+                };
+                assert!(seen.iter().all(|(_, lent)| *lent), "{source}");
+                drop(seen);
+                for boxed in kept {
+                    unsafe { aura_direct_release_value(boxed) };
+                }
+                drop(values);
+                drop(expected);
+                unsafe { aura_direct_release_value(map) };
+                // Every reference the walk took to the tape is given back.
+                assert_eq!(std::sync::Arc::strong_count(&tape), count, "{source}");
+                made
+            };
+            // A small object is walked in its tape and never made entries.
+            assert!(!walk_source(
+                r#"{"n": 1, "z": null, "s": "x", "a": [2, {"b": 3}], "o": {"c": null}, "f": 1.5}"#
+            ));
+            assert!(!walk_source("{}"));
+            // A large one is made entries once.
+            let many: Vec<String> = (0..17).map(|key| format!("\"k{key}\": {key}")).collect();
+            assert!(walk_source(&format!("{{{}}}", many.join(","))));
+            Ok(Value::Unit)
+        })
+    })
+    .expect("the walks run");
+}
+
+#[test]
 fn scalar_entry_loans_read_a_parsed_objects_nodes_where_they_lie() {
     use crate::native_runtime::{aura_direct_json_as_scalar, aura_direct_map_get_scalar_lent};
     run_lightweight_root_task(|| {

@@ -531,6 +531,30 @@ fn a_key_of_any_length_is_found_only_by_all_of_its_bytes() {
 }
 
 #[test]
+fn an_objects_entries_are_found_by_position_and_lent_as_aliases() {
+    let object = root(r#"{"a": 1, "b": [2, {"c": 3}], "d": null, "e": "x"}"#);
+    let made = match object.payload() {
+        Some(Value::Map(map)) => map
+            .entries
+            .iter()
+            .map(|(_, value)| value.clone())
+            .collect::<Vec<_>>(),
+        _ => panic!("a dict"),
+    };
+    let count = std::sync::Arc::strong_count(object.tape());
+    for (position, expected) in made.iter().enumerate() {
+        let index = object.entry_value_index(position).expect("an entry");
+        // SAFETY: the alias is forgotten while `object` holds the tape.
+        let alias = unsafe { object.aliased_child(index) };
+        assert_eq!(&alias, expected, "{position}");
+        assert_eq!(std::sync::Arc::strong_count(object.tape()), count);
+        std::mem::forget(alias);
+    }
+    assert_eq!(object.entry_value_index(made.len()), None);
+    assert_eq!(root("[1, 2]").entry_value_index(0), None);
+}
+
+#[test]
 fn a_tape_value_renders_from_the_tape_as_its_values_render() {
     let cases = [
         ("null", "json.Value.Null"),

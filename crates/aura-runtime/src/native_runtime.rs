@@ -15493,12 +15493,30 @@ pub extern "C-unwind" fn aura_direct_map_next_slot(map: *mut OpaqueValue, slot: 
         with_map(map, |map| {
             usize::try_from(slot)
                 .ok()
-                .and_then(|slot| map.entries.next_slot(slot))
+                .and_then(|slot| match walked_tape_object(map) {
+                    // The entries a tape object would be made, which hold
+                    // no holes, lie in its slots in order.
+                    Some(node) => (slot < node.entry_count()).then_some(slot),
+                    None => map.entries.next_slot(slot),
+                })
                 .and_then(|slot| i64::try_from(slot).ok())
                 .unwrap_or(-1)
         })
     })
 }
+
+/// The tape object whose entries a walk by slot reads from the tape, in
+/// place of the entries a read would make of it: one still read from a
+/// tape, of a few entries, which the walk steps over.
+fn walked_tape_object(map: &MapValue) -> Option<&crate::json_tape::JsonNode> {
+    map.entries
+        .unrealized_json()
+        .filter(|node| node.entry_count() <= WALKED_TAPE_ENTRIES)
+}
+
+/// The most entries of a tape object a walk by slot reads from the tape.
+/// A larger object is made entries once, so each step is one read.
+const WALKED_TAPE_ENTRIES: usize = 16;
 
 /// A second handle to the entries `map` holds now, for a loop over its
 /// items, keys, or values that generated code walks by slot (see
@@ -15574,6 +15592,33 @@ pub extern "C-unwind" fn aura_direct_map_shadow_at(
     slot: i64,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
+        // An entry of a confined tape object a walk reads from the tape is
+        // lent as the entries it would be made would lend it: a shadow box
+        // of the node, which shares the object's reference to the tape. The
+        // object is never made entries.
+        let from_tape = unsafe {
+            with_lendable_value(map, false, |value, confined| {
+                let Value::Map(map) = value else {
+                    return None;
+                };
+                let node = walked_tape_object(map).filter(|_| confined)?;
+                let index = node.entry_value_index(usize::try_from(slot).ok()?)?;
+                // SAFETY: `aura_direct_end_shadow` forgets the value or
+                // replaces it with a copy, while the dict, which the walk
+                // keeps unchanged, holds the node.
+                Some(node.aliased_child(index))
+            })
+        };
+        if let Some(alias) = from_tape {
+            let boxed = untracked_boxed_value(alias, None);
+            // SAFETY: the box is new.
+            unsafe { record_typed_variant_shape(boxed) };
+            // SAFETY: as above.
+            unsafe { &*boxed }
+                .ref_count
+                .store(SHADOW_REFERENCE + 1, Ordering::Release);
+            return boxed;
+        }
         shadow_map_lookup(map, |map| {
             usize::try_from(slot)
                 .ok()
