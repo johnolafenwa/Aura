@@ -2067,6 +2067,11 @@ impl<T> Drop for SharedVec<T> {
     #[inline]
     fn drop(&mut self) {
         if self.holders.get_mut().is_null() {
+            // A handle that never had storage holds no element to drop
+            // and nothing to free, as an empty list mostly is.
+            if self.values.capacity() == 0 {
+                return;
+            }
             // SAFETY: a handle with no count is the only one, and is not
             // used after its drop.
             unsafe { ManuallyDrop::drop(&mut self.values) };

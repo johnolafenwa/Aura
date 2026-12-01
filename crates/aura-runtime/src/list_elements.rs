@@ -1527,7 +1527,12 @@ impl ListElements {
         // first one, as [`Self::push_plain`] gives it. Its view has no
         // room, so generated code left nothing to take in.
         if left.is_none() && matches!(self, Self::Values(values) if values.is_empty()) {
-            *self = Self::Typed(Box::new(TypedElements::new(layout)));
+            // The list of values it leaves is dropped as that form alone,
+            // with no walk of the others.
+            let typed = Self::Typed(Box::new(TypedElements::new(layout)));
+            if let Self::Values(values) = std::mem::replace(self, typed) {
+                drop(values);
+            }
         }
         let Self::Typed(typed) = self else {
             return None;
