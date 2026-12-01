@@ -11044,7 +11044,6 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn compile_signed_floor_divmod(&mut self, left: Val, right: Val, quotient: bool) -> Val {
-        let truncating_quotient = self.builder.sdiv(left, right);
         let truncating_remainder = self.builder.srem(left, right);
         let zero = self.builder.iconst(types::I64, 0);
         let remainder_nonzero = self
@@ -11059,7 +11058,17 @@ impl<'a> FunctionCompiler<'a> {
         let adjust = self.builder.band(remainder_nonzero, signs_differ);
 
         if quotient {
+            // The quotient divides by the divisor the remainder divides by,
+            // -1 read as 1 (see the backend's `srem`), so the two, and a
+            // `%` of the same operands, share one division. A quotient by
+            // -1 is then `-left`, which the overflow test before this left
+            // in range.
+            let minus_one = self.builder.icmp_imm(IntCC::Equal, right, -1);
             let one = self.builder.iconst(types::I64, 1);
+            let divisor = self.builder.select(minus_one, one, right);
+            let divided = self.builder.sdiv(left, divisor);
+            let negated = self.builder.ineg(left);
+            let truncating_quotient = self.builder.select(minus_one, negated, divided);
             let adjusted = self.builder.isub(truncating_quotient, one);
             self.builder.select(adjust, adjusted, truncating_quotient)
         } else {
