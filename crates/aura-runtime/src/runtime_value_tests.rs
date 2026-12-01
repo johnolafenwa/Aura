@@ -15582,6 +15582,57 @@ fn non_lightweight_blocking_io_callers_use_the_shared_dedicated_pool() {
 }
 
 #[test]
+fn a_task_alone_runs_its_blocking_io_itself_until_it_starts_another() {
+    fn thread_name() -> io::Result<String> {
+        Ok(thread::current().name().unwrap_or("<unnamed>").to_string())
+    }
+    for workers in [1, 3] {
+        let result = super::run_lightweight_root_task_with_worker_count(workers, || {
+            let to_text = |error: io::Error| Diagnostic::new(error.to_string());
+            // The root alone: the job runs on its own worker thread, a panic
+            // in it is an error as on the pool, and a cancelled scope stops
+            // it before it starts.
+            let alone = run_blocking_io(thread_name, None).map_err(to_text)?;
+            let panicked = run_blocking_io(|| -> io::Result<()> { panic!("probe job") }, None)
+                .expect_err("a panicking job must report an error");
+            let group = TaskGroupValue::new(&CancellationContext::default());
+            let cancelled = group.child_cancellation();
+            group.cancel();
+            let ran = Arc::new(AtomicBool::new(false));
+            let ran_in_job = ran.clone();
+            let stopped = run_blocking_io(
+                move || {
+                    ran_in_job.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                Some(&cancelled),
+            )
+            .expect_err("a cancelled caller must not run its job");
+            // Once a child exists, even a finished one, jobs go to the pool.
+            let child = spawn_lightweight_task(|| Ok(Value::Unit))?;
+            wait_task_ready(&child)?;
+            let shared = run_blocking_io(thread_name, None).map_err(to_text)?;
+            Ok(Value::String(
+                format!(
+                    "{alone}|{}|{:?}|{}|{shared}",
+                    panicked.to_string().contains("probe job"),
+                    stopped.kind(),
+                    ran.load(Ordering::SeqCst)
+                )
+                .into(),
+            ))
+        });
+        let Ok(Value::String(text)) = result else {
+            panic!("the probe root must finish: {result:?}");
+        };
+        let parts: Vec<&str> = text.split('|').collect();
+        assert!(parts[0].starts_with("aura-worker-"), "{text}");
+        assert_eq!(&parts[1..4], ["true", "Interrupted", "false"], "{text}");
+        assert!(parts[4].starts_with("aura-blocking-io-"), "{text}");
+    }
+}
+
+#[test]
 fn a_blocking_io_check_takes_a_result_made_while_it_gives_way() {
     // A result that is there is taken at once.
     let ready = Mutex::new(Some(Ok::<_, io::Error>(7)));
