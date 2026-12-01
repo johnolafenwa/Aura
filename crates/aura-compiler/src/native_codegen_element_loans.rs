@@ -1196,6 +1196,11 @@ enum LoanList {
     },
 }
 
+/// What `aura_direct_json_node_lookup_str` answers for a value that is no
+/// parsed document it reads: both low bits set, which no lent word, box, or null
+/// has (the runtime's `JSON_TAPE_MISS`).
+const JSON_TAPE_MISS: i64 = 3;
+
 impl FunctionCompiler<'_> {
     /// Follows the element loan `loan`, whose view was just recorded, to its
     /// place, when the function uses the loan only as the module docs say.
@@ -1524,13 +1529,22 @@ impl FunctionCompiler<'_> {
                 .map(|list| self.key_loops[list].1),
             _ => None,
         };
-        let (find, key) = if let Some(slot) = walked_slot {
+        // The key's word, or the type of the key whose box is loaded where
+        // the lookup needs it.
+        enum KeyArg {
+            Word(Val),
+            Typed(DirectType),
+        }
+        let (find, key_arg) = if let Some(slot) = walked_slot {
             if !shadow || field.is_some() || op != DictOp::ContainsKey {
                 return Err(format!(
                     "direct backend cannot walk the entries of `{map}` for loan `{loan}`"
                 ));
             }
-            (RuntimeFn::MapShadowAt, self.builder.use_var(slot))
+            (
+                RuntimeFn::MapShadowAt,
+                KeyArg::Word(self.builder.use_var(slot)),
+            )
         } else if op == DictOp::ContainsKeyInt64 {
             (
                 if lend {
@@ -1540,7 +1554,7 @@ impl FunctionCompiler<'_> {
                 } else {
                     RuntimeFn::MapGetInt64Payload
                 },
-                self.load_operand(key)?.values[0],
+                KeyArg::Word(self.load_operand(key)?.values[0]),
             )
         } else {
             let map_ty = direct_type_to_type(&self.type_of_place(map)?);
@@ -1548,7 +1562,6 @@ impl FunctionCompiler<'_> {
                 return Err(format!("direct backend has no dict type for `{map}`"));
             };
             let key_ty = ensure_direct_type(&types[0], &self.classes, "dict key")?;
-            let key = self.load_operand_as_opaque_direct(key, &key_ty)?;
             (
                 if lend {
                     RuntimeFn::MapGetScalarLent
@@ -1561,7 +1574,7 @@ impl FunctionCompiler<'_> {
                 } else {
                     RuntimeFn::MapGetPayload
                 },
-                key.values[0],
+                KeyArg::Typed(key_ty),
             )
         };
         if lend {
@@ -1577,13 +1590,59 @@ impl FunctionCompiler<'_> {
                     // A payload read finds a node's text through the dict.
                     self.builder.def_var(self.node_read_maps[&loan], map_box);
                 }
-                self.builder
+                // A `str` parameter held as words is looked up from its
+                // bytes in a parsed document, so no box is made for it; any
+                // other dict answers `JSON_TAPE_MISS`, and the key's box is
+                // looked up as usual.
+                let by_words = matches!(
+                    find,
+                    RuntimeFn::MapGetScalarLent | RuntimeFn::MapGetNodeShadow
+                );
+                let words = match key_arg {
+                    KeyArg::Typed(_) if by_words => self.str_slot_words(key),
+                    _ => None,
+                };
+                let join_block = self.builder.create_block();
+                self.builder.append_block_param(join_block, types::I64);
+                if let Some((ptr, len)) = words {
+                    let found = self
+                        .builder
+                        .call(
+                            self.runtime[RuntimeFn::JsonNodeLookupStr],
+                            &[map_box, ptr, len],
+                        )
+                        .results[0];
+                    let missed = self.builder.icmp_imm(IntCC::Equal, found, JSON_TAPE_MISS);
+                    let slow_block = self.builder.create_block();
+                    self.builder
+                        .brif(missed, slow_block, &[], join_block, &[found]);
+                    self.builder.switch_to_block(slow_block);
+                    self.builder.seal_block(slow_block);
+                }
+                let key = match key_arg {
+                    KeyArg::Word(key) => key,
+                    KeyArg::Typed(key_ty) => {
+                        self.load_operand_as_opaque_direct(key, &key_ty)?.values[0]
+                    }
+                };
+                let found = self
+                    .builder
                     .call(self.runtime[find], &[map_box, key])
-                    .results[0]
+                    .results[0];
+                self.builder.jump(join_block, &[found]);
+                self.builder.switch_to_block(join_block);
+                self.builder.seal_block(join_block);
+                self.builder.block_params(join_block)[0]
             }
             // A field of an instance kept in place is read where it lies;
             // any other instance gives the field's value to the lookup.
             Some(field) => {
+                let key = match key_arg {
+                    KeyArg::Word(key) => key,
+                    KeyArg::Typed(key_ty) => {
+                        self.load_operand_as_opaque_direct(key, &key_ty)?.values[0]
+                    }
+                };
                 let slow_block = self.builder.create_block();
                 let join_block = self.builder.create_block();
                 self.builder.append_block_param(join_block, types::I64);

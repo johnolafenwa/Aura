@@ -203,3 +203,42 @@ fn texts_of_every_short_length_are_copied_whole() {
         }
     }
 }
+
+#[test]
+fn a_short_text_matches_the_word_of_exactly_its_own_bytes() {
+    let source = "abcdefghijk";
+    // Texts left with stale bytes past their end, and short texts kept on
+    // the heap, compare by their bytes alone.
+    let mut stale = Text::from("abcdefgh");
+    stale.clear();
+    stale.push_str("ab");
+    let mut heap = Text::from("");
+    heap.reserve(40);
+    heap.push_str("ab");
+    assert!(heap.capacity() > super::INLINE_CAPACITY);
+    for len in 0..=source.len() {
+        let key = Text::from(&source[..len]);
+        let short = key.short_bytes();
+        assert_eq!(short.is_some(), len <= 8, "{len}");
+        let Some(short) = short else {
+            continue;
+        };
+        for other_len in 0..=source.len() {
+            let other = Text::from(&source[..other_len]);
+            assert_eq!(
+                other.has_short_bytes(short),
+                other_len == len,
+                "{len} {other_len}"
+            );
+            let mut changed = String::from(&source[..other_len]);
+            if other_len > 0 {
+                changed.replace_range(other_len - 1.., "z");
+                assert!(!Text::from(changed.as_str()).has_short_bytes(short));
+            }
+        }
+        assert_eq!(stale.has_short_bytes(short), len == 2, "{len}");
+        assert_eq!(heap.has_short_bytes(short), len == 2, "{len}");
+        assert_eq!(stale.short_bytes() == Some(short), len == 2);
+        assert_eq!(heap.short_bytes() == Some(short), len == 2);
+    }
+}

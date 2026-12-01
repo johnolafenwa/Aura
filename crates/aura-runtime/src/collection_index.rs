@@ -1388,12 +1388,22 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
         // small dict scans is then one tag and one length compare, and only
         // a union key needs the general equality.
         if let Value::String(text) = key {
-            let bytes = text.as_bytes();
             if let Storage::Small(entries) = &self.storage {
+                // A short key, as most are, compares as its length and one
+                // word.
+                if let Some(short) = text.short_bytes() {
+                    return entries.iter().position(|entry| match entry.key() {
+                        Value::String(candidate) => candidate.has_short_bytes(short),
+                        Value::Union(_) => key_equals(entry.key(), key),
+                        _ => false,
+                    });
+                }
+                let bytes = text.as_bytes();
                 return entries
                     .iter()
                     .position(|entry| key_has_bytes(entry.key(), bytes, key));
             }
+            let bytes = text.as_bytes();
             return self.lookup(
                 || hash_str(text.as_str()),
                 |candidate| key_has_bytes(candidate, bytes, key),
@@ -1596,7 +1606,9 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     }
 
     pub fn clear(&mut self) {
-        if matches!(self.storage, Storage::Union(_)) {
+        // A tape's entries or a union are shared and never written: the
+        // handle lets go of them without making them values first.
+        if matches!(self.storage, Storage::Lazy(_) | Storage::Union(_)) {
             *self = Self::default();
             return;
         }

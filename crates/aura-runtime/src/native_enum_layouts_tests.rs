@@ -1312,6 +1312,186 @@ fn a_parsed_objects_entries_lend_their_tape_values_though_handles_share_them() {
 }
 
 #[test]
+fn a_walk_over_a_small_parsed_object_lends_its_nodes_and_makes_no_entries() {
+    use crate::native_runtime::{
+        aura_direct_end_shadow, aura_direct_map_next_slot, aura_direct_map_shadow_at,
+        aura_direct_retain_value, SHADOW_REFERENCE,
+    };
+    let _layout = json_layout(FIRST_TEST_ACCESS + 68);
+    run_lightweight_root_task(|| {
+        with_direct_task_runtime_scope(|| {
+            let walk_source = |source: &str| {
+                let tape = crate::json_tape::JsonTape::parse(source, 8, 100).expect("parses");
+                let node = crate::json_tape::JsonNode::root(tape.clone());
+                let count = std::sync::Arc::strong_count(&tape);
+                let Some(fields @ Value::Map(_)) = node.payload() else {
+                    panic!("a dict");
+                };
+                let expected: Vec<Value> = match &fields {
+                    Value::Map(map) => {
+                        match crate::json_tape::JsonNode::root(tape.clone()).payload() {
+                            Some(Value::Map(made)) => made
+                                .entries
+                                .iter()
+                                .map(|(_, value)| value.clone())
+                                .collect(),
+                            _ => unreachable!("{map:?}"),
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                let map = boxed_value(fields);
+                let mut seen = Vec::new();
+                let mut kept = Vec::new();
+                let mut slot = 0;
+                loop {
+                    let next = aura_direct_map_next_slot(map, slot);
+                    if next < 0 {
+                        break;
+                    }
+                    let shadow = aura_direct_map_shadow_at(map, next);
+                    let lent = unsafe { &*shadow }.ref_count.load(Ordering::Acquire)
+                        == SHADOW_REFERENCE + 1;
+                    seen.push((unsafe { value_ref(shadow) }, lent));
+                    // Every other box is kept by a holder, which takes a copy.
+                    if next % 2 == 1 {
+                        unsafe { aura_direct_retain_value(shadow) };
+                        unsafe { aura_direct_end_shadow(shadow) };
+                        kept.push(shadow);
+                    } else {
+                        unsafe { aura_direct_end_shadow(shadow) };
+                    }
+                    slot = next + 1;
+                }
+                let values: Vec<Value> = seen.iter().map(|(value, _)| value.clone()).collect();
+                assert_eq!(values, expected, "{source}");
+                // A handle that clears the shared entries lets go of them
+                // and leaves the tape's entries as they were.
+                let mut cleared = unsafe { value_ref(map) };
+                if let Value::Map(cleared) = &mut cleared {
+                    cleared.entries.clear();
+                    assert_eq!(cleared.entries.len(), 0);
+                }
+                drop(cleared);
+                let made = match unsafe { value_ref(map) } {
+                    Value::Map(map) => map.entries.unrealized_json().is_none(),
+                    _ => panic!("a dict"),
+                };
+                assert!(seen.iter().all(|(_, lent)| *lent), "{source}");
+                drop(seen);
+                for boxed in kept {
+                    unsafe { aura_direct_release_value(boxed) };
+                }
+                drop(values);
+                drop(expected);
+                unsafe { aura_direct_release_value(map) };
+                // Every reference the walk took to the tape is given back.
+                assert_eq!(std::sync::Arc::strong_count(&tape), count, "{source}");
+                made
+            };
+            // A small object is walked in its tape and never made entries.
+            assert!(!walk_source(
+                r#"{"n": 1, "z": null, "s": "x", "a": [2, {"b": 3}], "o": {"c": null}, "f": 1.5}"#
+            ));
+            assert!(!walk_source("{}"));
+            // A large one is made entries once.
+            let many: Vec<String> = (0..17).map(|key| format!("\"k{key}\": {key}")).collect();
+            assert!(walk_source(&format!("{{{}}}", many.join(","))));
+            Ok(Value::Unit)
+        })
+    })
+    .expect("the walks run");
+}
+
+#[test]
+fn a_tape_entry_lent_by_a_walk_outlives_reads_writes_and_drops_around_it() {
+    use crate::native_runtime::{
+        aura_direct_end_shadow, aura_direct_map_next_slot, aura_direct_map_shadow_at,
+        aura_direct_retain_value, SHADOW_REFERENCE,
+    };
+    run_lightweight_root_task(|| {
+        with_direct_task_runtime_scope(|| {
+            let source = r#"{"a": 1, "b": "x", "c": [2, {"d": 3}], "e": null}"#;
+            let tape = crate::json_tape::JsonTape::parse(source, 8, 100).expect("parses");
+            let node = crate::json_tape::JsonNode::root(tape.clone());
+            let Some(fields @ Value::Map(_)) = node.payload() else {
+                panic!("a dict");
+            };
+            let expected = ["1", "\"x\"", "[2,{\"d\":3}]", "null"];
+            let dumped = |value: &Value| match value {
+                Value::EnumVariant(variant) => match variant.payloads.json() {
+                    Some(node) => {
+                        let mut output = crate::json_codec::BoundedOutput::default();
+                        let mut remaining = usize::MAX;
+                        node.write(&mut output, None, 0, &mut remaining)
+                            .expect("writes");
+                        output.text
+                    }
+                    None => "null".to_string(),
+                },
+                other => panic!("a json value, not {other:?}"),
+            };
+            let unrealized =
+                |map: *mut crate::native_runtime::OpaqueValue| match unsafe { value_ref(map) } {
+                    Value::Map(map) => map.entries.unrealized_json().is_some(),
+                    _ => panic!("a dict"),
+                };
+            let map = boxed_value(fields);
+            drop(node);
+            // The box is the one holder of the entries, and they of the tape.
+            assert_eq!(std::sync::Arc::strong_count(&tape), 2);
+            assert!(unrealized(map));
+            assert_eq!(aura_direct_map_next_slot(map, 0), 0);
+            let first = aura_direct_map_shadow_at(map, 0);
+            assert_eq!(
+                unsafe { &*first }.ref_count.load(Ordering::Acquire),
+                SHADOW_REFERENCE + 1
+            );
+            // The lent entry is an alias: it took no reference.
+            assert_eq!(std::sync::Arc::strong_count(&tape), 2);
+            // Mid step, another handle makes the shared entries values,
+            // then writes and clears its own: the walked dict keeps its
+            // entries, now values, and the alias reads on.
+            let mut other = unsafe { value_ref(map) };
+            if let Value::Map(other) = &mut other {
+                assert_eq!(other.entries.iter().count(), 4);
+                other.entries.clear();
+            }
+            drop(other);
+            assert!(!unrealized(map));
+            assert_eq!(dumped(&unsafe { value_ref(first) }), expected[0]);
+            // A holder keeps the box past the step: it gets a copy that
+            // holds the tape.
+            unsafe { aura_direct_retain_value(first) };
+            unsafe { aura_direct_end_shadow(first) };
+            // The rest of the walk reads the entries the dict made, at the
+            // same slots, since a tape object repeats no key.
+            let mut seen = vec![dumped(&unsafe { value_ref(first) })];
+            let mut slot = 1;
+            loop {
+                let next = aura_direct_map_next_slot(map, slot);
+                if next < 0 {
+                    break;
+                }
+                let shadow = aura_direct_map_shadow_at(map, next);
+                seen.push(dumped(&unsafe { value_ref(shadow) }));
+                unsafe { aura_direct_end_shadow(shadow) };
+                slot = next + 1;
+            }
+            assert_eq!(seen, expected);
+            // The dict goes, and the kept copy still reads its node.
+            unsafe { aura_direct_release_value(map) };
+            assert_eq!(std::sync::Arc::strong_count(&tape), 2);
+            assert_eq!(dumped(&unsafe { value_ref(first) }), expected[0]);
+            unsafe { aura_direct_release_value(first) };
+            assert_eq!(std::sync::Arc::strong_count(&tape), 1);
+            Ok(Value::Unit)
+        })
+    })
+    .expect("the walk runs");
+}
+
+#[test]
 fn scalar_entry_loans_read_a_parsed_objects_nodes_where_they_lie() {
     use crate::native_runtime::{aura_direct_json_as_scalar, aura_direct_map_get_scalar_lent};
     run_lightweight_root_task(|| {
@@ -1360,6 +1540,116 @@ fn scalar_entry_loans_read_a_parsed_objects_nodes_where_they_lie() {
             unsafe { aura_direct_release_value(copy) };
             assert!(aura_direct_map_get_scalar_lent(doc, key_z).is_null());
             for boxed in [key_a, key_b, key_c, key_z, key_int, map, doc] {
+                unsafe { aura_direct_release_value(boxed) };
+            }
+            Ok(Value::Unit)
+        })
+    })
+    .expect("the lookups run");
+}
+
+#[test]
+fn scalar_entry_loans_read_the_same_nodes_through_a_shared_key_or_a_frozen_object() {
+    use crate::native_runtime::{aura_direct_json_as_scalar, aura_direct_map_get_scalar_lent};
+    run_lightweight_root_task(|| {
+        with_direct_task_runtime_scope(|| {
+            let parse = || {
+                let tape = crate::json_tape::JsonTape::parse(r#"{"a": 7, "bb": 9}"#, 8, 100)
+                    .expect("parses");
+                boxed_value(crate::json_tape::JsonNode::root(tape).into_value())
+            };
+            let scalar = |word| {
+                let mut out = 0;
+                let held = aura_direct_json_as_scalar(word, 0, &mut out);
+                (held, out)
+            };
+            let confined = parse();
+            let frozen = parse();
+            unsafe { crate::native_runtime::freeze_direct_value(frozen) };
+            for share_key in [false, true] {
+                let [key_a, key_b, key_z] = ["a", "bb", "z"].map(|key| boxed_value(text(key)));
+                if share_key {
+                    for key in [key_a, key_b, key_z] {
+                        unsafe { share_direct_value(key) };
+                    }
+                }
+                for object in [confined, frozen] {
+                    let lent = aura_direct_map_get_scalar_lent(object, key_a);
+                    assert_eq!(lent as usize & 3, 2, "a node's address");
+                    assert_eq!(scalar(lent), (1, 7));
+                    let other = aura_direct_map_get_scalar_lent(object, key_b);
+                    assert_eq!(scalar(other), (1, 9));
+                    assert!(aura_direct_map_get_scalar_lent(object, key_z).is_null());
+                }
+                for key in [key_a, key_b, key_z] {
+                    unsafe { aura_direct_release_value(key) };
+                }
+            }
+            unsafe { aura_direct_release_value(confined) };
+            Ok(Value::Unit)
+        })
+    })
+    .expect("the lookups run");
+}
+
+#[test]
+fn a_json_node_lookup_by_a_keys_bytes_finds_the_node_a_lookup_by_its_box_lends() {
+    use crate::native_runtime::{
+        aura_direct_json_node_lookup_str, aura_direct_map_empty, aura_direct_map_get_node_shadow,
+        aura_direct_map_get_scalar_lent, aura_direct_map_insert_in_place, JSON_TAPE_MISS,
+    };
+    let _layout = json_layout(FIRST_TEST_ACCESS + 68);
+    run_lightweight_root_task(|| {
+        with_direct_task_runtime_scope(|| {
+            let parse = || {
+                let tape = crate::json_tape::JsonTape::parse(
+                    r#"{"n": 7, "s": "x", "a longer key name": 9}"#,
+                    8,
+                    100,
+                )
+                .expect("parses");
+                crate::json_tape::JsonNode::root(tape)
+            };
+            let confined = boxed_value(parse().into_value());
+            let fields = boxed_value(parse().payload().expect("a dict"));
+            let frozen = boxed_value(parse().into_value());
+            unsafe { crate::native_runtime::freeze_direct_value(frozen) };
+            let keys = ["n", "s", "a longer key name", "missing", ""];
+            // A confined or frozen document, or the dict over its tape, finds
+            // the node the lookups by a box lend.
+            for object in [confined, fields, frozen] {
+                for key in keys {
+                    let boxed = boxed_value(text(key));
+                    let found = aura_direct_json_node_lookup_str(object, key.as_ptr(), key.len());
+                    assert_eq!(
+                        found,
+                        aura_direct_map_get_scalar_lent(object, boxed),
+                        "{key}"
+                    );
+                    assert_eq!(
+                        found,
+                        aura_direct_map_get_node_shadow(object, boxed),
+                        "{key}"
+                    );
+                    assert_ne!(found as usize, JSON_TAPE_MISS, "{key}");
+                    unsafe { aura_direct_release_value(boxed) };
+                }
+            }
+            // Any other value is left to the lookup by a box: one another
+            // thread can reach, a dict of values, and a value that is no
+            // dict.
+            let shared = boxed_value(parse().into_value());
+            unsafe { share_direct_value(shared) };
+            let plain = aura_direct_map_empty();
+            aura_direct_map_insert_in_place(plain, boxed_value(text("n")), boxed_value(int64(3)));
+            let number = boxed_value(int64(1));
+            for object in [shared, plain, number] {
+                for key in keys {
+                    let found = aura_direct_json_node_lookup_str(object, key.as_ptr(), key.len());
+                    assert_eq!(found as usize, JSON_TAPE_MISS, "{key}");
+                }
+            }
+            for boxed in [confined, fields, shared, plain, number] {
                 unsafe { aura_direct_release_value(boxed) };
             }
             Ok(Value::Unit)

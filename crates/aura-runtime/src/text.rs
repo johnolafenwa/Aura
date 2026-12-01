@@ -234,6 +234,37 @@ impl Text {
         }
     }
 
+    /// The bytes of a text of at most eight bytes as one word, for
+    /// [`Text::has_short_bytes`].
+    #[inline(always)]
+    pub(crate) fn short_bytes(&self) -> Option<ShortBytes> {
+        match &self.0 {
+            Repr::Inline { len, bytes, .. } if *len <= 8 => {
+                let mask = ShortBytes::mask(*len);
+                Some(ShortBytes {
+                    word: first_word(bytes) & mask,
+                    mask,
+                    len: *len,
+                })
+            }
+            Repr::Inline { .. } => None,
+            Repr::Heap { text, .. } => ShortBytes::of(text.as_bytes()),
+        }
+    }
+
+    /// Whether this text's bytes are those `short` holds. An inline text
+    /// compares its length and one masked word, so bytes a shorter text
+    /// left past its end never count.
+    #[inline(always)]
+    pub(crate) fn has_short_bytes(&self, short: ShortBytes) -> bool {
+        match &self.0 {
+            Repr::Inline { len, bytes, .. } => {
+                *len == short.len && first_word(bytes) & short.mask == short.word
+            }
+            Repr::Heap { text, .. } => ShortBytes::of(text.as_bytes()) == Some(short),
+        }
+    }
+
     pub fn into_string(self) -> String {
         match self.0 {
             Repr::Heap { text, .. } => text,
@@ -393,6 +424,55 @@ impl Text {
             }
         }
     }
+}
+
+/// The bytes of a text of at most eight bytes, byte `i` in bits `8 * i`
+/// up of `word` and the bits past `len` bytes zero; `mask` keeps the first
+/// `len` bytes of a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShortBytes {
+    word: u64,
+    mask: u64,
+    len: u8,
+}
+
+impl ShortBytes {
+    fn of(bytes: &[u8]) -> Option<Self> {
+        let len = u8::try_from(bytes.len()).ok().filter(|len| *len <= 8)?;
+        let word = bytes
+            .iter()
+            .rev()
+            .fold(0_u64, |word, byte| (word << 8) | u64::from(*byte));
+        Some(Self {
+            word,
+            mask: Self::mask(len),
+            len,
+        })
+    }
+
+    /// The mask of the first `len` bytes, `len` at most eight.
+    #[inline(always)]
+    fn mask(len: u8) -> u64 {
+        const MASKS: [u64; 9] = {
+            let mut masks = [u64::MAX; 9];
+            let mut len = 0;
+            while len < 8 {
+                masks[len] = (1 << (8 * len)) - 1;
+                len += 1;
+            }
+            masks
+        };
+        MASKS[usize::from(len)]
+    }
+}
+
+/// The first eight inline bytes as a word, byte `i` in bits `8 * i` up.
+#[inline(always)]
+fn first_word(bytes: &[u8; INLINE_CAPACITY]) -> u64 {
+    let (first, _) = bytes
+        .split_first_chunk::<8>()
+        .expect("an inline text keeps more than eight bytes");
+    u64::from_le_bytes(*first)
 }
 
 impl Default for Text {

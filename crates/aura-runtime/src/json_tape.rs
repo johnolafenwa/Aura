@@ -453,13 +453,22 @@ impl JsonNode {
     pub fn into_value(self) -> Value {
         let tag = self.tag();
         let payloads = match tag {
-            JsonTag::Null => VariantPayloads::Values(Vec::new()),
+            JsonTag::Null => return Self::null_value(),
             _ => VariantPayloads::Json(self),
         };
         Value::EnumVariant(EnumVariantValue {
             enum_name: RuntimeName::from_static("json.Value"),
             variant_name: RuntimeName::from_static(tag.variant_name()),
             payloads,
+        })
+    }
+
+    /// `json.Value.Null`, which holds no node.
+    fn null_value() -> Value {
+        Value::EnumVariant(EnumVariantValue {
+            enum_name: RuntimeName::from_static("json.Value"),
+            variant_name: RuntimeName::from_static(JsonTag::Null.variant_name()),
+            payloads: VariantPayloads::Values(Vec::new()),
         })
     }
 
@@ -572,6 +581,41 @@ impl JsonNode {
         entries
     }
 
+    /// The index of the value node of the entry at `position` of an
+    /// object node, in the order its entries were written; `None` past its
+    /// last entry or for any other node. It steps over the entries before
+    /// it.
+    pub fn entry_value_index(&self, position: usize) -> Option<u32> {
+        let node = self.tape.node(self.index);
+        if node.tag != JsonTag::Object || position >= node.a as usize {
+            return None;
+        }
+        let mut index = self.index + 1;
+        for _ in 0..position {
+            index = self.tape.next(index + 1);
+        }
+        Some(index + 1)
+    }
+
+    /// The node at `index` of this node's tape as a `json.Value` that
+    /// shares this node's reference to the tape instead of taking one: a
+    /// copy of the reference's bytes, as a shadow box holds a value it
+    /// reads in place. A `Null`, which holds no node, holds no reference.
+    ///
+    /// # Safety
+    ///
+    /// The value is never dropped: it is forgotten, or cloned and then
+    /// forgotten, while this node still holds its reference.
+    pub unsafe fn aliased_child(&self, index: u32) -> Value {
+        if self.tape.node(index).tag == JsonTag::Null {
+            return Self::null_value();
+        }
+        // SAFETY: the caller's contract: the copy never gives back the
+        // reference it shares.
+        let tape = unsafe { std::ptr::read(&self.tape) };
+        Self { tape, index }.into_value()
+    }
+
     /// How many elements an array node holds, or entries an object node.
     pub fn entry_count(&self) -> usize {
         let node = self.tape.node(self.index);
@@ -623,7 +667,10 @@ impl JsonNode {
             let candidate = self.tape.node(index);
             if candidate.a as usize == key.len() {
                 let start = candidate.b as usize;
-                if text.get(start..start + key.len()) == Some(key.as_bytes()) {
+                // Keys are short: compared in words, not by a call.
+                if text.get(start..start + key.len()).is_some_and(|candidate| {
+                    crate::collection_index::short_bytes_eq(candidate, key.as_bytes())
+                }) {
                     return Some(index + 1);
                 }
             }

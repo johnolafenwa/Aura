@@ -491,6 +491,70 @@ fn a_key_is_found_among_keys_of_its_length_and_others() {
 }
 
 #[test]
+fn a_key_of_any_length_is_found_only_by_all_of_its_bytes() {
+    // Keys of every length up to past sixteen, each beside keys of its
+    // length that differ from it in the first, a middle, or the last byte.
+    for len in 1..=20 {
+        let key: String = (0..len)
+            .map(|at| char::from(b'a' + (at % 26) as u8))
+            .collect();
+        let changed = |at: usize| {
+            let mut bytes = key.clone().into_bytes();
+            bytes[at] = b'Z';
+            String::from_utf8(bytes).expect("ascii")
+        };
+        let mut others = vec![changed(0)];
+        for other in [changed(len / 2), changed(len - 1)] {
+            if !others.contains(&other) {
+                others.push(other);
+            }
+        }
+        let mut fields: Vec<String> = others
+            .iter()
+            .enumerate()
+            .map(|(at, other)| format!("\"{other}\": {at}"))
+            .collect();
+        fields.push(format!("\"{key}\": 9"));
+        let object = root(&format!("{{{}}}", fields.join(", ")));
+        let int_at = |key: &str| {
+            let address = object.lookup_address(key)?;
+            // SAFETY: `object` keeps the tape alive.
+            unsafe { scalar_bits_at(address, 0) }
+        };
+        assert_eq!(int_at(&key), Some(9), "{key}");
+        for (at, other) in others.iter().enumerate() {
+            assert_eq!(int_at(other), Some(at as i64), "{other}");
+        }
+        assert_eq!(int_at(&key[..len - 1]), None, "{key}");
+        assert_eq!(int_at(&format!("{key}a")), None, "{key}");
+    }
+}
+
+#[test]
+fn an_objects_entries_are_found_by_position_and_lent_as_aliases() {
+    let object = root(r#"{"a": 1, "b": [2, {"c": 3}], "d": null, "e": "x"}"#);
+    let made = match object.payload() {
+        Some(Value::Map(map)) => map
+            .entries
+            .iter()
+            .map(|(_, value)| value.clone())
+            .collect::<Vec<_>>(),
+        _ => panic!("a dict"),
+    };
+    let count = std::sync::Arc::strong_count(object.tape());
+    for (position, expected) in made.iter().enumerate() {
+        let index = object.entry_value_index(position).expect("an entry");
+        // SAFETY: the alias is forgotten while `object` holds the tape.
+        let alias = unsafe { object.aliased_child(index) };
+        assert_eq!(&alias, expected, "{position}");
+        assert_eq!(std::sync::Arc::strong_count(object.tape()), count);
+        std::mem::forget(alias);
+    }
+    assert_eq!(object.entry_value_index(made.len()), None);
+    assert_eq!(root("[1, 2]").entry_value_index(0), None);
+}
+
+#[test]
 fn a_tape_value_renders_from_the_tape_as_its_values_render() {
     let cases = [
         ("null", "json.Value.Null"),

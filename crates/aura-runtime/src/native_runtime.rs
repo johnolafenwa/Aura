@@ -15493,12 +15493,30 @@ pub extern "C-unwind" fn aura_direct_map_next_slot(map: *mut OpaqueValue, slot: 
         with_map(map, |map| {
             usize::try_from(slot)
                 .ok()
-                .and_then(|slot| map.entries.next_slot(slot))
+                .and_then(|slot| match walked_tape_object(map) {
+                    // The entries a tape object would be made, which hold
+                    // no holes, lie in its slots in order.
+                    Some(node) => (slot < node.entry_count()).then_some(slot),
+                    None => map.entries.next_slot(slot),
+                })
                 .and_then(|slot| i64::try_from(slot).ok())
                 .unwrap_or(-1)
         })
     })
 }
+
+/// The tape object whose entries a walk by slot reads from the tape, in
+/// place of the entries a read would make of it: one still read from a
+/// tape, of a few entries, which the walk steps over.
+fn walked_tape_object(map: &MapValue) -> Option<&crate::json_tape::JsonNode> {
+    map.entries
+        .unrealized_json()
+        .filter(|node| node.entry_count() <= WALKED_TAPE_ENTRIES)
+}
+
+/// The most entries of a tape object a walk by slot reads from the tape.
+/// A larger object is made entries once, so each step is one read.
+const WALKED_TAPE_ENTRIES: usize = 16;
 
 /// A second handle to the entries `map` holds now, for a loop over its
 /// items, keys, or values that generated code walks by slot (see
@@ -15574,6 +15592,33 @@ pub extern "C-unwind" fn aura_direct_map_shadow_at(
     slot: i64,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
+        // An entry of a confined tape object a walk reads from the tape is
+        // lent as the entries it would be made would lend it: a shadow box
+        // of the node, which shares the object's reference to the tape. The
+        // object is never made entries.
+        let from_tape = unsafe {
+            with_lendable_value(map, false, |value, confined| {
+                let Value::Map(map) = value else {
+                    return None;
+                };
+                let node = walked_tape_object(map).filter(|_| confined)?;
+                let index = node.entry_value_index(usize::try_from(slot).ok()?)?;
+                // SAFETY: `aura_direct_end_shadow` forgets the value or
+                // replaces it with a copy, while the dict, which the walk
+                // keeps unchanged, holds the node.
+                Some(node.aliased_child(index))
+            })
+        };
+        if let Some(alias) = from_tape {
+            let boxed = untracked_boxed_value(alias, None);
+            // SAFETY: the box is new.
+            unsafe { record_typed_variant_shape(boxed) };
+            // SAFETY: as above.
+            unsafe { &*boxed }
+                .ref_count
+                .store(SHADOW_REFERENCE + 1, Ordering::Release);
+            return boxed;
+        }
         shadow_map_lookup(map, |map| {
             usize::try_from(slot)
                 .ok()
@@ -15718,6 +15763,54 @@ pub extern "C-unwind" fn aura_direct_map_get_scalar_lent(
     })
 }
 
+/// What [`aura_direct_json_node_lookup_str`] answers for a value that is
+/// no tape object confined to this thread: both low bits set, which no lent word,
+/// box, or null has. Generated code then looks the key's box up.
+pub(crate) const JSON_TAPE_MISS: usize = LENT_NODE_BIT | 1;
+
+/// The node under a `str` key generated code holds as `key_len` bytes at
+/// `key_ptr`, as a view of a `str` parameter is, so no box is made for the
+/// key, for [`aura_direct_map_get_scalar_lent`] and
+/// [`aura_direct_map_get_node_shadow`]: the node's address with
+/// [`LENT_NODE_BIT`] set, or null for a missing key, in a tape object
+/// confined to this thread, and [`JSON_TAPE_MISS`] for any other value.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_json_node_lookup_str(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let key = literal_str(key_ptr, key_len);
+        match unsafe { tape_str_address(map, key) } {
+            Some(Some(address)) => (address | LENT_NODE_BIT) as *mut OpaqueValue,
+            Some(None) => std::ptr::null_mut(),
+            None => JSON_TAPE_MISS as *mut OpaqueValue,
+        }
+    })
+}
+
+/// [`tape_node_address`] for a `str` key the caller holds.
+///
+/// # Safety
+///
+/// `map` is a live box.
+unsafe fn tape_str_address(map: *mut OpaqueValue, key: &str) -> Option<Option<usize>> {
+    // A confined object, nearly every one, needs no access.
+    if let Some(value) = unsafe { confined_unlisted_value(map) } {
+        return Some(tape_object_of(value)?.lookup_address(key));
+    }
+    unsafe {
+        with_lendable_value(map, false, |value, confined| {
+            Some(
+                tape_object_of(value)
+                    .filter(|_| confined)?
+                    .lookup_address(key),
+            )
+        })
+    }
+}
+
 /// The address of the node under the boxed `str` key `key` in the tape
 /// object `map` reads (see [`tape_object_of`]): `Some(None)` when the
 /// object holds no such key, and `None` when `map` is no tape object
@@ -15727,6 +15820,17 @@ pub extern "C-unwind" fn aura_direct_map_get_scalar_lent(
 ///
 /// `map` and `key` are live boxes.
 unsafe fn tape_node_address(map: *mut OpaqueValue, key: *mut OpaqueValue) -> Option<Option<usize>> {
+    // A confined object and key, nearly every lookup, need no access (see
+    // `confined_unlisted_value`); any other pair takes the general way.
+    if let (Some(value), Some(key)) =
+        unsafe { (confined_unlisted_value(map), confined_unlisted_value(key)) }
+    {
+        let object = tape_object_of(value)?;
+        return match key {
+            Value::String(text) => Some(object.lookup_address(text)),
+            _ => None,
+        };
+    }
     unsafe {
         with_lendable_value(map, false, |value, confined| {
             let object = tape_object_of(value).filter(|_| confined)?;
@@ -16682,6 +16786,13 @@ fn map_index_scalar<T>(
     read: impl Fn(&Value) -> T,
 ) -> T {
     task_runtime_boundary(|| {
+        // A confined dict and key, nearly every lookup, need no access: no
+        // other thread reaches them, and a `str` key has no appended
+        // elements to take in. A missing key takes the path below, which
+        // reports it.
+        if let Some(found) = unsafe { confined_map_value(map, key) } {
+            return read(found);
+        }
         let found = with_map(map, |map| unsafe {
             with_value(key, |key| {
                 map.entries
@@ -16692,6 +16803,48 @@ fn map_index_scalar<T>(
         });
         found.unwrap_or_else(|rendered_key| missing_dict_key(&rendered_key, line, column))
     })
+}
+
+/// The value `ptr` holds when its box is confined to this thread and holds
+/// no list, read as [`with_value`] would read it; `None` otherwise.
+///
+/// # Safety
+///
+/// `ptr` is null or a live box, and generated code holds no write access
+/// to it while the result is read.
+#[inline(always)]
+unsafe fn confined_unlisted_value<'a>(ptr: *mut OpaqueValue) -> Option<&'a Value> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { ptr.as_ref()? };
+    // A box with appended elements is a list, which `with_value` would
+    // first take them into.
+    if header.shared_lock().is_some() || header.list_capacity.load(Ordering::Relaxed) != 0 {
+        return None;
+    }
+    // SAFETY: the box is confined to this thread, so no other thread
+    // reaches it, and it is only read here.
+    Some(unsafe { &*header.value.get() })
+}
+
+/// The value under `key` in `map` when both boxes are confined to this
+/// thread and `map` holds a dict, as [`with_map`] and [`with_value`] would
+/// read it; `None` otherwise.
+///
+/// # Safety
+///
+/// As [`confined_unlisted_value`] for both boxes.
+#[inline(always)]
+unsafe fn confined_map_value<'a>(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+) -> Option<&'a Value> {
+    // SAFETY: the caller's contract.
+    let (Value::Map(entries), key) =
+        (unsafe { (confined_unlisted_value(map)?, confined_unlisted_value(key)?) })
+    else {
+        return None;
+    };
+    entries.entries.value_of(key)
 }
 
 /// `map[key]` for a dict of `int64` values.
@@ -17749,6 +17902,10 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot(
     mutable: i64,
 ) -> *mut Value {
     task_runtime_boundary(|| unsafe {
+        // A confined key, nearly every one, needs no access.
+        if let Some(key) = confined_unlisted_value(key) {
+            return map_probe_slot(map, mutable != 0, |entries| entries.position(key));
+        }
         with_value(key, |key| {
             map_probe_slot(map, mutable != 0, |entries| entries.position(key))
         })
