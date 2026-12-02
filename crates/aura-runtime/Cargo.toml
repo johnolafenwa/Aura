@@ -28,6 +28,7 @@ num-traits = "0.2.19"
 png = "0.18.1"
 regex = "1.13.1"
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+saphyr-parser = "0.4.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "unbounded_depth"] }
 sha2 = "0.10"

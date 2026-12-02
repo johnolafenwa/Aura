@@ -55,6 +55,9 @@ mod toml_values_tests;
 pub mod union_runtime;
 #[cfg(windows)]
 mod windows_process;
+mod yaml_codec;
+#[doc(hidden)]
+pub mod yaml_host;
 
 // On a musl target this crate defines `memcpy` and its relatives, and a
 // static library holds a dependency's symbols only if the dependency is
