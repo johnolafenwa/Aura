@@ -1,0 +1,12 @@
+def binary_search(values: list[int64], needle: int64) -> int64:
+    mut low = 0
+    mut high = len(values)
+    while low < high:
+        middle = low + (high - low) // 2
+        if values[middle] < needle:
+            low = middle + 1
+        else:
+            high = middle
+    if low < len(values) and values[low] == needle:
+        return low
+    return -1

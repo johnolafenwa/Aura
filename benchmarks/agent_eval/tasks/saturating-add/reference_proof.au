@@ -1,0 +1,9 @@
+def saturating_add(left: int64, right: int64) -> int64:
+    ensures right <= 0 or left <= 9223372036854775807 - right or result == 9223372036854775807
+    ensures right >= 0 or left >= -9223372036854775808 - right or result == -9223372036854775808
+    ensures (right > 0 and left > 9223372036854775807 - right) or (right < 0 and left < -9223372036854775808 - right) or result == left + right
+    if right > 0 and left > 9223372036854775807 - right:
+        return 9223372036854775807
+    if right < 0 and left < -9223372036854775808 - right:
+        return -9223372036854775808
+    return left + right
