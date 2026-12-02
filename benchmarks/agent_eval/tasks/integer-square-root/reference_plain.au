@@ -1,0 +1,5 @@
+import math
+
+
+def integer_square_root(value: int64) -> int64:
+    return math.isqrt(value)
