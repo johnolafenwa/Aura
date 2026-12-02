@@ -1150,6 +1150,20 @@ impl ListElements {
         self.len() == 0
     }
 
+    /// Whether the list has never had storage of its own and shares none,
+    /// so dropping it would free nothing: what a new empty list is until
+    /// its first append. The typed and instance forms always hold a block.
+    #[inline(always)]
+    pub fn holds_nothing(&self) -> bool {
+        each_scalar_form!(
+            self,
+            values => values.holds_nothing(),
+            Self::Values(values) => values.holds_nothing(),
+            Self::Boxes(values) => values.holds_nothing(),
+            Self::Typed(_) | Self::Instances(_) => false,
+        )
+    }
+
     /// The form, the address of the first element, the length, and how
     /// many elements a scalar or typed form has room for when no other list
     /// shares its storage, or 0. Generated code reads the elements in place

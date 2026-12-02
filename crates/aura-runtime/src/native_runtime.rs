@@ -2764,11 +2764,51 @@ unsafe fn release_untracked_value(value: *mut OpaqueValue) {
     if release_ref_count(&opaque.ref_count).unwrap_or_else(|message| runtime_error(message)) {
         // SAFETY: the count reached zero, so this was the last reference.
         unsafe {
-            if !free_unowned_str_box(value) {
+            if !free_unowned_str_box(value) && !free_unowned_empty_list_box(value) {
                 free_direct_value(value);
             }
         }
     }
+}
+
+/// Frees the box of a list that never had storage, such as a field's
+/// `[]` that nothing appended to, without the general drop of a box: the
+/// element type, the type name, and the block are all there is to free.
+/// Returns whether it freed the box; any other box, and one that is shared
+/// or that a ledger links, is left to [`free_direct_value`].
+///
+/// # Safety
+///
+/// The caller dropped the last reference to `value`.
+#[inline(always)]
+unsafe fn free_unowned_empty_list_box(value: *mut OpaqueValue) -> bool {
+    // SAFETY: the caller's contract.
+    let header = unsafe { &*value };
+    // SAFETY: no other reference is left to change the cell.
+    let Value::Vec(vector) = (unsafe { &mut *header.value.get() }) else {
+        return false;
+    };
+    if !vector.elements.holds_nothing() || !vector.str_view.is_empty() {
+        return false;
+    }
+    if !header.shared_lock.load(Ordering::Acquire).is_null() || !header.owner.get().is_null() {
+        return false;
+    }
+    crate::runtime_value::representation_stats::note_box_freed();
+    #[cfg(coverage)]
+    DIRECT_VALUE_LIVE_COUNT.fetch_sub(1, Ordering::AcqRel);
+    // SAFETY: each field that owns something is dropped once, here; the
+    // elements hold nothing, so their drop would free nothing. The box has
+    // no lock and no ledger links it, so the rest of the header owns
+    // nothing, and the block came from the global allocator with a box's
+    // layout.
+    unsafe {
+        std::ptr::drop_in_place(&raw mut vector.element_type);
+        std::ptr::drop_in_place(&raw mut vector.str_view);
+        std::ptr::drop_in_place(header.runtime_type_name.get());
+        free_box_block(value);
+    }
+    true
 }
 
 /// [`free_unlinked_str_box`] of a box whose last reference was just

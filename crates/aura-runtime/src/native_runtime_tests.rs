@@ -459,6 +459,85 @@ fn a_last_untracked_release_frees_only_an_unlinked_confined_str_box_directly() {
 }
 
 #[test]
+fn a_last_untracked_release_frees_an_unlinked_list_that_never_had_storage_directly() {
+    let list = |elements: crate::runtime_value::ListElements| {
+        super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
+            elements,
+            str_view: Default::default(),
+        }))
+    };
+    let empty = || list(crate::runtime_value::ListElements::new());
+    // The forms of a list that never had storage hold nothing; a list
+    // that had storage holds it even when empty, and a typed form always
+    // holds a block.
+    assert!(crate::runtime_value::ListElements::new().holds_nothing());
+    for form in [
+        crate::list_elements::ListForm::Int64,
+        crate::list_elements::ListForm::Uint8,
+        crate::list_elements::ListForm::Float32,
+        crate::list_elements::ListForm::Values,
+    ] {
+        assert!(crate::runtime_value::ListElements::empty_in(form)
+            .0
+            .holds_nothing());
+    }
+    let mut emptied =
+        crate::runtime_value::ListElements::from(vec![Value::Int(IntegerValue::from_i64(7))]);
+    let _ = emptied.pop();
+    assert!(emptied.is_empty());
+    assert!(!emptied.holds_nothing());
+    // Handles that share storage count their holders, which their drops
+    // free.
+    let shared = crate::runtime_value::ListElements::new();
+    let copy = shared.clone();
+    assert!(!shared.holds_nothing() && !copy.holds_nothing());
+
+    super::with_direct_task_runtime_scope(|| {
+        let owned =
+            || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+        // A box the ledger links is freed by the general drop, which takes
+        // it out of the ledger as well.
+        let linked = empty();
+        assert!(!unsafe { &*linked }.owner.get().is_null());
+        unsafe { super::release_untracked_value(linked) };
+        assert!(owned()
+            .iter()
+            .all(|&(address, _)| address != linked as usize));
+        assert!(owned().is_empty());
+    });
+    // Outside a task no ledger links a box: an empty list with no storage,
+    // named or not, is freed directly; a shared one, one with storage, one
+    // with a view, and one another reference holds take the general path.
+    let plain = empty();
+    let named = empty();
+    unsafe {
+        *(*named).runtime_type_name.get() =
+            Some(crate::runtime_value::RuntimeName::from("list[int64]"))
+    };
+    let shared = empty();
+    unsafe { super::share_direct_value(shared) };
+    assert!(unsafe { &*shared }.shared_lock().is_some());
+    let stored = list(emptied);
+    let viewed = empty();
+    if let Value::Vec(vector) = unsafe { &mut *(*viewed).value.get() } {
+        // SAFETY: the box is new, and nothing else reads its view.
+        unsafe { vector.str_view.get_or_create() };
+    }
+    let kept = empty();
+    unsafe { super::aura_direct_retain_value(kept) };
+    for value in [plain, named, shared, stored, viewed, kept] {
+        unsafe { super::release_untracked_value(value) };
+    }
+    // The box another reference held is still there.
+    assert!(matches!(
+        unsafe { super::value_ref(kept) },
+        Value::Vec(vector) if vector.elements.is_empty()
+    ));
+    unsafe { super::release_untracked_value(kept) };
+}
+
+#[test]
 fn adr0038_direct_returned_view_projection_handoff_is_exact_and_consuming() {
     unsafe {
         super::aura_direct_enter_call(1, 1, b"caller".as_ptr(), b"caller".len());
