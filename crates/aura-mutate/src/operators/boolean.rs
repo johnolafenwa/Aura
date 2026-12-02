@@ -1,0 +1,92 @@
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::{Mutant, Selection, generate};
+
+    fn boolean_mutants(source: &str) -> Vec<Mutant> {
+        generate(
+            Path::new("boolean.au"),
+            source,
+            &Selection {
+                operators: vec!["boolean".to_owned()],
+                ..Selection::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn swaps_short_circuit_operators_and_drops_not() {
+        let source = concat!(
+            "def either(x: bool, y: bool, z: bool) -> bool:\n",
+            "    ensures result == ((x and not y) or z)\n",
+            "    return (x and not y) or z  # keep this\n",
+        );
+        let mutants = boolean_mutants(source);
+        assert_eq!(mutants.len(), 3);
+        for (original, replacement, body) in [
+            ("and", "or", "(x or not y) or z"),
+            ("or", "and", "(x and not y) and z"),
+            ("not ", "", "(x and y) or z"),
+        ] {
+            let mutant = mutants
+                .iter()
+                .find(|mutant| mutant.original == original && mutant.replacement == replacement)
+                .unwrap();
+            assert_eq!(mutant.line, 3);
+            assert_eq!(
+                mutant.apply(source),
+                source.replace(
+                    "    return (x and not y) or z",
+                    &format!("    return {body}"),
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn replaces_executable_conditions_and_preserves_protected_text() {
+        let source = concat!(
+            "@decorate(true or false)\r\n",
+            "def choose(x: bool, y: bool) -> bool:\r\n",
+            "    requires x or y\r\n",
+            "    ensures result or not x\r\n",
+            "    assert x or y\r\n",
+            "    while x:  # protége\r\n",
+            "        invariant x and not y\r\n",
+            "        if y and not x:\r\n",
+            "            return x if y else false\r\n",
+            "        elif not y:\r\n",
+            "            break\r\n",
+            "    return false\r\n",
+        );
+        let mutants = boolean_mutants(source);
+        assert!(
+            mutants
+                .iter()
+                .all(|mutant| [6, 8, 9, 10].contains(&mutant.line))
+        );
+        for (line, pattern, condition) in [
+            (6, "while x:", "x"),
+            (8, "if y and not x:", "y and not x"),
+            (9, "if y else", "y"),
+            (10, "elif not y:", "not y"),
+        ] {
+            for replacement in ["true", "false"] {
+                let mutant = mutants
+                    .iter()
+                    .find(|mutant| {
+                        mutant.line == line
+                            && mutant.original == condition
+                            && mutant.replacement == replacement
+                    })
+                    .unwrap();
+                assert_eq!(
+                    mutant.apply(source),
+                    source.replace(pattern, &pattern.replacen(condition, replacement, 1))
+                );
+            }
+        }
+    }
+}
