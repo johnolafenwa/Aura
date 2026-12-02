@@ -1,0 +1,104 @@
+import csv
+import fs
+
+def records() -> Result[None, csv.Error]:
+    mut reader = try csv.reader(try fs.open("large.csv"))
+    match own try reader.read_row():
+        case list[str] as fields:
+            assert fields.len() == 2
+            assert fields[0].len() == 16385
+            assert fields[0].ends_with("é\"\n")
+            assert fields[1] == "end"
+        case None:
+            assert false
+    match own try reader.read_row():
+        case list[str] as fields:
+            assert fields.len() == 2
+            assert fields[0] == "last"
+            assert fields[1] == ""
+        case None:
+            assert false
+    assert (try reader.read_row()) is None
+    return Result.Ok(None)
+
+def check_errors() -> Result[None, csv.Error]:
+    mut width = try csv.reader(try fs.open("width.csv"))
+    header = try width.read_header()
+    match own width.read_dict(header):
+        case Result.Err(error):
+            assert error.line == 2 and error.column == 1
+            match error.kind:
+                case csv.ErrorKind.WrongWidth(expected, actual):
+                    assert expected == 2 and actual == 1
+                case _:
+                    assert false
+        case Result.Ok(_):
+            assert false
+    assert (try width.read_row()) is None
+
+    mut duplicate = try csv.reader(try fs.open("duplicate.csv"))
+    match own duplicate.read_header():
+        case Result.Err(error):
+            assert error.line == 1 and error.column == 1
+            match error.kind:
+                case csv.ErrorKind.DuplicateHeader(name):
+                    assert name == "x"
+                case _:
+                    assert false
+        case Result.Ok(_):
+            assert false
+
+    mut empty = try csv.reader(try fs.open("empty.csv"))
+    match own empty.read_header():
+        case Result.Err(error):
+            assert error.line == 1 and error.column == 1
+            match error.kind:
+                case csv.ErrorKind.MissingHeader:
+                    pass
+                case _:
+                    assert false
+        case Result.Ok(_):
+            assert false
+
+    mut invalid = try csv.reader(try fs.open("invalid.csv"))
+    _ = try invalid.read_row()
+    match own invalid.read_row():
+        case Result.Err(error):
+            assert error.line == 2 and error.column == 3
+            match error.kind:
+                case csv.ErrorKind.InvalidUtf8:
+                    pass
+                case _:
+                    assert false
+        case Result.Ok(_):
+            assert false
+
+    mut file = try fs.open("empty.csv")
+    file.close()
+    mut closed = try csv.reader(file)
+    match own closed.read_row():
+        case Result.Err(error):
+            assert error.line == 1 and error.column == 1
+            match error.kind:
+                case csv.ErrorKind.Io(_):
+                    pass
+                case _:
+                    assert false
+        case Result.Ok(_):
+            assert false
+    return Result.Ok(None)
+
+def main() -> int32:
+    match own records():
+        case Result.Ok(_):
+            print("chunk boundary preserved")
+        case Result.Err(error):
+            print(error)
+            return 1
+    match own check_errors():
+        case Result.Ok(_):
+            print("stream errors have positions")
+        case Result.Err(error):
+            print(error)
+            return 1
+    return 0

@@ -120,6 +120,7 @@ export default defineConfig({
             { text: 'Sync Module', link: '/manual/sync' },
             { text: 'Recovering From Traps', link: '/manual/failure-recovery' },
             { text: 'I/O Module', link: '/manual/io' },
+            { text: 'CSV Module', link: '/manual/csv' },
             { text: 'Filesystem Module', link: '/manual/filesystem' },
             { text: 'Network Module', link: '/manual/network' },
             { text: 'Process Module', link: '/manual/process' },

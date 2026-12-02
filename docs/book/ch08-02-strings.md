@@ -267,6 +267,9 @@ def main():
 
 ## Splitting and parsing
 
+A comma separates the scores in this example. When a CSV file can contain
+quoted commas or line breaks, use the [CSV module](/manual/csv) to read it.
+
 Now we have what we need to read a gradebook line. Let's write a function
 that turns the text after the colon into a list of scores, and use it from
 `main`:

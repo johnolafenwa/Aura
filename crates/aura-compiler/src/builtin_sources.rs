@@ -34,6 +34,7 @@ fn module_source(name: &str) -> Option<&'static str> {
         "iter" => Some(ITER_SOURCE),
         "collections" => Some(COLLECTIONS_SOURCE),
         "prelude" => Some(PRELUDE_SOURCE),
+        "csv" => Some(include_str!("../std/csv.au")),
         "simd" => Some(SIMD_SOURCE),
         "regex" => Some(REGEX_SOURCE),
         "time" => Some(TIME_SOURCE),

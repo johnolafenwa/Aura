@@ -11,6 +11,8 @@ in this file.
   JSON output, and named baselines with a regression threshold.
 - The HTTP client supports HTTP and HTTPS proxies, opt-in cookie jars,
   ordered repeated response fields, and streamed file and generator uploads.
+- Added the `csv` module for reading and writing UTF-8 CSV. File readers
+  stream records, with optional header-based dictionaries and typed errors.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 
