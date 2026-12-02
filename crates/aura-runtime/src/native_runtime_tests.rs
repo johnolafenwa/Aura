@@ -36900,11 +36900,22 @@ fn joining_two_word_texts_that_fit_in_a_value_copies_every_split_whole() {
                 1,
                 1,
             ));
-            assert_eq!(joined, format!("{left}{right}"), "{left_len} + {}", total - left_len);
+            assert_eq!(
+                joined,
+                format!("{left}{right}"),
+                "{left_len} + {}",
+                total - left_len
+            );
         }
     }
     // The joined text's ASCII flag is the one its bytes give, both ways.
-    for (left, right) in [("é", "x"), ("ab", "ü"), ("€uro", "ñandú"), ("", "日本"), ("ab", "cd")] {
+    for (left, right) in [
+        ("é", "x"),
+        ("ab", "ü"),
+        ("€uro", "ñandú"),
+        ("", "日本"),
+        ("ab", "cd"),
+    ] {
         let joined = super::aura_direct_concat_str_words(
             left.as_ptr(),
             left.len(),

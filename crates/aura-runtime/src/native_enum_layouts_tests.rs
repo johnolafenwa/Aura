@@ -2958,10 +2958,9 @@ fn a_registered_enum_layout_read_tells_a_null_cell_from_an_empty_one() {
     );
     let layout = layout("ReadBack", FIRST_TEST_ACCESS + 98);
     let cell: &'static EnumLayoutCell = Box::leak(Box::default());
-    let stored = unsafe {
-        celled_enum_layout(cell, descriptor("ReadBack").as_bytes(), layout.access())
-    }
-    .expect("registered");
+    let stored =
+        unsafe { celled_enum_layout(cell, descriptor("ReadBack").as_bytes(), layout.access()) }
+            .expect("registered");
     let read = unsafe { registered_enum_layout(cell) }.expect("registered");
     assert!(std::ptr::eq(read, stored));
 }

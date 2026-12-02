@@ -435,7 +435,9 @@ fn an_empty_list_cuts_its_block_from_the_chunk_unless_a_shared_batch_waits() {
     const ROOM: usize = 8 * 48;
     // Leaked, so a block of it that reaches a shared list stays valid.
     let chunk: &'static mut [u8] = Box::leak(vec![0u8; ROOM + STEP].into_boxed_slice());
-    let start = chunk.as_mut_ptr().wrapping_add(chunk.as_ptr().align_offset(STEP));
+    let start = chunk
+        .as_mut_ptr()
+        .wrapping_add(chunk.as_ptr().align_offset(STEP));
     let blocks = std::mem::ManuallyDrop::new(ThreadBlocks {
         lists: [const {
             BlockList {
