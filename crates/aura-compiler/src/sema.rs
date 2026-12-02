@@ -481,12 +481,15 @@ fn validate_exported_function(
         .zip(&signature.params)
         .zip(&signature.param_passings)
     {
-        if !ffi_scalar_type(ty) {
+        // A library build passes text as C text (ADR-0205); a freestanding
+        // build refuses it.
+        let text = *ty == Type::named("str") && *passing != ReceiverKind::BorrowMut;
+        if !ffi_scalar_type(ty) && !text {
             return Err(Diagnostic::coded_at(
                 "AU2002",
                 param.span,
                 format!(
-                    "parameter `{}` of exported function `{name}` must be a scalar or a `mut` scalar, found `{}`",
+                    "parameter `{}` of exported function `{name}` must be a scalar, a `mut` scalar or `str`, found `{}`",
                     param.name,
                     match passing {
                         ReceiverKind::BorrowMut => format!("mut {ty}"),
@@ -494,15 +497,18 @@ fn validate_exported_function(
                     }
                 ),
             )
-            .with_help("the scalars are `bool`, `int8` to `int64`, `uint8` to `uint64`, `float32`, and `float64`; a `mut` scalar is a pointer to one in C, and any other address is a `uint64`"));
+            .with_help("the scalars are `bool`, `int8` to `int64`, `uint8` to `uint64`, `float32`, and `float64`; a `mut` scalar is a pointer to one in C, `str` is C text, and any other address is a `uint64`"));
         }
     }
-    if *return_type != Type::Unit && !ffi_scalar_type(return_type) {
+    if *return_type != Type::Unit
+        && !ffi_scalar_type(return_type)
+        && *return_type != Type::named("str")
+    {
         return Err(Diagnostic::coded_at(
             "AU2002",
             function.span,
             format!(
-                "exported function `{name}` must return a scalar or `None`, found `{return_type}`"
+                "exported function `{name}` must return a scalar, `str` or `None`, found `{return_type}`"
             ),
         ));
     }

@@ -95,6 +95,7 @@ export default defineConfig({
             { text: 'Functions', link: '/manual/functions' },
             { text: 'Closures', link: '/manual/closures' },
             { text: 'Foreign Function Interface', link: '/manual/ffi' },
+            { text: 'C Libraries', link: '/manual/c-libraries' },
             { text: 'Freestanding Builds', link: '/manual/freestanding' },
             { text: 'Memory Module', link: '/manual/mem' },
             { text: 'Classes', link: '/manual/classes' },

@@ -128,6 +128,7 @@ String and format-specification diagnostics are described under
 | `AU2095` | machine declaration | An attribute, signature, placement or body violates its contract. | Follow the declaration requirements in Freestanding Builds. |
 | `AU2096` | interrupt convention | The interrupt target differs or the entry is used as an ordinary function. | Use the matching hardware entry convention. |
 | `AU2097` | hardware operation | The selected target does not provide this mem operation. | Choose an operation provided on this target. |
+| `AU2098` | program cannot be built as a C library | `aura build --lib` found no `export "C" def`, found top-level statements, found two exports with one name, found an export named like one of the library's own functions (`<name>_init`, `<name>_shutdown`, `<name>_last_error`, `<name>_free`) or beginning with `aura_`, or was given a `--name` that is not a C identifier. | Export at least one function, move top-level statements into a function, and rename the clashing export or pass another `--name`. See [C Libraries](/manual/c-libraries). |
 | `AU2999` | general compile-time rejection | A rejection that has no narrower public category. | Follow the message. |
 
 **`AU2002` type mismatch.** List `map`, `filter`, and keyed `sort` require the

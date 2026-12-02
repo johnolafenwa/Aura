@@ -320,3 +320,6 @@ format a float. State that lives at an address you manage through `mem`
 is out of reach of `aura verify`. The
 [Freestanding Builds](/manual/freestanding) and
 [Memory Module](/manual/mem) pages have the exact rules.
+
+The last section of this chapter turns `export "C"` around once more:
+[a library that C and Python programs load](/book/ch18-02-a-library-for-other-languages).

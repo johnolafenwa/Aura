@@ -33951,11 +33951,16 @@ fn exported_functions_take_and_return_scalars() {
         "    tick()\n",
     ))
     .expect("a hosted program calls an exported function like any other");
+    crate::check_source(concat!(
+        "export \"C\" def greet(name: str) -> str:\n",
+        "    return f\"hello {name}\"\n",
+    ))
+    .expect("a library export takes and returns text");
     for (source, code, expected) in [
         (
-            "export \"C\" def f(text: str) -> None:\n    pass\n",
+            "export \"C\" def f(text: mut str) -> None:\n    pass\n",
             "AU2002",
-            "parameter `text` of exported function `f` must be a scalar or a `mut` scalar, found `str`",
+            "parameter `text` of exported function `f` must be a scalar, a `mut` scalar or `str`, found `mut str`",
         ),
         (
             "export \"C\" def f(values: mut list[int64]) -> None:\n    pass\n",
@@ -33963,9 +33968,9 @@ fn exported_functions_take_and_return_scalars() {
             "found `mut list[int64]`",
         ),
         (
-            "export \"C\" def f() -> str:\n    return \"x\"\n",
+            "export \"C\" def f() -> list[str]:\n    return []\n",
             "AU2002",
-            "exported function `f` must return a scalar or `None`, found `str`",
+            "exported function `f` must return a scalar, `str` or `None`, found `list[str]`",
         ),
         (
             "export \"C\" def f[T](value: T) -> None:\n    pass\n",

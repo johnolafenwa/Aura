@@ -7153,6 +7153,9 @@ struct LightweightWorkerCoordinator {
     /// counted before each is queued. While it is one, the root is the
     /// only task there is, so nothing else can run, wait or cancel.
     started_tasks: AtomicUsize,
+    /// Whether the workers outlive their root task, as the workers of a
+    /// library do (ADR-0205): they stop only when told to.
+    serves_library: bool,
 }
 
 // Deep HTTP, TLS, and WebSocket library frames run on the bounded protocol
@@ -10126,6 +10129,7 @@ impl LightweightWorkerCoordinator {
             cleanup_workers: AtomicUsize::new(0),
             fatal: Mutex::new(None),
             started_tasks: AtomicUsize::new(0),
+            serves_library: false,
         })
     }
 
@@ -10965,7 +10969,7 @@ impl LightweightTaskScheduler {
             }
             // A worker that fails begins the shutdown itself (see `fail`),
             // so a fatal diagnostic needs no look of its own here.
-            if root.is_completed() {
+            if root.is_completed() && !workers.serves_library {
                 workers.begin_shutdown();
             }
             if workers.shutdown.load(Ordering::SeqCst) {
@@ -11450,7 +11454,23 @@ fn run_lightweight_root_task_on_workers_with_faults(
     forced_exit_cleanup: Option<Box<dyn FnOnce() + Send>>,
     faults: LightweightWorkerFaults,
 ) -> std::result::Result<Value, Diagnostic> {
-    let workers = LightweightWorkerCoordinator::new(worker_count);
+    run_lightweight_root_task_on_coordinator(
+        LightweightWorkerCoordinator::new(worker_count),
+        entry,
+        forced_exit_cleanup,
+        faults,
+    )
+}
+
+/// Runs `entry` as the root task on the workers of `workers`, and returns
+/// once every worker has stopped.
+fn run_lightweight_root_task_on_coordinator(
+    workers: Arc<LightweightWorkerCoordinator>,
+    entry: LightweightTaskEntry,
+    forced_exit_cleanup: Option<Box<dyn FnOnce() + Send>>,
+    faults: LightweightWorkerFaults,
+) -> std::result::Result<Value, Diagnostic> {
+    let worker_count = workers.inboxes.len();
     // The root task runs the whole program. Child tasks keep the small
     // documented default (overridable per start), but the entry's interpreter
     // frames must never hit a coroutine guard page before the call-depth
@@ -11615,6 +11635,9 @@ where
     }
     run_lightweight_root_task_on_workers(worker_count, Box::new(entry), None)
 }
+
+#[path = "runtime_value_library.rs"]
+pub mod library;
 
 pub fn run_lightweight_root_task<F>(entry: F) -> std::result::Result<Value, Diagnostic>
 where

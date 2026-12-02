@@ -1,5 +1,6 @@
 mod build_options;
 mod freestanding_args;
+mod library_build;
 
 use std::fs;
 use std::io::Write;
@@ -281,6 +282,7 @@ fn main() {
                 return;
             }
             let (diagnostic_format, remaining) = parse_diagnostic_format(remaining);
+            let (library, remaining) = library_build::take_library_args(remaining);
             let remove_proved_checks = remaining.iter().any(|arg| arg == "--remove-proved-checks");
             let remaining: Vec<String> = remaining
                 .into_iter()
@@ -289,6 +291,23 @@ fn main() {
             let remaining = apply_build_target(remaining);
             let remaining = apply_target_cpu(remaining);
             let (output_path, debug, embed_rpath, input_args) = parse_build_args(remaining);
+            if library.is_some() {
+                let refusal = if debug {
+                    Some("`--debug` does not apply to `aura build --lib` yet")
+                } else if aura_compiler::hosted_target().is_some() {
+                    Some("`aura build --lib` builds for this machine; `--target` does not apply")
+                } else {
+                    None
+                };
+                if let Some(refusal) = refusal {
+                    eprintln!("aura: {refusal}");
+                    process::exit(2);
+                }
+                if let Err(message) = library_build::library_kind(&output_path) {
+                    eprintln!("aura: {message}");
+                    process::exit(2);
+                }
+            }
             let input = match literal_path {
                 Some(path) if input_args.is_empty() => read_input_path(path),
                 Some(_) => print_usage_and_exit(2),
@@ -338,6 +357,10 @@ fn main() {
                 }
             };
             match result {
+                Ok(mir) if library.is_some() => {
+                    let options = library.expect("checked above");
+                    build_library_or_exit(&input, &mir, &output_path, &options, diagnostic_format);
+                }
                 Ok(mir) => {
                     let mut build_progress = Vec::new();
                     let build = {
@@ -5089,6 +5112,60 @@ fn emit_diagnostics(format: DiagnosticFormat, path: &str, source: &str, errors: 
     }
 }
 
+/// `aura build --lib`: checks `mir` can be a library, builds it at
+/// `output` and writes its header, or reports why not and exits.
+fn build_library_or_exit(
+    input: &Input,
+    mir: &MirModule,
+    output: &Path,
+    options: &library_build::LibraryOptions,
+    diagnostic_format: DiagnosticFormat,
+) {
+    let name = options
+        .name
+        .clone()
+        .unwrap_or_else(|| aura_compiler::c_library::default_library_name(output));
+    let problems = aura_compiler::c_library::check_library(mir, &name);
+    if !problems.is_empty() {
+        for problem in &problems {
+            emit_diagnostic(diagnostic_format, &input.path, &input.source, problem);
+        }
+        process::exit(1);
+    }
+    let header = library_build::header_path(output, options);
+    let mut wait_reported = false;
+    let mut on_wait = || {
+        if !wait_reported && diagnostic_format == DiagnosticFormat::Human {
+            eprintln!("aura: waiting for another build of the Aura runtime");
+            wait_reported = true;
+        }
+    };
+    match library_build::build_library(
+        &input.path,
+        &input.source,
+        mir,
+        output,
+        &name,
+        &header,
+        &mut on_wait,
+    ) {
+        Ok(()) => eprintln!(
+            "aura: built library `{}` with header `{}`",
+            output.display(),
+            header.display()
+        ),
+        Err(message) => {
+            emit_diagnostic(
+                diagnostic_format,
+                &input.path,
+                &input.source,
+                &Diagnostic::new(message),
+            );
+            process::exit(1);
+        }
+    }
+}
+
 /// `aura build --freestanding`: writes one relocatable object for a
 /// machine with no operating system, and links nothing (ADR-0094).
 fn build_freestanding(args: Vec<String>) {
@@ -6414,6 +6491,7 @@ fn usage_text() -> &'static str {
        or: aura run [--cfg name[=value]] [--backend mir|direct|auto] [--target-cpu <name>] [--offline] <file.au> [-- <program-args>...]\n\
        or: aura build -o <output> [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] <file.au>\n\
        or: aura build -o <output> [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] --stdin <virtual-path>\n\
+       or: aura build -o <output> --lib [--name <c-name>] [--header <file.h>] [--cfg name[=value]] [--remove-proved-checks] [--offline] [--format human|json] <file.au>\n\
        or: aura build -o <output> [--cfg name[=value]] --freestanding [--target <name>] [--kernel] [--remove-proved-checks] [--format human|json] <file.au>\n\
        or: aura check [--all-targets | --freestanding [--target <name>] [--kernel]] [--format human|json] <file.au>\n\
        or: aura complete --line <n> --character <n> [--trigger .] <file.au>\n\

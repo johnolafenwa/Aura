@@ -3312,6 +3312,201 @@ codecs for classes and enums. For JSON codecs and schemas, see
 
 Design record: [ADR-0023: Byte-vector codecs and hashing policy](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0023-byte-vector-codecs-and-hashing-policy.md).
 
+## Source: docs/manual/c-libraries.md
+
+# C Libraries
+
+`aura build --lib` builds an Aura program as a C library: a shared library
+(`.so`, `.dylib`, `.dll`) or a static one (`.a`, `.lib`). C, C++, Python
+and any other language that calls C functions can then call its
+`export "C"` functions. The build also writes a C header.
+
+```sh
+aura build --lib -o libstats.so stats.au       # Linux
+aura build --lib -o libstats.dylib stats.au    # macOS
+aura build --lib -o stats.dll stats.au         # Windows, with stats.lib to link against
+aura build --lib -o libstats.a stats.au        # a static library
+```
+
+The library holds the Aura runtime, so the exported functions may use
+everything a program may: text, collections, tasks, files, the network.
+
+## Exporting Functions
+
+Mark each function C calls with `export "C"`. A library needs at least one.
+
+```aura
+export "C" def mean(total: float64, count: int64) -> float64:
+    assert count > 0, "the mean of no values is undefined"
+    return total / (count as float64)
+
+export "C" def divide(a: int64, b: int64, remainder: mut int64) -> int64:
+    remainder = a % b
+    return a // b
+
+export "C" def greet(name: str) -> str:
+    return f"Hello, {name}!"
+```
+
+| Aura | C parameter | C result |
+| --- | --- | --- |
+| `bool` | `bool` | `bool` |
+| `int8` to `int64`, `int` | `int8_t` to `int64_t` | the same |
+| `uint8` to `uint64` | `uint8_t` to `uint64_t` | the same |
+| `float32`, `float64` | `float`, `double` | the same |
+| `mut` of a scalar above | a pointer to it, such as `int64_t *` | not allowed |
+| `str` | `const char *`: UTF-8 text ending in a NUL byte | `char *`, which the caller frees |
+| `None` | not allowed | `void` |
+
+The shape rules of [Exported Functions](/manual/freestanding#exported-functions)
+apply: a module-level function with a body, no type parameters, no
+defaults and no decorators. The symbol is the function's name. A function
+without `export` stays inside the library, and the exported functions may
+call it.
+
+Pass any other address as a `uint64`. A `str` argument is copied when the call starts. Text that is not valid
+UTF-8, or a null pointer, makes the call fail. A `mut` argument may be a
+null pointer: the function then reads and writes a zero that C never sees.
+
+## The Header
+
+The header is the output path with the extension `.h`, or the path given
+with `--header`. For the functions above it declares:
+
+```c
+int stats_init(void);
+void stats_shutdown(void);
+const char *stats_last_error(void);
+void stats_free(char *text);
+
+double mean(double total, int64_t count);
+int64_t divide(int64_t a, int64_t b, int64_t *remainder);
+char *greet(const char *name);
+```
+
+The four functions before the exports are the library's own. Their prefix
+is the library name: the output file's name without its extension and
+without a leading `lib`, with any character that C does not allow in a
+name changed to `_`. `--name` sets another one.
+
+| Function | Use |
+| --- | --- |
+| `<name>_init()` | Starts the runtime. The first call starts it otherwise. Returns 0, or 1 with the reason in `<name>_last_error()`. |
+| `<name>_shutdown()` | Stops the runtime. Calls made afterwards fail. Call it before a program unloads the library, and never while a call runs. |
+| `<name>_last_error()` | The reason this thread's last call failed, or `NULL` after a call that succeeded. The text is valid until the thread's next call. |
+| `<name>_free(text)` | Frees text an exported function returned. `NULL` is ignored. |
+
+## Failures
+
+A trap in an exported function never crashes the program that called it.
+The call returns zero, `false`, or `NULL`, and `<name>_last_error()`
+returns the diagnostic as Aura prints it:
+
+```c
+double nothing = mean(0.0, 0);
+const char *error = stats_last_error();
+if (error != NULL) {
+    fprintf(stderr, "%s\n", error);
+}
+```
+
+A `mut` argument keeps the value it had when a call fails.
+
+## Calling From C
+
+Link against the library and include the header:
+
+```sh
+cc main.c -I. -L. -lstats -Wl,-rpath,'$ORIGIN' -o main   # Linux
+cc main.c -I. -L. -lstats -Wl,-rpath,@loader_path -o main # macOS
+cl main.c stats.lib                                       # Windows
+```
+
+On Windows the build writes the import library `stats.lib` beside
+`stats.dll`. The program finds the DLL in its own directory or on `PATH`.
+
+A static library holds the program's code and the whole runtime, so a C
+program links it with the system libraries the runtime uses. The header
+lists them on a line that begins `Link ... with these system libraries`,
+for example on Linux:
+
+```sh
+cc main.c -I. libstats.a -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc -o main
+```
+
+## Calling From Python
+
+`ctypes` loads the shared library. Declare each function's argument and
+result types. Read returned text as an address, so that it can be freed:
+
+```python
+import ctypes
+
+lib = ctypes.CDLL("./libstats.so")
+lib.mean.argtypes = [ctypes.c_double, ctypes.c_int64]
+lib.mean.restype = ctypes.c_double
+lib.greet.argtypes = [ctypes.c_char_p]
+lib.greet.restype = ctypes.c_void_p
+lib.stats_free.argtypes = [ctypes.c_void_p]
+
+print(lib.mean(10.0, 4))
+address = lib.greet("Python".encode())
+print(ctypes.string_at(address).decode())
+lib.stats_free(address)
+```
+
+A `restype` of `ctypes.c_char_p` copies the text into a Python string and
+loses the address, so the library's copy is never freed.
+
+## Threads And The Runtime
+
+Any thread may call an exported function, and several threads may call at
+once. Each call runs as an Aura task on the library's own worker threads,
+which the first call or `<name>_init()` starts. The calling thread waits
+for the task to end. `AURA_WORKERS` sets the number of workers, as it
+does for a program.
+
+So the code a call reaches may start tasks, sleep, wait on queues, and do
+I/O. A call costs about 3 microseconds more than the work it does,
+because the call crosses to a worker thread and back. Pass a large piece
+of work per call, not one number at a time.
+
+A call made from a thread that already runs Aura code, such as a C
+function that Aura code called and that calls back into the library,
+runs on that thread instead.
+
+Output that Aura code prints goes to the process's standard output, but
+through its own buffer. A line appears when it is complete.
+`<name>_shutdown()` writes a last line that has no newline.
+
+## Shared And Static Libraries
+
+| | Shared | Static |
+| --- | --- | --- |
+| Extension | `.so`, `.dylib`, `.dll` | `.a`, `.lib` |
+| Exports | the exported functions and the library's own four | every symbol of the program and the runtime |
+| Several Aura libraries in one program | yes: each keeps its runtime to itself | no: their runtimes define the same symbols |
+| Linking | the library alone | the library and the system libraries in its header |
+
+A shared library on Linux and macOS records the run paths of the native
+libraries its packages name under `[ffi]`, as a program does.
+
+## Limits
+
+- `aura build --lib` builds for the machine it runs on. `--target` and
+  `--debug` do not apply to it.
+- Lists, dictionaries, classes and closures do not cross the boundary. Pass
+  text, numbers, and addresses as `uint64`. See [Foreign Function Interface](/manual/ffi)
+  for calling C from Aura.
+- A library cannot hold top-level statements, because no program runs
+  them. A `main` function is allowed: it is an ordinary function there.
+- The runtime does not start again after `<name>_shutdown()`.
+
+The checks a library build makes report `AU2098`. See
+[Diagnostics](/manual/diagnostics).
+
+Design record: [ADR-0205](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0205-c-libraries.md).
+
 ## Source: docs/manual/classes.md
 
 # Classes
@@ -3921,6 +4116,7 @@ aura check app.au
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
 | `aura build --remove-proved-checks -o path file.au` | Build a native binary without the bounds, overflow, divisor, and `assert` checks `aura verify` proves can never fail. See [Verification](/manual/verification#trust). |
+| `aura build --lib [--name c_name] [--header path.h] -o path file.au` | Build a shared (`.so`, `.dylib`, `.dll`) or static (`.a`, `.lib`) C library of the program's `export "C"` functions, and write its C header. See [C Libraries](/manual/c-libraries). |
 | `aura build --freestanding [--target name] [--kernel] -o path.o file.au` | Write one relocatable object with no dependency on the Aura runtime or an operating system. See [Freestanding Builds](/manual/freestanding). |
 | `aura check --freestanding [--target name] [--kernel] file.au` | Type-check, then report what a freestanding build cannot compile. |
 | `aura build --target name -o path file.au` | Build a native binary for another Linux machine. See [Building for Another Machine](#building-for-another-machine). |
@@ -8685,6 +8881,14 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - The nullable Aura types that cross are `Handle | None` and `cstr | None`. A C union uses an `extern "C" union` declaration. See [FFI](/manual/ffi).
 - A false C signature or a misbehaving native function is outside Aura's safety guarantees and may terminate or corrupt the process.
 
+### C Libraries
+
+- `aura build --lib` builds for the machine it runs on, without `--target` or `--debug`.
+- Exported functions take and return scalars, pointers to one scalar, and `str` as C text. Lists, dictionaries, classes and closures do not cross. [C Libraries](/manual/c-libraries)
+- Each call runs as a task on the library's worker threads and costs about 3 microseconds more than its work.
+- Two static Aura libraries cannot link into one program. Shared libraries can.
+- The runtime does not start again after `<name>_shutdown()`.
+
 ### Kernel code
 
 Machine assembly, hardware access and machine attributes require a
@@ -9016,6 +9220,7 @@ String and format-specification diagnostics are described under
 | `AU2095` | machine declaration | An attribute, signature, placement or body violates its contract. | Follow the declaration requirements in Freestanding Builds. |
 | `AU2096` | interrupt convention | The interrupt target differs or the entry is used as an ordinary function. | Use the matching hardware entry convention. |
 | `AU2097` | hardware operation | The selected target does not provide this mem operation. | Choose an operation provided on this target. |
+| `AU2098` | program cannot be built as a C library | `aura build --lib` found no `export "C" def`, found top-level statements, found two exports with one name, found an export named like one of the library's own functions (`<name>_init`, `<name>_shutdown`, `<name>_last_error`, `<name>_free`) or beginning with `aura_`, or was given a `--name` that is not a C identifier. | Export at least one function, move top-level statements into a function, and rename the clashing export or pass another `--name`. See [C Libraries](/manual/c-libraries). |
 | `AU2999` | general compile-time rejection | A rejection that has no narrower public category. | Follow the message. |
 
 **`AU2002` type mismatch.** List `map`, `filter`, and keyed `sort` require the
@@ -13270,7 +13475,9 @@ The rules for these declarations:
   an ordinary name everywhere else. See [Unions](#unions).
 
 To define a function that C code calls by name, see
-[Exported Functions](/manual/freestanding#exported-functions).
+[C Libraries](/manual/c-libraries) for a hosted build and
+[Exported Functions](/manual/freestanding#exported-functions) for a
+freestanding one.
 
 Raw pointer syntax and `...` variadics are reserved. The
 compiler rejects them with teaching diagnostics. Aura code cannot construct an
@@ -14446,8 +14653,11 @@ int64_t divide(int64_t a, int64_t b, int64_t *remainder);
 
 `export` is a word only before the string `"C"` at the start of a
 declaration. Anywhere else it is an ordinary name. The declaration needs no
-permission in `Aura.toml`. In a hosted build it is an ordinary function and
-the binary does not export it.
+permission in `Aura.toml`. In a hosted program it is an ordinary function
+and the binary does not export it. `aura build --lib` exports it from a
+hosted library, where it may also take and return `str`: see
+[C Libraries](/manual/c-libraries). A freestanding export that takes or
+returns `str` is refused with `AU2052`.
 
 An exported function is a root for code generation. The compiler follows
 calls from each root across module boundaries. A retained function, a
@@ -63893,6 +64103,163 @@ format a float. State that lives at an address you manage through `mem`
 is out of reach of `aura verify`. The
 [Freestanding Builds](/manual/freestanding) and
 [Memory Module](/manual/mem) pages have the exact rules.
+
+The last section of this chapter turns `export "C"` around once more:
+[a library that C and Python programs load](/book/ch18-02-a-library-for-other-languages).
+
+## Source: docs/book/ch18-02-a-library-for-other-languages.md
+
+# A Library for Other Languages
+
+The first section of this chapter called C from Aura. Often you want the
+opposite: a C program, or a Python script, already exists, and you want one
+piece of it written in Aura. Rewriting the whole program is rarely an
+option. What you need is a library that the existing code can load and call
+like any other C library. `aura build --lib` builds one.
+
+## Exporting a function
+
+We met `export "C"` in the last section, where it marked the entry points of
+a freestanding program. A hosted program uses the same marker. Let's write a
+small statistics library and save it as *stats.au*:
+
+```aura
+export "C" def mean(total: float64, count: int64) -> float64:
+    assert count > 0, "the mean of no values is undefined"
+    return total / (count as float64)
+
+export "C" def greet(name: str) -> str:
+    return f"Hello, {name}!"
+```
+
+Because this is a hosted build, the functions have the whole runtime behind
+them. `greet` takes and returns text, which a freestanding export cannot do.
+Now build it as a library instead of a program:
+
+```console
+$ aura build --lib -o libstats.so stats.au
+aura: built library `libstats.so` with header `libstats.h`
+```
+
+On macOS the file is *libstats.dylib*, and on Windows it is *stats.dll*. The
+extension you pass to `-o` decides what kind of library you get, and `.a` or
+`.lib` gives you a static one instead. There is no `main` here. A library
+does not run on its own, so the build would refuse any statement at the top
+level of the file: nothing would ever run it.
+
+## The header
+
+Next to the library, the build wrote *libstats.h*. Here is the part that
+matters:
+
+```c
+int stats_init(void);
+void stats_shutdown(void);
+const char *stats_last_error(void);
+void stats_free(char *text);
+
+double mean(double total, int64_t count);
+char *greet(const char *name);
+```
+
+The last two lines are our functions, with each Aura type turned into its C
+equivalent. `str` became `const char *` going in and `char *` coming out.
+The first four lines are functions every Aura library has, named after the
+library. We'll need two of them in a moment.
+
+## Calling it from C
+
+Here is a C program that uses the library:
+
+```c
+#include <stdio.h>
+#include "libstats.h"
+
+int main(void) {
+    printf("mean = %.2f\n", mean(10.0, 4));
+
+    char *greeting = greet("C");
+    printf("%s\n", greeting);
+    stats_free(greeting);
+
+    double nothing = mean(0.0, 0);
+    printf("mean of nothing = %.1f\n", nothing);
+    printf("%s\n", stats_last_error());
+
+    stats_shutdown();
+    return 0;
+}
+```
+
+```console
+$ cc main.c -I. -L. -lstats -Wl,-rpath,'$ORIGIN' -o main
+$ ./main
+mean = 2.50
+Hello, C!
+mean of nothing = 0.0
+error[AU4001]: the mean of no values is undefined
+...
+```
+
+Two things in that program deserve a closer look.
+
+The text `greet` returns was allocated by the Aura library, so the program
+gives it back with `stats_free` when it is done. Freeing it with C's `free`
+would be wrong on Windows, where the library and the program can use
+different allocators, so the library provides its own.
+
+The call `mean(0.0, 0)` breaks the assertion. In an Aura program that would
+stop the program with a trap. Stopping a C program that only asked a library
+for an average would be rude, so a library does something else: the call
+returns zero, and `stats_last_error` returns the diagnostic you would have
+seen. This is the same idea as C's `errno`. The message belongs to the thread
+that made the call, and the next call on that thread replaces it.
+
+## Calling it from Python
+
+Python can load the same library with `ctypes`, which ships with Python:
+
+```python
+import ctypes
+
+lib = ctypes.CDLL("./libstats.so")
+lib.mean.argtypes = [ctypes.c_double, ctypes.c_int64]
+lib.mean.restype = ctypes.c_double
+lib.greet.argtypes = [ctypes.c_char_p]
+lib.greet.restype = ctypes.c_void_p
+lib.stats_free.argtypes = [ctypes.c_void_p]
+
+print(lib.mean(10.0, 4))
+address = lib.greet("Python".encode())
+print(ctypes.string_at(address).decode())
+lib.stats_free(address)
+```
+
+`ctypes` knows nothing about the header, so each function's types are
+spelled out again. The result of `greet` is declared as an address rather
+than as text, because we need the address to free it.
+
+## What runs where
+
+An Aura library carries the runtime inside it, and the runtime starts the
+first time you call one of the library's functions. From then on it keeps
+its own worker threads, the same ones a program's tasks run on. Every call
+from C becomes one task on those workers, and the calling thread waits for
+it to finish. This is why `greet` can format text and why an exported
+function could start tasks of its own or read a file: as far as the Aura
+code can tell, it is running in a program like any other.
+
+The price is the trip to a worker thread and back, about three microseconds
+per call. That is nothing next to a function that parses a file, and a lot
+next to one that adds two numbers. Design the exports of a library around
+pieces of work, not single operations. When the program is finished with
+the library, `stats_shutdown` stops the workers. Call it before a program
+unloads the library.
+
+The full rules, including the other types that cross and how static
+libraries link, are in [C Libraries](/manual/c-libraries). The repository's
+*examples/c_library* directory has this library with a C program and a
+Python script that call every function.
 
 ## Source: docs/book/ch19-00-final-project.md
 
