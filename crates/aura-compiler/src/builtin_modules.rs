@@ -3620,6 +3620,242 @@ fn numbers_namespace() -> ModuleNamespace {
     )
 }
 
+fn sqlite_namespace() -> ModuleNamespace {
+    let int64 = || type_ref("int64", Vec::new());
+    let float64 = || type_ref("float64", Vec::new());
+    let text = || type_ref("str", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let unit = || type_ref("None", Vec::new());
+    let duration = || type_ref("Duration", Vec::new());
+    let int_list = || type_ref("list", vec![int64()]);
+    let float_list = || type_ref("list", vec![float64()]);
+    let string_list = || type_ref("list", vec![text()]);
+    let blob_list = || type_ref("list", vec![bytes_type_ref()]);
+    let tuple = |elements: Vec<TypeRef>| TypeRef::tuple(elements, false, builtin_span());
+    let unit_ret = || tuple(vec![int64(), int64(), int64(), text()]);
+    let int_ret = || tuple(vec![int64(), int64(), int64(), int64(), text()]);
+    let names_ret = || tuple(vec![int64(), int64(), int64(), string_list(), text()]);
+    let rows_ret = || {
+        tuple(vec![
+            int64(),
+            int64(),
+            int64(),
+            text(),
+            int64(),
+            int_list(),
+            int_list(),
+            float_list(),
+            string_list(),
+            blob_list(),
+        ])
+    };
+    let packed_params = || {
+        vec![
+            borrow_param("tags", int_list()),
+            borrow_param("ints", int_list()),
+            borrow_param("floats", float_list()),
+            borrow_param("texts", string_list()),
+            borrow_param("blobs", blob_list()),
+        ]
+    };
+    let named_packed_params = || {
+        let mut params = vec![borrow_param("names", string_list())];
+        params.extend(packed_params());
+        params
+    };
+    let fn_def =
+        |name: &str, params: Vec<Param>, ret: TypeRef| function_info("sqlite", name, params, ret);
+    let with_prefix = |mut prefix: Vec<Param>, rest: Vec<Param>| {
+        prefix.extend(rest);
+        prefix
+    };
+    function_only_namespace(
+        "sqlite",
+        vec![
+            fn_def("__aura_version", vec![value_param("kind", int64())], text()),
+            fn_def(
+                "__aura_open",
+                vec![borrow_param("path", text()), value_param("mode", int64())],
+                int_ret(),
+            ),
+            fn_def("__aura_close", vec![value_param("conn", int64())], unit()),
+            fn_def(
+                "__aura_is_closed",
+                vec![value_param("conn", int64())],
+                boolean(),
+            ),
+            fn_def(
+                "__aura_busy_timeout",
+                vec![
+                    value_param("conn", int64()),
+                    value_param("timeout", duration()),
+                ],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_last_insert_rowid",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_changes",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_in_transaction",
+                vec![value_param("conn", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_execute",
+                with_prefix(
+                    vec![
+                        value_param("conn", int64()),
+                        value_param("tx", int64()),
+                        borrow_param("sql", text()),
+                    ],
+                    packed_params(),
+                ),
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_execute_named",
+                with_prefix(
+                    vec![
+                        value_param("conn", int64()),
+                        value_param("tx", int64()),
+                        borrow_param("sql", text()),
+                    ],
+                    named_packed_params(),
+                ),
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_execute_batch",
+                vec![
+                    value_param("conn", int64()),
+                    value_param("tx", int64()),
+                    borrow_param("sql", text()),
+                ],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_prepare",
+                vec![
+                    value_param("conn", int64()),
+                    value_param("tx", int64()),
+                    borrow_param("sql", text()),
+                ],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_close",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                unit(),
+            ),
+            fn_def(
+                "__aura_stmt_column_count",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_column_names",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                names_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_parameter_count",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_bind",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    packed_params(),
+                ),
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_bind_named",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    named_packed_params(),
+                ),
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_reset",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_step",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                rows_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_execute",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    packed_params(),
+                ),
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_execute_named",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    named_packed_params(),
+                ),
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_query",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    packed_params(),
+                ),
+                rows_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_query_named",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    named_packed_params(),
+                ),
+                rows_ret(),
+            ),
+            fn_def(
+                "__aura_tx_begin",
+                vec![value_param("conn", int64()), value_param("mode", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_tx_commit",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_tx_rollback",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_tx_finish_drop",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                unit(),
+            ),
+            fn_def(
+                "__aura_tx_is_active",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                boolean(),
+            ),
+        ],
+    )
+}
+
 fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
     match name {
         "build" => Some(build::namespace()),
@@ -3652,6 +3888,7 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "collections" => Some(collections_namespace()),
         "toml" => Some(serialization_namespace(name)),
         "log" | "metrics" | "trace" => Some(telemetry_namespace(name)),
+        "sqlite" => Some(sqlite_namespace()),
         _ => None,
     }
 }
@@ -3678,6 +3915,7 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "numbers",
     "collections",
     "sync",
+    "sqlite",
 ];
 
 fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
@@ -3820,6 +4058,7 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "log"
             | "metrics"
             | "trace"
+            | "sqlite"
     )
 }
 
@@ -3866,6 +4105,7 @@ pub(crate) fn builtin_registry_for_imports(
         "numbers",
         "collections",
         "sync",
+        "sqlite",
     ]
     .into_iter()
     .chain(imports_build.then_some("build"))

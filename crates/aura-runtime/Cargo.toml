@@ -39,6 +39,7 @@ url = "2"
 webpki-roots = "1"
 zune-jpeg = "0.5"
 libm = { version = "0.2", default-features = false }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.1"

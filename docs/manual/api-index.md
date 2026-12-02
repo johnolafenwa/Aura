@@ -836,6 +836,12 @@ Each builtin enum and its variants, with payload fields.
 | `process.Error` | `NoCommand`, `TimedOut`, `Cancelled`, `Io(error: own io.Error)`, `Spawn(message: own str)`, `Other(message: own str)` |
 | `process.SupervisorEvent` | `Exited(name: own str, status: own process.ExitStatus, restart_count: own int32)`, `Restarted(name: own str, status: own process.ExitStatus, restart_count: own int32)`, `Failed(name: own str, error: own process.Error, restart_count: own int32)` |
 | `process.SupervisorWait` | `Event(event: own process.SupervisorEvent)`, `TimedOut`, `Cancelled` |
+| `sqlite.Value` | `Null`, `Int(int64)`, `Float(float64)`, `Text(str)`, `Blob(list[uint8])` |
+| `sqlite.Error` | `Sqlite(code: int64, extended_code: int64, message: str)`, `Constraint(code: int64, extended_code: int64, message: str)`, `Busy(code: int64, extended_code: int64, message: str)`, `TypeMismatch(column: str, expected: str, found: str)`, `InvalidArgument(message: str)`, `Closed` |
+
+## SQLite
+
+`sqlite.open`, `sqlite.open_read_only`, `sqlite.open_memory`, `sqlite.version`, `sqlite.error_code`, `sqlite.extended_error_code`, and `sqlite.error_message` provide bundled SQLite access through `sqlite.Connection`, `sqlite.Statement`, `sqlite.Transaction`, and `sqlite.Row`. [SQLite Module](/manual/sqlite)
 
 Design records: [ADR-0019](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0019-duration-conversion-and-timer-policy.md)
 for Duration conversion,

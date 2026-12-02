@@ -7,6 +7,14 @@ in this file.
 
 ## Unreleased
 
+- Standard library: added the builtin `sqlite` module with bundled SQLite,
+  file and in-memory connections (`sqlite.open`, `sqlite.open_read_only`,
+  `sqlite.open_memory`), `sqlite.Value`, typed `sqlite.Error` carrying primary
+  and extended SQLite error codes, prepared statements with positional and named
+  parameters, typed row reads, dictionary and fixed-arity tuple helpers, and
+  `with`-scoped transactions that automatically roll back on exit without
+  commit.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.

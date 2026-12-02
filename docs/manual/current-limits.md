@@ -357,3 +357,10 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - [ADR-0032: Guarded lightweight-task stacks](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0032-guarded-lightweight-task-stacks.md)
 - [ADR-0033: Structural Transfer and task-result consumption](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0033-structural-transfer-and-task-results.md)
 - [ADR-0038: Place-based loans and views](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0038-place-based-loans-and-views.md)
+- [ADR-0190: SQLite module](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0190-sqlite-module.md)
+
+### SQLite
+
+- The `sqlite` module embeds SQLite statically and does not implement nested savepoints, user-defined SQL functions, collations, virtual tables, loadable extensions, incremental BLOB I/O, or connection pools.
+- Foreign key checks follow SQLite's default and require `PRAGMA foreign_keys = ON` per connection.
+- Text and blob column reads are capped at Aura's 64 MiB string and byte limits. [SQLite Module](/manual/sqlite)

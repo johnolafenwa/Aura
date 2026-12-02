@@ -4885,3 +4885,10 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 ## Blocked
 
 - None currently.
+
+## Builtin `sqlite` Module (Completed)
+
+- Target and scope: add bundled SQLite support via the builtin `sqlite` module across `aura-runtime`, `aura-compiler`, the CLI, the language server, examples, and the manual.
+- Material work completed: added `rusqlite` (`0.43.0`, `bundled`, MIT) in `aura-runtime`, implemented `sqlite_host.rs` and `std/sqlite.au` (`Connection`, `Statement`, `Transaction`, `Row`, `Value`, `Error`, positional and named parameter binding, scoped `with` auto-rollback, and typed SQLite error codes), added unit/fixture/CLI/LSP tests, added `examples/sqlite/tasks_db.au`, and documented the module in `docs/manual/sqlite.md`, ADR-0190, and `architecture_docs/55-sqlite-design-checkpoint.md`.
+- Verification: `aura-runtime` sqlite (8/8) and `host_builtin` (32/32) tests, `aura-compiler` `builtin_modules` + `builtin_sources` (55/55), `sema` (597/597), fixtures (`check-pass`, `check-fail`, `run-pass`), `aura` `stdlib_sqlite` MIR and direct backend tests (2/2), `x86_64-unknown-linux-musl` check, LSP suite (190/190), `check:format`, `check:clippy`, `check:audit`, `check:doc-examples` (1,231/1,231), `check:native-binaries`, `check-aura-libraries.py`, `test:docs-site`, `docs:build`, and `check:hygiene` all pass.
+- Remaining work and blockers: none.

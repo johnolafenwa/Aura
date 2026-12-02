@@ -1,0 +1,41 @@
+import sqlite
+
+
+def check_surface() -> Result[None, sqlite.Error]:
+    with db = try sqlite.open_memory():
+        try db.busy_timeout(500ms)
+        try db.execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")
+        changed = try db.execute(
+            "INSERT INTO items (name) VALUES (?)",
+            [sqlite.Value.Text("alpha")],
+        )
+        _ = changed
+        _ = try db.last_insert_rowid()
+        _ = try db.changes()
+        _ = try db.in_transaction()
+        with stmt = try db.prepare("SELECT id, name FROM items WHERE name = :name"):
+            _ = try stmt.column_count()
+            _ = try stmt.column_names()
+            _ = try stmt.parameter_count()
+            rows = try stmt.query_named({":name": sqlite.Value.Text("alpha")})
+            for row in rows:
+                _ = try row.get_int(0)
+                _ = try row.get_str_by_name("name")
+                _ = row.to_dict()
+                _ = try row.as_tuple2()
+        with tx = try db.transaction():
+            _ = tx.is_active()
+            try tx.execute("INSERT INTO items (name) VALUES (?)", [sqlite.Value.Text("beta")])
+            try tx.commit()
+    return Result.Ok(None)
+
+
+def main():
+    _ = sqlite.version()
+    match check_surface():
+        case Result.Ok(_):
+            print("ok")
+        case Result.Err(error):
+            _ = sqlite.error_code(error)
+            _ = sqlite.extended_error_code(error)
+            print(sqlite.error_message(error))

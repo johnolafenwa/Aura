@@ -2563,3 +2563,123 @@ fn build_configuration_distinguishes_target_profile_and_feature_values() {
     let _ = std::panic::catch_unwind(|| with_build_config(base, || panic!("unwind test")));
     assert_eq!(current_build_config(), before);
 }
+
+#[test]
+fn sqlite_namespace_exports_types_and_hides_internal_host_helpers() {
+    let host = builtin_module_namespace(&["sqlite".to_string()])
+        .expect("sqlite should be a builtin module");
+    assert!(host.functions.contains_key("__aura_open"));
+    assert!(host_builtin_metadata("sqlite::__aura_open").is_some());
+    assert!(host_builtin_metadata("sqlite::__aura_tx_begin").is_some());
+
+    let merged = crate::builtin_sources::importable_builtin_namespace(&["sqlite".to_string()])
+        .expect("sqlite should be importable");
+    for name in [
+        "open",
+        "open_read_only",
+        "open_memory",
+        "version",
+        "error_code",
+        "extended_error_code",
+        "error_message",
+    ] {
+        assert!(
+            merged.functions.contains_key(name),
+            "missing public function `sqlite.{name}`"
+        );
+    }
+    for name in ["Connection", "Statement", "Transaction", "Row"] {
+        assert!(
+            merged.classes.contains_key(name),
+            "missing public class `sqlite.{name}`"
+        );
+    }
+    for name in ["Value", "Error"] {
+        assert!(
+            merged.enums.contains_key(name),
+            "missing public enum `sqlite.{name}`"
+        );
+    }
+    assert!(
+        merged
+            .functions
+            .keys()
+            .all(|name| !name.starts_with("__aura_")),
+        "internal `__aura_*` helpers must stay hidden from user imports"
+    );
+}
+
+#[test]
+fn sqlite_rejects_invalid_argument_types_and_runs_error_paths() {
+    let err = crate::check_source("import sqlite\ndef main():\n    _ = sqlite.open(123)\n")
+        .expect_err("sqlite.open(123) must fail type checking");
+    assert!(
+        err.message.contains("str") && err.message.contains("int64"),
+        "unexpected diagnostic: {}",
+        err.message
+    );
+
+    let output = crate::run_source(
+        r#"import sqlite
+
+def probe() -> Result[None, sqlite.Error]:
+    with db = try sqlite.open_memory():
+        try db.execute_batch("CREATE TABLE t (a INTEGER, b REAL, c TEXT, d BLOB);")
+        _ = try db.execute(
+            "INSERT INTO t (a, b, c, d) VALUES (?, ?, ?, ?)",
+            [sqlite.Value.Int(7), sqlite.Value.Float(2.5), sqlite.Value.Text("hi"), sqlite.Value.Blob(b"ab")],
+        )
+        row_opt = try db.query_row("SELECT a, b, c, d FROM t", [])
+        match own row_opt:
+            case sqlite.Row as row:
+                print(row.len())
+                print(row.column_name(0))
+                print(row.column_name(9))
+                print(row.column_index("c"))
+                print(row.column_index("missing"))
+                print(try row.is_null(0))
+                print(try row.is_null_by_name("d"))
+                print(try row.get_int_by_name("a"))
+                print(try row.get_float_by_name("b"))
+                print(try row.get_str_by_name("c"))
+                bytes_val = try row.get_bytes_by_name("d")
+                print(bytes_val.len())
+                _ = try row.as_tuple4()
+                match row.get_str(0):
+                    case Result.Err(sqlite.Error.TypeMismatch(col, expected, found)):
+                        print(f"mismatch:{col}:{expected}:{found}")
+                    case _:
+                        print("unexpected")
+                match row.get(9):
+                    case Result.Err(sqlite.Error.InvalidArgument(_)):
+                        print("oob")
+                    case _:
+                        print("unexpected")
+                match row.as_tuple2():
+                    case Result.Err(sqlite.Error.InvalidArgument(_)):
+                        print("arity")
+                    case _:
+                        print("unexpected")
+            case None:
+                print("none")
+        with tx = try db.transaction():
+            _ = try tx.execute("INSERT INTO t (a, b, c, d) VALUES (?, ?, ?, ?)", [sqlite.Value.Int(8), sqlite.Value.Null, sqlite.Value.Null, sqlite.Value.Null])
+            try tx.rollback()
+        rows = try db.query("SELECT a FROM t", [])
+        print(rows.len())
+    return Result.Ok(None)
+
+def main():
+    match probe():
+        case Result.Ok(_):
+            print("ok")
+        case Result.Err(e):
+            print(f"err:{e}")
+"#,
+    )
+    .expect("sqlite probe should run");
+    assert_eq!(
+        output.stdout,
+        "4\na\nNone\n2\nNone\nfalse\nfalse\n7\n2.5\nhi\n2\nmismatch:a:Text:Int\noob\narity\n1\nok\n"
+    );
+}

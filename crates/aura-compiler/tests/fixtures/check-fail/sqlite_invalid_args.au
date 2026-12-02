@@ -1,0 +1,5 @@
+import sqlite
+
+
+def main():
+    _ = sqlite.open(123)
