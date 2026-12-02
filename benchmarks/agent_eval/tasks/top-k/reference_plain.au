@@ -1,0 +1,7 @@
+def top_k(values: list[int64], k: int64) -> list[int64]:
+    count = min(len(values), max(0, k))
+    ordered = sorted(values)
+    mut out: list[int64] = []
+    for i in range(count):
+        out.append(ordered[len(ordered) - 1 - i])
+    return out

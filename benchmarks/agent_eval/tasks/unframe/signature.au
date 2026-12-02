@@ -1,0 +1,2 @@
+def unframe(text: str) -> str:
+    pass

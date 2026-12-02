@@ -1,0 +1,2 @@
+def renew_lease(expires: int64, now: int64, duration: int64) -> int64:
+    pass

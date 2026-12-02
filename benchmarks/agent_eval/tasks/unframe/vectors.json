@@ -1,0 +1,170 @@
+[
+  {
+    "input": [
+      ""
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "x"
+    ],
+    "expected": "x"
+  },
+  {
+    "input": [
+      "()"
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "[]"
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "{}"
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "("
+    ],
+    "expected": "("
+  },
+  {
+    "input": [
+      ")"
+    ],
+    "expected": ")"
+  },
+  {
+    "input": [
+      "(]"
+    ],
+    "expected": "(]"
+  },
+  {
+    "input": [
+      "[}"
+    ],
+    "expected": "[}"
+  },
+  {
+    "input": [
+      "{)"
+    ],
+    "expected": "{)"
+  },
+  {
+    "input": [
+      "(x)"
+    ],
+    "expected": "x"
+  },
+  {
+    "input": [
+      "[x]"
+    ],
+    "expected": "x"
+  },
+  {
+    "input": [
+      "{x}"
+    ],
+    "expected": "x"
+  },
+  {
+    "input": [
+      "<x>"
+    ],
+    "expected": "<x>"
+  },
+  {
+    "input": [
+      "((x))"
+    ],
+    "expected": "(x)"
+  },
+  {
+    "input": [
+      "([{])"
+    ],
+    "expected": "[{]"
+  },
+  {
+    "input": [
+      "(])"
+    ],
+    "expected": "]"
+  },
+  {
+    "input": [
+      "[é😀]"
+    ],
+    "expected": "é😀"
+  },
+  {
+    "input": [
+      "[😀"
+    ],
+    "expected": "[😀"
+  },
+  {
+    "input": [
+      " ()"
+    ],
+    "expected": " ()"
+  },
+  {
+    "input": [
+      "[] "
+    ],
+    "expected": "[] "
+  },
+  {
+    "input": [
+      "(  )"
+    ],
+    "expected": "  "
+  },
+  {
+    "input": [
+      "{\n}"
+    ],
+    "expected": "\n"
+  },
+  {
+    "input": [
+      "x[y]"
+    ],
+    "expected": "x[y]"
+  },
+  {
+    "input": [
+      "[x]y"
+    ],
+    "expected": "[x]y"
+  },
+  {
+    "input": [
+      "[x]\n"
+    ],
+    "expected": "[x]\n"
+  },
+  {
+    "input": [
+      "({x})"
+    ],
+    "expected": "{x}"
+  },
+  {
+    "input": [
+      "〈x〉"
+    ],
+    "expected": "〈x〉"
+  }
+]

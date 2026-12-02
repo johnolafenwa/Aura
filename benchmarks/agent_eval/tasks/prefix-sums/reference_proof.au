@@ -1,0 +1,20 @@
+def prefix_sums(values: list[int64]) -> list[int64]:
+    requires len(values) <= 64
+    requires forall(x in values, -1000 <= x and x <= 1000)
+    ensures len(result) == len(values)
+    ensures forall(total in result, -64000 <= total and total <= 64000)
+    ensures len(result) == 0 or result[0] == values[0]
+    ensures len(result) < 2 or result[len(result) - 1] - result[len(result) - 2] == values[len(result) - 1]
+    mut total = 0
+    mut out: list[int64] = []
+    for i in range(len(values)):
+        invariant len(out) == i
+        invariant -1000 * i <= total and total <= 1000 * i
+        invariant i == 0 or out[i - 1] == total
+        invariant i != 0 or total == 0
+        invariant i == 0 or out[0] == values[0]
+        invariant forall(sum in out, -64000 <= sum and sum <= 64000)
+        invariant i < 2 or out[i - 1] - out[i - 2] == values[i - 1]
+        total += values[i]
+        out.append(total)
+    return out

@@ -1,0 +1,7 @@
+{
+  "function": "csv_split_two",
+  "parameters": [
+    "str"
+  ],
+  "result": "list[str]"
+}

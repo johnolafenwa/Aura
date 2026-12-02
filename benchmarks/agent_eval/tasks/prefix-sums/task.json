@@ -1,0 +1,7 @@
+{
+  "function": "prefix_sums",
+  "parameters": [
+    "list[int64]"
+  ],
+  "result": "list[int64]"
+}

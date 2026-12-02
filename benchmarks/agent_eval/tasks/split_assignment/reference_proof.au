@@ -1,0 +1,11 @@
+def split_assignment(text: str) -> list[str]:
+    ensures len(result) == 0 or len(result) == 2
+    ensures len(result) != 2 or len(result[0]) > 0
+    ensures len(result) != 2 or result[0] + "=" + result[1] == text
+    parts = text.split_once("=")
+    if parts is None:
+        return []
+    left, right = parts
+    if left == "":
+        return []
+    return [left, right]

@@ -1,0 +1,12 @@
+def merge_sorted(left: list[int64], right: list[int64]) -> list[int64]:
+    mut out: list[int64] = []
+    mut i = 0
+    mut j = 0
+    while i < len(left) or j < len(right):
+        if j == len(right) or (i < len(left) and left[i] <= right[j]):
+            out.append(left[i])
+            i += 1
+        else:
+            out.append(right[j])
+            j += 1
+    return out
