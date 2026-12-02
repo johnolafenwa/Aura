@@ -1,0 +1,34 @@
+import fs as @prefix@fs
+import sys as @prefix@sys
+import time as @prefix@time
+
+def @prefix@measure(
+    run_batch: def(int64, int64) -> int64,
+    report_path: str,
+    initial_seed: int64,
+) -> int32:
+    mut seed = initial_seed
+    mut iterations: int64 = 1
+    while true:
+        started = @prefix@time.monotonic()
+        seed = run_batch(iterations, seed)
+        elapsed = @prefix@time.monotonic() - started
+        if elapsed >= 10ms or iterations >= @max_iterations@:
+            break
+        iterations *= 2
+
+    for _ in range(3):
+        seed = run_batch(iterations, seed)
+
+    mut report = f"{iterations}"
+    for _ in range(@samples@):
+        started = @prefix@time.monotonic()
+        seed = run_batch(iterations, seed)
+        elapsed = @prefix@time.monotonic() - started
+        report = report + f" {elapsed.to_ms()}"
+
+    match @prefix@fs.write_string(report_path, report + f" {seed}"):
+        case Result.Ok(_):
+            return 0
+        case Result.Err(_):
+            return 1

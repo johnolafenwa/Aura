@@ -4,8 +4,9 @@ This directory holds runnable Aura programs, grouped by topic. They serve as
 quick references and as a companion to the chapters of the book in
 `docs/book/`.
 
-Every table lists the file, what it shows, and what it prints. Run any example
-from the repository root with `cargo run -p aura -- run <path>`. See
+Every table lists the file, what it shows, and what it prints. Run example
+programs from the repository root with `cargo run -p aura -- run <path>`.
+The [tooling examples](#tooling) list their own commands. See
 [Run Examples](#run-examples) for the full command list. Building `aura`
 from source needs LLVM 22. Run `scripts/install-llvm.sh` first, as
 CONTRIBUTING.md describes.
@@ -50,6 +51,12 @@ schema-versioned output and filtering after registration.
 
 `basics/hello_world.au` prints a single line. It is the baseline for
 executable size.
+
+### `tooling/`
+
+Run `tooling/benchmarks.au` with
+`aura bench examples/tooling/benchmarks.au`. It measures a small checksum and
+reports timing per invocation.
 
 ### `collections/`
 

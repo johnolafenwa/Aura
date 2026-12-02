@@ -1,0 +1,5 @@
+def bench_checksum(seed: int64) -> int64:
+    mut state = seed
+    for step in range(64):
+        state = ((state * 31) + step) % 1000003
+    return state

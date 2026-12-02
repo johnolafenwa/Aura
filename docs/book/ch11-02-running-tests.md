@@ -260,6 +260,23 @@ limit with `--timeout-ms` for slow integration tests that talk to real files or
 processes, rather than splitting them up to fit. Delete `tests/slow_test.au`
 now; we don't want a test that can never pass.
 
+## Measuring a change
+
+When a test passes, we can still ask how much time our implementation takes.
+Suppose you have a checksum routine and want to compare two versions. Run a
+benchmark from the repository root and save its measurements:
+
+```bash
+aura bench examples/tooling/benchmarks.au --save reference
+```
+
+The example passes an integer into the checksum and feeds the result into
+the next call. That gives the compiled program work with an observable
+result. After you change the routine, run the command with
+`--compare reference` to see how much the median time moved. The
+[benchmarking reference](/manual/cli-and-tooling#benchmarking) explains the
+function signatures and how to fail a run on a regression.
+
 ## Mistakes in a test's shape
 
 The runner is strict about what counts as a test, and tells you when a function

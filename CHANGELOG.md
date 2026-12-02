@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- Added `aura bench` for native release benchmarks, with adaptive sampling,
+  JSON output, and named baselines with a regression threshold.
 - The HTTP client supports HTTP and HTTPS proxies, opt-in cookie jars,
   ordered repeated response fields, and streamed file and generator uploads.
 
