@@ -26,8 +26,9 @@ pub(crate) fn visit(site: &Site<'_>, edits: &mut Edits<'_>) {
             ExprKind::Unary {
                 op: UnaryOp::Not, ..
             } => {
-                if let Some(mut range) = edits.token(expr.span)
-                    && edits.text(range.clone()) == "not"
+                if let Some(mut range) = edits
+                    .token(expr.span)
+                    .filter(|range| edits.text(range.clone()) == "not")
                 {
                     range.end += edits.source()[range.end..]
                         .bytes()
@@ -46,7 +47,7 @@ pub(crate) fn visit(site: &Site<'_>, edits: &mut Edits<'_>) {
 mod tests {
     use std::path::Path;
 
-    use crate::{Mutant, Selection, generate};
+    use crate::{generate, Mutant, Selection};
 
     fn boolean_mutants(source: &str) -> Vec<Mutant> {
         generate(
@@ -106,11 +107,9 @@ mod tests {
             "    return false\r\n",
         );
         let mutants = boolean_mutants(source);
-        assert!(
-            mutants
-                .iter()
-                .all(|mutant| [6, 8, 9, 10].contains(&mutant.line))
-        );
+        assert!(mutants
+            .iter()
+            .all(|mutant| [6, 8, 9, 10].contains(&mutant.line)));
         for (line, pattern, condition) in [
             (6, "while x:", "x"),
             (8, "if y and not x:", "y and not x"),
