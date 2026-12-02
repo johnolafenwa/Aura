@@ -188,7 +188,7 @@ impl ThreadBlocks {
         let list = &self.lists[class];
         let head = list.head.get();
         if head.is_null() {
-            return self.refill(class);
+            return self.cut_or_refill(class);
         }
         // SAFETY: a free block on the list is ours until it leaves it.
         list.head.set(unsafe { (*head).next });
@@ -198,6 +198,25 @@ impl ThreadBlocks {
             list.mark.set(ptr::null_mut());
         }
         head.cast()
+    }
+
+    /// [`Self::refill`], with its commonest case made inline: while no
+    /// shared batch of `class` waits and the chunk has room, as for a
+    /// program that builds values and frees none yet, the block is cut
+    /// here, as `refill` would cut it, with no call.
+    #[inline(always)]
+    fn cut_or_refill(&self, class: usize) -> *mut u8 {
+        if SHARED[class].head.load(Ordering::Relaxed).is_null() {
+            let size = class_size(class);
+            let cut = self.cut.get();
+            if (self.end.get() as usize) - (cut as usize) >= size {
+                // SAFETY: at least `size` bytes remain before the end of
+                // the chunk.
+                self.cut.set(unsafe { cut.add(size) });
+                return cut;
+            }
+        }
+        self.refill(class)
     }
 
     /// A block of `class` for a thread whose list of it is empty: the first

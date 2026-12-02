@@ -429,3 +429,46 @@ fn a_block_freed_inline_goes_where_dealloc_puts_it() {
     .join()
     .unwrap();
 }
+
+#[test]
+fn an_empty_list_cuts_its_block_from_the_chunk_unless_a_shared_batch_waits() {
+    const ROOM: usize = 8 * 48;
+    // Leaked, so a block of it that reaches a shared list stays valid.
+    let chunk: &'static mut [u8] = Box::leak(vec![0u8; ROOM + STEP].into_boxed_slice());
+    let start = chunk.as_mut_ptr().wrapping_add(chunk.as_ptr().align_offset(STEP));
+    let blocks = std::mem::ManuallyDrop::new(ThreadBlocks {
+        lists: [const {
+            BlockList {
+                head: Cell::new(ptr::null_mut()),
+                len: Cell::new(0),
+                mark: Cell::new(ptr::null_mut()),
+            }
+        }; CLASSES],
+        cut: Cell::new(start),
+        end: Cell::new(start.wrapping_add(ROOM)),
+    });
+    let class = class_of(Layout::from_size_align(48, 8).unwrap()).unwrap();
+    let mut cut = 0;
+    let mut taken = Vec::new();
+    while cut < ROOM {
+        let block = blocks.pop(class);
+        if block == start.wrapping_add(cut) {
+            cut += class_size(class);
+            assert_eq!(blocks.cut.get(), start.wrapping_add(cut));
+        } else {
+            // A batch another test's thread shared first: taken before
+            // anything is cut, as `refill` takes it.
+            assert_eq!(blocks.cut.get(), start.wrapping_add(cut));
+            taken.push(block as usize);
+            // The batch's rest is on the test's list now.
+            while !blocks.lists[class].head.get().is_null() {
+                taken.push(blocks.pop(class) as usize);
+            }
+        }
+    }
+    assert_eq!(blocks.cut.get(), blocks.end.get());
+    for block in taken {
+        // SAFETY: each block came off a shared list and is free.
+        unsafe { share_batch(class, block as *mut FreeBlock, block as *mut FreeBlock, 1) };
+    }
+}
