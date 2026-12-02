@@ -221,7 +221,11 @@ pub const MODULE_BODY: &str = "<module>";
 /// report it: without the values of the names the checker made up.
 pub(super) fn copy_status(status: Status) -> Status {
     match status {
-        Status::Failed { counterexample } => Status::Failed {
+        Status::Failed {
+            counterexample,
+            path,
+        } => Status::Failed {
+            path,
             counterexample: counterexample
                 .into_iter()
                 .filter(|(name, _)| !name.starts_with("__aura_"))

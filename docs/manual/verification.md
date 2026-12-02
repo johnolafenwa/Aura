@@ -328,12 +328,60 @@ add       runtime-checked  0 of 1
 later     trusted          not checked  (trusted: reads the host clock)
 stub      runtime-checked  0 of 1
 main      proved           1 of 1
+open checks (`aura verify --explain <id>` tells more):
+  AV3d7d1d6e0239  line 8  overflow in `add`: strengthen-requires
+  AV1f0c2e9a5b47  line 15  todo in `stub`: write-body
 proved share: 2 of 5 functions proved (40%)
 ```
+
+Each check that is not proved is listed under the table with its id, its
+line, its kind, and the [fix category](#explaining-a-check) that most likely
+closes it.
 
 A package run ends with the counts of the whole package and its proved
 share, as in `functions: 3 proved, 1 runtime-checked, 0 trusted, 0 failed;
 3 of 4 functions proved (75%)`.
+
+### Explaining a Check
+
+Every check has an id, such as `AV47822d74045b`. It is made from the
+function, the kind and message of the check, and which of the function's
+checks of that kind and message it is, so it stays the same when lines
+above the check move. `aura verify --explain <id>` prints what is known of
+one check:
+
+```text
+AV47822d74045b: ensures in `step` at step.au:2:13
+  ensures result >= 0
+  `ensures` clause `result >= 0`
+status: failed
+counterexample:
+  x = -1
+path to the failure:
+  line 3: false  if x > 10:
+fix (strengthen-requires): add a `requires` that rules out the counterexample's inputs, or fix the code if those inputs are valid
+```
+
+The path lists each branch the failing run reaches, once per line, and
+whether its condition held. The fix category is read off the kind of the
+check and the values its goal depends on. It is a guide, not a proof that
+the change is enough:
+
+| Category | When | What to try |
+| --- | --- | --- |
+| `strengthen-requires` | The inputs of the counterexample reach the failure. | Add a `requires` that rules them out, or fix the code. |
+| `add-loop-invariant` | The check reads a value a loop changes, or is a loop `invariant` or `decreases`. | State what the loop keeps true in an `invariant`. |
+| `strengthen-callee-ensures` | The check reads what a call returns or writes. JSON names the `callee`. | Strengthen the callee's `ensures`. |
+| `establish-callee-requires` | A callee's `requires` is not met at a call. | Establish it before the call, or require it of the callers. |
+| `fix-contract` | The `requires` clauses and invariants can never hold together. | Fix the clauses that contradict each other. |
+| `not-modeled` | The check depends on a step the verifier does not model. | Restate the code, keep the runtime check, or mark the function `@trusted`. |
+| `split-or-narrow` | The solver did not decide within its limit. | Add an `assert` that splits the case or a `requires` that narrows it. |
+| `write-body` | The function is a `todo` stub. | Write the body. |
+
+With `--format json`, `--explain` prints `{"schema_version": 2, "path": ...,
+"obligation": ...}` with the check's entry from the report. An id that no
+check has exits with status 2. In a package run `--explain` searches every
+module.
 
 ### Trusted Functions
 
@@ -474,11 +522,12 @@ not calls, so they change nothing at run time.
 | `--timeout <ms>` | The time limit for each check. The default is 10000. |
 | `--function <name>` | Verify only the functions whose name contains `name`. |
 | `--deny <class>` | Make a package run fail on checks that are `not-modeled`, `undecided`, or `all` of both. See [Verifying a Package](#verifying-a-package). |
-| `--report` | Print each function's [status](#function-statuses) and the proved share before the summary. |
+| `--report` | Print each function's [status](#function-statuses), the ids of the open checks, and the proved share before the summary. |
+| `--explain <id>` | Print what is known of one check: its status, counterexample, the path a failing run takes, and a fix. See [Explaining a Check](#explaining-a-check). |
 | `--cross-check` | Ask a second solver about every check the first one proves. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
 | `--cross-solver <path>` | The second solver of a cross-check. It turns on `--cross-check`. |
 | `--no-cache` | Solve every check again, without the proof cache. |
-| `--format json` | Print the report as JSON: one entry for each check, with its kind, function, line, column, message, and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
+| `--format json` | Print the report as JSON, `schema_version` 2: one entry for each check, with its stable `id`, kind, function, line, column, message, the `path` a failing run takes (each branch's `line` and whether it was `taken`), its `fix` (`category`, `hint`, and the `callee` for `strengthen-callee-ensures`, or `null` when proved), and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`; the `detail` of a failed check is its counterexample, each input with its `name`, its `text` as the diagnostic prints it, its `type` (`int`, `bool`, `float`, or `other`), and its `value` typed as JSON, with an integer beyond 64 bits as a string), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
 
 ### Proof Cache
 
@@ -499,7 +548,18 @@ again.
 
 ### Time Limits
 
-`--timeout` limits each check. With Z3, a check first gets one second in
+`--timeout` limits each check. With Z3 the limit is counted in Z3's
+resource units, not in time: each millisecond of `--timeout` is 4,000
+units, Z3's `:rlimit`. A unit is a step of the solver's own work, so a
+check gets the same answer on a fast machine and a slow one, and on a
+loaded one. Z3 also runs with fixed random seeds (`smt.random_seed` and
+`sat.random_seed` are 0), so two runs of the same program on two machines
+with the same Z3 version give the same report. A wall-clock limit of six
+times `--timeout` stays as a backstop. The proof cache key holds the units
+per millisecond, so a change to it solves every check again. cvc5 keeps the
+wall-clock limit.
+
+With Z3, a check first gets one second's worth of units in
 the solver process that holds the function's facts. Z3 gives up on some
 checks there that it decides at once as a problem of their own. So a check
 still open after that second is asked again in two fresh solver
@@ -508,7 +568,7 @@ with the full limit. The first answer that decides the check wins, and the
 other process stops.
 
 A watchdog guards every answer. A solver that has not answered a little
-over two seconds past the limit is stopped, the check is reported as
+over two seconds past its wall-clock limit is stopped, the check is reported as
 undecided (`AU5102`), and the next check starts a fresh solver. Z3 does
 not always keep to its own limit on string queries, and the watchdog keeps
 such a query from stopping the run.

@@ -227,7 +227,7 @@ def main():
     ) else {
         return;
     };
-    let Status::Failed { counterexample } = &report.obligations[0].status else {
+    let Status::Failed { counterexample, .. } = &report.obligations[0].status else {
         panic!("a failed overflow");
     };
     assert_eq!(counterexample.len(), 1);
@@ -631,6 +631,7 @@ fn every_kind_and_status_has_a_report() {
         Status::Unknown,
         Status::Failed {
             counterexample: Vec::new(),
+            path: Vec::new(),
         },
     ];
     let ranks: Vec<u8> = statuses.iter().map(Status::rank).collect();
@@ -649,6 +650,8 @@ fn every_kind_and_status_has_a_report() {
                 span: Span { line: 1, column: 1 },
                 message: "the check".to_string(),
                 status,
+                fix: Fix::None,
+                id: String::new(),
             })
             .collect(),
         ..Report::default()
@@ -1326,7 +1329,7 @@ fn the_proof_cache_answers_unchanged_functions() {
     assert_eq!(open_checks(&second), open_checks(&first));
     assert!(matches!(
         &second.obligations[0].status,
-        Status::Failed { counterexample } if !counterexample.is_empty()
+        Status::Failed { counterexample, .. } if !counterexample.is_empty()
     ));
     // An entry that does not parse, or does not match the function, is
     // solved again and replaced.
@@ -2820,7 +2823,7 @@ def main():
         .obligations
         .iter()
         .find_map(|obligation| match &obligation.status {
-            Status::Failed { counterexample } => Some(counterexample.clone()),
+            Status::Failed { counterexample, .. } => Some(counterexample.clone()),
             _ => None,
         })
         .expect("a failed check");
@@ -3549,7 +3552,7 @@ def main():
             .iter()
             .find(|obligation| obligation.span.line == line)
             .expect("a check on the line");
-        let Status::Failed { counterexample } = &obligation.status else {
+        let Status::Failed { counterexample, .. } = &obligation.status else {
             panic!("{obligation:?}");
         };
         counterexample.clone()

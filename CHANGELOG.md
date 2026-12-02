@@ -19,6 +19,13 @@ in this file.
   contract, a run that reaches it stops, and `aura verify` reports `AU5150`.
 - New diagnostics: `AU2150` (invalid proof status marker) and `AU5150`
   (`todo` stub).
+- `aura verify --format json` writes schema version 2: each check has a
+  stable `id`, the `path` of branches a failing run takes, and a `fix`
+  category; counterexample values are typed.
+- `aura verify --explain <id>` prints one check with its counterexample,
+  path and fix. `--report` lists the ids of open checks.
+- Z3 limits are now counted in resource units (`:rlimit`) with fixed seeds,
+  so the same program gets the same report on any machine.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 

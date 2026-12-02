@@ -170,6 +170,38 @@ struct Pending {
     output: String,
 }
 
+/// Z3 resource units for each millisecond of a time limit. A limit is a
+/// budget of Z3's deterministic resource count (`:rlimit`), so a check the
+/// solver gives up on gives up on every machine. About 4 million units take
+/// a second on a 2026 x86-64 laptop.
+pub const RLIMIT_PER_MS: u64 = 4_000;
+
+/// How many times a time limit the wall clock may run before Z3 is stopped
+/// regardless of its budget. It only catches a solver that ignores its
+/// budget, or a machine far slower than the budget assumes.
+pub const WALL_CLOCK_FACTOR: u64 = 6;
+
+/// The wall-clock limit that stands behind a time limit of `timeout_ms`.
+pub fn wall_clock_ms(kind: SolverKind, timeout_ms: u64) -> u64 {
+    match kind {
+        SolverKind::Z3 => timeout_ms.saturating_mul(WALL_CLOCK_FACTOR),
+        SolverKind::Cvc5 => timeout_ms,
+    }
+}
+
+/// The options that set the limit of the next checks to `timeout_ms`: for
+/// Z3 a resource budget and a wall-clock backstop.
+pub fn limit_options(kind: SolverKind, timeout_ms: u64) -> String {
+    match kind {
+        SolverKind::Z3 => format!(
+            "(set-option :rlimit {})\n(set-option :timeout {})\n",
+            timeout_ms.saturating_mul(RLIMIT_PER_MS),
+            wall_clock_ms(kind, timeout_ms)
+        ),
+        SolverKind::Cvc5 => String::new(),
+    }
+}
+
 impl Solver {
     /// Starts `command` with a per-query limit of `timeout_ms`.
     pub fn start(command: &SolverCommand, timeout_ms: u64) -> Result<Self, String> {
@@ -216,7 +248,9 @@ impl Solver {
             child,
             stdin,
             lines,
-            patience: Duration::from_millis(timeout_ms + WATCHDOG_MARGIN_MS),
+            patience: Duration::from_millis(
+                wall_clock_ms(command.kind, timeout_ms) + WATCHDOG_MARGIN_MS,
+            ),
             marker: 0,
             pending: None,
             stopped: false,
@@ -224,7 +258,10 @@ impl Solver {
         let mut setup = String::from("(set-option :print-success false)\n");
         if command.kind == SolverKind::Z3 {
             setup.push_str("(set-option :produce-models true)\n");
-            setup.push_str(&format!("(set-option :timeout {timeout_ms})\n"));
+            // Fixed seeds and a resource budget in place of wall-clock
+            // time make the answers the same on every machine.
+            setup.push_str("(set-option :smt.random_seed 0)\n(set-option :sat.random_seed 0)\n");
+            setup.push_str(&limit_options(command.kind, timeout_ms));
         }
         setup.push_str("(set-logic ALL)\n");
         solver.send(&setup)?;

@@ -181,6 +181,14 @@ pub struct FunctionReport {
     pub proved: usize,
 }
 
+/// A branch on the path of a failing run: its line, and whether its
+/// condition held there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PathStep {
+    pub line: usize,
+    pub taken: bool,
+}
+
 /// The outcome of one obligation.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Status {
@@ -188,6 +196,9 @@ pub enum Status {
     /// The solver found inputs that break the check.
     Failed {
         counterexample: Vec<(String, String)>,
+        /// Which way each branch on the failing run's path went.
+        #[serde(default)]
+        path: Vec<PathStep>,
     },
     /// The solver gave up or ran out of time.
     Unknown,
@@ -216,6 +227,123 @@ pub struct ObligationReport {
     pub span: Span,
     pub message: String,
     pub status: Status,
+    /// What most likely closes the check when it is not proved.
+    pub fix: Fix,
+    /// An identifier that stays the same while the function, the kind and
+    /// message of the check, and its place among the function's checks of
+    /// that kind and message do: lines moving above it do not change it.
+    pub id: String,
+}
+
+/// What most likely closes a check that is not proved (ADR-0222). It is a
+/// guide for a reader or an agent, read off the kind of the check and the
+/// values its goal depends on, not a proof that the change suffices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Fix {
+    /// The check is proved.
+    #[default]
+    None,
+    /// The inputs the counterexample names reach the failure: add a
+    /// `requires` that rules them out, or the code has a bug.
+    StrengthenRequires,
+    /// The check reads a value a loop changes: state what the loop keeps
+    /// true in an `invariant`, or strengthen the one it has.
+    AddLoopInvariant,
+    /// The check reads what a call returns or writes: the callee's
+    /// `ensures` says too little about it.
+    StrengthenCalleeEnsures(String),
+    /// A callee's `requires` is not met at the call: establish it before
+    /// the call, or require it of this function's callers.
+    EstablishCalleeRequires,
+    /// The `requires` clauses and invariants can never hold together.
+    FixContract,
+    /// The check depends on a step the verifier does not model: restate
+    /// the code, or keep the runtime check.
+    NotModeled,
+    /// The solver could not decide in time: add an `assert` that splits
+    /// the case, or a fact that narrows it.
+    SplitOrNarrow,
+    /// A `todo` stub: write the body.
+    WriteBody,
+}
+
+impl Fix {
+    /// The fix category as one word for JSON.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Fix::None => "none",
+            Fix::StrengthenRequires => "strengthen-requires",
+            Fix::AddLoopInvariant => "add-loop-invariant",
+            Fix::StrengthenCalleeEnsures(_) => "strengthen-callee-ensures",
+            Fix::EstablishCalleeRequires => "establish-callee-requires",
+            Fix::FixContract => "fix-contract",
+            Fix::NotModeled => "not-modeled",
+            Fix::SplitOrNarrow => "split-or-narrow",
+            Fix::WriteBody => "write-body",
+        }
+    }
+
+    /// One sentence on what to do.
+    pub fn hint(&self) -> String {
+        match self {
+            Fix::None => "nothing: the check is proved".to_string(),
+            Fix::StrengthenRequires => "add a `requires` that rules out the counterexample's inputs, or fix the code if those inputs are valid".to_string(),
+            Fix::AddLoopInvariant => "state what the loop keeps true in an `invariant`, or strengthen the one it has".to_string(),
+            Fix::StrengthenCalleeEnsures(callee) => format!("strengthen the `ensures` of `{callee}`, whose result or writes the check reads"),
+            Fix::EstablishCalleeRequires => "establish the callee's `requires` before the call, or require it of this function's callers".to_string(),
+            Fix::FixContract => "fix the `requires` clauses or invariants that contradict each other".to_string(),
+            Fix::NotModeled => "restate the code with steps the verifier models, or keep the runtime check (or mark the function `@trusted`)".to_string(),
+            Fix::SplitOrNarrow => "add an `assert` that splits the case, a `requires` that narrows it, or raise `--timeout`".to_string(),
+            Fix::WriteBody => "write the body of the `todo` stub".to_string(),
+        }
+    }
+}
+
+/// The fix for `obligation` of `exec` with `status`.
+fn fix_for(exec: &exec::Exec<'_>, obligation: &exec::Obligation, status: &Status) -> Fix {
+    match status {
+        Status::Proved => return Fix::None,
+        Status::Unknown => return Fix::SplitOrNarrow,
+        Status::Unsupported(_) if obligation.kind == ObligationKind::Todo => return Fix::WriteBody,
+        Status::Unsupported(_) => return Fix::NotModeled,
+        Status::Failed { .. } => {}
+    }
+    match obligation.kind {
+        ObligationKind::Satisfiable => return Fix::FixContract,
+        ObligationKind::LoopInvariant | ObligationKind::Decreases => return Fix::AddLoopInvariant,
+        _ => {}
+    }
+    let origins = exec.origins_of(obligation);
+    if origins.contains(&&exec::Origin::Loop) {
+        return Fix::AddLoopInvariant;
+    }
+    if let Some(exec::Origin::Call(callee)) = origins
+        .iter()
+        .find(|origin| matches!(origin, exec::Origin::Call(_)))
+    {
+        return Fix::StrengthenCalleeEnsures(callee.clone());
+    }
+    if obligation.kind == ObligationKind::Requires {
+        return Fix::EstablishCalleeRequires;
+    }
+    Fix::StrengthenRequires
+}
+
+/// The stable identifier of the `nth` check of `function` with `kind` and
+/// `message` in a module.
+fn obligation_id(function: &str, kind: ObligationKind, message: &str, nth: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in [function, kind.name(), message, &nth.to_string()] {
+        hasher.update(part.len().to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let hex: String = digest[..6]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("AV{hex}")
 }
 
 /// The result of `aura verify`.
@@ -354,7 +482,7 @@ impl Report {
                             obligation.function
                         ))
                     }
-                    Status::Failed { counterexample } => {
+                    Status::Failed { counterexample, .. } => {
                         let mut diagnostic = Diagnostic::coded_at(
                             "AU5101",
                             obligation.span,
@@ -1646,6 +1774,8 @@ pub fn verify_module(
                     span: function.span,
                     message: "the function body".to_string(),
                     status: Status::Unsupported(reason),
+                    fix: Fix::NotModeled,
+                    id: String::new(),
                 },
             );
             continue;
@@ -1752,11 +1882,13 @@ pub fn verify_module(
             match merged.get_mut(&key) {
                 Some(existing) => {
                     if status.rank() > existing.status.rank() {
+                        existing.fix = fix_for(&exec, obligation, &status);
                         existing.status = status;
                         existing.function = public.clone();
                     }
                 }
                 None => {
+                    let fix = fix_for(&exec, obligation, &status);
                     merged.insert(
                         key,
                         ObligationReport {
@@ -1765,6 +1897,8 @@ pub fn verify_module(
                             span,
                             message: obligation.message.clone(),
                             status,
+                            fix,
+                            id: String::new(),
                         },
                     );
                 }
@@ -1791,6 +1925,24 @@ pub fn verify_module(
         }
     }
     report.obligations = merged.into_values().collect();
+    // Count the checks of each function, kind and message in source order.
+    let mut seen: BTreeMap<(String, ObligationKind, String), usize> = BTreeMap::new();
+    for obligation in &mut report.obligations {
+        let nth = seen
+            .entry((
+                obligation.function.clone(),
+                obligation.kind,
+                obligation.message.clone(),
+            ))
+            .or_insert(0);
+        obligation.id = obligation_id(
+            &obligation.function,
+            obligation.kind,
+            &obligation.message,
+            *nth,
+        );
+        *nth += 1;
+    }
     let verified: Vec<String> = markers
         .iter()
         .filter(|(_, marker)| !marker.is_trusted())
@@ -1840,7 +1992,8 @@ fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String 
         hasher.update(text.len().to_le_bytes());
         hasher.update(text.as_bytes());
     };
-    part("aura-verify-cache-3");
+    part("aura-verify-cache-4");
+    part(&smt::RLIMIT_PER_MS.to_string());
     part(version);
     part(&options.timeout_ms.to_string());
     for decl in &exec.decls {
@@ -2039,7 +2192,7 @@ impl<'a> Lane<'a> {
     fn ask(
         &mut self,
         query: &str,
-        exec: Option<&exec::Exec<'_>>,
+        exec: Option<Asked<'_, '_>>,
     ) -> std::result::Result<Status, String> {
         let mut retried = false;
         let status = loop {
@@ -2075,29 +2228,38 @@ impl<'a> Lane<'a> {
     }
 }
 
+/// The function and check a query asks about, for its counterexample.
+type Asked<'e, 'a> = (&'e exec::Exec<'a>, &'e exec::Obligation);
+
 fn ask_once(
     solver: &mut smt::Solver,
     query: &str,
-    exec: Option<&exec::Exec<'_>>,
+    exec: Option<Asked<'_, '_>>,
 ) -> std::result::Result<Status, String> {
     solver.send(query)?;
     Ok(match solver.check()? {
         smt::SatResult::Unsat => Status::Proved,
         smt::SatResult::Unknown => Status::Unknown,
-        smt::SatResult::Sat => Status::Failed {
-            counterexample: match exec {
-                Some(exec) => counterexample(solver, exec),
-                None => Vec::new(),
+        smt::SatResult::Sat => match exec {
+            Some((exec, obligation)) => failure(solver, exec, obligation),
+            None => Status::Failed {
+                counterexample: Vec::new(),
+                path: Vec::new(),
             },
         },
     })
 }
 
-/// The model's values of `exec`'s inputs, after `sat`. Empty when the
-/// solver gives no model.
-fn counterexample(solver: &mut smt::Solver, exec: &exec::Exec<'_>) -> Vec<(String, String)> {
+/// A failed check after `sat`: the model's values of `exec`'s inputs, and
+/// which way each branch on the way to `obligation` went. Both are empty
+/// when the solver gives no model.
+fn failure(
+    solver: &mut smt::Solver,
+    exec: &exec::Exec<'_>,
+    obligation: &exec::Obligation,
+) -> Status {
     let terms: Vec<String> = exec.inputs.iter().map(|(_, term)| term.clone()).collect();
-    solver
+    let counterexample = solver
         .values(&terms)
         .map(|values| {
             exec.inputs
@@ -2108,7 +2270,46 @@ fn counterexample(solver: &mut smt::Solver, exec: &exec::Exec<'_>) -> Vec<(Strin
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    Status::Failed {
+        counterexample,
+        path: path_taken(solver, exec, obligation),
+    }
+}
+
+/// The branches the model's run takes before it reaches `obligation`: each
+/// branch whose path condition holds, and whether its condition does. A
+/// branch is listed once per line, the first time the run takes it.
+fn path_taken(
+    solver: &mut smt::Solver,
+    exec: &exec::Exec<'_>,
+    obligation: &exec::Obligation,
+) -> Vec<PathStep> {
+    let branches = &exec.branches[..obligation.branches.min(exec.branches.len())];
+    if branches.is_empty() {
+        return Vec::new();
+    }
+    let terms: Vec<String> = branches
+        .iter()
+        .flat_map(|branch| [branch.pc.clone(), branch.condition.clone()])
+        .collect();
+    let Some(values) = solver.values(&terms) else {
+        return Vec::new();
+    };
+    let mut path: Vec<PathStep> = Vec::new();
+    for (branch, pair) in branches.iter().zip(values.chunks(2)) {
+        let [reached, taken] = pair else {
+            continue;
+        };
+        if reached.trim() != "true" || path.iter().any(|step| step.line == branch.line) {
+            continue;
+        }
+        path.push(PathStep {
+            line: branch.line,
+            taken: taken.trim() == "true",
+        });
+    }
+    path
 }
 
 /// How a check that Z3 does not decide quickly is asked again.
@@ -2164,9 +2365,7 @@ impl Retry<'_> {
                     Ok(None) => index += 1,
                     Ok(Some(smt::SatResult::Unsat)) => return Status::Proved,
                     Ok(Some(smt::SatResult::Sat)) => {
-                        return Status::Failed {
-                            counterexample: counterexample(&mut racers[index], exec),
-                        }
+                        return failure(&mut racers[index], exec, obligation);
                     }
                     _ => {
                         racers.remove(index);
@@ -2352,11 +2551,12 @@ fn solve(
             // that cannot tell is not a reason to report one.
             exec::Goal::CanHold => {
                 let limit = retry.map_or(String::new(), |retry| {
-                    format!("(set-option :timeout {})\n", retry.full_ms)
+                    smt::limit_options(smt::SolverKind::Z3, retry.full_ms)
                 });
                 let status = match solver.ask(&format!("{limit}(push 1)\n"), None)? {
                     Status::Proved => Status::Failed {
                         counterexample: Vec::new(),
+                        path: Vec::new(),
                     },
                     _ => Status::Proved,
                 };
@@ -2400,7 +2600,10 @@ fn solve(
             let goal = &query["(push 1)\n".len()..];
             for fixed in rows.iter().take(attempts) {
                 attempts -= 1;
-                match lane.ask(&format!("(push 1)\n{fixed}{facts}{goal}"), Some(exec))? {
+                match lane.ask(
+                    &format!("(push 1)\n{fixed}{facts}{goal}"),
+                    Some((exec, obligation)),
+                )? {
                     Status::Proved => {}
                     status @ Status::Failed { .. } => {
                         refuted = Some(status);
@@ -2424,8 +2627,11 @@ fn solve(
         }
         let status = match retry {
             Some(retry) => {
-                let quick = format!("(set-option :timeout {})\n{query}", retry.quick_ms);
-                match solver.ask(&quick, Some(exec))? {
+                let quick = format!(
+                    "{}{query}",
+                    smt::limit_options(smt::SolverKind::Z3, retry.quick_ms)
+                );
+                match solver.ask(&quick, Some((exec, obligation)))? {
                     Status::Unknown => {
                         if trace {
                             eprintln!(
@@ -2438,7 +2644,7 @@ fn solve(
                     status => status,
                 }
             }
-            None => solver.ask(&query, Some(exec))?,
+            None => solver.ask(&query, Some((exec, obligation)))?,
         };
         if trace {
             eprintln!("; => {status:?}");
@@ -2502,6 +2708,9 @@ mod tests_collections;
 #[path = "verify_integers_tests.rs"]
 mod tests_integers;
 
+#[cfg(test)]
+#[path = "verify_report_tests.rs"]
+mod tests_report;
 #[cfg(test)]
 #[path = "verify_status_tests.rs"]
 mod tests_status;
