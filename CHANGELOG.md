@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- Add `aura verify --mutate` to measure which function body changes a contract rules out.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.
