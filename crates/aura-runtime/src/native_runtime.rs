@@ -2784,6 +2784,12 @@ unsafe fn release_untracked_value(value: *mut OpaqueValue) {
 unsafe fn free_unowned_str_box(value: *mut OpaqueValue) -> bool {
     // SAFETY: the caller's contract.
     let header = unsafe { &*value };
+    // The kind is tested first, so a box of any other value leaves after
+    // one test. No other reference is left to change the cell.
+    // SAFETY: as above.
+    if !matches!(unsafe { &*header.value.get() }, Value::String(_)) {
+        return false;
+    }
     if !header.shared_lock.load(Ordering::Acquire).is_null() || !header.owner.get().is_null() {
         return false;
     }

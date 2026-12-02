@@ -558,8 +558,9 @@ impl From<&str> for Text {
 
 /// Copies `bytes`, at most [`INLINE_CAPACITY`] of them, to the start of
 /// `into`, as `into[..bytes.len()].copy_from_slice(bytes)` would, with two
-/// overlapping copies of a fixed width instead of a call for a copy of any
-/// length: a short text is copied in a few moves.
+/// overlapping copies of a fixed width (16, 8, 4 or 2 bytes, or the one
+/// byte) instead of a call for a copy of any length: a short text is
+/// copied in a few moves.
 #[inline(always)]
 fn copy_short(bytes: &[u8], into: &mut [u8; INLINE_CAPACITY]) {
     let len = bytes.len();
@@ -573,10 +574,11 @@ fn copy_short(bytes: &[u8], into: &mut [u8; INLINE_CAPACITY]) {
     } else if len >= 4 {
         into[..4].copy_from_slice(&bytes[..4]);
         into[len - 4..len].copy_from_slice(&bytes[len - 4..]);
-    } else {
-        for (to, from) in into.iter_mut().zip(bytes) {
-            *to = *from;
-        }
+    } else if len >= 2 {
+        into[..2].copy_from_slice(&bytes[..2]);
+        into[len - 2..len].copy_from_slice(&bytes[len - 2..]);
+    } else if let [byte] = bytes {
+        into[0] = *byte;
     }
 }
 
