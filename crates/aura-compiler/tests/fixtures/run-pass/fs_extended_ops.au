@@ -1,0 +1,131 @@
+import fs
+import io
+import path
+import sys
+
+
+def make_temp_root() -> Result[str, io.Error]:
+    mut base = ""
+    match own sys.env("TMPDIR"):
+        case str as dir:
+            if dir != "":
+                base = dir
+        case None:
+            pass
+    if base == "":
+        match own sys.env("TEMP"):
+            case str as dir:
+                if dir != "":
+                    base = dir
+            case None:
+                pass
+    if base == "":
+        match own sys.env("TMP"):
+            case str as dir:
+                if dir != "":
+                    base = dir
+            case None:
+                pass
+    if base == "":
+        base = try sys.current_dir()
+    return Result.Ok(path.join(base, f"aura-fixture-fs-ops-{sys.unix_time_ms()}-{sys.monotonic_time_ms()}"))
+
+
+def run() -> Result[None, io.Error]:
+    root = try make_temp_root()
+    tree = path.join(root.clone(), "tree")
+    sub = path.join(tree.clone(), "sub")
+    try fs.create_dir_all(sub.clone())
+
+    f1 = path.join(tree.clone(), "a.txt")
+    f2 = path.join(sub.clone(), "b.txt")
+    try fs.write_string(f1.clone(), "abcdef")
+    try fs.write_string(f2.clone(), "xy")
+
+    # Truncate and metadata
+    try fs.truncate(f1.clone(), 4)
+    meta = try fs.metadata(f1.clone())
+    print(f"size={meta.size} file={meta.is_file} dir={meta.is_dir} sym={meta.is_symlink}")
+
+    # Negative truncate returns InvalidInput
+    match fs.truncate(f1.clone(), -1):
+        case Result.Err(io.Error.InvalidInput):
+            print("neg_truncate=InvalidInput")
+        case _:
+            print("neg_truncate=unexpected")
+
+    # Permissions readonly toggle
+    try fs.set_permissions(f1.clone(), fs.Permissions.from_readonly(true))
+    p1 = try fs.permissions(f1.clone())
+    try fs.set_permissions(f1.clone(), fs.Permissions.from_readonly(false))
+    p2 = try fs.permissions(f1.clone())
+    print(f"perms={p1.readonly}->{p2.readonly}")
+
+    # Copy file, copy dir, self-copy rejection, walk + max_depth
+    copied_file = path.join(root.clone(), "copy_a.txt")
+    n = try fs.copy_file(f1.clone(), copied_file.clone())
+    print(f"copy_file={n}")
+
+    dst = path.join(root.clone(), "dst")
+    try fs.copy_dir(tree.clone(), dst.clone())
+    match fs.copy_dir(tree.clone(), path.join(tree.clone(), "inside")):
+        case Result.Err(io.Error.InvalidInput):
+            print("self_copy=InvalidInput")
+        case _:
+            print("self_copy=unexpected")
+
+    entries = try fs.walk(dst.clone())
+    mut walked: list[str] = []
+    for entry in entries:
+        walked.append(f"{entry.depth}:{entry.name}")
+    print("walk=" + ",".join(walked))
+
+    shallow = try fs.walk(dst.clone(), max_depth=1)
+    print(f"shallow={shallow.len()}")
+
+    # MmapMut + Mmap + empty file + drop unmapping
+    with rw = try fs.mmap_write(copied_file.clone()):
+        try rw.set(0, 65)
+        try rw.write_slice(1, [66, 67])
+        try rw.flush()
+    with ro = try fs.mmap_read(copied_file.clone()):
+        part = try ro.read_slice(0, 4)
+        full = try ro.to_bytes()
+        print(f"mmap={ro.len()}:{ro.get(0)}:{part.len()}:{full.len()}")
+
+    empty_file = path.join(root.clone(), "empty.bin")
+    try fs.write_bytes(empty_file.clone(), [])
+    with ero = try fs.mmap_read(empty_file.clone()):
+        eb = try ero.to_bytes()
+        print(f"empty_mmap={ero.is_empty()}:{eb.len()}")
+
+    # Watcher idle timeout + try_next_event
+    watch_dir = path.join(root.clone(), "wdir")
+    try fs.create_dir_all(watch_dir.clone())
+    with watcher = try fs.watch(watch_dir.clone()):
+        match try watcher.try_next_event():
+            case None:
+                print("try_next=none")
+            case fs.WatchEvent as _:
+                print("try_next=event")
+        match try watcher.next_event(timeout=15ms):
+            case None:
+                print("timeout_next=none")
+            case fs.WatchEvent as _:
+                print("timeout_next=event")
+
+    empty_dir = path.join(root.clone(), "empty_dir")
+    try fs.create_dir_all(empty_dir.clone())
+    try fs.remove_dir(empty_dir.clone())
+    try fs.remove_dir_all(root.clone())
+    print(f"removed={not fs.exists(root)}")
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    match run():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1

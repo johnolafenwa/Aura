@@ -2565,6 +2565,107 @@ fn build_configuration_distinguishes_target_profile_and_feature_values() {
 }
 
 #[test]
+fn fs_source_part_exposes_extended_api_and_hides_internal_helpers() {
+    let path = vec!["fs".to_string()];
+    assert!(crate::builtin_sources::has_source_part(&path));
+    let merged = crate::builtin_sources::importable_builtin_namespace(&path)
+        .expect("fs should be importable");
+    for name in [
+        "exists",
+        "read_to_string",
+        "read_bytes",
+        "write_string",
+        "write_bytes",
+        "append_string",
+        "append_bytes",
+        "create_dir",
+        "read_dir",
+        "remove_file",
+        "rename",
+        "open",
+        "create",
+        "append",
+        "truncate",
+        "metadata",
+        "symlink_metadata",
+        "permissions",
+        "set_permissions",
+        "create_dir_all",
+        "remove_dir",
+        "remove_dir_all",
+        "copy_file",
+        "copy_dir",
+        "walk",
+        "mmap_read",
+        "mmap_write",
+        "watch",
+    ] {
+        assert!(merged.functions.contains_key(name), "missing `fs.{name}`");
+    }
+    for name in [
+        "File",
+        "Metadata",
+        "Permissions",
+        "WalkEntry",
+        "Mmap",
+        "MmapMut",
+        "Watcher",
+        "WatchEvent",
+    ] {
+        assert!(merged.classes.contains_key(name), "missing `fs.{name}`");
+    }
+    for name in ["FileKind", "WatchEventKind"] {
+        assert!(merged.enums.contains_key(name), "missing `fs.{name}`");
+    }
+    for internal in [
+        "__aura_truncate",
+        "__aura_metadata",
+        "__aura_permissions",
+        "__aura_set_permissions",
+        "__aura_create_dir_all",
+        "__aura_remove_dir",
+        "__aura_remove_dir_all",
+        "__aura_copy_file",
+        "__aura_copy_dir",
+        "__aura_walk",
+        "__aura_mmap_open",
+        "__aura_mmap_len",
+        "__aura_mmap_get",
+        "__aura_mmap_read_slice",
+        "__aura_mmap_to_bytes",
+        "__aura_mmap_set",
+        "__aura_mmap_write_slice",
+        "__aura_mmap_flush",
+        "__aura_mmap_close",
+        "__aura_watch",
+        "__aura_watcher_next",
+        "__aura_watcher_try_next",
+        "__aura_watcher_close",
+    ] {
+        assert!(
+            !merged.functions.contains_key(internal),
+            "internal `fs.{internal}` must stay private"
+        );
+        assert!(
+            merged.all_functions.contains_key(internal),
+            "missing internal `fs.{internal}` in all_functions"
+        );
+    }
+
+    // Check-fail regressions mirrored as lib tests.
+    let err_private =
+        crate::check_source("import fs\n\ndef main():\n    _ = fs.__aura_truncate(\"a\", 0)\n")
+            .expect_err("internal fs helper should be rejected");
+    assert_eq!(err_private.code, "AU2001");
+
+    let err_immut = crate::check_source(
+        "import fs\nimport io\n\ndef bad(path: str) -> Result[None, io.Error]:\n    rw = try fs.mmap_write(path)\n    return rw.set(0, 1)\n",
+    )
+    .expect_err("immutable MmapMut.set should be rejected");
+    assert_eq!(err_immut.code, "AU3003");
+}
+
+#[test]
 fn tz_module_exposes_public_api_hides_host_helpers_and_stays_isolated_from_time() {
     let tz_path = ["tz".to_string()];
     assert!(super::is_builtin_root_module("tz"));

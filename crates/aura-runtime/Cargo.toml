@@ -40,6 +40,8 @@ webpki-roots = "1"
 zune-jpeg = "0.5"
 libm = { version = "0.2", default-features = false }
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-always"] }
+memmap2 = "0.9"
+notify = "8"
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.1"

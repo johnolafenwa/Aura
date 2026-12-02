@@ -1,0 +1,133 @@
+import fs
+import io
+import path
+import sys
+
+
+def temp_root(prefix: str) -> Result[str, io.Error]:
+    mut base = ""
+    match own sys.env("TMPDIR"):
+        case str as dir:
+            if dir != "":
+                base = dir
+        case None:
+            pass
+    if base == "":
+        match own sys.env("TEMP"):
+            case str as dir:
+                if dir != "":
+                    base = dir
+            case None:
+                pass
+    if base == "":
+        match own sys.env("TMP"):
+            case str as dir:
+                if dir != "":
+                    base = dir
+            case None:
+                pass
+    if base == "":
+        base = try sys.current_dir()
+    stamp = sys.unix_time_ms()
+    mono = sys.monotonic_time_ms()
+    return Result.Ok(path.join(base, f"{prefix}-{stamp}-{mono}"))
+
+
+def writer_task(file_path: str, ready: Queue[bool]) -> Result[None, io.Error]:
+    match ready.get(timeout=5s):
+        case QueueReceive.Item(_):
+            try fs.write_string(file_path, "watched update")
+            return Result.Ok(None)
+        case QueueReceive.Closed:
+            return Result.Err(io.Error.Closed)
+        case QueueReceive.TimedOut:
+            return Result.Err(io.Error.TimedOut)
+        case QueueReceive.Cancelled:
+            return Result.Err(io.Error.Cancelled)
+
+
+def run() -> Result[None, io.Error]:
+    root = try temp_root("aura-file-ops-example")
+    src_dir = path.join(root.clone(), "src")
+    nested = path.join(src_dir.clone(), "nested")
+    try fs.create_dir_all(nested.clone())
+
+    alpha = path.join(src_dir.clone(), "alpha.txt")
+    beta = path.join(nested.clone(), "beta.txt")
+    try fs.write_string(alpha.clone(), "hello world!")
+    try fs.write_string(beta.clone(), "nested data")
+
+    # Truncate shrinks an existing file to an exact byte length.
+    try fs.truncate(alpha.clone(), 5)
+    meta = try fs.metadata(alpha.clone())
+    print(f"meta:{meta.size}:{meta.is_file}:{meta.readonly}")
+
+    # Toggle read-only permissions and restore them.
+    try fs.set_permissions(alpha.clone(), fs.Permissions.from_readonly(true))
+    ro_perms = try fs.permissions(alpha.clone())
+    print(f"readonly:{ro_perms.readonly}")
+    try fs.set_permissions(alpha.clone(), fs.Permissions.from_readonly(false))
+
+    # Copy a directory tree and walk it in deterministic sorted order.
+    copy_dir_path = path.join(root.clone(), "copied")
+    try fs.copy_dir(src_dir.clone(), copy_dir_path.clone())
+    entries = try fs.walk(copy_dir_path.clone())
+    mut summary: list[str] = []
+    for entry in entries:
+        summary.append(f"{entry.depth}:{entry.name}")
+    print("walk:" + ",".join(summary))
+
+    # Map a file read-write, update bytes in place, flush, and read back.
+    mapped_path = path.join(root.clone(), "mapped.bin")
+    copied_len = try fs.copy_file(alpha.clone(), mapped_path.clone())
+    print(f"copied:{copied_len}")
+    with rw = try fs.mmap_write(mapped_path.clone()):
+        try rw.set(0, 72)
+        try rw.write_slice(1, [69, 76, 76, 79])
+        try rw.flush()
+    with ro = try fs.mmap_read(mapped_path.clone()):
+        slice_bytes = try ro.read_slice(0, 5)
+        print(f"mmap:{ro.len()}:{ro.get(0)}:{slice_bytes.len()}")
+
+    # Watch a directory while a background task writes a file into it.
+    watch_dir = path.join(root.clone(), "watched")
+    try fs.create_dir_all(watch_dir.clone())
+    watched_file = path.join(watch_dir.clone(), "note.txt")
+    with watcher = try fs.watch(watch_dir.clone()):
+        with TaskGroup() as group:
+            ready = Queue[bool](capacity=1)
+            task = group.start(writer_task, watched_file.clone(), ready)
+            _ = ready.put(true)
+            mut saw_event = false
+            mut attempts = 0
+            while attempts < 5 and not saw_event:
+                match try watcher.next_event(timeout=2s):
+                    case fs.WatchEvent as ev:
+                        if not ev.paths.is_empty():
+                            saw_event = true
+                    case None:
+                        pass
+                attempts += 1
+            match own task.result():
+                case TaskResult.Ready(result):
+                    try result
+                case TaskResult.Error(message):
+                    return Result.Err(io.Error.Other(message=message))
+                case TaskResult.Cancelled:
+                    return Result.Err(io.Error.Cancelled)
+                case TaskResult.TimedOut:
+                    return Result.Err(io.Error.TimedOut)
+            print(f"watched:{saw_event}")
+
+    try fs.remove_dir_all(root.clone())
+    print(f"cleaned:{not fs.exists(root)}")
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    match run():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1

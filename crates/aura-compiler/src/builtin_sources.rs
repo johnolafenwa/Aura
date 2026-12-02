@@ -27,6 +27,7 @@ const SYNC_SOURCE: &str = include_str!("../std/sync.au");
 const CONTROL_SOURCE: &str = include_str!("../std/control.au");
 const IMAGE_SOURCE: &str = include_str!("../std/image.au");
 const TZ_SOURCE: &str = include_str!("../std/tz.au");
+const FS_SOURCE: &str = include_str!("../std/fs.au");
 
 fn module_source(name: &str) -> Option<&'static str> {
     match name {
@@ -45,6 +46,7 @@ fn module_source(name: &str) -> Option<&'static str> {
         "image" => Some(IMAGE_SOURCE),
         "numbers" => Some(NUMBERS_SOURCE),
         "tz" => Some(TZ_SOURCE),
+        "fs" => Some(FS_SOURCE),
         _ => None,
     }
 }

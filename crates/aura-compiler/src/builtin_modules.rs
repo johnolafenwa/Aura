@@ -1177,6 +1177,218 @@ fn fs_namespace() -> ModuleNamespace {
         functions.insert(function.decl.name.clone(), function);
     }
 
+    let text = || type_ref("str", Vec::new());
+    let int64 = || type_ref("int64", Vec::new());
+    let uint8 = || type_ref("uint8", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let duration = || type_ref("Duration", Vec::new());
+    let list_of = |item: TypeRef| type_ref("list", vec![item]);
+    let tuple = |elements: Vec<TypeRef>| TypeRef::tuple(elements, false, builtin_span());
+    let io_result = |ok: TypeRef| type_ref("Result", vec![ok, io_error_type_ref()]);
+    let metadata_tuple = tuple(vec![
+        int64(),
+        int64(),
+        boolean(),
+        int64(),
+        boolean(),
+        int64(),
+        boolean(),
+        int64(),
+        boolean(),
+        int64(),
+    ]);
+    let walk_tuple = tuple(vec![
+        list_of(text()),
+        list_of(text()),
+        list_of(int64()),
+        list_of(int64()),
+        list_of(boolean()),
+    ]);
+    let watcher_event_tuple = tuple(vec![boolean(), int64(), list_of(text())]);
+    for function in [
+        function_info(
+            "fs",
+            "__aura_truncate",
+            vec![value_param("path", text()), value_param("size", int64())],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_metadata",
+            vec![
+                value_param("path", text()),
+                value_param("follow_symlinks", boolean()),
+            ],
+            io_result(metadata_tuple),
+        ),
+        function_info(
+            "fs",
+            "__aura_permissions",
+            vec![value_param("path", text())],
+            io_result(tuple(vec![boolean(), int64()])),
+        ),
+        function_info(
+            "fs",
+            "__aura_set_permissions",
+            vec![
+                value_param("path", text()),
+                value_param("readonly", boolean()),
+                value_param("has_mode", boolean()),
+                value_param("mode", int64()),
+            ],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_create_dir_all",
+            vec![value_param("path", text())],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_remove_dir",
+            vec![value_param("path", text())],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_remove_dir_all",
+            vec![value_param("path", text())],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_copy_file",
+            vec![value_param("source", text()), value_param("target", text())],
+            io_result(int64()),
+        ),
+        function_info(
+            "fs",
+            "__aura_copy_dir",
+            vec![
+                value_param("source", text()),
+                value_param("target", text()),
+                value_param("follow_symlinks", boolean()),
+            ],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_walk",
+            vec![
+                value_param("root", text()),
+                value_param("follow_symlinks", boolean()),
+                value_param("max_depth", int64()),
+            ],
+            io_result(walk_tuple),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_open",
+            vec![
+                value_param("path", text()),
+                value_param("writable", boolean()),
+            ],
+            io_result(int64()),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_len",
+            vec![value_param("handle", int64())],
+            int64(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_get",
+            vec![
+                value_param("handle", int64()),
+                value_param("index", int64()),
+            ],
+            uint8(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_read_slice",
+            vec![
+                value_param("handle", int64()),
+                value_param("start", int64()),
+                value_param("end", int64()),
+            ],
+            result_bytes.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_to_bytes",
+            vec![value_param("handle", int64())],
+            result_bytes,
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_set",
+            vec![
+                value_param("handle", int64()),
+                value_param("index", int64()),
+                value_param("value", uint8()),
+            ],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_write_slice",
+            vec![
+                value_param("handle", int64()),
+                value_param("offset", int64()),
+                value_param("bytes", bytes_type_ref()),
+            ],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_flush",
+            vec![value_param("handle", int64())],
+            result_none,
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_close",
+            vec![value_param("handle", int64())],
+            type_ref("None", Vec::new()),
+        ),
+        function_info(
+            "fs",
+            "__aura_watch",
+            vec![
+                value_param("path", text()),
+                value_param("recursive", boolean()),
+            ],
+            io_result(int64()),
+        ),
+        function_info(
+            "fs",
+            "__aura_watcher_next",
+            vec![
+                value_param("handle", int64()),
+                value_param("has_timeout", boolean()),
+                value_param("timeout", duration()),
+            ],
+            io_result(watcher_event_tuple.clone()),
+        ),
+        function_info(
+            "fs",
+            "__aura_watcher_try_next",
+            vec![value_param("handle", int64())],
+            io_result(watcher_event_tuple),
+        ),
+        function_info(
+            "fs",
+            "__aura_watcher_close",
+            vec![value_param("handle", int64())],
+            type_ref("None", Vec::new()),
+        ),
+    ] {
+        functions.insert(function.decl.name.clone(), function);
+    }
+
     ModuleNamespace {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
@@ -3901,6 +4113,14 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
         },
     ] {
         metadata.insert(internal.qualified_name.clone(), internal);
+    }
+    for function in fs_namespace()
+        .functions
+        .into_values()
+        .filter(|function| function.decl.name.starts_with("__aura_"))
+    {
+        let entry = HostBuiltinMetadata::from_function_info(&function);
+        metadata.insert(entry.qualified_name.clone(), entry);
     }
     metadata
 }
