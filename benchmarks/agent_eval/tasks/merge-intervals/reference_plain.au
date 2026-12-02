@@ -1,0 +1,8 @@
+def merge_intervals(first_start: int64, first_end: int64, second_start: int64, second_end: int64) -> list[int64]:
+    if first_end < second_start:
+        return [first_start, first_end, second_start, second_end]
+    if second_end < first_start:
+        return [second_start, second_end, first_start, first_end]
+    start = first_start if first_start < second_start else second_start
+    stop = first_end if first_end > second_end else second_end
+    return [start, stop]

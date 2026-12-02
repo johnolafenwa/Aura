@@ -61,7 +61,7 @@ independently and disables the proof cache.
 | Killed | The original function proved and the edit causes a check to fail. |
 | Survived | The changed function proves every check. |
 | Invalid | The edit produces code that fails to parse or type-check. |
-| Undecided | The solver could not prove an obligation, the run timed out, or the original function already had an open check. |
+| Undecided | The solver could not prove an obligation, the run timed out, the body is trusted, or the original function already had an open check. |
 | Equivalent suspect | The edit survives verification and the package tests pass. It may still change behavior. |
 
 The score is killed divided by killed plus survived. Equivalent suspects

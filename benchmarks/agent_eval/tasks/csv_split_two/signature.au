@@ -1,0 +1,3 @@
+def csv_split_two(line: str) -> list[str]:
+    assert false, "implement this function in solution.au"
+    return []

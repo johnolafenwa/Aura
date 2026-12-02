@@ -1,0 +1,8 @@
+{
+  "function": "greatest_common_divisor",
+  "parameters": [
+    "int64",
+    "int64"
+  ],
+  "result": "int64"
+}

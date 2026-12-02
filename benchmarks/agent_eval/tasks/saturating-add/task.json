@@ -1,0 +1,8 @@
+{
+  "function": "saturating_add",
+  "parameters": [
+    "int64",
+    "int64"
+  ],
+  "result": "int64"
+}

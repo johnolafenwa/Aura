@@ -1,0 +1,13 @@
+def paired(first: str, last: str) -> bool:
+    ensures result == ((first == "(" and last == ")") or (first == "[" and last == "]") or (first == "{" and last == "}"))
+    return (first == "(" and last == ")") or (first == "[" and last == "]") or (first == "{" and last == "}")
+
+
+def unframe(text: str) -> str:
+    ensures len(result) == len(text) or len(result) == len(text) - 2
+    n = len(text)
+    if n < 2:
+        return text.clone()
+    if paired(text[0], text[n - 1]):
+        return text[1:n - 1]
+    return text.clone()

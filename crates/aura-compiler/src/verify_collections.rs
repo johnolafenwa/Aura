@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::exec::{
     element_sort, loan_roots, root_of, structural_eq, symbols, terminator_targets, Exec, Goal,
-    IntTy, Obligation, State, Store, Val,
+    IntTy, Obligation, State, Store, Stride, Val,
 };
 use super::ObligationKind;
 use crate::ast::BinaryOp;
@@ -46,6 +46,12 @@ fn leaf_selects(store: &Store, index: &str) -> Vec<String> {
             .map(|array| format!("(select {array} {index})"))
             .collect(),
     }
+}
+
+/// The element a store of scalars holds at `index`, as a term.
+pub(super) fn scalar_select(store: &Store, index: &str) -> Option<String> {
+    scalar_sort(store)?;
+    leaf_selects(store, index).into_iter().next()
 }
 
 /// The list a store of lists holds at `index`: its length, and its own
@@ -153,7 +159,318 @@ fn is_push(instruction: &Instruction, root: &str) -> bool {
     receiver == root && place == root && !names(&format!("{target:?}{args:?}"), root)
 }
 
+/// A list local that each pass of a loop being run grows by at most one
+/// element at its end, and nothing else in the loop changes: a
+/// comprehension's result, or a list a loop appends to.
+pub(super) struct Growing {
+    root: String,
+    /// The array of the list's elements at the loop's header.
+    array: String,
+    /// Its length on entry to the loop, and at the header.
+    before: String,
+    len: String,
+    /// The pass counter's value on entry to the loop, and at the header.
+    start: String,
+    now: String,
+    /// Whether every pass appends, rather than at most one.
+    every_pass: bool,
+    /// The element each append in the pass gives, and the path to it.
+    pushes: Vec<(Option<String>, String)>,
+}
+
+/// The suffix of the function of the pass that stands for a constant made
+/// on each pass of a loop that appends.
+pub(super) const PASS_SUFFIX: &str = ".pass";
+
+/// One pass of a loop being run, as the loop's facts about a grown list
+/// see it.
+pub(super) struct Pass {
+    /// Constants made up to here hold their values through the loop.
+    pub(super) mark: usize,
+    /// Constants made from `mark` up to here stand for the loop's writes.
+    pub(super) havoc: usize,
+    /// Where the facts of the pass start.
+    pub(super) facts: usize,
+    /// The pass counter on entry to the loop, and at the header.
+    pub(super) start: String,
+    pub(super) counter: String,
+}
+
+/// The first S-expression of `text`: an atom, or a parenthesized term.
+fn first_term(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    if !text.starts_with('(') {
+        let end = text
+            .find(|ch: char| ch.is_whitespace() || ch == ')' || ch == '(')
+            .unwrap_or(text.len());
+        return (end > 0).then(|| &text[..end]);
+    }
+    let mut depth = 0usize;
+    let mut in_string = false;
+    for (index, ch) in text.char_indices() {
+        if in_string {
+            in_string = ch != '"';
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&text[..=index]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The number a fresh constant's name ends in: the order it was made in.
+fn made_at(name: &str) -> Option<usize> {
+    name.rsplit('!').next()?.parse().ok()
+}
+
+/// The longest term a pass's element is written out to.
+const MAX_PASS_TERM: usize = 20_000;
+
+impl Growing {
+    /// The pass counter's value on entry to the loop.
+    pub(super) fn start(&self) -> &str {
+        &self.start
+    }
+
+    /// The pass counter's value at the loop's header.
+    pub(super) fn counter(&self) -> &str {
+        &self.now
+    }
+}
+
 impl Exec<'_> {
+    /// Notes an append of `value` to the list local `place` on the path
+    /// `pc`, for a loop that grows that list.
+    pub(super) fn note_push(&mut self, place: &str, value: &Val, pc: &str) {
+        if let Some(growing) = self
+            .growing
+            .iter_mut()
+            .rev()
+            .find(|growing| growing.root == place)
+        {
+            let term = super::exec::scalar_term(value).map(str::to_string);
+            growing.pushes.push((term, pc.to_string()));
+        }
+    }
+
+    /// `term` for the pass whose counter the term `bound` is: the pass
+    /// counter replaced, and each constant made during the pass written
+    /// out as what defines it, or else read through a function of the
+    /// pass (noted in `made`, for its facts). `None` when it reads a
+    /// constant another write of the loop stands for: then it is not a
+    /// function of the pass.
+    fn pass_term(
+        &self,
+        term: &str,
+        pass: &Pass,
+        bound: &str,
+        made: &mut BTreeMap<String, String>,
+    ) -> Option<String> {
+        let mut out = String::with_capacity(term.len());
+        let mut rest = term;
+        while !rest.is_empty() {
+            if out.len() > MAX_PASS_TERM {
+                return None;
+            }
+            let ch = rest.chars().next().expect("not empty");
+            if ch == '"' {
+                let end = rest[1..].find('"')? + 2;
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+                continue;
+            }
+            if ch == '(' || ch == ')' || ch.is_whitespace() {
+                out.push(ch);
+                rest = &rest[ch.len_utf8()..];
+                continue;
+            }
+            let end = rest
+                .find(|ch: char| ch == '(' || ch == ')' || ch == '"' || ch.is_whitespace())
+                .unwrap_or(rest.len());
+            let symbol = &rest[..end];
+            rest = &rest[end..];
+            let at = made_at(symbol);
+            if symbol == pass.counter {
+                out.push_str(bound);
+            } else if !symbol.contains('!')
+                || symbol.starts_with("k!q")
+                || at.is_some_and(|at| at <= pass.mark)
+            {
+                out.push_str(symbol);
+            } else if let Some(fact) = self.definitions.get(symbol).map(|at| &self.facts[*at]) {
+                let head = format!("(= {symbol} ");
+                let body = fact
+                    .strip_prefix(&head)
+                    .or_else(|| fact.strip_prefix(&format!("(and {head}")))?;
+                let defined = first_term(body)?;
+                out.push_str(&self.pass_term(defined, pass, bound, made)?);
+            } else if at.is_some_and(|at| at > pass.havoc) {
+                let function = made
+                    .entry(symbol.to_string())
+                    .or_insert_with(|| format!("{symbol}{PASS_SUFFIX}"));
+                out.push_str(&format!("({function} {bound})"));
+            } else {
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    /// Declares the function of the pass that stands for each constant in
+    /// `made`, and states for every pass what the facts of the pass said
+    /// of those constants. A constant the encoding made up makes its
+    /// function made up too.
+    fn pass_facts(&mut self, pass: &Pass, made: &mut BTreeMap<String, String>) {
+        let mut stated: BTreeSet<String> = BTreeSet::new();
+        let mut facts = Vec::new();
+        // A fact can name another constant of the pass, so this repeats
+        // until no new one comes in, a few times at most.
+        for _ in 0..3 {
+            let pending: Vec<String> = made
+                .keys()
+                .filter(|symbol| !stated.contains(*symbol))
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                break;
+            }
+            stated.extend(pending.iter().cloned());
+            for index in pass.facts..self.facts.len() {
+                let fact = &self.facts[index];
+                if self.lazy.contains_key(&index)
+                    || !symbols(fact)
+                        .iter()
+                        .any(|name| pending.iter().any(|p| p == name))
+                {
+                    continue;
+                }
+                let k = format!("k!q{}p{index}", pass.mark);
+                if let Some(general) = self.pass_term(fact, pass, &k, made) {
+                    facts.push((
+                        format!(
+                            "(forall (({k} Int)) (=> (and (<= {} {k}) (< {k} {})) {general}))",
+                            pass.start, pass.counter
+                        ),
+                        made.values().cloned().collect::<Vec<_>>(),
+                    ));
+                }
+            }
+        }
+        for (symbol, function) in made.iter() {
+            let decl = format!("(declare-const {symbol} ");
+            let Some(sort) = self
+                .decls
+                .iter()
+                .find_map(|line| line.strip_prefix(&decl)?.strip_suffix(')'))
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let declaration = format!("(declare-fun {function} (Int) {sort})");
+            if !self.decls.contains(&declaration) {
+                self.decls.push(declaration);
+            }
+            if let Some(step) = self.unmodeled.get(symbol).copied() {
+                self.unmodeled.insert(function.clone(), step);
+            }
+        }
+        for (fact, functions) in facts {
+            let functions: Vec<&str> = functions.iter().map(String::as_str).collect();
+            self.lazy_fact(&functions, fact);
+        }
+    }
+
+    /// States what a loop that grows a list put in it, at the loop's
+    /// header: the element each pass appended, written as a function of
+    /// that pass's counter. Each pass appends the same function of its
+    /// own counter, so the statement holds at the header as an invariant
+    /// does. When every pass appends, element `before + k - start` is the
+    /// one pass `k` appended; else each element is one that some earlier
+    /// pass appended on its way to the append.
+    pub(super) fn grown_elements(&mut self, growing: Growing, pass: Pass) {
+        let Growing {
+            array,
+            before,
+            len,
+            start,
+            now,
+            every_pass,
+            pushes,
+            ..
+        } = growing;
+        let [(Some(value), pc)] = pushes.as_slice() else {
+            return;
+        };
+        if now != pass.counter || start != pass.start {
+            return;
+        }
+        let mut made = BTreeMap::new();
+        let k = self.bound_name();
+        let pass_range = |k: &str| format!("(and (<= {start} {k}) (< {k} {now}))");
+        if every_pass {
+            let Some(element) = self.pass_term(value, &pass, &k, &mut made) else {
+                return;
+            };
+            let fact = format!(
+                "(forall (({k} Int)) (=> {} (= (select {array} (+ {before} (- {k} {start}))) {element})))",
+                pass_range(&k)
+            );
+            self.pass_facts(&pass, &mut made);
+            self.unmodeled.remove(&array);
+            self.lazy_fact(&[&array], fact);
+            return;
+        }
+        // Element `j` is the one pass `pass(j)` appended. The passes that
+        // appended are in order, and each pass whose path leads to the
+        // append is one of them, at position `slot(k)`: so the length is
+        // exactly the number of such passes.
+        let (order, slot) = (
+            self.fresh_fun(&["Int"], "Int", "pass"),
+            self.fresh_fun(&["Int"], "Int", "slot"),
+        );
+        let j = self.bound_name();
+        let at = format!("({order} {j})");
+        let (Some(element), Some(path), Some(taken)) = (
+            self.pass_term(value, &pass, &at, &mut made),
+            self.pass_term(pc, &pass, &at, &mut made),
+            self.pass_term(pc, &pass, &k, &mut made),
+        ) else {
+            return;
+        };
+        let slot_range = |j: &str| format!("(and (<= {before} {j}) (< {j} {len}))");
+        let facts = [
+            format!(
+                "(forall (({j} Int)) (=> {} (and {} {path} (= (select {array} {j}) {element}))))",
+                slot_range(&j),
+                pass_range(&at)
+            ),
+            format!(
+                "(forall (({j} Int)) (=> (and (<= {before} {j}) (< (+ {j} 1) {len})) (< {at} ({order} (+ {j} 1)))))"
+            ),
+            format!(
+                "(forall (({k} Int)) (=> (and {} {taken}) (and {} (= ({order} ({slot} {k})) {k}))))",
+                pass_range(&k),
+                slot_range(&format!("({slot} {k})"))
+            ),
+        ];
+        self.pass_facts(&pass, &mut made);
+        // What the loop leaves in the list is now known.
+        self.unmodeled.remove(&array);
+        self.unmodeled.remove(&len);
+        for fact in facts {
+            self.lazy_fact(&[&array, &len, &order, &slot], fact);
+        }
+    }
+
     /// The result of the list operation `op` on `list`, when this module
     /// models it.
     pub(super) fn list_op(
@@ -293,6 +610,54 @@ impl Exec<'_> {
         copy
     }
 
+    /// The store of a stepped slice of a list whose store is `store`:
+    /// position `j` reads position `origin + step * j` of it.
+    pub(super) fn strided_store(&mut self, store: &Store, stride: &Stride) -> Store {
+        let Stride { origin, step, .. } = stride;
+        match step.as_str() {
+            "1" => return Store::Shifted(Box::new(store.clone()), origin.clone()),
+            "(- 1)" => return Store::Reversed(Box::new(store.clone()), origin.clone()),
+            _ => {}
+        }
+        let copy = self.fresh_like(store, "strided");
+        let j = self.bound_name();
+        let from = format!("(+ {origin} (* {step} {j}))");
+        let same = leaf_selects(&copy, &j)
+            .iter()
+            .zip(leaf_selects(store, &from))
+            .map(|(new, old)| format!("(= {new} {old})"))
+            .collect::<Vec<_>>();
+        let arrays = leaf_arrays(&copy);
+        self.lazy_fact(
+            &arrays.iter().map(String::as_str).collect::<Vec<_>>(),
+            format!("(forall (({j} Int)) (and {}))", same.join(" ")),
+        );
+        copy
+    }
+
+    /// The text of a stepped slice of `text`: as many characters as the
+    /// slice reads, each the one of `text` at its position.
+    pub(super) fn strided_text(&mut self, text: &str, stride: &Stride) -> String {
+        let Stride {
+            origin,
+            step,
+            count,
+        } = stride;
+        if step == "1" {
+            return format!("(str.substr {text} {origin} {count})");
+        }
+        let sliced = self.fresh_const("String", "strided");
+        let j = self.bound_name();
+        self.fact(format!("(= (str.len {sliced}) {count})"));
+        self.lazy_fact(
+            &[&sliced],
+            format!(
+                "(forall (({j} Int)) (=> (and (<= 0 {j}) (< {j} {count})) (= (str.at {sliced} {j}) (str.at {text} (+ {origin} (* {step} {j}))))))"
+            ),
+        );
+        sliced
+    }
+
     /// A store of the shape of `store`, with a fresh array for each of
     /// its arrays.
     fn fresh_like(&mut self, store: &Store, hint: &str) -> Store {
@@ -324,7 +689,7 @@ impl Exec<'_> {
     /// true. A quantified fact in every query makes the solver give up
     /// where it would find a counterexample, so this one is left out of a
     /// check that cannot reach `made`.
-    fn lazy_fact(&mut self, made: &[&str], fact: String) {
+    pub(super) fn lazy_fact(&mut self, made: &[&str], fact: String) {
         let made = made.iter().map(|name| name.to_string()).collect();
         self.lazy.insert(self.facts.len(), made);
         self.facts.push(fact);
@@ -335,11 +700,21 @@ impl Exec<'_> {
     /// known at the check.
     pub(super) fn lazy_asserts(&self, obligation: &Obligation) -> String {
         let mut text = String::new();
+        for index in self.lazy_reached(obligation) {
+            text.push_str(&format!("(assert {})\n", self.facts[index]));
+        }
+        text
+    }
+
+    /// The lazy facts whose constants the goal or the path of
+    /// `obligation` reach through the facts known at the check.
+    pub(super) fn lazy_reached(&self, obligation: &Obligation) -> Vec<usize> {
+        let mut found = Vec::new();
         let Goal::Holds(goal) = &obligation.goal else {
-            return text;
+            return found;
         };
         if self.lazy.range(..obligation.facts).next().is_none() {
-            return text;
+            return found;
         }
         let facts: Vec<Vec<&str>> = self.facts[..obligation.facts]
             .iter()
@@ -368,12 +743,12 @@ impl Exec<'_> {
                     changed = true;
                     reached.extend(names.iter().copied());
                     if lazy.is_some() {
-                        text.push_str(&format!("(assert {})\n", self.facts[index]));
+                        found.push(index);
                     }
                 }
             }
             if !changed {
-                return text;
+                return found;
             }
         }
     }
@@ -768,12 +1143,29 @@ impl Exec<'_> {
             return;
         };
         let after = |count: u64| format!("(+ {before} (* {count} (- {now} {start})))");
+        if most == 1 && !self.growing.iter().any(|growing| growing.root == root) {
+            if let Some(Store::Leaf(array, _)) = data {
+                self.growing.push(Growing {
+                    root: root.to_string(),
+                    array: array.clone(),
+                    before: before.clone(),
+                    start: start.to_string(),
+                    now: now.to_string(),
+                    len: len.clone(),
+                    every_pass: least == 1,
+                    pushes: Vec::new(),
+                });
+            }
+        }
         if least == most {
             // The length is known: it is no longer a made-up one.
             let len = self.define("Int", "len", after(least));
             // No list is longer than `int64` can count.
             let pc = havoc.pc.clone();
             self.assume(&pc, format!("(and (<= 0 {len}) (<= {len} {}))", i64::MAX));
+            if let Some(growing) = self.growing.iter_mut().find(|growing| growing.root == root) {
+                growing.len = len.clone();
+            }
             let value = Val::List {
                 len,
                 data: data.clone(),

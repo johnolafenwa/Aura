@@ -1,0 +1,8 @@
+{
+  "function": "top_k",
+  "parameters": [
+    "list[int64]",
+    "int64"
+  ],
+  "result": "list[int64]"
+}

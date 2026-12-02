@@ -1,0 +1,9 @@
+{
+  "function": "page_bounds",
+  "parameters": [
+    "int64",
+    "int64",
+    "int64"
+  ],
+  "result": "list[int64]"
+}

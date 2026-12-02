@@ -204,6 +204,36 @@ couldn't prove still stops a bad call with a clear diagnostic. A contract
 you haven't proved yet is still a contract: it documents the function and
 guards it in every run, and the proof can come later.
 
+## Every function has a status
+
+`aura verify --report` sums the checks up by function. Each function is
+*proved* when all of its checks are, *runtime-checked* when an overflow,
+index, or key check is still open, *failed* when a contract clause or an
+`assert` is not proved, and *trusted* when you said so in the source.
+
+Two markers above a `def` change what a function promises. `@verified`
+says every check must be proved, the implicit ones too, so a single open
+check is an error. `@trusted("reason")` says the body is not proved, and
+why: callers are still verified against its contract, and the contract stays
+a run-time check. And while you write the contract first, the body can be a
+`todo` line, which callers are verified against at once:
+
+```aura
+@verified
+def cart_total(prices: list[int64]) -> int64:
+    requires len(prices) <= 1000
+    requires forall(price in prices, 0 <= price and price <= 100000)
+    ensures result >= 0
+    todo
+
+def main():
+    print("total later")
+```
+
+A run that reaches the `todo` stops, and `aura verify` reports it until the
+body is written. Because the function is `@verified`, it stays failed until
+every check of the finished body is proved.
+
 So far the contracts have been about single integers, and the one loop we
 proved clamps every price because it knows nothing about the list it was
 given. Real carts are lists and dictionaries, and real loops search and

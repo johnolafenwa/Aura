@@ -1,0 +1,13 @@
+def greatest_common_divisor(left: int64, right: int64) -> int64:
+    if left == 0:
+        return right
+    if right == 0:
+        return left
+    mut current = left if left < right else right
+    larger = right if left < right else left
+    mut remainder = larger % current
+    while remainder != 0:
+        next_remainder = current % remainder
+        current = remainder
+        remainder = next_remainder
+    return current

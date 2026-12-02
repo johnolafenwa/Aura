@@ -214,3 +214,38 @@ fn a_class_invariant_selects_boundaries_and_skips_private_helpers() {
         ["Wallet.__init__", "Wallet.replace", "Wallet.replace_raw"]
     );
 }
+
+#[test]
+fn exact_function_status_handles_empty_trusted_and_unwritten_bodies() {
+    let source = concat!(
+        "def selected() -> int64:\n",
+        "    return 2\n",
+        "\n",
+        "def selected_failure() -> int64:\n",
+        "    ensures result == 2\n",
+        "    return 3\n",
+        "\n",
+        "@trusted(\"the body has not been proved\")\n",
+        "def trusted_result() -> int64:\n",
+        "    ensures result == 2\n",
+        "    return 3\n",
+        "\n",
+        "def pending_result() -> int64:\n",
+        "    ensures result == 2\n",
+        "    todo\n",
+    );
+    let path = Path::new("function_statuses.au");
+    for (name, expected) in [
+        ("selected", Outcome::Survived),
+        ("selected_failure", Outcome::Killed),
+        ("select", Outcome::Undecided),
+        ("trusted_result", Outcome::Undecided),
+        ("pending_result", Outcome::Undecided),
+    ] {
+        assert_eq!(
+            verify(path, source, Some(name), 10_000).unwrap(),
+            expected,
+            "{name}"
+        );
+    }
+}

@@ -4893,6 +4893,10 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 
 - None currently.
 
+## Agent Evaluation
+
+The reference and seeded-bug adapters check the shared corpus. John and Claude run the agent comparison. [Work note](2026-12-02-agent-evaluation.md)
+
 ## Spec Mutation Testing
 
 The mutation command reports edits that survive verification. [Work note](2026-12-02-spec-mutation.md)

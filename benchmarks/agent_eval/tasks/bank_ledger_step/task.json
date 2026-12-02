@@ -1,0 +1,9 @@
+{
+  "function": "bank_ledger_step",
+  "parameters": [
+    "int64",
+    "int64",
+    "int64"
+  ],
+  "result": "list[int64]"
+}

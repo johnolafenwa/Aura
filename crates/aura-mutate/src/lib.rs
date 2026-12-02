@@ -2,10 +2,10 @@
 
 use aura_compiler::{
     ast::{ContractClause, ContractKind, FunctionDecl, Item, Module, ReceiverKind, TraitDecl},
-    verify::{Options, Status},
+    verify::{FunctionStatus, Options, Status},
     Result,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -52,7 +52,7 @@ impl Mutant {
 }
 
 /// The verifier's result for a mutant, optionally refined by package tests.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
     Killed,
@@ -270,7 +270,6 @@ pub fn verify(
     let options = Options {
         timeout_ms,
         function_filter: function.map(str::to_owned),
-        must_verify: function.into_iter().map(str::to_owned).collect(),
         cache_dir: None,
         ..Options::default()
     };
@@ -279,19 +278,19 @@ pub fn verify(
         Err(error) if error.code == "AU4035" => return Ok(Outcome::Undecided),
         Err(error)
             if error.code.starts_with("AU1")
-                || (error.code.starts_with("AU2") && error.code != "AU2999")
+                || error.code.starts_with("AU2")
                 || error.code.starts_with("AU3") =>
         {
             return Ok(Outcome::Invalid)
         }
         Err(error) => return Err(error),
     };
-    if function.is_some_and(|name| {
-        !report
-            .must_verify
-            .iter()
-            .any(|marked| marked.function == name)
-    }) {
+    let mut functions = report
+        .function_reports
+        .iter()
+        .filter(|reported| function.is_none_or(|name| reported.name == name))
+        .peekable();
+    if function.is_some() && functions.peek().is_none() {
         return Ok(Outcome::Undecided);
     }
     let statuses = report
@@ -312,5 +311,11 @@ pub fn verify(
                 }
             })
         });
-    Ok(classify_statuses(statuses))
+    let outcome = classify_statuses(statuses);
+    if outcome == Outcome::Survived
+        && !functions.all(|reported| reported.status == FunctionStatus::Proved)
+    {
+        return Ok(Outcome::Undecided);
+    }
+    Ok(outcome)
 }

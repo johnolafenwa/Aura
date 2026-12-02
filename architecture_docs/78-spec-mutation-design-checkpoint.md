@@ -7,7 +7,9 @@ The library accepts source text and a path, lists edits with stable operator
 IDs and source spans, and classifies verifier outcomes. The CLI discovers
 files, schedules jobs, optionally runs tests in package copies, and renders
 human or JSON reports. It invokes public compiler parsing and verification
-interfaces. Mutants do not use the proof cache.
+interfaces. Each CLI worker uses the public function report to confirm
+the exact target. A trusted or runtime-checked body produces no survivor.
+Mutants do not use the proof cache.
 
 Each edit preserves the source bytes outside its span. Contract clauses,
 assertions, decorators, and non-executable specification bodies are outside

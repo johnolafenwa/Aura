@@ -1,0 +1,7 @@
+{
+  "function": "stable_dedupe",
+  "parameters": [
+    "list[int64]"
+  ],
+  "result": "list[int64]"
+}

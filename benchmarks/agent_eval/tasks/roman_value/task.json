@@ -1,0 +1,7 @@
+{
+  "function": "roman_value",
+  "parameters": [
+    "str"
+  ],
+  "result": "int64"
+}

@@ -147,3 +147,38 @@ fn mutation_preserves_the_workspace_lockfile_context() {
     assert_eq!(fs::read_to_string(lock).unwrap(), "version = 1\n");
     assert_eq!(fs::read_to_string(member_lock).unwrap(), "version = 999\n");
 }
+
+#[test]
+fn trusted_bodies_are_undecided() {
+    if !smt_solver_available() {
+        return;
+    }
+    let temp = TempDir::new("aura-verify-mutate-trusted");
+    let file = temp.path().join("trusted.au");
+    fs::write(
+        &file,
+        concat!(
+            "@trusted(\"the body has not been proved\")\n",
+            "def choose() -> int64:\n",
+            "    ensures result >= 0\n",
+            "    return 2\n",
+        ),
+    )
+    .unwrap();
+    let output = Command::new(aura_bin())
+        .args([
+            "verify",
+            "--mutate",
+            "--operators",
+            "off-by-one",
+            "--format",
+            "json",
+        ])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report = report(&output);
+    assert_eq!(report["summary"]["survived"], 0, "{report}");
+    assert_eq!(report["summary"]["undecided"], 2, "{report}");
+}

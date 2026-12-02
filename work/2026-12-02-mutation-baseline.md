@@ -1,6 +1,6 @@
 # Spec Mutation Baseline
 
-Measured on 2 December 2026 with Z3 5.3.3 and Aura source corpus `1535c0c63c29d419726c85fed8939ffa303b8292`.
+Measured on 2 December 2026 with Z3 5.3.3 and Aura source corpus `9a0b9b261b3168d230a90a050b51287e4e8bb10f`.
 
 Overall score **52.85%** with 204 killed and 182 survived.
 The run produced 668 mutants across 17 files.
@@ -34,24 +34,24 @@ File paths below are relative to `crates/aura-compiler/tests/fixtures/run-pass/`
 
 | File | Mutants | Killed | Survived | Invalid | Undecided | Score | Seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `callable_field_called_from_method.au` | 9 | 9 | 0 | 0 | 0 | 100.00% | 0.35 |
-| `class_drop_lexical_bindings.au` | 21 | 4 | 16 | 1 | 0 | 20.00% | 0.54 |
-| `class_invariants.au` | 18 | 0 | 0 | 2 | 16 | n/a | 1.49 |
-| `contracts_old_and_spec.au` | 48 | 0 | 1 | 3 | 44 | 0.00% | 41.83 |
-| `contracts_recursive_spec.au` | 2 | 0 | 0 | 0 | 2 | n/a | 0.69 |
-| `contracts_requires_ensures.au` | 93 | 15 | 14 | 3 | 61 | 51.72% | 16.61 |
-| `delegated_contract.au` | 5 | 4 | 1 | 0 | 0 | 80.00% | 0.41 |
-| `for_invariants_at_loop_end.au` | 162 | 71 | 84 | 7 | 0 | 45.81% | 37.21 |
-| `ghost_locals_are_erased.au` | 13 | 12 | 0 | 1 | 0 | 100.00% | 3.06 |
-| `iterator_sources.au` | 44 | 0 | 0 | 3 | 41 | n/a | 10.54 |
-| `lemma_calls_are_erased.au` | 22 | 18 | 2 | 2 | 0 | 90.00% | 1.77 |
-| `loop_contracts.au` | 82 | 17 | 26 | 6 | 33 | 39.53% | 7.71 |
-| `method_and_mutual_decreases.au` | 54 | 16 | 8 | 0 | 30 | 66.67% | 5.26 |
-| `quantifier_enumerate_zip.au` | 42 | 17 | 24 | 1 | 0 | 41.46% | 4.35 |
-| `recursion_decreases.au` | 28 | 6 | 6 | 0 | 16 | 50.00% | 2.96 |
-| `spec_methods_and_trait_refinement.au` | 15 | 15 | 0 | 0 | 0 | 100.00% | 1.11 |
-| `trait_contracts.au` | 10 | 0 | 0 | 0 | 10 | n/a | 0.73 |
-| Total | 668 | 204 | 182 | 29 | 253 | 52.85% | 136.62 |
+| `callable_field_called_from_method.au` | 9 | 9 | 0 | 0 | 0 | 100.00% | 0.39 |
+| `class_drop_lexical_bindings.au` | 21 | 4 | 16 | 1 | 0 | 20.00% | 0.56 |
+| `class_invariants.au` | 18 | 0 | 0 | 2 | 16 | n/a | 0.54 |
+| `contracts_old_and_spec.au` | 48 | 0 | 1 | 3 | 44 | 0.00% | 43.49 |
+| `contracts_recursive_spec.au` | 2 | 0 | 0 | 0 | 2 | n/a | 0.21 |
+| `contracts_requires_ensures.au` | 93 | 15 | 14 | 3 | 61 | 51.72% | 16.92 |
+| `delegated_contract.au` | 5 | 4 | 1 | 0 | 0 | 80.00% | 0.25 |
+| `for_invariants_at_loop_end.au` | 162 | 71 | 84 | 7 | 0 | 45.81% | 9.27 |
+| `ghost_locals_are_erased.au` | 13 | 12 | 0 | 1 | 0 | 100.00% | 0.59 |
+| `iterator_sources.au` | 44 | 0 | 0 | 3 | 41 | n/a | 85.34 |
+| `lemma_calls_are_erased.au` | 22 | 18 | 2 | 2 | 0 | 90.00% | 0.76 |
+| `loop_contracts.au` | 82 | 17 | 26 | 6 | 33 | 39.53% | 3.45 |
+| `method_and_mutual_decreases.au` | 54 | 16 | 8 | 0 | 30 | 66.67% | 1.80 |
+| `quantifier_enumerate_zip.au` | 42 | 17 | 24 | 1 | 0 | 41.46% | 1.33 |
+| `recursion_decreases.au` | 28 | 6 | 6 | 0 | 16 | 50.00% | 0.76 |
+| `spec_methods_and_trait_refinement.au` | 15 | 15 | 0 | 0 | 0 | 100.00% | 0.68 |
+| `trait_contracts.au` | 10 | 0 | 0 | 0 | 10 | n/a | 0.44 |
+| Total | 668 | 204 | 182 | 29 | 253 | 52.85% | 166.77 |
 
 ## Contracts With Survivors
 
@@ -98,7 +98,7 @@ compiles stays undecided when its original target has an open check.
 | `class_invariants.au` | 6 | 0 | 16 |
 | `contracts_old_and_spec.au` | 5 | 2 | 42 |
 | `contracts_recursive_spec.au` | 0 | 3 | 2 |
-| `contracts_requires_ensures.au` | 4 | 1 | 61 |
+| `contracts_requires_ensures.au` | 5 | 0 | 61 |
 | `for_invariants_at_loop_end.au` | 1 | 0 | 0 |
 | `iterator_sources.au` | 8 | 0 | 41 |
 | `lemma_calls_are_erased.au` | 1 | 0 | 0 |

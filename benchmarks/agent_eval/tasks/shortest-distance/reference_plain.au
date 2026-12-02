@@ -1,0 +1,30 @@
+def shortest_distance(weights: list[int64], n: int64, start: int64, end: int64) -> int64:
+    if start == end:
+        return 0
+
+    mut distances: list[int64] = []
+    mut settled: list[bool] = []
+    for i in range(n):
+        distances.append(301)
+        settled.append(false)
+    distances[start] = 0
+    for _ in range(n):
+        mut node = -1
+        mut best = 301
+        for i in range(n):
+            if not settled[i] and distances[i] < best:
+                node = i
+                best = distances[i]
+        if node == -1:
+            return -1
+        if node == end:
+            return best
+
+        settled[node] = true
+        for v in range(n):
+            weight = weights[node * n + v]
+            if not settled[v] and weight >= 0:
+                alternative = best + weight
+                if alternative < distances[v]:
+                    distances[v] = alternative
+    return -1

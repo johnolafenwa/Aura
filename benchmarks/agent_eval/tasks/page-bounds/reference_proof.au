@@ -1,0 +1,15 @@
+def page_bounds(total: int64, page: int64, page_size: int64) -> list[int64]:
+    requires total >= 0
+    requires 0 <= page and page <= 1000000
+    requires 1 <= page_size and page_size <= 1000000
+    ensures len(result) == 2
+    ensures 0 <= result[0] and result[0] <= result[1] and result[1] <= total
+    ensures page * page_size < total or (result[0] == total and result[1] == total)
+    ensures page * page_size >= total or result[0] == page * page_size
+    ensures page * page_size + page_size >= total or result[1] == page * page_size + page_size
+    ensures page * page_size + page_size < total or result[1] == total
+    offset = page * page_size
+    if offset >= total:
+        return [total, total]
+    limit = offset + page_size
+    return [offset, limit if limit < total else total]

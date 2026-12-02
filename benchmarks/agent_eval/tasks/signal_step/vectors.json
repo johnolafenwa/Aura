@@ -1,0 +1,226 @@
+[
+  {
+    "input": [
+      "red",
+      "tick",
+      true
+    ],
+    "expected": "green"
+  },
+  {
+    "input": [
+      "red",
+      "tick",
+      false
+    ],
+    "expected": "red"
+  },
+  {
+    "input": [
+      "green",
+      "tick",
+      true
+    ],
+    "expected": "yellow"
+  },
+  {
+    "input": [
+      "green",
+      "tick",
+      false
+    ],
+    "expected": "yellow"
+  },
+  {
+    "input": [
+      "yellow",
+      "tick",
+      true
+    ],
+    "expected": "red"
+  },
+  {
+    "input": [
+      "yellow",
+      "tick",
+      false
+    ],
+    "expected": "red"
+  },
+  {
+    "input": [
+      "flash",
+      "tick",
+      true
+    ],
+    "expected": "flash"
+  },
+  {
+    "input": [
+      "flash",
+      "tick",
+      false
+    ],
+    "expected": "flash"
+  },
+  {
+    "input": [
+      "red",
+      "emergency",
+      false
+    ],
+    "expected": "flash"
+  },
+  {
+    "input": [
+      "green",
+      "emergency",
+      false
+    ],
+    "expected": "flash"
+  },
+  {
+    "input": [
+      "yellow",
+      "emergency",
+      true
+    ],
+    "expected": "flash"
+  },
+  {
+    "input": [
+      "flash",
+      "emergency",
+      true
+    ],
+    "expected": "flash"
+  },
+  {
+    "input": [
+      "flash",
+      "reset",
+      true
+    ],
+    "expected": "red"
+  },
+  {
+    "input": [
+      "flash",
+      "reset",
+      false
+    ],
+    "expected": "red"
+  },
+  {
+    "input": [
+      "red",
+      "reset",
+      true
+    ],
+    "expected": "red"
+  },
+  {
+    "input": [
+      "green",
+      "reset",
+      true
+    ],
+    "expected": "green"
+  },
+  {
+    "input": [
+      "yellow",
+      "reset",
+      false
+    ],
+    "expected": "yellow"
+  },
+  {
+    "input": [
+      "red",
+      "unknown",
+      true
+    ],
+    "expected": "red"
+  },
+  {
+    "input": [
+      "green",
+      "unknown",
+      false
+    ],
+    "expected": "green"
+  },
+  {
+    "input": [
+      "yellow",
+      "",
+      true
+    ],
+    "expected": "yellow"
+  },
+  {
+    "input": [
+      "flash",
+      "",
+      true
+    ],
+    "expected": "flash"
+  },
+  {
+    "input": [
+      "",
+      "tick",
+      false
+    ],
+    "expected": "invalid"
+  },
+  {
+    "input": [
+      "GREEN",
+      "emergency",
+      true
+    ],
+    "expected": "invalid"
+  },
+  {
+    "input": [
+      "blue",
+      "reset",
+      false
+    ],
+    "expected": "invalid"
+  },
+  {
+    "input": [
+      "green",
+      "TICK",
+      true
+    ],
+    "expected": "green"
+  },
+  {
+    "input": [
+      "red",
+      " emergency",
+      true
+    ],
+    "expected": "red"
+  },
+  {
+    "input": [
+      "flash",
+      "RESET",
+      true
+    ],
+    "expected": "flash"
+  },
+  {
+    "input": [
+      "red",
+      "tick ",
+      true
+    ],
+    "expected": "red"
+  }
+]

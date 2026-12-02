@@ -1,0 +1,3 @@
+def unframe(text: str) -> str:
+    assert false, "implement this function in solution.au"
+    return ""

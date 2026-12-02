@@ -1,10 +1,10 @@
 //! Command-line scheduling and reporting for spec mutation testing.
 
-use aura_mutate::{classify_statuses, generate, select, Mutant, Outcome, Selection, OPERATOR_IDS};
+use aura_mutate::{generate, select, Mutant, Outcome, Selection, OPERATOR_IDS};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -312,50 +312,6 @@ fn run_bounded(
     }))
 }
 
-fn verify_result(output: &CommandOutput, function: &str) -> Result<Outcome, String> {
-    if let Ok(report) = serde_json::from_str::<Value>(&output.stdout) {
-        if !matches!(report["schema_version"].as_u64(), Some(1 | 2)) {
-            return Err("unsupported aura verify JSON schema".into());
-        }
-        let obligations = report["obligations"]
-            .as_array()
-            .ok_or("missing verify obligations")?;
-        let checks: Vec<_> = obligations
-            .iter()
-            .filter(|obligation| obligation["function"].as_str() == Some(function))
-            .map(|obligation| obligation["status"].as_str().unwrap_or_default())
-            .collect();
-        if !checks.is_empty() || output.status.success() {
-            return Ok(classify_statuses(checks));
-        }
-        return Ok(Outcome::Undecided);
-    }
-    if let Ok(report) = serde_json::from_str::<Value>(&output.stderr) {
-        if !matches!(report["schema_version"].as_u64(), Some(1 | 2)) {
-            return Err("unsupported aura verify diagnostic schema".into());
-        }
-        if let Some(diagnostic) = report["diagnostics"]
-            .as_array()
-            .and_then(|entries| entries.first())
-        {
-            return match diagnostic["code"].as_str() {
-                Some("AU5103") => Err(diagnostic["message"]
-                    .as_str()
-                    .unwrap_or("solver unavailable")
-                    .into()),
-                Some("AU4035") => Ok(Outcome::Undecided),
-                Some(_) => Ok(Outcome::Invalid),
-                None => Err("missing aura verify diagnostic code".into()),
-            };
-        }
-    }
-    Err(format!(
-        "aura verify exited {}: {}",
-        output.status,
-        output.stderr.trim()
-    ))
-}
-
 struct Verifier<'a> {
     executable: &'a Path,
     scratch: &'a Path,
@@ -399,22 +355,22 @@ impl Verifier<'_> {
         let mut command = self.command();
         command.args([
             "verify",
-            "--no-cache",
-            "--format",
-            "json",
-            "--function",
+            "--mutate",
+            "--mutation-worker",
             function,
-            "--must-verify",
-            function,
-            "--timeout",
             &self.timeout.as_millis().to_string(),
-            "--stdin",
         ]);
         command.arg(verification_path);
         match run_bounded(&mut command, self.scratch, Some(source), self.timeout)
             .map_err(|error| format!("could not run aura verify: {error}"))?
         {
-            Some(output) => verify_result(&output, function),
+            Some(output) if output.status.success() => serde_json::from_str(&output.stdout)
+                .map_err(|error| format!("invalid verifier worker result: {error}")),
+            Some(output) => Err(format!(
+                "verification worker exited {}: {}",
+                output.status,
+                output.stderr.trim()
+            )),
             None => Ok(Outcome::Undecided),
         }
     }
@@ -708,15 +664,40 @@ pub(crate) fn requested(args: &[String]) -> bool {
     false
 }
 
+// The parent gives this process a hard deadline. The worker reaches the
+// verifier through the same public API as library callers.
+fn run_worker(args: &[String]) -> Result<i32, String> {
+    let [function, timeout, path] = args else {
+        return Err("invalid verification worker arguments".into());
+    };
+    let timeout = timeout
+        .parse()
+        .map_err(|_| "invalid verification worker timeout")?;
+    let mut source = String::new();
+    io::stdin()
+        .read_to_string(&mut source)
+        .map_err(|error| error.to_string())?;
+    let outcome = aura_mutate::verify(Path::new(path), &source, Some(function), timeout)
+        .map_err(|error| error.render_with_source(path, &source))?;
+    println!("{}", json!(outcome));
+    Ok(0)
+}
+
 pub(crate) fn run(args: Vec<String>) -> i32 {
-    match Options::parse(args) {
-        Ok(options) => execute(options).unwrap_or_else(|error| {
-            eprintln!("aura verify --mutate: {error}");
-            1
-        }),
-        Err(error) => {
-            eprintln!("aura verify --mutate: {error}");
-            2
+    let result = if matches!(args.as_slice(), [mode, worker, ..] if mode == "--mutate" && worker == "--mutation-worker")
+    {
+        run_worker(&args[2..])
+    } else {
+        match Options::parse(args) {
+            Ok(options) => execute(options),
+            Err(error) => {
+                eprintln!("aura verify --mutate: {error}");
+                return 2;
+            }
         }
-    }
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!("aura verify --mutate: {error}");
+        1
+    })
 }
