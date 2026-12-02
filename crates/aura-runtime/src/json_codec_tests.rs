@@ -938,3 +938,42 @@ fn text_of_every_length_round_trips_with_an_escape_at_every_place() {
         }
     }
 }
+
+#[test]
+fn reserving_output_room_reserves_only_what_try_reserve_would() {
+    let mut text = String::with_capacity(8);
+    text.push_str("abc");
+    let storage = text.as_ptr();
+    reserve_text(&mut text, 5).expect("room");
+    assert_eq!((text.capacity(), text.as_ptr()), (8, storage));
+    let mut expected = String::with_capacity(8);
+    expected.push_str("abc");
+    expected.try_reserve(6).expect("room");
+    reserve_text(&mut text, 6).expect("room");
+    assert!(text.capacity() >= 9);
+    assert_eq!(text.capacity(), expected.capacity());
+    assert!(reserve_text(&mut text, usize::MAX).is_err());
+    assert_eq!(text, "abc");
+
+    let mut items: Vec<u64> = Vec::with_capacity(2);
+    items.push(1);
+    reserve_items(&mut items, 1).expect("room");
+    assert_eq!(items.capacity(), 2);
+    reserve_items(&mut items, 3).expect("room");
+    assert!(items.capacity() >= 4);
+    assert!(reserve_items(&mut items, usize::MAX).is_err());
+    assert_eq!(items, [1]);
+}
+
+#[test]
+fn a_json_dump_starts_with_room_for_a_small_document() {
+    let output = BoundedOutput::with_room();
+    assert!(output.text.is_empty());
+    assert!(output.text.capacity() >= INITIAL_OUTPUT_ROOM);
+    let small = dumps(&JsonValue::Int(7), None).expect("dumps");
+    assert_eq!(small, "7");
+    assert!(small.capacity() >= INITIAL_OUTPUT_ROOM);
+    let long = "x".repeat(3 * INITIAL_OUTPUT_ROOM);
+    let large = dumps(&JsonValue::String(long.clone()), None).expect("dumps");
+    assert_eq!(large, format!("\"{long}\""));
+}
