@@ -31,6 +31,7 @@
     "test:release-packaging": "python3 -m unittest scripts/test_release_packaging.py scripts/test_package_managers.py",
     "test:release-metadata": "python3 -m unittest scripts/test_release_metadata.py scripts/test_generate_llms.py",
     "test:identity": "python3 -m unittest scripts/test_aura_identity.py",
+    "test:agent-eval": "python3 -m unittest scripts/test_agent_eval.py",
     "check:format": "cargo fmt --all --check",
     "check:clippy": "cargo clippy --all-targets -p aura-core -p aura-runtime -p aura-compiler -p aura -- -D warnings",
     "check:hygiene": "bash scripts/check-hygiene.sh",

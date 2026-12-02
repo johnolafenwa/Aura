@@ -4954,6 +4954,14 @@ in the other. This includes frame records and their source paths, subject only
 to the platform limits documented below. The parity harness performs no
 MIR-specific frame-note masking.
 
+## Agent Evaluation
+
+The repository's agent evaluation suite compares contract-first Aura, plain
+Aura and Python on shared tasks with hidden tests. Run
+`python3 scripts/agent-eval.py --help` from the repository root. The
+[suite README](https://github.com/johnolafenwa/Aura/tree/main/benchmarks/agent_eval)
+describes adapters, task selection and the report.
+
 ## Limits And Implementation-Defined Behavior
 
 - Native linking requires a supported host C compiler, or the Microsoft linker
