@@ -1,0 +1,227 @@
+[
+  {
+    "input": [
+      "a,b"
+    ],
+    "expected": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "input": [
+      ","
+    ],
+    "expected": [
+      "",
+      ""
+    ]
+  },
+  {
+    "input": [
+      "a,"
+    ],
+    "expected": [
+      "a",
+      ""
+    ]
+  },
+  {
+    "input": [
+      ",b"
+    ],
+    "expected": [
+      "",
+      "b"
+    ]
+  },
+  {
+    "input": [
+      ""
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "a"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "a,b,c"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "\"a,b\",c"
+    ],
+    "expected": [
+      "a,b",
+      "c"
+    ]
+  },
+  {
+    "input": [
+      "a,\"b,c\""
+    ],
+    "expected": [
+      "a",
+      "b,c"
+    ]
+  },
+  {
+    "input": [
+      "\"\",\"\""
+    ],
+    "expected": [
+      "",
+      ""
+    ]
+  },
+  {
+    "input": [
+      "\"\"\"\",b"
+    ],
+    "expected": [
+      "\"",
+      "b"
+    ]
+  },
+  {
+    "input": [
+      "\"a\"\"b\",\"c\"\"d\""
+    ],
+    "expected": [
+      "a\"b",
+      "c\"d"
+    ]
+  },
+  {
+    "input": [
+      "\"a,b\""
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "\"a,b"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "a,\"b"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "a,\"b\"x"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      " \"a\",b"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "\"a\" ,b"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "a,b\"c"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "a,\"b\","
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "a,b\n"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "\"a\nb\",c"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "a,\"b\rc\""
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "é,😀"
+    ],
+    "expected": [
+      "é",
+      "😀"
+    ]
+  },
+  {
+    "input": [
+      " a , b "
+    ],
+    "expected": [
+      " a ",
+      " b "
+    ]
+  },
+  {
+    "input": [
+      "\"a\","
+    ],
+    "expected": [
+      "a",
+      ""
+    ]
+  },
+  {
+    "input": [
+      ",\"b\""
+    ],
+    "expected": [
+      "",
+      "b"
+    ]
+  },
+  {
+    "input": [
+      "\"\"\",b"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "\"a,\",\"b,\""
+    ],
+    "expected": [
+      "a,",
+      "b,"
+    ]
+  },
+  {
+    "input": [
+      "\"a\",\"b\"\"\""
+    ],
+    "expected": [
+      "a",
+      "b\""
+    ]
+  }
+]
