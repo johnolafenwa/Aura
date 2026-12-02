@@ -1,0 +1,8 @@
+{
+  "function": "window_maxima",
+  "parameters": [
+    "list[int64]",
+    "int64"
+  ],
+  "result": "list[int64]"
+}

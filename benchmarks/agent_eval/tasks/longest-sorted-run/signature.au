@@ -1,0 +1,2 @@
+def longest_sorted_run(values: list[int64]) -> list[int64]:
+    pass
