@@ -247,7 +247,12 @@ impl Exec<'_> {
     /// Notes an append of `value` to the list local `place` on the path
     /// `pc`, for a loop that grows that list.
     pub(super) fn note_push(&mut self, place: &str, value: &Val, pc: &str) {
-        if let Some(growing) = self.growing.iter_mut().rev().find(|growing| growing.root == place) {
+        if let Some(growing) = self
+            .growing
+            .iter_mut()
+            .rev()
+            .find(|growing| growing.root == place)
+        {
             let term = super::exec::scalar_term(value).map(str::to_string);
             growing.pushes.push((term, pc.to_string()));
         }
@@ -338,7 +343,9 @@ impl Exec<'_> {
             for index in pass.facts..self.facts.len() {
                 let fact = &self.facts[index];
                 if self.lazy.contains_key(&index)
-                    || !symbols(fact).iter().any(|name| pending.iter().any(|p| p == name))
+                    || !symbols(fact)
+                        .iter()
+                        .any(|name| pending.iter().any(|p| p == name))
                 {
                     continue;
                 }
@@ -689,11 +696,21 @@ impl Exec<'_> {
     /// known at the check.
     pub(super) fn lazy_asserts(&self, obligation: &Obligation) -> String {
         let mut text = String::new();
+        for index in self.lazy_reached(obligation) {
+            text.push_str(&format!("(assert {})\n", self.facts[index]));
+        }
+        text
+    }
+
+    /// The lazy facts whose constants the goal or the path of
+    /// `obligation` reach through the facts known at the check.
+    pub(super) fn lazy_reached(&self, obligation: &Obligation) -> Vec<usize> {
+        let mut found = Vec::new();
         let Goal::Holds(goal) = &obligation.goal else {
-            return text;
+            return found;
         };
         if self.lazy.range(..obligation.facts).next().is_none() {
-            return text;
+            return found;
         }
         let facts: Vec<Vec<&str>> = self.facts[..obligation.facts]
             .iter()
@@ -722,12 +739,12 @@ impl Exec<'_> {
                     changed = true;
                     reached.extend(names.iter().copied());
                     if lazy.is_some() {
-                        text.push_str(&format!("(assert {})\n", self.facts[index]));
+                        found.push(index);
                     }
                 }
             }
             if !changed {
-                return text;
+                return found;
             }
         }
     }

@@ -11,8 +11,8 @@
 //! elementwise math functions, have elements it does not model.
 
 use super::exec::{
-    array_parts, array_shape, conjoin, element_sort, scalar_term, Exec, FloatTy, Goal,
-    IntTy, State, Store, Val, ARRAY_RECORD,
+    array_parts, array_shape, conjoin, element_sort, scalar_term, Exec, FloatTy, Goal, IntTy,
+    State, Store, Val, ARRAY_RECORD,
 };
 use super::recovery::{Shape, UNROLLED};
 use super::ObligationKind;
@@ -51,6 +51,21 @@ fn product_of(dims: &str, from: usize, to: usize) -> String {
         .collect();
     match items.as_slice() {
         [] => "1".to_string(),
+        [one] => one.clone(),
+        _ => format!("(* {})", items.join(" ")),
+    }
+}
+
+/// The product of the first `count` dimensions of `dims`, each zero
+/// counted as one.
+fn nonzero_product(dims: &str, count: usize) -> String {
+    let items: Vec<String> = (0..count)
+        .map(|axis| {
+            let dim = format!("(select {dims} {axis})");
+            format!("(ite (= {dim} 0) 1 {dim})")
+        })
+        .collect();
+    match items.as_slice() {
         [one] => one.clone(),
         _ => format!("(* {})", items.join(" ")),
     }
@@ -102,16 +117,14 @@ impl Exec<'_> {
                 "(forall (({at} Int)) (=> (and (<= 0 {at}) (< {at} {rank})) (<= 0 (select {dims} {at}))))"
             ),
         ];
-        // The element count is checked as it is multiplied out; with more
-        // axes than are written out, that check is not modeled.
-        let unrolled = rank
-            .parse::<usize>()
-            .ok()
-            .filter(|rank| (1..=UNROLLED).contains(rank));
-        match unrolled {
+        // The run time multiplies out the dimensions that are not zero and
+        // stops when that product passes `int64`, even when another
+        // dimension is zero. With a rank that is not a literal, that check
+        // is not modeled.
+        match rank.parse::<usize>().ok().filter(|rank| *rank >= 1) {
             Some(count) => checks.push(format!(
                 "(<= {} {})",
-                product_of(dims, 0, count),
+                nonzero_product(dims, count),
                 i64::MAX
             )),
             None => {
@@ -595,7 +608,13 @@ impl Exec<'_> {
                 )),
                 _ => Goal::Unsupported("the elements of this Array are not modeled yet".into()),
             };
-            self.oblige(ObligationKind::Overflow, span, "Array elements in range", pc, goal);
+            self.oblige(
+                ObligationKind::Overflow,
+                span,
+                "Array elements in range",
+                pc,
+                goal,
+            );
         }
         if op == BinaryOp::Div {
             let goal = match (divisor, elem_float) {

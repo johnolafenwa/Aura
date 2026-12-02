@@ -59,7 +59,7 @@ The same holds for each such object inside a value that crosses a boundary:
 - a list built in a loop needs a loop invariant about its elements before
   it is passed on, such as `invariant forall(a in ys, a.balance >= 0)`
 - a part the verifier does not model is reported as `AU5104` at the
-  boundary: the values of a `dict`, the elements a comprehension builds,
+  boundary: the values of a `dict`, the elements of a nested comprehension,
   rows of a list of lists, and an object deeper than the encoding follows
 
 A method of an `impl Trait for Class:` block cannot be `public`, so no run
@@ -275,7 +275,7 @@ outcome: failed, not modeled, and undecided.
 | `AU5101` | The check can fail. The counterexample gives parameter values that make it fail, as far as the solver reports them. An enum parameter shows as the name of its variant, as in `variant of light = Off`. |
 | `AU5102` | The solver gave up before deciding. Raise `--timeout`, or add a `requires`, `invariant`, or `assert` that narrows the case. |
 | `AU5103` | No solver could be started. |
-| `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, a stepped slice, the elements a comprehension builds, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
+| `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, `sum(xs)`, a nested comprehension, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
 | `AU5120` | The `requires` clauses and class invariants a function assumes on entry can never hold together, as in `requires x > 0 and x < 0`. No call can meet them, so every check in the function would pass for nothing, and the function does not count as proved. |
 | `AU5122` | A function named with `--must-verify` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
 | `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
@@ -467,12 +467,20 @@ booleans, with each integer type's range as a check:
   passed to a function or `xs[0].add(1)`: it reads the element, and a
   write through it changes that element of the list
 - list slices `xs[a:b]`, `xs[a:]`, and `xs[:b]`: the length, each element,
-  and a check that the bounds are in order and inside the list. `reverse`,
+  and a check that the bounds are in order and inside the list. Slices
+  with a step, such as `xs[::2]`, `xs[::-1]`, and `xs[1:9:k]`, of lists and
+  of `str`: the length, and of a list each element, with the step checked
+  not to be zero. `reverse`,
   and `sort` and `sorted`: the result holds the same elements, and for
   integers sorted by their own order it is ordered. `k in xs` and
   `xs.contains(k)` for integers, `bool`, and `str`
-- a comprehension over one list or `range`: its length, or with an `if`
-  filter a bound on it. The elements it builds are not modeled. `min(xs)`
+- a comprehension over one list or `range`: its length and each element,
+  the value its expression gives on that pass. With an `if` filter, its
+  length is at most the input's, each element is one that passed the
+  filter, and the elements keep their order. A loop that appends one
+  element on each pass, such as `for x in xs: out.append(3 * x)`, gives
+  the same facts without a loop invariant. `==` of two lists of
+  integers, `bool`, or `str` compares them element by element. `min(xs)`
   and `max(xs)` of a list of integers: a bound of every element that is one
   of them
 - `float32` and `float64` as IEEE-754 values, rounding each `+`, `-`, `*`,
@@ -490,12 +498,20 @@ booleans, with each integer type's range as a check:
   span's own length, the bounds of the range where a span is made, and the
   elements, in code and in contracts. A write through a `mut` span or view
   reaches the list it views
-- `Array[T]`: its element count and its `shape()`. Each element read and
-  write is an index check: the number of coordinates is the rank, and each
-  coordinate is inside its dimension. A one-coordinate read such as `a[i]`
-  therefore needs `requires len(a.shape()) == 1`, because it traps on an
-  `Array` of any other rank. The elements themselves, slices, and slice
-  assignment are not modeled
+- `Array[T]`: its element count, its `shape()`, and its elements. Each
+  element read and write is an index check: the number of coordinates is
+  the rank, and each coordinate is inside its dimension. A one-coordinate
+  read such as `a[i]` therefore needs `requires len(a.shape()) == 1`,
+  because it traps on an `Array` of any other rank. `zeros`, `full`, and
+  `from_list` check their shape (rank at least 1, no negative dimension,
+  an element count that fits, and for `from_list` as many elements as the
+  shape holds) and give the elements. `clone`, `flatten`, `reshape`, and a
+  slice along the first axis keep the elements; `+`, `-`, `*`, and `/`
+  check that the shapes broadcast, the overflow of each integer element,
+  and a float divisor that is not zero, and give each element where the
+  shapes are equal. `transpose`, `matmul`, `dot`, comparisons, and the
+  elementwise functions check their shape rules and give the result's
+  shape, not its elements
 - tuples, classes, enums, and unions such as `int64 | None`, field by field
 - `match` statements and `match` expressions: each arm is taken where its
   pattern and guard hold, and a `match` over every variant of an enum takes
@@ -512,11 +528,10 @@ booleans, with each integer type's range as a check:
   `max(self.items)`
 - `len`, `abs`, `min`, and `max` of integers, list `append`, `pop`, `clear`,
   element reads and writes, and `copy`
-- integer bit operations and shifts. `<<` and `>>` are exact, with the
-  count and lost-bits checks of the run time; `>>` keeps the sign. `&`,
-  `|`, and `^` with a literal operand, and `~`, are exact. Of two values
-  that are not literals, `&`, `|`, and `^` have only the bounds the
-  operands' signs give, such as `0 <= a & b <= a` for `a >= 0`
+- integer bit operations and shifts up to 64 bits. `<<` and `>>` are
+  exact, with the count and lost-bits checks of the run time; `>>` keeps
+  the sign. `&`, `|`, `^`, and `~` are exact, of literals and of values
+  that are not literals alike
 - the `wrapping_` and `saturating_` methods of integers, exactly
 - integer `**` with a literal exponent up to 63, or with a literal base,
   as in `2 ** k`. A power of two values that are not literals has only
@@ -711,17 +726,17 @@ relies on it.
 
 | Feature | What the verifier knows |
 | --- | --- |
-| Comprehensions and `sum` | The length of a comprehension that maps (`len(xs)`) or filters (at most `len(xs)`). Not its elements, and nothing about `sum` or a nested comprehension. |
+| `sum`, and a comprehension with more than one `for` | Nothing about the result. A comprehension with one `for` is modeled: its length and each element. |
 | `sorted` and `list.sort` with `key=`, or on `str` and `float` elements | The length and the elements, not their order. Plain `int` lists are known to be in order. |
-| Slices with a step, such as `xs[::2]` | Nothing about the result. Slices without a step are modeled, and their bounds are a check. |
 | A `dict` whose values are lists or objects | The keys and the length. Not the inner lists, and not the class invariant of a value. |
-| `&` between two unknown values, and any bit operation on `int128` or `uint128` | Its sign and bounds only. `&` with a literal, and `\|`, `^`, `~`, `<<`, `>>` on other widths are exact. |
+| Bit operations on `int128` and `uint128` | Bounds only. On other widths, `&`, `\|`, `^`, `~`, `<<`, and `>>` are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |
 | Lambdas and local `def` functions that escape, or are called in a loop while they keep state | Each body is verified with its captured values unknown, and a caller learns nothing about the result. One called where it is made is followed into its body with the values it captured. A local `def` cannot have a contract. A [callable alias](/manual/contracts#callable-contracts) can. |
 | Decorated functions | A caller learns nothing from the contract, and its `requires` is reported as `AU5104`. |
 | Generator functions | Yielded values have no contract. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
 | `sync` values, `Queue` items, atomics, and `mem` reads | Unknown each time they are read, since another task or a device may change them. Inside a held lock, the guarded value keeps what is known about it. |
+| The elements of `Array` `transpose`, `matmul`, `dot`, comparisons, and elementwise functions, and slices along later axes | The result's shape only. A quantifier over `Array` elements in a contract, such as `forall(i in range(n), a[i] >= 0)`, is checked at run time only: state each element, or use a `list`. |
 | `tensor` values, and tensor operations such as `permute`, `slice`, `cat`, `where`, and `softmax` | The numbers are not modeled. Shapes are: `matmul`, elementwise operators with broadcasting, `reshape`, `transpose`, reductions along an axis, and `item` check their shape rules and give the result's shape. Device and dtype mismatches stay runtime failures. |
 | Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result. |
 | Recursive spec functions | Unfolded eight levels deep. A check that needs more is reported as `AU5104`. |

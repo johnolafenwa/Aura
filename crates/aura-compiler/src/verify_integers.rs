@@ -189,7 +189,11 @@ impl Exec<'_> {
         let width = ty.width();
         let word = self.bit_terms.word(width, value);
         if !self.bit_terms.known(width, value) && !value.contains("k!q") {
-            let conv = if ty.lo() < 0 { "sbv_to_int" } else { "ubv_to_int" };
+            let conv = if ty.lo() < 0 {
+                "sbv_to_int"
+            } else {
+                "ubv_to_int"
+            };
             self.fact(format!(
                 "(=> {} (= {value} ({conv} {word})))",
                 ty.contains(value)
@@ -211,7 +215,11 @@ impl Exec<'_> {
         let from_bits = self.bit_terms.known(width, a);
         let bits = format!("(bvnot {})", self.word(a, ty));
         let term = if from_bits {
-            let conv = if ty.lo() < 0 { "sbv_to_int" } else { "ubv_to_int" };
+            let conv = if ty.lo() < 0 {
+                "sbv_to_int"
+            } else {
+                "ubv_to_int"
+            };
             format!("({conv} {bits})")
         } else {
             bitnot(a, ty)
@@ -250,7 +258,11 @@ impl Exec<'_> {
     /// only its sign or its bounds stays in integer arithmetic.
     fn bits_unknown(&mut self, op: BinaryOp, a: &str, b: &str, ty: IntTy) -> String {
         let width = ty.width();
-        let conv = if ty.lo() < 0 { "sbv_to_int" } else { "ubv_to_int" };
+        let conv = if ty.lo() < 0 {
+            "sbv_to_int"
+        } else {
+            "ubv_to_int"
+        };
         let bvop = match op {
             BinaryOp::BitAnd => "bvand",
             BinaryOp::BitOr => "bvor",

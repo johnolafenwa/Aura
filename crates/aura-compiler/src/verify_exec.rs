@@ -775,7 +775,16 @@ impl<'a> Exec<'a> {
                 }
             }
         }
-        None
+        // Elements a loop the compiler wrote appended, stated as functions
+        // of the pass, can decide a check through its path alone, as the
+        // result of `all` over a comprehension does. When such a statement
+        // names a made-up result, so does the check.
+        self.lazy_reached(obligation).into_iter().find_map(|index| {
+            symbols(&self.facts[index])
+                .into_iter()
+                .find_map(|name| self.unmodeled.get(name))
+                .and_then(|step| self.unmodeled_steps.get(*step))
+        })
     }
 
     /// A fresh constant equal to `term`, with what `also` says of it as
@@ -6082,17 +6091,20 @@ impl<'a> Exec<'a> {
                 });
                 // One coordinate for each axis, each inside its dimension
                 // and counted from its end when negative.
-                let in_range = terms.clone().zip(parts.clone()).map(|(terms, (_, rank, dims))| {
-                    let mut parts = vec![format!("(= {rank} {})", terms.len())];
-                    for (axis, term) in terms.iter().enumerate() {
-                        let dim = format!("(select {dims} {axis})");
-                        // No dimension of an Array is negative.
-                        self.assume(&pc, format!("(=> (< {axis} {rank}) (<= 0 {dim}))"));
-                        parts.push(format!("(<= (- {dim}) {term})"));
-                        parts.push(format!("(< {term} {dim})"));
-                    }
-                    conjoin(&parts)
-                });
+                let in_range = terms
+                    .clone()
+                    .zip(parts.clone())
+                    .map(|(terms, (_, rank, dims))| {
+                        let mut parts = vec![format!("(= {rank} {})", terms.len())];
+                        for (axis, term) in terms.iter().enumerate() {
+                            let dim = format!("(select {dims} {axis})");
+                            // No dimension of an Array is negative.
+                            self.assume(&pc, format!("(=> (< {axis} {rank}) (<= 0 {dim}))"));
+                            parts.push(format!("(<= (- {dim}) {term})"));
+                            parts.push(format!("(< {term} {dim})"));
+                        }
+                        conjoin(&parts)
+                    });
                 let span = span_of(self, position);
                 let goal = match &in_range {
                     Some(term) => Goal::Holds(term.clone()),
@@ -6114,7 +6126,8 @@ impl<'a> Exec<'a> {
                 }
                 // The element is the one at the coordinates' row-major
                 // position.
-                let (Some(terms), Some((_, _, dims)), Some(array)) = (terms, parts, receiver) else {
+                let (Some(terms), Some((_, _, dims)), Some(array)) = (terms, parts, receiver)
+                else {
                     return None;
                 };
                 let position = Self::array_position(&terms, &dims);
@@ -6127,10 +6140,11 @@ impl<'a> Exec<'a> {
                         } else {
                             1 + ARRAY_COORDINATE_WORDS
                         };
-                        let elem = super::arrays::array_items(&array).and_then(|items| match items {
-                            Val::List { elem, .. } => Some(elem.clone()),
-                            _ => None,
-                        })?;
+                        let elem =
+                            super::arrays::array_items(&array).and_then(|items| match items {
+                                Val::List { elem, .. } => Some(elem.clone()),
+                                _ => None,
+                            })?;
                         let value = fit(arg(self, state, at, IntTy::of(&elem)), &elem);
                         let written = self.array_write(&array, &position, &value)?;
                         self.write_place(state, receiver_place?, written);
@@ -6456,7 +6470,8 @@ impl<'a> Exec<'a> {
         // Going up, the slice reads from its start up to before its end;
         // going down, from its first position down to after its last.
         let up_count = format!("(div (+ (- {pos_high} {pos_low}) {step} (- 1)) {step})");
-        let down_count = format!("(div (+ (- {neg_first} {neg_last}) (- {step}) (- 1)) (- {step}))");
+        let down_count =
+            format!("(div (+ (- {neg_first} {neg_last}) (- {step}) (- 1)) (- {step}))");
         let (origin, count) = match literal_int(&step) {
             Some(value) if value > 0 => (pos_low, up_count),
             Some(_) => (neg_first, down_count),
