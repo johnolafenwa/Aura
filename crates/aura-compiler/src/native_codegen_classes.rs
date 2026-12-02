@@ -1538,6 +1538,17 @@ impl FunctionCompiler<'_> {
         }
         let cell = self.builder.import_data(record.cell);
         let cell = self.builder.symbol_value(types::I64, cell);
+        let handles = slots
+            .iter()
+            .filter(
+                |(_, _, slot)| matches!(slot, Some(slot) if matches!(slot.kind, SlotKind::Handle)),
+            )
+            .count();
+        if handles > 0 && slots.iter().all(|(_, _, slot)| slot.is_some()) {
+            return self
+                .construct_class_with_boxes(cell, slots, handles, target_ty)
+                .map(Some);
+        }
         let init = self
             .builder
             .call(self.runtime[RuntimeFn::InstanceNewTyped], &[cell]);
@@ -1571,6 +1582,58 @@ impl FunctionCompiler<'_> {
             }
         }
         Ok(Some(current))
+    }
+
+    /// As `construct_class_in_place`, for a literal whose every field has a
+    /// slot in the layout in `cell` and `handles` of them lie in boxes of
+    /// their own: the fields are read first, and one call makes the block
+    /// and puts each box into its slot, given as pairs of the slot's offset
+    /// and the box (see `aura_direct_instance_new_typed_boxes`). Then each
+    /// scalar field is stored at its offset.
+    fn construct_class_with_boxes(
+        &mut self,
+        cell: Val,
+        slots: Vec<(&crate::mir::MirFieldInit, DirectType, Option<ClassSlot>)>,
+        handles: usize,
+        target_ty: &Type,
+    ) -> std::result::Result<ValueRef, String> {
+        let pairs = self
+            .builder
+            .create_sized_stack_slot((16 * handles) as u32, 3);
+        let mut leaves = Vec::new();
+        let mut position = 0;
+        for (field, field_ty, slot) in slots {
+            let slot = slot.expect("every field has a slot");
+            let loaded = self.load_operand_for_target(&field.value, &field_ty)?;
+            let loaded = self.coerce_value(loaded, &field_ty)?;
+            match slot.kind {
+                SlotKind::Leaves(slot_leaves) => leaves.push((slot_leaves, loaded)),
+                SlotKind::Handle => {
+                    let boxed = self.ensure_opaque(loaded)?;
+                    let boxed = self.transfer_owned_opaque_value(&boxed);
+                    let offset = self.builder.iconst(types::I64, i64::from(slot.offset));
+                    let address = self.builder.stack_addr(types::I64, pairs, 16 * position);
+                    self.builder.store(MemFlags::trusted(), offset, address, 0);
+                    self.builder.store(MemFlags::trusted(), boxed, address, 8);
+                    position += 1;
+                }
+            }
+        }
+        let address = self.builder.stack_addr(types::I64, pairs, 0);
+        let count = self.builder.iconst(types::I64, handles as i64);
+        let init = self.builder.call(
+            self.runtime[RuntimeFn::InstanceNewTypedBoxes],
+            &[cell, address, count],
+        );
+        let current = self.owned_opaque_result(init.results, target_ty.clone());
+        // A new instance is confined and keeps its fields in place.
+        let block = self.class_block(current.values[0]);
+        for (slot_leaves, loaded) in leaves {
+            for (leaf, word) in slot_leaves.iter().zip(&loaded.values) {
+                self.store_leaf(*leaf, *word, block);
+            }
+        }
+        Ok(current)
     }
 
     /// A new `i64` variable.

@@ -2114,6 +2114,13 @@ impl<T> SharedVec<T> {
         }
     }
 
+    /// Whether this handle never had storage and shares none, so its drop
+    /// frees nothing.
+    #[inline(always)]
+    pub fn holds_nothing(&self) -> bool {
+        self.holders.load(Ordering::Relaxed).is_null() && self.values.capacity() == 0
+    }
+
     /// Whether another handle shares this storage.
     #[inline]
     pub fn is_shared(&self) -> bool {

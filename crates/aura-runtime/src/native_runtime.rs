@@ -2764,11 +2764,51 @@ unsafe fn release_untracked_value(value: *mut OpaqueValue) {
     if release_ref_count(&opaque.ref_count).unwrap_or_else(|message| runtime_error(message)) {
         // SAFETY: the count reached zero, so this was the last reference.
         unsafe {
-            if !free_unowned_str_box(value) {
+            if !free_unowned_str_box(value) && !free_unowned_empty_list_box(value) {
                 free_direct_value(value);
             }
         }
     }
+}
+
+/// Frees the box of a list that never had storage, such as a field's
+/// `[]` that nothing appended to, without the general drop of a box: the
+/// element type, the type name, and the block are all there is to free.
+/// Returns whether it freed the box; any other box, and one that is shared
+/// or that a ledger links, is left to [`free_direct_value`].
+///
+/// # Safety
+///
+/// The caller dropped the last reference to `value`.
+#[inline(always)]
+unsafe fn free_unowned_empty_list_box(value: *mut OpaqueValue) -> bool {
+    // SAFETY: the caller's contract.
+    let header = unsafe { &*value };
+    // SAFETY: no other reference is left to change the cell.
+    let Value::Vec(vector) = (unsafe { &mut *header.value.get() }) else {
+        return false;
+    };
+    if !vector.elements.holds_nothing() || !vector.str_view.is_empty() {
+        return false;
+    }
+    if !header.shared_lock.load(Ordering::Acquire).is_null() || !header.owner.get().is_null() {
+        return false;
+    }
+    crate::runtime_value::representation_stats::note_box_freed();
+    #[cfg(coverage)]
+    DIRECT_VALUE_LIVE_COUNT.fetch_sub(1, Ordering::AcqRel);
+    // SAFETY: each field that owns something is dropped once, here; the
+    // elements hold nothing, so their drop would free nothing. The box has
+    // no lock and no ledger links it, so the rest of the header owns
+    // nothing, and the block came from the global allocator with a box's
+    // layout.
+    unsafe {
+        std::ptr::drop_in_place(&raw mut vector.element_type);
+        std::ptr::drop_in_place(&raw mut vector.str_view);
+        std::ptr::drop_in_place(header.runtime_type_name.get());
+        free_box_block(value);
+    }
+    true
 }
 
 /// [`free_unlinked_str_box`] of a box whose last reference was just
@@ -11067,26 +11107,38 @@ pub extern "C-unwind" fn aura_direct_vec_empty() -> *mut OpaqueValue {
 /// The most elements a spare list keeps room for (see [`SpareList`]).
 const SPARE_LIST_MAX_ROOM: usize = 4096;
 
-/// The box of the last confined list of unboxed scalars this thread freed,
-/// emptied but keeping its storage, or null. A loop that builds a fresh
-/// list each pass and drops the last one (`following = []` ...
-/// `current = following`) then takes the same box and storage again
-/// instead of allocating a box, and its first appends go in place.
-struct SpareList(std::cell::Cell<*mut OpaqueValue>);
+/// The boxes of the last two confined lists of unboxed scalars this thread
+/// freed, emptied but keeping their storage, or null: the newest first,
+/// then the one freed before it. A loop that builds a fresh list each pass
+/// and drops the last one (`following = []` ... `current = following`), or
+/// two lists each pass that it drops together, then takes the same boxes
+/// and storage again instead of allocating boxes, and its first appends go
+/// in place.
+struct SpareList(
+    std::cell::Cell<*mut OpaqueValue>,
+    std::cell::Cell<*mut OpaqueValue>,
+);
 
 impl Drop for SpareList {
     fn drop(&mut self) {
-        let spare = self.0.replace(std::ptr::null_mut());
-        if !spare.is_null() {
-            // SAFETY: the slot owns the box, which `keep_spare_list` counted
-            // as freed already.
-            drop(unsafe { Box::from_raw(spare) });
+        for slot in [&self.0, &self.1] {
+            let spare = slot.replace(std::ptr::null_mut());
+            if !spare.is_null() {
+                // SAFETY: the slot owns the box, which `keep_spare_list`
+                // counted as freed already.
+                drop(unsafe { Box::from_raw(spare) });
+            }
         }
     }
 }
 
 thread_local! {
-    static SPARE_LIST: SpareList = const { SpareList(std::cell::Cell::new(std::ptr::null_mut())) };
+    static SPARE_LIST: SpareList = const {
+        SpareList(
+            std::cell::Cell::new(std::ptr::null_mut()),
+            std::cell::Cell::new(std::ptr::null_mut()),
+        )
+    };
 }
 
 /// This thread's spare list slot, or `None` once the thread has dropped
@@ -11159,11 +11211,17 @@ unsafe fn keep_spare_list(value: *mut OpaqueValue) -> bool {
             header.list_len.set(0);
             header.array_holders.set(0);
             header.list_capacity.store(room as u32, Ordering::Relaxed);
-            // The newest list wins: a loop's lists are freed last.
+            // The newest list wins: a loop's lists are freed last. The
+            // spare it replaces becomes the older one, and the older one
+            // before it is freed.
             let older = spare.0.replace(value);
             if !older.is_null() {
-                // SAFETY: the slot owned the older spare, counted as freed.
-                drop(unsafe { Box::from_raw(older) });
+                let oldest = spare.1.replace(older);
+                if !oldest.is_null() {
+                    // SAFETY: the slot owned the oldest spare, counted as
+                    // freed.
+                    drop(unsafe { Box::from_raw(oldest) });
+                }
             }
             crate::runtime_value::representation_stats::note_box_freed();
             #[cfg(coverage)]
@@ -11173,21 +11231,21 @@ unsafe fn keep_spare_list(value: *mut OpaqueValue) -> bool {
         .unwrap_or(false)
 }
 
-/// The thread's spare list (see [`SpareList`]) as a new empty list of the
-/// type `tag` names, registered as `boxed_value_with_type` registers a new
-/// box, or `None` when there is no spare of that type.
+/// Whether `boxed`, a spare list or null, can be taken as a new empty
+/// list of the type `tag` names, whose element type is `element_type`.
 #[inline(always)]
-fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
-    let element_type = tag.list_element.as_ref()?;
-    let spare = spare_list_slot()?;
-    let boxed = spare.0.get();
+fn spare_list_fits(
+    boxed: *mut OpaqueValue,
+    tag: &RuntimeTypeTag,
+    element_type: &SharedType,
+) -> bool {
     if boxed.is_null() {
-        return None;
+        return false;
     }
-    // SAFETY: the slot owns the box, and nothing else reaches it.
+    // SAFETY: a spare slot owns the box, and nothing else reaches it.
     let header = unsafe { &*boxed };
     let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
-        return None;
+        return false;
     };
     // A spare that still has the shape this very tag gave it has the tag's
     // name and element type: every write to a value and every change of
@@ -11198,20 +11256,41 @@ fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
             || (*vector.element_type == **element_type
                 && unsafe { &*header.runtime_type_name.get() }.as_ref() == Some(&tag.name))
     );
-    if !shaped
-        && (!std::ptr::eq::<Type>(&*vector.element_type, &**element_type)
-            || !unsafe { &*header.runtime_type_name.get() }
+    shaped
+        || (std::ptr::eq::<Type>(&*vector.element_type, &**element_type)
+            && unsafe { &*header.runtime_type_name.get() }
                 .as_ref()
                 .is_some_and(|name| name.is_same(&tag.name) || *name == tag.name))
+}
+
+/// One of the thread's spare lists (see [`SpareList`]), the newest that
+/// fits, as a new empty list of the type `tag` names, registered as
+/// `boxed_value_with_type` registers a new box, or `None` when there is no
+/// spare of that type.
+#[inline(always)]
+fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
+    let element_type = tag.list_element.as_ref()?;
+    // Only lists of unboxed scalars are kept (see `keep_spare_list`), so a
+    // list type whose empty list holds no scalars takes no spare.
+    if !(crate::list_elements::ListForm::Int64.access()
+        ..=crate::list_elements::ListForm::Float32.access())
+        .contains(&tag.empty_list_form.access())
     {
         return None;
     }
-    spare.0.set(std::ptr::null_mut());
+    let spare = spare_list_slot()?;
+    let (slot, boxed) = [&spare.0, &spare.1]
+        .into_iter()
+        .map(|slot| (slot, slot.get()))
+        .find(|(_, boxed)| spare_list_fits(*boxed, tag, element_type))?;
+    // SAFETY: the slot owns the box, and nothing else reaches it.
+    let header = unsafe { &*boxed };
+    slot.set(std::ptr::null_mut());
     header.ref_count.store(1, Ordering::Relaxed);
     // `keep_spare_list` left the view of the empty list in the
     // box, and nothing reached the box since.
     #[cfg(debug_assertions)]
-    {
+    if let Value::Vec(vector) = unsafe { &*header.value.get() } {
         let (form, elements, len, room) = vector.elements.view();
         debug_assert_eq!(
             (form.access(), elements, len, room as u32),
@@ -12508,7 +12587,16 @@ pub extern "C-unwind" fn aura_direct_vec_contains(
         // SAFETY: generated code passes a live box, which nothing changes
         // during the search.
         if let Some(needle) = unsafe { unlocked_str_box(value) } {
-            return i64::from(with_vector(vec, |vector| vector.elements.contains(needle)));
+            return i64::from(with_vector(vec, |vector| {
+                match (&vector.elements, needle) {
+                    // A list of `Value`s, as a `list[str]` keeps its texts,
+                    // is searched text by text: a `str` equals only a `str`.
+                    (ListElements::Values(values), Value::String(text)) => values
+                        .iter()
+                        .any(|element| matches!(element, Value::String(other) if other == text)),
+                    (elements, needle) => elements.contains(needle),
+                }
+            }));
         }
         let needle = unsafe { take_value(value) };
         i64::from(with_vector(vec, |vector| vector.elements.contains(&needle)))
@@ -20374,6 +20462,56 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed(
         let layout =
             unsafe { registered_class_layout(cell) }.unwrap_or_else(|error| runtime_error(error));
         boxed_typed_instance(layout)
+    })
+}
+
+/// As [`aura_direct_instance_new_typed`], with the fields that lie in boxes
+/// of their own put into their slots in the same call: `fields` holds
+/// `count` pairs of words, the offset of a field box slot in the block and
+/// a box the running task owns, which the slot takes the way
+/// [`aura_direct_instance_put_field`] puts it. Generated code then stores
+/// each scalar field at its offset.
+///
+/// # Safety
+///
+/// As for [`aura_direct_instance_new_typed`], with `fields` the address of
+/// `count` pairs of a field box slot's offset in the layout's block and a
+/// live box the caller hands over a reference to.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
+    cell: *const ClassLayoutCell,
+    fields: *const u64,
+    count: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let layout =
+            unsafe { registered_class_layout(cell) }.unwrap_or_else(|error| runtime_error(error));
+        let boxed = boxed_typed_instance(layout);
+        // SAFETY: `boxed_typed_instance` returns a live box, which is new
+        // and confined, so its view shows its block.
+        let block = unsafe { &*boxed }.list_elements.get() as *mut u8;
+        for position in 0..count {
+            // SAFETY: the caller's contract.
+            let (offset, field) = unsafe {
+                (
+                    *fields.add(2 * position) as usize,
+                    *fields.add(2 * position + 1) as *mut OpaqueValue,
+                )
+            };
+            debug_assert!(layout.box_offsets().contains(&offset));
+            if field.is_null() {
+                runtime_error("direct runtime received a null field value");
+            }
+            // SAFETY: the caller hands over the reference, and the offset
+            // is a field box slot of the new instance's block. The box the
+            // slot held, if any, drops after the slot holds the new one.
+            unsafe {
+                let slot = block.add(offset).cast::<Option<ElementBox>>();
+                drop(slot.replace(Some(adopt_field_box(field))));
+            }
+        }
+        boxed
     })
 }
 
