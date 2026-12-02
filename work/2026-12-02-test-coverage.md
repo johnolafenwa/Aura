@@ -15,6 +15,11 @@ hits from setup, cases, teardown, and registration using the existing test
 execution path. The maintained package example exercises both outcomes of a
 function from an imported module.
 
+The interpreter lookup supplies metadata for the coverage probe. The native
+host inventory stays limited to native exports. The pass preserves exhaustive
+enum-match fall-through links and derives their counts from the later
+outcomes of the same chain.
+
 ## Verification
 
 - The new command test was added before the implementation. The original CLI
@@ -31,6 +36,9 @@ function from an imported module.
 - `cargo test -p aura --test coverage_command` passes all three cases. It
   checks line and branch totals, output formats, worker tasks, dependency
   exclusion, use with a failing test, and option errors.
+- All five compiler coverage tests pass, including borrowed enum matches
+  and fall-through counts across multiple arms. Both host inventory tests
+  pass with the interpreter probe registered separately.
 - Release binary and operation checks, the full compiler suite, and hosted
   checks are pending.
 

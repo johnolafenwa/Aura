@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use aura_runtime::runtime_value::host_builtins::test_coverage::{CounterSession, HIT_NAME};
 
@@ -17,20 +18,23 @@ use crate::{CheckedMirModule, Diagnostic, ModuleLoader, Result};
 
 pub(crate) const HOST_ENTRY: (&str, &str) = (HIT_NAME, "aura_test_coverage_hit");
 
-pub(crate) fn host_metadata() -> HostBuiltinMetadata {
-    HostBuiltinMetadata {
-        qualified_name: HIT_NAME.to_string(),
-        params: ["session", "counter"]
-            .into_iter()
-            .map(|name| HostBuiltinParamMetadata {
-                name: name.to_string(),
-                ty: Type::named("uint64"),
-                passing: ReceiverKind::Borrow,
-                required: true,
-            })
-            .collect(),
-        return_type: Type::Unit,
-    }
+pub(crate) fn host_metadata(name: &str) -> Option<&'static HostBuiltinMetadata> {
+    static METADATA: OnceLock<HostBuiltinMetadata> = OnceLock::new();
+    (name == HIT_NAME).then(|| {
+        METADATA.get_or_init(|| HostBuiltinMetadata {
+            qualified_name: HIT_NAME.to_string(),
+            params: ["session", "counter"]
+                .into_iter()
+                .map(|name| HostBuiltinParamMetadata {
+                    name: name.to_string(),
+                    ty: Type::named("uint64"),
+                    passing: ReceiverKind::Borrow,
+                    required: true,
+                })
+                .collect(),
+            return_type: Type::Unit,
+        })
+    })
 }
 
 #[derive(Default)]
@@ -44,6 +48,12 @@ struct FileSites {
     source: String,
     lines: BTreeMap<u32, usize>,
     branches: BTreeMap<Decision, Vec<Counter>>,
+    match_fallthroughs: Vec<MatchFallthrough>,
+}
+
+struct MatchFallthrough {
+    counter: usize,
+    successor_outcomes: Vec<usize>,
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -128,7 +138,16 @@ impl Coverage {
     }
 
     pub fn report(&self) -> Vec<FileReport> {
-        let counts = self.session.snapshot();
+        let mut counts = self.session.snapshot();
+        for sites in self.files.values() {
+            for fallthrough in &sites.match_fallthroughs {
+                counts[fallthrough.counter] = fallthrough
+                    .successor_outcomes
+                    .iter()
+                    .map(|&counter| counts[counter])
+                    .fold(0, u64::saturating_add);
+            }
+        }
         self.files
             .iter()
             .filter(|(_, sites)| !sites.lines.is_empty())
@@ -143,6 +162,7 @@ impl Coverage {
                 branches: sites
                     .branches
                     .iter()
+                    .filter(|(_, outcomes)| outcomes.len() > 1)
                     .enumerate()
                     .flat_map(|(block, (site, outcomes))| {
                         let reached = outcomes.iter().any(|outcome| outcome.hits(&counts) > 0);
@@ -181,7 +201,14 @@ fn instrument_function(
     // A branch with no marker of its own inherits the most recent marker in
     // a dominating block. This locates loop tests and short-circuit decisions
     // without taking a marker from a predecessor that may never execute.
-    let locations = branch_locations(function);
+    let (locations, match_next) = branch_locations(function);
+    let mut match_previous = vec![None; match_next.len()];
+    for (index, &next) in match_next.iter().enumerate() {
+        if let Some(next) = next {
+            match_previous[next] = Some(index);
+        }
+    }
+    let mut match_outcomes = vec![Vec::new(); match_next.len()];
     let name = mir::public_function_name(&function.name);
     let prefix = format!("{}::", function.module_name);
     let name = name.strip_prefix(&prefix).unwrap_or(&name);
@@ -235,6 +262,8 @@ fn instrument_function(
                 terminator: Terminator::Goto(next),
             });
         };
+        let is_match = matches!(block.terminator, Terminator::Match { .. });
+        let preserve_fallthrough = match_next[index].is_some();
         let mut edges = match &mut block.terminator {
             Terminator::Branch {
                 condition,
@@ -248,6 +277,7 @@ fn instrument_function(
                 let end = last.map_or(arms.len(), |index| index + 1);
                 let mut edges = arms[..end]
                     .iter_mut()
+                    .filter(|arm| !preserve_fallthrough || arm.label != *otherwise)
                     .map(|arm| &mut arm.label)
                     .collect::<Vec<_>>();
                 if last.is_none() {
@@ -276,18 +306,24 @@ fn instrument_function(
             }
             _ => continue,
         };
-        if edges.len() < 2 {
+        if edges.len() < 2 && match_previous[index].is_none() {
             continue;
         }
+        let edge_count = edges.len();
         let outcomes = sites.branches.entry(site).or_insert_with(|| {
             edges
                 .iter()
                 .map(|_| Counter::Direct(session.add_counter()))
                 .collect()
         });
-        for (edge, counter) in edges.iter_mut().zip(outcomes) {
-            if let Counter::Direct(index) = *counter {
-                add_edge_probe(edge, index);
+        for (edge_index, (edge, counter)) in edges.iter_mut().zip(outcomes).enumerate() {
+            if let Counter::Direct(counter) = *counter {
+                if !preserve_fallthrough || edge_index + 1 < edge_count {
+                    add_edge_probe(edge, counter);
+                }
+                if is_match {
+                    match_outcomes[index].push(counter);
+                }
             }
         }
         inserted = true;
@@ -298,6 +334,23 @@ fn instrument_function(
             ty: Type::Unit,
         });
         function.blocks.extend(edge_blocks);
+    }
+    // Record the sums from tail to head. A successor's fall-through can
+    // itself depend on later outcomes in the same chain.
+    for (tail, next) in match_next.iter().enumerate() {
+        if next.is_some() {
+            continue;
+        }
+        let mut successor = tail;
+        while let Some(previous) = match_previous[successor] {
+            if let Some(&counter) = match_outcomes[previous].last() {
+                sites.match_fallthroughs.push(MatchFallthrough {
+                    counter,
+                    successor_outcomes: match_outcomes[successor].clone(),
+                });
+            }
+            successor = previous;
+        }
     }
 }
 
@@ -323,7 +376,7 @@ fn probe(session: &CounterSession, index: usize, target: &str) -> Instruction {
     }
 }
 
-fn branch_locations(function: &MirFunction) -> Vec<Option<u32>> {
+fn branch_locations(function: &MirFunction) -> (Vec<Option<u32>>, Vec<Option<usize>>) {
     let labels = function
         .blocks
         .iter()
@@ -334,13 +387,17 @@ fn branch_locations(function: &MirFunction) -> Vec<Option<u32>> {
         .blocks
         .iter()
         .map(|block| {
-            mir::terminator_successors(&block.terminator)
+            let mut targets = mir::terminator_successors(&block.terminator)
                 .into_iter()
                 .map(|label| labels[label])
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            targets.sort_unstable();
+            targets.dedup();
+            targets
         })
         .collect::<Vec<_>>();
-    let (order, parents) = dominators(labels[function.entry.as_str()], &successors);
+    let entry = labels[function.entry.as_str()];
+    let (order, parents) = dominators(entry, &successors);
     let mut locations = vec![None; function.blocks.len()];
     for index in order {
         let block = &function.blocks[index];
@@ -354,7 +411,49 @@ fn branch_locations(function: &MirFunction) -> Vec<Option<u32>> {
             })
             .or(locations[parents[index]]);
     }
-    locations
+    let mut incoming = vec![0; function.blocks.len()];
+    for &target in successors.iter().flatten() {
+        incoming[target] += 1;
+    }
+    let match_next = function
+        .blocks
+        .iter()
+        .map(|block| {
+            let Terminator::Match {
+                scrutinee: Operand::Place(place) | Operand::MovePlace(place),
+                arms,
+                otherwise,
+            } = &block.terminator
+            else {
+                return None;
+            };
+            let next = labels[otherwise.as_str()];
+            let successor = &function.blocks[next];
+            // The ownership checker proves an exhaustive match by following
+            // a release-only fall-through block that matches the same place.
+            // Count this edge indirectly so the checker can still follow it.
+            if next != entry
+                && incoming[next] == 1
+                && !arms.iter().any(|arm| arm.wildcard)
+                && successor
+                    .instructions
+                    .iter()
+                    .all(|instruction| matches!(instruction, Instruction::Release { .. }))
+                && matches!(
+                    &successor.terminator,
+                    Terminator::Match {
+                        scrutinee: Operand::Place(next_place) | Operand::MovePlace(next_place),
+                        ..
+                    } if next_place == place
+                )
+            {
+                Some(next)
+            } else {
+                None
+            }
+        })
+        .collect();
+    (locations, match_next)
 }
 
 // Compute immediate dominators in reverse postorder. Each parent is visited
@@ -535,6 +634,79 @@ def main():
             .map(|branch| branch.hits)
             .collect::<Vec<_>>();
         assert_eq!(range_outcomes, [4, 1]);
+    }
+
+    #[test]
+    fn probes_preserve_exhaustive_match_ownership() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("enums")
+            .join("match_borrow_mut_fields.au");
+        let temp = TempDir::new();
+        let path = temp.0.join("match_borrow_mut_fields.au");
+        std::fs::copy(example, &path).unwrap();
+        let mut coverage = Coverage::default();
+        let module = coverage.lower_test_file(&path).unwrap();
+        let run = crate::run_checked_mir_entry_with_stdout_sink_and_program_args(
+            &module,
+            None,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(run.stdout, "9\n11\n");
+    }
+
+    #[test]
+    fn match_fallthrough_counts_sum_only_the_later_outcomes() {
+        let temp = TempDir::new();
+        let path = temp.0.join("choices.au");
+        std::fs::write(
+            &path,
+            "\
+enum Choice:
+    First
+    Second
+    Third
+
+def classify(value: Choice) -> int64:
+    match value:
+        case First:
+            return 1
+        case Second:
+            return 2
+        case Third:
+            return 3
+
+def main():
+    assert classify(Choice.First) == 1
+    assert classify(Choice.Second) == 2
+    assert classify(Choice.Second) == 2
+    assert classify(Choice.Third) == 3
+    assert classify(Choice.Third) == 3
+    assert classify(Choice.Third) == 3
+",
+        )
+        .unwrap();
+        let mut coverage = Coverage::default();
+        let module = coverage.lower_test_file(&path).unwrap();
+        crate::run_checked_mir_entry_with_stdout_sink_and_program_args(
+            &module,
+            None,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        let report = coverage.report();
+        let outcomes = report[0]
+            .branches
+            .iter()
+            .filter(|branch| branch.line == 7)
+            .map(|branch| branch.hits)
+            .collect::<Vec<_>>();
+        assert_eq!(outcomes, [1, 5, 2, 3, 3, 0]);
     }
 
     #[test]
