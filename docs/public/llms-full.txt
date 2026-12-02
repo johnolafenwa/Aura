@@ -3944,6 +3944,7 @@ aura check app.au
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
+| `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
 | `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--must-verify NAME] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
@@ -4539,6 +4540,60 @@ exits with status 1 and runs no test. In JSON mode a passing verification
 adds a `verification` object with the totals to the test document. A
 failing one prints the verification document in its place. See
 [Verifying a Package](/manual/verification#verifying-a-package).
+
+## Benchmarking
+
+Run `aura bench` to measure functions in a native release build. Declare a
+module-level `bench_*` function in a file dedicated to benchmarks.
+
+<<< ../../examples/tooling/benchmarks.au{aura}
+
+```bash
+aura bench examples/tooling/benchmarks.au --save reference
+aura bench examples/tooling/benchmarks.au --compare reference --fail-threshold 10
+```
+
+With no paths, the runner walks `tests/`. In a package, put benchmark files
+under `src/` or `tests/`. Use `bench_*(seed: int64) -> int64` for a
+computation. The runner starts the seed at 1, passes each result into the
+next invocation, and consumes the final result. Use `bench_*() -> None` for
+work with observable effects. Class methods, traits, and imported functions
+are outside discovery.
+
+| Option | Behavior |
+| --- | --- |
+| `--cfg name[=value]` | Select conditional code with a package feature. |
+| `-k substring` | Select canonical `path::bench_name` names containing the case-sensitive substring. |
+| `--json` | Write a single versioned JSON report. |
+| `--save name` | Save the measurements in `.aura/bench/name.json` under the current directory. |
+| `--compare name` | Show the percentage change from each matching saved median. Positive values indicate slower code. |
+| `--fail-threshold percent` | Exit 1 if any comparable median increases by more than the given nonnegative percentage. Requires `--compare`. |
+
+A baseline name starts with a lowercase ASCII letter or digit. The remaining
+characters may also include underscores and hyphens, up to 64 characters in
+total. Windows device names are reserved on all platforms. Run comparisons
+from the same directory and use a comparable
+machine and configuration.
+
+Each benchmark runs in a separate process. The runner calibrates the number
+of iterations per batch, runs three warm-up batches, and times 15 batches.
+Timing uses the monotonic clock inside the native executable and covers the
+loop and benchmark calls. The report shows the median time per iteration,
+the difference between the upper and lower quartiles, and the total timed
+iterations. Benchmark standard output is discarded.
+
+JSON has `schema_version: 1` and a `benchmarks` array ordered by name.
+Each entry has `name`, `median_ns`, `spread_ns`, and `iterations`. A
+comparison also adds `change_percent`, which is `null` when the benchmark
+has no positive matching baseline, and `regressed`, which indicates a
+threshold violation. The command writes its report before exiting for a
+regression.
+
+A missing selection, a build error, a failing benchmark, or an unreadable
+baseline exits with 1. An invalid command option exits with 2. `AU2110`
+marks an incompatible benchmark signature. `AU2111` marks a benchmark
+file with an application entry point or executable top-level statements.
+Move benchmarks into their own file and import the code they measure.
 
 ## VS Code And LSP
 
@@ -8951,6 +9006,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Optional `setup()` and `teardown()` run for each selected case. Teardown runs even after a setup or body failure.
 - Parameterized registration returns labeled capture-free `def() -> None` values in `list[(str, def() -> None)]`. Registration runs before `-k` filtering.
 - Test discovery is based on the name prefix. Test annotations are not implemented.
+- `aura bench` needs dedicated benchmark files. It measures whole function calls, including the loop overhead.
 - A timed-out `aura test` stops waiting but cannot terminate its worker thread. The timed-out program may continue host side effects until the process exits.
 - One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation. `aura doc` writes Markdown or JSON, not HTML.
 - Recursive `aura fmt` and `aura test` traversal follows directory symlinks without cycle detection.
@@ -49680,6 +49736,23 @@ no diagnostic, because nothing trapped; the runner stopped waiting. Raise the
 limit with `--timeout-ms` for slow integration tests that talk to real files or
 processes, rather than splitting them up to fit. Delete `tests/slow_test.au`
 now; we don't want a test that can never pass.
+
+## Measuring a change
+
+When a test passes, we can still ask how much time our implementation takes.
+Suppose you have a checksum routine and want to compare two versions. Run a
+benchmark from the repository root and save its measurements:
+
+```bash
+aura bench examples/tooling/benchmarks.au --save reference
+```
+
+The example passes an integer into the checksum and feeds the result into
+the next call. That gives the compiled program work with an observable
+result. After you change the routine, run the command with
+`--compare reference` to see how much the median time moved. The
+[benchmarking reference](/manual/cli-and-tooling#benchmarking) explains the
+function signatures and how to fail a run on a regression.
 
 ## Mistakes in a test's shape
 

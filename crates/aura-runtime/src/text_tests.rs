@@ -262,3 +262,35 @@ fn inline_short_words_leave_texts_on_the_heap_to_the_caller() {
     assert_eq!(Text::from("abc").inline_has_short_bytes(short), Some(false));
     assert_eq!(heap.inline_has_short_bytes(short), None);
 }
+
+#[test]
+fn short_texts_of_every_length_are_copied_whole() {
+    let source = "abcdefghijklmnopqrstuvwxyz0123456789";
+    for len in 0..=source.len() {
+        let text = &source[..len];
+        for built in [
+            Text::from(text),
+            Text::from_utf8(text.as_bytes()).expect("ASCII is UTF-8"),
+            Text::from_str_with(text, true),
+        ] {
+            assert_eq!(built.as_str(), text);
+            assert_eq!(built.len(), len);
+            assert!(built.is_ascii());
+            assert_eq!(built, Text::from(text.to_string()));
+        }
+    }
+    // A short text with a byte past ASCII keeps its flag.
+    for text in [
+        "é",
+        "aé",
+        "abcé",
+        "abcdefgé",
+        "abcdefghijklmnoé",
+        "abcdefghijklmnopqrstuvwxyzé",
+    ] {
+        let built = Text::from(text);
+        assert_eq!(built.as_str(), text);
+        assert!(!built.is_ascii());
+        assert_eq!(Text::from_utf8(text.as_bytes()).as_ref(), Some(&built));
+    }
+}

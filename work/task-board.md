@@ -2,6 +2,12 @@
 
 Last updated: 2026-11-29
 
+## Native Benchmarks
+
+The benchmark runner discovers package source functions and measures them
+in native release builds. The report supports saved baselines and regression
+thresholds. [Work note](2026-12-02-native-benchmarks.md)
+
 ## Data Formats
 
 The tools and formats integration branch includes staged YAML, XML and typed

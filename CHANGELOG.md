@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- Added `aura bench` for native release benchmarks, with adaptive sampling,
+  JSON output, and named baselines with a regression threshold.
 - Added the `csv` module for reading and writing UTF-8 CSV. File readers
   stream records, with optional header-based dictionaries and typed errors.
 
