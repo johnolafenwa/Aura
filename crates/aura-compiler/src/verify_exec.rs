@@ -587,6 +587,9 @@ pub(super) struct Exec<'a> {
     pub(super) closures: super::closures::Closures<'a>,
     /// What the models of shaped values remember.
     pub(super) shapes: super::shapes::ShapeState,
+    /// Lists that loops being run grow one element a pass, with what each
+    /// pass appended: see `grown_elements`.
+    pub(super) growing: Vec<super::collections::Growing>,
 }
 
 pub(super) const MAX_DEPTH: usize = 3;
@@ -649,6 +652,7 @@ impl<'a> Exec<'a> {
             text: Default::default(),
             closures: Default::default(),
             shapes: Default::default(),
+            growing: Vec::new(),
         }
     }
 
@@ -751,9 +755,15 @@ impl<'a> Exec<'a> {
                 }
                 // The fact that defines another constant says nothing
                 // about this one.
+                // Nor does a fact that only says what other constants
+                // made for it hold.
                 let defines_other = names.first().is_some_and(|name| {
                     *name != symbol && self.definitions.get(*name) == Some(&index)
-                }) || self.text.describes_other(index, symbol);
+                }) || self.text.describes_other(index, symbol)
+                    || self
+                        .lazy
+                        .get(&index)
+                        .is_some_and(|made| !made.iter().any(|name| name == symbol));
                 if defines_other {
                     continue;
                 }
@@ -1068,7 +1078,8 @@ impl<'a> Exec<'a> {
                 let len = self.fresh_const("Int", &format!("{hint}_len"));
                 self.fact(format!("(<= {len} {})", i64::MAX));
                 let shape = self.fresh_at(&shape_type(), &format!("{hint}_shape"), depth + 1);
-                self.array_value("true", len, shape)
+                let data = self.fresh_store(&args[0], &format!("{hint}_items"));
+                self.array_value("true", len, shape, data, &args[0])
             }
             Type::Tuple(items) => Val::Tuple(
                 items
@@ -1139,21 +1150,31 @@ impl<'a> Exec<'a> {
     /// An Array of `len` elements whose `shape()` is the list `shape`, on
     /// the paths `pc` describes. It has at least one axis, no dimension is
     /// negative, and with one axis its only dimension is its element count.
-    fn array_value(&mut self, pc: &str, len: String, shape: Val) -> Val {
+    pub(super) fn array_value(
+        &mut self,
+        pc: &str,
+        len: String,
+        shape: Val,
+        data: Option<Store>,
+        elem: &Type,
+    ) -> Val {
+        let items = Val::List {
+            len: len.clone(),
+            data,
+            elem: elem.clone(),
+        };
         let value = Val::Record(
             ARRAY_RECORD.to_string(),
             vec![
                 ("len".to_string(), Val::Int(len, IntTy::INT64)),
                 ("shape".to_string(), shape),
+                ("items".to_string(), items),
             ],
         );
-        if let Some((len, rank, dims)) = array_parts(&value) {
-            self.assume(
-                pc,
-                format!(
-                    "(and (<= 0 {len}) (<= 1 {rank}) (<= 0 (select {dims} 0)) (=> (= {rank} 1) (= {len} (select {dims} 0))))"
-                ),
-            );
+        // An Array has at least one axis, no negative dimension, and as
+        // many elements as its dimensions multiply to.
+        if let Some(shape) = super::arrays::array_shape_of(&value) {
+            self.assume(pc, shape.facts());
         }
         value
     }
@@ -2109,6 +2130,9 @@ impl<'a> Exec<'a> {
     }
 
     fn run_loop(&mut self, cfg: &Cfg, lp: &Loop, state: State) -> Vec<(usize, State)> {
+        // Constants named before the loop keep their values through it.
+        let mark = self.counter;
+        let watched = self.growing.len();
         let checked = !lp.check_fails.is_empty();
         if checked {
             self.loop_checks(cfg, lp, state.clone());
@@ -2171,9 +2195,21 @@ impl<'a> Exec<'a> {
             .copied()
             .filter(|fail| self.assumed_fails.insert(*fail))
             .collect();
+        let (havoc_end, facts_start) = (self.counter, self.facts.len());
         let (exits, backs) = self.region(cfg, &lp.body, lp.header, havoc, Some(lp.header));
         for fail in added {
             self.assumed_fails.remove(&fail);
+        }
+        let grown: Vec<_> = self.growing.drain(watched..).collect();
+        for growing in grown {
+            let pass = super::collections::Pass {
+                mark,
+                havoc: havoc_end,
+                facts: facts_start,
+                start: growing.start().to_string(),
+                counter: growing.counter().to_string(),
+            };
+            self.grown_elements(growing, pass);
         }
         if checked && !backs.is_empty() {
             let back = self.merge(backs);
@@ -3085,6 +3121,16 @@ impl<'a> Exec<'a> {
     fn fresh_store_at(&mut self, elem: &Type, hint: &str, depth: usize) -> Option<Store> {
         if let Some(sort) = element_sort(elem) {
             let array = self.fresh_const(&format!("(Array Int {sort})"), hint);
+            // Every element of a list of integers is a value of its type,
+            // also one a quantifier reads.
+            if let Some(int) = IntTy::of(elem).filter(|int| int.modeled()) {
+                let k = self.bound_name();
+                let fact = format!(
+                    "(forall (({k} Int)) {})",
+                    int.contains(&format!("(select {array} {k})"))
+                );
+                self.lazy_fact(&[&array], fact);
+            }
             return Some(Store::Leaf(array, sort));
         }
         if let Some(lists) = self.fresh_lists_store(elem, hint) {
@@ -3196,7 +3242,7 @@ impl<'a> Exec<'a> {
     }
 
     /// `store_put`, or a fresh store when the value is not modeled.
-    fn put_or_fresh(
+    pub(super) fn put_or_fresh(
         &mut self,
         store: &Store,
         elem: &Type,
@@ -3469,8 +3515,10 @@ impl<'a> Exec<'a> {
                             .as_ref()
                             .and_then(IntTy::of)
                             .expect("checked above");
-                        let flipped = super::integers::bitnot(&term, ty);
-                        Val::Int(self.define("Int", "bits", flipped), ty)
+                        let flipped = self.bitnot(&term, ty);
+                        let name = self.define("Int", "bits", flipped.clone());
+                        self.bit_terms.alias(ty.width(), &name, &flipped);
+                        Val::Int(name, ty)
                     }
                     _ => {
                         if trap.checks_overflow() || *trap == ArithmeticTrap::Runtime {
@@ -4127,6 +4175,14 @@ impl<'a> Exec<'a> {
                         } else {
                             not(&equal)
                         });
+                    }
+                }
+                if matches!(
+                    op,
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+                ) {
+                    if let Some(value) = self.array_binary(&pc, span, op, (&lhs, &rhs)) {
+                        return value;
                     }
                 }
                 let numeric = |ty: Option<&Type>| {
@@ -5080,6 +5136,9 @@ impl<'a> Exec<'a> {
                     }
                     ListOp::Push | ListOp::PushScalar(_) => {
                         let value = arg(self, state, 0, elem_int);
+                        if let Some(place) = receiver_place {
+                            self.note_push(place, &value, &pc);
+                        }
                         let new_len = self.define("Int", "len", format!("(+ {len} 1)"));
                         let data = match data {
                             Some(data) => self.put_or_fresh(&data, &elem, &len, &value, "push"),
@@ -5190,8 +5249,13 @@ impl<'a> Exec<'a> {
                     }
                     ListOp::SliceStep => {
                         let span = span_of(self, 5);
-                        self.oblige_slice_step(state, span, &len, args);
-                        None
+                        let stride = self.oblige_slice_step(state, span, &len, args)?;
+                        let data = data.map(|store| self.strided_store(&store, &stride));
+                        Some(Val::List {
+                            len: stride.count,
+                            data,
+                            elem,
+                        })
                     }
                     ListOp::Remove | ListOp::IndexOf => {
                         self.oblige(
@@ -5311,7 +5375,9 @@ impl<'a> Exec<'a> {
                                 StrOp::SliceStep => {
                                     let step_span = span_of(self, 5);
                                     let len = format!("(str.len {text})");
-                                    self.oblige_slice_step(state, step_span, &len, args);
+                                    let stride =
+                                        self.oblige_slice_step(state, step_span, &len, args)?;
+                                    return Some(Val::Str(self.strided_text(&text, &stride)));
                                 }
                                 StrOp::Repeat => {
                                     self.oblige(
@@ -5906,6 +5972,23 @@ impl<'a> Exec<'a> {
                 }
             }
             RuntimeOp::Array(array_op) => {
+                if let Some(array) = receiver.as_ref() {
+                    let values: Vec<Val> = (0..args.len())
+                        .map(|index| arg(self, state, index, Some(IntTy::INT64)))
+                        .collect();
+                    let result_type = target.and_then(|target| self.place_type(target));
+                    let span = span_of(self, 4);
+                    if let Some(result) = self.array_member(
+                        state,
+                        array_op,
+                        array,
+                        &values,
+                        result_type.as_ref(),
+                        span,
+                    ) {
+                        return Some(result);
+                    }
+                }
                 let parts = receiver.as_ref().and_then(array_parts);
                 // The coordinates of an element access, and where its
                 // source position starts among the arguments.
@@ -5999,7 +6082,7 @@ impl<'a> Exec<'a> {
                 });
                 // One coordinate for each axis, each inside its dimension
                 // and counted from its end when negative.
-                let in_range = terms.zip(parts).map(|(terms, (_, rank, dims))| {
+                let in_range = terms.clone().zip(parts.clone()).map(|(terms, (_, rank, dims))| {
                     let mut parts = vec![format!("(= {rank} {})", terms.len())];
                     for (axis, term) in terms.iter().enumerate() {
                         let dim = format!("(select {dims} {axis})");
@@ -6029,7 +6112,31 @@ impl<'a> Exec<'a> {
                 if let Some(term) = in_range {
                     self.assume(&pc, term);
                 }
-                None
+                // The element is the one at the coordinates' row-major
+                // position.
+                let (Some(terms), Some((_, _, dims)), Some(array)) = (terms, parts, receiver) else {
+                    return None;
+                };
+                let position = Self::array_position(&terms, &dims);
+                let position = self.define("Int", "position", position);
+                match array_op {
+                    ArrayOp::Index | ArrayOp::ReadAt => self.array_read(&array, &position),
+                    _ => {
+                        let at = if array_op == ArrayOp::SetIndex {
+                            1
+                        } else {
+                            1 + ARRAY_COORDINATE_WORDS
+                        };
+                        let elem = super::arrays::array_items(&array).and_then(|items| match items {
+                            Val::List { elem, .. } => Some(elem.clone()),
+                            _ => None,
+                        })?;
+                        let value = fit(arg(self, state, at, IntTy::of(&elem)), &elem);
+                        let written = self.array_write(&array, &position, &value)?;
+                        self.write_place(state, receiver_place?, written);
+                        Some(Val::Unit)
+                    }
+                }
             }
             RuntimeOp::Function(
                 function @ (FunctionOp::DurationMilliseconds
@@ -6083,6 +6190,14 @@ impl<'a> Exec<'a> {
                 // The constructor stops the program on a shape with no
                 // axis or a negative dimension, and `from_list` on a list
                 // of another length.
+                let values: Vec<Val> = (0..args.len())
+                    .map(|index| arg(self, state, index, Some(IntTy::INT64)))
+                    .collect();
+                let result_type = target.and_then(|target| self.place_type(target));
+                let elem = result_type.as_ref().and_then(super::arrays::array_elem);
+                if let Some(made) = self.made_array(&pc, function, &values, elem) {
+                    return Some(made);
+                }
                 let from_list = function == FunctionOp::ArrayFromList;
                 let shape = arg(self, state, usize::from(from_list), None);
                 let len = self.fresh_const("Int", "array_len");
@@ -6092,7 +6207,8 @@ impl<'a> Exec<'a> {
                         self.assume(&pc, format!("(= {len} {count})"));
                     }
                 }
-                Some(self.array_value(&pc, len, shape))
+                let elem = elem.cloned().unwrap_or_else(|| Type::named("int64"));
+                Some(self.array_value(&pc, len, shape, None, &elem))
             }
             RuntimeOp::Function(
                 function @ (FunctionOp::Abs | FunctionOp::Min | FunctionOp::Max),
@@ -6288,7 +6404,15 @@ impl<'a> Exec<'a> {
 
     /// Checks the runtime bounds and non-zero step of `seq[start:end:step]`
     /// on a list or string of length `len`.
-    fn oblige_slice_step(&mut self, state: &mut State, span: Span, len: &str, args: &[MirArg]) {
+    /// Returns the first position the slice reads, its step, and how many
+    /// elements it reads, when the bounds are modeled.
+    fn oblige_slice_step(
+        &mut self,
+        state: &mut State,
+        span: Span,
+        len: &str,
+        args: &[MirArg],
+    ) -> Option<Stride> {
         let pc = state.pc.clone();
         let mut int = |index: usize| {
             args.get(index)
@@ -6307,7 +6431,7 @@ impl<'a> Exec<'a> {
                 &pc,
                 Goal::Unsupported("this stepped slice bound is not modeled yet".into()),
             );
-            return;
+            return None;
         };
         let norm_start = format!("(ite (< {start} 0) (+ {start} {len}) {start})");
         let norm_end = format!("(ite (< {end} 0) (+ {end} {len}) {end})");
@@ -6329,7 +6453,45 @@ impl<'a> Exec<'a> {
             Goal::Holds(in_range.clone()),
         );
         self.assume(&pc, in_range);
+        // Going up, the slice reads from its start up to before its end;
+        // going down, from its first position down to after its last.
+        let up_count = format!("(div (+ (- {pos_high} {pos_low}) {step} (- 1)) {step})");
+        let down_count = format!("(div (+ (- {neg_first} {neg_last}) (- {step}) (- 1)) (- {step}))");
+        let (origin, count) = match literal_int(&step) {
+            Some(value) if value > 0 => (pos_low, up_count),
+            Some(_) => (neg_first, down_count),
+            None => (
+                format!("(ite (> {step} 0) {pos_low} {neg_first})"),
+                format!("(ite (> {step} 0) {up_count} {down_count})"),
+            ),
+        };
+        let origin = self.define("Int", "from", origin);
+        let count = self.define("Int", "len", count);
+        self.assume(&pc, format!("(and (<= 0 {count}) (<= {count} {len}))"));
+        Some(Stride {
+            origin,
+            step,
+            count,
+        })
     }
+}
+
+/// What a stepped slice reads: `count` elements, from position `origin`
+/// on by `step`.
+pub(super) struct Stride {
+    pub(super) origin: String,
+    pub(super) step: String,
+    pub(super) count: String,
+}
+
+/// The value of an integer literal term such as `2` or `(- 3)`.
+fn literal_int(term: &str) -> Option<i128> {
+    term.parse().ok().or_else(|| {
+        term.strip_prefix("(- ")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .and_then(|digits| digits.parse::<i128>().ok())
+            .map(|value| -value)
+    })
 }
 
 /// Whether a runtime op leaves its receiver as it was.
@@ -6484,6 +6646,37 @@ pub(super) fn structural_eq(left: &Val, right: &Val) -> Option<String> {
             ))
         }
         (Val::Unit, Val::Unit) => Some("true".to_string()),
+        // Two lists of scalars are equal when they have one length and
+        // the same element at each position.
+        (
+            Val::List {
+                len: la,
+                data: Some(a),
+                elem,
+            },
+            Val::List {
+                len: lb,
+                data: Some(b),
+                ..
+            },
+        ) if element_sort(elem).is_some() => {
+            let k = "k!qlist";
+            let (x, y) = match (
+                super::collections::scalar_select(a, k),
+                super::collections::scalar_select(b, k),
+            ) {
+                (Some(x), Some(y)) => (x, y),
+                _ => return None,
+            };
+            let same = if FloatTy::of(elem).is_some() {
+                "fp.eq"
+            } else {
+                "="
+            };
+            Some(format!(
+                "(and (= {la} {lb}) (forall (({k} Int)) (=> (and (<= 0 {k}) (< {k} {la})) ({same} {x} {y}))))"
+            ))
+        }
         (Val::Tuple(a), Val::Tuple(b)) if a.len() == b.len() => {
             let parts: Option<Vec<String>> =
                 a.iter().zip(b).map(|(a, b)| structural_eq(a, b)).collect();
@@ -6574,11 +6767,12 @@ fn join_path(left: &str, right: &str) -> String {
 }
 
 /// The class name that marks the record an `Array[T]` is modeled as: its
-/// element count `len`, and its `shape` as a list of dimensions. Elements
-/// are not modeled. No class can have this name.
-const ARRAY_RECORD: &str = "Array[T]";
+/// element count `len`, its `shape` as a list of dimensions, and its
+/// `items` as a list of its elements in row-major order. No class can
+/// have this name.
+pub(super) const ARRAY_RECORD: &str = "Array[T]";
 
-fn shape_type() -> Type {
+pub(super) fn shape_type() -> Type {
     Type::Named("list".to_string(), vec![Type::named("int64")])
 }
 
@@ -6595,7 +6789,7 @@ pub(super) fn array_parts(value: &Val) -> Option<(String, String, String)> {
                     data: Some(Store::Leaf(dims, _)),
                     ..
                 },
-            )],
+            ), ..],
         ) = (class.as_str(), fields.as_slice())
         {
             return Some((len.clone(), rank.clone(), dims.clone()));

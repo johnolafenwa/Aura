@@ -35,9 +35,6 @@ use crate::diag::Span;
 use crate::runtime_ops::ScalarOp;
 use crate::sema::Type;
 
-/// The `&` of two integers that are not literals.
-const BITAND: &str = "bitand!";
-
 /// `2^count` for a shift count in `0..64`.
 const POW2: &str = "aura.pow2";
 
@@ -185,6 +182,44 @@ pub(super) fn spec_cast(value: Val, ty: &TypeRef, wd: &mut Vec<String>) -> Resul
 }
 
 impl Exec<'_> {
+    /// The bit vector of the integer `value` of type `ty`. Reading back the
+    /// bit vector of a value of the type gives the value: the solver is
+    /// told so, which spares it working that out bit by bit.
+    fn word(&mut self, value: &str, ty: IntTy) -> String {
+        let width = ty.width();
+        let word = self.bit_terms.word(width, value);
+        if !self.bit_terms.known(width, value) && !value.contains("k!q") {
+            let conv = if ty.lo() < 0 { "sbv_to_int" } else { "ubv_to_int" };
+            self.fact(format!(
+                "(=> {} (= {value} ({conv} {word})))",
+                ty.contains(value)
+            ));
+            self.bit_terms.record(width, value, &word);
+        }
+        word
+    }
+
+    /// The term of `~a`, with its bit vector noted for a bit operation on
+    /// the result.
+    pub(super) fn bitnot(&mut self, a: &str, ty: IntTy) -> String {
+        let width = ty.width();
+        if literal(a).is_some() {
+            return bitnot(a, ty);
+        }
+        // The result of a bit operation stays a bit vector, so that the
+        // solver compares two of them bit by bit.
+        let from_bits = self.bit_terms.known(width, a);
+        let bits = format!("(bvnot {})", self.word(a, ty));
+        let term = if from_bits {
+            let conv = if ty.lo() < 0 { "sbv_to_int" } else { "ubv_to_int" };
+            format!("({conv} {bits})")
+        } else {
+            bitnot(a, ty)
+        };
+        self.bit_terms.record(width, &term, &bits);
+        term
+    }
+
     /// The term of an integer `&`, `|`, or `^` of operands of type `ty`.
     pub(super) fn bitwise(&mut self, op: BinaryOp, a: &str, b: &str, ty: IntTy) -> String {
         let common = match (literal(a), literal(b)) {
@@ -198,7 +233,7 @@ impl Exec<'_> {
             (Some(mask), None) => and_literal(b, mask),
             (None, Some(mask)) => and_literal(a, mask),
             (None, None) if a == b => a.to_string(),
-            (None, None) => self.and_unknown(op, a, b, ty),
+            (None, None) => return self.bits_unknown(op, a, b, ty),
         };
         match op {
             BinaryOp::BitAnd => common,
@@ -207,47 +242,62 @@ impl Exec<'_> {
         }
     }
 
-    /// `a & b` where neither is a literal: an unknown function of the two,
-    /// with what their signs say about this use.
-    fn and_unknown(&mut self, op: BinaryOp, a: &str, b: &str, ty: IntTy) -> String {
-        let what = format!(
-            "`{}` of two values that are not constants",
-            crate::sema::binary_operator_symbol(op)
-        );
-        let decl = format!("(declare-fun {BITAND} (Int Int) Int)");
-        if !self.decls.contains(&decl) {
-            self.decls.push(decl);
-            // A use inside a quantifier has no constant of its own, so
-            // the function's name marks a check that reads it.
-            self.unmodeled_steps.push((what.clone(), self.span));
-            self.unmodeled
-                .insert(BITAND.to_string(), self.unmodeled_steps.len() - 1);
-        }
-        // The operation is commutative: one order, so both name one term.
+    /// `a & b`, `a | b`, or `a ^ b` where neither is a literal: the
+    /// operation on the two values' bit vectors of the type's width, read
+    /// back as an integer of the type. A bit operation on the result of
+    /// another one reads its bit vector, so a chain of them stays in one
+    /// sort. Facts about the range of `&` ride along, so a check that needs
+    /// only its sign or its bounds stays in integer arithmetic.
+    fn bits_unknown(&mut self, op: BinaryOp, a: &str, b: &str, ty: IntTy) -> String {
+        let width = ty.width();
+        let conv = if ty.lo() < 0 { "sbv_to_int" } else { "ubv_to_int" };
+        let bvop = match op {
+            BinaryOp::BitAnd => "bvand",
+            BinaryOp::BitOr => "bvor",
+            _ => "bvxor",
+        };
+        // The operations are commutative: one order, so both name one term.
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        let term = format!("({BITAND} {a} {b})");
+        let bits = format!("({bvop} {} {})", self.word(a, ty), self.word(b, ty));
+        let term = format!("({conv} {bits})");
+        self.bit_terms.record(width, &term, &bits);
         if term.contains("k!q") {
             return term;
         }
+        if op != BinaryOp::BitAnd {
+            // `a | b` is `a + b - (a & b)` and `a ^ b` is
+            // `a + b - 2 (a & b)`: integer arithmetic can use either.
+            let common = self.bits_unknown(BinaryOp::BitAnd, a, b, ty);
+            let cleared = if op == BinaryOp::BitOr {
+                common
+            } else {
+                format!("(* 2 {common})")
+            };
+            let name = self.define_with("Int", "bits", term.clone(), |r| {
+                format!("(= {r} (- (+ {a} {b}) {cleared}))")
+            });
+            self.bit_terms.alias(width, &name, &term);
+            return name;
+        }
         let (lo, hi) = (lit(ty.lo()), lit(ty.hi()));
-        self.unmodeled(what, |exec| {
-            exec.define_with("Int", "bitand", term, |r| {
-                // `a | b` is `a + b - r` and `a ^ b` is `a + b - 2r`;
-                // both are values of the type.
-                let ranges = format!(
-                    "(<= (- (+ {a} {b}) {hi}) {r}) (<= (- (+ {a} {b}) {hi}) (* 2 {r})) (<= (* 2 {r}) (- (+ {a} {b}) {lo}))"
-                );
-                if ty.lo() == 0 {
-                    return format!("(and (<= 0 {r}) (<= {r} {a}) (<= {r} {b}) {ranges})");
-                }
-                // Clearing bits of a value that is not negative keeps it
-                // between 0 and itself; of a negative one, lowers it. The
-                // `|` of a negative value is negative.
-                format!(
-                    "(and (=> (>= {a} 0) (and (<= 0 {r}) (<= {r} {a}))) (=> (>= {b} 0) (and (<= 0 {r}) (<= {r} {b}))) (=> (< {a} 0) (or (<= {r} {a}) (>= {b} 0))) (=> (< {b} 0) (or (<= {r} {b}) (>= {a} 0))) (=> (or (< {a} 0) (< {b} 0)) (> {r} (+ {a} {b}))) {ranges})"
-                )
-            })
-        })
+        let name = self.define_with("Int", "bitand", term.clone(), |r| {
+            // `a | b` is `a + b - r` and `a ^ b` is `a + b - 2r`;
+            // both are values of the type.
+            let ranges = format!(
+                "(<= (- (+ {a} {b}) {hi}) {r}) (<= (- (+ {a} {b}) {hi}) (* 2 {r})) (<= (* 2 {r}) (- (+ {a} {b}) {lo}))"
+            );
+            if ty.lo() == 0 {
+                return format!("(and (<= 0 {r}) (<= {r} {a}) (<= {r} {b}) {ranges})");
+            }
+            // Clearing bits of a value that is not negative keeps it
+            // between 0 and itself; of a negative one, lowers it. The
+            // `|` of a negative value is negative.
+            format!(
+                "(and (=> (>= {a} 0) (and (<= 0 {r}) (<= {r} {a}))) (=> (>= {b} 0) (and (<= 0 {r}) (<= {r} {b}))) (=> (< {a} 0) (or (<= {r} {a}) (>= {b} 0))) (=> (< {b} 0) (or (<= {r} {b}) (>= {a} 0))) (=> (or (< {a} 0) (< {b} 0)) (> {r} (+ {a} {b}))) {ranges})"
+            )
+        });
+        self.bit_terms.alias(width, &name, &term);
+        name
     }
 
     /// The term of `a << b` or `a >> b`, and the condition that the count
@@ -288,7 +338,9 @@ impl Exec<'_> {
     /// An integer `&`, `|`, or `^` in a function body.
     pub(super) fn int_bitwise(&mut self, op: BinaryOp, a: &str, b: &str, ty: IntTy) -> Val {
         let term = self.bitwise(op, a, b, ty);
-        Val::Int(self.define("Int", "bits", term), ty)
+        let name = self.define("Int", "bits", term.clone());
+        self.bit_terms.alias(ty.width(), &name, &term);
+        Val::Int(name, ty)
     }
 
     /// An integer shift in a function body, with the checks the run time

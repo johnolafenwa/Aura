@@ -18,6 +18,8 @@ mod bits;
 mod cache;
 #[path = "verify_closures.rs"]
 mod closures;
+#[path = "verify_arrays.rs"]
+mod arrays;
 #[path = "verify_collections.rs"]
 mod collections;
 #[path = "verify_exec.rs"]
