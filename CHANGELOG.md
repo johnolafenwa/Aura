@@ -7,6 +7,17 @@ in this file.
 
 ## Unreleased
 
+- A `def(...) -> R` value can hold a closure that only reads its captures:
+  pass it as an argument, store it in a field, list or dictionary, return it,
+  or merge it in a conditional. Copies share one environment counted by
+  reference. A closure that changes or consumes a capture still needs
+  `Callable[mut ...]` or `Callable[own ...]`, and a closure stored as `def`
+  cannot capture a `Queue`, `Task`, `sync` value, trait object or owned
+  callable, so these values cannot form reference cycles.
+- Lambdas can write their parameter types and result in parentheses,
+  `lambda (value: int64) -> str: ...`, and take an indented statement body
+  when the colon ends the line.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.

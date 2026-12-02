@@ -26136,12 +26136,12 @@ def main():
     assert_eq!(conditional.code, "AU2002");
     assert_eq!(
         conditional.message,
-        "conditional expressions cannot merge capturing closure values in this language version"
+        "a closure that consumes its captures cannot be stored as `def() -> str`"
     );
-    assert!(conditional.help.iter().any(|help| {
-        help.contains("call the closure inside each branch")
-            && help.contains("capture-free lambdas or named functions")
-    }));
+    assert!(conditional
+        .help
+        .iter()
+        .any(|help| help.contains("Callable[own def() -> str]")));
 
     let matched = crate::check_source(
         r#"
@@ -26408,12 +26408,12 @@ def main():
     assert_eq!(field.code, "AU2002");
     assert_eq!(
         field.message,
-        "expected `def() -> str`, found `consuming closure def() -> str`"
+        "a closure that consumes its captures cannot be stored as `def() -> str`"
     );
-    assert!(field.help.iter().any(|help| {
-        help.contains("capturing closures cannot be stored in fields")
-            && help.contains("named function or a capture-free lambda")
-    }));
+    assert!(field
+        .help
+        .iter()
+        .any(|help| help.contains("Callable[own def() -> str]")));
 }
 
 #[test]
@@ -29738,7 +29738,7 @@ def main():
     assert_eq!(error.code, "AU3010");
     assert!(error
         .message
-        .contains("call cannot erase the region of a closure containing a live view"));
+        .contains("is a live loan and cannot be stored as `def() -> int64`"));
 }
 
 #[test]
@@ -29794,7 +29794,7 @@ def main():
     assert_eq!(error.code, "AU3010");
     assert!(error
         .message
-        .contains("function cannot return a closure containing a live view"));
+        .contains("is a live loan and cannot be stored as `def() -> int64`"));
 }
 
 #[test]
@@ -34710,4 +34710,124 @@ def unused(rows: fixed[fixed[Header, 1024], 32768]):
         check_ffi_source_for_test(source).unwrap_err().code,
         "AU2081"
     );
+}
+
+#[test]
+fn def_values_reject_closures_that_could_form_cycles_or_change_state() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "def make(jobs: own Queue[int64]) -> def() -> int64:\n    return lambda: 1 if jobs is None else 2\n",
+            "AU3008",
+            "capture `jobs` holds the shared handle `Queue[int64]`",
+        ),
+        (
+            "def make(task: own Task[int64]) -> def() -> int64:\n    return lambda: 1 if task is None else 2\n",
+            "AU3008",
+            "capture `task` holds the shared handle `Task[int64]`",
+        ),
+        (
+            "import sync\n\ndef make(lock: own sync.Mutex[int64]) -> def() -> int64:\n    return lambda: 1 if lock is None else 2\n",
+            "AU3008",
+            "capture `lock` holds the shared handle `sync.Mutex[int64]`",
+        ),
+        (
+            "class Inbox:\n    jobs: Queue[int64]\n\ndef make(inbox: own Inbox) -> def() -> int64:\n    return lambda: 1 if inbox is None else 2\n",
+            "AU3008",
+            "capture `inbox` holds the shared handle `Queue[int64]`",
+        ),
+        (
+            "def make(pair: own (int64, Queue[int64])) -> def() -> int64:\n    return lambda: 1 if pair is None else 2\n",
+            "AU3008",
+            "capture `pair` holds the shared handle `Queue[int64]`",
+        ),
+        (
+            "def make(slot: own Queue[int64] | None) -> def() -> int64:\n    return lambda: 1 if slot is None else 2\n",
+            "AU3008",
+            "capture `slot` holds the shared handle `Queue[int64]`",
+        ),
+        (
+            "enum Box:\n    Empty\n    Full(Queue[int64])\n\ndef make(box: own Box) -> def() -> int64:\n    return lambda: 1 if box is None else 2\n",
+            "AU3008",
+            "capture `box` holds the shared handle `Queue[int64]`",
+        ),
+        (
+            "def make(step: own TaskCallable[def() -> int64]) -> def() -> int64:\n    return lambda: step()\n",
+            "AU3008",
+            "capture `step` holds the owned callable `TaskCallable[def() -> int64]`",
+        ),
+        (
+            "def make(text: own str) -> def() -> str:\n    return lambda [own text]: text\n",
+            "AU2002",
+            "a closure that consumes its captures cannot be stored as `def() -> str`",
+        ),
+        (
+            "def make() -> def() -> int64:\n    mut count = 0\n    def bump() -> int64:\n        count += 1\n        return count\n    return bump\n",
+            "AU2002",
+            "a closure that changes its captures cannot be stored as `def() -> int64`",
+        ),
+    ];
+    for (source, code, message) in cases {
+        let diagnostic = crate::check_source(source)
+            .expect_err(&format!("closure must not become a def value:\n{source}"));
+        assert_eq!(diagnostic.code, *code, "{source}\n{}", diagnostic.message);
+        assert!(
+            diagnostic.message.starts_with(message),
+            "{source}\n{}",
+            diagnostic.message
+        );
+    }
+}
+
+#[test]
+fn def_values_hold_read_only_closures_with_owned_transfer_captures() {
+    crate::check_source(
+        r#"
+class Button:
+    label: str
+    on_click: def() -> str
+
+enum Shape:
+    Dot
+    Circle(float64)
+
+def adder(amount: int64) -> def(int64) -> int64:
+    return lambda value: value + amount
+
+def apply(step: def(int64) -> int64, value: int64) -> int64:
+    return step(value)
+
+def main():
+    name = "save"
+    pair = (1, 2)
+    first = 1
+    other = 1
+    shape = Shape.Circle(2.0)
+    button = Button(label="Save", on_click=lambda: name + " clicked")
+    steps: list[def(int64) -> int64] = [adder(1), lambda value: value + pair[1]]
+    mut current: def(int64) -> int64 = adder(2)
+    current = lambda value: value if shape is None else value * 2
+    maybe: (def() -> int64) | None = lambda: first
+    chosen: def(int64) -> int64 = adder(3) if other > 0 else lambda value: value + other
+    print(button.on_click())
+    print(apply(steps[1], 2) + current(1) + chosen(1))
+    if maybe is not None:
+        print(maybe())
+"#,
+    )
+    .expect("read-only closures with owned Transfer captures become def values");
+}
+
+#[test]
+fn def_values_reject_loan_captures() {
+    let diagnostic = crate::check_source(
+        r#"
+def main():
+    name = "save"
+    show: def() -> int64 = lambda [name]: name.len()
+    keep: list[def() -> int64] = [show]
+    print(keep.len())
+"#,
+    )
+    .expect_err("a loan closure cannot become a def value");
+    assert_eq!(diagnostic.code, "AU3010", "{}", diagnostic.message);
 }

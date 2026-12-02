@@ -1848,6 +1848,11 @@ struct FunctionChecker<'a> {
     /// Set while an argument bound to a `mut` union parameter is typed: the
     /// declared union is exposed whole, so refinements do not apply.
     suppress_narrowing: Rc<std::cell::Cell<bool>>,
+    /// Set while typing a value that keeps a closure's own type instead of
+    /// becoming a `def` value (ADR-0200): a `match` arm typed against a
+    /// result an earlier arm inferred, or the ownership replay of a local
+    /// binding's value. Cleared by the first typing it reaches.
+    inferred_branch_hint: Rc<std::cell::Cell<bool>>,
     /// Set while a contract condition or a `spec def` body is typed: only
     /// there may a `spec def` be named.
     in_spec: Rc<std::cell::Cell<bool>>,
@@ -3125,6 +3130,7 @@ impl<'a> FunctionChecker<'a> {
             mutable_iteration_places: Rc::new(RefCell::new(Vec::new())),
             loop_exits: Rc::new(RefCell::new(Vec::new())),
             suppress_narrowing: Rc::new(std::cell::Cell::new(false)),
+            inferred_branch_hint: Rc::new(std::cell::Cell::new(false)),
             in_spec: Rc::new(std::cell::Cell::new(false)),
             recursion_measure: Rc::new(RefCell::new(None)),
             mutated_captures: Rc::new(RefCell::new(BTreeSet::new())),
@@ -3192,6 +3198,7 @@ impl<'a> FunctionChecker<'a> {
             narrowed_reads: self.narrowed_reads.clone(),
             type_param_calls: self.type_param_calls.clone(),
             suppress_narrowing: self.suppress_narrowing.clone(),
+            inferred_branch_hint: self.inferred_branch_hint.clone(),
             in_spec: self.in_spec.clone(),
             recursion_measure: self.recursion_measure.clone(),
             mutated_captures: self.mutated_captures.clone(),
@@ -3243,6 +3250,7 @@ impl<'a> FunctionChecker<'a> {
             narrowed_reads: self.narrowed_reads.clone(),
             type_param_calls: self.type_param_calls.clone(),
             suppress_narrowing: self.suppress_narrowing.clone(),
+            inferred_branch_hint: self.inferred_branch_hint.clone(),
             in_spec: self.in_spec.clone(),
             recursion_measure: self.recursion_measure.clone(),
             mutated_captures: self.mutated_captures.clone(),
@@ -3290,6 +3298,7 @@ impl<'a> FunctionChecker<'a> {
             narrowed_reads: self.narrowed_reads.clone(),
             type_param_calls: self.type_param_calls.clone(),
             suppress_narrowing: self.suppress_narrowing.clone(),
+            inferred_branch_hint: self.inferred_branch_hint.clone(),
             in_spec: self.in_spec.clone(),
             recursion_measure: self.recursion_measure.clone(),
             mutated_captures: self.mutated_captures.clone(),
@@ -3337,6 +3346,7 @@ impl<'a> FunctionChecker<'a> {
             narrowed_reads: self.narrowed_reads.clone(),
             type_param_calls: self.type_param_calls.clone(),
             suppress_narrowing: self.suppress_narrowing.clone(),
+            inferred_branch_hint: self.inferred_branch_hint.clone(),
             in_spec: self.in_spec.clone(),
             recursion_measure: self.recursion_measure.clone(),
             mutated_captures: self.mutated_captures.clone(),
@@ -7109,7 +7119,13 @@ impl<'a> FunctionChecker<'a> {
             }
 
             if assign.op.is_none() && !writes_through_existing_mutable_view {
-                self.consume_value_expr(&assign.value, locals)?;
+                // A closure kept in its own type is replayed without becoming a
+                // `def` value, as it was typed.
+                self.inferred_branch_hint
+                    .set(matches!(value_ty, Type::Closure { .. }));
+                let consumed = self.consume_value_expr(&assign.value, locals);
+                self.inferred_branch_hint.set(false);
+                consumed?;
             } else if let Some(operator) = operator_access {
                 self.apply_operator_operand_passing(
                     &assign.value,
@@ -7235,7 +7251,13 @@ impl<'a> FunctionChecker<'a> {
 
         if let Some(borrowed) = self.expr_borrow_info(&assign.value, &mut borrow_info_locals)? {
             if self.is_copy_type(&final_ty) {
-                self.consume_value_expr(&assign.value, locals)?;
+                // A closure kept in its own type is replayed without becoming a
+                // `def` value, as it was typed.
+                self.inferred_branch_hint
+                    .set(matches!(value_ty, Type::Closure { .. }));
+                let consumed = self.consume_value_expr(&assign.value, locals);
+                self.inferred_branch_hint.set(false);
+                consumed?;
                 locals.insert(
                     binding_name.clone(),
                     LocalBinding {
@@ -7330,7 +7352,13 @@ impl<'a> FunctionChecker<'a> {
             return Ok(());
         }
 
-        self.consume_value_expr(&assign.value, locals)?;
+        // A closure kept in its own type is replayed without becoming a
+        // `def` value, as it was typed.
+        self.inferred_branch_hint
+            .set(matches!(value_ty, Type::Closure { .. }));
+        let consumed = self.consume_value_expr(&assign.value, locals);
+        self.inferred_branch_hint.set(false);
+        consumed?;
         locals.insert(
             binding_name.clone(),
             LocalBinding {
@@ -8785,11 +8813,15 @@ impl<'a> FunctionChecker<'a> {
         locals: &mut HashMap<String, LocalBinding>,
         expected: Option<&Type>,
     ) -> Result<Type> {
+        let inferred_hint = self.inferred_branch_hint.replace(false);
         reject_initializer_member(expr)?;
         self.reject_spec_reference(expr, locals)?;
         let actual = self.type_of_expr_hint_uncontracted(expr, locals, expected)?;
         if let Some(expected) = expected {
             self.enforce_callable_destination(expr, expected, &actual)?;
+            if inferred_hint {
+                return Ok(actual);
+            }
             // A closure written where a `def` value is stored becomes that
             // value and shares its environment with every copy (ADR-0200).
             if matches!(expected, Type::Function { .. })
@@ -9547,8 +9579,14 @@ impl<'a> FunctionChecker<'a> {
                     &else_locals,
                     expected,
                 )?;
-                let then_ty =
-                    self.type_of_expr_hint(then_expr, &mut then_locals, Some(&result_ty))?;
+                // A closure arm becomes a `def` value only for a written
+                // destination; a type inferred from the other arm does not
+                // convert it (ADR-0200).
+                let then_ty = if expected.is_some() {
+                    self.type_of_expr_hint(then_expr, &mut then_locals, Some(&result_ty))?
+                } else {
+                    self.type_of_binding_value(then_expr, &mut then_locals, Some(&result_ty))?
+                };
                 if then_ty != result_ty {
                     if capturing_closure_branch_mismatch(&result_ty, &then_ty) {
                         return Err(capturing_closure_branch_diagnostic(
@@ -9567,8 +9605,11 @@ impl<'a> FunctionChecker<'a> {
                     ));
                 }
 
-                let else_ty =
-                    self.type_of_expr_hint(else_expr, &mut else_locals, Some(&result_ty))?;
+                let else_ty = if expected.is_some() {
+                    self.type_of_expr_hint(else_expr, &mut else_locals, Some(&result_ty))?
+                } else {
+                    self.type_of_binding_value(else_expr, &mut else_locals, Some(&result_ty))?
+                };
                 if else_ty != result_ty {
                     if capturing_closure_branch_mismatch(&result_ty, &else_ty) {
                         return Err(capturing_closure_branch_diagnostic(
@@ -9604,7 +9645,7 @@ impl<'a> FunctionChecker<'a> {
                 expected,
                 BranchResultUse::Inspected,
             ),
-            ExprKind::Group(inner) => self.type_of_expr_hint(inner, locals, expected),
+            ExprKind::Group(inner) => self.type_of_binding_value(inner, locals, expected),
             ExprKind::Specialize {
                 expr: base,
                 type_args,

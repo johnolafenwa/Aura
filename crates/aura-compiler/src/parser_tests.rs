@@ -377,13 +377,13 @@ fn p63_lambda_rejects_non_contextual_parameter_syntax_with_teaching_diagnostics(
         .expect_err("lambda parameter types come from context");
     assert_eq!(
         typed.message,
-        "lambda parameter types are inferred from context; write `lambda value: expression` without a parameter type"
+        "write typed lambda parameters in parentheses: `lambda (value: int64): expression`"
     );
     let typed_generic = parse_expression("lambda value: Lookup[int32]: value")
         .expect_err("generic lambda parameter types come from context");
     assert_eq!(
         typed_generic.message,
-        "lambda parameter types are inferred from context; write `lambda value: expression` without a parameter type"
+        "write typed lambda parameters in parentheses: `lambda (value: int64): expression`"
     );
     for source in [
         "lambda value: (int32): value",
@@ -393,7 +393,7 @@ fn p63_lambda_rejects_non_contextual_parameter_syntax_with_teaching_diagnostics(
             .expect_err("grouped and tuple lambda parameter types come from context");
         assert_eq!(
             error.message,
-            "lambda parameter types are inferred from context; write `lambda value: expression` without a parameter type"
+            "write typed lambda parameters in parentheses: `lambda (value: int64): expression`"
         );
     }
     let slice_body_with_extra_colon =
@@ -405,13 +405,8 @@ fn p63_lambda_rejects_non_contextual_parameter_syntax_with_teaching_diagnostics(
             .expect_err("a literal body is not a type annotation");
     assert_eq!(literal_body_with_extra_colon.message, "expected Newline");
 
-    let statement_body =
-        parse("def main():\n    transform = lambda value:\n        return value\n")
-            .expect_err("lambda bodies must be one expression");
-    assert_eq!(
-        statement_body.message,
-        "lambda body must be a single expression after `:`; use a named `def` for multi-statement logic"
-    );
+    parse("def main():\n    transform = lambda value:\n        return value\n")
+        .expect("a lambda takes an indented body when its colon ends the line");
 
     let duplicate = parse_expression("lambda value, value: value")
         .expect_err("lambda parameter names must be unique");

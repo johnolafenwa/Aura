@@ -275,7 +275,7 @@ pub(super) fn capturing_closure_branch_diagnostic(
         ),
     )
     .with_help(format!(
-        "call the closure inside each {branch_kind}, or use capture-free lambdas or named functions that share one `def(...) -> ...` type"
+        "annotate the destination with a `def(...) -> ...` type, call the closure inside each {branch_kind}, or use capture-free lambdas or named functions"
     ))
 }
 

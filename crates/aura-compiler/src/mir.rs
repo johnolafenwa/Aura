@@ -16036,6 +16036,7 @@ impl<'a> Lowerer<'a> {
                     .infer_expr_type(&assign.value)
                     .filter(|ty| {
                         matches!(annotation, Type::Function { .. })
+                            && !Self::injects_per_arm(Self::peel_groups(&assign.value))
                             && crate::sema::closure_signature_matches_function(ty, &annotation)
                             && !(assign.mutable
                                 && matches!(
@@ -23419,8 +23420,10 @@ impl<'a> Lowerer<'a> {
                 // until StartTask consumes it; the thin function
                 // contract is only a contextual type for a lambda
                 // or thin function value.
+                // A closure keeps its own type, so the task takes its
+                // environment by move instead of a shared `def` copy.
                 let source_expected = match self.infer_expr_type(call.target) {
-                    Some(actual @ Type::Callable(_)) => actual,
+                    Some(actual @ (Type::Callable(_) | Type::Closure { .. })) => actual,
                     _ => function_type,
                 };
                 self.lower_expr_at_sequence_point(call.target, Some(&source_expected))
@@ -25375,7 +25378,15 @@ impl<'a> Lowerer<'a> {
             }
             _ => self.infer_expr_type(expr),
         }?;
-        if !crate::sema::closure_signature_matches_function(&source, expected) {
+        // Only a Shared closure that owns its captures becomes a `def`
+        // value. Compiler-known callback and task sites keep any other
+        // closure with its own type.
+        if !matches!(&source, Type::Closure { call_kind: ClosureCallKind::Repeatable, captures, .. }
+        if !captures.iter().any(|capture| matches!(
+            capture.mode,
+            ClosureCaptureMode::SharedView | ClosureCaptureMode::MutableView
+        ))) || !crate::sema::closure_signature_matches_function(&source, expected)
+        {
             return None;
         }
         let value = self.lower_expr_for_passing(expr, Some(&source), ReceiverKind::Value);
@@ -25634,6 +25645,13 @@ impl<'a> Lowerer<'a> {
     /// The checker records union injections on each arm of a conditional or
     /// match, never on the whole expression. A conditional starts at its
     /// first arm's span, so looking it up would find that arm's injection.
+    fn peel_groups(mut expr: &Expr) -> &Expr {
+        while let ExprKind::Group(inner) = &expr.kind {
+            expr = inner;
+        }
+        expr
+    }
+
     fn injects_per_arm(expr: &Expr) -> bool {
         matches!(
             expr.kind,
@@ -26762,9 +26780,14 @@ impl<'a> Lowerer<'a> {
             // this explicit operation performs the permitted restriction.
             // Function values and lambdas still use the thin contract as
             // their contextual typing input for initial packing.
+            // A closure packs from its own type, so it does not become a
+            // `def` value first (ADR-0200).
             let source_expected = match self.infer_expr_type(&argument.value) {
                 Some(actual @ Type::Callable(_)) => actual,
-                _ => contract,
+                _ => match self.infer_expr_type_with_hint(&argument.value, &contract) {
+                    Some(closure @ Type::Closure { .. }) => closure,
+                    _ => contract,
+                },
             };
             let value = self.lower_expr_for_passing(
                 &argument.value,
@@ -26859,13 +26882,26 @@ impl<'a> Lowerer<'a> {
             // checker inferred from this outer call.
             let hint = self.curried_callee_hint(callee, args, expected);
             let callee_ty = hint.clone().or_else(|| self.infer_expr_type(callee));
+            // A local `def` the arguments never name is called in place.
+            // A copy would retain a closure's shared environment for every
+            // call (ADR-0200).
+            let call_in_place = matches!(callee_ty, Some(Type::Function { .. }))
+                && matches!(&callee.kind, ExprKind::Name(name)
+                if self.local_types.contains_key(&self.render_local_name(name))
+                    && !args.iter().any(|arg| {
+                        crate::sema::expr_references_name(&arg.value, name)
+                    }));
             if let Some(params) = callee_ty.and_then(|ty| match ty {
                 Type::Function { params, .. } => Some(params),
                 Type::Closure { params, .. } => Some(*params),
                 Type::Callable(callable) => Some(callable.params),
                 _ => None,
             }) {
-                let function = self.lower_expr_at_sequence_point(callee, hint.as_ref());
+                let function = if call_in_place {
+                    self.lower_expr_with_expected(callee, hint.as_ref())
+                } else {
+                    self.lower_expr_at_sequence_point(callee, hint.as_ref())
+                };
                 let args = self.lower_function_value_args(args, &params, callee.span);
                 self.emit(Instruction::Assign {
                     target: temp.clone(),

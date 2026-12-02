@@ -1,0 +1,16 @@
+def constant() -> int64:
+    return 1
+
+
+def main():
+    offset: int64 = 7
+    selected: def() -> int64 = (lambda: offset) if offset < 9 else constant
+    other: def() -> int64 = match offset:
+        case 7: lambda: offset + 1
+        case _: constant
+    m = match offset:
+        case 7: constant
+        case _: constant
+    print(selected())
+    print(other())
+    print(m())
