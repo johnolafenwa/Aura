@@ -155,7 +155,7 @@ fn the_upload_sends_each_chunk_before_polling_for_the_next() {
 #[test]
 fn no_proxy_matches_ports_and_subdomains_and_ip_networks() {
     let proxy = "http://127.0.0.1:9888";
-    let environment = |name| match name {
+    let environment = |name: &str| match name {
         "HTTP_PROXY" | "https_proxy" => Some(proxy.to_owned()),
         "NO_PROXY" => Some(".example.com:8080, 192.0.2.0/24, [::1]:9090, 2001:db8::/32".into()),
         _ => None,
