@@ -8042,9 +8042,11 @@ fn help_flags_exit_successfully() {
             stdout
         );
         assert!(
-            stdout.contains(
-                "aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [path ...]"
-            ),
+            stdout.contains(concat!(
+                "aura test [--cfg name[=value]] [-k <substring>] [--format json] ",
+                "[--timeout-ms <n>] [--verify] ",
+                "[--coverage [--coverage-lcov <path>] [--coverage-html <dir>]] [path ...]"
+            )),
             "help must advertise every maintained test-runner option, stdout was:\n{}",
             stdout
         );
