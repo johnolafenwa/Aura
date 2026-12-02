@@ -67,6 +67,7 @@ date of that decision, not the state of the implementation today.
 - [33-failure-recovery-design-checkpoint.md](33-failure-recovery-design-checkpoint.md): trap recovery and call depth
 - [Class items design checkpoint](34-class-items-design-checkpoint.md) covers delegation, property setters, destructor hooks, and method decorators.
 - [40-freestanding-heap-design-checkpoint.md](40-freestanding-heap-design-checkpoint.md): allocation in freestanding builds
+- [60-function-values-hold-closures-design-checkpoint.md](60-function-values-hold-closures-design-checkpoint.md): plain `def` types that hold closures, typed lambdas, and lambdas with statement bodies
 
 Accepted language and runtime decisions are recorded separately in
 [`decisions/`](decisions/README.md). The architecture chapters describe the
