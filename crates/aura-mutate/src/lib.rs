@@ -1,7 +1,7 @@
 //! Single-edit mutation testing over Aura source.
 
 use aura_compiler::{
-    ast::{ContractKind, FunctionDecl, Item, Module},
+    ast::{ContractClause, ContractKind, FunctionDecl, Item, Module, ReceiverKind, TraitDecl},
     verify::{Options, Status},
     Result,
 };
@@ -67,9 +67,13 @@ pub fn generate(path: &Path, source: &str, selection: &Selection) -> Result<Vec<
     let module = aura_compiler::parse_path_with_source(path, source)?;
     let source = Source::new(source, &module.inactive_lines);
     let mut mutants = Vec::new();
-    let mut visit = |name: String, function: &FunctionDecl, enclosing_contract: bool| {
+    let mut visit = |name: String,
+                     function: &FunctionDecl,
+                     inherited: &[ContractClause],
+                     enclosing_contract: bool| {
         let has_contract = enclosing_contract
             || !function.contracts.is_empty()
+            || !inherited.is_empty()
             || operators::has_loop_contract(&function.body);
         if function.spec
             || function.lemma
@@ -85,6 +89,7 @@ pub fn generate(path: &Path, source: &str, selection: &Selection) -> Result<Vec<
         let ensures: Vec<_> = function
             .contracts
             .iter()
+            .chain(inherited)
             .filter(|clause| clause.kind == ContractKind::Ensures)
             .collect();
         let hint = if ensures.is_empty() {
@@ -97,7 +102,12 @@ pub fn generate(path: &Path, source: &str, selection: &Selection) -> Result<Vec<
         } else {
             "ensures never mentions result"
         };
-        let ensures: Vec<_> = ensures.iter().map(|clause| clause.text.clone()).collect();
+        let mut clause_texts = Vec::new();
+        for clause in ensures {
+            if !clause_texts.contains(&clause.text) {
+                clause_texts.push(clause.text.clone());
+            }
+        }
         mutants.extend(
             operators::collect(&source, &module, function, &selection.operators)
                 .into_iter()
@@ -111,7 +121,7 @@ pub fn generate(path: &Path, source: &str, selection: &Selection) -> Result<Vec<
                         operator: edit.operator,
                         original: source.text()[edit.range.clone()].to_owned(),
                         replacement: edit.replacement,
-                        ensures: ensures.clone(),
+                        ensures: clause_texts.clone(),
                         hint,
                         range: edit.range,
                     }
@@ -120,17 +130,24 @@ pub fn generate(path: &Path, source: &str, selection: &Selection) -> Result<Vec<
     };
     for item in &module.items {
         match item {
-            Item::Function(function) => visit(function.name.clone(), function, false),
+            Item::Function(function) => visit(function.name.clone(), function, &[], false),
             Item::Class(class) => {
                 let has_invariant = class
                     .methods
                     .iter()
                     .any(|method| method.name == aura_compiler::ast::CLASS_INVARIANT_METHOD);
                 for method in &class.methods {
+                    let invariant_boundary = method.name == "__init__"
+                        || (method.public
+                            && matches!(
+                                method.receiver,
+                                Some(ReceiverKind::Borrow | ReceiverKind::BorrowMut)
+                            ));
                     visit(
                         format!("{}.{}", class.name, method.name),
                         method,
-                        has_invariant,
+                        &[],
+                        has_invariant && invariant_boundary,
                     );
                 }
             }
@@ -139,14 +156,20 @@ pub fn generate(path: &Path, source: &str, selection: &Selection) -> Result<Vec<
                     visit(
                         format!("{}.{}", trait_decl.name, method.name),
                         method,
+                        &[],
                         false,
                     );
                 }
             }
             Item::Impl(implementation) => {
-                if let Some(owner) = impl_owner(&source, &module, implementation) {
+                if let Some((owner, trait_decl)) = impl_owner(&source, &module, implementation) {
                     for method in &implementation.methods {
-                        visit(format!("{owner}.{}", method.name), method, false);
+                        let inherited = trait_decl
+                            .methods
+                            .iter()
+                            .find(|declaration| declaration.name == method.name)
+                            .map_or(&[][..], |declaration| declaration.contracts.as_slice());
+                        visit(format!("{owner}.{}", method.name), method, inherited, false);
                     }
                 }
             }
@@ -158,29 +181,32 @@ pub fn generate(path: &Path, source: &str, selection: &Selection) -> Result<Vec<
     Ok(mutants)
 }
 
-fn impl_owner(
+fn impl_owner<'a>(
     source: &Source<'_>,
-    module: &Module,
+    module: &'a Module,
     implementation: &aura_compiler::ast::ImplDecl,
-) -> Option<String> {
+) -> Option<(String, &'a TraitDecl)> {
     // Local, non-generic names have the same spelling in the verifier's
     // report. Other implementations may resolve an alias or an import.
     let (target, args) = implementation.for_type.named_parts()?;
     if !args.is_empty() || !implementation.trait_args.is_empty() {
         return None;
     }
-    let local_trait = module
-        .items
-        .iter()
-        .any(|item| matches!(item, Item::Trait(trait_decl) if trait_decl.name == implementation.trait_name));
+    let trait_decl = module.items.iter().find_map(|item| match item {
+        Item::Trait(trait_decl) if trait_decl.name == implementation.trait_name => Some(trait_decl),
+        _ => None,
+    })?;
     let local_target = module.items.iter().any(|item| {
         matches!(item, Item::Class(class) if class.name == target)
             || matches!(item, Item::Enum(decl) if decl.name == target)
     });
-    if !local_trait || !local_target || source.token(implementation.for_type.span).is_none() {
+    if !local_target || source.token(implementation.for_type.span).is_none() {
         return None;
     }
-    Some(format!("{} for {target}", implementation.trait_name))
+    Some((
+        format!("{} for {target}", implementation.trait_name),
+        trait_decl,
+    ))
 }
 
 /// Take a deterministic sample and restore source order for reporting.

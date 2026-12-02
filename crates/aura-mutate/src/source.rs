@@ -1,7 +1,7 @@
 //! Recover byte ranges from the public AST's start positions.
 
 use aura_compiler::{
-    ast::{Expr, ExprKind, Stmt},
+    ast::{Expr, ExprKind, Stmt, TypeRef},
     Span,
 };
 use std::ops::Range;
@@ -121,6 +121,31 @@ impl<'a> Source<'a> {
             .then_some(token.range.start..token.closing?)
     }
 
+    fn cast_type_end(&self, ty: &TypeRef) -> Option<usize> {
+        let ty = ty.as_trait_object().unwrap_or(ty);
+        let (name, arguments) = ty.named_parts()?;
+        let mut parts = name.split('.');
+        let mut token = self.token_at(ty.span)?;
+        if self.text[token.range.clone()] != *parts.next()? {
+            return None;
+        }
+        for part in parts {
+            let dot = self.next_token(token.range.end)?;
+            if self.text[dot.range.clone()] != *"." {
+                return None;
+            }
+            token = self.next_token(dot.range.end)?;
+            if self.text[token.range.clone()] != *part {
+                return None;
+            }
+        }
+        if arguments.is_empty() {
+            Some(token.range.end)
+        } else {
+            Some(self.delimited(token.range.end, b'[')?.end)
+        }
+    }
+
     pub(crate) fn expression(&self, expr: &Expr) -> Option<Range<usize>> {
         let at = self.token(expr.span)?;
         let written = &self.text[at.clone()];
@@ -185,7 +210,12 @@ impl<'a> Source<'a> {
                 Some(at.start..self.expression(expr)?.end)
             }
             ExprKind::Cast { expr, ty } => {
-                Some(self.expression(expr)?.start..self.token(ty.span)?.end)
+                let head = self.expression(expr)?;
+                let operator = self.next_token(head.end)?;
+                if self.text[operator.range.clone()] != *"as" {
+                    return None;
+                }
+                Some(head.start..self.cast_type_end(ty)?)
             }
             ExprKind::Member { object, field } => {
                 (written == field).then_some(self.expression(object)?.start..at.end)

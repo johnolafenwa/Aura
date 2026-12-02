@@ -113,3 +113,104 @@ fn crlf_and_utf8_bytes_outside_the_edit_stay_unchanged() {
     assert_eq!(mutant.apply(source), source.replace("+ 3 ", "+ 4 "));
     assert!(mutants.iter().all(|mutant| mutant.line == 4));
 }
+
+#[test]
+fn a_local_implementation_inherits_its_trait_postcondition() {
+    let source = concat!(
+        "trait Fixed:\n",
+        "    def value(self) -> int64:\n",
+        "        ensures result == 42\n",
+        "\n",
+        "class Answer:\n",
+        "    pass\n",
+        "\n",
+        "impl Fixed for Answer:\n",
+        "    def value(self) -> int64:\n",
+        "        return 42\n",
+    );
+    let mutants = generate(
+        Path::new("trait_postcondition.au"),
+        source,
+        &Selection {
+            operators: vec!["constant-result".to_owned()],
+            ..Selection::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(mutants.len(), 2);
+    for mutant in mutants {
+        assert_eq!(mutant.function, "Fixed for Answer.value");
+        assert_eq!(mutant.ensures, ["result == 42"]);
+        assert_eq!(
+            verify(
+                &mutant.path,
+                &mutant.apply(source),
+                Some(&mutant.function),
+                10_000,
+            )
+            .unwrap(),
+            Outcome::Killed
+        );
+    }
+}
+
+#[test]
+fn drops_an_assignment_that_contains_a_complete_array_cast() {
+    let source = concat!(
+        "def converted(xs: Array[int64]) -> Array[float64]:\n",
+        "    ensures true\n",
+        "    ys = xs as Array[float64]  # keep this\n",
+        "    return ys.clone()\n",
+    );
+    let mutants = generate(
+        Path::new("array_cast.au"),
+        source,
+        &Selection {
+            operators: vec!["drop-stmt".to_owned()],
+            ..Selection::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(mutants.len(), 1);
+    assert_eq!(mutants[0].original, "ys = xs as Array[float64]");
+    assert_eq!(
+        mutants[0].apply(source),
+        source.replace("ys = xs as Array[float64]", "pass"),
+    );
+}
+
+#[test]
+fn a_class_invariant_selects_boundaries_and_skips_private_helpers() {
+    let source = concat!(
+        "class Wallet:\n",
+        "    balance: int64\n",
+        "    invariant self.balance >= 0\n",
+        "\n",
+        "    def __init__(self, balance: int64):\n",
+        "        self.balance = balance\n",
+        "\n",
+        "    public def replace(mut self, balance: int64):\n",
+        "        self.balance = balance\n",
+        "\n",
+        "    def replace_raw(mut self, balance: int64):\n",
+        "        self.balance = balance\n",
+    );
+    let path = Path::new("wallet.au");
+    let mut selection = Selection {
+        operators: vec!["drop-stmt".to_owned()],
+        ..Selection::default()
+    };
+    let names = |selection: &Selection| {
+        generate(path, source, selection)
+            .unwrap()
+            .into_iter()
+            .map(|mutant| mutant.function)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&selection), ["Wallet.__init__", "Wallet.replace"]);
+    selection.all_functions = true;
+    assert_eq!(
+        names(&selection),
+        ["Wallet.__init__", "Wallet.replace", "Wallet.replace_raw"]
+    );
+}
