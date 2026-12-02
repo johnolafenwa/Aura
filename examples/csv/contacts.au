@@ -1,0 +1,28 @@
+import csv
+import fs
+
+def contacts() -> Result[None, csv.Error]:
+    with file = try fs.create("contacts.csv"):
+        try csv.write_row(file, ["name", "note"])
+        try csv.write_row(file, ["Zoë", "Called on Monday, will reply\nnext week"])
+        try file.flush()
+
+    mut rows = try csv.reader(try fs.open("contacts.csv"))
+    header = try rows.read_header()
+    while true:
+        match own try rows.read_dict(header):
+            case dict[str, str] as row:
+                view name = row["name"]
+                view note = row["note"]
+                print(f"{name}: {note}")
+            case None:
+                break
+    return Result.Ok(None)
+
+def main() -> int32:
+    match own contacts():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1

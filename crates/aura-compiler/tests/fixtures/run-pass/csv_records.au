@@ -1,0 +1,73 @@
+import csv
+
+def records() -> Result[None, csv.Error]:
+    rows = try csv.parse('name,note\r\nZoë,"line 1\r\nline ""2"""\r\n,\n')
+    assert rows.len() == 3
+    view detail = rows[1]
+    assert detail[0] == "Zoë"
+    assert detail[1] == 'line 1\r\nline "2"'
+    view last = rows[2]
+    assert last[0] == ""
+    assert last[1] == ""
+    encoded = try csv.stringify(rows)
+    assert encoded == 'name,note\r\nZoë,"line 1\r\nline ""2"""\r\n,\r\n'
+
+    dialect = csv.Dialect(delimiter=59, quote=39)
+    custom = try csv.parse("a;'b;c';'d''e'", dialect)
+    assert custom.len() == 1
+    view custom_row = custom[0]
+    assert custom_row[0] == "a"
+    assert custom_row[1] == "b;c"
+    assert custom_row[2] == "d'e"
+    roundtrip = try csv.stringify(custom, dialect)
+    assert roundtrip == "a;'b;c';'d''e'\r\n"
+    empty = try csv.parse("")
+    assert empty.is_empty()
+    blank = try csv.parse("\r\n")
+    assert blank.len() == 1
+    view blank_row = blank[0]
+    assert blank_row.len() == 1
+    assert blank_row[0] == ""
+    return Result.Ok(None)
+
+def syntax_error(text: str, line: int64, column: int64):
+    match own csv.parse(text):
+        case Result.Err(error):
+            assert error.line == line and error.column == column
+            match error.kind:
+                case csv.ErrorKind.Syntax(_):
+                    pass
+                case _:
+                    assert false
+        case Result.Ok(_):
+            assert false
+
+def main():
+    match own records():
+        case Result.Ok(_):
+            print("CSV round trip")
+        case Result.Err(error):
+            print(error)
+    syntax_error('a,b\r\n"x"z,q', 2, 4)
+    syntax_error('a,b\n"x\ny', 3, 2)
+    syntax_error('a,b"c', 1, 4)
+    syntax_error('a\rb', 1, 3)
+    match own csv.parse("", csv.Dialect(delimiter=34)):
+        case Result.Err(error):
+            assert error.line == 0 and error.column == 0
+            match error.kind:
+                case csv.ErrorKind.InvalidDialect:
+                    print("typed dialect error")
+                case _:
+                    assert false
+        case Result.Ok(_):
+            assert false
+    match own csv.stringify([list[str]()]):
+        case Result.Err(error):
+            match error.kind:
+                case csv.ErrorKind.EmptyRecord:
+                    print("typed write error")
+                case _:
+                    assert false
+        case Result.Ok(_):
+            assert false

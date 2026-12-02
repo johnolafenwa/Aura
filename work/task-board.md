@@ -2,6 +2,14 @@
 
 Last updated: 2026-11-29
 
+## CSV Records
+
+- Scope: UTF-8 reader and writer, custom quoting and delimiters, and streaming
+  header-based dictionary rows over `fs.File`.
+- The source implementation passes round-trip and streaming tests on the MIR and
+  direct backends. The builtin compiler build and hosted checks are pending.
+- [Work note](2026-12-02-csv-records.md)
+
 ## Release 0.18.0-preview (complete)
 
 - Target: John's 2026-11-29 request to release what has landed on
