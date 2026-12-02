@@ -1,0 +1,25 @@
+Europe/London
+America/New_York
+Asia/Tokyo
+UTC
+unknown:Mars/Olympus
+2026-07-01T12:00:00+01:00[Europe/London]
+2026-07-01T12:00:00+01:00
+60:3600:BST:true
+2026-07-01T07:00:00-04:00[America/New_York]
+2026-07-01T20:00:00+09:00[Asia/Tokyo]
+2026-07-01 12:00 BST +01:00
+err:skipped
+ok:2026-03-29T00:30:00+00:00[Europe/London]:GMT:false
+ok:2026-03-29T02:30:00+01:00[Europe/London]:BST:true
+ok:2026-03-29T02:30:00+01:00[Europe/London]:BST:true
+err:ambiguous
+ok:2026-10-25T01:30:00+01:00[Europe/London]:BST:true
+ok:2026-10-25T01:30:00+00:00[Europe/London]:GMT:false
+ok:2026-10-25T01:30:00+01:00[Europe/London]:BST:true
+err:skipped
+ok:2026-03-08T03:30:00-04:00[America/New_York]:EDT:true
+err:ambiguous
+ok:2026-11-01T01:30:00-05:00[America/New_York]:EST:false
+true
+true

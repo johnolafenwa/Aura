@@ -113,6 +113,7 @@ export default defineConfig({
             { text: 'Image Module', link: '/manual/image' },
             { text: 'Regex Module', link: '/manual/regex' },
             { text: 'Time Module', link: '/manual/time' },
+            { text: 'Time Zones Module', link: '/manual/tz' },
             { text: 'HTTP Module', link: '/manual/http' },
             { text: 'JSON Module', link: '/manual/json' },
             { text: 'Randomness Module', link: '/manual/randomness' },

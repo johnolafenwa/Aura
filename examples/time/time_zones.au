@@ -1,0 +1,83 @@
+# Named IANA time zones: convert instants across zones, inspect DST offsets
+# and abbreviations, resolve local times with explicit DST disambiguation,
+# and format and parse zoned timestamps.
+import time
+import tz
+
+
+def describe(result: Result[tz.ZonedDateTime, tz.Error]) -> str:
+    match result:
+        case Result.Ok(zdt):
+            return f"{zdt.to_iso_string()} ({zdt.abbreviation()}, dst={zdt.is_dst()})"
+        case Result.Err(tz.Error.Skipped(message)):
+            return f"skipped: {message}"
+        case Result.Err(tz.Error.Ambiguous(message)):
+            return f"ambiguous: {message}"
+        case Result.Err(tz.Error.Invalid(message)):
+            return f"invalid: {message}"
+        case Result.Err(tz.Error.UnknownZone(name)):
+            return f"unknown: {name}"
+
+
+def load_zone(name: str) -> tz.TimeZone:
+    match tz.get(name):
+        case Result.Ok(zone):
+            return zone
+        case Result.Err(_):
+            return tz.utc()
+
+
+def main():
+    london = load_zone("Europe/London")
+    new_york = load_zone("America/New_York")
+    tokyo = load_zone("Asia/Tokyo")
+
+    # Convert one UTC instant into London, New York, and Tokyo.
+    match time.utc(2026, 7, 1, 11, 0, 0):
+        case Result.Ok(instant):
+            in_london = london.to_local(instant)
+            in_ny = in_london.in_zone(new_york)
+            in_tokyo = in_london.in_zone(tokyo)
+            print(in_london.to_iso_string())
+            print(in_ny.to_iso_string())
+            print(in_tokyo.to_iso_string())
+            match in_london.format("%Y-%m-%d %H:%M %Z (%:z)"):
+                case Result.Ok(formatted):
+                    print(formatted)
+                case Result.Err(_):
+                    pass
+        case Result.Err(_):
+            pass
+
+    # Spring-forward gap in Europe/London: 2026-03-29 01:30 does not exist.
+    print(describe(london.resolve(2026, 3, 29, 1, 30, 0)))
+    print(describe(london.resolve(2026, 3, 29, 1, 30, 0, 0, tz.Disambiguation.Earlier)))
+    print(describe(london.resolve(2026, 3, 29, 1, 30, 0, 0, tz.Disambiguation.Later)))
+    print(describe(london.resolve(2026, 3, 29, 1, 30, 0, 0, tz.Disambiguation.Compatible)))
+
+    # Fall-back fold in America/New_York: 2026-11-01 01:30 happens twice.
+    print(describe(new_york.resolve(2026, 11, 1, 1, 30, 0)))
+    print(describe(new_york.resolve(2026, 11, 1, 1, 30, 0, 0, tz.Disambiguation.Earlier)))
+    print(describe(new_york.resolve(2026, 11, 1, 1, 30, 0, 0, tz.Disambiguation.Later)))
+    print(describe(new_york.resolve(2026, 11, 1, 1, 30, 0, 0, tz.Disambiguation.Compatible)))
+
+    # Parse local wall-clock text in a named zone.
+    print(describe(new_york.parse("2026-03-08 02:30:00", "%Y-%m-%d %H:%M:%S", tz.Disambiguation.Compatible)))
+    print(describe(london.parse("2026-07-01 12:00:00 BST", "%Y-%m-%d %H:%M:%S %Z")))
+
+    # Unknown zones return tz.Error.UnknownZone.
+    match tz.get("Mars/Olympus"):
+        case Result.Ok(_):
+            print("unexpected")
+        case Result.Err(tz.Error.UnknownZone(name)):
+            print(f"unknown zone: {name}")
+        case Result.Err(_):
+            pass
+
+    # Query the system local zone and the list of available IANA zones.
+    match tz.local():
+        case Result.Ok(local_zone):
+            print(local_zone.name().len() > 0)
+        case Result.Err(_):
+            print(false)
+    print(tz.available().len() > 300)
