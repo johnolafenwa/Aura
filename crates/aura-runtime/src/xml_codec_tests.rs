@@ -185,3 +185,122 @@ fn depth_limit_counts_elements_instead_of_text() {
     assert!(parse(&document(128)).is_ok());
     assert_eq!(parse(&document(129)).unwrap_err().kind, ErrorKind::Limit);
 }
+
+#[test]
+fn forms_with_or_without_declarations_have_the_same_tree() {
+    let source = "<?xml version='1.0' encoding='utf-8' standalone='yes'?>\r\n<!--intro--><?work done?><é:_x-9 xmlns:é='urn:sample' xml:lang='en'/><!--end-->";
+    let element = parse(source).unwrap();
+    assert_eq!(element.tag.name.qualified, "é:_x-9");
+    assert_eq!(element.tag.name.namespace.as_deref(), Some("urn:sample"));
+    let language = &element.tag.attributes[0];
+    assert_eq!(language.name.local, "lang");
+    assert_eq!(
+        language.name.namespace.as_deref(),
+        Some("http://www.w3.org/XML/1998/namespace")
+    );
+    for source in [
+        "<?xml?><a/>",
+        "<?xml encoding='UTF-8' version='1.0'?><a/>",
+        "<?xml version='1.0' standalone='x'?><a/>",
+        " <?xml version='1.0'?><a/>",
+        "<?1invalid?><a/>",
+        "&#x20;<a/>",
+        "<![CDATA[]]><a/>",
+        "<a xmlns:p=''/>",
+        "<a xmlns:xml='incorrect'/>",
+        "<a xmlns='http://www.w3.org/2000/xmlns/'/>",
+    ] {
+        let error = parse(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Syntax, "{source}");
+        assert!(error.to_string().starts_with("XML at byte "));
+    }
+}
+
+#[test]
+fn tree_writer_reports_sink_errors_and_checks_constructed_names() {
+    use std::io::Write;
+
+    struct Limited(usize);
+    impl Write for Limited {
+        fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            let length = self.0.min(input.len());
+            self.0 -= length;
+            Ok(length)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    for (source, allowance) in [
+        ("<a/>", 0),
+        ("<a>x</a>", 0),
+        ("<a>x</a>", 3),
+        ("<a>x</a>", 4),
+    ] {
+        let error = write_tree(Limited(allowance), &parse(source).unwrap()).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Io(io::ErrorKind::BrokenPipe));
+    }
+
+    let mut tree = parse("<a xmlns='urn:a' x='value'/>").unwrap();
+    tree.tag.name.namespace = None;
+    assert_eq!(
+        write_tree(Vec::new(), &tree).unwrap_err().kind,
+        ErrorKind::Syntax
+    );
+    tree.tag.name.namespace = Some("urn:a".into());
+    tree.tag.attributes[0].name.qualified = "xmlns".into();
+    assert_eq!(
+        write_tree(Vec::new(), &tree).unwrap_err().kind,
+        ErrorKind::Syntax
+    );
+    tree.tag.attributes[0].name.qualified = "x".into();
+    tree.tag.attributes[0].value = "\u{1}".into();
+    assert_eq!(
+        write_tree(Vec::new(), &tree).unwrap_err().kind,
+        ErrorKind::Syntax
+    );
+    tree.tag.namespaces.push(tree.tag.namespaces[0].clone());
+    assert_eq!(
+        write_tree(Vec::new(), &tree).unwrap_err().kind,
+        ErrorKind::Syntax
+    );
+}
+
+#[test]
+fn writer_rejects_constructed_trees_beyond_the_depth_limit() {
+    let leaf = parse("<leaf/>").unwrap();
+    let mut tree = leaf.clone();
+    for _ in 0..128 {
+        tree = super::Element {
+            tag: leaf.tag.clone(),
+            children: vec![Node::Element(tree)],
+        };
+    }
+    assert_eq!(
+        write_tree(Vec::new(), &tree).unwrap_err().kind,
+        ErrorKind::Limit
+    );
+}
+
+#[test]
+fn element_names_allow_non_ascii_letters_and_combining_marks() {
+    for name in [
+        "Ωμέγα",
+        "ᴬ-name",
+        "ⁱ.3",
+        "文字",
+        "ﷰ",
+        "𐀀a",
+        "a\u{0301}\u{00b7}b",
+    ] {
+        let element = parse(&format!("<{name}/>")).unwrap();
+        assert_eq!(element.tag.name.qualified, name);
+        let mut output = Vec::new();
+        write_tree(&mut output, &element).unwrap();
+        assert_eq!(String::from_utf8(output).unwrap(), format!("<{name}/>"));
+    }
+}

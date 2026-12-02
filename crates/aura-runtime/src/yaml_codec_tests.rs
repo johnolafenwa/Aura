@@ -117,3 +117,101 @@ fn dumps_values_with_yaml_escaping_and_distinct_document_boundaries() {
     assert!(matches!(load_all(&text).unwrap().as_slice(), [Float(value)] if value.is_nan()));
     assert_eq!(dump_all(&[]).unwrap(), "");
 }
+
+#[test]
+fn scalars_use_core_tags_and_number_spellings() {
+    assert_eq!(
+        load_all("[!!null 'NULL', !!bool TRUE, !!float 12, +0o7, 0xG, 0o8, 1e, -.2, .Inf]")
+            .unwrap(),
+        vec![Array(vec![
+            Null,
+            Bool(true),
+            Float(12.0),
+            String("+0o7".into()),
+            String("0xG".into()),
+            String("0o8".into()),
+            String("1e".into()),
+            Float(-0.2),
+            Float(f64::INFINITY),
+        ])]
+    );
+}
+
+#[test]
+fn limits_apply_across_documents_and_nested_collections() {
+    use crate::json_codec::{MAX_JSON_DEPTH, MAX_JSON_INPUT_BYTES};
+    let nested = |depth| format!("{}null{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(load_all(&nested(MAX_JSON_DEPTH)).is_ok());
+    assert_eq!(
+        load_all(&nested(MAX_JSON_DEPTH + 1)).unwrap_err().kind,
+        YamlErrorKind::Limit,
+    );
+    let too_large = " ".repeat(MAX_JSON_INPUT_BYTES + 1);
+    let error = load_all(&too_large).unwrap_err();
+    assert_eq!(
+        (error.kind, error.line, error.column),
+        (YamlErrorKind::Limit, 0, 0)
+    );
+    assert!(error.to_string().contains("source exceeds the input limit"));
+
+    let mut deep = Null;
+    for _ in 0..=MAX_JSON_DEPTH {
+        deep = Array(vec![deep]);
+    }
+    assert_eq!(dump_all(&[deep]).unwrap_err().kind, YamlErrorKind::Limit);
+    let duplicate_keys = Object(vec![("x".into(), Null), ("x".into(), Bool(true))]);
+    assert_eq!(
+        dump_all(&[duplicate_keys]).unwrap_err().kind,
+        YamlErrorKind::Shape
+    );
+}
+
+#[test]
+fn malformed_event_sequences_return_syntax_errors() {
+    use super::{Budget, Collection, Document, Node, Parser};
+
+    let mark = Parser::new_from_str("value")
+        .next()
+        .unwrap()
+        .unwrap()
+        .1
+        .start;
+    let content = || Node::Scalar(String("value".into()));
+    let mut budget = Budget::default();
+    let mut document = Document::default();
+    document.add_node(content(), 0, mark, &mut budget).unwrap();
+    let error = document
+        .add_node(content(), 0, mark, &mut budget)
+        .unwrap_err();
+    assert!(error.message.contains("multiple roots"));
+    let error = document.close(mark, &mut budget).unwrap_err();
+    assert!(error.message.contains("unexpected end of collection"));
+
+    let mut document = Document::default();
+    document.open(Collection::Mapping, 0, None, mark).unwrap();
+    document.add_node(content(), 0, mark, &mut budget).unwrap();
+    document.close(mark, &mut budget).unwrap();
+    let error = document
+        .expand(document.root.unwrap(), 1, &mut budget)
+        .unwrap_err();
+    assert_eq!(error.kind, YamlErrorKind::Syntax);
+    assert!(error.message.contains("entry has no value"));
+
+    let error = load_all("*unknown").unwrap_err();
+    assert_eq!(error.kind, YamlErrorKind::Alias);
+}
+
+#[test]
+fn starting_a_document_respects_output_already_written() {
+    use super::{Budget, Encoder, Output, MAX_JSON_OUTPUT_BYTES};
+
+    let mut encoder = Encoder {
+        output: Output {
+            text: " ".repeat(MAX_JSON_OUTPUT_BYTES - 2),
+        },
+        budget: Budget::default(),
+    };
+    let error = encoder.document(&Null).unwrap_err();
+    assert_eq!(error.kind, YamlErrorKind::Limit);
+    assert!(error.message.contains("output exceeds"));
+}

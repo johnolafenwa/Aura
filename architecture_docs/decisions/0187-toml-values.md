@@ -8,9 +8,22 @@
 
 Add `toml.parse(text: str) -> Result[dict[str, toml.Value], str]` and
 `toml.dumps(value: dict[str, toml.Value]) -> Result[str, str]`. A TOML document
-always has a table at its root. Nested tables and arrays carry `toml.Value`.
-Strings, signed 64-bit integers, 64-bit floats and booleans retain their types.
-A date or time has one of four tags with canonical TOML text as payload.
+always has a table at its root. Nested values use these variants.
+
+| TOML value | Variant |
+| --- | --- |
+| String | `String(str)` |
+| Integer | `Int(int64)` |
+| Float | `Float(float64)` |
+| Boolean | `Bool(bool)` |
+| Array | `Array(list[toml.Value])` |
+| Table | `Table(dict[str, toml.Value])` |
+| Offset date and time | `OffsetDateTime(str)` |
+| Local date and time | `LocalDateTime(str)` |
+| Date | `Date(str)` |
+| Time | `Time(str)` |
+
+The date and time variants carry canonical TOML text.
 
 The format keeps its own value type because TOML has date and time literals,
 no null, and accepts non-finite floats. The existing TOML parser and serializer

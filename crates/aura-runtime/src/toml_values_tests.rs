@@ -206,3 +206,67 @@ fn parse_checks_combined_nesting_in_table_paths_and_arrays() {
     };
     assert!(error.contains("nesting"), "{error}");
 }
+
+#[test]
+fn dumps_rejects_bad_nested_value_metadata() {
+    use crate::integer::IntegerValue;
+
+    let array = Value::Vec(VecValue::new(
+        Type::named("str"),
+        vec![Value::string("not a toml.Value")].into(),
+    ));
+    let wrong_variant = Value::EnumVariant(EnumVariantValue {
+        enum_name: RuntimeName::from_static("json.Value"),
+        variant_name: RuntimeName::from_static("Bool"),
+        payloads: vec![Value::Bool(true)].into(),
+    });
+    let missing_payload = Value::EnumVariant(EnumVariantValue {
+        enum_name: RuntimeName::from_static("toml.Value"),
+        variant_name: RuntimeName::from_static("Bool"),
+        payloads: Vec::new().into(),
+    });
+    for bad in [
+        toml_value("Array", array),
+        toml_value("Int", Value::Int(IntegerValue::from_literal(u128::MAX))),
+        wrong_variant,
+        missing_payload,
+    ] {
+        assert!(host_dumps(vec![document(bad)], None).is_err());
+    }
+    let invalid_metadata = Value::Map(MapValue {
+        key_type: SharedType::named("bool"),
+        value_type: SharedType::named("toml.Value"),
+        entries: Vec::new().into(),
+    });
+    assert!(host_dumps(vec![invalid_metadata], None).is_err());
+    let wrong_key = Value::Map(MapValue {
+        key_type: SharedType::named("str"),
+        value_type: SharedType::named("toml.Value"),
+        entries: vec![(Value::Bool(true), toml_value("Bool", Value::Bool(true)))].into(),
+    });
+    assert!(host_dumps(vec![wrong_key], None).is_err());
+}
+
+#[test]
+fn deeply_nested_tables_and_table_arrays_hit_the_same_parse_limit() {
+    use std::fmt::Write;
+
+    let tables = format!(
+        "[{}level]\n{}leaf = true\n",
+        "part.".repeat(50),
+        "nested.".repeat(40),
+    );
+    let mut table_arrays = String::from("[root]\n");
+    let mut path = String::from("root");
+    for _ in 0..40 {
+        path.push_str(".nodes");
+        writeln!(table_arrays, "[[{path}]]").unwrap();
+    }
+    for source in [tables, table_arrays] {
+        let parsed = host_parse(vec![Value::string(source)], None).unwrap();
+        let ("Err", Value::String(error)) = variant(&parsed) else {
+            panic!("expected a nesting error, got {parsed:?}");
+        };
+        assert!(error.contains("nesting"), "{error}");
+    }
+}
