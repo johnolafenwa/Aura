@@ -1,0 +1,12 @@
+constraint:19
+row:first:100:1.5:2
+row:second:250:null:-1
+row:third:300:2.25:-1
+tuple:first=100
+tuple:second=250
+tuple:third=300
+dict:first=100
+dict:second=250
+dict:third=300
+pair:first:100
+done

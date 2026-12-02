@@ -1485,6 +1485,7 @@ pub fn host_builtin_function(name: &str) -> Option<HostBuiltinFn> {
                 .or_else(|| crate::numbers_host::numbers_host_function(other))
                 .or_else(|| crate::tz_host::tz_host_function(other))
                 .or_else(|| crate::fs_host::fs_host_function(other))
+                .or_else(|| crate::sqlite_host::sqlite_host_function(other))
         }
     };
     Some(function)

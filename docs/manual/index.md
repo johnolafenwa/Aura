@@ -144,6 +144,8 @@ maintained surface by area and states how it may change.
   processes, process groups, supervisors, and restart policy.
 - [Control-Plane Modules](/manual/control-plane): system and path helpers,
   JSON and TOML compatibility APIs, telemetry, and `control.retry`.
+- [SQLite Module](/manual/sqlite): bundled SQLite databases, parameterized
+  prepared statements, typed row reads, and scoped transactions.
 - [Packages](/manual/packages): manifests, package roots, import resolution,
   lockfiles, and editor analysis behavior.
 - [CLI And Tooling](/manual/cli-and-tooling): `aura` commands, diagnostics,

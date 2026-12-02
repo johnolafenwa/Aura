@@ -15,6 +15,13 @@ in this file.
   (VP8) and lossless (VP8L) WebP, and BMP (1-, 4-, and 8-bit palette, 24-bit
   BGR, and 32-bit BGRX/BGRA), plus BMP encoding via `image.encode_bmp`,
   `image.encode(..., image.Format.Bmp)`, and `image.write`.
+- Standard library: added the builtin `sqlite` module with bundled SQLite,
+  file and in-memory connections (`sqlite.open`, `sqlite.open_read_only`,
+  `sqlite.open_memory`), `sqlite.Value`, typed `sqlite.Error` carrying primary
+  and extended SQLite error codes, prepared statements with positional and named
+  parameters, typed row reads, dictionary and fixed-arity tuple helpers, and
+  `with`-scoped transactions that automatically roll back on exit without
+  commit.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 

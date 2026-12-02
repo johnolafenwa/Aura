@@ -1,0 +1,5 @@
+error[AU2002]: argument type mismatch for function `open`: expected `str`, found `int64`
+ --> crates/aura-compiler/tests/fixtures/check-fail/sqlite_invalid_args.au:5:21
+  |
+5 |     _ = sqlite.open(123)
+  |                     ^

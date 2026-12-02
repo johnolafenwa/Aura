@@ -21868,6 +21868,35 @@ host_builtin_entries! {
     owned "fs::__aura_watcher_next" => aura_host_fs_watcher_next(crate::fs_host::host_fs_watcher_next);
     owned "fs::__aura_watcher_try_next" => aura_host_fs_watcher_try_next(crate::fs_host::host_fs_watcher_try_next);
     owned "fs::__aura_watcher_close" => aura_host_fs_watcher_close(crate::fs_host::host_fs_watcher_close);
+    owned "sqlite::__aura_version" => aura_host_sqlite_version(crate::sqlite_host::host_sqlite_version);
+    owned "sqlite::__aura_open" => aura_host_sqlite_open(crate::sqlite_host::host_sqlite_open);
+    owned "sqlite::__aura_close" => aura_host_sqlite_close(crate::sqlite_host::host_sqlite_close);
+    owned "sqlite::__aura_is_closed" => aura_host_sqlite_is_closed(crate::sqlite_host::host_sqlite_is_closed);
+    owned "sqlite::__aura_busy_timeout" => aura_host_sqlite_busy_timeout(crate::sqlite_host::host_sqlite_busy_timeout);
+    owned "sqlite::__aura_last_insert_rowid" => aura_host_sqlite_last_insert_rowid(crate::sqlite_host::host_sqlite_last_insert_rowid);
+    owned "sqlite::__aura_changes" => aura_host_sqlite_changes(crate::sqlite_host::host_sqlite_changes);
+    owned "sqlite::__aura_in_transaction" => aura_host_sqlite_in_transaction(crate::sqlite_host::host_sqlite_in_transaction);
+    owned "sqlite::__aura_execute" => aura_host_sqlite_execute(crate::sqlite_host::host_sqlite_execute);
+    owned "sqlite::__aura_execute_named" => aura_host_sqlite_execute_named(crate::sqlite_host::host_sqlite_execute_named);
+    owned "sqlite::__aura_execute_batch" => aura_host_sqlite_execute_batch(crate::sqlite_host::host_sqlite_execute_batch);
+    owned "sqlite::__aura_prepare" => aura_host_sqlite_prepare(crate::sqlite_host::host_sqlite_prepare);
+    owned "sqlite::__aura_stmt_close" => aura_host_sqlite_stmt_close(crate::sqlite_host::host_sqlite_stmt_close);
+    owned "sqlite::__aura_stmt_column_count" => aura_host_sqlite_stmt_column_count(crate::sqlite_host::host_sqlite_stmt_column_count);
+    owned "sqlite::__aura_stmt_column_names" => aura_host_sqlite_stmt_column_names(crate::sqlite_host::host_sqlite_stmt_column_names);
+    owned "sqlite::__aura_stmt_parameter_count" => aura_host_sqlite_stmt_parameter_count(crate::sqlite_host::host_sqlite_stmt_parameter_count);
+    owned "sqlite::__aura_stmt_bind" => aura_host_sqlite_stmt_bind(crate::sqlite_host::host_sqlite_stmt_bind);
+    owned "sqlite::__aura_stmt_bind_named" => aura_host_sqlite_stmt_bind_named(crate::sqlite_host::host_sqlite_stmt_bind_named);
+    owned "sqlite::__aura_stmt_reset" => aura_host_sqlite_stmt_reset(crate::sqlite_host::host_sqlite_stmt_reset);
+    owned "sqlite::__aura_stmt_step" => aura_host_sqlite_stmt_step(crate::sqlite_host::host_sqlite_stmt_step);
+    owned "sqlite::__aura_stmt_execute" => aura_host_sqlite_stmt_execute(crate::sqlite_host::host_sqlite_stmt_execute);
+    owned "sqlite::__aura_stmt_execute_named" => aura_host_sqlite_stmt_execute_named(crate::sqlite_host::host_sqlite_stmt_execute_named);
+    owned "sqlite::__aura_stmt_query" => aura_host_sqlite_stmt_query(crate::sqlite_host::host_sqlite_stmt_query);
+    owned "sqlite::__aura_stmt_query_named" => aura_host_sqlite_stmt_query_named(crate::sqlite_host::host_sqlite_stmt_query_named);
+    owned "sqlite::__aura_tx_begin" => aura_host_sqlite_tx_begin(crate::sqlite_host::host_sqlite_tx_begin);
+    owned "sqlite::__aura_tx_commit" => aura_host_sqlite_tx_commit(crate::sqlite_host::host_sqlite_tx_commit);
+    owned "sqlite::__aura_tx_rollback" => aura_host_sqlite_tx_rollback(crate::sqlite_host::host_sqlite_tx_rollback);
+    owned "sqlite::__aura_tx_finish_drop" => aura_host_sqlite_tx_finish_drop(crate::sqlite_host::host_sqlite_tx_finish_drop);
+    owned "sqlite::__aura_tx_is_active" => aura_host_sqlite_tx_is_active(crate::sqlite_host::host_sqlite_tx_is_active);
 }
 
 /// Moves a generator body's per-call runtime state out of the task's state

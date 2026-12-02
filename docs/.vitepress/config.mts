@@ -125,6 +125,7 @@ export default defineConfig({
             { text: 'Network Module', link: '/manual/network' },
             { text: 'Process Module', link: '/manual/process' },
             { text: 'Control-Plane Modules', link: '/manual/control-plane' },
+            { text: 'SQLite Module', link: '/manual/sqlite' },
             { text: 'Packages', link: '/manual/packages' },
             { text: 'Docstrings And API Docs', link: '/manual/docstrings' },
             { text: 'CLI And Tooling', link: '/manual/cli-and-tooling' },

@@ -7674,3 +7674,49 @@ test("image module completions expose GIF, WebP, BMP, and Frame members", async 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("compiler bridge provides completions for the builtin sqlite module", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-sqlite-lsp-"));
+  const lines = [
+    "import sqlite",
+    "",
+    "def probe() -> Result[None, sqlite.Error]:",
+    "    with db = try sqlite.open_memory():",
+    "        _ = db.",
+    "        _ = sqlite.",
+    "    return Result.Ok(None)",
+    "",
+  ];
+  const source = lines.join("\n");
+  const uri = pathToFileURL(path.join(root, "main.au")).href;
+  try {
+    setWorkspaceRoots([repoRoot, root]);
+    const moduleItems = await completeWithCompiler(
+      uri,
+      source,
+      5,
+      lines[5].indexOf("sqlite.") + "sqlite.".length,
+      "."
+    );
+    assert.ok(moduleItems.some((item) => item.name === "open"));
+    assert.ok(moduleItems.some((item) => item.name === "open_memory"));
+    assert.ok(moduleItems.some((item) => item.name === "Connection"));
+    assert.ok(moduleItems.some((item) => item.name === "Value"));
+    assert.ok(moduleItems.some((item) => item.name === "Error"));
+    assert.ok(moduleItems.every((item) => !item.name.startsWith("__aura_")));
+
+    const connItems = await completeWithCompiler(
+      uri,
+      source,
+      4,
+      lines[4].indexOf("db.") + "db.".length,
+      "."
+    );
+    assert.ok(connItems.some((item) => item.name === "prepare"));
+    assert.ok(connItems.some((item) => item.name === "execute"));
+    assert.ok(connItems.some((item) => item.name === "transaction"));
+    assert.ok(connItems.some((item) => item.name === "query_dicts"));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
