@@ -1,3 +1,47 @@
+use aura_compiler::ast::{BinaryOp, ExprKind, UnaryOp};
+
+use super::{Edits, Site};
+
+pub(crate) const ID: &str = "boolean";
+
+pub(crate) fn visit(site: &Site<'_>, edits: &mut Edits<'_>) {
+    match site {
+        Site::Condition(expr) => {
+            if let Some(range) = edits.expression(expr) {
+                edits.replace(range.clone(), "true");
+                edits.replace(range, "false");
+            }
+        }
+        Site::Expr(expr) => match &expr.kind {
+            ExprKind::Binary { op, left, right } => {
+                let (original, replacement) = match op {
+                    BinaryOp::And => ("and", "or"),
+                    BinaryOp::Or => ("or", "and"),
+                    _ => return,
+                };
+                if let Some(range) = edits.binary_operator(left, right, original) {
+                    edits.replace(range, replacement);
+                }
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Not, ..
+            } => {
+                if let Some(mut range) = edits.token(expr.span)
+                    && edits.text(range.clone()) == "not"
+                {
+                    range.end += edits.source()[range.end..]
+                        .bytes()
+                        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+                        .count();
+                    edits.replace(range, "");
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
