@@ -178,6 +178,10 @@ pub(super) struct Growing {
     pushes: Vec<(Option<String>, String)>,
 }
 
+/// The suffix of the function of the pass that stands for a constant made
+/// on each pass of a loop that appends.
+pub(super) const PASS_SUFFIX: &str = ".pass";
+
 /// One pass of a loop being run, as the loop's facts about a grown list
 /// see it.
 pub(super) struct Pass {
@@ -312,7 +316,7 @@ impl Exec<'_> {
             } else if at.is_some_and(|at| at > pass.havoc) {
                 let function = made
                     .entry(symbol.to_string())
-                    .or_insert_with(|| format!("{symbol}.pass"));
+                    .or_insert_with(|| format!("{symbol}{PASS_SUFFIX}"));
                 out.push_str(&format!("({function} {bound})"));
             } else {
                 return None;

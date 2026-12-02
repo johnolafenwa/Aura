@@ -775,13 +775,14 @@ impl<'a> Exec<'a> {
                 }
             }
         }
-        // Elements a loop the compiler wrote appended, stated as functions
-        // of the pass, can decide a check through its path alone, as the
-        // result of `all` over a comprehension does. When such a statement
-        // names a made-up result, so does the check.
+        // Elements a loop appended, stated as functions of the pass, can
+        // decide a check through its path alone, as the result of `all`
+        // over a comprehension does. When an element is a result made up
+        // on its pass, so is what the check reads.
         self.lazy_reached(obligation).into_iter().find_map(|index| {
             symbols(&self.facts[index])
                 .into_iter()
+                .filter(|name| name.ends_with(super::collections::PASS_SUFFIX))
                 .find_map(|name| self.unmodeled.get(name))
                 .and_then(|step| self.unmodeled_steps.get(*step))
         })
