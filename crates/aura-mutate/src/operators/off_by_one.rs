@@ -73,7 +73,7 @@ mod tests {
     use std::path::Path;
 
     use super::ID;
-    use crate::{Mutant, Selection, generate};
+    use crate::{generate, Mutant, Selection};
 
     fn mutants(source: &str) -> Vec<Mutant> {
         generate(
@@ -92,25 +92,19 @@ mod tests {
         let source =
             "def sample() -> int64:\n    ensures result >= 901\n    return 1_000 + 0 ** 2\n";
         let edits = mutants(source);
-        assert!(
-            edits
-                .iter()
-                .any(|edit| edit.original == "1_000" && edit.replacement == "999")
-        );
-        assert!(
-            edits
-                .iter()
-                .any(|edit| edit.original == "1_000" && edit.replacement == "1001")
-        );
-        assert!(
-            edits.iter().any(|edit| edit.original == "0"
-                && edit.apply(source).contains("return 1_000 + (-1) ** 2"))
-        );
-        assert!(
-            edits
-                .iter()
-                .all(|edit| edit.line == 3 && edit.operator == ID)
-        );
+        assert!(edits
+            .iter()
+            .any(|edit| edit.original == "1_000" && edit.replacement == "999"));
+        assert!(edits
+            .iter()
+            .any(|edit| edit.original == "1_000" && edit.replacement == "1001"));
+        assert!(edits
+            .iter()
+            .any(|edit| edit.original == "0"
+                && edit.apply(source).contains("return 1_000 + (-1) ** 2")));
+        assert!(edits
+            .iter()
+            .all(|edit| edit.line == 3 && edit.operator == ID));
     }
 
     #[test]
@@ -160,10 +154,8 @@ mod tests {
             edit.apply(source),
             source.replace("xs[i] = -3", "xs[(i) + 1] = -3")
         );
-        assert!(
-            edits
-                .iter()
-                .any(|edit| edit.apply(source).contains("xs[i] = -4"))
-        );
+        assert!(edits
+            .iter()
+            .any(|edit| edit.apply(source).contains("xs[i] = -4")));
     }
 }

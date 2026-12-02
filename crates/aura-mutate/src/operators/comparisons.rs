@@ -12,17 +12,18 @@ pub(crate) fn visit(site: &Site<'_>, edits: &mut Edits<'_>) {
     };
     match &expr.kind {
         ExprKind::Binary { op, left, right } => {
-            if let Some(comparison) = comparison(*op)
-                && let Some(range) = edits.binary_operator(left, right, comparison.spelling)
-            {
-                comparison.replace(range, edits);
+            if let Some(comparison) = comparison(*op) {
+                if let Some(range) = edits.binary_operator(left, right, comparison.spelling) {
+                    comparison.replace(range, edits);
+                }
             }
         }
         ExprKind::CompareChain { links, .. } => {
             for link in links {
-                if let Some(comparison) = link.op.as_binary_op().and_then(comparison)
-                    && let Some(range) = edits.token(link.op_span)
-                {
+                let Some(comparison) = link.op.as_binary_op().and_then(comparison) else {
+                    continue;
+                };
+                if let Some(range) = edits.token(link.op_span) {
                     comparison.replace(range, edits);
                 }
             }
@@ -65,7 +66,7 @@ mod tests {
     use std::path::Path;
 
     use super::ID;
-    use crate::{Mutant, Selection, generate};
+    use crate::{generate, Mutant, Selection};
 
     fn comparison_mutants(source: &str) -> Vec<Mutant> {
         generate(

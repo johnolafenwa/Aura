@@ -8,9 +8,10 @@ pub(crate) fn visit(site: &Site<'_>, edits: &mut Edits<'_>) {
     match site {
         Site::Expr(expr) => match &expr.kind {
             ExprKind::Binary { op, left, right } => {
-                if let Some((operator, replacement)) = arithmetic(*op)
-                    && let Some(range) = edits.binary_operator(left, right, operator)
-                {
+                let Some((operator, replacement)) = arithmetic(*op) else {
+                    return;
+                };
+                if let Some(range) = edits.binary_operator(left, right, operator) {
                     edits.replace(range, replacement);
                 }
             }
@@ -56,8 +57,9 @@ fn swap_min_max(callee: &Expr, edits: &mut Edits<'_>) {
         "max" => "min",
         _ => return,
     };
-    if let Some(range) = edits.token(callee.span)
-        && edits.text(range.clone()) == name
+    if let Some(range) = edits
+        .token(callee.span)
+        .filter(|range| edits.text(range.clone()) == name)
     {
         edits.replace(range, replacement);
     }
@@ -68,7 +70,7 @@ mod tests {
     use std::path::Path;
 
     use super::ID;
-    use crate::{Mutant, Selection, generate};
+    use crate::{generate, Mutant, Selection};
 
     fn mutants(source: &str) -> Vec<Mutant> {
         generate(
