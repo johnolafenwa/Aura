@@ -15,6 +15,35 @@ Before implementing a new feature or fixing a bug:
 
 Do not treat examples and the book as passive documentation. They are part of the maintained surface of the project.
 
+## Proof-Driven Development
+
+Aura is a proof-driven language: a function's contract comes first, and the
+code is checked against it. [Checkpoint 70](architecture_docs/70-proof-driven-design-checkpoint.md)
+and [ADR-0220](architecture_docs/decisions/0220-proof-driven-language.md)
+define the vocabulary, principles and roadmap. Work in this repository
+follows them.
+
+- **Aura source is written contract first.** New or rewritten functions in
+  the stdlib, `examples/` and the book state `requires`, `ensures` and loop
+  invariants before the body, and `aura verify` proves them. A check that
+  cannot be proved yet is listed in the work note with the reason.
+- **Contracts are part of the test.** For a compiler change, the failing test
+  comes first as usual. For Aura code, the contract is the first test, and
+  `aura verify` is one of the relevant verification commands.
+- **No silent gaps.** A verifier change must never report an unmodeled or
+  undecided check as proved. A new language form or library call is either
+  modeled or reported as not modeled.
+- **Sound before fast.** A proved check can be removed from a release build,
+  so a wrong proof is a memory-safety bug. Verifier and prover changes need a
+  test that the unsound case is refused.
+- **Words.** Results are "proved", "runtime-checked", "trusted" or "failed".
+  The workflow is "proof-driven". A proof means a contract checked
+  automatically by the built-in engine or an SMT solver, not a proof-assistant
+  proof. User pages describe only what the compiler does today.
+- **Numbers.** ADR-0220 to ADR-0249, checkpoints 70 to 79, and diagnostics
+  AU5150 to AU5199 and AU2150 to AU2169 belong to the proof-driven programme.
+  Checkpoint 70 lists which phase holds which numbers.
+
 ## Security Reviews
 
 Security reviews, vulnerability hunts, and similar investigations of this
