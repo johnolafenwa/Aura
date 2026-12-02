@@ -6383,12 +6383,18 @@ impl OpenFile {
     /// read on the calling thread. `None` at the end of the file.
     fn read_chunk(&mut self, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
         let buffered = self.read.unread().len().min(max_bytes);
-        let mut chunk = Vec::new();
+        // Storage for up to a buffer's worth is taken at once, so a chunk
+        // read from the file does not grow through every smaller size.
+        let mut chunk = Vec::with_capacity(max_bytes.min(FILE_READ_BUFFER_BYTES));
         chunk.extend_from_slice(&self.read.unread()[..buffered]);
         self.read.consume(buffered);
         if chunk.len() < max_bytes {
             let missing = (max_bytes - chunk.len()) as u64;
             (&mut self.file).take(missing).read_to_end(&mut chunk)?;
+        }
+        // A short last chunk does not keep the storage it did not fill.
+        if chunk.len() < chunk.capacity() / 2 {
+            chunk.shrink_to_fit();
         }
         Ok((!chunk.is_empty()).then_some(chunk))
     }
@@ -6834,6 +6840,8 @@ struct LightweightTaskContext {
     registered_queue_roles: RefCell<Vec<(Weak<ChannelState>, bool)>>,
     /// The `sync` cells this task holds.
     sync_holder: sync_host::HolderState,
+    /// The workers this task runs on, when it runs on a coordinator.
+    workers: Option<Arc<LightweightWorkerCoordinator>>,
 }
 
 /// How many queue roles a task remembers. A task that uses more queues
@@ -7141,6 +7149,10 @@ struct LightweightWorkerCoordinator {
     shutdown: AtomicBool,
     cleanup_workers: AtomicUsize,
     fatal: Mutex<Option<Diagnostic>>,
+    /// Tasks ever placed on these workers: the root and every child,
+    /// counted before each is queued. While it is one, the root is the
+    /// only task there is, so nothing else can run, wait or cancel.
+    started_tasks: AtomicUsize,
 }
 
 // Deep HTTP, TLS, and WebSocket library frames run on the bounded protocol
@@ -9527,7 +9539,38 @@ where
         Ok(pool) => pool,
         Err(error) => raise_blocking_io_pool_startup_failure(error),
     };
+    if deadline.is_none() && current_task_is_the_only_task() {
+        // No other task exists to run, wait or cancel while this one
+        // blocks, so the job runs here: handing it to the pool would only
+        // add a thread switch and a poll of the clock to the same wait.
+        check_deadline_and_cancellation(None, cancellation)?;
+        return run_blocking_io_job(operation);
+    }
     run_blocking_io_with_deadline_on_pool(operation, deadline, cancellation, pool)
+}
+
+/// Whether the calling task is the only task its workers ever had.
+fn current_task_is_the_only_task() -> bool {
+    with_current_lightweight_task_context(|context| {
+        context
+            .workers
+            .as_ref()
+            .is_some_and(|workers| workers.started_tasks.load(Ordering::SeqCst) == 1)
+    })
+    .unwrap_or(false)
+}
+
+/// Runs a blocking-I/O job, reporting a panic in it as an error, as the
+/// pool does.
+fn run_blocking_io_job<T>(operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    panic::catch_unwind(AssertUnwindSafe(operation))
+        .map_err(|payload| {
+            io::Error::other(format!(
+                "blocking I/O operation panicked: {}",
+                task_panic_message(&*payload)
+            ))
+        })
+        .and_then(|outcome| outcome)
 }
 
 /// Checks for a blocking-I/O result for up to [`BLOCKING_IO_RESULT_POLL`],
@@ -9612,14 +9655,7 @@ where
     let completion_signal = completion.clone();
     preserve_blocking_io_submission_error(pool.submit(
         Box::new(move || {
-            let outcome = panic::catch_unwind(AssertUnwindSafe(operation))
-                .map_err(|payload| {
-                    io::Error::other(format!(
-                        "blocking I/O operation panicked: {}",
-                        task_panic_message(&*payload)
-                    ))
-                })
-                .and_then(|outcome| outcome);
+            let outcome = run_blocking_io_job(operation);
             *lock_mutex(&result_slot) = Some(outcome);
             let _ = completion_signal.send(Value::Unit);
             completion_signal.close();
@@ -10089,10 +10125,12 @@ impl LightweightWorkerCoordinator {
             shutdown: AtomicBool::new(false),
             cleanup_workers: AtomicUsize::new(0),
             fatal: Mutex::new(None),
+            started_tasks: AtomicUsize::new(0),
         })
     }
 
     fn submit(&self, request: PreparedLightweightTask) {
+        self.started_tasks.fetch_add(1, Ordering::SeqCst);
         let worker_index = self.next_worker.fetch_add(1, Ordering::SeqCst) % self.inboxes.len();
         self.push_request(worker_index, request);
         self.notify_worker(worker_index);
@@ -10511,6 +10549,7 @@ impl LightweightTaskScheduler {
             task_state: Arc::downgrade(&request.state),
             registered_queue_roles: RefCell::new(Vec::new()),
             sync_holder: sync_host::HolderState::default(),
+            workers: self.workers.clone(),
         });
         let stack_bounds = task_stack_bounds(&request.stack.stack);
         let stack_size = request.stack.size;
@@ -11132,9 +11171,12 @@ fn enqueue_lightweight_task<R>(
 where
     R: FnOnce(&TaskValue),
 {
-    let Some(spawn_target) =
-        with_current_lightweight_task_context(|context| context.spawn_target.clone())
-    else {
+    let Some(spawn_target) = with_current_lightweight_task_context(|context| {
+        if let Some(workers) = &context.workers {
+            workers.started_tasks.fetch_add(1, Ordering::SeqCst);
+        }
+        context.spawn_target.clone()
+    }) else {
         return Err(Diagnostic::new(
             "lightweight Aura task start requires an active task scheduler",
         ));

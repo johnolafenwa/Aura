@@ -965,6 +965,31 @@ fn the_first_record_appended_in_place_makes_room_for_four() {
 }
 
 #[test]
+fn a_list_of_values_with_no_element_grows_into_records_in_place() {
+    let layout = test_record_layout();
+    let words = vec![0u64; layout.stride_words()];
+    // An empty list of values, here holding storage it reserved, takes
+    // the layout with its first record and lets its storage go.
+    let mut list = ListElements::new();
+    list.try_reserve(16)
+        .expect("a small reserve should succeed");
+    assert!(matches!(list, ListElements::Values(_)));
+    // SAFETY: zeroed words encode a `ListTestRecord` of zeros.
+    let grown = unsafe { list.grow_plain(layout, words.as_ptr(), None) };
+    let (form, elements, len, room) = list.view();
+    assert_eq!(form, ListForm::Typed(layout.access()));
+    assert_eq!(grown, Some((elements, 1, 4)));
+    assert_eq!((len, room), (1, 4));
+    // A list that already has an element keeps its form.
+    let mut values = ListElements::from(vec![Value::Int(IntegerValue::from_signed(1))]);
+    assert_eq!(
+        unsafe { values.grow_plain(layout, words.as_ptr(), None) },
+        None
+    );
+    assert_eq!(values.len(), 1);
+}
+
+#[test]
 fn records_in_place_iterate_from_either_end() {
     let layout = test_record_layout();
     let values: Vec<Value> = (1..=5).map(record).collect();

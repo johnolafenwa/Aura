@@ -406,6 +406,30 @@ impl Drop for Counted {
 }
 
 #[test]
+fn shared_vecs_with_no_storage_and_shared_empty_storage_drop_cleanly() {
+    let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dropped = || drops.load(std::sync::atomic::Ordering::SeqCst);
+    // A handle that never had storage drops nothing.
+    drop(SharedVec::<Counted>::new());
+    // One that reserved storage and holds no element frees the storage.
+    let mut reserved = SharedVec::<Counted>::new();
+    reserved.reserve(8);
+    drop(reserved);
+    // A clone of an empty handle counts its holders, and each drops once.
+    let empty = SharedVec::<Counted>::new();
+    let copy = empty.clone();
+    drop(empty);
+    drop(copy);
+    // Elements still drop, also once storage was emptied and filled again.
+    let mut list = SharedVec::from(vec![Counted(drops.clone())]);
+    list.clear();
+    assert_eq!(dropped(), 1);
+    list.push(Counted(drops.clone()));
+    drop(list);
+    assert_eq!(dropped(), 2);
+}
+
+#[test]
 fn shared_vecs_drop_their_elements_once_whichever_handle_goes_last() {
     let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let dropped = || drops.load(std::sync::atomic::Ordering::SeqCst);
