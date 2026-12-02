@@ -187,7 +187,7 @@ pub(super) fn short_counted_loops(function: &MirFunction, passes: u64, size: usi
 /// The header of the counted loop `component` and the most times the
 /// header takes its way into the loop per entry of the loop. With
 /// `nested`, the blocks past the header may hold loops of their own.
-fn counted_loop<'f>(
+pub(super) fn counted_loop<'f>(
     function: &'f MirFunction,
     component: &HashSet<&str>,
     successors: &HashMap<&str, Vec<&str>>,

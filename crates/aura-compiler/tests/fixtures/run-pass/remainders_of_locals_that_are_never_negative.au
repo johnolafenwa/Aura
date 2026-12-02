@@ -1,0 +1,44 @@
+# Floor remainders and quotients whose dividend is a local that is never
+# negative, by positive, negative, and variable divisors.
+def checksum(data: list[uint8]) -> int64:
+    mut a = 1
+    mut b = 0
+    for x in data:
+        a = (a + (x as int64)) % 65521
+        b = (b + a) % 65521
+    return b * 65536 + a
+
+
+def by(divisor: int64) -> int64:
+    mut h = 0
+    mut total = 0
+    for i in range(40):
+        h = (h * 31 + i) % 1000003
+        total += h % divisor + h // divisor
+    return total
+
+
+def both(data: list[uint8]) -> int64:
+    m = data.len() % 50 + 1
+    mut h = 0
+    mut total = 0
+    for x in data:
+        h = (h * 131 + (x as int64)) % 1000003
+        total += h % m + h // m + h % 256 + h // 256
+    return total
+
+
+def main():
+    mut data: list[uint8] = []
+    for i in range(300):
+        data.append((i * 7 % 256) as uint8)
+    print(checksum(data))
+    print(by(7))
+    print(by(-7))
+    print(by(1))
+    print(by(-1))
+    print(by(1000003))
+    print(by(-1000003))
+    print(both(data))
+    count = data.len()
+    print(f"{count % -7} {count // -7} {count % 7} {count // 7}")

@@ -1,0 +1,64 @@
+# Short loops counted between constants, whose passes native code writes
+# out one after another: continues, breaks, and returns from a pass, a
+# call that changes a list in each pass, and a pass count the loop's own
+# test ends early.
+def push(values: mut list[int64], value: int64):
+    values.append(value)
+
+
+def neighbours(node: int64, n: int64, values: mut list[int64]) -> int64:
+    x = node % n
+    y = node // n
+    mut total = 0
+    for step in range(4):
+        mut next = 0
+        if step == 0:
+            if x + 1 >= n:
+                continue
+            next = node + 1
+        elif step == 1:
+            if x == 0:
+                continue
+            next = node - 1
+        elif step == 2:
+            if y + 1 >= n:
+                continue
+            next = node + n
+        else:
+            if y == 0:
+                continue
+            next = node - n
+        if next == 7:
+            break
+        total += abs(next % n - x) * 10 + next
+        push(values, next)
+    return total
+
+
+def first_negative(values: list[int64]) -> int64:
+    for i in range(3):
+        if values[i] < 0:
+            return i
+    return -1
+
+
+def around(value: int64) -> int64:
+    mut x = value
+    for d in range(-1, 2):
+        x = x * 3 + d
+    return x
+
+
+def main():
+    mut values: list[int64] = []
+    mut sum = 0
+    mut node = 0
+    while node < 16:
+        sum += neighbours(node, 4, values)
+        node += 1
+    print(sum)
+    print(values.len())
+    print(f"{values[0]} {values[values.len() - 1]}")
+    print(first_negative([1, -2, 3]))
+    print(first_negative([1, 2, 3]))
+    print(around(5))
