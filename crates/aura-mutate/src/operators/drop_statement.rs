@@ -1,9 +1,51 @@
+use aura_compiler::ast::{Expr, ExprKind, Stmt, YIELD_MARKER};
+
+use super::{Edits, Site};
+
+pub(crate) const ID: &str = "drop-stmt";
+
+pub(crate) fn visit(site: &Site<'_>, edits: &mut Edits<'_>) {
+    let Site::Stmt(statement) = site else {
+        return;
+    };
+    match statement {
+        Stmt::Assign(_) | Stmt::Destructure(_) | Stmt::Break(_) | Stmt::Continue(_) => {}
+        Stmt::Expr(stmt) if stmt.discarded || is_call(&stmt.expr) => {}
+        _ => return,
+    }
+
+    let Some(mut range) = edits.statement(statement) else {
+        return;
+    };
+    // The assignment span starts at the target, after the optional `mut`.
+    if matches!(statement, Stmt::Assign(assign) if assign.mutable) {
+        let prefix = edits.source()[..range.start].trim_end_matches(' ');
+        let Some(indent) = prefix.strip_suffix("mut") else {
+            return;
+        };
+        range.start = indent.len();
+    }
+
+    // A placeholder leaves a valid suite when this is its only statement.
+    edits.replace(range, "pass");
+}
+
+fn is_call(expression: &Expr) -> bool {
+    match &expression.kind {
+        ExprKind::Call { callee, .. } => {
+            !matches!(&callee.kind, ExprKind::Name(name) if name == YIELD_MARKER)
+        }
+        ExprKind::Group(inner) | ExprKind::Try(inner) => is_call(inner),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
     use super::ID;
-    use crate::{Mutant, Selection, generate};
+    use crate::{generate, Mutant, Selection};
 
     fn mutants(source: &str) -> Vec<Mutant> {
         generate(
