@@ -1,0 +1,38 @@
+class Node:
+    tag: str
+    classes: list[str]
+    depth: int64
+    text: str
+    children: list[int64]
+
+
+class Spot:
+    name: str
+    pos: (int64, int64)
+
+
+class Pair:
+    left: int64
+    right: int64
+
+
+def leaf(text: own str, depth: int64) -> Node:
+    return Node(tag="", classes=[], depth=depth, text=text, children=[])
+
+
+def main():
+    shared = "shared"
+    mut kids: list[int64] = [1, 2]
+    first = Node(tag=shared.clone(), classes=["a", "b"], depth=3, text=shared.clone(), children=kids[0:2])
+    kids.append(9)
+    print(first.tag + "/" + first.text + " " + str(first.depth) + " " + str(first.classes.len()) + " " + str(first.children.len()) + " " + str(kids.len()))
+    mut nodes: list[Node] = []
+    for i in range(3):
+        nodes.append(leaf(f"w{i}", i))
+    nodes[1].children.append(7)
+    print(nodes[2].text + " " + str(nodes[2].depth) + " " + str(nodes[1].children[0]) + " " + str(nodes[0].children.len()))
+    spot = Spot(name=shared.clone(), pos=(4, 5))
+    print(spot.name + " " + str(spot.pos[1]))
+    pair = Pair(left=1, right=2)
+    print(pair.left + pair.right)
+    print(shared)

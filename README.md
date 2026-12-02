@@ -1,11 +1,16 @@
 # Aura
 
-Aura is a compiled, statically typed programming language for reliable
-software. It pairs Python-inspired syntax with deterministic ownership,
-structured concurrency, typed failure, and native executables. Functions
-state what they need and what they promise, and `aura verify` proves those
-contracts for every input before the program runs. Aura has no garbage
-collector.
+Aura is a proof-driven programming language. You write each function's
+proof statements first, as a contract of what it requires and what it
+ensures, and then the code. `aura verify` proves the code meets the contract
+for every input, before the program runs. When they disagree, it shows the
+input that breaks it. The proofs are automatic: an SMT solver checks the
+contract, and nobody writes proof scripts.
+
+Aura is built for agents to write programs in, and for the software around
+them. It is compiled and statically typed, with Python-inspired syntax,
+deterministic ownership, structured concurrency, typed failure, and native
+executables. It has no garbage collector.
 
 ```aura
 def average(scores: list[int64]) -> int64:

@@ -869,6 +869,11 @@ fn collect_form<T: Element>(values: &[Value]) -> Option<SharedVec<T>> {
         .map(SharedVec::from)
 }
 
+/// The most elements a list of values cleared in place keeps room for. A
+/// larger list frees its storage, so a big list emptied once does not hold
+/// its memory.
+const KEPT_ROOM_ON_CLEAR: usize = 1024;
+
 impl ListElements {
     pub fn new() -> Self {
         Self::Values(SharedVec::new())
@@ -1143,6 +1148,20 @@ impl ListElements {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Whether the list has never had storage of its own and shares none,
+    /// so dropping it would free nothing: what a new empty list is until
+    /// its first append. The typed and instance forms always hold a block.
+    #[inline(always)]
+    pub fn holds_nothing(&self) -> bool {
+        each_scalar_form!(
+            self,
+            values => values.holds_nothing(),
+            Self::Values(values) => values.holds_nothing(),
+            Self::Boxes(values) => values.holds_nothing(),
+            Self::Typed(_) | Self::Instances(_) => false,
+        )
     }
 
     /// The form, the address of the first element, the length, and how
@@ -1750,6 +1769,17 @@ impl ListElements {
     }
 
     pub fn clear(&mut self) {
+        // An unshared list of values with modest room keeps it, as a
+        // `Vec`'s clear does, so a list a loop empties and fills again (a
+        // line of words) grows its storage once rather than for each fill.
+        if let Self::Values(values) = self {
+            if let Some(values) = values.unshared_mut() {
+                if values.capacity() <= KEPT_ROOM_ON_CLEAR {
+                    values.clear();
+                    return;
+                }
+            }
+        }
         // A fresh empty list drops shared storage without copying it.
         *self = Self::new();
     }
