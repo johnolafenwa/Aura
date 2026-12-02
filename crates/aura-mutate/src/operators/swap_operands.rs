@@ -76,10 +76,11 @@ fn argument_pairs(callee: &Expr, args: &[Argument], edits: &Edits<'_>) -> Vec<(u
         .collect();
     let mut result = Vec::new();
     for (left_index, left) in slots.iter().enumerate() {
+        let Some(left) = left else {
+            continue;
+        };
         for (right_index, right) in slots.iter().enumerate().skip(left_index + 1) {
-            if let (Some(left), Some(right)) = (left, right)
-                && compatible_parameters(left, right)
-            {
+            if right.is_some_and(|right| compatible_parameters(left, right)) {
                 result.push((left_index, right_index));
             }
         }
@@ -177,7 +178,7 @@ fn operand_text<'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{Selection, generate};
+    use crate::{generate, Selection};
     use std::path::Path;
 
     fn swapped(source: &str) -> Vec<String> {
