@@ -2591,6 +2591,21 @@ impl<'a> Exec<'a> {
                     AssertKind::Invariant => Some(ObligationKind::LoopInvariant),
                     AssertKind::Decreases => Some(ObligationKind::Decreases),
                 };
+                if is_todo(*kind, message.as_ref()) {
+                    // A `todo` stub ends every path through it. The check
+                    // stays in the program, and nothing past it is proved.
+                    self.oblige(
+                        ObligationKind::Todo,
+                        *span,
+                        "`todo` stub",
+                        &state.pc,
+                        Goal::Unsupported(
+                            "the body is a `todo` stub, which stops a run that reaches it".into(),
+                        ),
+                    );
+                    self.fact(not(&state.pc));
+                    return Vec::new();
+                }
                 match obligation.filter(|_| !self.assumed_fails.contains(&index)) {
                     Some(obligation) => {
                         let message = check_message(*kind, message.as_ref());
@@ -6399,6 +6414,13 @@ pub(crate) const CHECK_FAILURE_SITE: usize = usize::MAX;
 
 /// What a failure block's check states, for the report: the clause as
 /// written, or the `assert` and its message.
+/// Whether a failure block is a `todo` stub's: the `assert False` a
+/// `todo` line lowers to.
+pub(super) fn is_todo(kind: AssertKind, message: Option<&Operand>) -> bool {
+    kind == AssertKind::Assert
+        && matches!(message, Some(Operand::String(text)) if text == crate::ast::TODO_MESSAGE)
+}
+
 pub(super) fn check_message(kind: AssertKind, message: Option<&Operand>) -> String {
     let text = match message {
         Some(Operand::String(text)) => text.as_str(),

@@ -405,6 +405,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "hardware operation unavailable on this target",
     },
     DiagnosticCodeInfo {
+        code: "AU2150",
+        band: "names/types",
+        title: "invalid proof status marker",
+    },
+    DiagnosticCodeInfo {
         code: "AU2160",
         band: "names/types",
         title: "refinement not allowed here",
@@ -647,12 +652,17 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
     DiagnosticCodeInfo {
         code: "AU5122",
         band: "verify",
-        title: "function marked verified has unproved checks",
+        title: "function marked @verified has unproved checks",
     },
     DiagnosticCodeInfo {
         code: "AU5123",
         band: "verify",
         title: "solvers disagree",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5150",
+        band: "verify",
+        title: "todo stub",
     },
 ];
 
