@@ -1,3 +1,68 @@
+use aura_compiler::ast::{AssignStmt, BinaryOp, Expr, ExprKind, Stmt};
+
+use super::{Edits, Site};
+
+pub(crate) const ID: &str = "arith-swap";
+
+pub(crate) fn visit(site: &Site<'_>, edits: &mut Edits<'_>) {
+    match site {
+        Site::Expr(expr) => match &expr.kind {
+            ExprKind::Binary { op, left, right } => {
+                if let Some((operator, replacement)) = arithmetic(*op)
+                    && let Some(range) = edits.binary_operator(left, right, operator)
+                {
+                    edits.replace(range, replacement);
+                }
+            }
+            ExprKind::Call { callee, .. } => swap_min_max(callee, edits),
+            _ => {}
+        },
+        Site::Stmt(Stmt::Assign(assign)) => swap_compound(assign, edits),
+        _ => {}
+    }
+}
+
+fn arithmetic(op: BinaryOp) -> Option<(&'static str, &'static str)> {
+    match op {
+        BinaryOp::Add => Some(("+", "-")),
+        BinaryOp::Sub => Some(("-", "+")),
+        BinaryOp::Mul => Some(("*", "//")),
+        BinaryOp::FloorDiv => Some(("//", "*")),
+        _ => None,
+    }
+}
+
+fn swap_compound(assign: &AssignStmt, edits: &mut Edits<'_>) {
+    let Some((operator, replacement)) = assign.op.and_then(arithmetic) else {
+        return;
+    };
+    let Some(value) = edits.expression(&assign.value) else {
+        return;
+    };
+    let prefix = edits.source()[..value.start].trim_end();
+    let spelling = format!("{operator}=");
+    if let Some(lhs) = prefix.strip_suffix(&spelling) {
+        edits.replace(lhs.len()..prefix.len(), format!("{replacement}="));
+    }
+}
+
+fn swap_min_max(callee: &Expr, edits: &mut Edits<'_>) {
+    let name = match &callee.kind {
+        ExprKind::Name(name) | ExprKind::Member { field: name, .. } => name,
+        _ => return,
+    };
+    let replacement = match name.as_str() {
+        "min" => "max",
+        "max" => "min",
+        _ => return,
+    };
+    if let Some(range) = edits.token(callee.span)
+        && edits.text(range.clone()) == name
+    {
+        edits.replace(range, replacement);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
