@@ -28,7 +28,10 @@ function from an imported module.
 - An isolated MIR run exercises conditional and short-circuit branches,
   natural range exits, `break`, and task execution with probes. The counter
   unit test passes for concurrent hits, expired sessions, and invalid tokens.
-- The focused CLI run, release binary and operation checks, and hosted
+- `cargo test -p aura --test coverage_command` passes all three cases. It
+  checks line and branch totals, output formats, worker tasks, dependency
+  exclusion, use with a failing test, and option errors.
+- Release binary and operation checks, the full compiler suite, and hosted
   checks are pending.
 
 ## Follow-Up
