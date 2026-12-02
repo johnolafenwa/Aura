@@ -56,7 +56,7 @@ name = "arm"
     let ("Ok", Value::String(output)) = variant(&output) else {
         panic!("expected serialized TOML, got {output:?}");
     };
-    let actual = toml::from_str::<toml::Table>(&**output).unwrap();
+    let actual = toml::from_str::<toml::Table>(output).unwrap();
     let expected = toml::from_str::<toml::Table>(source).unwrap();
     assert_eq!(actual, expected);
     assert_eq!(
