@@ -1,0 +1,70 @@
+import image
+
+# Demonstrates BMP encoding and decoding, static and animated GIF decoding
+# with frame delays, and lossy and lossless WebP decoding.
+
+
+def run() -> Result[None, image.Error]:
+    # 1. Encode a 3x2 RGBA picture to BMP and read it back losslessly.
+    mut picture = image.Image.filled(3, 2, 4, 255)
+    picture.set(0, 0, 0, 220)
+    picture.set(0, 0, 1, 80)
+    picture.set(0, 0, 2, 40)
+    picture.set(2, 1, 3, 128)
+    bmp_bytes = try image.encode_bmp(picture)
+    bmp_info = try image.info(bmp_bytes)
+    bmp_back = try image.decode(bmp_bytes)
+    print(f"bmp {bmp_info.format == image.Format.Bmp} {bmp_back.width}x{bmp_back.height}x{bmp_back.channels} exact={bmp_back.pixels == picture.pixels}")
+
+    # 2. Decode a 2x2 two-frame animated GIF (first frame and all frames).
+    gif_bytes: list[uint8] = [
+        71, 73, 70, 56, 57, 97, 2, 0, 2, 0, 129, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0,
+        33, 255, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46, 48, 3, 1, 0, 0, 0, 33, 249, 4, 0,
+        10, 0, 0, 0, 44, 0, 0, 0, 0, 2, 0, 2, 0, 0, 8, 7, 0, 1, 4, 0, 0, 32, 32, 0, 33, 249, 4,
+        1, 20, 0, 1, 0, 44, 0, 0, 0, 0, 2, 0, 2, 0, 129, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        8, 6, 0, 1, 8, 4, 16, 16, 0, 59,
+    ]
+    gif_info = try image.info(gif_bytes)
+    gif_first = try image.decode(gif_bytes)
+    gif_frames = try image.decode_gif_frames(gif_bytes)
+    print(f"gif {gif_info.format == image.Format.Gif} {gif_first.width}x{gif_first.height}x{gif_first.channels} frames={gif_frames.len()}")
+    for frame in gif_frames:
+        print(f"frame delay={frame.delay_ms} rgb={frame.image.get(0, 0, 0)},{frame.image.get(0, 0, 1)},{frame.image.get(0, 0, 2)}")
+
+    # 3. Decode a 2x2 lossless VP8L WebP and a 4x4 lossy VP8 WebP.
+    webp_lossless: list[uint8] = [
+        82, 73, 70, 70, 44, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 31, 0, 0, 0, 47, 1, 64, 0,
+        0, 31, 32, 16, 72, 218, 31, 122, 141, 249, 23, 16, 20, 249, 63, 218, 252, 7, 95, 36,
+        224, 7, 8, 17, 253, 15, 1, 0,
+    ]
+    webp_lossy: list[uint8] = [
+        82, 73, 70, 70, 132, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 32, 120, 0, 0, 0, 176, 3, 0,
+        157, 1, 42, 4, 0, 4, 0, 0, 192, 18, 37, 176, 2, 116, 186, 1, 248, 1, 70, 2, 212, 3, 248,
+        5, 248, 7, 232, 6, 241, 16, 53, 255, 14, 71, 112, 0, 246, 159, 86, 138, 11, 11, 93, 94,
+        143, 205, 61, 71, 246, 251, 18, 115, 194, 5, 66, 59, 208, 220, 240, 207, 15, 255, 74,
+        99, 95, 238, 110, 205, 251, 201, 151, 217, 168, 63, 241, 215, 255, 200, 175, 226, 99,
+        254, 36, 198, 175, 246, 224, 10, 252, 141, 92, 52, 123, 251, 124, 63, 254, 104, 41, 87,
+        223, 242, 161, 253, 192, 255, 50, 131, 255, 17, 250, 31, 253, 136, 240, 0, 0,
+    ]
+    ll_info = try image.info(webp_lossless)
+    ll_pic = try image.decode(webp_lossless)
+    ls_pic = try image.decode(webp_lossy)
+    print(f"webp_lossless {ll_info.format == image.Format.Webp} {ll_pic.width}x{ll_pic.height}x{ll_pic.channels} r0={ll_pic.get(0, 0, 0)}")
+    print(f"webp_lossy {ls_pic.width}x{ls_pic.height}x{ls_pic.channels} red_near_200={ls_pic.get(0, 0, 0) > 180}")
+
+    # 4. GIF and WebP are read-only formats.
+    match image.encode(picture, image.Format.Webp):
+        case Result.Err(image.Error.Unsupported(_)):
+            print("webp write unsupported")
+        case _:
+            print("unexpected")
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    match run():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(_):
+            print("image formats example failed")
+            return 1

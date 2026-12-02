@@ -7,6 +7,14 @@ in this file.
 
 ## Unreleased
 
+- Added the `tz` module for named IANA time zones (`tz.get`, `tz.local`, `tz.utc`, `tz.available`, `tz.TimeZone`, `tz.ZonedDateTime`, `tz.Disambiguation`, `tz.Error`) with explicit DST gap/fold disambiguation, `%Z` formatting and parsing, RFC 9557 strings, system zoneinfo lookup with bundled pure-Rust fallback, and zero binary size overhead for programs that do not import `tz`.
+- Extended the `fs` module with `fs.truncate`, `fs.metadata`, `fs.symlink_metadata`, `fs.permissions`, `fs.set_permissions`, `fs.create_dir_all`, `fs.remove_dir`, `fs.remove_dir_all`, `fs.copy_file`, `fs.copy_dir`, `fs.walk`, `fs.mmap_read` / `fs.Mmap`, `fs.mmap_write` / `fs.MmapMut`, and `fs.watch` / `fs.Watcher`.
+- `image`: added pure Rust decoding for GIF (including composited animated GIF
+  frames via `image.Frame`, `image.decode_gif_frames`,
+  `image.decode_gif_frames_up_to`, and `image.read_gif_frames`), static lossy
+  (VP8) and lossless (VP8L) WebP, and BMP (1-, 4-, and 8-bit palette, 24-bit
+  BGR, and 32-bit BGRX/BGRA), plus BMP encoding via `image.encode_bmp`,
+  `image.encode(..., image.Format.Bmp)`, and `image.write`.
 - Standard library: added the builtin `sqlite` module with bundled SQLite,
   file and in-memory connections (`sqlite.open`, `sqlite.open_read_only`,
   `sqlite.open_memory`), `sqlite.Value`, typed `sqlite.Error` carrying primary

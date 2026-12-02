@@ -25,10 +25,13 @@ public enum Error:
 
 public enum Format:
     """A file format the module reads and writes. `Ppm` is the Netpbm
-    family: PBM, PGM and PPM."""
+    family: PBM, PGM and PPM. `Gif` and `Webp` are read-only."""
     Png
     Jpeg
     Ppm
+    Gif
+    Webp
+    Bmp
 
 
 public enum Filter:
@@ -190,6 +193,13 @@ public class Image:
         return Image(width=width, height=height, channels=channels, pixels=pixels)
 
 
+public class Frame:
+    """One composited frame of an animated GIF and its display delay in
+    milliseconds."""
+    public image: Image
+    public delay_ms: int64
+
+
 def __filter_code(filter: Filter) -> int64:
     match filter:
         case Filter.Nearest:
@@ -208,6 +218,12 @@ def __format_code(format: Format) -> int64:
             return 1
         case Format.Ppm:
             return 2
+        case Format.Gif:
+            return 3
+        case Format.Webp:
+            return 4
+        case Format.Bmp:
+            return 5
 
 
 def __error(status: int64, limit_pixels: int64, message: own str) -> Error:
@@ -229,13 +245,19 @@ public def info(data: list[uint8]) -> Result[Info, Error]:
         found = Format.Png
     elif format == 1:
         found = Format.Jpeg
+    elif format == 3:
+        found = Format.Gif
+    elif format == 4:
+        found = Format.Webp
+    elif format == 5:
+        found = Format.Bmp
     return Result.Ok(Info(format=found, width=width, height=height, channels=channels))
 
 
 public def decode(data: list[uint8]) -> Result[Image, Error]:
-    """The image in `data`, which may be PNG, JPEG, or Netpbm. The format is
-    found from the first bytes. An image of more than 2 ** 28 pixels is
-    `Error.TooLarge`."""
+    """The image in `data`, which may be PNG, JPEG, Netpbm, GIF, WebP, or
+    BMP. The format is found from the first bytes. An image of more than
+    2 ** 28 pixels is `Error.TooLarge`."""
     return decode_up_to(data, 268435456)
 
 
@@ -254,6 +276,45 @@ public def read(file_path: str) -> Result[Image, Error]:
     match own fs.read_bytes(file_path):
         case Result.Ok(list[uint8] as data):
             return decode(data)
+        case Result.Err(io.Error as error):
+            return Result.Err(Error.Io(error=error))
+
+
+public def decode_gif_frames(data: list[uint8]) -> Result[list[Frame], Error]:
+    """All composited frames of the GIF in `data`. Refuses GIFs with more
+    than 1,024 frames or more than 2 ** 28 decoded pixels across all
+    frames."""
+    return decode_gif_frames_up_to(data, 268435456, 1024)
+
+
+public def decode_gif_frames_up_to(
+    data: list[uint8], max_pixels: int64, max_frames: int64 = 1024
+) -> Result[list[Frame], Error]:
+    """All composited frames of the GIF in `data`, enforcing a cumulative
+    `max_pixels` budget across all frames and at most `max_frames` frames."""
+    (status, width, height, channels, delays, raw_frames, message) = image.__aura_decode_gif_frames(
+        data, max_pixels, max_frames
+    )
+    if status != 0:
+        return Result.Err(__error(status, width, message))
+    mut frames: list[Frame] = []
+    mut index: int64 = 0
+    for pixels in own raw_frames:
+        frames.append(
+            Frame(
+                image=Image(width=width, height=height, channels=channels, pixels=pixels),
+                delay_ms=delays[index],
+            )
+        )
+        index += 1
+    return Result.Ok(frames)
+
+
+public def read_gif_frames(file_path: str) -> Result[list[Frame], Error]:
+    """All composited frames of the GIF file at `file_path`."""
+    match own fs.read_bytes(file_path):
+        case Result.Ok(list[uint8] as data):
+            return decode_gif_frames(data)
         case Result.Err(io.Error as error):
             return Result.Err(Error.Io(error=error))
 
@@ -286,8 +347,15 @@ public def encode_ppm(picture: Image) -> Result[list[uint8], Error]:
     return __encode(picture, 2, 0)
 
 
+public def encode_bmp(picture: Image) -> Result[list[uint8], Error]:
+    """`picture` as a BMP file: 24-bit BGR for gray or RGB, and 32-bit BGRA
+    for gray-alpha or RGBA."""
+    return __encode(picture, 5, 0)
+
+
 public def encode(picture: Image, format: Format) -> Result[list[uint8], Error]:
-    """`picture` in `format`, at PNG level 6 or JPEG quality 90."""
+    """`picture` in `format`, at PNG level 6 or JPEG quality 90. `Gif` and
+    `Webp` are read-only and return `Error.Unsupported`."""
     match format:
         case Format.Png:
             return encode_png(picture)
@@ -295,11 +363,18 @@ public def encode(picture: Image, format: Format) -> Result[list[uint8], Error]:
             return encode_jpeg(picture)
         case Format.Ppm:
             return encode_ppm(picture)
+        case Format.Gif:
+            return __encode(picture, 3, 0)
+        case Format.Webp:
+            return __encode(picture, 4, 0)
+        case Format.Bmp:
+            return encode_bmp(picture)
 
 
 public def format_of(file_path: str) -> Format | None:
     """The format the extension of `file_path` names, in any letter case:
-    `png`; `jpg` or `jpeg`; `ppm`, `pgm` or `pnm`. `None` for any other."""
+    `png`; `jpg` or `jpeg`; `ppm`, `pgm` or `pnm`; `gif`; `webp`; `bmp`.
+    `None` for any other."""
     match own path.extension(file_path):
         case str as extension:
             lower = extension.to_lower()
@@ -309,6 +384,12 @@ public def format_of(file_path: str) -> Format | None:
                 return Format.Jpeg
             if lower == "ppm" or lower == "pgm" or lower == "pnm":
                 return Format.Ppm
+            if lower == "gif":
+                return Format.Gif
+            if lower == "webp":
+                return Format.Webp
+            if lower == "bmp":
+                return Format.Bmp
             return None
         case None:
             return None
@@ -316,7 +397,7 @@ public def format_of(file_path: str) -> Format | None:
 
 public def write(file_path: str, picture: Image) -> Result[None, Error]:
     """Writes `picture` to `file_path` in the format its extension names,
-    replacing any file there. An extension that names no format is
+    replacing any file there. An extension that names no writable format is
     `Error.Unsupported`."""
     match format_of(file_path):
         case Format as format:
@@ -324,7 +405,7 @@ public def write(file_path: str, picture: Image) -> Result[None, Error]:
         case None:
             return Result.Err(
                 Error.Unsupported(
-                    message=f"`{file_path}` has no extension that names an image format: use png, jpg, jpeg, ppm, pgm or pnm"
+                    message=f"`{file_path}` has no extension that names an image format: use png, jpg, jpeg, ppm, pgm, pnm, or bmp"
                 )
             )
 

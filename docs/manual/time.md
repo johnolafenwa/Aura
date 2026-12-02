@@ -105,8 +105,8 @@ offset: adding six months to a summer time does not switch to the winter
 offset. Call `to_local` on the result to read it at the offset in force
 then.
 
-Named time zones such as `Europe/Paris` are not provided. A program reads
-other zones with `to_offset`.
+Named IANA time zones, daylight saving time rules, zone abbreviations, and
+local-to-instant disambiguation live in [Time Zones Module](/manual/tz).
 
 ## RFC 3339 Text
 
@@ -198,7 +198,8 @@ time zone cannot be read.
 
 ## Limits
 
-- No named time zones and no time zone database. Offsets are fixed.
+- `time` itself handles only fixed offsets and the system offset; use
+  [Time Zones Module](/manual/tz) for named IANA time zones.
 - No date-only or time-of-day-only types, and no calendar durations such as
   months.
 - No leap seconds.

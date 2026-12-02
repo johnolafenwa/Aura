@@ -12620,7 +12620,7 @@ fn run_and_direct_backends_run_sign_and_compress_example() {
 
 #[test]
 fn run_and_direct_backends_run_image_thumbnail_example() {
-    let expected = "64x48 channels=3\ntrue\ntrue\n16x12 channels=1\ntrue\ntrue\n[3, 48, 64]\n0.5019608\ntrue\nthe data is not a PNG, JPEG or Netpbm image\nJPEG has no alpha\nmore than 1000 pixels\n";
+    let expected = "64x48 channels=3\ntrue\ntrue\n16x12 channels=1\ntrue\ntrue\n[3, 48, 64]\n0.5019608\ntrue\nthe data is not a PNG, JPEG, Netpbm, GIF, WebP or BMP image\nJPEG has no alpha\nmore than 1000 pixels\n";
     let (_adapted, example) = host_example("examples/io/image_thumbnail.au");
     let output = Command::new(aura_bin())
         .arg("run")
