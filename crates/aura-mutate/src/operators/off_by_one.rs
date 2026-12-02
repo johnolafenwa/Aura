@@ -1,8 +1,72 @@
+use aura_compiler::ast::{Expr, ExprKind, UnaryOp};
+
 use super::{Edits, Site};
 
 pub(crate) const ID: &str = "off-by-one";
 
-pub(crate) fn visit(_site: &Site<'_>, _edits: &mut Edits<'_>) {}
+pub(crate) fn visit(site: &Site<'_>, edits: &mut Edits<'_>) {
+    match site {
+        Site::Index(index) => shift_bound(index, edits),
+        Site::Expr(expr) => match &expr.kind {
+            ExprKind::Int(value) => shift_literal(expr, *value, edits),
+            ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Name(name) if name == "range") => {
+                for (position, argument) in args.iter().enumerate() {
+                    let is_bound = match argument.name.as_deref() {
+                        Some(name) => matches!(name, "start" | "stop"),
+                        None => position < 2,
+                    };
+                    if is_bound {
+                        shift_bound(&argument.value, edits);
+                    }
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn shift_literal(expr: &Expr, value: u128, edits: &mut Edits<'_>) {
+    let Some(range) = edits.expression(expr) else {
+        return;
+    };
+    if let Some(increased) = value.checked_add(1) {
+        edits.replace(range.clone(), increased.to_string());
+    }
+    let decreased = match value.checked_sub(1) {
+        Some(value) => value.to_string(),
+        // A sign added to the literal must bind before a following power.
+        None => "(-1)".to_owned(),
+    };
+    edits.replace(range, decreased);
+}
+
+fn shift_bound(expr: &Expr, edits: &mut Edits<'_>) {
+    if contains_only_integer_literal(expr) {
+        // Visiting the literal separately already shifts this bound both ways.
+        return;
+    }
+    let Some(range) = edits.expression(expr) else {
+        return;
+    };
+    let original = edits.text(range.clone());
+    let increased = format!("({original}) + 1");
+    let decreased = format!("({original}) - 1");
+    edits.replace(range.clone(), increased);
+    edits.replace(range, decreased);
+}
+
+fn contains_only_integer_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_) => true,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        }
+        | ExprKind::Group(expr) => contains_only_integer_literal(expr),
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {
