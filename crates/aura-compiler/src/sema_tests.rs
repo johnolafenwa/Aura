@@ -29738,7 +29738,7 @@ def main():
     assert_eq!(error.code, "AU3010");
     assert!(error
         .message
-        .contains("is a live loan and cannot be stored as `def() -> int64`"));
+        .contains("call cannot erase the region of a closure containing a live view"));
 }
 
 #[test]
@@ -29794,7 +29794,7 @@ def main():
     assert_eq!(error.code, "AU3010");
     assert!(error
         .message
-        .contains("is a live loan and cannot be stored as `def() -> int64`"));
+        .contains("function cannot return a closure containing a live view"));
 }
 
 #[test]
@@ -34823,9 +34823,8 @@ fn def_values_reject_loan_captures() {
         r#"
 def main():
     name = "save"
-    show: def() -> int64 = lambda [name]: name.len()
-    keep: list[def() -> int64] = [show]
-    print(keep.len())
+    mut show: def() -> int64 = lambda [name]: name.len()
+    print(show())
 "#,
     )
     .expect_err("a loan closure cannot become a def value");

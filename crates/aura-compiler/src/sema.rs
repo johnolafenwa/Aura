@@ -8824,8 +8824,11 @@ impl<'a> FunctionChecker<'a> {
             }
             // A closure written where a `def` value is stored becomes that
             // value and shares its environment with every copy (ADR-0200).
+            // A closure holding a loan keeps its own type, so the storage
+            // rules for loan closures report where it would escape.
             if matches!(expected, Type::Function { .. })
                 && closure_signature_matches_function(&actual, expected)
+                && !closure_holds_loan(&actual)
             {
                 self.check_closure_to_function(expr.span, &actual, expected)?;
                 return Ok(expected.clone());
@@ -19439,4 +19442,12 @@ impl Drop for SpecScope {
     fn drop(&mut self) {
         self.in_spec.set(self.outer);
     }
+}
+
+/// Whether a closure type captures a shared or mutable loan.
+fn closure_holds_loan(ty: &Type) -> bool {
+    matches!(ty, Type::Closure { captures, .. } if captures.iter().any(|capture| matches!(
+        capture.mode,
+        ClosureCaptureMode::SharedView | ClosureCaptureMode::MutableView
+    )))
 }
