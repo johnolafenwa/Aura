@@ -11,6 +11,8 @@ in this file.
   JSON output, and named baselines with a regression threshold.
 - `aura doc --html DIR` writes searchable offline API docs with type and source links.
 - `aura fmt` and editor formatting read the package's optional `[fmt]` settings.
+- Added the `csv` module for reading and writing UTF-8 CSV. File readers
+  stream records, with optional header-based dictionaries and typed errors.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 
