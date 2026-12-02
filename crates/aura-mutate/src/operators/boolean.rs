@@ -89,4 +89,27 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn replaces_match_guards_and_comprehension_filters() {
+        let source = concat!(
+            "def collect(x: bool) -> list[bool]:\n",
+            "    ensures len(result) <= 1\n",
+            "    match x:\n",
+            "        case _ if x and not false:\n",
+            "            return [item for item in [x] if item]\n",
+            "        case _:\n",
+            "            return []\n",
+        );
+        let mutants = boolean_mutants(source);
+        for (line, condition) in [(4, "x and not false"), (5, "item")] {
+            for replacement in ["true", "false"] {
+                assert!(mutants.iter().any(|mutant| {
+                    mutant.line == line
+                        && mutant.original == condition
+                        && mutant.replacement == replacement
+                }));
+            }
+        }
+    }
 }
