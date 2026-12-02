@@ -200,11 +200,14 @@ impl ThreadBlocks {
         head.cast()
     }
 
-    /// [`Self::refill`], with its commonest case made inline: while no
+    /// [`Self::refill`], with its commonest case taken first: while no
     /// shared batch of `class` waits and the chunk has room, as for a
     /// program that builds values and frees none yet, the block is cut
-    /// here, as `refill` would cut it, with no call.
-    #[inline(always)]
+    /// here, as `refill` would cut it, without `refill`'s saved registers.
+    /// It stays a call of its own, so that `pop`, which is inlined into
+    /// every allocation, does not grow; a larger `alloc` changed which
+    /// callers of `Vec::with_capacity` the compiler inlined.
+    #[inline(never)]
     fn cut_or_refill(&self, class: usize) -> *mut u8 {
         if SHARED[class].head.load(Ordering::Relaxed).is_null() {
             let size = class_size(class);
