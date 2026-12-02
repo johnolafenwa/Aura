@@ -128,6 +128,9 @@ String and format-specification diagnostics are described under
 | `AU2095` | machine declaration | An attribute, signature, placement or body violates its contract. | Follow the declaration requirements in Freestanding Builds. |
 | `AU2096` | interrupt convention | The interrupt target differs or the entry is used as an ordinary function. | Use the matching hardware entry convention. |
 | `AU2097` | hardware operation | The selected target does not provide this mem operation. | Choose an operation provided on this target. |
+| `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
+| `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
+| `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
 | `AU2999` | general compile-time rejection | A rejection that has no narrower public category. | Follow the message. |
 
 **`AU2002` type mismatch.** List `map`, `filter`, and keyed `sort` require the

@@ -165,6 +165,26 @@ See the [Image Module](/manual/image#arrays-and-tensors).
 Moving between an `Array` and a tensor is always written. No operation
 takes one where it expects the other.
 
+## Shape Types
+
+A parameter or result can state its tensor's shape in its type:
+
+```aura
+from tensor import Tensor
+
+
+def scores(q: Tensor[float32, (T, C)], k: Tensor[float32, (T, C)]) -> Tensor[float32, (T, T)]:
+    return q.matmul(k.transpose())
+```
+
+An axis is a size such as `768`, a name, or `_` for any size. A name that
+is a parameter of the function must equal that parameter. Any other name
+stands for the size where it first appears, and every later axis with the
+name must match. The shape is a contract: a call with the wrong shapes
+fails with `AU4009`, and `aura verify` proves the shapes at each call. The
+value's type is still `Tensor[float32]`. See
+[Tensor Shape Types](/manual/contracts#tensor-shape-types).
+
 ## Operations
 
 A tensor is never changed. Each operation gives a new tensor. Shapes
@@ -664,8 +684,8 @@ CI run.
 ## Limits
 
 - No integer division. `Array` has none either.
-- `aura verify` does not model tensors. It checks no shape, device, or
-  index of one, so a mismatch is a runtime failure.
+- `aura verify` models tensor shapes but not devices or element values,
+  so a device mismatch is a runtime failure.
 - Convolution and pooling take square kernels over two dimensions, with
   one stride and one padding for both. There is no dilation, no groups,
   and no one- or three-dimensional form.

@@ -16,6 +16,17 @@ in this file.
   solver. `--engine off` turns it off, and `--engine check` asks the
   solver about every check it proves and reports a disagreement as
   `AU5123`. The JSON report counts `engine_proved`.
+- Refinement types: `T where condition` on a parameter, a result, a class
+  field or a type alias (`type Percent = int64 where 0 <= self and self <=
+  100`). Each refinement is a `requires`, `ensures` or class `invariant`,
+  checked at run time and proved by `aura verify` like one. `AU2160` marks
+  a refinement where no contract can carry it.
+- Tensor shape types: `Tensor[float32, (B, T, C)]` on a parameter or a
+  result states the tensor's shape as a contract. An axis is a size, a
+  name (a parameter, or a size named where it first appears) or `_`. A
+  call with the wrong shapes fails with `AU4009`, and `aura verify` proves
+  shapes at each call. `AU2161` and `AU2162` mark misplaced shapes and bad
+  axes.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 

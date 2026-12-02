@@ -2507,6 +2507,9 @@ mod tests_engine;
 #[path = "verify_outcomes_tests.rs"]
 mod tests_outcomes;
 #[cfg(test)]
+#[path = "verify_refinements_tests.rs"]
+mod tests_refinements;
+#[cfg(test)]
 #[path = "verify_solver_tests.rs"]
 mod tests_solver;
 #[cfg(test)]

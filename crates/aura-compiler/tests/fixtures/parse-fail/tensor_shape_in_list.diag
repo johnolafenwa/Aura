@@ -1,0 +1,6 @@
+error[AU2161]: a tensor shape type is allowed only as the whole type of a parameter or a result
+ --> crates/aura-compiler/tests/fixtures/parse-fail/tensor_shape_in_list.au:4:36
+  |
+4 | def total(xs: list[Tensor[float32, (N,)]]) -> int64:
+  |                                    ^
+  = help: write `Tensor[E, (A, B)]` on a parameter or the result of a function or method, or state the shape with a contract about `shape()`
