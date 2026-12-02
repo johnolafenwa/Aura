@@ -1,0 +1,83 @@
+import fs
+import io
+
+
+def inspect(path: str) -> Result[None, io.Error]:
+    try fs.truncate(path.clone(), 4)
+    meta = try fs.metadata(path.clone())
+    smeta = try fs.symlink_metadata(path.clone())
+    match meta.kind:
+        case fs.FileKind.File:
+            pass
+        case fs.FileKind.Directory:
+            pass
+        case fs.FileKind.Symlink:
+            pass
+        case fs.FileKind.Other:
+            pass
+    _ = smeta.is_symlink
+    _ = meta.mode
+    _ = meta.modified_unix_ms
+    _ = meta.accessed_unix_ms
+    _ = meta.created_unix_ms
+
+    perms = try fs.permissions(path.clone())
+    try fs.set_permissions(path.clone(), perms)
+    try fs.set_permissions(path.clone(), fs.Permissions.from_readonly(false))
+    try fs.set_permissions(path.clone(), fs.Permissions.from_mode(420))
+
+    try fs.create_dir_all(path.clone())
+    try fs.remove_dir(path.clone())
+    try fs.remove_dir_all(path.clone())
+    _ = try fs.copy_file(path.clone(), path.clone())
+    try fs.copy_dir(path.clone(), path.clone())
+    try fs.copy_dir(path.clone(), path.clone(), follow_symlinks=true)
+
+    entries = try fs.walk(path.clone(), follow_symlinks=false, max_depth=2)
+    for entry in entries:
+        _ = entry.path.len()
+        _ = entry.name.len()
+        _ = entry.depth
+        _ = entry.kind
+        _ = entry.is_symlink
+
+    with ro = try fs.mmap_read(path.clone()):
+        _ = ro.len()
+        _ = ro.is_empty()
+        _ = ro.get(0)
+        _ = try ro.read_slice(0, 1)
+        _ = try ro.to_bytes()
+
+    with rw = try fs.mmap_write(path.clone()):
+        _ = rw.len()
+        _ = rw.is_empty()
+        _ = rw.get(0)
+        _ = try rw.read_slice(0, 1)
+        _ = try rw.to_bytes()
+        try rw.set(0, 65)
+        try rw.write_slice(0, [65, 66])
+        try rw.flush()
+
+    with w = try fs.watch(path.clone(), recursive=true):
+        _ = try w.try_next_event()
+        match try w.next_event(timeout=10ms):
+            case fs.WatchEvent as ev:
+                match ev.kind:
+                    case fs.WatchEventKind.Create:
+                        pass
+                    case fs.WatchEventKind.Modify:
+                        pass
+                    case fs.WatchEventKind.Remove:
+                        pass
+                    case fs.WatchEventKind.Rename:
+                        pass
+                    case fs.WatchEventKind.Other:
+                        pass
+                _ = ev.paths.len()
+            case None:
+                pass
+    return Result.Ok(None)
+
+
+def main():
+    _ = inspect("demo")

@@ -26,6 +26,9 @@ const TENSOR_SOURCE: &str = include_str!("../std/tensor.au");
 const SYNC_SOURCE: &str = include_str!("../std/sync.au");
 const CONTROL_SOURCE: &str = include_str!("../std/control.au");
 const IMAGE_SOURCE: &str = include_str!("../std/image.au");
+const TZ_SOURCE: &str = include_str!("../std/tz.au");
+const FS_SOURCE: &str = include_str!("../std/fs.au");
+const SQLITE_SOURCE: &str = include_str!("../std/sqlite.au");
 const ZIP_SOURCE: &str = include_str!("../std/zip.au");
 const TAR_SOURCE: &str = include_str!("../std/tar.au");
 
@@ -45,6 +48,9 @@ fn module_source(name: &str) -> Option<&'static str> {
         "control" => Some(CONTROL_SOURCE),
         "image" => Some(IMAGE_SOURCE),
         "numbers" => Some(NUMBERS_SOURCE),
+        "tz" => Some(TZ_SOURCE),
+        "fs" => Some(FS_SOURCE),
+        "sqlite" => Some(SQLITE_SOURCE),
         "zip" => Some(ZIP_SOURCE),
         "tar" => Some(TAR_SOURCE),
         _ => None,
@@ -240,6 +246,11 @@ pub(crate) fn builtin_registry(parts: &BTreeSet<String>) -> BTreeMap<String, Mod
             if let Some(part) = source_part(name) {
                 merge(namespace, part);
             }
+        }
+    }
+    if parts.contains("tz") && !parts.contains("time") {
+        if let (Some(namespace), Some(part)) = (registry.get_mut("time"), source_part("time")) {
+            merge(namespace, part);
         }
     }
     registry

@@ -16,6 +16,13 @@ pub const DEFAULT_MAX_PIXELS: i64 = 1 << 28;
 /// a byte list.
 pub const MAX_PIXEL_LIMIT: i64 = (i32::MAX / 4) as i64;
 
+/// The most frames `image.decode_gif_frames` accepts when the caller names no
+/// limit.
+pub const DEFAULT_GIF_MAX_FRAMES: i64 = 1024;
+
+/// The largest frame limit a caller may name for `image.decode_gif_frames_up_to`.
+pub const MAX_GIF_FRAMES: i64 = 65_536;
+
 /// The PNG compression level `image.encode_png` uses when the caller names
 /// none.
 pub const DEFAULT_PNG_LEVEL: i64 = 6;
@@ -30,6 +37,9 @@ pub enum Format {
     Jpeg,
     /// The Netpbm family: PBM, PGM and PPM, text or binary.
     Pnm,
+    Gif,
+    Webp,
+    Bmp,
 }
 
 impl Format {
@@ -39,6 +49,9 @@ impl Format {
             Self::Png => 0,
             Self::Jpeg => 1,
             Self::Pnm => 2,
+            Self::Gif => 3,
+            Self::Webp => 4,
+            Self::Bmp => 5,
         }
     }
 
@@ -47,6 +60,9 @@ impl Format {
             0 => Some(Self::Png),
             1 => Some(Self::Jpeg),
             2 => Some(Self::Pnm),
+            3 => Some(Self::Gif),
+            4 => Some(Self::Webp),
+            5 => Some(Self::Bmp),
             _ => None,
         }
     }
@@ -85,15 +101,15 @@ impl fmt::Display for ImageError {
     }
 }
 
-fn invalid(message: impl Into<String>) -> ImageError {
+pub(crate) fn invalid(message: impl Into<String>) -> ImageError {
     ImageError::InvalidData(message.into())
 }
 
-fn unsupported(message: impl Into<String>) -> ImageError {
+pub(crate) fn unsupported(message: impl Into<String>) -> ImageError {
     ImageError::Unsupported(message.into())
 }
 
-fn out_of_memory() -> ImageError {
+pub(crate) fn out_of_memory() -> ImageError {
     unsupported("there is not enough memory for the image")
 }
 
@@ -107,9 +123,15 @@ pub(crate) fn try_filled<T: Clone + Default>(len: usize) -> Result<Vec<T>, Image
 }
 
 /// An empty vector with room for `len` values, reserved fallibly.
-fn try_with_capacity<T>(len: usize) -> Result<Vec<T>, ImageError> {
+pub(crate) fn try_with_capacity<T>(len: usize) -> Result<Vec<T>, ImageError> {
     let mut output = Vec::new();
     output.try_reserve_exact(len).map_err(|_| out_of_memory())?;
+    Ok(output)
+}
+
+fn try_clone_bytes(bytes: &[u8]) -> Result<Vec<u8>, ImageError> {
+    let mut output = try_with_capacity::<u8>(bytes.len())?;
+    output.extend_from_slice(bytes);
     Ok(output)
 }
 
@@ -125,6 +147,22 @@ pub struct Pixels {
     pub height: usize,
     pub channels: usize,
     pub data: Vec<u8>,
+}
+
+/// One composited frame of an animated GIF.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GifFrame {
+    pub delay_ms: i64,
+    pub data: Vec<u8>,
+}
+
+/// All composited frames of a GIF animation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GifFrames {
+    pub width: usize,
+    pub height: usize,
+    pub channels: usize,
+    pub frames: Vec<GifFrame>,
 }
 
 /// What an image's header says, without decoding its pixels.
@@ -148,6 +186,12 @@ pub fn sniff(data: &[u8]) -> Option<Format> {
         && (data[2].is_ascii_whitespace() || data[2] == b'#')
     {
         Some(Format::Pnm)
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some(Format::Gif)
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some(Format::Webp)
+    } else if data.starts_with(b"BM") {
+        Some(Format::Bmp)
     } else {
         None
     }
@@ -157,12 +201,17 @@ fn sniffed(data: &[u8]) -> Result<Format, ImageError> {
     if data.is_empty() {
         return Err(invalid("the input is empty"));
     }
-    sniff(data).ok_or_else(|| unsupported("the data is not a PNG, JPEG or Netpbm image"))
+    sniff(data)
+        .ok_or_else(|| unsupported("the data is not a PNG, JPEG, Netpbm, GIF, WebP or BMP image"))
 }
 
 /// Checks a `width` by `height` image of `channels` against the invariants
 /// every image keeps: no empty side, and a byte count that fits a list.
-fn checked_pixels(width: usize, height: usize, limit_pixels: usize) -> Result<usize, ImageError> {
+pub(crate) fn checked_pixels(
+    width: usize,
+    height: usize,
+    limit_pixels: usize,
+) -> Result<usize, ImageError> {
     if width == 0 || height == 0 {
         return Err(invalid("the image has no pixels"));
     }
@@ -193,6 +242,12 @@ pub fn header(data: &[u8]) -> Result<Header, ImageError> {
             let header = PnmHeader::parse(data)?;
             (header.width, header.height, header.channels())
         }
+        Format::Gif => guarded(|| gif_header(data))?,
+        Format::Webp => guarded(|| webp_header(data))?,
+        Format::Bmp => {
+            let header = crate::bmp_codec::parse_bmp_header(data)?;
+            (header.width, header.height, header.channels)
+        }
     };
     // The sides reach the Aura source as `int64`, so they must fit one.
     checked_pixels(width, height, i64::MAX as usize)?;
@@ -204,16 +259,21 @@ pub fn header(data: &[u8]) -> Result<Header, ImageError> {
     })
 }
 
-/// The pixels of the image in `data`, which may be PNG, JPEG or Netpbm.
-/// An image of more than `limit_pixels` pixels is refused before any of it
-/// is decoded.
+/// The pixels of the image in `data`, which may be PNG, JPEG, Netpbm, GIF,
+/// WebP, or BMP. An image of more than `limit_pixels` pixels is refused
+/// before any of it is decoded.
 pub fn decode(data: &[u8], limit_pixels: usize) -> Result<Pixels, ImageError> {
     match sniffed(data)? {
         Format::Png => guarded(|| decode_png(data, limit_pixels)),
         Format::Jpeg => guarded(|| decode_jpeg(data, limit_pixels)),
         Format::Pnm => decode_pnm(data, limit_pixels),
+        Format::Gif => guarded(|| decode_gif_first(data, limit_pixels)),
+        Format::Webp => guarded(|| decode_webp(data, limit_pixels)),
+        Format::Bmp => crate::bmp_codec::decode_bmp(data, limit_pixels),
     }
 }
+
+pub use crate::bmp_codec::encode_bmp;
 
 /// Runs a decoder from another crate. Should one panic on a file it did
 /// not expect, the file is reported as invalid and the program goes on.
@@ -796,6 +856,283 @@ pub fn encode_pnm(
     output.reserve_exact(data.len());
     output.extend_from_slice(data);
     Ok(output)
+}
+
+// ---------------------------------------------------------------- GIF
+
+fn gif_decode_error(error: gif::DecodingError, limit_pixels: usize) -> ImageError {
+    match error {
+        gif::DecodingError::MemoryLimit => {
+            if let Some(remaining) = crate::builtin_limit::allowance() {
+                crate::builtin_limit::fits(remaining as u64 + 1);
+            }
+            ImageError::TooLarge { limit_pixels }
+        }
+        gif::DecodingError::OutOfMemory => out_of_memory(),
+        other => invalid(format!("invalid GIF: {other}")),
+    }
+}
+
+fn gif_decoder(
+    data: &[u8],
+    limit_pixels: usize,
+) -> Result<gif::Decoder<Cursor<&[u8]>>, ImageError> {
+    if data.len() >= 13 {
+        let width = usize::from(u16::from_le_bytes([data[6], data[7]]));
+        let height = usize::from(u16::from_le_bytes([data[8], data[9]]));
+        checked_pixels(width, height, limit_pixels)?;
+    }
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut limit_bytes = (limit_pixels as u64).saturating_mul(4).max(1 << 20);
+    if let Some(allowance) = crate::builtin_limit::allowance() {
+        limit_bytes = limit_bytes.min((allowance as u64).max(1));
+    }
+    if let Some(nonzero) = std::num::NonZeroU64::new(limit_bytes) {
+        options.set_memory_limit(gif::MemoryLimit::Bytes(nonzero));
+    }
+    options
+        .read_info(Cursor::new(data))
+        .map_err(|error| gif_decode_error(error, limit_pixels))
+}
+
+fn gif_header(data: &[u8]) -> Result<(usize, usize, usize), ImageError> {
+    let decoder = gif_decoder(data, MAX_PIXEL_LIMIT as usize)?;
+    Ok((
+        usize::from(decoder.width()),
+        usize::from(decoder.height()),
+        4,
+    ))
+}
+
+fn gif_frame_bounds(
+    canvas_width: usize,
+    canvas_height: usize,
+    frame: &gif::Frame<'_>,
+) -> (usize, usize, usize, usize) {
+    let left = usize::from(frame.left).min(canvas_width);
+    let top = usize::from(frame.top).min(canvas_height);
+    let right = left
+        .saturating_add(usize::from(frame.width))
+        .min(canvas_width);
+    let bottom = top
+        .saturating_add(usize::from(frame.height))
+        .min(canvas_height);
+    (left, top, right, bottom)
+}
+
+fn composite_gif_frame(
+    canvas: &mut [u8],
+    canvas_width: usize,
+    canvas_height: usize,
+    frame: &gif::Frame<'_>,
+) {
+    let frame_width = usize::from(frame.width);
+    let (left, top, right, bottom) = gif_frame_bounds(canvas_width, canvas_height, frame);
+    let copy_width = right - left;
+    let copy_height = bottom - top;
+    let src = frame.buffer.as_ref();
+    for fy in 0..copy_height {
+        let src_row_start = fy * frame_width * 4;
+        let dst_row_start = ((top + fy) * canvas_width + left) * 4;
+        for fx in 0..copy_width {
+            let si = src_row_start + fx * 4;
+            if let Some(pixel) = src.get(si..si + 4) {
+                if pixel[3] != 0 {
+                    let di = dst_row_start + fx * 4;
+                    canvas[di..di + 4].copy_from_slice(pixel);
+                }
+            }
+        }
+    }
+}
+
+fn clear_gif_rect(
+    canvas: &mut [u8],
+    canvas_width: usize,
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+) {
+    let row_bytes = (right - left) * 4;
+    for y in top..bottom {
+        let start = (y * canvas_width + left) * 4;
+        canvas[start..start + row_bytes].fill(0);
+    }
+}
+
+fn decode_gif_first(data: &[u8], limit_pixels: usize) -> Result<Pixels, ImageError> {
+    let mut decoder = gif_decoder(data, limit_pixels)?;
+    let (width, height) = (usize::from(decoder.width()), usize::from(decoder.height()));
+    let pixels = checked_pixels(width, height, limit_pixels)?;
+    let canvas_bytes = pixels.checked_mul(4).ok_or_else(out_of_memory)?;
+    if !crate::builtin_limit::fits(canvas_bytes as u64) {
+        return Err(ImageError::TooLarge { limit_pixels });
+    }
+    let frame = decoder
+        .read_next_frame()
+        .map_err(|error| gif_decode_error(error, limit_pixels))?
+        .ok_or_else(|| invalid("invalid GIF: the file has no frames"))?;
+    let mut canvas = try_filled::<u8>(canvas_bytes)?;
+    composite_gif_frame(&mut canvas, width, height, frame);
+    Ok(Pixels {
+        width,
+        height,
+        channels: 4,
+        data: canvas,
+    })
+}
+
+/// Decodes and composites every frame of a GIF animation onto the logical
+/// screen canvas, enforcing both a cumulative pixel limit (`limit_pixels`)
+/// and a frame count cap (`max_frames`).
+pub fn decode_gif_frames(
+    data: &[u8],
+    limit_pixels: usize,
+    max_frames: usize,
+) -> Result<GifFrames, ImageError> {
+    if data.is_empty() {
+        return Err(invalid("the input is empty"));
+    }
+    if sniff(data) != Some(Format::Gif) {
+        return Err(unsupported("the data is not a GIF image"));
+    }
+    guarded(|| {
+        let mut decoder = gif_decoder(data, limit_pixels)?;
+        let (width, height) = (usize::from(decoder.width()), usize::from(decoder.height()));
+        let frame_pixels = checked_pixels(width, height, limit_pixels)?;
+        let canvas_bytes = frame_pixels.checked_mul(4).ok_or_else(out_of_memory)?;
+        if !crate::builtin_limit::fits(canvas_bytes as u64) {
+            return Err(ImageError::TooLarge { limit_pixels });
+        }
+        let mut canvas = try_filled::<u8>(canvas_bytes)?;
+        let mut frames = Vec::new();
+        let mut total_pixels: usize = 0;
+
+        loop {
+            let at_frame_limit = frames.len() >= max_frames;
+            let at_pixel_limit = total_pixels
+                .checked_add(frame_pixels)
+                .is_none_or(|next| next > limit_pixels);
+            if at_frame_limit || at_pixel_limit {
+                let has_more = decoder
+                    .next_frame_info()
+                    .map_err(|error| gif_decode_error(error, limit_pixels))?
+                    .is_some();
+                if !has_more {
+                    break;
+                }
+                if at_frame_limit {
+                    return Err(unsupported(format!(
+                        "the GIF has more than {max_frames} frames"
+                    )));
+                }
+                return Err(ImageError::TooLarge { limit_pixels });
+            }
+            let next_bytes = (frames.len() + 1)
+                .checked_mul(canvas_bytes)
+                .ok_or_else(out_of_memory)?;
+            if !crate::builtin_limit::fits(next_bytes as u64) {
+                return Err(ImageError::TooLarge { limit_pixels });
+            }
+            let Some(frame) = decoder
+                .read_next_frame()
+                .map_err(|error| gif_decode_error(error, limit_pixels))?
+            else {
+                break;
+            };
+            let dispose = frame.dispose;
+            let bounds = gif_frame_bounds(width, height, frame);
+            let previous = if dispose == gif::DisposalMethod::Previous {
+                Some(try_clone_bytes(&canvas)?)
+            } else {
+                None
+            };
+            composite_gif_frame(&mut canvas, width, height, frame);
+            let delay_ms = i64::from(frame.delay) * 10;
+            let data = try_clone_bytes(&canvas)?;
+            frames.push(GifFrame { delay_ms, data });
+            total_pixels += frame_pixels;
+
+            match dispose {
+                gif::DisposalMethod::Background => {
+                    clear_gif_rect(&mut canvas, width, bounds.0, bounds.1, bounds.2, bounds.3);
+                }
+                gif::DisposalMethod::Previous => {
+                    if let Some(prev) = previous {
+                        canvas = prev;
+                    }
+                }
+                gif::DisposalMethod::Any | gif::DisposalMethod::Keep => {}
+            }
+        }
+
+        if frames.is_empty() {
+            return Err(invalid("invalid GIF: the file has no frames"));
+        }
+        Ok(GifFrames {
+            width,
+            height,
+            channels: 4,
+            frames,
+        })
+    })
+}
+
+// ---------------------------------------------------------------- WebP
+
+fn webp_decode_error(error: image_webp::DecodingError, limit_pixels: usize) -> ImageError {
+    use image_webp::DecodingError;
+    match error {
+        DecodingError::UnsupportedFeature(what) => unsupported(format!("unsupported WebP: {what}")),
+        DecodingError::ImageTooLarge | DecodingError::MemoryLimitExceeded => {
+            ImageError::TooLarge { limit_pixels }
+        }
+        other => invalid(format!("invalid WebP: {other}")),
+    }
+}
+
+fn webp_header(data: &[u8]) -> Result<(usize, usize, usize), ImageError> {
+    let decoder = image_webp::WebPDecoder::new(Cursor::new(data))
+        .map_err(|error| webp_decode_error(error, MAX_PIXEL_LIMIT as usize))?;
+    let (width, height) = decoder.dimensions();
+    let channels = if decoder.has_alpha() { 4 } else { 3 };
+    Ok((width as usize, height as usize, channels))
+}
+
+fn decode_webp(data: &[u8], limit_pixels: usize) -> Result<Pixels, ImageError> {
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(data))
+        .map_err(|error| webp_decode_error(error, limit_pixels))?;
+    if decoder.is_animated() {
+        return Err(unsupported("animated WebP is not supported"));
+    }
+    let (raw_width, raw_height) = decoder.dimensions();
+    let (width, height) = (raw_width as usize, raw_height as usize);
+    let pixels = checked_pixels(width, height, limit_pixels)?;
+    let channels = if decoder.has_alpha() { 4 } else { 3 };
+    let size = decoder
+        .output_buffer_size()
+        .ok_or(ImageError::TooLarge { limit_pixels })?;
+    let work_bytes = pixels.saturating_mul(4).saturating_add(size);
+    if !crate::builtin_limit::fits(work_bytes as u64) {
+        return Err(ImageError::TooLarge { limit_pixels });
+    }
+    let default_limit = work_bytes.max(64 << 20);
+    let limit_bytes = crate::builtin_limit::allowance()
+        .unwrap_or(default_limit)
+        .min(default_limit);
+    decoder.set_memory_limit(limit_bytes);
+    let mut buffer = try_filled::<u8>(size)?;
+    decoder
+        .read_image(&mut buffer)
+        .map_err(|error| webp_decode_error(error, limit_pixels))?;
+    Ok(Pixels {
+        width,
+        height,
+        channels,
+        data: buffer,
+    })
 }
 
 // ---------------------------------------------------------------- pixels

@@ -17,6 +17,7 @@ mod array_members;
 mod array_reduce;
 pub mod array_simd;
 pub mod array_views;
+pub mod bmp_codec;
 pub mod builtin_limit;
 pub mod bytes_codec;
 pub mod c_layout;
@@ -24,6 +25,7 @@ pub mod c_values;
 pub mod collection_index;
 pub mod ffi;
 pub mod frozen_value;
+pub mod fs_host;
 pub mod gzip_codec;
 pub mod host_io;
 #[cfg(any(test, feature = "test-support"))]
@@ -49,9 +51,12 @@ mod socket_watcher;
 pub mod text;
 pub mod text_encodings;
 pub mod text_methods;
+pub mod tz_host;
 pub mod union_runtime;
 #[cfg(windows)]
 mod windows_process;
+
+pub mod sqlite_host;
 
 // On a musl target this crate defines `memcpy` and its relatives, and a
 // static library holds a dependency's symbols only if the dependency is

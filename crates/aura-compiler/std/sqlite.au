@@ -1,0 +1,969 @@
+# The Aura-source part of the builtin `sqlite` module. The compiler checks
+# this file as module `sqlite` and merges its public items with the internal
+# `sqlite.__aura_*` host functions declared in `builtin_modules.rs`.
+import sqlite
+
+
+public enum Value:
+    """One SQLite value corresponding to SQLite's five storage classes."""
+    Null
+    Int(int64)
+    Float(float64)
+    Text(str)
+    Blob(list[uint8])
+
+
+public enum Error:
+    """Why a SQLite operation failed."""
+    Sqlite(code: int64, extended_code: int64, message: str)
+    Constraint(code: int64, extended_code: int64, message: str)
+    Busy(code: int64, extended_code: int64, message: str)
+    TypeMismatch(column: str, expected: str, found: str)
+    InvalidArgument(message: str)
+    Closed
+
+
+def value_kind(value: Value) -> str:
+    match value:
+        case Value.Null:
+            return "Null"
+        case Value.Int(_):
+            return "Int"
+        case Value.Float(_):
+            return "Float"
+        case Value.Text(_):
+            return "Text"
+        case Value.Blob(_):
+            return "Blob"
+
+
+def clone_value(value: Value) -> Value:
+    match value:
+        case Value.Null:
+            return Value.Null
+        case Value.Int(v):
+            return Value.Int(v)
+        case Value.Float(v):
+            return Value.Float(v)
+        case Value.Text(v):
+            return Value.Text(v.clone())
+        case Value.Blob(v):
+            return Value.Blob(v.copy())
+
+
+def clone_strings(items: list[str]) -> list[str]:
+    mut out = list[str]()
+    for item in items:
+        out.append(item.clone())
+    return out
+
+
+def decode_error(status: int64, code: int64, extended_code: int64, message: own str) -> Error:
+    if status == 2:
+        return Error.Constraint(code=code, extended_code=extended_code, message=message)
+    if status == 3:
+        return Error.Busy(code=code, extended_code=extended_code, message=message)
+    if status == 4:
+        return Error.InvalidArgument(message=message)
+    if status == 5:
+        return Error.Closed
+    return Error.Sqlite(code=code, extended_code=extended_code, message=message)
+
+
+def pack_values(
+    params: list[Value],
+) -> (list[int64], list[int64], list[float64], list[str], list[list[uint8]]):
+    mut tags = list[int64]()
+    mut ints = list[int64]()
+    mut floats = list[float64]()
+    mut texts = list[str]()
+    mut blobs = list[list[uint8]]()
+    for param in params:
+        match param:
+            case Value.Null:
+                tags.append(0)
+            case Value.Int(v):
+                tags.append(1)
+                ints.append(v)
+            case Value.Float(v):
+                tags.append(2)
+                floats.append(v)
+            case Value.Text(v):
+                tags.append(3)
+                texts.append(v.clone())
+            case Value.Blob(v):
+                tags.append(4)
+                blobs.append(v.copy())
+    return (tags, ints, floats, texts, blobs)
+
+
+def pack_named(
+    params: dict[str, Value],
+) -> (list[str], list[int64], list[int64], list[float64], list[str], list[list[uint8]]):
+    mut names = list[str]()
+    mut tags = list[int64]()
+    mut ints = list[int64]()
+    mut floats = list[float64]()
+    mut texts = list[str]()
+    mut blobs = list[list[uint8]]()
+    for (key, param) in params.items():
+        names.append(key.clone())
+        match param:
+            case Value.Null:
+                tags.append(0)
+            case Value.Int(v):
+                tags.append(1)
+                ints.append(v)
+            case Value.Float(v):
+                tags.append(2)
+                floats.append(v)
+            case Value.Text(v):
+                tags.append(3)
+                texts.append(v.clone())
+            case Value.Blob(v):
+                tags.append(4)
+                blobs.append(v.copy())
+    return (names, tags, ints, floats, texts, blobs)
+
+
+def unpack_rows(
+    columns: list[str],
+    row_count: int64,
+    tags: list[int64],
+    ints: list[int64],
+    floats: list[float64],
+    texts: list[str],
+    blobs: list[list[uint8]],
+) -> list[Row]:
+    mut out = list[Row]()
+    if row_count <= 0:
+        return out
+    col_count = tags.len() // row_count
+    mut tag_idx = 0
+    mut int_idx = 0
+    mut float_idx = 0
+    mut text_idx = 0
+    mut blob_idx = 0
+    mut r = 0
+    while r < row_count:
+        mut cells = list[Value]()
+        mut c = 0
+        while c < col_count:
+            tag = tags[tag_idx]
+            tag_idx += 1
+            if tag == 1:
+                cells.append(Value.Int(ints[int_idx]))
+                int_idx += 1
+            elif tag == 2:
+                cells.append(Value.Float(floats[float_idx]))
+                float_idx += 1
+            elif tag == 3:
+                cells.append(Value.Text(texts[text_idx].clone()))
+                text_idx += 1
+            elif tag == 4:
+                cells.append(Value.Blob(blobs[blob_idx].copy()))
+                blob_idx += 1
+            else:
+                cells.append(Value.Null)
+            c += 1
+        out.append(Row(columns=clone_strings(columns), cells=cells))
+        r += 1
+    return out
+
+
+public def error_code(error: Error) -> int64 | None:
+    """The primary SQLite numeric error code, or `None` for non-engine errors."""
+    match error:
+        case Error.Sqlite(code, _, _):
+            return code
+        case Error.Constraint(code, _, _):
+            return code
+        case Error.Busy(code, _, _):
+            return code
+        case _:
+            return None
+
+
+public def extended_error_code(error: Error) -> int64 | None:
+    """The extended SQLite numeric error code, or `None` for non-engine errors."""
+    match error:
+        case Error.Sqlite(_, extended_code, _):
+            return extended_code
+        case Error.Constraint(_, extended_code, _):
+            return extended_code
+        case Error.Busy(_, extended_code, _):
+            return extended_code
+        case _:
+            return None
+
+
+public def error_message(error: Error) -> str:
+    """A readable description of `error`."""
+    match error:
+        case Error.Sqlite(code, extended_code, message):
+            return f"sqlite error {code} ({extended_code}): {message}"
+        case Error.Constraint(code, extended_code, message):
+            return f"sqlite constraint error {code} ({extended_code}): {message}"
+        case Error.Busy(code, extended_code, message):
+            return f"sqlite busy error {code} ({extended_code}): {message}"
+        case Error.TypeMismatch(column, expected, found):
+            return f"column `{column}` expected {expected}, found {found}"
+        case Error.InvalidArgument(message):
+            return message.clone()
+        case Error.Closed:
+            return "sqlite handle is closed"
+
+
+impl Display for Error:
+    def display(self) -> str:
+        return error_message(self)
+
+
+public class Row:
+    """One materialized result row from a SQLite query."""
+    columns: list[str]
+    cells: list[Value]
+
+    public def len(self) -> int64:
+        """The number of columns in this row."""
+        return self.cells.len()
+
+    public def column_names(self) -> list[str]:
+        """The column names in result order."""
+        return clone_strings(self.columns)
+
+    public def column_name(self, index: int64) -> str | None:
+        """The name of column `index`, or `None` if out of range."""
+        if index < 0 or index >= self.columns.len():
+            return None
+        return self.columns[index].clone()
+
+    public def column_index(self, name: str) -> int64 | None:
+        """The zero-based index of the first column named `name`, or `None`."""
+        mut i = 0
+        while i < self.columns.len():
+            if self.columns[i] == name:
+                return i
+            i += 1
+        return None
+
+    public def values(self) -> list[Value]:
+        """All column values in result order."""
+        mut out = list[Value]()
+        for cell in self.cells:
+            out.append(clone_value(cell))
+        return out
+
+    public def to_dict(self) -> dict[str, Value]:
+        """A dictionary mapping each column name to its value."""
+        mut out = dict[str, Value]()
+        mut i = 0
+        while i < self.columns.len() and i < self.cells.len():
+            out[self.columns[i].clone()] = clone_value(self.cells[i])
+            i += 1
+        return out
+
+    def check_index(self, index: int64) -> Result[None, Error]:
+        if index < 0 or index >= self.cells.len():
+            return Result.Err(
+                Error.InvalidArgument(
+                    message=f"column index {index} is out of range for {self.cells.len()} columns"
+                )
+            )
+        return Result.Ok(None)
+
+    def require_column_index(self, name: str) -> Result[int64, Error]:
+        idx = self.column_index(name)
+        if idx is None:
+            return Result.Err(Error.InvalidArgument(message=f"unknown column `{name}`"))
+        return Result.Ok(idx)
+
+    def label_for(self, index: int64) -> str:
+        if index >= 0 and index < self.columns.len():
+            return self.columns[index].clone()
+        return str(index)
+
+    public def get(self, index: int64) -> Result[Value, Error]:
+        """The `sqlite.Value` at column `index`."""
+        try self.check_index(index)
+        return Result.Ok(clone_value(self.cells[index]))
+
+    public def get_by_name(self, name: str) -> Result[Value, Error]:
+        """The `sqlite.Value` for column `name`."""
+        index = try self.require_column_index(name)
+        return self.get(index)
+
+    public def is_null(self, index: int64) -> Result[bool, Error]:
+        """Whether column `index` holds SQL NULL."""
+        try self.check_index(index)
+        match self.cells[index]:
+            case Value.Null:
+                return Result.Ok(true)
+            case _:
+                return Result.Ok(false)
+
+    public def is_null_by_name(self, name: str) -> Result[bool, Error]:
+        """Whether column `name` holds SQL NULL."""
+        index = try self.require_column_index(name)
+        return self.is_null(index)
+
+    public def get_int(self, index: int64) -> Result[int64, Error]:
+        """Reads an integer column at `index`."""
+        try self.check_index(index)
+        match self.cells[index]:
+            case Value.Int(v):
+                return Result.Ok(v)
+            case other:
+                return Result.Err(
+                    Error.TypeMismatch(
+                        column=self.label_for(index),
+                        expected="Int",
+                        found=value_kind(other),
+                    )
+                )
+
+    public def get_int_opt(self, index: int64) -> Result[int64 | None, Error]:
+        """Reads a nullable integer column at `index`."""
+        try self.check_index(index)
+        match self.cells[index]:
+            case Value.Null:
+                return Result.Ok(None)
+            case Value.Int(v):
+                return Result.Ok(v)
+            case other:
+                return Result.Err(
+                    Error.TypeMismatch(
+                        column=self.label_for(index),
+                        expected="Int",
+                        found=value_kind(other),
+                    )
+                )
+
+    public def get_float(self, index: int64) -> Result[float64, Error]:
+        """Reads a floating-point column at `index`."""
+        try self.check_index(index)
+        match self.cells[index]:
+            case Value.Float(v):
+                return Result.Ok(v)
+            case other:
+                return Result.Err(
+                    Error.TypeMismatch(
+                        column=self.label_for(index),
+                        expected="Float",
+                        found=value_kind(other),
+                    )
+                )
+
+    public def get_float_opt(self, index: int64) -> Result[float64 | None, Error]:
+        """Reads a nullable floating-point column at `index`."""
+        try self.check_index(index)
+        match self.cells[index]:
+            case Value.Null:
+                return Result.Ok(None)
+            case Value.Float(v):
+                return Result.Ok(v)
+            case other:
+                return Result.Err(
+                    Error.TypeMismatch(
+                        column=self.label_for(index),
+                        expected="Float",
+                        found=value_kind(other),
+                    )
+                )
+
+    public def get_str(self, index: int64) -> Result[str, Error]:
+        """Reads a text column at `index`."""
+        try self.check_index(index)
+        match self.cells[index]:
+            case Value.Text(v):
+                return Result.Ok(v.clone())
+            case other:
+                return Result.Err(
+                    Error.TypeMismatch(
+                        column=self.label_for(index),
+                        expected="Text",
+                        found=value_kind(other),
+                    )
+                )
+
+    public def get_str_opt(self, index: int64) -> Result[str | None, Error]:
+        """Reads a nullable text column at `index`."""
+        try self.check_index(index)
+        match self.cells[index]:
+            case Value.Null:
+                return Result.Ok(None)
+            case Value.Text(v):
+                return Result.Ok(v.clone())
+            case other:
+                return Result.Err(
+                    Error.TypeMismatch(
+                        column=self.label_for(index),
+                        expected="Text",
+                        found=value_kind(other),
+                    )
+                )
+
+    public def get_bytes(self, index: int64) -> Result[list[uint8], Error]:
+        """Reads a blob column at `index`."""
+        try self.check_index(index)
+        match self.cells[index]:
+            case Value.Blob(v):
+                return Result.Ok(v.copy())
+            case other:
+                return Result.Err(
+                    Error.TypeMismatch(
+                        column=self.label_for(index),
+                        expected="Blob",
+                        found=value_kind(other),
+                    )
+                )
+
+    public def get_bytes_opt(self, index: int64) -> Result[list[uint8] | None, Error]:
+        """Reads a nullable blob column at `index`."""
+        try self.check_index(index)
+        match self.cells[index]:
+            case Value.Null:
+                return Result.Ok(None)
+            case Value.Blob(v):
+                return Result.Ok(v.copy())
+            case other:
+                return Result.Err(
+                    Error.TypeMismatch(
+                        column=self.label_for(index),
+                        expected="Blob",
+                        found=value_kind(other),
+                    )
+                )
+
+    public def get_int_by_name(self, name: str) -> Result[int64, Error]:
+        """Reads an integer column named `name`."""
+        index = try self.require_column_index(name)
+        return self.get_int(index)
+
+    public def get_int_opt_by_name(self, name: str) -> Result[int64 | None, Error]:
+        """Reads a nullable integer column named `name`."""
+        index = try self.require_column_index(name)
+        return self.get_int_opt(index)
+
+    public def get_float_by_name(self, name: str) -> Result[float64, Error]:
+        """Reads a floating-point column named `name`."""
+        index = try self.require_column_index(name)
+        return self.get_float(index)
+
+    public def get_float_opt_by_name(self, name: str) -> Result[float64 | None, Error]:
+        """Reads a nullable floating-point column named `name`."""
+        index = try self.require_column_index(name)
+        return self.get_float_opt(index)
+
+    public def get_str_by_name(self, name: str) -> Result[str, Error]:
+        """Reads a text column named `name`."""
+        index = try self.require_column_index(name)
+        return self.get_str(index)
+
+    public def get_str_opt_by_name(self, name: str) -> Result[str | None, Error]:
+        """Reads a nullable text column named `name`."""
+        index = try self.require_column_index(name)
+        return self.get_str_opt(index)
+
+    public def get_bytes_by_name(self, name: str) -> Result[list[uint8], Error]:
+        """Reads a blob column named `name`."""
+        index = try self.require_column_index(name)
+        return self.get_bytes(index)
+
+    public def get_bytes_opt_by_name(self, name: str) -> Result[list[uint8] | None, Error]:
+        """Reads a nullable blob column named `name`."""
+        index = try self.require_column_index(name)
+        return self.get_bytes_opt(index)
+
+    public def as_tuple2(self) -> Result[(Value, Value), Error]:
+        """Returns a two-column row as a tuple of `sqlite.Value`."""
+        if self.cells.len() != 2:
+            return Result.Err(
+                Error.InvalidArgument(
+                    message=f"row has {self.cells.len()} columns, expected 2"
+                )
+            )
+        return Result.Ok((clone_value(self.cells[0]), clone_value(self.cells[1])))
+
+    public def as_tuple3(self) -> Result[(Value, Value, Value), Error]:
+        """Returns a three-column row as a tuple of `sqlite.Value`."""
+        if self.cells.len() != 3:
+            return Result.Err(
+                Error.InvalidArgument(
+                    message=f"row has {self.cells.len()} columns, expected 3"
+                )
+            )
+        return Result.Ok(
+            (clone_value(self.cells[0]), clone_value(self.cells[1]), clone_value(self.cells[2]))
+        )
+
+    public def as_tuple4(self) -> Result[(Value, Value, Value, Value), Error]:
+        """Returns a four-column row as a tuple of `sqlite.Value`."""
+        if self.cells.len() != 4:
+            return Result.Err(
+                Error.InvalidArgument(
+                    message=f"row has {self.cells.len()} columns, expected 4"
+                )
+            )
+        return Result.Ok(
+            (
+                clone_value(self.cells[0]),
+                clone_value(self.cells[1]),
+                clone_value(self.cells[2]),
+                clone_value(self.cells[3]),
+            )
+        )
+
+
+def dicts_from_rows(rows: list[Row]) -> list[dict[str, Value]]:
+    mut out = list[dict[str, Value]]()
+    for row in rows:
+        out.append(row.to_dict())
+    return out
+
+
+public class Statement:
+    """A prepared SQLite statement that supports parameter binding, reuse, and
+    row-by-row streaming. Use in a `with` block or call `close()` to release
+    the statement early."""
+    conn_handle: int64
+    stmt_handle: int64
+    columns: list[str]
+
+    public def close(mut self) -> None:
+        """Finalizes the prepared statement. Calling `close` again does nothing."""
+        sqlite.__aura_stmt_close(self.conn_handle, self.stmt_handle)
+
+    def __drop__(mut self):
+        sqlite.__aura_stmt_close(self.conn_handle, self.stmt_handle)
+
+    public def column_count(self) -> Result[int64, Error]:
+        """The number of result columns produced by this statement."""
+        (status, code, ext, count, message) = sqlite.__aura_stmt_column_count(
+            self.conn_handle, self.stmt_handle
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(count)
+
+    public def column_names(self) -> Result[list[str], Error]:
+        """The names of the result columns produced by this statement."""
+        (status, code, ext, names, message) = sqlite.__aura_stmt_column_names(
+            self.conn_handle, self.stmt_handle
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(names)
+
+    public def parameter_count(self) -> Result[int64, Error]:
+        """The number of bind parameters declared in this statement."""
+        (status, code, ext, count, message) = sqlite.__aura_stmt_parameter_count(
+            self.conn_handle, self.stmt_handle
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(count)
+
+    public def bind(mut self, params: list[Value]) -> Result[None, Error]:
+        """Resets the statement, clears prior bindings, and binds positional parameters."""
+        (tags, ints, floats, texts, blobs) = pack_values(params)
+        (status, code, ext, message) = sqlite.__aura_stmt_bind(
+            self.conn_handle, self.stmt_handle, tags, ints, floats, texts, blobs
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(None)
+
+    public def bind_named(mut self, params: dict[str, Value]) -> Result[None, Error]:
+        """Resets the statement, clears prior bindings, and binds named parameters."""
+        (names, tags, ints, floats, texts, blobs) = pack_named(params)
+        (status, code, ext, message) = sqlite.__aura_stmt_bind_named(
+            self.conn_handle, self.stmt_handle, names, tags, ints, floats, texts, blobs
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(None)
+
+    public def reset(mut self) -> Result[None, Error]:
+        """Resets the statement cursor so execution starts from the beginning."""
+        (status, code, ext, message) = sqlite.__aura_stmt_reset(
+            self.conn_handle, self.stmt_handle
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(None)
+
+    public def next_row(mut self) -> Result[Row | None, Error]:
+        """Steps the statement and returns the next row, or `None` when done."""
+        (status, code, ext, message, row_count, tags, ints, floats, texts, blobs) = (
+            sqlite.__aura_stmt_step(self.conn_handle, self.stmt_handle)
+        )
+        if status == -1:
+            return Result.Ok(None)
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        mut rows = unpack_rows(self.columns, row_count, tags, ints, floats, texts, blobs)
+        if rows.len() == 0:
+            return Result.Ok(None)
+        return Result.Ok(rows.pop())
+
+    public def execute(mut self, params: list[Value]) -> Result[int64, Error]:
+        """Binds positional parameters, runs the statement to completion, and returns rows changed."""
+        (tags, ints, floats, texts, blobs) = pack_values(params)
+        (status, code, ext, changed, message) = sqlite.__aura_stmt_execute(
+            self.conn_handle, self.stmt_handle, tags, ints, floats, texts, blobs
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(changed)
+
+    public def execute_named(mut self, params: dict[str, Value]) -> Result[int64, Error]:
+        """Binds named parameters, runs the statement to completion, and returns rows changed."""
+        (names, tags, ints, floats, texts, blobs) = pack_named(params)
+        (status, code, ext, changed, message) = sqlite.__aura_stmt_execute_named(
+            self.conn_handle, self.stmt_handle, names, tags, ints, floats, texts, blobs
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(changed)
+
+    public def query(mut self, params: list[Value]) -> Result[list[Row], Error]:
+        """Binds positional parameters and returns all result rows."""
+        (tags, ints, floats, texts, blobs) = pack_values(params)
+        (status, code, ext, message, row_count, rtags, rints, rfloats, rtexts, rblobs) = (
+            sqlite.__aura_stmt_query(
+                self.conn_handle, self.stmt_handle, tags, ints, floats, texts, blobs
+            )
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(
+            unpack_rows(self.columns, row_count, rtags, rints, rfloats, rtexts, rblobs)
+        )
+
+    public def query_named(mut self, params: dict[str, Value]) -> Result[list[Row], Error]:
+        """Binds named parameters and returns all result rows."""
+        (names, tags, ints, floats, texts, blobs) = pack_named(params)
+        (status, code, ext, message, row_count, rtags, rints, rfloats, rtexts, rblobs) = (
+            sqlite.__aura_stmt_query_named(
+                self.conn_handle, self.stmt_handle, names, tags, ints, floats, texts, blobs
+            )
+        )
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(
+            unpack_rows(self.columns, row_count, rtags, rints, rfloats, rtexts, rblobs)
+        )
+
+    public def query_row(mut self, params: list[Value]) -> Result[Row | None, Error]:
+        """Binds positional parameters and returns the first row, or `None`."""
+        try self.bind(params)
+        row = try self.next_row()
+        try self.reset()
+        return Result.Ok(row)
+
+    public def query_row_named(mut self, params: dict[str, Value]) -> Result[Row | None, Error]:
+        """Binds named parameters and returns the first row, or `None`."""
+        try self.bind_named(params)
+        row = try self.next_row()
+        try self.reset()
+        return Result.Ok(row)
+
+    public def query_dicts(mut self, params: list[Value]) -> Result[list[dict[str, Value]], Error]:
+        """Binds positional parameters and returns each row as a dictionary."""
+        rows = try self.query(params)
+        return Result.Ok(dicts_from_rows(rows))
+
+    public def query_dicts_named(
+        mut self, params: dict[str, Value]
+    ) -> Result[list[dict[str, Value]], Error]:
+        """Binds named parameters and returns each row as a dictionary."""
+        rows = try self.query_named(params)
+        return Result.Ok(dicts_from_rows(rows))
+
+
+def prepare_for(conn_handle: int64, tx_handle: int64, sql: str) -> Result[Statement, Error]:
+    (status, code, ext, stmt_handle, message) = sqlite.__aura_prepare(conn_handle, tx_handle, sql)
+    if status != 0:
+        return Result.Err(decode_error(status, code, ext, message))
+    (cstatus, ccode, cext, columns, cmessage) = sqlite.__aura_stmt_column_names(
+        conn_handle, stmt_handle
+    )
+    if cstatus != 0:
+        sqlite.__aura_stmt_close(conn_handle, stmt_handle)
+        return Result.Err(decode_error(cstatus, ccode, cext, cmessage))
+    return Result.Ok(Statement(conn_handle=conn_handle, stmt_handle=stmt_handle, columns=columns))
+
+
+def execute_for(
+    conn_handle: int64, tx_handle: int64, sql: str, params: list[Value]
+) -> Result[int64, Error]:
+    (tags, ints, floats, texts, blobs) = pack_values(params)
+    (status, code, ext, changed, message) = sqlite.__aura_execute(
+        conn_handle, tx_handle, sql, tags, ints, floats, texts, blobs
+    )
+    if status != 0:
+        return Result.Err(decode_error(status, code, ext, message))
+    return Result.Ok(changed)
+
+
+def execute_named_for(
+    conn_handle: int64, tx_handle: int64, sql: str, params: dict[str, Value]
+) -> Result[int64, Error]:
+    (names, tags, ints, floats, texts, blobs) = pack_named(params)
+    (status, code, ext, changed, message) = sqlite.__aura_execute_named(
+        conn_handle, tx_handle, sql, names, tags, ints, floats, texts, blobs
+    )
+    if status != 0:
+        return Result.Err(decode_error(status, code, ext, message))
+    return Result.Ok(changed)
+
+
+def execute_batch_for(conn_handle: int64, tx_handle: int64, sql: str) -> Result[None, Error]:
+    (status, code, ext, message) = sqlite.__aura_execute_batch(conn_handle, tx_handle, sql)
+    if status != 0:
+        return Result.Err(decode_error(status, code, ext, message))
+    return Result.Ok(None)
+
+
+def last_insert_rowid_for(conn_handle: int64, tx_handle: int64) -> Result[int64, Error]:
+    (status, code, ext, rowid, message) = sqlite.__aura_last_insert_rowid(conn_handle, tx_handle)
+    if status != 0:
+        return Result.Err(decode_error(status, code, ext, message))
+    return Result.Ok(rowid)
+
+
+def changes_for(conn_handle: int64, tx_handle: int64) -> Result[int64, Error]:
+    (status, code, ext, count, message) = sqlite.__aura_changes(conn_handle, tx_handle)
+    if status != 0:
+        return Result.Err(decode_error(status, code, ext, message))
+    return Result.Ok(count)
+
+
+public class Transaction:
+    """An active SQLite transaction.
+
+    Use in a `with` block (`with tx = try db.transaction():`) and call
+    `try tx.commit()` to keep changes. Leaving the block without committing,
+    including on `try` error propagation, rolls the transaction back
+    automatically."""
+    conn_handle: int64
+    tx_handle: int64
+
+    public def commit(mut self) -> Result[None, Error]:
+        """Commits the transaction."""
+        (status, code, ext, message) = sqlite.__aura_tx_commit(self.conn_handle, self.tx_handle)
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(None)
+
+    public def rollback(mut self) -> Result[None, Error]:
+        """Rolls the transaction back explicitly."""
+        (status, code, ext, message) = sqlite.__aura_tx_rollback(self.conn_handle, self.tx_handle)
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(None)
+
+    public def __exit__(mut self) -> None:
+        sqlite.__aura_tx_finish_drop(self.conn_handle, self.tx_handle)
+
+    def __drop__(mut self):
+        sqlite.__aura_tx_finish_drop(self.conn_handle, self.tx_handle)
+
+    public def is_active(self) -> bool:
+        """Whether the transaction is still open."""
+        return sqlite.__aura_tx_is_active(self.conn_handle, self.tx_handle)
+
+    public def execute(self, sql: str, params: list[Value]) -> Result[int64, Error]:
+        """Executes one SQL statement with positional parameters inside this transaction."""
+        return execute_for(self.conn_handle, self.tx_handle, sql, params)
+
+    public def execute_named(self, sql: str, params: dict[str, Value]) -> Result[int64, Error]:
+        """Executes one SQL statement with named parameters inside this transaction."""
+        return execute_named_for(self.conn_handle, self.tx_handle, sql, params)
+
+    public def execute_batch(self, sql: str) -> Result[None, Error]:
+        """Executes one or more semicolon-separated SQL statements inside this transaction."""
+        return execute_batch_for(self.conn_handle, self.tx_handle, sql)
+
+    public def prepare(self, sql: str) -> Result[Statement, Error]:
+        """Prepares one SQL statement while this transaction is active."""
+        return prepare_for(self.conn_handle, self.tx_handle, sql)
+
+    public def query(self, sql: str, params: list[Value]) -> Result[list[Row], Error]:
+        """Runs a query with positional parameters inside this transaction."""
+        with stmt = try self.prepare(sql):
+            return stmt.query(params)
+
+    public def query_named(self, sql: str, params: dict[str, Value]) -> Result[list[Row], Error]:
+        """Runs a query with named parameters inside this transaction."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_named(params)
+
+    public def query_row(self, sql: str, params: list[Value]) -> Result[Row | None, Error]:
+        """Runs a query with positional parameters and returns the first row or `None`."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_row(params)
+
+    public def query_row_named(
+        self, sql: str, params: dict[str, Value]
+    ) -> Result[Row | None, Error]:
+        """Runs a query with named parameters and returns the first row or `None`."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_row_named(params)
+
+    public def query_dicts(
+        self, sql: str, params: list[Value]
+    ) -> Result[list[dict[str, Value]], Error]:
+        """Runs a query with positional parameters and returns rows as dictionaries."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_dicts(params)
+
+    public def query_dicts_named(
+        self, sql: str, params: dict[str, Value]
+    ) -> Result[list[dict[str, Value]], Error]:
+        """Runs a query with named parameters and returns rows as dictionaries."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_dicts_named(params)
+
+    public def last_insert_rowid(self) -> Result[int64, Error]:
+        """The rowid of the most recent successful INSERT on this connection."""
+        return last_insert_rowid_for(self.conn_handle, self.tx_handle)
+
+    public def changes(self) -> Result[int64, Error]:
+        """The number of rows changed by the most recent DML statement."""
+        return changes_for(self.conn_handle, self.tx_handle)
+
+
+public class Connection:
+    """A connection to a SQLite database. Open one with `sqlite.open`,
+    `sqlite.open_read_only`, or `sqlite.open_memory`."""
+    handle: int64
+
+    public def close(mut self) -> None:
+        """Closes the database connection and finalizes any remaining statements."""
+        sqlite.__aura_close(self.handle)
+
+    def __drop__(mut self):
+        sqlite.__aura_close(self.handle)
+
+    public def is_closed(self) -> bool:
+        """Whether this connection has been closed."""
+        return sqlite.__aura_is_closed(self.handle)
+
+    public def busy_timeout(self, timeout: Duration) -> Result[None, Error]:
+        """Sets how long SQLite waits on a locked database before returning `Error.Busy`."""
+        (status, code, ext, message) = sqlite.__aura_busy_timeout(self.handle, timeout)
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(None)
+
+    public def last_insert_rowid(self) -> Result[int64, Error]:
+        """The rowid of the most recent successful INSERT on this connection."""
+        return last_insert_rowid_for(self.handle, 0)
+
+    public def changes(self) -> Result[int64, Error]:
+        """The number of rows changed by the most recent DML statement."""
+        return changes_for(self.handle, 0)
+
+    public def in_transaction(self) -> Result[bool, Error]:
+        """Whether this connection is currently inside a transaction."""
+        (status, code, ext, active, message) = sqlite.__aura_in_transaction(self.handle)
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(active != 0)
+
+    public def execute(self, sql: str, params: list[Value]) -> Result[int64, Error]:
+        """Executes one SQL statement with positional parameters and returns rows changed."""
+        return execute_for(self.handle, 0, sql, params)
+
+    public def execute_named(self, sql: str, params: dict[str, Value]) -> Result[int64, Error]:
+        """Executes one SQL statement with named parameters and returns rows changed."""
+        return execute_named_for(self.handle, 0, sql, params)
+
+    public def execute_batch(self, sql: str) -> Result[None, Error]:
+        """Executes one or more semicolon-separated SQL statements."""
+        return execute_batch_for(self.handle, 0, sql)
+
+    public def prepare(self, sql: str) -> Result[Statement, Error]:
+        """Prepares one SQL statement for repeated execution or row-by-row streaming."""
+        return prepare_for(self.handle, 0, sql)
+
+    public def query(self, sql: str, params: list[Value]) -> Result[list[Row], Error]:
+        """Executes a query with positional parameters and returns all rows."""
+        with stmt = try self.prepare(sql):
+            return stmt.query(params)
+
+    public def query_named(self, sql: str, params: dict[str, Value]) -> Result[list[Row], Error]:
+        """Executes a query with named parameters and returns all rows."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_named(params)
+
+    public def query_row(self, sql: str, params: list[Value]) -> Result[Row | None, Error]:
+        """Executes a query with positional parameters and returns the first row or `None`."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_row(params)
+
+    public def query_row_named(
+        self, sql: str, params: dict[str, Value]
+    ) -> Result[Row | None, Error]:
+        """Executes a query with named parameters and returns the first row or `None`."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_row_named(params)
+
+    public def query_dicts(
+        self, sql: str, params: list[Value]
+    ) -> Result[list[dict[str, Value]], Error]:
+        """Executes a query with positional parameters and returns rows as dictionaries."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_dicts(params)
+
+    public def query_dicts_named(
+        self, sql: str, params: dict[str, Value]
+    ) -> Result[list[dict[str, Value]], Error]:
+        """Executes a query with named parameters and returns rows as dictionaries."""
+        with stmt = try self.prepare(sql):
+            return stmt.query_dicts_named(params)
+
+    public def transaction(self) -> Result[Transaction, Error]:
+        """Starts a deferred transaction (`BEGIN DEFERRED`)."""
+        (status, code, ext, tx_handle, message) = sqlite.__aura_tx_begin(self.handle, 0)
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(Transaction(conn_handle=self.handle, tx_handle=tx_handle))
+
+    public def transaction_immediate(self) -> Result[Transaction, Error]:
+        """Starts an immediate write transaction (`BEGIN IMMEDIATE`)."""
+        (status, code, ext, tx_handle, message) = sqlite.__aura_tx_begin(self.handle, 1)
+        if status != 0:
+            return Result.Err(decode_error(status, code, ext, message))
+        return Result.Ok(Transaction(conn_handle=self.handle, tx_handle=tx_handle))
+
+
+public def open(path: str) -> Result[Connection, Error]:
+    """Opens a SQLite database file for reading and writing, creating it if missing."""
+    (status, code, ext, handle, message) = sqlite.__aura_open(path, 0)
+    if status != 0:
+        return Result.Err(decode_error(status, code, ext, message))
+    return Result.Ok(Connection(handle=handle))
+
+
+public def open_read_only(path: str) -> Result[Connection, Error]:
+    """Opens an existing SQLite database file in read-only mode."""
+    (status, code, ext, handle, message) = sqlite.__aura_open(path, 1)
+    if status != 0:
+        return Result.Err(decode_error(status, code, ext, message))
+    return Result.Ok(Connection(handle=handle))
+
+
+public def open_memory() -> Result[Connection, Error]:
+    """Opens a private in-memory SQLite database."""
+    (status, code, ext, handle, message) = sqlite.__aura_open("", 2)
+    if status != 0:
+        return Result.Err(decode_error(status, code, ext, message))
+    return Result.Ok(Connection(handle=handle))
+
+
+public def version() -> str:
+    """The version string of the bundled SQLite library."""
+    return sqlite.__aura_version(0)

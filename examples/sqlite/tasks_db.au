@@ -1,0 +1,142 @@
+import sqlite
+import sys
+
+
+def open_database() -> Result[sqlite.Connection, sqlite.Error]:
+    args = sys.args()
+    if args.len() > 0:
+        return sqlite.open(args[0])
+    return sqlite.open_memory()
+
+
+def insert_conflicting_batch(db: sqlite.Connection) -> Result[None, sqlite.Error]:
+    with tx = try db.transaction():
+        _ = try tx.execute(
+            "INSERT INTO tasks (title, priority, hours) VALUES (?, ?, ?)",
+            [
+                sqlite.Value.Text("rolled back task"),
+                sqlite.Value.Int(5),
+                sqlite.Value.Float(1.0),
+            ],
+        )
+        # Violates the UNIQUE constraint on `title`. `try` exits the `with`
+        # block early and rolls back the entire transaction automatically.
+        _ = try tx.execute(
+            "INSERT INTO tasks (title, priority, hours) VALUES (?, ?, ?)",
+            [
+                sqlite.Value.Text("design schema"),
+                sqlite.Value.Int(1),
+                sqlite.Value.Float(0.5),
+            ],
+        )
+        try tx.commit()
+    return Result.Ok(None)
+
+
+def run_tasks() -> Result[None, sqlite.Error]:
+    with db = try open_database():
+        try db.busy_timeout(1s)
+        try db.execute_batch(
+            """
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL UNIQUE,
+                priority INTEGER NOT NULL,
+                hours REAL,
+                note BLOB,
+                done INTEGER NOT NULL DEFAULT 0
+            );
+            """
+        )
+
+        with insert = try db.prepare(
+            "INSERT INTO tasks (title, priority, hours, note) VALUES (?, ?, ?, ?)"
+        ):
+            _ = try insert.execute([
+                sqlite.Value.Text("design schema"),
+                sqlite.Value.Int(1),
+                sqlite.Value.Float(1.5),
+                sqlite.Value.Blob(b"v1"),
+            ])
+            _ = try insert.execute([
+                sqlite.Value.Text("write tests"),
+                sqlite.Value.Int(2),
+                sqlite.Value.Null,
+                sqlite.Value.Null,
+            ])
+
+        _ = try db.execute_named(
+            "INSERT INTO tasks (title, priority, hours) VALUES (:title, @priority, $hours)",
+            {
+                ":title": sqlite.Value.Text("ship release"),
+                "@priority": sqlite.Value.Int(3),
+                "$hours": sqlite.Value.Float(2.25),
+            },
+        )
+
+        with tx = try db.transaction():
+            _ = try tx.execute_named(
+                "UPDATE tasks SET done = :done WHERE title = :title",
+                {
+                    ":done": sqlite.Value.Int(1),
+                    ":title": sqlite.Value.Text("design schema"),
+                },
+            )
+            try tx.commit()
+
+        match insert_conflicting_batch(db):
+            case Result.Ok(_):
+                print("unexpected commit")
+            case Result.Err(sqlite.Error.Constraint(code, _, _)):
+                print(f"rolled back on constraint code {code}")
+            case Result.Err(other):
+                print(f"unexpected error: {other}")
+
+        mut summary: list[(int64, str, int64)] = []
+        with select = try db.prepare(
+            "SELECT id, title, priority, hours, note, done FROM tasks ORDER BY id"
+        ):
+            while true:
+                match own try select.next_row():
+                    case sqlite.Row as row:
+                        task_id = try row.get_int(0)
+                        title = try row.get_str(1)
+                        priority = try row.get_int(2)
+                        hours = try row.get_float_opt(3)
+                        note = try row.get_bytes_opt(4)
+                        done = try row.get_int_by_name("done")
+                        summary.append((task_id, title.clone(), done))
+                        mut hours_label = "none"
+                        if hours is not None:
+                            hours_label = str(hours)
+                        mut note_len = 0
+                        if note is not None:
+                            note_len = note.len()
+                        print(f"task {task_id}: {title} (p{priority}, hours={hours_label}, note_bytes={note_len}, done={done})")
+                    case None:
+                        break
+
+        for (task_id, title, done) in summary:
+            print(f"tuple: ({task_id}, {title}, {done})")
+
+        records = try db.query_dicts(
+            "SELECT title, done FROM tasks WHERE done = ? ORDER BY id",
+            [sqlite.Value.Int(1)],
+        )
+        for record in records:
+            match record["title"]:
+                case sqlite.Value.Text(title):
+                    print(f"done dict: {title}")
+                case _:
+                    pass
+
+    return Result.Ok(None)
+
+
+def main():
+    match run_tasks():
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(f"sqlite error: {error}")
