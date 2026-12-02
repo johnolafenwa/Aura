@@ -1,5 +1,7 @@
 # Benchmark Runner Design Checkpoint
 
+2026-12-02
+
 ## API
 
 `aura bench [--cfg name[=value]] [-k <substring>] [--json] [--save <name>] [--compare <name>]

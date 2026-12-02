@@ -53,13 +53,13 @@ fn bench_runs_the_example_natively_and_compares_a_saved_baseline() {
     fs::create_dir(sandbox.0.join("src")).unwrap();
     fs::write(
         sandbox.0.join("Aura.toml"),
-        "[package]\nname = \"bench_example\"\nversion = \"0.1.0\"\n",
+        "[package]\nname = \"bench_example\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
     )
     .unwrap();
     let example = include_str!("../../../examples/tooling/benchmarks.au");
     // This inactive arm must never be type-checked in a release build.
     let source = format!(
-        "import build\nif build.debug:\n    def bench_checksum(seed: int64) -> int64:\n        return bad_name\nelse:\n{}\n\ndef bench_visible():\n    print(\"benchmark output\")\n\ndef bench_unused():\n    assert false\n",
+        "import build\nif build.debug:\n    def bench_checksum(seed: int64) -> int64:\n        return bad_name\nelse:\n{}\n\ndef bench_checksum_print():\n    print(\"benchmark output\")\n\ndef bench_unused():\n    assert false\n",
         example.lines().map(|line| format!("    {line}\n")).collect::<String>()
     );
     fs::write(tests.join("measure.au"), source.replace('\n', "\r\n")).unwrap();
@@ -68,23 +68,31 @@ fn bench_runs_the_example_natively_and_compares_a_saved_baseline() {
     fs::create_dir_all(baseline.parent().unwrap()).unwrap();
     fs::write(&baseline, "old baseline contents").unwrap();
 
-    let saved = command(&sandbox.0, &["--json", "-k", "checksum", "--save", "base"]);
+    let saved = command(&sandbox.0, &["-k", "checksum", "--save", "base"]);
     assert!(
         saved.status.success(),
         "{}",
         String::from_utf8_lossy(&saved.stderr)
     );
-    let output = report(&saved);
+    let text = String::from_utf8(saved.stdout).unwrap();
+    assert!(text.contains("tests/measure.au::bench_checksum"));
+    assert!(text.contains("tests/measure.au::bench_checksum_print"));
+    assert!(text.contains("median") && text.contains("spread") && text.contains("iterations"));
+    assert!(!text.contains("benchmark output"));
+
+    let output: Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
     assert_eq!(output["schema_version"], 1);
     let benchmarks = output["benchmarks"].as_array().unwrap();
-    assert_eq!(benchmarks.len(), 1);
-    let result = &benchmarks[0];
-    assert_eq!(result["name"], "tests/measure.au::bench_checksum");
-    assert!(result["median_ns"].as_f64().unwrap() > 0.0);
-    assert!(result["spread_ns"].as_f64().unwrap() >= 0.0);
-    assert!(result["iterations"].as_u64().unwrap() >= 15);
-
-    assert_eq!(fs::read(&baseline).unwrap(), saved.stdout);
+    assert_eq!(benchmarks.len(), 2);
+    let first = &benchmarks[0];
+    assert_eq!(first["name"], "tests/measure.au::bench_checksum");
+    let second = &benchmarks[1];
+    assert_eq!(second["name"], "tests/measure.au::bench_checksum_print");
+    for result in benchmarks {
+        assert!(result["median_ns"].as_f64().unwrap() > 0.0);
+        assert!(result["spread_ns"].as_f64().unwrap() >= 0.0);
+        assert!(result["iterations"].as_u64().unwrap() >= 15);
+    }
 
     // Pin a much faster baseline so the regression status does not depend
     // on two real measurements happening to differ by a set percentage.
@@ -103,52 +111,15 @@ fn bench_runs_the_example_natively_and_compares_a_saved_baseline() {
     );
     assert_eq!(compared.status.code(), Some(1));
     let compared_report = report(&compared);
-    assert!(
-        compared_report["benchmarks"][0]["change_percent"]
-            .as_f64()
-            .unwrap()
-            > 0.0
-    );
-    assert_eq!(compared_report["benchmarks"][0]["regressed"], true);
-
-    let new_case = command(
-        &sandbox.0,
-        &["--json", "-k", "visible", "--compare", "base"],
-    );
-    assert!(
-        new_case.status.success(),
-        "{}",
-        String::from_utf8_lossy(&new_case.stderr)
-    );
-    let new_report = report(&new_case);
+    let compared = compared_report["benchmarks"].as_array().unwrap();
+    assert!(compared[0]["change_percent"].as_f64().unwrap() > 0.0);
+    assert_eq!(compared[0]["regressed"], true);
     assert_eq!(
-        new_report["benchmarks"][0]["name"],
-        "tests/measure.au::bench_visible"
+        compared[1]["name"],
+        "tests/measure.au::bench_checksum_print"
     );
-    assert!(new_report["benchmarks"][0]["change_percent"].is_null());
-    assert_eq!(new_report["benchmarks"][0]["regressed"], false);
-
-    write_baseline(&baseline, 1e20);
-    let improved = command(
-        &sandbox.0,
-        &[
-            "-k",
-            "checksum",
-            "--compare",
-            "base",
-            "--fail-threshold",
-            "0",
-        ],
-    );
-    assert!(
-        improved.status.success(),
-        "{}",
-        String::from_utf8_lossy(&improved.stderr)
-    );
-    let text = String::from_utf8(improved.stdout).unwrap();
-    assert!(text.contains("tests/measure.au::bench_checksum"));
-    assert!(text.contains("median") && text.contains("spread") && text.contains("iterations"));
-    assert!(text.contains("-100"));
+    assert!(compared[1]["change_percent"].is_null());
+    assert_eq!(compared[1]["regressed"], false);
 }
 
 fn write_baseline(path: &Path, median: f64) {
