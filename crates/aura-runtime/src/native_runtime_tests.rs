@@ -14525,6 +14525,24 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
                 let mut word = 0_i64;
                 unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut word) };
             }
+            // An indexed dict reads its `int64` values without the runtime
+            // boundary, and leaves every other value to the general path.
+            "lookup-word-overflow-indexed" | "lookup-word-type-indexed" => {
+                let map = super::aura_direct_map_empty();
+                for key in 2..20 {
+                    super::aura_direct_map_set_in_place(map, int_value(key), int_value(key));
+                }
+                let value = if case == "lookup-word-type-indexed" {
+                    bool_value(true)
+                } else {
+                    boxed_value(Value::Int(IntegerValue::from_literal(
+                        (i64::MAX as u128) + 1,
+                    )))
+                };
+                super::aura_direct_map_set_in_place(map, int_value(1), value);
+                let mut word = 0_i64;
+                unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut word) };
+            }
             "unbox-u64-negative" => {
                 super::aura_direct_unbox_u64(int_value(-1));
             }
@@ -15651,6 +15669,14 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         ),
         (
             "lookup-word-type",
+            "direct backend expected `int64`, found `bool`",
+        ),
+        (
+            "lookup-word-overflow-indexed",
+            "integer value `9223372036854775808` does not fit in `int64`",
+        ),
+        (
+            "lookup-word-type-indexed",
             "direct backend expected `int64`, found `bool`",
         ),
         (
@@ -29903,6 +29929,95 @@ fn direct_lookup_word_gets_write_the_found_int64() {
     for value in [names, codes] {
         unsafe { release_value(value) };
     }
+}
+
+#[test]
+fn indexed_int64_words_agree_with_boxed_lookups_whether_confined_or_shared() {
+    // Twenty keys index the entries, so a confined dict takes the read
+    // without the runtime boundary and a shared one the general path.
+    let maps: Vec<_> = [false, true]
+        .into_iter()
+        .map(|shared| {
+            let map = super::aura_direct_map_empty();
+            for key in -10_i64..10 {
+                super::aura_direct_map_insert_in_place(map, int_value(key * 3), int_value(key * 7));
+            }
+            super::aura_direct_map_insert_in_place(map, int_value(1000), int_value(i64::MIN));
+            if shared {
+                unsafe { super::share_direct_value(map) };
+            }
+            map
+        })
+        .collect();
+    for &map in &maps {
+        for key in [-30_i64, -3, 0, 27, 1000, 1, 31, i64::MIN, i64::MAX] {
+            let expected = match key {
+                1000 => Some(i64::MIN),
+                key if key % 3 == 0 && (-30..30).contains(&key) => Some(key / 3 * 7),
+                _ => None,
+            };
+            let mut word = 77_i64;
+            assert_eq!(
+                unsafe { super::aura_direct_map_get_int64_word(map, key, &mut word) },
+                i64::from(expected.is_some()),
+                "key {key}"
+            );
+            assert_eq!(word, expected.unwrap_or(0), "key {key}");
+            let boxed_key = int_value(key);
+            word = 77;
+            assert_eq!(
+                unsafe { super::aura_direct_map_get_word(map, boxed_key, &mut word) },
+                i64::from(expected.is_some())
+            );
+            assert_eq!(word, expected.unwrap_or(0));
+            unsafe { release_value(boxed_key) };
+        }
+    }
+    for map in maps {
+        unsafe { release_value(map) };
+    }
+}
+
+#[test]
+fn an_int64_key_inserted_after_its_lookup_missed_is_found_by_every_path() {
+    // The insert takes the hash its missed lookup computed. A miss of
+    // another key in between must not lend its hash to this one.
+    let map = super::aura_direct_map_empty();
+    for key in 0_i64..12 {
+        super::aura_direct_map_insert_in_place(map, int_value(key), int_value(key));
+    }
+    for key in 100_i64..400 {
+        let mut word = 0_i64;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, key, &mut word) },
+            0
+        );
+        if key % 3 == 0 {
+            assert_eq!(
+                unsafe { super::aura_direct_map_get_int64_word(map, -key, &mut word) },
+                0
+            );
+        }
+        super::aura_direct_map_set_index_int64_pair(map, key, key * 2);
+    }
+    for key in (0_i64..12).chain(100..400) {
+        let expected = if key < 12 { key } else { key * 2 };
+        let mut word = 0_i64;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, key, &mut word) },
+            1
+        );
+        assert_eq!(word, expected);
+        let boxed_key = int_value(key);
+        word = 0;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_word(map, boxed_key, &mut word) },
+            1
+        );
+        assert_eq!(word, expected);
+        unsafe { release_value(boxed_key) };
+    }
+    unsafe { release_value(map) };
 }
 
 #[test]

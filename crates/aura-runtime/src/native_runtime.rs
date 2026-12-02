@@ -16395,12 +16395,50 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_int64_word(
     key: i64,
     out: *mut i64,
 ) -> i64 {
+    // SAFETY: the caller's contract.
+    if let Some((found, word)) = unsafe { confined_indexed_map_word_of_i64(map, key) } {
+        // SAFETY: the caller's contract.
+        unsafe { out.write(word) };
+        return found;
+    }
     task_runtime_boundary(|| {
         // SAFETY: the caller's contract.
         with_map(map, |map| unsafe {
             map_lookup_word(map.entries.value_of_i64(key), out)
         })
     })
+}
+
+/// The two words of [`map_lookup_word`] for a lookup in a confined `dict`
+/// whose entries are indexed, when the key is missing or its value is an
+/// `int64`, or `None` for every other case, which takes the general path.
+/// Nothing here can fail, take a lock, or drop a value, so it needs no
+/// runtime boundary: the box is checked for null and for a lock as
+/// [`with_unlisted_value`] checks them, and the lookup only reads.
+///
+/// # Safety
+///
+/// `map` is null or a live box.
+#[inline(always)]
+unsafe fn confined_indexed_map_word_of_i64(map: *mut OpaqueValue, key: i64) -> Option<(i64, i64)> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { map.as_ref() }?;
+    if header.shared_lock().is_some() {
+        return None;
+    }
+    // SAFETY: a confined value is read only on this thread, and no access
+    // to it is in progress while generated code calls the runtime.
+    let Value::Map(map) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    match map.entries.indexed_value_of_i64(key)? {
+        None => Some((0, 0)),
+        Some(Value::Int(integer)) => integer
+            .as_i128()
+            .and_then(|wide| i64::try_from(wide).ok())
+            .map(|word| (1, word)),
+        Some(_) => None,
+    }
 }
 
 /// Turns an owned `Lookup` into the found value's own box, or null for
