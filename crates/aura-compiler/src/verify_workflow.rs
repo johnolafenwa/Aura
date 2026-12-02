@@ -223,6 +223,8 @@ pub struct Totals {
     pub errors: usize,
     pub functions: usize,
     pub cached: usize,
+    /// Checks the built-in proof engine proved without the solver.
+    pub engine_proved: usize,
     pub checks: usize,
     pub proved: usize,
     pub failed: usize,
@@ -247,6 +249,7 @@ impl PackageReport {
         for report in self.reports() {
             totals.functions += report.functions;
             totals.cached += report.cached;
+            totals.engine_proved += report.engine_proved;
             totals.checks += report.obligations.len();
             totals.proved += report.proved();
             totals.failed += report.failed();

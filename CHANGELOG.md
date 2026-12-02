@@ -7,6 +7,16 @@ in this file.
 
 ## Unreleased
 
+- `aura verify` has a built-in proof engine (the new `aura-proof` crate):
+  linear integer arithmetic, equalities and array reads after writes are
+  proved inside the compiler, in milliseconds and with the same answer on
+  every machine, before the solver is asked. On the repository's fixtures
+  it proves 88% of the checks Z3 proves with no solver call. It only
+  proves: other checks, and every counterexample, still come from the
+  solver. `--engine off` turns it off, and `--engine check` asks the
+  solver about every check it proves and reports a disagreement as
+  `AU5123`. The JSON report counts `engine_proved`.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.
