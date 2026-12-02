@@ -2949,7 +2949,7 @@ fn retarget(terminator: &mut Terminator, from: &str, to: &str) {
 }
 
 /// Applies `relabel` to every label `terminator` names.
-fn relabel(terminator: &mut Terminator, mut relabel: impl FnMut(&mut String)) {
+pub(crate) fn relabel(terminator: &mut Terminator, mut relabel: impl FnMut(&mut String)) {
     match terminator {
         Terminator::Goto(label) => relabel(label),
         Terminator::Branch {

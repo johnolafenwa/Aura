@@ -123,8 +123,12 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
         | crate::mir::BoundaryError::Checks(error) => error,
     })?;
     frozen::omit_initializers(&mut module);
+    peeled_loops::peel_short_loops(&mut module);
     Ok(module)
 }
+
+#[path = "native_codegen_peeled_loops.rs"]
+mod peeled_loops;
 
 #[path = "native_codegen_typed_memory.rs"]
 mod typed_memory;
