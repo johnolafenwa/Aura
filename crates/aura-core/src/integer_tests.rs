@@ -949,3 +949,26 @@ fn remainders_keep_the_sign_of_the_left_operand_and_equal_values_hash_alike() {
     // Both wide forms keep their payload at one offset, which native code reads.
     assert!(IntegerValue::wide_payload_offset().is_some());
 }
+
+#[test]
+fn an_int64_built_directly_equals_the_checked_typed_constructor() {
+    for value in [
+        i64::MIN,
+        i64::MIN + 1,
+        -4096,
+        -1,
+        0,
+        1,
+        255,
+        4096,
+        i64::MAX - 1,
+        i64::MAX,
+    ] {
+        let checked = IntegerValue::from_typed_signed(i128::from(value), IntegerKind::Int64)
+            .expect("every i64 fits int64");
+        let direct = IntegerValue::from_i64(value);
+        assert_eq!(direct, checked, "{value}");
+        assert_eq!(direct.representation(), checked.representation(), "{value}");
+        assert_eq!(direct.runtime_kind(), Some(IntegerKind::Int64), "{value}");
+    }
+}

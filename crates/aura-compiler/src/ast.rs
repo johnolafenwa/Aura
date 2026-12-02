@@ -368,6 +368,11 @@ pub struct FunctionDecl {
     /// to bottom.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decorators: Vec<Decorator>,
+    /// `@verified` or `@trusted("reason")`: what the function promises
+    /// about its proof status (ADR-0221). The marker is not a decorator
+    /// call and is kept out of [`FunctionDecl::decorators`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof: Option<ProofMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<Box<crate::machine_attributes::MachineAttributes>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -669,6 +674,33 @@ impl Expr {
     }
 }
 
+/// A proof status marker written above a function or method (ADR-0221).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum ProofMarker {
+    /// `@verified`: every check of the function must be proved.
+    Verified { span: Span },
+    /// `@trusted("reason")`: the body is not proved, and callers rely on
+    /// its contract, which is checked at run time.
+    Trusted { reason: String, span: Span },
+}
+
+impl ProofMarker {
+    pub fn span(&self) -> Span {
+        match self {
+            ProofMarker::Verified { span } | ProofMarker::Trusted { span, .. } => *span,
+        }
+    }
+
+    pub fn is_trusted(&self) -> bool {
+        matches!(self, ProofMarker::Trusted { .. })
+    }
+}
+
+/// The text of the statement a `todo` stub body lowers to. A run that
+/// reaches it stops with this message, and the verifier reports the
+/// function as runtime-checked rather than proving anything past it.
+pub const TODO_MESSAGE: &str = "`todo`: this body is not written yet";
+
 /// One `@expression` line above a module-level function.
 #[derive(Clone, Debug, Serialize)]
 pub struct Decorator {
@@ -889,6 +921,10 @@ pub struct AssertStmt {
     /// is checked as that clause.
     #[serde(skip)]
     pub clause: Option<Box<ContractClause>>,
+    /// Whether this check is a `todo` stub: `assert False` with
+    /// [`TODO_MESSAGE`], which ends every path through it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub todo: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

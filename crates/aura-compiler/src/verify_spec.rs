@@ -1841,6 +1841,9 @@ impl<'a> Exec<'a> {
         else {
             return None;
         };
+        if super::exec::is_todo(*kind, message.as_ref()) {
+            return None;
+        }
         let obligation = match kind {
             crate::mir::AssertKind::Assert => ObligationKind::Assert,
             crate::mir::AssertKind::Ensures => ObligationKind::Ensures,

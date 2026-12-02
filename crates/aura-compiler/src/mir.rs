@@ -15471,6 +15471,7 @@ impl<'a> Lowerer<'a> {
             }),
             span: condition.span,
             clause: None,
+            todo: false,
         };
         let assert_kind = match kind {
             crate::ast::ContractKind::Requires => AssertKind::Requires,

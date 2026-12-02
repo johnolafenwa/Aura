@@ -1294,3 +1294,52 @@ fn only_an_unshared_scalar_list_with_modest_room_empties_in_place() {
     assert!(texts.empty_unshared_scalars(64).is_none());
     assert_eq!(texts.len(), 1);
 }
+
+#[test]
+fn clearing_an_unshared_list_of_values_keeps_modest_room_and_nothing_else() {
+    let words = |count: usize| {
+        ListElements::from(
+            (0..count)
+                .map(|index| Value::string(format!("word {index}")))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let room = |list: &mut ListElements| match list {
+        ListElements::Values(values) => values.unshared_mut().map(|values| values.capacity()),
+        _ => None,
+    };
+    // A list a loop empties and fills again keeps its room.
+    let mut line = words(3);
+    let before = room(&mut line).expect("an unshared list of values");
+    assert!(before >= 3);
+    line.clear();
+    assert_eq!(line.len(), 0);
+    assert_eq!(room(&mut line), Some(before));
+    line.push(Value::string("again"));
+    assert_eq!(
+        line.get(0).map(Cow::into_owned),
+        Some(Value::string("again"))
+    );
+    assert_eq!(room(&mut line), Some(before));
+    // Storage another list shares stays with it.
+    let mut first = words(2);
+    let second = first.clone();
+    first.clear();
+    assert_eq!(first.len(), 0);
+    assert_eq!(second.len(), 2);
+    assert_eq!(
+        second.get(1).map(Cow::into_owned),
+        Some(Value::string("word 1"))
+    );
+    // A big list lets its storage go.
+    let mut big = words(2000);
+    big.clear();
+    assert_eq!(big.len(), 0);
+    assert_eq!(room(&mut big), Some(0));
+    // A list of scalars ends empty as before.
+    let mut numbers = ListElements::from(vec![int(1), int(2)]);
+    numbers.clear();
+    assert_eq!(numbers.len(), 0);
+    numbers.push(int(3));
+    assert_eq!(numbers.get(0).map(Cow::into_owned), Some(int(3)));
+}

@@ -1067,7 +1067,7 @@ fn an_irreducible_body_is_reported_unsupported() {
         block("b", Terminator::Goto("a".to_string())),
     ];
     let report = verify_module(&program, &module, &Options::default()).expect("runs");
-    assert_eq!(open_checks(&report), ["1 assert unsupported"]);
+    assert_eq!(open_checks(&report), ["1 function body unsupported"]);
 }
 
 #[cfg(unix)]

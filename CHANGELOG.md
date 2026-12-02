@@ -7,6 +7,18 @@ in this file.
 
 ## Unreleased
 
+- Every function now has a proof status: proved, runtime-checked, trusted, or
+  failed. `aura verify` prints the counts after each summary, and
+  `aura verify --report` prints each function's status and the proved share.
+  The JSON report gains `function_statuses`, `status_counts` and `todo`.
+- `@verified` above a function or method requires every check to be proved,
+  and replaces `aura verify --must-verify`, which is removed.
+- `@trusted("reason")` marks a function whose body is not proved. Callers are
+  verified against its contract, which stays a runtime check.
+- `todo` alone on a line is a stub body: the function checks against its
+  contract, a run that reaches it stops, and `aura verify` reports `AU5150`.
+- New diagnostics: `AU2150` (invalid proof status marker) and `AU5150`
+  (`todo` stub).
 - Added the `tz` module for named IANA time zones (`tz.get`, `tz.local`, `tz.utc`, `tz.available`, `tz.TimeZone`, `tz.ZonedDateTime`, `tz.Disambiguation`, `tz.Error`) with explicit DST gap/fold disambiguation, `%Z` formatting and parsing, RFC 9557 strings, system zoneinfo lookup with bundled pure-Rust fallback, and zero binary size overhead for programs that do not import `tz`.
 - Extended the `fs` module with `fs.truncate`, `fs.metadata`, `fs.symlink_metadata`, `fs.permissions`, `fs.set_permissions`, `fs.create_dir_all`, `fs.remove_dir`, `fs.remove_dir_all`, `fs.copy_file`, `fs.copy_dir`, `fs.walk`, `fs.mmap_read` / `fs.Mmap`, `fs.mmap_write` / `fs.MmapMut`, and `fs.watch` / `fs.Watcher`.
 - `image`: added pure Rust decoding for GIF (including composited animated GIF

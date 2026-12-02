@@ -837,6 +837,7 @@ fn invariant_check(clause: crate::ast::ContractClause) -> Stmt {
         message: None,
         span: clause.condition.span,
         clause: Some(Box::new(clause)),
+        todo: false,
     })
 }
 
