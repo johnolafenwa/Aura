@@ -291,9 +291,21 @@ impl IntegerValue {
             .expect("every i32 value fits the int32 runtime kind")
     }
 
+    /// [`Self::from_typed_signed`] of `value` as an `int64`, built directly:
+    /// every `i64` fits that kind, so there is no bound to check, and a
+    /// runtime that stores many integers builds each one inline.
+    #[inline]
     pub fn from_i64(value: i64) -> Self {
-        Self::from_typed_signed(value as i128, IntegerKind::Int64)
-            .expect("every i64 value fits the int64 runtime kind")
+        let wide = i128::from(value);
+        let representation = if wide >= 0 {
+            IntegerRepresentation::Unsigned(wide as u128)
+        } else {
+            IntegerRepresentation::Signed(wide)
+        };
+        Self {
+            representation,
+            runtime_kind: Some(IntegerKind::Int64),
+        }
     }
 
     pub fn from_u64(value: u64) -> Self {
