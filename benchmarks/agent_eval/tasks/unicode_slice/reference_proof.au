@@ -1,0 +1,13 @@
+def checked_slice(text: str, start: int64, end: int64) -> str:
+    requires 0 <= start and start <= end and end <= len(text)
+    ensures len(result) == end - start
+    return text[start:end]
+
+
+def unicode_slice(text: str, start: int64, end: int64) -> str:
+    ensures len(result) <= len(text)
+    ensures (0 <= start and start <= end and end <= len(text)) or result == ""
+    ensures not (0 <= start and start <= end and end <= len(text)) or len(result) == end - start
+    if start < 0 or end < start or end > len(text):
+        return ""
+    return checked_slice(text, start, end)

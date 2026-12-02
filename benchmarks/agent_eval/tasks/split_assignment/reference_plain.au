@@ -1,0 +1,8 @@
+def split_assignment(text: str) -> list[str]:
+    parts = text.split_once("=")
+    if parts is None:
+        return []
+    left, right = parts
+    if left == "":
+        return []
+    return [left, right]

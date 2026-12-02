@@ -1,0 +1,7 @@
+def prefix_sums(values: list[int64]) -> list[int64]:
+    mut total = 0
+    mut out: list[int64] = []
+    for i in range(len(values)):
+        total += values[i]
+        out.append(total)
+    return out

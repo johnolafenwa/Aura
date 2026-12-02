@@ -1,0 +1,19 @@
+def lru_touch(entries: list[int64], key: int64, capacity: int64) -> list[int64]:
+    requires 0 <= capacity and capacity <= 64
+    requires len(entries) <= capacity
+    ensures len(result) <= capacity
+    ensures capacity == 0 or (len(result) > 0 and result[0] == key)
+    ensures forall(i in range(1, len(result)), result[i] != key and result[i] in entries)
+    if capacity == 0:
+        return []
+    mut out: list[int64] = [key]
+    for i in range(len(entries)):
+        invariant 1 <= len(out) and len(out) <= capacity
+        invariant out[0] == key
+        invariant forall(j in range(1, len(out)), out[j] != key and out[j] in entries)
+        if len(out) == capacity:
+            return out
+        item = entries[i]
+        if item != key:
+            out.append(item)
+    return out

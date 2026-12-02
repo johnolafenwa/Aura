@@ -1,0 +1,11 @@
+def ring_offset(head: int64, distance: int64, capacity: int64) -> int64:
+    requires capacity > 0
+    requires 0 <= head and head < capacity
+    requires 0 <= distance and distance < capacity
+    ensures 0 <= result and result < capacity
+    ensures distance >= capacity - head or result == head + distance
+    ensures distance < capacity - head or result == distance - (capacity - head)
+    remaining = capacity - head
+    if distance >= remaining:
+        return distance - remaining
+    return head + distance

@@ -1,0 +1,6 @@
+def matrix_product(left: list[int64], right: list[int64]) -> list[int64]:
+    row0col0 = left[0] * right[0] + left[1] * right[2]
+    row0col1 = left[0] * right[1] + left[1] * right[3]
+    row1col0 = left[2] * right[0] + left[3] * right[2]
+    row1col1 = left[2] * right[1] + left[3] * right[3]
+    return [row0col0, row0col1, row1col0, row1col1]

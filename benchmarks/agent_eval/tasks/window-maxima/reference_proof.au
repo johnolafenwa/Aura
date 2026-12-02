@@ -1,0 +1,28 @@
+def maximum_window(values: list[int64], start: int64, width: int64) -> int64:
+    requires len(values) <= 64
+    requires 0 <= start and 1 <= width and width <= len(values) - start
+    ensures forall(i in range(width), values[start + i] <= result)
+    ensures exists(i in range(width), values[start + i] == result)
+    mut largest = values[start]
+    mut offset = 1
+    while offset < width:
+        invariant 1 <= offset and offset <= width
+        invariant forall(i in range(offset), values[start + i] <= largest)
+        invariant exists(i in range(offset), values[start + i] == largest)
+        largest = max(largest, values[start + offset])
+        offset += 1
+    return largest
+
+
+def window_maxima(values: list[int64], width: int64) -> list[int64]:
+    requires len(values) <= 64
+    ensures width > 0 or len(result) == 0
+    ensures width <= len(values) or len(result) == 0
+    ensures width <= 0 or width > len(values) or len(result) == len(values) - width + 1
+    if width <= 0 or width > len(values):
+        return []
+    mut out: list[int64] = []
+    for i in range(len(values) - width + 1):
+        invariant len(out) == i
+        out.append(maximum_window(values, i, width))
+    return out

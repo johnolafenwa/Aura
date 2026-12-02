@@ -1,0 +1,9 @@
+{
+  "command": ["claude", "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", "Bash(aura *)"],
+  "prompt_stdin": true,
+  "metrics": {
+    "format": "json",
+    "turns": "num_turns",
+    "tokens": ["usage.input_tokens", "usage.output_tokens", "usage.cache_creation_input_tokens", "usage.cache_read_input_tokens"]
+  }
+}

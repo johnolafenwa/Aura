@@ -1,0 +1,5 @@
+{
+  "command": ["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "--cd", "{workdir}", "-"],
+  "prompt_stdin": true,
+  "metrics": {"format": "codex-jsonl"}
+}

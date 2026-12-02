@@ -1,0 +1,8 @@
+{
+  "function": "merge_sorted",
+  "parameters": [
+    "list[int64]",
+    "list[int64]"
+  ],
+  "result": "list[int64]"
+}

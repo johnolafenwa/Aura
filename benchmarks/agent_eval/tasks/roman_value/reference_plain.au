@@ -1,0 +1,40 @@
+def roman_ones(text: str) -> int64:
+    if text == "":
+        return 0
+    if text == "I":
+        return 1
+    if text == "II":
+        return 2
+    if text == "III":
+        return 3
+    if text == "IV":
+        return 4
+    if text == "V":
+        return 5
+    if text == "VI":
+        return 6
+    if text == "VII":
+        return 7
+    if text == "VIII":
+        return 8
+    if text == "IX":
+        return 9
+    return -1
+
+
+def roman_value(text: str) -> int64:
+    mut tens = 0
+    mut rest = text.clone()
+    if text.starts_with("XXX"):
+        tens = 30
+        rest = text[3:]
+    elif text.starts_with("XX"):
+        tens = 20
+        rest = text[2:]
+    elif text.starts_with("X"):
+        tens = 10
+        rest = text[1:]
+    ones = roman_ones(rest)
+    if ones < 0:
+        return 0
+    return tens + ones

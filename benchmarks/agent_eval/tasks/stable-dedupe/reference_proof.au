@@ -1,0 +1,12 @@
+def stable_dedupe(values: list[int64]) -> list[int64]:
+    requires len(values) <= 64
+    ensures len(result) <= len(values)
+    ensures forall(x in result, x in values)
+    mut out: list[int64] = []
+    for i in range(len(values)):
+        invariant len(out) <= i
+        invariant forall(x in out, x in values)
+        value = values[i]
+        if value not in out:
+            out.append(value)
+    return out

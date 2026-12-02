@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- Add an agent evaluation suite for contract-first Aura, plain Aura and Python.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.

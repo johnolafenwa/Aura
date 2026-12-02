@@ -1,0 +1,9 @@
+{
+  "function": "lru_touch",
+  "parameters": [
+    "list[int64]",
+    "int64",
+    "int64"
+  ],
+  "result": "list[int64]"
+}

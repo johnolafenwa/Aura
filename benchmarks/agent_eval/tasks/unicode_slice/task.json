@@ -1,0 +1,9 @@
+{
+  "function": "unicode_slice",
+  "parameters": [
+    "str",
+    "int64",
+    "int64"
+  ],
+  "result": "str"
+}

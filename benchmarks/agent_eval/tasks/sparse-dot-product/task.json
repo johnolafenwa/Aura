@@ -1,0 +1,10 @@
+{
+  "function": "sparse_dot_product",
+  "parameters": [
+    "list[int64]",
+    "list[int64]",
+    "list[int64]",
+    "list[int64]"
+  ],
+  "result": "int64"
+}

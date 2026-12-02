@@ -1,0 +1,224 @@
+[
+  {
+    "input": [
+      ""
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "x"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "="
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "=x"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "x="
+    ],
+    "expected": [
+      "x",
+      ""
+    ]
+  },
+  {
+    "input": [
+      "x=y"
+    ],
+    "expected": [
+      "x",
+      "y"
+    ]
+  },
+  {
+    "input": [
+      "x==y"
+    ],
+    "expected": [
+      "x",
+      "=y"
+    ]
+  },
+  {
+    "input": [
+      "a=b=c"
+    ],
+    "expected": [
+      "a",
+      "b=c"
+    ]
+  },
+  {
+    "input": [
+      "a=b="
+    ],
+    "expected": [
+      "a",
+      "b="
+    ]
+  },
+  {
+    "input": [
+      "a=="
+    ],
+    "expected": [
+      "a",
+      "="
+    ]
+  },
+  {
+    "input": [
+      "=="
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "=a=b"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      " a = b "
+    ],
+    "expected": [
+      " a ",
+      " b "
+    ]
+  },
+  {
+    "input": [
+      " = "
+    ],
+    "expected": [
+      " ",
+      " "
+    ]
+  },
+  {
+    "input": [
+      "\t="
+    ],
+    "expected": [
+      "\t",
+      ""
+    ]
+  },
+  {
+    "input": [
+      "é=😀"
+    ],
+    "expected": [
+      "é",
+      "😀"
+    ]
+  },
+  {
+    "input": [
+      "é😀="
+    ],
+    "expected": [
+      "é😀",
+      ""
+    ]
+  },
+  {
+    "input": [
+      "a＝b"
+    ],
+    "expected": []
+  },
+  {
+    "input": [
+      "a＝b=c"
+    ],
+    "expected": [
+      "a＝b",
+      "c"
+    ]
+  },
+  {
+    "input": [
+      "a\nb=\r\nc"
+    ],
+    "expected": [
+      "a\nb",
+      "\r\nc"
+    ]
+  },
+  {
+    "input": [
+      "a\u0000b=c"
+    ],
+    "expected": [
+      "a\u0000b",
+      "c"
+    ]
+  },
+  {
+    "input": [
+      "a=\u0000"
+    ],
+    "expected": [
+      "a",
+      "\u0000"
+    ]
+  },
+  {
+    "input": [
+      "-="
+    ],
+    "expected": [
+      "-",
+      ""
+    ]
+  },
+  {
+    "input": [
+      "a= "
+    ],
+    "expected": [
+      "a",
+      " "
+    ]
+  },
+  {
+    "input": [
+      "🤖=a=b"
+    ],
+    "expected": [
+      "🤖",
+      "a=b"
+    ]
+  },
+  {
+    "input": [
+      "x+ y=1"
+    ],
+    "expected": [
+      "x+ y",
+      "1"
+    ]
+  },
+  {
+    "input": [
+      "x=y==="
+    ],
+    "expected": [
+      "x",
+      "y==="
+    ]
+  }
+]

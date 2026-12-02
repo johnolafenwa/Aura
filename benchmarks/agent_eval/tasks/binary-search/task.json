@@ -1,0 +1,8 @@
+{
+  "function": "binary_search",
+  "parameters": [
+    "list[int64]",
+    "int64"
+  ],
+  "result": "int64"
+}

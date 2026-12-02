@@ -1,0 +1,8 @@
+def nearest_multiple(value: int64, unit: int64) -> int64:
+    offset = value % unit
+    gap = unit - offset
+    if offset < gap:
+        return value - offset
+    if value > 9223372036854775807 - gap:
+        return -1
+    return value + gap

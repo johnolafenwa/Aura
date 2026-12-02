@@ -1,0 +1,11 @@
+{
+  "function": "rate_limit_step",
+  "parameters": [
+    "int64",
+    "int64",
+    "int64",
+    "int64",
+    "int64"
+  ],
+  "result": "list[int64]"
+}

@@ -1,0 +1,17 @@
+def encode_runs(values: list[int64]) -> list[list[int64]]:
+    mut encoded: list[list[int64]] = []
+    if len(values) == 0:
+        return encoded
+    mut current = values[0]
+    mut count = 1
+    mut index = 1
+    while index < len(values):
+        if values[index] == current:
+            count += 1
+        else:
+            encoded.append([current, count])
+            current = values[index]
+            count = 1
+        index += 1
+    encoded.append([current, count])
+    return encoded

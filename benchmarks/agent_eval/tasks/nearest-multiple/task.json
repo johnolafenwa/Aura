@@ -1,0 +1,8 @@
+{
+  "function": "nearest_multiple",
+  "parameters": [
+    "int64",
+    "int64"
+  ],
+  "result": "int64"
+}
