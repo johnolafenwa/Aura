@@ -30,6 +30,7 @@ pub mod runtime_ops;
 use aura_runtime::native_runtime;
 mod package;
 pub mod parser;
+mod proof_markers;
 pub(crate) use aura_runtime::list_sort;
 use aura_runtime::randomness;
 pub(crate) use aura_runtime::runtime_config;

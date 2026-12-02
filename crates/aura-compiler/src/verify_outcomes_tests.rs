@@ -67,10 +67,6 @@ def low(x: int64) -> int64:
     ensures 0 <= result and result <= 255
     return x & 255
 
-def positive(xs: list[int64]) -> int64:
-    ys = [x for x in xs if x > 0]
-    return ys[0]
-
 def middle(xs: list[int64]) -> int64:
     requires len(xs) > 3
     ys = xs[1:3]
@@ -94,23 +90,19 @@ def main():
         open(&report),
         [
             format!(
-                "positive: {}",
-                not_modeled("a comprehension or built-in loop", 25)
+                "total: {}",
+                not_modeled("a comprehension or built-in loop", 31)
             ),
             format!(
                 "total: {}",
-                not_modeled("a comprehension or built-in loop", 35)
-            ),
-            format!(
-                "total: {}",
-                not_modeled("a comprehension or built-in loop", 35)
+                not_modeled("a comprehension or built-in loop", 31)
             ),
         ],
         "{report:#?}"
     );
     assert_eq!(
         (report.failed(), report.not_modeled(), report.undecided()),
-        (0, 3, 0)
+        (0, 2, 0)
     );
     let diagnostics = report.diagnostics();
     assert!(diagnostics

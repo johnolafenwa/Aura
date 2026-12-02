@@ -764,8 +764,14 @@ program's own compiled code.
 
 ## Verification
 
-`aura verify` does not model `Array` values. An element read, a shape, and
-a `matmul` are not checks of a proof, and a mismatch is a runtime failure.
+`aura verify` models an `Array`'s shape and elements. It checks each
+element read and write against the shape, the shape a constructor is
+given, the shape rules of `reshape`, `matmul`, `dot`, and elementwise
+operators, the overflow of integer elementwise arithmetic, and a float
+divisor of zero. It knows the elements of constructors, writes, `clone`,
+`flatten`, `reshape`, first-axis slices, and of `+`, `-`, `*`, and `/` of
+Arrays of the same shape. Of `transpose`, `matmul`, and the elementwise
+functions it knows only the result's shape.
 See [What It Does Not Model](/manual/verification#what-it-does-not-model).
 
 ## Status

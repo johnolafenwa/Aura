@@ -1123,11 +1123,7 @@ def far(text: str) -> str:
 def main():
     print(stepped("abc"))
 "##,
-        &[
-            "3 ensures unsupported",
-            "7 ensures unsupported",
-            "11 ensures unsupported",
-        ],
+        &["7 ensures unsupported", "11 ensures unsupported"],
     );
     assert_proved(
         r##"

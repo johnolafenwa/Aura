@@ -357,6 +357,7 @@ fn function_decl(name: &str, return_type: &str) -> FunctionDecl {
         span: Span::new(1, 1),
         property: None,
         decorators: Vec::new(),
+        proof: None,
         machine: None,
         doc: None,
         contracts: Vec::new(),
@@ -8810,6 +8811,7 @@ fn lambda_scope_navigation_reaches_assignment_targets_and_assert_operands() {
                 message: Some(leaf()),
                 span,
                 clause: None,
+                todo: false,
             }),
         ),
         (
@@ -8819,6 +8821,7 @@ fn lambda_scope_navigation_reaches_assignment_targets_and_assert_operands() {
                 message: Some(lambda),
                 span,
                 clause: None,
+                todo: false,
             }),
         ),
     ];
