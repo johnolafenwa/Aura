@@ -7964,6 +7964,7 @@ fn function_decl(name: &str) -> FunctionDecl {
         span: Span::new(1, 1),
         property: None,
         decorators: Vec::new(),
+        proof: None,
         machine: None,
         doc: None,
         contracts: Vec::new(),

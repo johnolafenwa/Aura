@@ -81,6 +81,7 @@ pub(crate) fn synthetic_returned_view_decl(
         span,
         property: None,
         decorators: Vec::new(),
+        proof: None,
         machine: None,
         doc: None,
         contracts: Vec::new(),

@@ -5502,6 +5502,11 @@ impl<'a> FunctionChecker<'a> {
                 Stmt::Destructure(destructure) => self.check_destructure(destructure, locals)?,
                 Stmt::Pass(_) => {}
                 Stmt::Assert(assert_stmt) => {
+                    // A `todo` stub stops the run, so no path continues
+                    // past it and the function needs no `return`.
+                    if assert_stmt.todo {
+                        flow = BlockFlow::AlwaysReturns;
+                    }
                     if crate::parser::mentions_ghost(&assert_stmt.condition) {
                         self.check_ghost_use(
                             &assert_stmt.condition,

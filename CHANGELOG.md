@@ -17,6 +17,18 @@ in this file.
 - Lambdas can write their parameter types and result in parentheses,
   `lambda (value: int64) -> str: ...`, and take an indented statement body
   when the colon ends the line.
+- Every function now has a proof status: proved, runtime-checked, trusted, or
+  failed. `aura verify` prints the counts after each summary, and
+  `aura verify --report` prints each function's status and the proved share.
+  The JSON report gains `function_statuses`, `status_counts` and `todo`.
+- `@verified` above a function or method requires every check to be proved,
+  and replaces `aura verify --must-verify`, which is removed.
+- `@trusted("reason")` marks a function whose body is not proved. Callers are
+  verified against its contract, which stays a runtime check.
+- `todo` alone on a line is a stub body: the function checks against its
+  contract, a run that reaches it stops, and `aura verify` reports `AU5150`.
+- New diagnostics: `AU2150` (invalid proof status marker) and `AU5150`
+  (`todo` stub).
 
 ## VS Code extension 0.18.0 — 2026-11-29
 

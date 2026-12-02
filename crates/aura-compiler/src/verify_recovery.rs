@@ -88,7 +88,7 @@ const NODE: &str = "tensor.Node";
 
 /// Facts about the axes of a shape are written out for this many axes.
 /// A rank above it is allowed: its other axes are left unknown.
-const UNROLLED: usize = 4;
+pub(super) const UNROLLED: usize = 4;
 
 /// The longest literal shape a `reshape` is modeled for.
 const RESHAPE_AXES: usize = 8;
@@ -96,14 +96,14 @@ const RESHAPE_AXES: usize = 8;
 /// A tensor's element count, its rank, and its dimensions as an
 /// `(Array Int Int)`.
 #[derive(Clone)]
-struct Shape {
-    len: String,
-    rank: String,
-    dims: String,
+pub(super) struct Shape {
+    pub(super) len: String,
+    pub(super) rank: String,
+    pub(super) dims: String,
 }
 
 impl Shape {
-    fn dim(&self, axis: impl std::fmt::Display) -> String {
+    pub(super) fn dim(&self, axis: impl std::fmt::Display) -> String {
         format!("(select {} {axis})", self.dims)
     }
 
@@ -133,7 +133,7 @@ impl Shape {
 
     /// What holds of every tensor's shape: at least one axis, no negative
     /// dimension, and as many elements as the dimensions multiply to.
-    fn facts(&self) -> String {
+    pub(super) fn facts(&self) -> String {
         let (len, rank) = (&self.len, &self.rank);
         let mut parts = vec![
             format!("(<= 1 {rank})"),
@@ -378,11 +378,22 @@ impl<'a> Exec<'a> {
         valid: &str,
         relation: impl FnOnce(&Shape) -> Vec<String>,
     ) -> Val {
-        let shape = self.fresh_shape("tensor");
+        self.shape_with(pc, valid, relation).tensor()
+    }
+
+    /// A shape with the facts of every shape, and also `relation` where
+    /// the check `valid` held, as `shaped` gives a tensor of one.
+    pub(super) fn shape_with(
+        &mut self,
+        pc: &str,
+        valid: &str,
+        relation: impl FnOnce(&Shape) -> Vec<String>,
+    ) -> Shape {
+        let shape = self.fresh_shape("shape");
         self.fact(shape.facts());
         let relation = conjoin(&relation(&shape));
         self.assume(pc, format!("(=> {valid} {relation})"));
-        shape.tensor()
+        shape
     }
 
     /// Proves `goal`, the shape check a tensor member makes before it
@@ -437,13 +448,13 @@ impl<'a> Exec<'a> {
             })),
             "matmul" => {
                 let other = tensor_shape(values.first()?)?;
-                Some(self.matmul(pc, &shape, &other))
+                Some(self.matmul(pc, &shape, &other).tensor())
             }
-            "reshape" => self.reshape(pc, &shape, values.first()?),
+            "reshape" => self.reshape(pc, &shape, values.first()?).map(Shape::tensor),
             "sum" | "min" | "max" | "mean" => self.reduce(pc, &shape, values),
             _ if SAME_SHAPE.contains(&member) => Some(shape.tensor()),
             _ if ELEMENTWISE.contains(&member) => match tensor_shape(values.first()?) {
-                Some(other) => Some(self.broadcast(pc, member, &shape, &other)),
+                Some(other) => Some(self.broadcast(pc, member, &shape, &other).tensor()),
                 // A number is one element of the tensor's dtype.
                 None => Some(shape.tensor()),
             },
@@ -453,7 +464,7 @@ impl<'a> Exec<'a> {
 
     /// `a op b` for two tensors: their shapes, lined up at the last axis,
     /// agree where each pair of dimensions is equal or has a one.
-    fn broadcast(&mut self, pc: &str, member: &str, a: &Shape, b: &Shape) -> Val {
+    pub(super) fn broadcast(&mut self, pc: &str, member: &str, a: &Shape, b: &Shape) -> Shape {
         let rank = format!("(ite (>= {0} {1}) {0} {1})", a.rank, b.rank);
         let back = self.bound_name();
         let (x, y) = (a.back_dim(&back), b.back_dim(&back));
@@ -462,7 +473,7 @@ impl<'a> Exec<'a> {
         );
         let message = format!("the shapes of `{member}` broadcast");
         self.oblige_shape(pc, &message, Goal::Holds(goal.clone()));
-        self.shaped(pc, &goal, |made| {
+        self.shape_with(pc, &goal, |made| {
             let mut parts = vec![format!("(= {} {rank})", made.rank)];
             for back in 0..UNROLLED {
                 let (x, y) = (a.back_dim(back), b.back_dim(back));
@@ -479,7 +490,7 @@ impl<'a> Exec<'a> {
     /// `a.matmul(b)`: `[.., n, k]` by `[.., k, m]` is `[.., n, m]`, by `[k]`
     /// is `[.., n]`, and `[k]` by `[.., k, m]` is `[.., m]`. The leading
     /// batch dimensions broadcast.
-    fn matmul(&mut self, pc: &str, a: &Shape, b: &Shape) -> Val {
+    pub(super) fn matmul(&mut self, pc: &str, a: &Shape, b: &Shape) -> Shape {
         let (ra, rb) = (&a.rank, &b.rank);
         let a_matrix = format!("(<= 2 {ra})");
         let b_matrix = format!("(<= 2 {rb})");
@@ -509,7 +520,7 @@ impl<'a> Exec<'a> {
         );
         let rows = a.dim(format!("(- {ra} 2)"));
         let columns = b.dim(format!("(- {rb} 1)"));
-        self.shaped(pc, &goal, |made| {
+        self.shape_with(pc, &goal, |made| {
             let mut parts = vec![
                 format!(
                     "(= {} (+ {batch_rank} (ite {a_matrix} 1 0) (ite {b_matrix} 1 0)))",
@@ -538,7 +549,7 @@ impl<'a> Exec<'a> {
 
     /// `t.reshape(dims)`: the same elements under a literal shape, where
     /// one dimension may be `-1` for what the others leave.
-    fn reshape(&mut self, pc: &str, shape: &Shape, dims: &Val) -> Option<Val> {
+    pub(super) fn reshape(&mut self, pc: &str, shape: &Shape, dims: &Val) -> Option<Shape> {
         let Val::List {
             len,
             data: Some(Store::Leaf(wanted, _)),
@@ -593,7 +604,7 @@ impl<'a> Exec<'a> {
             "`reshape` keeps the element count",
             Goal::Holds(goal.clone()),
         );
-        Some(self.shaped(pc, &goal, |made| {
+        Some(self.shape_with(pc, &goal, |made| {
             // The element count follows from the dimensions, so a wrong
             // shape does not make the paths after it impossible.
             let mut parts = vec![format!("(= {} {count})", made.rank)];

@@ -223,6 +223,7 @@ fn rewrite(function: &mut FunctionDecl) -> Result<FunctionDecl> {
         span,
         property: None,
         decorators: Vec::new(),
+        proof: None,
         machine: None,
         doc: None,
         contracts: Vec::new(),

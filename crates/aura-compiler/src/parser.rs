@@ -83,6 +83,7 @@ fn class_invariant_method(
         span,
         property: None,
         decorators: Vec::new(),
+        proof: None,
         machine: None,
         doc: None,
         contracts: invariants,
@@ -1756,6 +1757,8 @@ impl Parser {
         } else {
             return Err(misplaced_decorator_error(first));
         };
+        let mut decorators = decorators;
+        crate::proof_markers::take(&mut function, &mut decorators)?;
         self.attach_machine_attributes(&mut function, decorators)?;
         items.push(Item::Function(function));
         Ok(())
@@ -1786,6 +1789,8 @@ impl Parser {
             return Err(misplaced_decorator_error(first));
         }
         let mut function = self.parse_function_with_receiver(method, public)?;
+        let mut decorators = decorators;
+        crate::proof_markers::take(&mut function, &mut decorators)?;
         function.decorators = decorators;
         Ok(function)
     }
@@ -1910,6 +1915,7 @@ impl Parser {
             span,
             property: None,
             decorators: Vec::new(),
+            proof: None,
             machine: None,
             doc,
             contracts,
@@ -2170,6 +2176,7 @@ impl Parser {
             span,
             property: None,
             decorators: Vec::new(),
+            proof: None,
             machine: None,
             doc,
             contracts,
@@ -2497,6 +2504,8 @@ impl Parser {
             && matches!(self.peek_kind(1), Some(TokenKind::Equal))
         {
             self.parse_discard_stmt()
+        } else if self.at_todo_stmt() {
+            self.parse_todo_stmt()
         } else if self.at_ghost_stmt() {
             self.parse_ghost_stmt()
         } else if self.is_assignment_stmt() {
@@ -2574,6 +2583,37 @@ impl Parser {
 
     /// Whether a `ghost` local's assignment starts here: `ghost` before a
     /// name, or before `mut`.
+    /// `todo` alone on a line: a stub body (ADR-0221).
+    fn at_todo_stmt(&self) -> bool {
+        matches!(self.current_kind(), TokenKind::Identifier(name) if name == "todo")
+            && matches!(
+                self.peek_kind(1),
+                Some(TokenKind::Newline | TokenKind::Eof | TokenKind::Dedent) | None
+            )
+    }
+
+    /// A `todo` stub stops the run when reached. It lowers to
+    /// `assert False, TODO_MESSAGE`, marked so the checker treats it as the
+    /// end of every path and the verifier reports the function as
+    /// runtime-checked.
+    fn parse_todo_stmt(&mut self) -> Result<Stmt> {
+        let span = self.bump().span;
+        self.expect_statement_terminator()?;
+        Ok(Stmt::Assert(AssertStmt {
+            condition: Expr {
+                kind: ExprKind::Bool(false),
+                span,
+            },
+            message: Some(Expr {
+                kind: ExprKind::String(crate::ast::TODO_MESSAGE.to_string()),
+                span,
+            }),
+            span,
+            clause: None,
+            todo: true,
+        }))
+    }
+
     fn at_ghost_stmt(&self) -> bool {
         matches!(self.current_kind(), TokenKind::Identifier(name) if name == "ghost")
             && match self.peek_kind(1) {
@@ -2621,6 +2661,7 @@ impl Parser {
             message,
             span,
             clause: None,
+            todo: false,
         }))
     }
 
