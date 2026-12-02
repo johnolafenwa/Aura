@@ -1058,7 +1058,7 @@ fn handle_test_command(args: Vec<String>) {
             TestReportFormat::Json => None,
         };
         if let Some(verify_format) = verify_format {
-            write_package_verification(verify_format, &package, &[]);
+            write_package_verification(verify_format, &package, false);
         }
         if !passes {
             process::exit(1);
@@ -4641,6 +4641,7 @@ fn handle_verify_command(args: Vec<String>) {
         ..aura_compiler::verify::Options::default()
     };
     let mut deny = aura_compiler::verify::Deny::default();
+    let mut per_function = false;
     let mut rest = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -4670,8 +4671,12 @@ fn handle_verify_command(args: Vec<String>) {
                 index += 2;
             }
             "--must-verify" => {
-                options.must_verify.push(value());
-                index += 2;
+                eprintln!("aura verify: `--must-verify` is gone; write `@verified` above the function instead");
+                process::exit(2);
+            }
+            "--report" => {
+                per_function = true;
+                index += 1;
             }
             "--no-cache" => {
                 options.cache_dir = None;
@@ -4699,9 +4704,8 @@ fn handle_verify_command(args: Vec<String>) {
     };
     if !single {
         let package = verify_package(&rest, &options);
-        write_package_verification(diagnostic_format, &package, &options.must_verify);
-        let unmatched = report_unmatched_must_verify(&options.must_verify, package.reports());
-        if unmatched || !package.passes(deny) {
+        write_package_verification(diagnostic_format, &package, per_function);
+        if !package.passes(deny) {
             process::exit(1);
         }
         return;
@@ -4727,6 +4731,9 @@ fn handle_verify_command(args: Vec<String>) {
             for diagnostic in &report.diagnostics() {
                 eprintln!("{}", render_error(&input.path, &input.source, diagnostic));
             }
+            if per_function {
+                write_stdout(&function_status_table(&report));
+            }
             write_stdout(&verify_summary(&input.path, &report));
             // The bodies of imported modules are verified only in a run
             // of their own.
@@ -4742,8 +4749,7 @@ fn handle_verify_command(args: Vec<String>) {
             write_stdout(&format!("{}\n", verify_report_json(&input.path, &report)));
         }
     }
-    let unmatched = report_unmatched_must_verify(&options.must_verify, [&report]);
-    if unmatched || !report.is_proved() {
+    if !report.is_proved() {
         process::exit(1);
     }
 }
@@ -4762,9 +4768,14 @@ fn verify_summary(path: &str, report: &aura_compiler::verify::Report) -> String 
         report.functions,
         report.solver
     );
+    summary.push_str(&format!("functions: {}\n", status_counts(report)));
     if !report.is_proved() {
+        let todos = match report.todos() {
+            0 => String::new(),
+            count => format!(", {count} todo"),
+        };
         summary.push_str(&format!(
-            "not proved: {} failed, {} not modeled, {} undecided\n",
+            "not proved: {} failed, {} not modeled, {} undecided{todos}\n",
             report.failed(),
             report.not_modeled(),
             report.undecided()
@@ -4777,6 +4788,114 @@ fn verify_summary(path: &str, report: &aura_compiler::verify::Report) -> String 
         }
     }
     summary
+}
+
+/// How many functions have each status, as `2 proved, 1 runtime-checked,
+/// 0 trusted, 0 failed`.
+fn status_counts(report: &aura_compiler::verify::Report) -> String {
+    statuses_text(std::array::from_fn(|index| {
+        report.count_status(aura_compiler::verify::FunctionStatus::ALL[index])
+    }))
+}
+
+fn statuses_text(counts: [usize; 4]) -> String {
+    aura_compiler::verify::FunctionStatus::ALL
+        .iter()
+        .zip(counts)
+        .map(|(status, count)| format!("{count} {}", status.name()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `aura verify --report`: each function's status and proved share of its
+/// checks, then the share of the file's functions that are proved.
+fn function_status_table(report: &aura_compiler::verify::Report) -> String {
+    use aura_compiler::verify::FunctionStatus;
+    let width = report
+        .function_reports
+        .iter()
+        .map(|function| function.name.len())
+        .max()
+        .unwrap_or(0)
+        .max("function".len());
+    let mut table = format!("{:<width$}  {:<15}  checks proved\n", "function", "status");
+    for function in &report.function_reports {
+        let checks = match function.status {
+            FunctionStatus::Trusted => "not checked".to_string(),
+            _ => format!("{} of {}", function.proved, function.checks),
+        };
+        let mut line = format!(
+            "{:<width$}  {:<15}  {checks}",
+            function.name,
+            function.status.name()
+        );
+        match &function.marker {
+            Some(aura_compiler::ast::ProofMarker::Trusted { reason, .. }) => {
+                line.push_str(&format!("  (trusted: {reason})"));
+            }
+            Some(aura_compiler::ast::ProofMarker::Verified { .. }) => {
+                line.push_str("  (@verified)")
+            }
+            None => {}
+        }
+        table.push_str(line.trim_end());
+        table.push('\n');
+    }
+    table.push_str(&format!(
+        "proved share: {}\n",
+        proved_share(
+            report.count_status(FunctionStatus::Proved),
+            report.function_reports.len()
+        )
+    ));
+    table
+}
+
+/// `3 of 4 functions proved (75%)`.
+fn proved_share(proved: usize, functions: usize) -> String {
+    let percent = (proved * 100).checked_div(functions).unwrap_or(100);
+    format!("{proved} of {functions} functions proved ({percent}%)")
+}
+
+fn function_reports_json(report: &aura_compiler::verify::Report) -> JsonValue {
+    JsonValue::Array(
+        report
+            .function_reports
+            .iter()
+            .map(|function| {
+                let (marker, reason) = match &function.marker {
+                    Some(aura_compiler::ast::ProofMarker::Trusted { reason, .. }) => {
+                        (JsonValue::from("trusted"), JsonValue::from(reason.as_str()))
+                    }
+                    Some(aura_compiler::ast::ProofMarker::Verified { .. }) => {
+                        (JsonValue::from("verified"), JsonValue::Null)
+                    }
+                    None => (JsonValue::Null, JsonValue::Null),
+                };
+                serde_json::json!({
+                    "name": function.name,
+                    "line": function.span.line,
+                    "column": function.span.column,
+                    "status": function.status.name(),
+                    "marker": marker,
+                    "reason": reason,
+                    "checks": function.checks,
+                    "proved": function.proved,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn status_counts_json(counts: [usize; 4]) -> JsonValue {
+    let mut object = serde_json::Map::new();
+    for (status, count) in aura_compiler::verify::FunctionStatus::ALL
+        .iter()
+        .zip(counts)
+    {
+        object.insert(status.name().replace('-', "_"), JsonValue::from(count));
+    }
+    JsonValue::Object(object)
 }
 
 /// One file's report as JSON.
@@ -4800,6 +4919,11 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
                         .map(|(name, value)| serde_json::json!({"name": name, "value": value}))
                         .collect::<Vec<_>>()),
                 ),
+                aura_compiler::verify::Status::Unsupported(reason)
+                    if obligation.kind == aura_compiler::verify::ObligationKind::Todo =>
+                {
+                    ("todo", JsonValue::String(reason.clone()))
+                }
                 aura_compiler::verify::Status::Unknown => ("unknown", JsonValue::Null),
                 aura_compiler::verify::Status::Unsupported(reason) => {
                     ("unsupported", JsonValue::String(reason.clone()))
@@ -4836,8 +4960,13 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
         "failed": report.failed(),
         "not_modeled": report.not_modeled(),
         "undecided": report.undecided(),
+        "todo": report.todos(),
         "obligations": obligations,
         "must_verify": must_verify,
+        "function_statuses": function_reports_json(report),
+        "status_counts": status_counts_json(std::array::from_fn(|index| {
+            report.count_status(aura_compiler::verify::FunctionStatus::ALL[index])
+        })),
         "unchecked_modules": report.unchecked_modules,
         "diagnostics": report
             .diagnostics()
@@ -4845,20 +4974,6 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
             .map(|diagnostic| diagnostic.structured(path))
             .collect::<Vec<_>>(),
     })
-}
-
-/// Says which `--must-verify` names match no verified function. Returns
-/// whether there is one, which fails the run: a misspelled name would
-/// otherwise pass for a proved function.
-fn report_unmatched_must_verify<'a>(
-    names: &'a [String],
-    reports: impl IntoIterator<Item = &'a aura_compiler::verify::Report>,
-) -> bool {
-    let unmatched = aura_compiler::verify::unmatched_must_verify(names, reports);
-    for name in &unmatched {
-        eprintln!("aura verify: `--must-verify {name}` names no verified function");
-    }
-    !unmatched.is_empty()
 }
 
 /// Verifies every module of a package: each `.au` file under each input,
@@ -4897,7 +5012,7 @@ fn verify_package(
 fn write_package_verification(
     format: DiagnosticFormat,
     package: &aura_compiler::verify::PackageReport,
-    must_verify: &[String],
+    per_function: bool,
 ) {
     let totals = package.totals();
     match format {
@@ -4908,6 +5023,9 @@ fn write_package_verification(
                     Ok(report) => {
                         for diagnostic in &report.diagnostics() {
                             eprintln!("{}", render_error(&path, &file.source, diagnostic));
+                        }
+                        if per_function {
+                            write_stdout(&function_status_table(report));
                         }
                         write_stdout(&verify_summary(&path, report));
                     }
@@ -4935,6 +5053,11 @@ fn write_package_verification(
                 totals.not_modeled,
                 totals.undecided,
             ));
+            write_stdout(&format!(
+                "functions: {}; {}\n",
+                statuses_text(totals.statuses),
+                proved_share(totals.statuses[0], totals.statuses.iter().sum())
+            ));
         }
         DiagnosticFormat::Json => {
             let files = package
@@ -4953,13 +5076,10 @@ fn write_package_verification(
                     entry
                 })
                 .collect::<Vec<_>>();
-            let reports = package.reports();
             let output = serde_json::json!({
                 "schema_version": 1,
                 "files": files,
                 "totals": verify_totals_json(&totals),
-                "unmatched_must_verify":
-                    aura_compiler::verify::unmatched_must_verify(must_verify, reports),
             });
             write_stdout(&format!("{output}\n"));
         }
@@ -4977,6 +5097,7 @@ fn verify_totals_json(totals: &aura_compiler::verify::Totals) -> JsonValue {
         "failed": totals.failed,
         "not_modeled": totals.not_modeled,
         "undecided": totals.undecided,
+        "status_counts": status_counts_json(totals.statuses),
     })
 }
 
@@ -6424,7 +6545,7 @@ fn usage_text() -> &'static str {
        or: aura fmt [--check] [path ...]\n\
        or: aura doc [--out <dir>] [--json] [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [path ...]\n\
-       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--must-verify <function>] [--cross-check] [--cross-solver <path>] [--no-cache] [--format human|json] [path ...]\n\
+       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--report] [--cross-check] [--cross-solver <path>] [--no-cache] [--format human|json] [path ...]\n\
        or: aura deps update [--offline] [package]\n\
        or: aura upgrade\n\
        or: aura help\n\

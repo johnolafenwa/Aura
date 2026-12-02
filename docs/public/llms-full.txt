@@ -3937,7 +3937,7 @@ aura check app.au
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
-| `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--must-verify NAME] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
+| `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
 | `aura help` / `aura --help` | Print usage. |
@@ -9016,6 +9016,7 @@ String and format-specification diagnostics are described under
 | `AU2095` | machine declaration | An attribute, signature, placement or body violates its contract. | Follow the declaration requirements in Freestanding Builds. |
 | `AU2096` | interrupt convention | The interrupt target differs or the entry is used as an ordinary function. | Use the matching hardware entry convention. |
 | `AU2097` | hardware operation | The selected target does not provide this mem operation. | Choose an operation provided on this target. |
+| `AU2150` | invalid proof status marker | `@trusted` without a reason, with an empty reason, or with anything but one string literal; `@verified` with arguments; both markers, or one twice, on a function; a marker on a `spec def`; `@trusted` on a `lemma def`. | Write `@verified` or `@trusted("why the body is not proved")` once above the function. See [Function Statuses](/manual/verification#function-statuses). |
 | `AU2999` | general compile-time rejection | A rejection that has no narrower public category. | Follow the message. |
 
 **`AU2002` type mismatch.** List `map`, `filter`, and keyed `sort` require the
@@ -9462,8 +9463,9 @@ commands never report them. See [Verification](/manual/verification).
 | `AU4035` | assembly proof boundary | Verification encountered assembly whose effects it cannot prove. | Keep runtime checks around the machine operation. |
 | `AU5104` | check outside the verified subset | The check reads the result of a step the verifier does not model yet, such as `split`, a slice, a comprehension, a bit operation, a power with a large or unknown exponent, or a contract expression it cannot read. The message names the step. No counterexample is given. | Keep it as a runtime check, or restate the code or the contract with modeled operations. |
 | `AU5120` | contract can never hold | The `requires` clauses and class invariants a function assumes on entry contradict each other, so no call can meet them and every check in the function would pass for nothing. | Fix the contradictory clause. The function does not count as proved until some input meets its contract. |
-| `AU5122` | function marked verified has unproved checks | A function named with `aura verify --must-verify` has a check that failed, is not modeled, or is undecided. The note counts them, and each has its own diagnostic. | Fix or restate each open check, or drop the function from `--must-verify`. See [Functions That Must Verify](/manual/verification#functions-that-must-verify). |
+| `AU5122` | function marked @verified has unproved checks | A function marked `@verified` has a check that failed, is not modeled, or is undecided. The note counts them, and each has its own diagnostic. | Fix or restate each open check, or mark the function `@trusted("reason")` instead. See [Functions That Must Verify](/manual/verification#functions-that-must-verify). |
 | `AU5123` | solvers disagree | With `aura verify --cross-check`, the first solver proved the check and the second solver found inputs that break it. One of them is wrong. The check counts as undecided, and a package run fails. | Report the check and the solver versions. Until the disagreement is resolved, treat the check as not proved. See [Cross-Checking With a Second Solver](/manual/verification#cross-checking-with-a-second-solver). |
+| `AU5150` | todo stub | The function's body is a `todo` stub, or one of its paths ends in one. Callers are verified against its contract, and a run that reaches the stub stops with `AU4001`. The function is runtime-checked. | Write the body. See [Stubs](/manual/verification#stubs). |
 
 ## Diagnostic Structure
 
@@ -30954,11 +30956,13 @@ error[AU5101]: cannot prove integer result in range
   = note: in `double` (overflow check)
   = note: counterexample: x = 4611686018427387904
 verified scale.au: 0 of 1 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 1 proved, 1 runtime-checked, 0 trusted, 0 failed
 not proved: 1 failed, 0 not modeled, 0 undecided
 ```
 
-When a check is open, a second summary line counts the open checks by
-outcome: failed, not modeled, and undecided.
+The second line counts the functions by [status](#function-statuses). When
+a check is open, the last line counts the open checks by outcome: failed,
+not modeled, and undecided, and the `todo` stubs when there are any.
 
 | Code | Meaning |
 | --- | --- |
@@ -30967,8 +30971,9 @@ outcome: failed, not modeled, and undecided.
 | `AU5103` | No solver could be started. |
 | `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, a stepped slice, the elements a comprehension builds, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
 | `AU5120` | The `requires` clauses and class invariants a function assumes on entry can never hold together, as in `requires x > 0 and x < 0`. No call can meet them, so every check in the function would pass for nothing, and the function does not count as proved. |
-| `AU5122` | A function named with `--must-verify` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
+| `AU5122` | A function marked `@verified` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
 | `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
+| `AU5150` | The function is a `todo` stub. See [Stubs](#stubs). |
 
 A failure is reported only when the program can reach it. In this function
 the verifier does not model `split`, so it cannot tell that the result has
@@ -30990,6 +30995,85 @@ A check in a copy the compiler makes of a function is reported under the
 function's own name, at the place it is written. The compiler makes such
 copies for a generic function and for a function that receives a generator
 as an argument.
+
+### Function Statuses
+
+Every function `aura verify` covers gets one of four statuses. No check is
+skipped in silence: each one is proved, stays a runtime check, sits in a
+trusted body, or fails its function.
+
+| Status | Meaning | At run time |
+| --- | --- | --- |
+| proved | Every check and contract clause of the function is proved. | Proved checks can be removed with `--remove-proved-checks`. |
+| runtime-checked | An implicit check (overflow, division, list index, `dict` key) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). | Those checks stop a run that breaks them. |
+| trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
+| failed | A written check is not proved: an `ensures`, `requires` at a call, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
+
+`aura verify --report` prints a table of the statuses before the summary,
+with the proved share of each function's checks, then the proved share of
+the file's functions:
+
+```text
+function  status           checks proved
+clamp     proved           1 of 1
+add       runtime-checked  0 of 1
+later     trusted          not checked  (trusted: reads the host clock)
+stub      runtime-checked  0 of 1
+main      proved           1 of 1
+proved share: 2 of 5 functions proved (40%)
+```
+
+A package run ends with the counts of the whole package and its proved
+share, as in `functions: 3 proved, 1 runtime-checked, 0 trusted, 0 failed;
+3 of 4 functions proved (75%)`.
+
+### Trusted Functions
+
+`@trusted("reason")` above a function or method says that its body is not
+proved, and why. The verifier does not check the body. Callers are still
+verified against the function's contract, and that contract stays a runtime
+check on entry and return, so a trusted body that breaks its `ensures`
+stops the run instead of misleading its callers.
+
+```aura
+import time
+
+@trusted("the host clock is not modeled; it reads after 1970")
+def now_seconds() -> int64:
+    ensures result >= 0
+    return time.now().unix()
+
+def main():
+    print(now_seconds() >= 0)
+```
+
+Write a reason a reader can check, such as the step the verifier does not
+model or the outside system the body relies on. The reason must be a string
+literal that is not empty. `--remove-proved-checks` removes no check of a
+trusted body, and when a trusted body holds a check that a build would
+remove even unproved, such as a `lemma def` call's `requires`, it keeps
+every check of the program. A `spec def` takes no marker, and a `lemma def`
+cannot be trusted, since that would make it an axiom.
+
+### Stubs
+
+A `todo` line stands in for a body that is not written yet. The function
+checks with its contract, callers are verified against that contract right
+away, and a run that reaches the `todo` stops with `AU4001`:
+
+```aura
+def parse_port(text: str) -> int64:
+    requires len(text) > 0
+    ensures 0 <= result and result < 65536
+    todo
+
+def main():
+    print("not run yet")
+```
+
+`aura verify` reports `AU5150` at the stub, and the function is
+runtime-checked until the body is written. A `todo` can also end one branch
+of a body. A function marked `@verified` that holds a `todo` fails.
 
 ## Verifying a Package
 
@@ -31016,13 +31100,17 @@ each file's diagnostics and summary line, then one line of totals:
 
 ```text
 verified src/main.au: 1 of 1 checks proved in 1 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 1 proved, 0 runtime-checked, 0 trusted, 0 failed
 verified src/util.au: 3 of 4 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 1 proved, 1 runtime-checked, 0 trusted, 0 failed
 not proved: 1 failed, 0 not modeled, 0 undecided
 verified 2 files: 4 of 5 checks proved in 3 functions; 1 failed, 0 not modeled, 0 undecided
+functions: 2 proved, 1 runtime-checked, 0 trusted, 0 failed; 2 of 3 functions proved (66%)
 ```
 
 A run over a package exits with status 1 when a check failed, when a file
-does not compile, or when a function that must verify does not. A check
+does not compile, or when a `@verified` function has a check that is not
+proved. A check
 that is not modeled or undecided is reported and does not fail the run.
 This differs from a run on one file, which fails unless every check is
 proved. `--deny` makes those outcomes fail a package run too:
@@ -31039,28 +31127,36 @@ it runs the tests. A failed check fails the command, and no test runs. See
 
 ### Functions That Must Verify
 
-`--must-verify <function>` names a function whose checks must all be
-proved. Give the name a report shows, such as `withdraw` or
-`Account.deposit`. Repeat the option for more functions.
+`@verified` above a function or method says that all of its checks must be
+proved, including the implicit overflow, division, and index checks.
 
-```bash
-aura verify --must-verify withdraw --must-verify Account.deposit
+```aura
+@verified
+def half(x: int64) -> int64:
+    requires x >= 0
+    ensures result <= x
+    return x // 2
+
+def main():
+    print(half(10))
 ```
 
-A named function with a check that failed, is not modeled, or is undecided
-reports `AU5122` at its `def`, and the run fails in every mode:
+A `@verified` function with a check that failed, is not modeled, or is
+undecided reports `AU5122` at its `def`, its status is failed, and the run
+fails in every mode:
 
 ```text
-error[AU5122]: function `power` marked verified has unproved checks
- --> src/util.au:6:1
+error[AU5122]: `@verified` function `power` has checks that are not proved
+ --> src/util.au:7:1
   |
-6 | public def power(x: float64) -> float64:
+7 | public def power(x: float64) -> float64:
   | ^
   = note: checks not proved: 2; each has its own diagnostic
 ```
 
-A name that matches no verified function also fails the run, so a
-misspelled name cannot pass. Aura has no marker in the source for this.
+A function carries at most one marker: it is either `@verified` or
+`@trusted`. Markers mix with ordinary decorators in any order, and they are
+not calls, so they change nothing at run time.
 
 ### Options
 
@@ -31070,11 +31166,11 @@ misspelled name cannot pass. Aura has no marker in the source for this.
 | `--timeout <ms>` | The time limit for each check. The default is 10000. |
 | `--function <name>` | Verify only the functions whose name contains `name`. |
 | `--deny <class>` | Make a package run fail on checks that are `not-modeled`, `undecided`, or `all` of both. See [Verifying a Package](#verifying-a-package). |
-| `--must-verify <name>` | Report `AU5122` when function `name` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
+| `--report` | Print each function's [status](#function-statuses) and the proved share before the summary. |
 | `--cross-check` | Ask a second solver about every check the first one proves. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
 | `--cross-solver <path>` | The second solver of a cross-check. It turns on `--cross-check`. |
 | `--no-cache` | Solve every check again, without the proof cache. |
-| `--format json` | Print the report as JSON: one entry for each check, with its kind, function, line, column, message, and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), the counts `proved`, `failed`, `not_modeled` and `undecided`, the `must_verify` functions with their count of `open` checks, the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, the `totals`, and `unmatched_must_verify`. A file that does not compile has an `error` in place of its report. |
+| `--format json` | Print the report as JSON: one entry for each check, with its kind, function, line, column, message, and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
 
 ### Proof Cache
 
@@ -50268,6 +50364,36 @@ check stays in the program, which is why a `requires` that the verifier
 couldn't prove still stops a bad call with a clear diagnostic. A contract
 you haven't proved yet is still a contract: it documents the function and
 guards it in every run, and the proof can come later.
+
+## Every function has a status
+
+`aura verify --report` sums the checks up by function. Each function is
+*proved* when all of its checks are, *runtime-checked* when an overflow,
+index, or key check is still open, *failed* when a contract clause or an
+`assert` is not proved, and *trusted* when you said so in the source.
+
+Two markers above a `def` change what a function promises. `@verified`
+says every check must be proved, the implicit ones too, so a single open
+check is an error. `@trusted("reason")` says the body is not proved, and
+why: callers are still verified against its contract, and the contract stays
+a run-time check. And while you write the contract first, the body can be a
+`todo` line, which callers are verified against at once:
+
+```aura
+@verified
+def cart_total(prices: list[int64]) -> int64:
+    requires len(prices) <= 1000
+    requires forall(price in prices, 0 <= price and price <= 100000)
+    ensures result >= 0
+    todo
+
+def main():
+    print("total later")
+```
+
+A run that reaches the `todo` stops, and `aura verify` reports it until the
+body is written. Because the function is `@verified`, it stays failed until
+every check of the finished body is proved.
 
 So far the contracts have been about single integers, and the one loop we
 proved clamps every price because it knows nothing about the list it was
@@ -74194,20 +74320,20 @@ line of totals. Its options are:
 - `--deny not-modeled`, `--deny undecided`, or `--deny all` makes a package
   run fail on those outcomes too. A package run otherwise fails only when a
   check failed. A run on one file fails unless every check is proved.
-- `--must-verify name` names a function whose checks must all be proved,
-  and reports `AU5122` when one is not. Give it once for each function.
+- `--report` prints each function's status (proved, runtime-checked,
+  trusted, or failed) and the share of functions that are proved.
 - `--format json` prints the report as JSON: one entry for each check with
   its kind, function, line, column, and status (`proved`, `failed`,
   `unknown`, or `unsupported`), followed by the diagnostics in the same form
   as `aura check --format json`.
 
-Six diagnostic codes belong to the verifier. `AU5101` means a check can
+Seven diagnostic codes belong to the verifier. `AU5101` means a check can
 fail, or the verifier is missing a fact it needs. `AU5102` means the solver
 gave up. `AU5103` means no solver could be started. `AU5104` means the check
 depends on something the verifier does not model, and names that step and
 its line. `AU5120` means a function's `requires` clauses can never hold
-together. `AU5122` means a function named with `--must-verify` has a check
-that is not proved.
+together. `AU5122` means a function marked `@verified` has a check
+that is not proved, and `AU5150` marks a `todo` stub.
 [Appendix E](/book/appendix-05-common-diagnostics#proofs) shows each one
 and what to do about it.
 

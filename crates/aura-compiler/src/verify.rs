@@ -46,8 +46,8 @@ mod text;
 #[path = "verify_workflow.rs"]
 mod workflow;
 pub use workflow::{
-    package_source_root, unmatched_must_verify, verify_files, Deny, FileReport, MustVerify,
-    PackageReport, Totals, MODULE_BODY,
+    package_source_root, verify_files, Deny, FileReport, MustVerify, PackageReport, Totals,
+    MODULE_BODY,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,6 +84,12 @@ pub enum ObligationKind {
     /// The `requires` clauses and class invariants a function assumes on
     /// entry can hold together.
     Satisfiable,
+    /// The whole body, when it takes a step the verifier cannot reason
+    /// about at all (raw memory effects, for example).
+    Body,
+    /// A `todo` stub: the body is not written yet, and a run that reaches
+    /// it stops.
+    Todo,
 }
 
 impl ObligationKind {
@@ -100,8 +106,79 @@ impl ObligationKind {
             Self::ClassInvariant => "class invariant",
             Self::KeyPresent => "key present",
             Self::Satisfiable => "satisfiable contract",
+            Self::Body => "function body",
+            Self::Todo => "todo",
         }
     }
+
+    /// Whether the check states something the program wrote: an `assert`,
+    /// a contract clause, or a class invariant. Implicit checks (overflow,
+    /// division, indexes, keys) and the outcomes of a whole body are not.
+    /// A written check that is not proved makes its function failed.
+    pub fn is_written(self) -> bool {
+        matches!(
+            self,
+            Self::Assert
+                | Self::Requires
+                | Self::Ensures
+                | Self::LoopInvariant
+                | Self::Decreases
+                | Self::ClassInvariant
+                | Self::Satisfiable
+        )
+    }
+}
+
+/// What `aura verify` says about one function as a whole (ADR-0221).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FunctionStatus {
+    /// Every check and contract clause is proved.
+    Proved,
+    /// Some implicit check (overflow, index, key, division) is not proved,
+    /// or depends on a step the verifier does not model, or the body is a
+    /// `todo` stub. Those checks stay in the program and stop a run that
+    /// breaks them.
+    RuntimeChecked,
+    /// Marked `@trusted("reason")`: the body is not proved, and callers
+    /// rely on its contract, which is checked at run time.
+    Trusted,
+    /// A written contract clause, `assert`, or class invariant is not
+    /// proved, the contract can never hold, or a `@verified` function has a
+    /// check that is not proved.
+    Failed,
+}
+
+impl FunctionStatus {
+    pub const ALL: [FunctionStatus; 4] = [
+        FunctionStatus::Proved,
+        FunctionStatus::RuntimeChecked,
+        FunctionStatus::Trusted,
+        FunctionStatus::Failed,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Proved => "proved",
+            Self::RuntimeChecked => "runtime-checked",
+            Self::Trusted => "trusted",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// One function of a report and its status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionReport {
+    /// The name the report shows for the function.
+    pub name: String,
+    pub span: Span,
+    pub status: FunctionStatus,
+    /// The `@verified` or `@trusted` marker the function carries.
+    pub marker: Option<crate::ast::ProofMarker>,
+    /// How many of its checks the report holds, and how many are proved.
+    /// A trusted function's body is not checked, so it has none.
+    pub checks: usize,
+    pub proved: usize,
 }
 
 /// The outcome of one obligation.
@@ -160,6 +237,8 @@ pub struct Report {
     /// With [`Options::cross_check`], the checks the two solvers disagree
     /// about. Each is undecided in `obligations`.
     pub disputes: Vec<Dispute>,
+    /// Every function the report covers and its status, in source order.
+    pub function_reports: Vec<FunctionReport>,
 }
 
 /// A check the first solver proved and the second solver of a cross-check
@@ -197,7 +276,21 @@ impl Report {
 
     /// How many checks depend on a step the verifier does not model.
     pub fn not_modeled(&self) -> usize {
-        self.count(|status| matches!(status, Status::Unsupported(_)))
+        self.obligations
+            .iter()
+            .filter(|obligation| {
+                obligation.kind != ObligationKind::Todo
+                    && matches!(obligation.status, Status::Unsupported(_))
+            })
+            .count()
+    }
+
+    /// How many `todo` stubs the report holds.
+    pub fn todos(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|obligation| obligation.kind == ObligationKind::Todo)
+            .count()
     }
 
     /// How many checks the solver could not decide in time.
@@ -243,6 +336,13 @@ impl Report {
                 }
                 let diagnostic = match &obligation.status {
                     Status::Proved => return None,
+                    _ if obligation.kind == ObligationKind::Todo => Diagnostic::coded_at(
+                        "AU5150",
+                        obligation.span,
+                        format!("`{}` is a `todo` stub", obligation.function),
+                    )
+                    .with_note("a run that reaches it stops; callers are verified against the contract alone")
+                    .with_help("write the body, then `aura verify` proves it against the contract"),
                     Status::Failed { .. } if obligation.kind == ObligationKind::Satisfiable => {
                         Diagnostic::coded_at(
                             "AU5120",
@@ -310,9 +410,6 @@ pub struct Options {
     /// Also prove which element accesses can skip their bounds check, for
     /// a build that removes proved checks.
     pub prove_sites: bool,
-    /// The functions that must verify completely, by the name a report
-    /// shows. One with a check that is not proved is reported as `AU5122`.
-    pub must_verify: Vec<String>,
     /// Ask a second solver about every check the first one proves.
     pub cross_check: bool,
     /// The second solver of a cross-check; the other one of Z3 and cvc5
@@ -329,7 +426,6 @@ impl Default for Options {
             trace: std::env::var_os("AURA_VERIFY_TRACE").is_some(),
             cache_dir: None,
             prove_sites: false,
-            must_verify: Vec::new(),
             cross_check: false,
             cross_solver: None,
         }
@@ -1419,6 +1515,7 @@ pub fn verify_module(
     let at_calls = closures::checked_at_calls(program, &cx, module);
     let top_level_name = module.top_level.as_ref().map(|f| f.name.as_str());
     let mut function_spans: BTreeMap<String, Span> = BTreeMap::new();
+    let mut markers: BTreeMap<String, crate::ast::ProofMarker> = BTreeMap::new();
     for function in module.functions.iter().chain(module.top_level.iter()) {
         let is_top_level = top_level_name == Some(function.name.as_str());
         let is_primary =
@@ -1459,11 +1556,28 @@ pub fn verify_module(
             None => workflow::reported_name(&function.name),
         };
         let reported_span = |span: Span| if is_copy { span.written() } else { span };
+        let marker = cx
+            .entry_decl(&function.name)
+            .and_then(|decl| decl.proof.as_ref());
         if is_primary && !is_copy {
             report.functions += 1;
             function_spans
                 .entry(public.clone())
                 .or_insert(function.span);
+            if let Some(marker) = marker {
+                markers
+                    .entry(public.clone())
+                    .or_insert_with(|| marker.clone());
+            }
+        }
+        // A trusted body is not proved: callers rely on its contract, which
+        // stays a run-time check. A build that removes proved checks still
+        // needs to know whether the body holds a check that no run makes.
+        if is_primary && marker.is_some_and(crate::ast::ProofMarker::is_trusted) {
+            if options.prove_sites {
+                erased_open |= trusted_body_erases(&cx, function, &raw_effects);
+            }
+            continue;
         }
         let module_order = if function.module_name == program.module_name {
             String::new()
@@ -1521,13 +1635,13 @@ pub fn verify_module(
             let key = (
                 module_order,
                 (function.span.line, function.span.column),
-                ObligationKind::Assert,
+                ObligationKind::Body,
                 "function body".to_string(),
             );
             merged.insert(
                 key,
                 ObligationReport {
-                    kind: ObligationKind::Assert,
+                    kind: ObligationKind::Body,
                     function: public.clone(),
                     span: function.span,
                     message: "the function body".to_string(),
@@ -1677,7 +1791,13 @@ pub fn verify_module(
         }
     }
     report.obligations = merged.into_values().collect();
-    report.must_verify = workflow::must_verify(&options.must_verify, &function_spans, &report);
+    let verified: Vec<String> = markers
+        .iter()
+        .filter(|(_, marker)| !marker.is_trusted())
+        .map(|(name, _)| name.clone())
+        .collect();
+    report.must_verify = workflow::must_verify(&verified, &function_spans, &report);
+    report.function_reports = workflow::function_reports(&report, &function_spans, &markers);
     report.unchecked_modules = workflow::unchecked_modules(program, module);
     // A lemma or erased contract obligation that is not proved may have let the
     // verifier assume what no run checks, so no access counts as proved.
@@ -1685,6 +1805,30 @@ pub fn verify_module(
         report.proved_sites = proved_sites;
     }
     Ok(report)
+}
+
+/// Whether the body of trusted function `function` holds an obligation
+/// that a build which removes proved checks would also remove from the
+/// program, such as a lemma's own checks. Nothing proves such a check in a
+/// trusted body, so no access may count as proved.
+fn trusted_body_erases<'a>(
+    cx: &'a VerifyContext<'a>,
+    function: &'a MirFunction,
+    raw_effects: &BTreeSet<&str>,
+) -> bool {
+    if raw_effects.contains(function.name.as_str()) {
+        return cx.has_erased_contracts();
+    }
+    let mut exec = exec::Exec::new(cx, function);
+    let entry = exec.entry_state();
+    exec.assume_entry_requires(&entry);
+    exec.assume_entry_invariant(&entry);
+    exec.assume_entry_parameters(&entry);
+    exec.run(entry);
+    if exec.unsupported.is_some() {
+        return cx.has_erased_contracts();
+    }
+    exec.obligations.iter().any(|obligation| obligation.erased)
 }
 
 /// The proof cache key of a function's queries: everything the solver
@@ -2358,6 +2502,9 @@ mod tests_collections;
 #[path = "verify_integers_tests.rs"]
 mod tests_integers;
 
+#[cfg(test)]
+#[path = "verify_status_tests.rs"]
+mod tests_status;
 #[cfg(test)]
 #[path = "verify_workflow_tests.rs"]
 mod tests_workflow;
