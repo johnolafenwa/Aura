@@ -1,0 +1,6 @@
+error[AU2001]: item `__aura_truncate` is private in module `fs`
+ --> crates/aura-compiler/tests/fixtures/check-fail/fs_internal_helper_private.au:5:12
+  |
+5 |     _ = fs.__aura_truncate("a", 0)
+  |            ^
+  = help: mark `__aura_truncate` as `public` in `fs` to call it from another module

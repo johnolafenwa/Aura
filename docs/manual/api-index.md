@@ -610,6 +610,20 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `fs.File.flush` | `flush() -> Result[None, io.Error]` | Flushes pending writes. |
 | `fs.File.sync` | `sync() -> Result[None, io.Error]` | Flushes pending writes and waits until they reach storage (`fsync`). |
 | `fs.File.close` | `close() -> None` | Closes the handle. |
+| `fs.truncate` | `truncate(path: str, size: int64) -> Result[None, io.Error]` | Resizes an existing file to `size` bytes. |
+| `fs.metadata` | `metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata, following symlinks. |
+| `fs.symlink_metadata` | `symlink_metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata without following symlinks. |
+| `fs.permissions` | `permissions(path: str) -> Result[fs.Permissions, io.Error]` | Reads permissions for `path`. |
+| `fs.set_permissions` | `set_permissions(path: str, perms: fs.Permissions) -> Result[None, io.Error]` | Updates permissions for `path`. |
+| `fs.create_dir_all` | `create_dir_all(path: str) -> Result[None, io.Error]` | Creates a directory and any missing parents. |
+| `fs.remove_dir` | `remove_dir(path: str) -> Result[None, io.Error]` | Removes one empty directory. |
+| `fs.remove_dir_all` | `remove_dir_all(path: str) -> Result[None, io.Error]` | Removes a directory tree without following symlinks. |
+| `fs.copy_file` | `copy_file(source: str, target: str) -> Result[int64, io.Error]` | Copies one file and returns its byte count. |
+| `fs.copy_dir` | `copy_dir(source: str, target: str, follow_symlinks: bool = false) -> Result[None, io.Error]` | Recursively copies a directory tree. |
+| `fs.walk` | `walk(root: str, follow_symlinks: bool = false, max_depth: int64 = -1) -> Result[list[fs.WalkEntry], io.Error]` | Walks descendants in sorted pre-order. |
+| `fs.mmap_read` | `mmap_read(path: str) -> Result[fs.Mmap, io.Error]` | Opens a read-only memory-mapped file handle. |
+| `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Opens a read-write memory-mapped file handle. |
+| `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Watches a path for filesystem events. |
 
 ## Control-Plane Modules
 

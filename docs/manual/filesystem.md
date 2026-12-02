@@ -21,16 +21,30 @@ Every filesystem API returns `Result[..., io.Error]`, except `fs.exists(...)`, w
 | `fs.append_string` | `append_string(path: str, text: str) -> Result[None, io.Error]` | Creates or opens `path` and appends `text`. |
 | `fs.append_bytes` | `append_bytes(path: str, bytes: list[uint8]) -> Result[None, io.Error]` | Creates or opens `path` and appends bytes. |
 | `fs.create_dir` | `create_dir(path: str) -> Result[None, io.Error]` | Creates one directory. The parent directories must already exist. |
+| `fs.create_dir_all` | `create_dir_all(path: str) -> Result[None, io.Error]` | Creates `path` and every missing parent directory. Succeeds if `path` already exists as a directory. |
 | `fs.read_dir` | `read_dir(path: str) -> Result[list[str], io.Error]` | Returns the names of the directory's immediate entries, sorted. A name that is not valid UTF-8 is converted lossily. |
 | `fs.remove_file` | `remove_file(path: str) -> Result[None, io.Error]` | Removes a file. |
+| `fs.remove_dir` | `remove_dir(path: str) -> Result[None, io.Error]` | Removes one empty directory. |
+| `fs.remove_dir_all` | `remove_dir_all(path: str) -> Result[None, io.Error]` | Removes a directory tree without following symlinks. |
 | `fs.rename` | `rename(source: str, target: str) -> Result[None, io.Error]` | Renames or moves `source` to `target`. An existing file at `target` is replaced. |
+| `fs.truncate` | `truncate(path: str, size: int64) -> Result[None, io.Error]` | Sets the length of an existing file to `size` bytes. Rejects `size < 0` with `io.Error.InvalidInput`. |
+| `fs.copy_file` | `copy_file(source: str, target: str) -> Result[int64, io.Error]` | Copies one file and returns the copied byte count. Follows a symlink at `source` and replaces an existing file at `target`. |
+| `fs.copy_dir` | `copy_dir(source: str, target: str, follow_symlinks: bool = false) -> Result[None, io.Error]` | Copies directory `source` to `target` recursively. Rejects copying a directory into itself or a descendant with `io.Error.InvalidInput`. |
+| `fs.walk` | `walk(root: str, follow_symlinks: bool = false, max_depth: int64 = -1) -> Result[list[WalkEntry], io.Error]` | Walks descendants of `root` in deterministic sorted pre-order. |
+| `fs.metadata` | `metadata(path: str) -> Result[Metadata, io.Error]` | Reads entry metadata, following symlinks. |
+| `fs.symlink_metadata` | `symlink_metadata(path: str) -> Result[Metadata, io.Error]` | Reads entry metadata without following symlinks. |
+| `fs.permissions` | `permissions(path: str) -> Result[Permissions, io.Error]` | Reads permissions for `path`, following symlinks. |
+| `fs.set_permissions` | `set_permissions(path: str, perms: Permissions) -> Result[None, io.Error]` | Updates permissions for `path`, following symlinks. |
 | `fs.open` | `open(path: str) -> Result[fs.File, io.Error]` | Opens a file for reading. |
 | `fs.create` | `create(path: str) -> Result[fs.File, io.Error]` | Creates or truncates a file for writing. |
 | `fs.append` | `append(path: str) -> Result[fs.File, io.Error]` | Opens a file for appending. Creates it if needed. |
+| `fs.mmap_read` | `mmap_read(path: str) -> Result[fs.Mmap, io.Error]` | Maps an existing file read-only into memory. |
+| `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Maps an existing file read-write into memory. |
+| `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Starts watching `path` for filesystem changes. |
 
-The 256 MiB read cap is part of the API contract. It also applies to `fs.File.read_all()` and `fs.File.read_bytes()`. To process a larger file, or to keep memory flat on any file, open it and read it in pieces with `read_lines`, `read_line`, or `read_chunk` (see [Reading A File In Pieces](#reading-a-file-in-pieces)).
+The 256 MiB read cap is part of the API contract. It also applies to `fs.File.read_all()`, `fs.File.read_bytes()`, `fs.Mmap.to_bytes()`, `fs.Mmap.read_slice()`, `fs.MmapMut.to_bytes()`, and `fs.MmapMut.read_slice()`. To process a larger file, or to keep memory flat on any file, open it and read it in pieces with `read_lines`, `read_line`, or `read_chunk` (see [Reading A File In Pieces](#reading-a-file-in-pieces)).
 
-`fs.read_dir` has a known defect. It reports a failure to open the directory. After the directory is open, it silently skips any entry whose metadata or read operation fails. If you need a complete, audited directory listing, check the result with a host helper until the defect is fixed.
+`fs.read_dir` has a known defect. It reports a failure to open the directory. After the directory is open, it silently skips any entry whose metadata or read operation fails. If you need a complete, audited directory listing, use `fs.walk(path, max_depth=1)` or check the result with a host helper until the defect is fixed.
 
 ## fs.File
 
@@ -173,6 +187,82 @@ Write the new contents to a temporary file, call `sync()`, and rename it over th
 
 `fs.rename` is atomic when `source` and `target` are on the same filesystem. Across filesystems it fails with an `io.Error`. To make the rename itself survive a power loss, the host must also sync the parent directory. Aura has no directory sync call.
 
+## Metadata And Permissions
+
+`fs.metadata` inspects an entry after following symlinks. `fs.symlink_metadata` inspects the entry itself without following symlinks. Both return an `fs.Metadata` value.
+
+`fs.FileKind` classifies an entry as `File`, `Directory`, `Symlink`, or `Other`.
+
+| Field | Type | Contract |
+| --- | --- | --- |
+| `size` | `int64` | Byte length of the entry. Returns `io.Error.InvalidData` if the host size exceeds `int64`. |
+| `kind` | `fs.FileKind` | Classification of the entry. |
+| `is_file` | `bool` | `true` when `kind` is `FileKind.File`. |
+| `is_dir` | `bool` | `true` when `kind` is `FileKind.Directory`. |
+| `is_symlink` | `bool` | `true` when `kind` is `FileKind.Symlink`. |
+| `readonly` | `bool` | Host read-only flag. |
+| `mode` | `int64 \| None` | Unix POSIX mode bits masked to `0o7777`. Always `None` on Windows. |
+| `modified_unix_ms` | `int64 \| None` | Last modification time in milliseconds from the Unix epoch, or `None` when unavailable. |
+| `accessed_unix_ms` | `int64 \| None` | Last access time in milliseconds from the Unix epoch, or `None` when unavailable. |
+| `created_unix_ms` | `int64 \| None` | Creation time in milliseconds from the Unix epoch, or `None` when unavailable. |
+
+Timestamps before the Unix epoch are negative `int64` values.
+
+`fs.permissions` reads permissions for a path after following symlinks. `fs.set_permissions` updates them. `fs.Permissions` carries `readonly: bool` and `mode: int64 | None`, with constructors `fs.Permissions.from_readonly(readonly: bool)` and `fs.Permissions.from_mode(mode: int64)`.
+
+- **Unix.** `fs.permissions` populates `mode` with the POSIX permission bits masked to `0o7777`. When `perms.mode` is present, `fs.set_permissions` validates `0 <= mode <= 0o7777` and applies those mode bits directly. When `perms.mode` is `None`, it reads the existing permissions and updates only the read-only write bits.
+- **Windows.** POSIX mode bits are not supported on Windows. `fs.permissions` always returns `mode = None` and reads the Windows read-only attribute. When `perms.mode` is present, `fs.set_permissions` still rejects values outside `0..=0o7777` with `io.Error.InvalidInput`, then sets the Windows read-only attribute to `(mode & 0o222) == 0`. When `perms.mode` is `None`, it applies `perms.readonly`.
+
+## Recursive Directory Operations And Walking
+
+`fs.create_dir_all`, `fs.remove_dir`, `fs.remove_dir_all`, `fs.copy_file`, `fs.copy_dir`, and `fs.walk` operate on directory trees with explicit symlink rules.
+
+- **`fs.remove_dir_all`** inspects the root and every child without following symlinks. If the target path or any descendant is a symlink, Aura removes only the symlink and leaves the symlink target untouched.
+- **`fs.copy_dir`** refuses copying a directory onto itself or into any of its own descendants with `io.Error.InvalidInput`. When `follow_symlinks` is `false`, symlinks are recreated at the destination without traversing their targets. When `follow_symlinks` is `true`, symlink targets are copied as regular files or directories, and ancestor directory cycles fail with `io.Error.InvalidInput`.
+- **`fs.walk`** returns descendants of `root` as `list[fs.WalkEntry]` in deterministic pre-order sorted by entry name. Immediate children of `root` have `depth == 1`. Pass `max_depth = -1` for unlimited depth or `max_depth = 0` to validate `root` and return an empty list. Any `max_depth < -1` returns `io.Error.InvalidInput`. When `follow_symlinks` is `false`, symlinks appear with `kind = FileKind.Symlink` and `is_symlink = true` without descent. When `follow_symlinks` is `true`, symlinks to directories are traversed with cycle detection that fails with `io.Error.InvalidInput`.
+
+Each `fs.WalkEntry` carries `path: str`, `name: str`, `depth: int64`, `kind: fs.FileKind`, and `is_symlink: bool`.
+
+## Memory-Mapped Files
+
+`fs.mmap_read` opens a read-only `fs.Mmap` handle. `fs.mmap_write` opens a read-write `fs.MmapMut` handle. Both are non-copy owned resources. Use `with` or call `close()` to unmap the region deterministically.
+
+| API | Signature | Contract |
+| --- | --- | --- |
+| `len` | `len() -> int64` | Mapped byte length, or `0` after `close()`. |
+| `is_empty` | `is_empty() -> bool` | `true` when `len() == 0`. |
+| `get` | `get(index: int64) -> uint8` | Reads one byte. Traps with `AU4005` when closed or `AU4001` when out of bounds. |
+| `read_slice` | `read_slice(start: int64, end: int64) -> Result[list[uint8], io.Error]` | Copies `[start, end)` into a `list[uint8]`. Capped at 256 MiB. |
+| `to_bytes` | `to_bytes() -> Result[list[uint8], io.Error]` | Copies all mapped bytes into a `list[uint8]`. Capped at 256 MiB. |
+| `set` | `set(index: int64, value: uint8) -> Result[None, io.Error]` | Writes one byte on `MmapMut`. Rejects bad indices with `io.Error.InvalidInput`. |
+| `write_slice` | `write_slice(offset: int64, bytes: list[uint8]) -> Result[None, io.Error]` | Writes `bytes` starting at `offset` on `MmapMut`. |
+| `flush` | `flush() -> Result[None, io.Error]` | Flushes modified pages on `MmapMut` to the operating system. |
+| `close` | `close() -> None` | Unmaps the region immediately. Calling `close()` more than once is a no-op. |
+
+Mapping an empty file verifies that the file can be opened and stores an empty state with `len() == 0` without issuing an OS zero-length map call. After `close()`, fallible methods return `io.Error.Closed`.
+
+Operating-system memory mappings share pages with the underlying file. If another process truncates or concurrently mutates the mapped file while the mapping is open, the host can deliver a bus fault or expose external writes. Coordinate external access before mapping a file.
+
+## File Watching
+
+`fs.watch(path, recursive=false)` opens a non-copy `fs.Watcher` handle. Use `with` or call `close()` to stop watching and release the operating-system watcher.
+
+`fs.WatchEventKind` has variants `Create`, `Modify`, `Remove`, `Rename`, and `Other`. Each `fs.WatchEvent` holds `kind: fs.WatchEventKind` and `paths: list[str]`.
+
+| API | Signature | Contract |
+| --- | --- | --- |
+| `next_event` | `next_event(timeout: Duration \| None = None) -> Result[fs.WatchEvent \| None, io.Error]` | Waits for the next event, or returns `None` when `timeout` elapses. Rejects negative timeouts with `io.Error.InvalidInput`. |
+| `try_next_event` | `try_next_event() -> Result[fs.WatchEvent \| None, io.Error]` | Returns the next queued event without waiting, or `None` when the queue is empty. |
+| `close` | `close() -> None` | Stops the watcher and wakes any caller blocked in `next_event`. |
+
+`next_event` offloads waiting to the blocking I/O pool when other Aura tasks are active and checks task cancellation while waiting. A `TaskGroup` can run a watcher alongside worker tasks and cancel the wait cleanly.
+
+## Example: Metadata, Walking, Memory Maps, And Watching
+
+This program truncates a file, toggles permissions, copies and walks a directory tree, edits a file through `MmapMut`, and watches a directory from a `TaskGroup`:
+
+<<< ../../examples/io/file_operations.au{aura}
+
 ## Error Handling
 
 Filesystem errors are `io.Error` values. Match the variants when the program has a different policy for each case:
@@ -195,13 +285,13 @@ Paths are `str` values. There is no path literal and no separate path type. Text
 
 ## Typing Rules
 
-The signatures in the one-shot and `fs.File` tables are normative.
+The signatures in the tables on this page are normative.
 
-- Every operation except `fs.exists` returns `Result`. The failure type is `io.Error`.
+- Every operation except `fs.exists`, `Mmap.len`, `Mmap.is_empty`, `Mmap.get`, `MmapMut.len`, `MmapMut.is_empty`, `MmapMut.get`, and `close` returns `Result`. The failure type is `io.Error`.
 - Text reads produce `str`. Binary reads produce `list[uint8]`.
-- `fs.open`, `fs.create`, and `fs.append` produce `fs.File`, a non-copy resource type.
+- `fs.File`, `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` are non-copy resource types.
 
-`fs.File.write_all`, `write_bytes`, `flush`, `sync`, and `close` need a mutable receiver place. `read_all`, `read_bytes`, `read_line`, `read_lines`, and `read_chunk` work through a shared receiver, even though the host file cursor advances.
+`fs.File.write_all`, `write_bytes`, `flush`, `sync`, and `close` need a mutable receiver place. `read_all`, `read_bytes`, `read_line`, `read_lines`, and `read_chunk` work through a shared receiver, even though the host file cursor advances. `MmapMut.set`, `MmapMut.write_slice`, `MmapMut.flush`, `Watcher.next_event`, `Watcher.try_next_event`, and every `close` method also require a mutable receiver place.
 
 The ordinary static rules check a method called on the wrong type, a wrong argument type, and an ignored `Result` where a `try` expression needs one.
 
@@ -211,9 +301,10 @@ Each one-shot operation performs the host filesystem action in the table:
 
 - `write_string` and `write_bytes` create or replace a file.
 - The append operations create the file when it is absent and otherwise append to it.
-- `create_dir` creates only one directory.
+- `create_dir` creates only one directory. `create_dir_all` creates missing parents as well.
 - `read_dir` returns the sorted names of immediate entries.
 - `rename` replaces an existing target file in one host operation.
+- `truncate` resizes an existing file in place.
 - `fs.exists` turns any metadata error into `false` by design.
 
 Text is strict UTF-8. Invalid text and reads over 256 MiB return `io.Error.InvalidData`. Byte reads keep the bytes as they are.
@@ -224,11 +315,11 @@ A file handle keeps an operating-system cursor. Each read sees and advances the 
 
 Call arguments are evaluated left to right. The filesystem API shares path, text, and byte-list arguments for the duration of the operation and does not keep them. A successful read returns a fresh owned value.
 
-`fs.File` is non-copy. Assigning it or passing it by ownership moves the handle. The checker rejects any later use of the moved binding.
+`fs.File`, `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` are non-copy. Assigning one or passing it by ownership moves the handle. The checker rejects any later use of the moved binding.
 
 `with` owns the bound resource for its lexical scope. It closes the resource exactly once, whether the scope exits normally or by early return, loop transfer, or error propagation. Cleanup runs after the body and does not undo host I/O that already finished.
 
-The shared read methods use interior host state for the file cursor. The write, flush, sync, and close methods mutate, so they need a mutable receiver binding. A binding from a bare `match` is shared, so write `match own` or `match mut` before calling them.
+The shared read methods use interior host state for the file cursor. The mutating methods need a mutable receiver binding. A binding from a bare `match` is shared, so write `match own` or `match mut` before calling them.
 
 ## Diagnostics
 
@@ -237,14 +328,14 @@ The shared read methods use interior host state for the file cursor. The write, 
 | `AU2001` | Unknown filesystem member. |
 | `AU2002` | Wrong type. |
 | `AU2004` | Invalid argument binding. |
-| `AU3001` | Use of a file handle after it moved. |
+| `AU3001` | Use of a file, mapping, or watcher handle after it moved. |
 | `AU3002` | Conflicting borrows. |
-| `AU3003` | A mutating file method called through an immutable place. |
+| `AU3003` | A mutating handle method called through an immutable place. |
 | `AU2999` | Any other static rejection. |
 
 Filesystem failures on this page are typed outcomes, not language traps. They return `Result.Err(io.Error)`. Handle these through `Result`: missing files, permission failures, invalid UTF-8, closed handles, and the 256 MiB cap.
 
-A compiler or runtime invariant failure outside that typed boundary uses the general categories in [Diagnostics](/manual/diagnostics). These include `AU4005` for an uncaught resource or I/O trap.
+A compiler or runtime invariant failure outside that typed boundary uses the general categories in [Diagnostics](/manual/diagnostics). These include `AU4001` for an out-of-bounds `Mmap.get` index and `AU4005` for an uncaught resource or I/O trap such as `Mmap.get` on a closed mapping.
 
 ## Backend Support
 
@@ -254,28 +345,25 @@ Host filesystem results can differ by operating system and environment. Those di
 
 ## Limits And Implementation-Defined Behavior
 
-Each one-shot read, and each whole-file read on `fs.File`, is capped at 256 MiB of remaining content. One `read_chunk` call returns at most 256 MiB, one `read_lines` call at most 1,048,576 lines, and one line is at most 64 MiB.
+Each one-shot read, each whole-file read on `fs.File`, and each `read_slice` or `to_bytes` read on `fs.Mmap` or `fs.MmapMut` is capped at 256 MiB. One `read_chunk` call returns at most 256 MiB, one `read_lines` call at most 1,048,576 lines, and one line is at most 64 MiB.
 
-Aura 0.18 has none of these:
+These features are not implemented:
 
-- seeking to a position in a file
-- recursive directory operations
+- `fs.File.seek`, `fs.File.tell`, and handle-level `fs.File.truncate`
+- zero-copy `Span[uint8]` views over `fs.Mmap` or `fs.MmapMut`
+- automatic drop cleanup on unclosed `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` handles outside `with` or `close()`
 - transactional writes
 - a one-call atomic replace helper. Use `sync()` and `fs.rename` as shown above.
 - a directory sync call
-- memory mapping
-- filesystem watchers
-- a permission API
-- a symlink-specific API
 
 The host decides paths, permissions, case sensitivity, separators, and symlink traversal.
 
-After a directory is open, an entry that fails during enumeration is skipped. Only a failure to open the directory is returned. Non-Unicode entry names are converted lossily. Partial writes and other visible side effects can remain after a host failure or task cancellation.
+In `fs.read_dir`, after a directory is open, an entry that fails during enumeration is skipped. Only a failure to open the directory is returned. Non-Unicode entry names are converted lossily. Partial writes and other visible side effects can remain after a host failure or task cancellation.
 
 ## Status
 
-Aura 0.18 implements the one-shot functions, the `fs.File` methods, typed errors, deterministic cleanup, the strict split between text and bytes, and the limits on this page. The fixed 256 MiB whole-read limit is an accepted design decision.
+Aura implements the one-shot functions, `fs.File` methods, metadata and permission APIs, recursive directory operations, `fs.walk`, `fs.Mmap` and `fs.MmapMut`, `fs.Watcher`, typed errors, deterministic cleanup through `with` and `close()`, and the limits on this page. The fixed 256 MiB whole-read limit is an accepted design decision.
 
-The skipped-entry behavior in `fs.read_dir` is a known defect. Do not rely on it. Aura 0.18 has no seeking, transactional operations, richer metadata, or cross-platform path abstraction API.
+The skipped-entry behavior in `fs.read_dir` is a known defect. Do not rely on it. `fs.File.seek`, `fs.File.tell`, handle-level `fs.File.truncate`, zero-copy `Span[uint8]` views over `fs.Mmap`, and automatic drop cleanup on unclosed `Mmap`/`MmapMut`/`Watcher` handles are not implemented yet.
 
-Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md) and [ADR-0073: Streaming reads, gzip, and HMAC](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0073-streaming-reads-gzip-and-hmac.md).
+Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md), [ADR-0073: Streaming reads, gzip, and HMAC](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0073-streaming-reads-gzip-and-hmac.md), and [ADR-0193: Extended file operations](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0193-extended-file-operations.md).

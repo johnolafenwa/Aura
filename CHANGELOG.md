@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- Extended the `fs` module with `fs.truncate`, `fs.metadata`, `fs.symlink_metadata`, `fs.permissions`, `fs.set_permissions`, `fs.create_dir_all`, `fs.remove_dir`, `fs.remove_dir_all`, `fs.copy_file`, `fs.copy_dir`, `fs.walk`, `fs.mmap_read` / `fs.Mmap`, `fs.mmap_write` / `fs.MmapMut`, and `fs.watch` / `fs.Watcher`.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.

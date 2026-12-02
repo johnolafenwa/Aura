@@ -7529,3 +7529,56 @@ test("compiler bridge resolves delegated members, decorated methods, and propert
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("compiler bridge completions expose extended fs API and hide internal helpers", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-lsp-fs-ops-"));
+  const lines = [
+    "import fs",
+    "import io",
+    "",
+    "def demo(p: str) -> Result[None, io.Error]:",
+    "    _ = fs.",
+    "    return Result.Ok(None)",
+    "",
+  ];
+  const source = lines.join("\n");
+  const uri = pathToFileURL(path.join(root, "main.au")).href;
+  try {
+    setWorkspaceRoots([repoRoot, root]);
+    const items = await completeWithCompiler(uri, source, 4, lines[4].indexOf(".") + 1, ".");
+    const names = new Set(items.map((item) => item.name));
+    for (const expected of [
+      "truncate",
+      "metadata",
+      "symlink_metadata",
+      "permissions",
+      "set_permissions",
+      "create_dir_all",
+      "remove_dir",
+      "remove_dir_all",
+      "copy_file",
+      "copy_dir",
+      "walk",
+      "mmap_read",
+      "mmap_write",
+      "watch",
+      "Metadata",
+      "Permissions",
+      "WalkEntry",
+      "Mmap",
+      "MmapMut",
+      "Watcher",
+      "WatchEvent",
+      "FileKind",
+      "WatchEventKind",
+    ]) {
+      assert.ok(names.has(expected), `expected fs completion '${expected}'`);
+    }
+    assert.ok(
+      items.every((item) => !item.name.startsWith("__aura_")),
+      "internal __aura_* helpers must not appear in fs completions"
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

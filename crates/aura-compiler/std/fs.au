@@ -1,0 +1,317 @@
+# The Aura-source part of the builtin `fs` module. The compiler checks this
+# file as module `fs` and merges its public items with the host functions
+# declared in `builtin_modules.rs`.
+import fs
+import io
+
+
+public enum FileKind:
+    """The kind of a filesystem entry."""
+    File
+    Directory
+    Symlink
+    Other
+
+
+public class Metadata:
+    """Metadata for a filesystem entry."""
+    public size: int64
+    public kind: FileKind
+    public is_file: bool
+    public is_dir: bool
+    public is_symlink: bool
+    public readonly: bool
+    public mode: int64 | None
+    public modified_unix_ms: int64 | None
+    public accessed_unix_ms: int64 | None
+    public created_unix_ms: int64 | None
+
+
+public class Permissions:
+    """File permissions. `mode` holds Unix POSIX mode bits (`0..=0o7777`) on
+    Unix and `None` on Windows."""
+    public readonly: bool
+    public mode: int64 | None
+
+    public def from_readonly(readonly: bool) -> Permissions:
+        """Permissions that toggle only the read-only flag."""
+        return Permissions(readonly=readonly, mode=None)
+
+    public def from_mode(mode: int64) -> Permissions:
+        """Permissions carrying POSIX mode bits. On Windows, `set_permissions`
+        validates the range and derives `readonly` from the write bits."""
+        return Permissions(readonly=__mode_is_readonly(mode), mode=mode)
+
+
+public class WalkEntry:
+    """One descendant visited by `fs.walk`."""
+    public path: str
+    public name: str
+    public depth: int64
+    public kind: FileKind
+    public is_symlink: bool
+
+
+public class Mmap:
+    """A read-only memory-mapped file handle. Unmaps on `close()` or exiting a `with` block."""
+    handle: int64
+
+    public def len(self) -> int64:
+        """Number of mapped bytes, or 0 after `close()`."""
+        return fs.__aura_mmap_len(self.handle)
+
+    public def is_empty(self) -> bool:
+        """Whether the mapping has length 0."""
+        return self.len() == 0
+
+    public def get(self, index: int64) -> uint8:
+        """Reads the byte at `index`."""
+        return fs.__aura_mmap_get(self.handle, index)
+
+    public def read_slice(self, start: int64, end: int64) -> Result[list[uint8], io.Error]:
+        """Copies bytes in `[start, end)` into a `list[uint8]`. Capped at 256 MiB."""
+        return fs.__aura_mmap_read_slice(self.handle, start, end)
+
+    public def to_bytes(self) -> Result[list[uint8], io.Error]:
+        """Copies all mapped bytes into a `list[uint8]`. Capped at 256 MiB."""
+        return fs.__aura_mmap_to_bytes(self.handle)
+
+    public def close(mut self) -> None:
+        """Unmaps the file immediately. Safe to call more than once."""
+        if self.handle != 0:
+            fs.__aura_mmap_close(self.handle)
+            self.handle = 0
+
+
+public class MmapMut:
+    """A read-write memory-mapped file handle. Unmaps on `close()` or exiting a `with` block."""
+    handle: int64
+
+    public def len(self) -> int64:
+        """Number of mapped bytes, or 0 after `close()`."""
+        return fs.__aura_mmap_len(self.handle)
+
+    public def is_empty(self) -> bool:
+        """Whether the mapping has length 0."""
+        return self.len() == 0
+
+    public def get(self, index: int64) -> uint8:
+        """Reads the byte at `index`."""
+        return fs.__aura_mmap_get(self.handle, index)
+
+    public def read_slice(self, start: int64, end: int64) -> Result[list[uint8], io.Error]:
+        """Copies bytes in `[start, end)` into a `list[uint8]`. Capped at 256 MiB."""
+        return fs.__aura_mmap_read_slice(self.handle, start, end)
+
+    public def to_bytes(self) -> Result[list[uint8], io.Error]:
+        """Copies all mapped bytes into a `list[uint8]`. Capped at 256 MiB."""
+        return fs.__aura_mmap_to_bytes(self.handle)
+
+    public def set(mut self, index: int64, value: uint8) -> Result[None, io.Error]:
+        """Writes one byte at `index`."""
+        return fs.__aura_mmap_set(self.handle, index, value)
+
+    public def write_slice(mut self, offset: int64, bytes: list[uint8]) -> Result[None, io.Error]:
+        """Writes `bytes` starting at `offset`."""
+        return fs.__aura_mmap_write_slice(self.handle, offset, bytes)
+
+    public def flush(mut self) -> Result[None, io.Error]:
+        """Flushes modified pages to the operating system."""
+        return fs.__aura_mmap_flush(self.handle)
+
+    public def close(mut self) -> None:
+        """Unmaps the file immediately. Safe to call more than once."""
+        if self.handle != 0:
+            fs.__aura_mmap_close(self.handle)
+            self.handle = 0
+
+
+public enum WatchEventKind:
+    """The kind of change reported by `fs.Watcher`."""
+    Create
+    Modify
+    Remove
+    Rename
+    Other
+
+
+public class WatchEvent:
+    """One filesystem event reported by `fs.Watcher`."""
+    public kind: WatchEventKind
+    public paths: list[str]
+
+
+public class Watcher:
+    """An active filesystem watcher handle. Stops on `close()` or exiting a `with` block."""
+    handle: int64
+
+    public def next_event(mut self, timeout: Duration | None = None) -> Result[WatchEvent | None, io.Error]:
+        """Waits for the next event, or returns `None` if `timeout` elapses."""
+        if timeout is not None:
+            (has_event, kind_code, paths) = try fs.__aura_watcher_next(self.handle, true, timeout)
+            if not has_event:
+                return Result.Ok(None)
+            return Result.Ok(WatchEvent(kind=__watch_event_kind(kind_code), paths=paths))
+        (has_event, kind_code, paths) = try fs.__aura_watcher_next(self.handle, false, 0ms)
+        if not has_event:
+            return Result.Ok(None)
+        return Result.Ok(WatchEvent(kind=__watch_event_kind(kind_code), paths=paths))
+
+    public def try_next_event(mut self) -> Result[WatchEvent | None, io.Error]:
+        """Returns the next queued event without waiting, or `None`."""
+        (has_event, kind_code, paths) = try fs.__aura_watcher_try_next(self.handle)
+        if not has_event:
+            return Result.Ok(None)
+        return Result.Ok(WatchEvent(kind=__watch_event_kind(kind_code), paths=paths))
+
+    public def close(mut self) -> None:
+        """Stops watching and wakes any waiting caller. Safe to call more than once."""
+        if self.handle != 0:
+            fs.__aura_watcher_close(self.handle)
+            self.handle = 0
+
+
+def __file_kind(code: int64) -> FileKind:
+    if code == 0:
+        return FileKind.File
+    if code == 1:
+        return FileKind.Directory
+    if code == 2:
+        return FileKind.Symlink
+    return FileKind.Other
+
+
+def __watch_event_kind(code: int64) -> WatchEventKind:
+    if code == 0:
+        return WatchEventKind.Create
+    if code == 1:
+        return WatchEventKind.Modify
+    if code == 2:
+        return WatchEventKind.Remove
+    if code == 3:
+        return WatchEventKind.Rename
+    return WatchEventKind.Other
+
+
+def __opt_int(present: bool, value: int64) -> int64 | None:
+    if present:
+        return value
+    return None
+
+
+def __mode_is_readonly(mode: int64) -> bool:
+    if mode < 0:
+        return false
+    return (mode // 128) % 2 == 0 and (mode // 16) % 2 == 0 and (mode // 2) % 2 == 0
+
+
+def __build_metadata(path: str, follow_symlinks: bool) -> Result[Metadata, io.Error]:
+    (size, kind_code, readonly, mode_bits, has_mod, mod_ms, has_acc, acc_ms, has_crt, crt_ms) = try fs.__aura_metadata(
+        path, follow_symlinks
+    )
+    kind = __file_kind(kind_code)
+    return Result.Ok(
+        Metadata(
+            size=size,
+            kind=kind,
+            is_file=kind_code == 0,
+            is_dir=kind_code == 1,
+            is_symlink=kind_code == 2,
+            readonly=readonly,
+            mode=__opt_int(mode_bits >= 0, mode_bits),
+            modified_unix_ms=__opt_int(has_mod, mod_ms),
+            accessed_unix_ms=__opt_int(has_acc, acc_ms),
+            created_unix_ms=__opt_int(has_crt, crt_ms),
+        )
+    )
+
+
+public def truncate(path: str, size: int64) -> Result[None, io.Error]:
+    """Sets the length of an existing file to `size` bytes."""
+    return fs.__aura_truncate(path, size)
+
+
+public def metadata(path: str) -> Result[Metadata, io.Error]:
+    """Reads metadata for `path`, following symlinks."""
+    return __build_metadata(path, true)
+
+
+public def symlink_metadata(path: str) -> Result[Metadata, io.Error]:
+    """Reads metadata for `path` without following symlinks."""
+    return __build_metadata(path, false)
+
+
+public def permissions(path: str) -> Result[Permissions, io.Error]:
+    """Reads permissions for `path`, following symlinks."""
+    (readonly, mode_bits) = try fs.__aura_permissions(path)
+    return Result.Ok(Permissions(readonly=readonly, mode=__opt_int(mode_bits >= 0, mode_bits)))
+
+
+public def set_permissions(path: str, perms: Permissions) -> Result[None, io.Error]:
+    """Updates permissions for `path`, following symlinks."""
+    mode = perms.mode
+    if mode is not None:
+        return fs.__aura_set_permissions(path, perms.readonly, true, mode)
+    return fs.__aura_set_permissions(path, perms.readonly, false, 0)
+
+
+public def create_dir_all(path: str) -> Result[None, io.Error]:
+    """Creates `path` and every missing parent directory."""
+    return fs.__aura_create_dir_all(path)
+
+
+public def remove_dir(path: str) -> Result[None, io.Error]:
+    """Removes one empty directory."""
+    return fs.__aura_remove_dir(path)
+
+
+public def remove_dir_all(path: str) -> Result[None, io.Error]:
+    """Removes a directory tree without following symlinks."""
+    return fs.__aura_remove_dir_all(path)
+
+
+public def copy_file(source: str, target: str) -> Result[int64, io.Error]:
+    """Copies one file from `source` to `target` and returns the byte count."""
+    return fs.__aura_copy_file(source, target)
+
+
+public def copy_dir(source: str, target: str, follow_symlinks: bool = false) -> Result[None, io.Error]:
+    """Recursively copies directory `source` to `target`."""
+    return fs.__aura_copy_dir(source, target, follow_symlinks)
+
+
+public def walk(root: str, follow_symlinks: bool = false, max_depth: int64 = -1) -> Result[list[WalkEntry], io.Error]:
+    """Walks descendants of `root` in deterministic sorted pre-order."""
+    (paths, names, depths, kinds, is_symlinks) = try fs.__aura_walk(root, follow_symlinks, max_depth)
+    mut entries: list[WalkEntry] = []
+    mut index = 0
+    while index < paths.len():
+        entries.append(
+            WalkEntry(
+                path=paths[index].clone(),
+                name=names[index].clone(),
+                depth=depths[index],
+                kind=__file_kind(kinds[index]),
+                is_symlink=is_symlinks[index],
+            )
+        )
+        index += 1
+    return Result.Ok(entries)
+
+
+public def mmap_read(path: str) -> Result[Mmap, io.Error]:
+    """Maps an existing file read-only into memory."""
+    handle = try fs.__aura_mmap_open(path, false)
+    return Result.Ok(Mmap(handle=handle))
+
+
+public def mmap_write(path: str) -> Result[MmapMut, io.Error]:
+    """Maps an existing file read-write into memory."""
+    handle = try fs.__aura_mmap_open(path, true)
+    return Result.Ok(MmapMut(handle=handle))
+
+
+public def watch(path: str, recursive: bool = false) -> Result[Watcher, io.Error]:
+    """Starts watching `path` for filesystem changes."""
+    handle = try fs.__aura_watch(path, recursive)
+    return Result.Ok(Watcher(handle=handle))
