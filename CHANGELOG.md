@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- Added `aura bench` for native release benchmarks, with adaptive sampling,
+  JSON output, and named baselines with a regression threshold.
 - `aura test --coverage` reports line and branch hits by file. It writes an
   HTML report and can also export an LCOV tracefile.
 

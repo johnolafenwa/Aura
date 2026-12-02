@@ -1551,3 +1551,96 @@ fn a_small_dict_scan_passes_other_kinds_and_leaves_heap_and_union_keys_to_positi
     assert_eq!(large.position_scanning_small(&text("k7")), Some(7));
     assert_eq!(large.position_scanning_small(&text("k64")), None);
 }
+
+#[test]
+fn an_int64_inserted_after_its_lookup_missed_takes_that_lookups_hash() {
+    let mut elements = SetElements::new();
+    let mut entries = DictEntries::new();
+    for key in 0_i64..20 {
+        elements.insert(int(key));
+        entries.insert(int(key), int(key));
+    }
+    for key in 50_i64..90 {
+        assert_eq!(elements.position_i64(key), None);
+        assert_eq!(entries.value_of_i64(key), None);
+        assert_eq!(
+            MISSED_I64.with(std::cell::Cell::get),
+            Some((key, hash_i64(key)))
+        );
+        if key % 4 == 0 {
+            // A miss of another key in between takes its place.
+            assert_eq!(entries.indexed_value_of_i64(-key), Some(None));
+            assert_eq!(hash_i64_after_miss(-key), hash_i64(-key));
+        }
+        assert_eq!(hash_i64_after_miss(key), hash_i64(key));
+        assert!(elements.insert_i64(key));
+        assert_eq!(entries.insert_i64(key, int(-key)), None);
+    }
+    for key in (0_i64..20).chain(50..90) {
+        let expected = if key < 20 { key } else { -key };
+        // The general probes hash the key as a value.
+        assert!(elements.position(&int(key)).is_some(), "{key}");
+        assert_eq!(elements.position(&int(key)), elements.position_i64(key));
+        assert_eq!(entries.value_of(&int(key)), Some(&int(expected)));
+        assert_eq!(
+            entries.indexed_value_of_i64(key),
+            Some(Some(&int(expected)))
+        );
+    }
+    // Entries a scan reads have no index to answer from.
+    let mut small = DictEntries::new();
+    small.insert(int(1), int(2));
+    assert_eq!(small.indexed_value_of_i64(1), None);
+    assert_eq!(small.value_of_i64(1), Some(&int(2)));
+}
+
+#[test]
+fn clearing_indexed_entries_frees_what_they_hold_and_skips_plain_scalars() {
+    use crate::runtime_value::FunctionValue;
+    let function = std::sync::Arc::new(FunctionValue {
+        name: "held".to_string(),
+        signature: Type::Function {
+            params: Vec::new(),
+            return_type: Box::new(Type::Unit),
+        },
+        source_path: None,
+        entry_span: aura_core::diag::Span::new(1, 1),
+        direct_thunk: None,
+        direct_default_binder: None,
+        closure_environment: None,
+        direct_callable: None,
+    });
+    let mut entries = DictEntries::new();
+    let mut elements = SetElements::new();
+    for key in 0_i64..40 {
+        let value = match key % 5 {
+            0 => Value::Function(function.clone()),
+            1 => text(&"long text that lives on the heap ".repeat(3)),
+            2 => Value::Float(key as f64),
+            3 => Value::Bool(key % 2 == 0),
+            _ => int(key * 3),
+        };
+        entries.insert(int(key), value);
+        elements.insert(int(key));
+    }
+    elements.insert(Value::Function(function.clone()));
+    elements.insert(Value::Unit);
+    assert_eq!(std::sync::Arc::strong_count(&function), 10);
+    entries.clear();
+    elements.clear();
+    assert_eq!(std::sync::Arc::strong_count(&function), 1);
+    assert!(entries.is_empty() && elements.is_empty());
+    // The cleared collections take entries again and index them.
+    for key in 0_i64..20 {
+        entries.insert(int(key), Value::Function(function.clone()));
+        elements.insert(int(-key));
+    }
+    assert_eq!(
+        entries.value_of_i64(19),
+        Some(&Value::Function(function.clone()))
+    );
+    assert_eq!(elements.position_i64(-19), Some(19));
+    assert_eq!(std::sync::Arc::strong_count(&function), 21);
+    drop(entries);
+    assert_eq!(std::sync::Arc::strong_count(&function), 1);
+}

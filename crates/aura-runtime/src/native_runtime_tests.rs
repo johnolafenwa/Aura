@@ -412,6 +412,53 @@ fn recovered_calls_move_owned_values_across_nested_boundaries() {
 }
 
 #[test]
+fn a_last_untracked_release_frees_only_an_unlinked_confined_str_box_directly() {
+    super::with_direct_task_runtime_scope(|| {
+        let owned =
+            || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+        // A box the ledger links is freed by the general drop, which takes
+        // it out of the ledger as well.
+        let linked = super::boxed_value(Value::string("linked text that lives on the heap"));
+        assert!(!unsafe { &*linked }.owner.get().is_null());
+        assert!(owned()
+            .iter()
+            .any(|&(address, _)| address == linked as usize));
+        unsafe { super::release_untracked_value(linked) };
+        assert!(owned()
+            .iter()
+            .all(|&(address, _)| address != linked as usize));
+        assert!(super::with_direct_task_runtime_state(|state| state
+            .owned_values()
+            .is_empty()));
+    });
+    // Outside a task no ledger links a box: a confined `str` box with no
+    // type name is freed directly, and a named or shared one, or a box of
+    // anything else, by the general drop.
+    let plain = super::boxed_value(Value::string("plain text that lives on the heap"));
+    assert!(unsafe { &*plain }.owner.get().is_null());
+    let named = super::boxed_value(Value::string("named"));
+    unsafe {
+        *(*named).runtime_type_name.get() = Some(crate::runtime_value::RuntimeName::from("Name"))
+    };
+    let shared = super::boxed_value(Value::string("shared text that lives on the heap"));
+    unsafe { super::share_direct_value(shared) };
+    assert!(unsafe { &*shared }.shared_lock().is_some());
+    let list = super::boxed_value(Value::Vec(VecValue {
+        element_type: crate::runtime_value::SharedType::from(Type::named("str")),
+        elements: crate::runtime_value::ListElements::from(vec![Value::string("element")]),
+        str_view: Default::default(),
+    }));
+    let kept = super::boxed_value(Value::string("kept"));
+    unsafe { super::aura_direct_retain_value(kept) };
+    for value in [plain, named, shared, list, kept] {
+        unsafe { super::release_untracked_value(value) };
+    }
+    // The box another reference held is still there.
+    assert_eq!(unsafe { super::value_ref(kept) }, Value::string("kept"));
+    unsafe { super::release_untracked_value(kept) };
+}
+
+#[test]
 fn adr0038_direct_returned_view_projection_handoff_is_exact_and_consuming() {
     unsafe {
         super::aura_direct_enter_call(1, 1, b"caller".as_ptr(), b"caller".len());
@@ -14525,6 +14572,24 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
                 let mut word = 0_i64;
                 unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut word) };
             }
+            // An indexed dict reads its `int64` values without the runtime
+            // boundary, and leaves every other value to the general path.
+            "lookup-word-overflow-indexed" | "lookup-word-type-indexed" => {
+                let map = super::aura_direct_map_empty();
+                for key in 2..20 {
+                    super::aura_direct_map_set_in_place(map, int_value(key), int_value(key));
+                }
+                let value = if case == "lookup-word-type-indexed" {
+                    bool_value(true)
+                } else {
+                    boxed_value(Value::Int(IntegerValue::from_literal(
+                        (i64::MAX as u128) + 1,
+                    )))
+                };
+                super::aura_direct_map_set_in_place(map, int_value(1), value);
+                let mut word = 0_i64;
+                unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut word) };
+            }
             "unbox-u64-negative" => {
                 super::aura_direct_unbox_u64(int_value(-1));
             }
@@ -15651,6 +15716,14 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         ),
         (
             "lookup-word-type",
+            "direct backend expected `int64`, found `bool`",
+        ),
+        (
+            "lookup-word-overflow-indexed",
+            "integer value `9223372036854775808` does not fit in `int64`",
+        ),
+        (
+            "lookup-word-type-indexed",
             "direct backend expected `int64`, found `bool`",
         ),
         (
@@ -29906,6 +29979,95 @@ fn direct_lookup_word_gets_write_the_found_int64() {
 }
 
 #[test]
+fn indexed_int64_words_agree_with_boxed_lookups_whether_confined_or_shared() {
+    // Twenty keys index the entries, so a confined dict takes the read
+    // without the runtime boundary and a shared one the general path.
+    let maps: Vec<_> = [false, true]
+        .into_iter()
+        .map(|shared| {
+            let map = super::aura_direct_map_empty();
+            for key in -10_i64..10 {
+                super::aura_direct_map_insert_in_place(map, int_value(key * 3), int_value(key * 7));
+            }
+            super::aura_direct_map_insert_in_place(map, int_value(1000), int_value(i64::MIN));
+            if shared {
+                unsafe { super::share_direct_value(map) };
+            }
+            map
+        })
+        .collect();
+    for &map in &maps {
+        for key in [-30_i64, -3, 0, 27, 1000, 1, 31, i64::MIN, i64::MAX] {
+            let expected = match key {
+                1000 => Some(i64::MIN),
+                key if key % 3 == 0 && (-30..30).contains(&key) => Some(key / 3 * 7),
+                _ => None,
+            };
+            let mut word = 77_i64;
+            assert_eq!(
+                unsafe { super::aura_direct_map_get_int64_word(map, key, &mut word) },
+                i64::from(expected.is_some()),
+                "key {key}"
+            );
+            assert_eq!(word, expected.unwrap_or(0), "key {key}");
+            let boxed_key = int_value(key);
+            word = 77;
+            assert_eq!(
+                unsafe { super::aura_direct_map_get_word(map, boxed_key, &mut word) },
+                i64::from(expected.is_some())
+            );
+            assert_eq!(word, expected.unwrap_or(0));
+            unsafe { release_value(boxed_key) };
+        }
+    }
+    for map in maps {
+        unsafe { release_value(map) };
+    }
+}
+
+#[test]
+fn an_int64_key_inserted_after_its_lookup_missed_is_found_by_every_path() {
+    // The insert takes the hash its missed lookup computed. A miss of
+    // another key in between must not lend its hash to this one.
+    let map = super::aura_direct_map_empty();
+    for key in 0_i64..12 {
+        super::aura_direct_map_insert_in_place(map, int_value(key), int_value(key));
+    }
+    for key in 100_i64..400 {
+        let mut word = 0_i64;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, key, &mut word) },
+            0
+        );
+        if key % 3 == 0 {
+            assert_eq!(
+                unsafe { super::aura_direct_map_get_int64_word(map, -key, &mut word) },
+                0
+            );
+        }
+        super::aura_direct_map_set_index_int64_pair(map, key, key * 2);
+    }
+    for key in (0_i64..12).chain(100..400) {
+        let expected = if key < 12 { key } else { key * 2 };
+        let mut word = 0_i64;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, key, &mut word) },
+            1
+        );
+        assert_eq!(word, expected);
+        let boxed_key = int_value(key);
+        word = 0;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_word(map, boxed_key, &mut word) },
+            1
+        );
+        assert_eq!(word, expected);
+        unsafe { release_value(boxed_key) };
+    }
+    unsafe { release_value(map) };
+}
+
+#[test]
 fn direct_str_membership_agrees_with_boxed_membership() {
     let map = string_map(&[("age", "41"), ("clé", "x"), ("", "empty")]);
     let set = super::aura_direct_set_empty();
@@ -32307,6 +32469,47 @@ fn a_literal_affix_is_stripped_into_a_new_text_or_null() {
     });
     assert_eq!(message, "expected `str`, found `integer`");
     unsafe { release_value(number) };
+}
+
+#[test]
+fn literal_affix_tests_agree_whether_the_text_is_confined_shared_or_frozen() {
+    let cases = [
+        ("é&b", "&", 0, 1),
+        ("éab", "&", 0, 0),
+        ("é", "\u{a9}", 0, 0),
+        ("a&b", "&b", 0, 1),
+        ("!doctype", "!", 1, 1),
+        ("doctype!", "!", 1, 0),
+        ("name=", "=", 2, 1),
+        ("", "", 0, 1),
+        ("", "x", 0, 0),
+        ("<é>", "é>", 2, 1),
+    ];
+    for (text, part, kind, expected) in cases {
+        let confined = string_value(text);
+        let shared = string_value(text);
+        unsafe { super::share_direct_value(shared) };
+        let frozen = string_value(text);
+        unsafe { super::freeze_direct_value(frozen) };
+        for value in [confined, shared, frozen] {
+            assert_eq!(
+                super::aura_direct_string_affix_literal(value, part.as_ptr(), part.len(), kind),
+                expected,
+                "{text:?} {part:?} {kind}"
+            );
+        }
+        unsafe { release_value(confined) };
+        unsafe { release_value(shared) };
+    }
+    // A literal that is not UTF-8 takes the general path and its error.
+    let word = string_value("word");
+    let address = word as usize;
+    let message = capture_direct_boundary_error_message(move || {
+        let bytes = [0xff_u8];
+        super::aura_direct_string_affix_literal(address as *mut OpaqueValue, bytes.as_ptr(), 1, 0);
+    });
+    assert!(message.contains("invalid UTF-8"), "{message}");
+    unsafe { release_value(word) };
 }
 
 #[test]
