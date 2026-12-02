@@ -3,7 +3,8 @@ use std::process::{Command, Output};
 
 fn example() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+        .join("..")
+        .join("..")
         .join("examples")
         .join("io")
         .join("http_streamed_upload.au")
