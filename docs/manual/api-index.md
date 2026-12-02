@@ -351,23 +351,28 @@ variants.
 
 | API | Signature | Behavior |
 | --- | --- | --- |
-| `image.read` | `read(file_path: str) -> Result[Image, image.Error]` | Decodes a PNG, JPEG, or PPM file. The format comes from the file's first bytes. |
-| `image.decode` | `decode(data: list[uint8]) -> Result[Image, image.Error]` | Decodes an image of at most 268,435,456 pixels. |
+| `image.read` | `read(file_path: str) -> Result[Image, image.Error]` | Decodes a PNG, JPEG, PPM, GIF, WebP, or BMP file. The format comes from the file's first bytes. |
+| `image.decode` | `decode(data: list[uint8]) -> Result[Image, image.Error]` | Decodes an image of at most 268,435,456 pixels. For a GIF, decodes the first composited frame. |
 | `image.decode_up_to` | `decode_up_to(data: list[uint8], max_pixels: int64) -> Result[Image, image.Error]` | Returns `image.Error.TooLarge` before decoding when the header names more than `max_pixels` pixels. |
+| `image.decode_gif_frames` | `decode_gif_frames(data: list[uint8]) -> Result[list[image.Frame], image.Error]` | Decodes and composites all frames of an animated GIF, up to 268,435,456 total pixels and 1,024 frames. |
+| `image.decode_gif_frames_up_to` | `decode_gif_frames_up_to(data: list[uint8], max_pixels: int64, max_frames: int64 = 1024) -> Result[list[image.Frame], image.Error]` | Decodes animated GIF frames with caller-supplied total pixel and frame caps. |
+| `image.read_gif_frames` | `read_gif_frames(file_path: str) -> Result[list[image.Frame], image.Error]` | Reads and decodes all composited frames of a GIF file. |
 | `image.info` | `info(data: list[uint8]) -> Result[image.Info, image.Error]` | The format, width, height, and channel count from the header. |
-| `image.write` | `write(file_path: str, picture: Image) -> Result[None, image.Error]` | Writes the format the extension names: `png`; `jpg` or `jpeg`; `ppm`, `pgm`, or `pnm`. |
-| `image.write_as` | `write_as(file_path: str, picture: Image, format: Format) -> Result[None, image.Error]` | Writes `format` whatever the name. |
-| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes at PNG level 6 or JPEG quality 90. |
+| `image.write` | `write(file_path: str, picture: Image) -> Result[None, image.Error]` | Writes the format the extension names: `png`; `jpg` or `jpeg`; `ppm`, `pgm`, or `pnm`; `bmp`. |
+| `image.write_as` | `write_as(file_path: str, picture: Image, format: Format) -> Result[None, image.Error]` | Writes `format` whatever the name. `Format.Gif` and `Format.Webp` return `image.Error.Unsupported`. |
+| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes at PNG level 6, JPEG quality 90, PPM, or BMP. `Format.Gif` and `Format.Webp` return `image.Error.Unsupported`. |
 | `image.encode_png` | `encode_png(picture: Image, level: int64 = 6) -> Result[list[uint8], image.Error]` | A PNG file at `level` 0 to 9. A level out of range traps with `AU4001`. |
 | `image.encode_jpeg` | `encode_jpeg(picture: Image, quality: int64 = 90) -> Result[list[uint8], image.Error]` | A JPEG file at `quality` 1 to 100. An image with alpha is `image.Error.Unsupported`. |
 | `image.encode_ppm` | `encode_ppm(picture: Image) -> Result[list[uint8], image.Error]` | A binary PGM or PPM file. An image with alpha is `image.Error.Unsupported`. |
-| `image.format_of` | `format_of(file_path: str) -> Format \| None` | The format an extension names, in any letter case. |
+| `image.encode_bmp` | `encode_bmp(picture: Image) -> Result[list[uint8], image.Error]` | A 24-bit BGR BMP for 1 or 3 channels, or a 32-bit BGRA BMP for 2 or 4 channels. |
+| `image.format_of` | `format_of(file_path: str) -> Format \| None` | The format an extension names (`png`, `jpg`, `jpeg`, `ppm`, `pgm`, `pnm`, `gif`, `webp`, `bmp`), in any letter case. |
 
 `image.Image` has the public fields `width`, `height`, `channels`, and
 `pixels: list[uint8]`. Its members are `Image.new`, `Image.filled`, `get`,
 `set`, `has_alpha`, `to_gray`, `to_gray_alpha`, `to_rgb`, `to_rgba`,
 `resize`, `resize_with`, `crop`, `flip_horizontal`, `flip_vertical`,
 `to_array`, `to_planes`, `Image.from_array`, and `Image.from_planes`.
+`image.Frame` has the public fields `image: Image` and `delay_ms: int64`.
 
 ## Regex
 

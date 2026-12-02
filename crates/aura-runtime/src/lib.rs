@@ -16,6 +16,7 @@ mod array_members;
 mod array_reduce;
 pub mod array_simd;
 pub mod array_views;
+pub mod bmp_codec;
 pub mod builtin_limit;
 pub mod bytes_codec;
 pub mod c_layout;

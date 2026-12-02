@@ -277,9 +277,10 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 ### Images
 
 - The `image` module holds 8-bit samples only. A 16-bit PNG or PPM is narrowed as it is read.
-- It reads and writes PNG, JPEG, and the Netpbm family. GIF, BMP, WebP, TIFF, and AVIF are not provided.
-- Metadata, including EXIF orientation and colour profiles, is neither returned nor written.
-- An image is decoded and encoded whole in memory. `image.decode` refuses more than 268,435,456 pixels, and `image.decode_up_to` accepts a limit up to 536,870,911.
+- It reads PNG, JPEG, Netpbm, GIF including animated GIF frames, static lossy VP8 and lossless VP8L WebP, and common uncompressed BMP with 1-, 4-, and 8-bit palettes, 24-bit BGR, and 32-bit BGRX or BGRA. It writes PNG, JPEG, Netpbm, and BMP.
+- GIF encoding, WebP encoding, animated WebP decoding, 16-bit, RLE, and OS/2 BMP variants, TIFF, and AVIF are not provided.
+- Metadata, including EXIF orientation, GIF loop counts, and colour profiles, is neither returned nor written.
+- An image is decoded and encoded whole in memory. `image.decode` refuses more than 268,435,456 pixels, and `image.decode_up_to` accepts a limit up to 536,870,911. `image.decode_gif_frames` caps cumulative decoded pixels across all frames at 268,435,456 and frame counts at 1,024. `image.decode_gif_frames_up_to` accepts up to 65,536 frames.
 
 ### JSON
 

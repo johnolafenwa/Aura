@@ -39,6 +39,8 @@ url = "2"
 webpki-roots = "1"
 zune-jpeg = "0.5"
 libm = { version = "0.2", default-features = false }
+gif = { version = "0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+image-webp = "0.2.5"
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.1"

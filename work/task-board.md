@@ -4885,3 +4885,28 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 ## Blocked
 
 - None currently.
+
+## Image formats: GIF, WebP, and BMP (complete)
+
+- Target: add GIF reading with animated GIF frames, static lossy VP8 and
+  lossless VP8L WebP reading, and uncompressed BMP reading and writing to the
+  built-in `image` module with pure Rust decoders and bounded pixel and frame
+  caps. Details are in `work/2026-12-02-image-formats.md`.
+- Done: added `architecture_docs/59-image-formats-design-checkpoint.md` and
+  `architecture_docs/decisions/0194-image-gif-webp-bmp.md`; added pure Rust
+  `gif` and `image-webp` dependencies and `crates/aura-runtime/src/bmp_codec.rs`;
+  extended `image.Format`, `image.Frame`, `decode_gif_frames`,
+  `decode_gif_frames_up_to`, `read_gif_frames`, `encode_bmp`, `info`, `decode`,
+  `decode_up_to`, `read`, `encode`, `write`, `write_as`, and `format_of`;
+  added runtime, compiler, fixture, CLI, and LSP tests, `examples/io/image_formats.au`,
+  and manual updates.
+- Verified: `aura-runtime` image and host_builtin tests, `aura-compiler`
+  `builtin_modules` and fixture tests, `stdlib_image_formats` on MIR and direct
+  backends, LSP tests, `check:format`, `check:clippy`, `check:audit`,
+  `check:hygiene`, `check:doc-examples`, `test:docs-site`, `docs:build`,
+  `check:native-binaries`, and release binary library and dead-strip checks all
+  pass. Coverage is 99.01% lines on `bmp_codec.rs`, 98.34% lines on
+  `image_codec.rs`, 100% of new and modified lines on `image_host.rs`, and
+  99.89% lines on `builtin_modules.rs`.
+- Remaining: none for this scope. GIF and WebP encoding, animated WebP, and
+  16-bit, RLE, and OS/2 BMP variants remain unsupported by design.

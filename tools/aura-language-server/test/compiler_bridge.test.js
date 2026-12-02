@@ -7529,3 +7529,46 @@ test("compiler bridge resolves delegated members, decorated methods, and propert
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("image module completions expose GIF, WebP, BMP, and Frame members", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-lsp-image-formats-"));
+  const lines = [
+    "import image",
+    "",
+    "def inspect(data: list[uint8], frame: image.Frame) -> None:",
+    "    _ = image.",
+    "    _ = image.Format.",
+    "    _ = frame.",
+    "",
+  ];
+  const source = lines.join("\n");
+  const uri = pathToFileURL(path.join(root, "main.au")).href;
+  try {
+    setWorkspaceRoots([repoRoot, root]);
+    const modItems = await completeWithCompiler(uri, source, 3, lines[3].length, ".");
+    const modNames = new Set(modItems.map((item) => item.name));
+    for (const expected of [
+      "Frame",
+      "decode_gif_frames",
+      "decode_gif_frames_up_to",
+      "read_gif_frames",
+      "encode_bmp",
+    ]) {
+      assert.ok(modNames.has(expected), `expected image.${expected} in completions`);
+    }
+    assert.ok(modItems.every((item) => !item.name.startsWith("__aura_")));
+
+    const fmtItems = await completeWithCompiler(uri, source, 4, lines[4].length, ".");
+    const fmtNames = new Set(fmtItems.map((item) => item.name));
+    for (const expected of ["Png", "Jpeg", "Ppm", "Gif", "Webp", "Bmp"]) {
+      assert.ok(fmtNames.has(expected), `expected image.Format.${expected} in completions`);
+    }
+
+    const frameItems = await completeWithCompiler(uri, source, 5, lines[5].length, ".");
+    const frameNames = new Set(frameItems.map((item) => item.name));
+    assert.ok(frameNames.has("image"));
+    assert.ok(frameNames.has("delay_ms"));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

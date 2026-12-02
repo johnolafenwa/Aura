@@ -1869,6 +1869,20 @@ fn image_namespace() -> ModuleNamespace {
                 &["planes"],
                 tuple(vec![int64(), int64(), int64(), bytes_vec_type_ref()]),
             ),
+            function(
+                "__aura_decode_gif_frames",
+                ("data", bytes_vec_type_ref()),
+                &["max_pixels", "max_frames"],
+                tuple(vec![
+                    int64(),
+                    int64(),
+                    int64(),
+                    int64(),
+                    type_ref("list", vec![int64()]),
+                    type_ref("list", vec![bytes_vec_type_ref()]),
+                    text(),
+                ]),
+            ),
         ],
     )
 }

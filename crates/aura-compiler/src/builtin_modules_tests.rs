@@ -253,6 +253,7 @@ fn host_builtin_metadata_covers_module_functions_and_associated_string_codecs() 
         "image::__aura_flip",
         "image::__aura_to_array",
         "image::__aura_from_array",
+        "image::__aura_decode_gif_frames",
         "regex::__aura_compile",
         "regex::__aura_pattern",
         "regex::__aura_escape",
@@ -1087,11 +1088,19 @@ def codecs(picture: image.Image) -> Result[int64, image.Error]:
     png = try image.encode_png(picture, level=9)
     jpeg = try image.encode_jpeg(picture.to_rgb(), quality=80)
     ppm = try image.encode_ppm(picture.to_gray())
-    any = try image.encode(picture, image.Format.Png)
-    found = try image.info(png)
+    bmp = try image.encode_bmp(picture)
+    any = try image.encode(picture, image.Format.Bmp)
+    found = try image.info(bmp)
     again = try image.decode(jpeg)
     bounded = try image.decode_up_to(ppm, 1024)
-    return Result.Ok(found.width + again.height + bounded.channels + any.len())
+    frames = try image.decode_gif_frames(png)
+    capped = try image.decode_gif_frames_up_to(png, 4096, 16)
+    from_disk = try image.read_gif_frames("anim.gif")
+    mut total = found.width + again.height + bounded.channels + any.len()
+    for frame in frames:
+        total += frame.delay_ms + frame.image.width
+    total += capped.len() + from_disk.len()
+    return Result.Ok(total)
 
 def pixels() -> int64:
     mut picture = image.Image.new(4, 3, 4)
@@ -1116,7 +1125,12 @@ def arrays(picture: image.Image) -> image.Image:
 def named(file_path: str) -> bool:
     match image.format_of(file_path):
         case image.Format as format:
-            return format == image.Format.Ppm
+            return (
+                format == image.Format.Ppm
+                or format == image.Format.Gif
+                or format == image.Format.Webp
+                or format == image.Format.Bmp
+            )
         case None:
             return false
 
@@ -1138,6 +1152,11 @@ def reason(failure: image.Error) -> str:
         "import image\n\ndef bad() -> Result[image.Image, image.Error]:\n    return image.decode(\"photo.png\")\n",
     )
     .expect_err("image.decode takes bytes, not a path");
+    assert!(error.message.contains("list[uint8]"), "{}", error.message);
+    let error = crate::check_source(
+        "import image\n\ndef bad() -> Result[list[image.Frame], image.Error]:\n    return image.decode_gif_frames(\"anim.gif\")\n",
+    )
+    .expect_err("image.decode_gif_frames takes bytes, not a path");
     assert!(error.message.contains("list[uint8]"), "{}", error.message);
     let error = crate::check_source(
         "import image\n\ndef bad(picture: image.Image) -> None:\n    picture.set(0, 0, 0, 1)\n",

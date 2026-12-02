@@ -7,6 +7,13 @@ in this file.
 
 ## Unreleased
 
+- `image`: added pure Rust decoding for GIF (including composited animated GIF
+  frames via `image.Frame`, `image.decode_gif_frames`,
+  `image.decode_gif_frames_up_to`, and `image.read_gif_frames`), static lossy
+  (VP8) and lossless (VP8L) WebP, and BMP (1-, 4-, and 8-bit palette, 24-bit
+  BGR, and 32-bit BGRX/BGRA), plus BMP encoding via `image.encode_bmp`,
+  `image.encode(..., image.Format.Bmp)`, and `image.write`.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.
