@@ -18692,3 +18692,6 @@ def main() -> None:
         );
     }
 }
+
+#[path = "doc_html_fmt.rs"]
+mod doc_html_fmt;
