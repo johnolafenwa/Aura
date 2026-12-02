@@ -1,0 +1,2 @@
+def lru_touch(entries: list[int64], key: int64, capacity: int64) -> list[int64]:
+    pass

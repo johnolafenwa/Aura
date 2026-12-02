@@ -1,0 +1,2 @@
+def shortest_distance(weights: list[int64], n: int64, start: int64, end: int64) -> int64:
+    pass
