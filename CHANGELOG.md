@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- Added `aura bench` for native release benchmarks, with adaptive sampling,
+  JSON output, and named baselines with a regression threshold.
 - `aura doc --html DIR` writes searchable offline API docs with type and source links.
 - `aura fmt` and editor formatting read the package's optional `[fmt]` settings.
 
