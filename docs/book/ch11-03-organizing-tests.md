@@ -118,9 +118,9 @@ Each case is named after the registration function with its label in brackets,
 `test_format_cents[large]`, and counted separately. The case functions are
 ordinary named functions, the first-class function values you'll meet properly
 in [Chapter 13](/book/ch13-00-closures-and-decorators). The type `def() ->
-None` means "a function with no parameters that returns nothing". It
-deliberately rules out closures that capture values, so every case can be run
-on its own, in any order, without depending on the registration function's
+None` means "a function with no parameters that returns nothing". The test
+runner rejects a case that is a closure capturing values, so every case can be
+run on its own, in any order, without depending on the registration function's
 local state. Labels must be non-empty and unique within the list.
 
 The label is part of the case name, so `-k` can select a single case. Brackets
