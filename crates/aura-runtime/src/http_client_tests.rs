@@ -1626,3 +1626,6 @@ fn a_finished_https_connection_is_kept_and_used_for_the_next_request() {
     assert_eq!(server.join().expect("the server"), 2);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[path = "http_client_extras_tests.rs"]
+mod extras;
