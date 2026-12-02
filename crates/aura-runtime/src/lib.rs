@@ -59,7 +59,8 @@ mod windows_process;
 pub mod xml_codec;
 #[doc(hidden)]
 pub mod xml_file;
-mod yaml_codec;
+#[doc(hidden)]
+pub mod yaml_codec;
 #[doc(hidden)]
 pub mod yaml_host;
 
