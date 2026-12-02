@@ -14968,6 +14968,91 @@ def main():
 }
 
 #[test]
+fn native_class_literals_put_their_field_boxes_in_the_call_that_builds_them() {
+    let referenced = |source: &str| {
+        let mir = lower_source_to_mir(source).expect("class literal source should lower");
+        let object = emit_host_object(&mir).expect("class literal source should emit directly");
+        object_referenced_symbols(&object)
+    };
+    let calls = |referenced: &BTreeSet<String>, symbol: &str| {
+        referenced.iter().any(|name| name.ends_with(symbol))
+    };
+    // Every field has a slot and some lie in boxes: one call builds the
+    // instance and takes the boxes, and the scalar is stored after.
+    let boxes = referenced(
+        r#"
+class Node:
+    tag: str
+    depth: int64
+    children: list[int64]
+
+def leaf(tag: own str, depth: int64) -> Node:
+    return Node(tag=tag, depth=depth, children=[])
+
+def main():
+    print(leaf("p", 2).depth)
+"#,
+    );
+    assert!(
+        calls(&boxes, "aura_direct_instance_new_typed_boxes"),
+        "{boxes:?}"
+    );
+    assert!(
+        !calls(&boxes, "aura_direct_instance_new_typed"),
+        "{boxes:?}"
+    );
+    assert!(
+        !calls(&boxes, "aura_direct_instance_put_field"),
+        "{boxes:?}"
+    );
+    // Only scalars: no boxes to hand over.
+    let scalars = referenced(
+        r#"
+class Pair:
+    left: int64
+    right: int64
+
+def pair(left: int64) -> Pair:
+    return Pair(left=left, right=2)
+
+def main():
+    print(pair(1))
+"#,
+    );
+    assert!(
+        calls(&scalars, "aura_direct_instance_new_typed"),
+        "{scalars:?}"
+    );
+    assert!(
+        !calls(&scalars, "aura_direct_instance_new_typed_boxes"),
+        "{scalars:?}"
+    );
+    // A field with no slot of its own is set on its own, after the
+    // instance is built.
+    let unslotted = referenced(
+        r#"
+class Spot:
+    name: str
+    pos: (int64, int64)
+
+def spot(name: own str) -> Spot:
+    return Spot(name=name, pos=(4, 5))
+
+def main():
+    print(spot("s"))
+"#,
+    );
+    assert!(
+        calls(&unslotted, "aura_direct_instance_new_typed"),
+        "{unslotted:?}"
+    );
+    assert!(
+        !calls(&unslotted, "aura_direct_instance_new_typed_boxes"),
+        "{unslotted:?}"
+    );
+}
+
+#[test]
 fn native_records_with_union_fields_keep_their_boxes() {
     let source = r#"
 copy class Slot:

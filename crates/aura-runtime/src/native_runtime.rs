@@ -20377,6 +20377,56 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed(
     })
 }
 
+/// As [`aura_direct_instance_new_typed`], with the fields that lie in boxes
+/// of their own put into their slots in the same call: `fields` holds
+/// `count` pairs of words, the offset of a field box slot in the block and
+/// a box the running task owns, which the slot takes the way
+/// [`aura_direct_instance_put_field`] puts it. Generated code then stores
+/// each scalar field at its offset.
+///
+/// # Safety
+///
+/// As for [`aura_direct_instance_new_typed`], with `fields` the address of
+/// `count` pairs of a field box slot's offset in the layout's block and a
+/// live box the caller hands over a reference to.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
+    cell: *const ClassLayoutCell,
+    fields: *const u64,
+    count: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let layout =
+            unsafe { registered_class_layout(cell) }.unwrap_or_else(|error| runtime_error(error));
+        let boxed = boxed_typed_instance(layout);
+        // SAFETY: `boxed_typed_instance` returns a live box, which is new
+        // and confined, so its view shows its block.
+        let block = unsafe { &*boxed }.list_elements.get() as *mut u8;
+        for position in 0..count {
+            // SAFETY: the caller's contract.
+            let (offset, field) = unsafe {
+                (
+                    *fields.add(2 * position) as usize,
+                    *fields.add(2 * position + 1) as *mut OpaqueValue,
+                )
+            };
+            debug_assert!(layout.box_offsets().contains(&offset));
+            if field.is_null() {
+                runtime_error("direct runtime received a null field value");
+            }
+            // SAFETY: the caller hands over the reference, and the offset
+            // is a field box slot of the new instance's block. The box the
+            // slot held, if any, drops after the slot holds the new one.
+            unsafe {
+                let slot = block.add(offset).cast::<Option<ElementBox>>();
+                drop(slot.replace(Some(adopt_field_box(field))));
+            }
+        }
+        boxed
+    })
+}
+
 /// A new box of an instance of `layout`'s class with every field moved
 /// out, which takes its class's tag as tagging it would: the box
 /// `boxed_value` makes of that instance, with the tag's name and the shape
