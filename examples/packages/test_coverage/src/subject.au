@@ -1,0 +1,4 @@
+pub def display(value: int64) -> str:
+    if value > 0:
+        return "positive <value>"
+    return "non-positive & value"
