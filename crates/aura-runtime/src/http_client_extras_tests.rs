@@ -363,3 +363,57 @@ fn cookies_only_reach_matching_domains_paths_and_transports() {
     assert_eq!(cookie("https://shop.example.org/accounts"), None);
     assert_eq!(cookie("https://wrongexample.org/account/"), None);
 }
+
+#[test]
+fn stream_framing_is_owned_by_the_client() {
+    let url = Url::parse("http://localhost/upload").unwrap();
+    let mut next = || panic!("validation must not poll the source");
+    let body = RequestBody::Stream(&mut next);
+    for name in ["Content-Length", "transfer-encoding"] {
+        let error = body
+            .render("POST", &url, vec![(name.into(), "0".into())], false)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn a_streamed_post_can_follow_303_as_a_bodyless_get() {
+    pool_test_lock::share();
+    let listener = StdListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(StdDuration::from_secs(5)))
+            .unwrap();
+        let original = read_head_from(&mut stream);
+        assert!(original.starts_with("POST /upload HTTP/1.1\r\n"));
+        let mut bytes = [0; 11];
+        stream.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"1\r\na\r\n0\r\n\r\n");
+        stream
+            .write_all(b"HTTP/1.1 303 See Other\r\nLocation: /result\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        let redirected = read_request(&mut stream, 0).unwrap();
+        assert_eq!(redirected.line(), "GET /result HTTP/1.1");
+        assert_eq!(redirected.header("Content-Length"), Some("0"));
+        assert_eq!(redirected.header("Transfer-Encoding"), None);
+        assert_eq!(redirected.header("Content-Type"), None);
+        stream.write_all(&ok("finished")).unwrap();
+    });
+    let mut bytes = Some(vec![b'a']);
+    let mut response = send_request(
+        "POST",
+        &format!("http://{address}/upload"),
+        vec![("Content-Type".into(), "text/plain".into())],
+        RequestBody::Stream(&mut || Ok(bytes.take())),
+        &options(),
+        &RequestExtras::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(text(&mut response), "finished");
+    pool_discard(address.port());
+    server.join().unwrap();
+}
