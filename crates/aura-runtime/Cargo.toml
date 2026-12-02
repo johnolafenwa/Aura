@@ -26,13 +26,16 @@ num-bigint = "0.5.1"
 num-integer = "0.1.47"
 num-traits = "0.2.19"
 png = "0.18.1"
+quick-xml = { version = "0.42.0", optional = true }
 regex = "1.13.1"
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+saphyr-parser = { version = "0.4.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "unbounded_depth"] }
 sha2 = "0.10"
 subtle = "2"
 toml = "0.8"
+toml_edit = { version = "0.22", optional = true }
 triomphe = { version = "0.1.17", default-features = false }
 tungstenite = { version = "0.25", features = ["rustls-tls-native-roots"] }
 url = "2"
@@ -48,12 +51,17 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation",
 [features]
 # Test hooks and corpora that aura-compiler's tests also use.
 test-support = []
+# Staged codecs for future Aura registrations.
+data-formats-preview = ["dep:quick-xml", "dep:saphyr-parser", "dep:toml_edit"]
 
 [build-dependencies]
 cc = "1"
 
 [dev-dependencies]
+quick-xml = "0.42.0"
 rcgen = "0.13"
+saphyr-parser = "0.4.1"
+toml_edit = "0.22"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)'] }

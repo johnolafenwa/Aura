@@ -9,6 +9,8 @@ in this file.
 
 - Added `aura bench` for native release benchmarks, with adaptive sampling,
   JSON output, and named baselines with a regression threshold.
+- Added the `csv` module for reading and writing UTF-8 CSV. File readers
+  stream records, with optional header-based dictionaries and typed errors.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 
