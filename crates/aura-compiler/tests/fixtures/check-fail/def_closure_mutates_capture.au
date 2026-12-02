@@ -1,0 +1,6 @@
+def make() -> def() -> int64:
+    mut count = 0
+    def bump() -> int64:
+        count += 1
+        return count
+    return bump

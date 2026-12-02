@@ -81,19 +81,25 @@ rejected anyway, by the same rule, to keep it one sentence.
 
 ## C. Representation And Ownership
 
-- **C1. `def` needs drop in MIR (default).** The ownership pass retains a
-  `def` value before each consuming copy and releases it after its last
-  use. A value that holds no environment has no-op adapters.
+- **C1. No new ownership rule was needed (default, confirmed by
+  measurement).** On the direct backend a `def` value already has the
+  four-word callable layout, and the backend retains and releases a
+  callable's words by its layout wherever it copies or drops one. A
+  closure stored as `def` therefore keeps the same retain and release
+  points a `Callable` value had. Runs under valgrind and the runtime's box
+  counts show every capture and environment block freed, including copies
+  kept in lists, class fields, `copy class` fields, tuples, unions and
+  task arguments.
 - **C2. Environment reference counts become atomic (default).** A `def`
   is Copy and Transfer, so two tasks on two workers can hold copies of
   one environment. The captures are already Transfer, and runtime values
   already count references atomically. The environment block's own count
   now does too.
-- **C3. A `copy class` and a `copy enum` cannot hold a `def` (default).**
-  Their values copy as plain words with no retain. A field or payload of
-  a function type now reports `AU2002` with the fix: drop `copy`. No
-  program in the repository declares one.
 - The MIR interpreter keeps its `Arc`, which already counts copies.
+- A local bound to a closure keeps the closure's own type, even under a
+  `def` annotation, so a call through it stays direct. It becomes a `def`
+  value when it is stored, passed or returned, and a `mut` local of a
+  `def` type holds a `def` value.
 
 ## D. Typed Lambdas And Statement Bodies
 
@@ -123,8 +129,8 @@ rejected anyway, by the same rule, to keep it one sentence.
 ## F. Delivery
 
 1. Typed lambdas and statement bodies (D).
-2. Conversion into `def` with the capture rules (A, B), the ownership
-   change (C1, C3) and atomic counts (C2), on both backends.
+2. Conversion into `def` with the capture rules (A, B) and atomic
+   counts (C2), on both backends.
 3. Manual, book, grammar, language server, ADRs 0200 and 0201, and
    benchmarks.
 

@@ -315,7 +315,7 @@ pub(super) fn function_type_mismatch_message(expected: &Type, actual: &Type) -> 
     format!("expected `{expected}`, found `{actual}`")
 }
 
-pub(super) fn closure_signature_matches_function(closure: &Type, function: &Type) -> bool {
+pub(crate) fn closure_signature_matches_function(closure: &Type, function: &Type) -> bool {
     let (
         Type::Closure {
             params: closure_params,
@@ -4121,4 +4121,200 @@ fn edit_distance(left: &str, right: &str) -> usize {
         previous = current;
     }
     previous[right.len()]
+}
+
+/// Whether `name` is a handle to storage that several owners can write:
+/// a closure that captured one could be stored where it reaches itself.
+fn is_shared_mutable_handle(name: &str) -> bool {
+    matches!(name, "Queue" | "Task") || name.starts_with("sync.")
+}
+
+impl FunctionChecker<'_> {
+    /// Checks that the closure of type `closure` can become the `def` value
+    /// `function` (ADR-0200): it only reads its captures, owns each one,
+    /// and every capture is Transfer and holds no shared mutable handle, so
+    /// copies can share its environment and no environment can reach
+    /// itself.
+    pub(super) fn check_closure_to_function(
+        &self,
+        span: crate::diag::Span,
+        closure: &Type,
+        function: &Type,
+    ) -> Result<()> {
+        let Type::Closure {
+            captures,
+            call_kind,
+            params,
+            return_type,
+        } = closure
+        else {
+            return Ok(());
+        };
+        let storage = |kind: &str| {
+            format!(
+                "Callable[{kind}{}]",
+                Type::Function {
+                    params: params.as_ref().clone(),
+                    return_type: return_type.clone(),
+                }
+            )
+        };
+        match call_kind {
+            ClosureCallKind::Repeatable => {}
+            ClosureCallKind::MutableRepeatable => {
+                return Err(Diagnostic::coded_at(
+                    "AU2002",
+                    span,
+                    format!("a closure that changes its captures cannot be stored as `{function}`"),
+                )
+                .with_help(format!(
+                    "store it as `{}`, which owns one copy of its state",
+                    storage("mut ")
+                )))
+            }
+            ClosureCallKind::Consuming => {
+                return Err(Diagnostic::coded_at(
+                    "AU2002",
+                    span,
+                    format!(
+                        "a closure that consumes its captures cannot be stored as `{function}`"
+                    ),
+                )
+                .with_help(format!(
+                    "store it as `{}`, which is called once",
+                    storage("own ")
+                )))
+            }
+        }
+        for capture in captures.iter() {
+            if matches!(
+                capture.mode,
+                ClosureCaptureMode::SharedView | ClosureCaptureMode::MutableView
+            ) {
+                return Err(Diagnostic::coded_at(
+                    "AU3010",
+                    capture.span,
+                    format!(
+                        "capture `{}` is a live loan and cannot be stored as `{function}`",
+                        capture.name
+                    ),
+                )
+                .with_help(
+                    "move or clone an owned value into the lambda, or keep the loan closure in a local and call it directly",
+                ));
+            }
+            if let Some(failure) = self.transfer_failure(&capture.ty) {
+                return Err(Diagnostic::coded_at(
+                    "AU3008",
+                    capture.span,
+                    format!(
+                        "capture `{}` of type `{}` is not Transfer, so the closure cannot be stored as `{function}`: {failure}",
+                        capture.name, capture.ty
+                    ),
+                )
+                .with_help(format!(
+                    "a `def` value can be copied to other tasks; keep this closure in `{}`",
+                    storage("")
+                )));
+            }
+            if let Some(reason) = self.shared_handle_in(&capture.ty, &mut BTreeSet::new(), false) {
+                return Err(Diagnostic::coded_at(
+                    "AU3008",
+                    capture.span,
+                    format!(
+                        "capture `{}` {reason}, so the closure cannot be stored as `{function}`",
+                        capture.name
+                    ),
+                )
+                .with_help(format!(
+                    "copies of a `def` value share one environment, and shared storage could hold the closure itself and keep it alive forever; keep this closure in `{}`",
+                    storage("")
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Why a value of `ty` might reach shared mutable storage, or `None`.
+    ///
+    /// Inside a class or enum definition (`in_definition`), a type
+    /// parameter stands for an argument the caller has already walked.
+    fn shared_handle_in(
+        &self,
+        ty: &Type,
+        visited: &mut BTreeSet<String>,
+        in_definition: bool,
+    ) -> Option<String> {
+        if ty.is_trait_object() {
+            return Some(format!(
+                "holds a trait object `{ty}`, which may hold a shared handle"
+            ));
+        }
+        match ty {
+            Type::Named(name, args) => {
+                if is_shared_mutable_handle(name) {
+                    return Some(format!("holds the shared handle `{ty}`"));
+                }
+                if let Some(found) = args
+                    .iter()
+                    .find_map(|arg| self.shared_handle_in(arg, visited, in_definition))
+                {
+                    return Some(found);
+                }
+                if !visited.insert(name.clone()) {
+                    return None;
+                }
+                if let Some(class_info) = self.classes.get(name).cloned().or_else(|| {
+                    super::properties::copy_class_info_from_modules(
+                        name,
+                        self.imported_modules,
+                        self.module_registry,
+                    )
+                    .cloned()
+                }) {
+                    if class_info.is_builtin {
+                        return None;
+                    }
+                    return class_info
+                        .fields
+                        .values()
+                        .find_map(|field| self.shared_handle_in(&field.ty, visited, true));
+                }
+                if let Some(enum_info) = self.enums.get(name).cloned().or_else(|| {
+                    super::properties::copy_enum_info_from_modules(
+                        name,
+                        self.imported_modules,
+                        self.module_registry,
+                    )
+                    .cloned()
+                }) {
+                    return enum_info.variants.values().find_map(|variant| {
+                        variant
+                            .payloads
+                            .iter()
+                            .find_map(|payload| self.shared_handle_in(&payload.ty, visited, true))
+                    });
+                }
+                None
+            }
+            Type::Tuple(elements) => elements
+                .iter()
+                .find_map(|element| self.shared_handle_in(element, visited, in_definition)),
+            Type::Union(union) => union
+                .members
+                .iter()
+                .find_map(|member| self.shared_handle_in(member, visited, in_definition)),
+            Type::Closure { captures, .. } => captures
+                .iter()
+                .find_map(|capture| self.shared_handle_in(&capture.ty, visited, in_definition)),
+            Type::Callable(_) => Some(format!(
+                "holds the owned callable `{ty}`, whose captures are not known"
+            )),
+            Type::TypeParam(_) if in_definition => None,
+            Type::TypeParam(name) => Some(format!(
+                "has the type parameter `{name}`, which may hold a shared handle"
+            )),
+            Type::Function { .. } | Type::ReturnedView(_) | Type::Module(_) | Type::Unit => None,
+        }
+    }
 }

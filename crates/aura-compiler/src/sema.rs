@@ -11,13 +11,13 @@ pub use aura_core::types::{
     ClosureOwner, FunctionParamContract,
 };
 pub(crate) use callables::callable_slot_admission;
+pub(crate) use callables::closure_signature_matches_function;
 pub(crate) use callables::BOUND_RECEIVER_CAPTURE;
 use callables::{
     callable_contract_mismatch, capturing_closure_branch_diagnostic,
     capturing_closure_branch_mismatch, check_callable_adapter_positions, check_callable_positions,
-    closure_signature_matches_function, default_argument_references_param,
-    function_type_mismatch_message, required_ordered_arg, same_callable_contracts,
-    ClosureArgumentPolicy, LambdaTypingRequest,
+    default_argument_references_param, function_type_mismatch_message, required_ordered_arg,
+    same_callable_contracts, ClosureArgumentPolicy, LambdaTypingRequest,
 };
 pub(crate) use loans::{synthetic_returned_view_decl, SYNTHETIC_CALLABLE_DECL};
 pub(crate) use types::closure_call_kind_for;
@@ -6872,7 +6872,7 @@ impl<'a> FunctionChecker<'a> {
             .and_then(|_| self.narrowed_type_at(&PlacePath::root(binding_name.clone()), locals));
         let mut borrow_info_locals = locals.clone();
         let locals_before_value = locals.clone();
-        let value_ty = self.type_of_expr_hint(
+        let value_ty = self.type_of_binding_value(
             &assign.value,
             locals,
             narrowed_operand_ty
@@ -6880,6 +6880,32 @@ impl<'a> FunctionChecker<'a> {
                 .or(existing_ty.as_ref())
                 .or(annotation_ty.as_ref()),
         )?;
+        // A Shared closure becomes a `def` value where the local is a
+        // rebindable `def` slot: a new `mut` local annotated with a `def`
+        // type, or an existing local of a `def` type (ADR-0200).
+        let def_slot = match (&existing_ty, &annotation_ty) {
+            (Some(existing @ Type::Function { .. }), _) => Some(existing.clone()),
+            (None, Some(annotation @ Type::Function { .. })) if assign.mutable => {
+                Some(annotation.clone())
+            }
+            _ => None,
+        };
+        let value_ty = match def_slot {
+            Some(slot)
+                if closure_signature_matches_function(&value_ty, &slot)
+                    && matches!(
+                        value_ty,
+                        Type::Closure {
+                            call_kind: ClosureCallKind::Repeatable,
+                            ..
+                        }
+                    ) =>
+            {
+                self.check_closure_to_function(assign.value.span, &value_ty, &slot)?;
+                slot
+            }
+            _ => value_ty,
+        };
         self.reject_mutable_returned_view_value(&assign.value, locals, false)?;
         let direct_view_kind = self.direct_view_value_kind(&assign.value, locals)?;
         let writes_through_existing_mutable_view =
@@ -8754,6 +8780,32 @@ impl<'a> FunctionChecker<'a> {
     /// have the identical complete contract (Q17 A). Restrictions require
     /// an explicit thin alias adapter or owned callable constructor.
     fn type_of_expr_hint(
+        &self,
+        expr: &Expr,
+        locals: &mut HashMap<String, LocalBinding>,
+        expected: Option<&Type>,
+    ) -> Result<Type> {
+        reject_initializer_member(expr)?;
+        self.reject_spec_reference(expr, locals)?;
+        let actual = self.type_of_expr_hint_uncontracted(expr, locals, expected)?;
+        if let Some(expected) = expected {
+            self.enforce_callable_destination(expr, expected, &actual)?;
+            // A closure written where a `def` value is stored becomes that
+            // value and shares its environment with every copy (ADR-0200).
+            if matches!(expected, Type::Function { .. })
+                && closure_signature_matches_function(&actual, expected)
+            {
+                self.check_closure_to_function(expr.span, &actual, expected)?;
+                return Ok(expected.clone());
+            }
+        }
+        Ok(actual)
+    }
+
+    /// Types the value of a local binding. A closure keeps its own type
+    /// there, even under a `def` annotation, so calls through the local
+    /// reach it directly; it becomes a `def` value when it is stored.
+    fn type_of_binding_value(
         &self,
         expr: &Expr,
         locals: &mut HashMap<String, LocalBinding>,

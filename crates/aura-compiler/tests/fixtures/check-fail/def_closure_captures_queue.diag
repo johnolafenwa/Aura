@@ -1,0 +1,6 @@
+error[AU3008]: capture `jobs` holds the shared handle `Queue[def() -> int64]`, so the closure cannot be stored as `def() -> int64`
+ --> crates/aura-compiler/tests/fixtures/check-fail/def_closure_captures_queue.au:2:25
+  |
+2 |     return lambda: 1 if jobs is None else 2
+  |                         ^
+  = help: copies of a `def` value share one environment, and shared storage could hold the closure itself and keep it alive forever; keep this closure in `Callable[def() -> int64]`

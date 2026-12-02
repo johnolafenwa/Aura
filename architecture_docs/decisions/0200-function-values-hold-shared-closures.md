@@ -21,10 +21,10 @@ reference; the last copy releases the captures. The environment never
 changes after it is made and no capture is shared mutable storage, so no
 environment can reach itself and no count can be kept alive by a cycle.
 
-MIR treats `def` as needing drop, so the ownership pass retains and
-releases it. The direct backend's environment block counts references
-atomically. A `copy class` field or `copy enum` payload cannot have a
-function type.
+Both backends already copy and drop a function value by its callable
+layout, so a stored closure keeps the retain and release points a
+`Callable` value had. The direct backend's environment block now counts
+references atomically.
 
 ## Consequences
 
