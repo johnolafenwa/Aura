@@ -18,7 +18,7 @@ The optional `[fmt]` table has these keys:
 | `trailing_commas` | `"multiline"`, `"preserve"`, `"never"` | `"multiline"` |
 | `sort_imports` | Boolean | `false` |
 
-Reject unknown keys, wrong types, and out-of-range values with `AU2110`.
+Reject unknown keys, wrong types, and out-of-range values with `AU2116`.
 The formatter still checks the output against the input token stream. The
 import option deliberately reorders adjacent bare imports by module path.
 Comments, blank lines and conditional suites break a sortable group.

@@ -558,11 +558,11 @@ fn settings_adjust_layout_and_quote_style_without_changing_values() {
     )
     .unwrap();
     let source = r#"def show():
-    print(["it's", "a longer string",])
+    values = ["it's", "a longer string",]
     print(("one",), r"raw", b"bytes", """triple""")
 "#;
     let formatted = super::format_source_with_settings(source, &settings).unwrap();
-    assert!(formatted.contains("  print([\n    'it\\'s',\n    'a longer string'\n  ])"));
+    assert!(formatted.contains("  values = [\n    'it\\'s',\n    'a longer string'\n  ]"));
     assert!(formatted.contains("('one',)"));
     assert!(formatted.contains(r#"r"raw""#));
     assert!(formatted.contains(r#"b"bytes""#));
@@ -586,4 +586,31 @@ fn format_imports_only_sorts_adjacent_top_level_statements_without_comments() {
         super::format_source_with_settings(&formatted, &settings).unwrap(),
         formatted
     );
+}
+
+#[test]
+fn format_settings_resolve_the_example_package_and_bound_widths() {
+    let package = repository_root()
+        .join("examples")
+        .join("tooling")
+        .join("package_docs");
+    let settings = super::FormatSettings::for_path(&package.join("src").join("main.au")).unwrap();
+    assert_eq!(settings.line_width, 72);
+    assert_eq!(settings.indent_width, 2);
+
+    let preview =
+        super::FormatSettings::for_directory(&package.join("new").join("nested")).unwrap();
+    assert_eq!(preview.line_width, 72);
+    for invalid in [
+        "line_width = 19",
+        "indent_width = 17",
+        "quote_style = \"wrong\"",
+        "sort_imports = \"true\"",
+        "unknown = true",
+    ] {
+        assert!(
+            toml::from_str::<super::FormatSettings>(invalid).is_err(),
+            "{invalid}"
+        );
+    }
 }

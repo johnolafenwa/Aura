@@ -10,7 +10,7 @@ public declarations without a server. Signatures link to documented types
 visible in the module. Source links open the corresponding source line.
 
 Use the existing checked API model and render docstrings with CommonMark.
-Escape raw HTML and omit images and active URLs. Ship the stylesheet and
+Escape raw HTML and show image descriptions and discard active URLs. Ship the stylesheet and
 search script with the output. HTML mode is exclusive with `--json` and
 `--out`. Duplicate module names, checker errors and write failures are
 reported. The site does not generate pages for dependencies outside the
@@ -26,11 +26,11 @@ The default is today's output. Command-line file formatting, standard
 input from the working directory and language-server requests all use
 the same loader and formatter. `--check` keeps its existing behavior.
 
-Invalid settings report `AU2110` and leave source text untouched. Quote
+Invalid settings report `AU2116` and leave source text untouched. Quote
 changes apply to ordinary strings. Import sorting is opt-in and applies to
 consecutive, uncommented top-level import statements. Users should leave
 it off where module constant initialization depends on import order. The
-formatter preserves one-element tuple commas, comments, raw and
+formatter preserves commas in single-element parenthesized groups, comments, raw and
 triple-quoted strings, and the layout of syntax it keeps verbatim. Width is
 a target for bracketed expressions. It does not split bare expressions.
 

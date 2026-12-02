@@ -1,0 +1,13 @@
+"""Plane shapes and their measurements."""
+
+
+public class Square:
+  """A square with equal sides."""
+
+  public side: int64
+  """The length of one side."""
+
+
+public def area(shape: Square) -> int64:
+  """Return the square's area."""
+  return shape.side * shape.side

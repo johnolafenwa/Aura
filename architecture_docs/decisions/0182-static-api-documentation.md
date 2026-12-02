@@ -15,6 +15,6 @@ private declarations, so source files must be suitable for the audience
 before publishing the site.
 
 CommonMark docstrings can include code, lists, and links. Raw HTML is shown
-as text. Image syntax renders as text links where the URL is allowed.
+as text. Image syntax shows the image description.
 Remote resources are never loaded by the viewer. The site works from a
 filesystem URL and does not need a web server.

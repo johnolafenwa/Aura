@@ -7,6 +7,9 @@ in this file.
 
 ## Unreleased
 
+- `aura doc --html DIR` writes searchable offline API docs with type and source links.
+- `aura fmt` and editor formatting read the package's optional `[fmt]` settings.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.

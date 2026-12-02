@@ -4885,3 +4885,10 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 ## Blocked
 
 - None currently.
+
+
+## HTML API Docs And Package Formatting
+
+- Target. Add an offline HTML site to `aura doc` and package settings to the
+  CLI and editor formatter.
+- Implementation and verification. [Work note](2026-12-02-html-docs-and-formatting.md)

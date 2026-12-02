@@ -1,0 +1,59 @@
+:root {
+    color-scheme: light dark;
+    font: 100%/1.55 system-ui, sans-serif;
+}
+
+body {
+    margin: 0;
+}
+
+main {
+    max-width: 72ch;
+    margin: 2rem auto;
+    padding: 0 1.25rem 2rem;
+}
+
+nav {
+    padding-bottom: 0.6rem;
+    border-bottom: 1px solid GrayText;
+}
+
+section {
+    margin: 2rem 0;
+}
+
+pre {
+    margin: 1rem 0;
+    overflow: auto;
+    padding: 0.75rem;
+    background: color-mix(in srgb, Canvas 92%, CanvasText);
+    border-radius: 0.25rem;
+}
+
+:target {
+    outline: 2px solid Highlight;
+    scroll-margin: 1rem;
+}
+
+code {
+    font: 0.95em ui-monospace, monospace;
+}
+
+input[type="search"] {
+    display: block;
+    width: min(30rem, 100%);
+    margin: 0.5rem 0 1rem;
+    padding: 0.4rem;
+    font: inherit;
+}
+
+.source span {
+    display: inline-block;
+    min-width: 100%;
+}
+
+.source a {
+    display: inline-block;
+    min-width: 4ch;
+    text-align: right;
+}
