@@ -2763,8 +2763,33 @@ unsafe fn release_untracked_value(value: *mut OpaqueValue) {
     };
     if release_ref_count(&opaque.ref_count).unwrap_or_else(|message| runtime_error(message)) {
         // SAFETY: the count reached zero, so this was the last reference.
-        unsafe { free_direct_value(value) };
+        unsafe {
+            if !free_unowned_str_box(value) {
+                free_direct_value(value);
+            }
+        }
     }
+}
+
+/// [`free_unlinked_str_box`] of a box whose last reference was just
+/// dropped, when it is confined and no ledger links it, as a field's or an
+/// element's box is: the text and the block are all there is to free.
+/// Returns whether it freed the box; any other box is left to
+/// [`free_direct_value`].
+///
+/// # Safety
+///
+/// The caller dropped the last reference to `value`.
+#[inline(always)]
+unsafe fn free_unowned_str_box(value: *mut OpaqueValue) -> bool {
+    // SAFETY: the caller's contract.
+    let header = unsafe { &*value };
+    if !header.shared_lock.load(Ordering::Acquire).is_null() || !header.owner.get().is_null() {
+        return false;
+    }
+    // SAFETY: the box is confined, no ledger links it, and its last
+    // reference is gone.
+    unsafe { free_unlinked_str_box(value) }
 }
 
 /// Frees a value whose count reached zero.
@@ -16401,6 +16426,21 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_int64_word(
         unsafe { out.write(word) };
         return found;
     }
+    // SAFETY: the caller's contract.
+    unsafe { map_get_int64_word_in_boundary(map, key, out) }
+}
+
+/// [`aura_direct_map_get_int64_word`] for every dict the confined read
+/// leaves alone, inside the runtime boundary. It is kept out of line so the
+/// confined read, which runs nearly always, saves and restores only the
+/// registers it needs itself.
+///
+/// # Safety
+///
+/// As for [`aura_direct_map_get_int64_word`].
+#[cold]
+#[inline(never)]
+unsafe fn map_get_int64_word_in_boundary(map: *mut OpaqueValue, key: i64, out: *mut i64) -> i64 {
     task_runtime_boundary(|| {
         // SAFETY: the caller's contract.
         with_map(map, |map| unsafe {

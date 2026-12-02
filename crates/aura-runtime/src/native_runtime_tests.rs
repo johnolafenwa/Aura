@@ -412,6 +412,53 @@ fn recovered_calls_move_owned_values_across_nested_boundaries() {
 }
 
 #[test]
+fn a_last_untracked_release_frees_only_an_unlinked_confined_str_box_directly() {
+    super::with_direct_task_runtime_scope(|| {
+        let owned =
+            || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+        // A box the ledger links is freed by the general drop, which takes
+        // it out of the ledger as well.
+        let linked = super::boxed_value(Value::string("linked text that lives on the heap"));
+        assert!(!unsafe { &*linked }.owner.get().is_null());
+        assert!(owned()
+            .iter()
+            .any(|&(address, _)| address == linked as usize));
+        unsafe { super::release_untracked_value(linked) };
+        assert!(owned()
+            .iter()
+            .all(|&(address, _)| address != linked as usize));
+        assert!(super::with_direct_task_runtime_state(|state| state
+            .owned_values()
+            .is_empty()));
+    });
+    // Outside a task no ledger links a box: a confined `str` box with no
+    // type name is freed directly, and a named or shared one, or a box of
+    // anything else, by the general drop.
+    let plain = super::boxed_value(Value::string("plain text that lives on the heap"));
+    assert!(unsafe { &*plain }.owner.get().is_null());
+    let named = super::boxed_value(Value::string("named"));
+    unsafe {
+        *(*named).runtime_type_name.get() = Some(crate::runtime_value::RuntimeName::from("Name"))
+    };
+    let shared = super::boxed_value(Value::string("shared text that lives on the heap"));
+    unsafe { super::share_direct_value(shared) };
+    assert!(unsafe { &*shared }.shared_lock().is_some());
+    let list = super::boxed_value(Value::Vec(VecValue {
+        element_type: crate::runtime_value::SharedType::from(Type::named("str")),
+        elements: crate::runtime_value::ListElements::from(vec![Value::string("element")]),
+        str_view: Default::default(),
+    }));
+    let kept = super::boxed_value(Value::string("kept"));
+    unsafe { super::aura_direct_retain_value(kept) };
+    for value in [plain, named, shared, list, kept] {
+        unsafe { super::release_untracked_value(value) };
+    }
+    // The box another reference held is still there.
+    assert_eq!(unsafe { super::value_ref(kept) }, Value::string("kept"));
+    unsafe { super::release_untracked_value(kept) };
+}
+
+#[test]
 fn adr0038_direct_returned_view_projection_handoff_is_exact_and_consuming() {
     unsafe {
         super::aura_direct_enter_call(1, 1, b"caller".as_ptr(), b"caller".len());
