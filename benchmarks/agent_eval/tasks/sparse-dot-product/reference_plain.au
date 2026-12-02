@@ -1,0 +1,17 @@
+def sparse_dot_product(
+    left_positions: list[int64], left_values: list[int64],
+    right_positions: list[int64], right_values: list[int64],
+) -> int64:
+    mut i = 0
+    mut j = 0
+    mut total = 0
+    while i < len(left_values) and j < len(right_values):
+        if left_positions[i] < right_positions[j]:
+            i += 1
+        elif left_positions[i] > right_positions[j]:
+            j += 1
+        else:
+            total += left_values[i] * right_values[j]
+            i += 1
+            j += 1
+    return total

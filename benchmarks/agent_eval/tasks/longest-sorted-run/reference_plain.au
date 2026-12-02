@@ -1,0 +1,12 @@
+def longest_sorted_run(values: list[int64]) -> list[int64]:
+    mut start = 0
+    mut best_start = 0
+    mut best_length = 0
+    for i in range(len(values)):
+        if i > 0 and values[i - 1] > values[i]:
+            start = i
+        length = i - start + 1
+        if length > best_length:
+            best_start = start
+            best_length = length
+    return [best_start, best_length]
