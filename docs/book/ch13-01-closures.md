@@ -161,7 +161,7 @@ error[AU2002]: lambda parameter types require an expected `def(...) -> ...` cont
   |
 3 |     is_slow = lambda ms: ms > limit
   |               ^
-  = help: annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
+  = help: write the parameter types, as in `lambda (value: int64): ...`, annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
 ```
 
 Aura doesn't guess a parameter's type from how the body uses it. `ms > limit`

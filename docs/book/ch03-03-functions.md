@@ -487,7 +487,7 @@ error[AU2002]: lambda parameter types require an expected `def(...) -> ...` cont
   |
 2 |     to_kelvin = lambda celsius: celsius + 273.15
   |                 ^
-  = help: annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
+  = help: write the parameter types, as in `lambda (value: int64): ...`, annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
 ```
 
 The second lambda also uses `offset`, a binding from the surrounding

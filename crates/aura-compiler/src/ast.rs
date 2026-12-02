@@ -866,6 +866,57 @@ pub enum Stmt {
     Expr(ExprStmt),
 }
 
+impl Stmt {
+    /// Calls `visit` on each expression this statement holds directly, not
+    /// on the expressions of nested statement blocks.
+    pub fn for_each_own_expr_mut(&mut self, visit: &mut dyn FnMut(&mut Expr)) {
+        match self {
+            Stmt::Assign(assign) => {
+                visit(&mut assign.value);
+                match &mut assign.target {
+                    AssignTarget::Name(_) => {}
+                    AssignTarget::Member { object, .. } => visit(object),
+                    AssignTarget::Index { object, index } => {
+                        visit(object);
+                        visit(index);
+                    }
+                }
+            }
+            Stmt::View(view) => visit(&mut view.source),
+            Stmt::Destructure(destructure) => visit(&mut destructure.value),
+            Stmt::Assert(assert) => {
+                visit(&mut assert.condition);
+                if let Some(message) = &mut assert.message {
+                    visit(message);
+                }
+            }
+            Stmt::Return(ret) => {
+                if let Some(value) = &mut ret.value {
+                    visit(value);
+                }
+            }
+            Stmt::If(if_stmt) => {
+                for branch in &mut if_stmt.branches {
+                    visit(&mut branch.condition);
+                }
+            }
+            Stmt::Match(match_stmt) => {
+                visit(&mut match_stmt.scrutinee);
+                for arm in &mut match_stmt.arms {
+                    if let Some(guard) = &mut arm.guard {
+                        visit(guard);
+                    }
+                }
+            }
+            Stmt::For(for_stmt) => visit(&mut for_stmt.iterable),
+            Stmt::With(with) => visit(&mut with.value),
+            Stmt::While(while_stmt) => visit(&mut while_stmt.condition),
+            Stmt::Expr(expr_stmt) => visit(&mut expr_stmt.expr),
+            Stmt::Pass(_) | Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewStmt {
     pub name: String,
@@ -1201,6 +1252,11 @@ pub struct LambdaParam {
     pub name: String,
     pub mode: ParamMode,
     pub keyword_only: bool,
+    /// The type written in a parenthesized parameter list,
+    /// `lambda (value: int64): ...`. An unparenthesized parameter has none
+    /// and takes its type from context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ty: Option<TypeRef>,
     pub span: Span,
 }
 
@@ -1283,6 +1339,10 @@ pub enum ExprKind {
     Lambda {
         captures: Option<Vec<LambdaCapture>>,
         params: Vec<LambdaParam>,
+        /// The result type written after `->` in a lambda with a
+        /// parenthesized parameter list.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        return_type: Option<Box<TypeRef>>,
         body: ClosureBody,
     },
     Call {

@@ -42,6 +42,13 @@ struct Statements<'a, 'loader> {
 impl Statements<'_, '_> {
     fn block(&mut self, statements: &mut [Stmt], mut locals: BTreeSet<String>) -> Result<()> {
         for statement in statements.iter_mut() {
+            let mut nested = Ok(());
+            statement.for_each_own_expr_mut(&mut |expr| {
+                if nested.is_ok() {
+                    nested = self.lambda_bodies(expr, &locals);
+                }
+            });
+            nested?;
             match statement {
                 Stmt::If(stmt) => self.conditional(stmt, &locals)?,
                 Stmt::While(stmt) => self.block(&mut stmt.body, locals.clone())?,
@@ -63,16 +70,6 @@ impl Statements<'_, '_> {
                     }
                 }
                 Stmt::Assign(stmt) => {
-                    if let ExprKind::Lambda {
-                        params,
-                        body: crate::ast::ClosureBody::Function { statements, .. },
-                        ..
-                    } = &mut stmt.value.kind
-                    {
-                        let mut scope = locals.clone();
-                        scope.extend(params.iter().map(|param| param.name.clone()));
-                        self.block(statements, scope)?;
-                    }
                     if let AssignTarget::Name(name) = &stmt.target {
                         locals.insert(name.clone());
                     }
@@ -85,6 +82,28 @@ impl Statements<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Selects the conditional statements in each lambda or local function
+    /// body inside `expr`.
+    fn lambda_bodies(&mut self, expr: &mut Expr, locals: &BTreeSet<String>) -> Result<()> {
+        if let ExprKind::Lambda {
+            params,
+            body: crate::ast::ClosureBody::Function { statements, .. },
+            ..
+        } = &mut expr.kind
+        {
+            let mut scope = locals.clone();
+            scope.extend(params.iter().map(|param| param.name.clone()));
+            return self.block(statements, scope);
+        }
+        let mut result = Ok(());
+        expr.for_each_child_mut(&mut |child| {
+            if result.is_ok() {
+                result = self.lambda_bodies(child, locals);
+            }
+        });
+        result
     }
 
     fn conditional(&mut self, stmt: &mut IfStmt, locals: &BTreeSet<String>) -> Result<()> {

@@ -9007,11 +9007,13 @@ impl<'a> FunctionChecker<'a> {
             ExprKind::Lambda {
                 captures,
                 params,
+                return_type,
                 body,
             } => self.type_of_lambda(
                 LambdaTypingRequest {
                     explicit_captures: captures.as_deref(),
                     params,
+                    return_annotation: return_type.as_deref(),
                     body,
                     span: expr.span,
                     expected,

@@ -2,7 +2,7 @@
 
 use super::{
     bind_call_arguments, callable_params_from_decl, collect_binding_target_names,
-    has_unresolved_type_params, lower_type_with_self, resolve_param_passing,
+    has_unresolved_type_params, lower_type, lower_type_with_self, resolve_param_passing,
     substitute_trait_bound, substitute_type, substitutions_from_decl_type_args,
     type_contains_closure_value, type_contains_loan_closure, unify_type_pattern, Argument,
     BTreeMap, BTreeSet, BorrowedCallPlace, CallConvention, ComprehensionOutput, Diagnostic, Expr,
@@ -57,6 +57,8 @@ pub(super) struct LambdaCallableContext<'a> {
 pub(super) struct LambdaTypingRequest<'a> {
     pub(super) explicit_captures: Option<&'a [crate::ast::LambdaCapture]>,
     pub(super) params: &'a [LambdaParam],
+    /// The `-> T` of a lambda with a parenthesized, typed parameter list.
+    pub(super) return_annotation: Option<&'a crate::ast::TypeRef>,
     pub(super) body: &'a crate::ast::ClosureBody,
     pub(super) span: crate::diag::Span,
     pub(super) expected: Option<&'a Type>,
@@ -198,6 +200,61 @@ pub(super) fn default_argument_references_param(
             }
         }
     }
+}
+
+fn check_written_lambda_params(
+    params: &[LambdaParam],
+    written: &[FunctionParamContract],
+    expected: &[FunctionParamContract],
+) -> Result<()> {
+    if written.len() != expected.len() {
+        return Err(Diagnostic::coded_at(
+            "AU2002",
+            params
+                .first()
+                .map_or(crate::diag::Span::new(1, 1), |param| param.span),
+            format!(
+                "lambda has {} parameter{}, but its function type provides {}",
+                written.len(),
+                if written.len() == 1 { "" } else { "s" },
+                expected.len()
+            ),
+        ));
+    }
+    for ((param, written), expected) in params.iter().zip(written).zip(expected) {
+        if written.ty != expected.ty {
+            return Err(Diagnostic::coded_at(
+                "AU2002",
+                param.span,
+                format!(
+                    "lambda parameter `{}` is written `{}`, but the expected function type gives `{}`",
+                    param.name, written.ty, expected.ty
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_written_lambda_return(
+    annotation: Option<&crate::ast::TypeRef>,
+    written: Option<&Type>,
+    expected: Option<&Type>,
+) -> Result<()> {
+    if let (Some(annotation), Some(written), Some(expected)) = (annotation, written, expected) {
+        let mut named = BTreeSet::new();
+        super::types::collect_type_params_from_type(expected, &mut named);
+        if named.is_empty() && written != expected {
+            return Err(Diagnostic::coded_at(
+                "AU2002",
+                annotation.span,
+                format!(
+                    "lambda result is written `{written}`, but the expected function type gives `{expected}`"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn capturing_closure_branch_mismatch(expected: &Type, actual: &Type) -> bool {
@@ -779,11 +836,13 @@ impl<'a> FunctionChecker<'a> {
             ExprKind::Lambda {
                 captures,
                 params,
+                return_type,
                 body,
             } => self.type_of_lambda(
                 LambdaTypingRequest {
                     explicit_captures: captures.as_deref(),
                     params,
+                    return_annotation: return_type.as_deref(),
                     body,
                     span: callback.value.span,
                     expected: None,
@@ -1335,6 +1394,51 @@ impl<'a> FunctionChecker<'a> {
         }
     }
 
+    /// The contract a typed lambda writes: its parameter contracts and its
+    /// `-> T` result, or `None` for a lambda that takes its types from context.
+    #[allow(clippy::type_complexity)]
+    fn written_lambda_signature(
+        &self,
+        params: &[LambdaParam],
+        return_annotation: Option<&crate::ast::TypeRef>,
+    ) -> Result<Option<(Vec<FunctionParamContract>, Option<Type>)>> {
+        if return_annotation.is_none() && params.iter().all(|param| param.ty.is_none()) {
+            return Ok(None);
+        }
+        let lower = |ty: &crate::ast::TypeRef, what: &str| -> Result<Type> {
+            let lowered = lower_type(
+                ty,
+                self.type_names,
+                self.type_arities,
+                self.canonical_type_names,
+                &self.type_params,
+            )?;
+            super::types::reject_span_type(&lowered, ty.span, what)?;
+            Ok(lowered)
+        };
+        let mut contracts = Vec::with_capacity(params.len());
+        for param in params {
+            let Some(ty) = &param.ty else {
+                return Err(Diagnostic::coded_at(
+                    "AU2002",
+                    param.span,
+                    format!("lambda parameter `{}` needs a written type", param.name),
+                ));
+            };
+            contracts.push(FunctionParamContract {
+                keyword_only: param.keyword_only,
+                name: param.name.clone(),
+                ty: lower(ty, "a lambda parameter type")?,
+                passing: resolve_param_passing(param.mode),
+                has_default: false,
+            });
+        }
+        let result = return_annotation
+            .map(|ty| lower(ty, "a lambda result type"))
+            .transpose()?;
+        Ok(Some((contracts, result)))
+    }
+
     pub(super) fn type_of_lambda(
         &self,
         request: LambdaTypingRequest<'_>,
@@ -1343,11 +1447,82 @@ impl<'a> FunctionChecker<'a> {
         let LambdaTypingRequest {
             explicit_captures,
             params,
+            return_annotation,
             body,
             span,
             expected,
             callable_context,
         } = request;
+        // A typed lambda, `lambda (value: int64) -> int64: ...`, states its
+        // own contract. It must agree with any contract the context gives,
+        // and it is the contract when the context gives none.
+        let written = self.written_lambda_signature(params, return_annotation)?;
+        let written_context;
+        let expected_parts: Option<(&[FunctionParamContract], &Type)> = match expected {
+            Some(Type::Function {
+                params,
+                return_type,
+            }) => Some((params.as_slice(), return_type.as_ref())),
+            Some(Type::Closure {
+                params,
+                return_type,
+                ..
+            }) => Some((params.as_ref(), return_type.as_ref())),
+            _ => None,
+        };
+        let callable_context = match (&written, callable_context, expected_parts) {
+            (Some((written_params, written_return)), Some(context), _) => {
+                check_written_lambda_params(params, written_params, context.params)?;
+                check_written_lambda_return(
+                    return_annotation,
+                    written_return.as_ref(),
+                    context.return_type,
+                )?;
+                written_context = LambdaCallableContext {
+                    params: context.params,
+                    return_type: context.return_type.or(written_return.as_ref()),
+                };
+                Some(written_context)
+            }
+            (
+                Some((written_params, written_return)),
+                None,
+                Some((expected_params, expected_return)),
+            ) => {
+                // A contract that still names a type parameter the call has
+                // to infer, as in `map[U](f: def(T) -> U)`, is not checked
+                // here: the lambda's written types bind it when the call
+                // unifies the lambda's type.
+                let mut named = BTreeSet::new();
+                for param in expected_params.iter() {
+                    super::types::collect_type_params_from_type(&param.ty, &mut named);
+                }
+                super::types::collect_type_params_from_type(expected_return, &mut named);
+                if named.iter().all(|name| self.type_params.contains_key(name)) {
+                    check_written_lambda_params(params, written_params, expected_params)?;
+                    check_written_lambda_return(
+                        return_annotation,
+                        written_return.as_ref(),
+                        Some(expected_return),
+                    )?;
+                    None
+                } else {
+                    written_context = LambdaCallableContext {
+                        params: written_params,
+                        return_type: written_return.as_ref(),
+                    };
+                    Some(written_context)
+                }
+            }
+            (Some((written_params, written_return)), None, None) if expected.is_none() => {
+                written_context = LambdaCallableContext {
+                    params: written_params,
+                    return_type: written_return.as_ref(),
+                };
+                Some(written_context)
+            }
+            (_, context, _) => context,
+        };
         let expected_signature = match (callable_context, expected) {
             (Some(context), _) => Some((context.params, context.return_type)),
             (
@@ -1381,7 +1556,7 @@ impl<'a> FunctionChecker<'a> {
                 "lambda parameter types require an expected `def(...) -> ...` context",
             )
             .with_help(
-                "annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter",
+                "write the parameter types, as in `lambda (value: int64): ...`, annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter",
             ));
         }
         if let Some((expected_params, _)) = expected_signature {
@@ -1806,7 +1981,14 @@ impl<'a> FunctionChecker<'a> {
                 result
             }
             crate::ast::ClosureBody::Function { name, statements } => {
-                let result = expected_return.expect("a local function has a declared result");
+                let Some(result) = expected_return else {
+                    return Err(Diagnostic::coded_at(
+                        "AU2002",
+                        span,
+                        "a lambda with an indented body needs a written result type",
+                    )
+                    .with_help("write `lambda (value: T) -> R:` before the indented body"));
+                };
                 if super::generators::body_yields(statements) {
                     return Err(Diagnostic::coded_at(
                         "AU2005",

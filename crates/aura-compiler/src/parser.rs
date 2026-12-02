@@ -4029,6 +4029,7 @@ impl Parser {
                 name: param.name,
                 mode: param.mode,
                 keyword_only: param.keyword_only,
+                ty: None,
                 span: param.span,
             })
             .collect();
@@ -4044,6 +4045,7 @@ impl Parser {
                 kind: ExprKind::Lambda {
                     captures,
                     params,
+                    return_type: None,
                     body: crate::ast::ClosureBody::Function { name, statements },
                 },
             },
@@ -4059,6 +4061,133 @@ impl Parser {
 
         let captures = self.parse_closure_captures()?;
 
+        let (params, return_type) = if self.at_simple(&TokenKind::LParen) {
+            self.parse_typed_lambda_signature(token.span)?
+        } else {
+            (self.parse_untyped_lambda_params()?, None)
+        };
+
+        if self.eat_simple(&TokenKind::Colon).is_none() {
+            return Err(parse_error(
+                self.current_span(),
+                if return_type.is_none() && params.iter().all(|param| param.ty.is_none()) {
+                    "expected `:` after lambda parameter list"
+                } else {
+                    "expected `:` after the lambda signature"
+                },
+            ));
+        }
+        if self.at_eof() {
+            return Err(parse_error(
+                self.current_span(),
+                "expected a lambda body after `:`",
+            ));
+        }
+        if self.at_simple(&TokenKind::Newline) {
+            // `lambda (value: int64) -> int64:` at the end of a line opens an
+            // indented statement body, like a local `def`.
+            self.expect_newline()?;
+            if !self.at_simple(&TokenKind::Indent) {
+                return Err(parse_error(
+                    self.current_span(),
+                    "expected an indented lambda body on the next line",
+                ));
+            }
+            let old_view_return = std::mem::replace(&mut self.current_function_returns_view, false);
+            let old_ghosts = std::mem::take(&mut self.ghost_locals);
+            let body = self.parse_block();
+            self.current_function_returns_view = old_view_return;
+            self.ghost_locals = old_ghosts;
+            let statements = body?;
+            return Ok(Expr {
+                kind: ExprKind::Lambda {
+                    captures,
+                    params,
+                    return_type,
+                    body: crate::ast::ClosureBody::Function {
+                        name: "lambda".to_string(),
+                        statements,
+                    },
+                },
+                span: token.span,
+            });
+        }
+
+        let body = self.parse_non_tuple_expr()?;
+        if self.at_simple(&TokenKind::Colon) && looks_like_lambda_type_annotation(&body) {
+            return Err(parse_error(
+                self.current_span(),
+                "write typed lambda parameters in parentheses: `lambda (value: int64): expression`",
+            ));
+        }
+        Ok(Expr {
+            kind: ExprKind::Lambda {
+                captures,
+                params,
+                return_type,
+                body: crate::ast::ClosureBody::Expression(Box::new(body)),
+            },
+            span: token.span,
+        })
+    }
+
+    /// Parses `(name: Type, ...) [-> Result]` after `lambda` and its capture
+    /// list. Every parameter in the parentheses has a written type.
+    #[allow(clippy::type_complexity)]
+    fn parse_typed_lambda_signature(
+        &mut self,
+        span: Span,
+    ) -> Result<(Vec<LambdaParam>, Option<Box<TypeRef>>)> {
+        self.expect_simple(TokenKind::LParen)?;
+        let mut name_at = 0;
+        while matches!(
+            self.peek_kind(name_at),
+            Some(TokenKind::KwMut | TokenKind::KwOwn | TokenKind::Star | TokenKind::Comma)
+        ) {
+            name_at += 1;
+        }
+        if matches!(self.peek_kind(name_at), Some(TokenKind::Identifier(_)))
+            && matches!(
+                self.peek_kind(name_at + 1),
+                Some(TokenKind::Comma | TokenKind::RParen)
+            )
+        {
+            return Err(parse_error(
+                self.current_span(),
+                "a parameter in a parenthesized lambda parameter list needs a type, as in `lambda (value: int64): ...`; without parentheses the parameter takes its type from context",
+            ));
+        }
+        let (_, params) = self.parse_params(false)?;
+        self.expect_simple(TokenKind::RParen)?;
+        if let Some(param) = params.iter().find(|param| param.default.is_some()) {
+            return Err(parse_error(
+                param.span,
+                "lambda parameters cannot have defaults; pass values explicitly when calling the closure",
+            ));
+        }
+        let return_type = if self.at_simple(&TokenKind::Arrow) {
+            let (result, view) = self.parse_return_annotation(span)?;
+            if view.is_some() {
+                return Err(parse_error(span, "a lambda cannot return a view"));
+            }
+            Some(Box::new(result))
+        } else {
+            None
+        };
+        let params = params
+            .into_iter()
+            .map(|param| LambdaParam {
+                name: param.name,
+                mode: param.mode,
+                keyword_only: param.keyword_only,
+                ty: Some(param.ty),
+                span: param.span,
+            })
+            .collect();
+        Ok((params, return_type))
+    }
+
+    fn parse_untyped_lambda_params(&mut self) -> Result<Vec<LambdaParam>> {
         let mut params: Vec<LambdaParam> = Vec::new();
         let mut keyword_only = false;
         if !self.at_simple(&TokenKind::Colon) {
@@ -4102,6 +4231,7 @@ impl Parser {
                     name,
                     mode,
                     keyword_only,
+                    ty: None,
                     span: param_span,
                 });
 
@@ -4116,35 +4246,7 @@ impl Parser {
                 }
             }
         }
-
-        if self.eat_simple(&TokenKind::Colon).is_none() {
-            return Err(parse_error(
-                self.current_span(),
-                "expected `:` after lambda parameter list",
-            ));
-        }
-        if self.at_simple(&TokenKind::Newline) || self.at_eof() {
-            return Err(parse_error(
-                self.current_span(),
-                "lambda body must be a single expression after `:`; use a named `def` for multi-statement logic",
-            ));
-        }
-
-        let body = self.parse_non_tuple_expr()?;
-        if self.at_simple(&TokenKind::Colon) && looks_like_lambda_type_annotation(&body) {
-            return Err(parse_error(
-                self.current_span(),
-                "lambda parameter types are inferred from context; write `lambda value: expression` without a parameter type",
-            ));
-        }
-        Ok(Expr {
-            kind: ExprKind::Lambda {
-                captures,
-                params,
-                body: crate::ast::ClosureBody::Expression(Box::new(body)),
-            },
-            span: token.span,
-        })
+        Ok(params)
     }
 
     fn parse_conditional(&mut self) -> Result<Expr> {

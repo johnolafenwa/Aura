@@ -1,0 +1,80 @@
+class Item:
+    name: str
+    priority: int64
+
+
+def apply(step: def(value: int64) -> int64, start: int64) -> int64:
+    return step(start)
+
+
+def twice[T](value: T, step: def(T) -> T) -> T:
+    return step(step(value))
+
+
+def make_counter() -> Callable[mut def() -> int64]:
+    mut count = 0
+    return lambda () -> int64:  # counts its calls
+        count += 1
+        return count
+
+
+def main():
+    add = lambda (left: int64, right: int64) -> int64: left + right
+    print(add(2, 3))
+    square = lambda (value: int64): value * value
+    print(square(7))
+    print(apply(lambda (value: int64) -> int64: value + 1, 4))
+
+    classify = lambda (value: int64) -> str:
+        if value < 0:
+            return "negative"
+        elif value == 0:
+            return "zero"
+        return "positive"
+    print(classify(-3))
+    print(classify(0))
+    print(classify(8))
+
+    shifted = apply(lambda value:
+        doubled = value * 2
+        return doubled + 1
+    , 5)
+    print(shifted)
+    print(twice(3, lambda (value: int64) -> int64: value * 10))
+
+    items = [Item(name="b", priority=2), Item(name="a", priority=1)]
+    labels = items.map(lambda (item: Item) -> str:
+        label = item.name + "!"
+        return f"{label}{item.priority}"
+    )
+    print(labels)
+
+    offset = 10
+    bump = lambda (by: int64) -> int64:
+        return offset + by
+    print(bump(5))
+
+    mut counter = make_counter()
+    print(counter())
+    print(counter())
+
+    table = {
+        "inc": lambda (value: int64) -> int64:
+            return value + 1
+        ,
+        "neg": lambda (value: int64) -> int64: -value,
+    }
+    for key in ["inc", "neg"]:
+        print(table[key](5))
+
+    outer = lambda (value: int64) -> int64:
+        inner = lambda (other: int64) -> int64:
+            return other * 3
+        return inner(value) + 1
+    print(outer(2))
+
+    mut values = [3, 1, 2]
+    values.sort(key=lambda (value: int64) -> int64:
+        return -value
+    )
+    print(values)
