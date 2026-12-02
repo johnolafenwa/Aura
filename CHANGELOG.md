@@ -7,6 +7,9 @@ in this file.
 
 ## Unreleased
 
+- The HTTP client supports HTTP and HTTPS proxies, opt-in cookie jars,
+  ordered repeated response fields, and streamed file and generator uploads.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.

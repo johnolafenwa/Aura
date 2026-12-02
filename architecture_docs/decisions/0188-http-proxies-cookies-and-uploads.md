@@ -10,7 +10,8 @@ A proxy is a client setting. An explicit proxy takes precedence over the
 process environment. Environment selection uses the current request URL,
 including after redirects. Connection reuse includes the proxy identity
 in its key. An HTTPS origin keeps its own certificate validation when
-reached through an HTTP CONNECT tunnel.
+reached through a CONNECT tunnel. The proxy and origin can each use TLS
+and are validated independently.
 
 A client keeps cookies only when configured with a `CookieJar`. Passing
 the same jar to multiple clients shares its state. Cookie storage is

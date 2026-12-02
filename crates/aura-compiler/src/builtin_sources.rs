@@ -226,6 +226,7 @@ fn merge_with(host: &mut ModuleNamespace, part: ModuleNamespace, hide_internal: 
 /// and one that imports `json` carries nothing of `tensor`: every function
 /// of a merged part is named in the program's output.
 pub(crate) fn builtin_registry(parts: &BTreeSet<String>) -> BTreeMap<String, ModuleNamespace> {
+    let parts = crate::builtin_modules::http_extras::source_parts(parts);
     let mut registry =
         crate::builtin_modules::builtin_registry_for_imports(parts.contains("build"));
     if parts.iter().any(|part| part != "build") {

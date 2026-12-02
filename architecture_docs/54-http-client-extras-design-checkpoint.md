@@ -6,7 +6,8 @@
 selects the next hop. Without an explicit proxy, the client reads
 `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` when `trust_env` is on. HTTP
 requests use absolute-form targets. HTTPS requests use `CONNECT` and then
-validate the origin certificate inside the tunnel.
+validate the origin certificate inside the tunnel. TLS also validates an
+HTTPS proxy when the proxy URL uses `https://`.
 
 Pass `http.CookieJar()` to `cookies` to keep cookies on a client. The
 client stores each `Set-Cookie` field before it follows a redirect and

@@ -23,8 +23,6 @@ fn successful(output: Output) -> String {
 fn streamed_upload_example_runs_on_both_backends() {
     let aura = env!("CARGO_BIN_EXE_aura");
     let expected = "Aura\n1\nvisit=first\n";
-    let interpreted = Command::new(aura).arg("run").arg(example()).output().unwrap();
-    assert_eq!(successful(interpreted).replace("\r\n", "\n"), expected);
 
     let binary = std::env::temp_dir().join(format!(
         "aura-http-upload-{}{}",
@@ -39,7 +37,21 @@ fn streamed_upload_example_runs_on_both_backends() {
         .output()
         .unwrap();
     successful(built);
-    let native = Command::new(&binary).output().unwrap();
+    let body = binary.with_extension("body");
+    std::fs::write(&body, b"Aura").expect("write example upload file");
+    for use_file in [false, true] {
+        let mut interpreted = Command::new(aura);
+        interpreted.arg("run").arg(example());
+        let mut native = Command::new(&binary);
+        if use_file {
+            interpreted.arg("--").arg(&body);
+            native.arg(&body);
+        }
+        for mut command in [interpreted, native] {
+            let output = successful(command.output().expect("run upload example"));
+            assert_eq!(output.replace("\r\n", "\n"), expected);
+        }
+    }
     std::fs::remove_file(binary).expect("remove the built example");
-    assert_eq!(successful(native).replace("\r\n", "\n"), expected);
+    std::fs::remove_file(body).expect("remove the upload file");
 }

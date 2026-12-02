@@ -14,6 +14,9 @@ use crate::sema::{
 #[path = "builtin_modules_build.rs"]
 mod build;
 
+#[path = "builtin_modules_http_extras.rs"]
+pub(crate) mod http_extras;
+
 fn builtin_span() -> Span {
     Span::new(1, 1)
 }
@@ -2036,6 +2039,7 @@ fn http_namespace() -> ModuleNamespace {
         .classes
         .insert(body.decl.name.clone(), body.clone());
     namespace.all_classes.insert(body.decl.name.clone(), body);
+    http_extras::extend(&mut namespace);
     namespace
 }
 

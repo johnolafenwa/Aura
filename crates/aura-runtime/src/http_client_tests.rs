@@ -1107,6 +1107,7 @@ fn idle_connections_can_be_counted_and_closed() {
         host: "127.0.0.1".to_string(),
         port,
         ca_pem_path: String::new(),
+        proxy: None,
     };
     let connection = pool_take(&pooled).expect("the kept connection");
     assert!(connection.reused);
@@ -1620,6 +1621,7 @@ fn a_finished_https_connection_is_kept_and_used_for_the_next_request() {
         host: "127.0.0.1".to_string(),
         port,
         ca_pem_path: cert,
+        proxy: None,
     };
     // The connection went back to the pool after each whole body.
     drop(pool_take(&pooled).expect("the kept TLS connection"));

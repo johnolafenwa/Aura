@@ -2,6 +2,12 @@
 
 Last updated: 2026-11-29
 
+## HTTP Client Extras
+
+- Target: HTTP and HTTPS proxies, an opt-in cookie jar, repeated response
+  headers, and streamed request bodies.
+- Scope and verification are in the [work note](2026-12-02-http-client-extras.md).
+
 ## Release 0.18.0-preview (complete)
 
 - Target: John's 2026-11-29 request to release what has landed on
