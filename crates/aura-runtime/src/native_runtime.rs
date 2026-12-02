@@ -11067,26 +11067,38 @@ pub extern "C-unwind" fn aura_direct_vec_empty() -> *mut OpaqueValue {
 /// The most elements a spare list keeps room for (see [`SpareList`]).
 const SPARE_LIST_MAX_ROOM: usize = 4096;
 
-/// The box of the last confined list of unboxed scalars this thread freed,
-/// emptied but keeping its storage, or null. A loop that builds a fresh
-/// list each pass and drops the last one (`following = []` ...
-/// `current = following`) then takes the same box and storage again
-/// instead of allocating a box, and its first appends go in place.
-struct SpareList(std::cell::Cell<*mut OpaqueValue>);
+/// The boxes of the last two confined lists of unboxed scalars this thread
+/// freed, emptied but keeping their storage, or null: the newest first,
+/// then the one freed before it. A loop that builds a fresh list each pass
+/// and drops the last one (`following = []` ... `current = following`), or
+/// two lists each pass that it drops together, then takes the same boxes
+/// and storage again instead of allocating boxes, and its first appends go
+/// in place.
+struct SpareList(
+    std::cell::Cell<*mut OpaqueValue>,
+    std::cell::Cell<*mut OpaqueValue>,
+);
 
 impl Drop for SpareList {
     fn drop(&mut self) {
-        let spare = self.0.replace(std::ptr::null_mut());
-        if !spare.is_null() {
-            // SAFETY: the slot owns the box, which `keep_spare_list` counted
-            // as freed already.
-            drop(unsafe { Box::from_raw(spare) });
+        for slot in [&self.0, &self.1] {
+            let spare = slot.replace(std::ptr::null_mut());
+            if !spare.is_null() {
+                // SAFETY: the slot owns the box, which `keep_spare_list`
+                // counted as freed already.
+                drop(unsafe { Box::from_raw(spare) });
+            }
         }
     }
 }
 
 thread_local! {
-    static SPARE_LIST: SpareList = const { SpareList(std::cell::Cell::new(std::ptr::null_mut())) };
+    static SPARE_LIST: SpareList = const {
+        SpareList(
+            std::cell::Cell::new(std::ptr::null_mut()),
+            std::cell::Cell::new(std::ptr::null_mut()),
+        )
+    };
 }
 
 /// This thread's spare list slot, or `None` once the thread has dropped
@@ -11159,11 +11171,17 @@ unsafe fn keep_spare_list(value: *mut OpaqueValue) -> bool {
             header.list_len.set(0);
             header.array_holders.set(0);
             header.list_capacity.store(room as u32, Ordering::Relaxed);
-            // The newest list wins: a loop's lists are freed last.
+            // The newest list wins: a loop's lists are freed last. The
+            // spare it replaces becomes the older one, and the older one
+            // before it is freed.
             let older = spare.0.replace(value);
             if !older.is_null() {
-                // SAFETY: the slot owned the older spare, counted as freed.
-                drop(unsafe { Box::from_raw(older) });
+                let oldest = spare.1.replace(older);
+                if !oldest.is_null() {
+                    // SAFETY: the slot owned the oldest spare, counted as
+                    // freed.
+                    drop(unsafe { Box::from_raw(oldest) });
+                }
             }
             crate::runtime_value::representation_stats::note_box_freed();
             #[cfg(coverage)]
@@ -11173,21 +11191,21 @@ unsafe fn keep_spare_list(value: *mut OpaqueValue) -> bool {
         .unwrap_or(false)
 }
 
-/// The thread's spare list (see [`SpareList`]) as a new empty list of the
-/// type `tag` names, registered as `boxed_value_with_type` registers a new
-/// box, or `None` when there is no spare of that type.
+/// Whether `boxed`, a spare list or null, can be taken as a new empty
+/// list of the type `tag` names, whose element type is `element_type`.
 #[inline(always)]
-fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
-    let element_type = tag.list_element.as_ref()?;
-    let spare = spare_list_slot()?;
-    let boxed = spare.0.get();
+fn spare_list_fits(
+    boxed: *mut OpaqueValue,
+    tag: &RuntimeTypeTag,
+    element_type: &SharedType,
+) -> bool {
     if boxed.is_null() {
-        return None;
+        return false;
     }
-    // SAFETY: the slot owns the box, and nothing else reaches it.
+    // SAFETY: a spare slot owns the box, and nothing else reaches it.
     let header = unsafe { &*boxed };
     let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
-        return None;
+        return false;
     };
     // A spare that still has the shape this very tag gave it has the tag's
     // name and element type: every write to a value and every change of
@@ -11198,20 +11216,41 @@ fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
             || (*vector.element_type == **element_type
                 && unsafe { &*header.runtime_type_name.get() }.as_ref() == Some(&tag.name))
     );
-    if !shaped
-        && (!std::ptr::eq::<Type>(&*vector.element_type, &**element_type)
-            || !unsafe { &*header.runtime_type_name.get() }
+    shaped
+        || (std::ptr::eq::<Type>(&*vector.element_type, &**element_type)
+            && unsafe { &*header.runtime_type_name.get() }
                 .as_ref()
                 .is_some_and(|name| name.is_same(&tag.name) || *name == tag.name))
+}
+
+/// One of the thread's spare lists (see [`SpareList`]), the newest that
+/// fits, as a new empty list of the type `tag` names, registered as
+/// `boxed_value_with_type` registers a new box, or `None` when there is no
+/// spare of that type.
+#[inline(always)]
+fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
+    let element_type = tag.list_element.as_ref()?;
+    // Only lists of unboxed scalars are kept (see `keep_spare_list`), so a
+    // list type whose empty list holds no scalars takes no spare.
+    if !(crate::list_elements::ListForm::Int64.access()
+        ..=crate::list_elements::ListForm::Float32.access())
+        .contains(&tag.empty_list_form.access())
     {
         return None;
     }
-    spare.0.set(std::ptr::null_mut());
+    let spare = spare_list_slot()?;
+    let (slot, boxed) = [&spare.0, &spare.1]
+        .into_iter()
+        .map(|slot| (slot, slot.get()))
+        .find(|(_, boxed)| spare_list_fits(*boxed, tag, element_type))?;
+    // SAFETY: the slot owns the box, and nothing else reaches it.
+    let header = unsafe { &*boxed };
+    slot.set(std::ptr::null_mut());
     header.ref_count.store(1, Ordering::Relaxed);
     // `keep_spare_list` left the view of the empty list in the
     // box, and nothing reached the box since.
     #[cfg(debug_assertions)]
-    {
+    if let Value::Vec(vector) = unsafe { &*header.value.get() } {
         let (form, elements, len, room) = vector.elements.view();
         debug_assert_eq!(
             (form.access(), elements, len, room as u32),

@@ -28190,6 +28190,89 @@ fn a_spare_byte_list_filled_in_place_shows_its_bytes_in_its_view() {
 }
 
 #[test]
+fn two_lists_freed_together_are_both_taken_again() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let list_of = |element: &str| {
+                super::canonical_runtime_type_name(&Type::Named(
+                    "list".to_string(),
+                    vec![Type::named(element)],
+                ))
+            };
+            let (ints, floats, texts) = (list_of("int64"), list_of("float64"), list_of("str"));
+            let int_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let float_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let text_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let empty_ints = || {
+                super::aura_direct_vec_empty_tagged_with_room(
+                    &int_cell,
+                    ints.as_ptr(),
+                    ints.len(),
+                    5,
+                )
+            };
+            let empty_floats = || {
+                super::aura_direct_vec_empty_tagged_with_room(
+                    &float_cell,
+                    floats.as_ptr(),
+                    floats.len(),
+                    2,
+                )
+            };
+            let empty_texts =
+                || super::aura_direct_vec_empty_tagged(&text_cell, texts.as_ptr(), texts.len());
+            let slots = || super::SPARE_LIST.with(|spare| (spare.0.get(), spare.1.get()));
+            let int64 = super::DirectScalarKind::Int64 as i64;
+
+            // Two lists a pass builds and frees together are both kept,
+            // the newest first, and the next pass takes both again.
+            let values = empty_ints();
+            let best = empty_ints();
+            assert_ne!(values, best);
+            for bits in 0..5 {
+                super::aura_direct_vec_push_scalar(values, bits, int64);
+                super::aura_direct_vec_push_scalar(best, -bits, int64);
+            }
+            unsafe { super::aura_direct_release_last_owned_value(values) };
+            unsafe { super::aura_direct_release_last_owned_value(best) };
+            assert_eq!(slots(), (best, values));
+            let first = empty_ints();
+            let second = empty_ints();
+            assert_eq!((first, second), (best, values));
+            assert_eq!(slots(), (std::ptr::null_mut(), std::ptr::null_mut()));
+            // Room shows until the next runtime access takes it back.
+            for list in [first, second] {
+                assert!(list_view_capacity(list) >= 5);
+                assert_eq!(super::aura_direct_vec_len(list), 0);
+            }
+            // The older spare is taken when the newer is of another type,
+            // and a list of another type is made when neither fits.
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            let other = empty_floats();
+            assert_ne!(other, second);
+            unsafe { super::aura_direct_release_last_owned_value(other) };
+            assert_eq!(slots(), (other, first));
+            let again = empty_ints();
+            assert_eq!(again, first);
+            assert_eq!(slots(), (other, std::ptr::null_mut()));
+            // A third list freed drops the oldest spare.
+            unsafe { super::aura_direct_release_last_owned_value(again) };
+            unsafe { super::aura_direct_release_last_owned_value(second) };
+            assert_eq!(slots(), (second, again));
+            // A list of texts takes neither spare.
+            let text_list = empty_texts();
+            assert_ne!(text_list, second);
+            assert_ne!(text_list, again);
+            assert_eq!(slots(), (second, again));
+            unsafe { super::aura_direct_release_last_owned_value(text_list) };
+            assert_eq!(slots(), (second, again));
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
 fn a_spare_list_is_taken_by_its_shape_or_by_its_name_and_element_type() {
     let result = run_lightweight_root_task(move || {
         super::with_direct_task_runtime_scope(|| {
