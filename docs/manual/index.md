@@ -120,6 +120,8 @@ maintained surface by area and states how it may change.
   linear-time search, groups, replacement, and splitting.
 - [Time Module](/manual/time): the clocks, `DateTime` with fixed offsets,
   Duration arithmetic, RFC 3339, and pattern formatting and parsing.
+- [Time Zones Module](/manual/tz): named IANA time zones, daylight saving time
+  disambiguation, zone abbreviations, RFC 9557 formatting, and zoned parsing.
 - [HTTP Module](/manual/http): the HTTP client, with streamed bodies,
   server-sent events, redirects, kept connections, and decompression.
 - [JSON Module](/manual/json): recursive JSON values, typed parse errors,

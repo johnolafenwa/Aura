@@ -49,6 +49,7 @@ mod socket_watcher;
 pub mod text;
 pub mod text_encodings;
 pub mod text_methods;
+pub mod tz_host;
 pub mod union_runtime;
 #[cfg(windows)]
 mod windows_process;

@@ -2656,6 +2656,148 @@ fn time_namespace() -> ModuleNamespace {
     )
 }
 
+fn tz_disambiguation_enum_info() -> EnumInfo {
+    let variants = ["Strict", "Earlier", "Later", "Compatible"];
+    EnumInfo {
+        module_name: "tz".to_string(),
+        decl: EnumDecl {
+            public: true,
+            name: "Disambiguation".to_string(),
+            type_params: Vec::new(),
+            type_param_bounds: BTreeMap::new(),
+            variants: variants
+                .iter()
+                .map(|name| EnumVariantDecl {
+                    name: (*name).to_string(),
+                    payloads: Vec::new(),
+                    named_payloads: false,
+                    span: builtin_span(),
+                })
+                .collect(),
+            span: builtin_span(),
+            doc: None,
+        },
+        type_param_bounds: BTreeMap::new(),
+        variants: variants
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_string(),
+                    EnumVariantInfo {
+                        payloads: Vec::new(),
+                        named_payloads: false,
+                        span: builtin_span(),
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
+fn tz_namespace() -> ModuleNamespace {
+    let int64 = || type_ref("int64", Vec::new());
+    let text = || type_ref("str", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let str_list = || type_ref("list", vec![text()]);
+    let tuple = |elements: Vec<TypeRef>| TypeRef::tuple(elements, false, builtin_span());
+    let resolved_tuple = || tuple(vec![int64(), int64(), int64(), int64(), boolean(), text()]);
+    let mut namespace = function_only_namespace(
+        "tz",
+        vec![
+            function_info(
+                "tz",
+                "__aura_lookup",
+                vec![value_param("name", text())],
+                int64(),
+            ),
+            function_info(
+                "tz",
+                "__aura_local",
+                vec![value_param("kind", int64())],
+                int64(),
+            ),
+            function_info(
+                "tz",
+                "__aura_name",
+                vec![value_param("zone_id", int64())],
+                text(),
+            ),
+            function_info(
+                "tz",
+                "__aura_available",
+                vec![value_param("kind", int64())],
+                str_list(),
+            ),
+            function_info(
+                "tz",
+                "__aura_offset_info",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("seconds", int64()),
+                    value_param("nanos", int64()),
+                ],
+                tuple(vec![int64(), boolean(), text()]),
+            ),
+            function_info(
+                "tz",
+                "__aura_resolve",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("year", int64()),
+                    value_param("month", int64()),
+                    value_param("day", int64()),
+                    value_param("hour", int64()),
+                    value_param("minute", int64()),
+                    value_param("second", int64()),
+                    value_param("nanosecond", int64()),
+                    value_param("mode", int64()),
+                ],
+                resolved_tuple(),
+            ),
+            function_info(
+                "tz",
+                "__aura_format",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("seconds", int64()),
+                    value_param("nanos", int64()),
+                    value_param("pattern", text()),
+                ],
+                tuple(vec![boolean(), text()]),
+            ),
+            function_info(
+                "tz",
+                "__aura_iso_string",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("seconds", int64()),
+                    value_param("nanos", int64()),
+                ],
+                text(),
+            ),
+            function_info(
+                "tz",
+                "__aura_parse",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("text", text()),
+                    value_param("pattern", text()),
+                    value_param("mode", int64()),
+                ],
+                resolved_tuple(),
+            ),
+        ],
+    );
+    let disambiguation = tz_disambiguation_enum_info();
+    namespace
+        .enums
+        .insert("Disambiguation".to_string(), disambiguation.clone());
+    namespace
+        .all_enums
+        .insert("Disambiguation".to_string(), disambiguation);
+    namespace
+}
+
 fn control_namespace() -> ModuleNamespace {
     let result_type = type_ref(
         "Result",
@@ -3864,6 +4006,7 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "collections" => Some(collections_namespace()),
         "toml" => Some(serialization_namespace(name)),
         "log" | "metrics" | "trace" => Some(telemetry_namespace(name)),
+        "tz" => Some(tz_namespace()),
         _ => None,
     }
 }
@@ -3890,6 +4033,7 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "numbers",
     "collections",
     "sync",
+    "tz",
 ];
 
 fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
@@ -4040,6 +4184,7 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "log"
             | "metrics"
             | "trace"
+            | "tz"
     )
 }
 
@@ -4086,6 +4231,7 @@ pub(crate) fn builtin_registry_for_imports(
         "numbers",
         "collections",
         "sync",
+        "tz",
     ]
     .into_iter()
     .chain(imports_build.then_some("build"))

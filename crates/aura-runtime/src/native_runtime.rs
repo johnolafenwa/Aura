@@ -21827,6 +21827,15 @@ host_builtin_entries! {
     borrowed "iter::__aura_generator_resume" => aura_host_iter_generator_resume(|args| direct_generator_handle("iter::__aura_generator_resume", args));
     borrowed "iter::__aura_generator_take" => aura_host_iter_generator_take(|args| direct_generator_handle("iter::__aura_generator_take", args));
     borrowed "iter::__aura_generator_close" => aura_host_iter_generator_close(|args| direct_generator_handle("iter::__aura_generator_close", args));
+    owned "tz::__aura_lookup" => aura_host_tz_lookup(crate::tz_host::host_tz_lookup);
+    owned "tz::__aura_local" => aura_host_tz_local(crate::tz_host::host_tz_local);
+    owned "tz::__aura_name" => aura_host_tz_name(crate::tz_host::host_tz_name);
+    owned "tz::__aura_available" => aura_host_tz_available(crate::tz_host::host_tz_available);
+    owned "tz::__aura_offset_info" => aura_host_tz_offset_info(crate::tz_host::host_tz_offset_info);
+    owned "tz::__aura_resolve" => aura_host_tz_resolve(crate::tz_host::host_tz_resolve);
+    owned "tz::__aura_format" => aura_host_tz_format(crate::tz_host::host_tz_format);
+    owned "tz::__aura_iso_string" => aura_host_tz_iso_string(crate::tz_host::host_tz_iso_string);
+    owned "tz::__aura_parse" => aura_host_tz_parse(crate::tz_host::host_tz_parse);
     owned "fs::__aura_truncate" => aura_host_fs_truncate(crate::fs_host::host_fs_truncate);
     owned "fs::__aura_metadata" => aura_host_fs_metadata(crate::fs_host::host_fs_metadata);
     owned "fs::__aura_permissions" => aura_host_fs_permissions(crate::fs_host::host_fs_permissions);

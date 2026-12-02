@@ -273,6 +273,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 - Duration is a signed i128 nanosecond language value, but host timer ranges are narrower.
 - Negative values, out-of-range host conversions, and overflowing deadline calculations are invalid input, not unlimited waits. The exact error classification is fixed by the Duration design record.
+- Named IANA time zones live in the separate `tz` module so programs importing only `time` link no zone database. `time.DateTime` stores offsets in whole minutes, so historical sub-minute Local Mean Time offsets are preserved by `offset_seconds()` and `to_iso_string()` while `offset_minutes()` and `datetime()` round down to whole minutes.
 
 ### Images
 

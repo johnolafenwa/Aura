@@ -441,6 +441,26 @@ zone, RFC 3339 text, the pattern directives, and limits.
 | `DateTime.to_rfc3339` | `to_rfc3339(self) -> str` | RFC 3339 text. `print` and f-strings show the same text. |
 | `DateTime.format` | `format(self, pattern: str) -> Result[str, time.Error]` | Text laid out by `%` directives. |
 
+## Time Zones
+
+[Time Zones Module](/manual/tz) covers named IANA time zones, daylight saving
+time disambiguation, zone abbreviations, RFC 9557 strings, and zoned parsing.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `tz.get` | `get(name: str) -> Result[tz.TimeZone, tz.Error]` | Looks up an IANA time zone by name. Returns `tz.Error.UnknownZone` if not found. |
+| `tz.local` | `local() -> Result[tz.TimeZone, tz.Error]` | Returns the system local IANA time zone. |
+| `tz.utc` | `utc() -> tz.TimeZone` | Returns the UTC time zone. |
+| `tz.available` | `available() -> list[str]` | Returns a sorted list of available IANA zone names. |
+| `TimeZone.name` | `name(self) -> str` | Canonical IANA zone name. |
+| `TimeZone.to_local` | `to_local(self, instant: time.DateTime) -> tz.ZonedDateTime` | Converts `instant` into this zone. |
+| `TimeZone.resolve` | `resolve(self, year: int64, month: int64, day: int64, hour: int64 = 0, minute: int64 = 0, second: int64 = 0, nanosecond: int64 = 0, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Resolves local civil fields in this zone using `Strict`, `Earlier`, `Later`, or `Compatible` disambiguation. |
+| `TimeZone.offset_minutes` | `offset_minutes(self, instant: time.DateTime) -> int64`, `offset_seconds(self, instant: time.DateTime) -> int64` | Offset east of UTC at `instant`. |
+| `TimeZone.abbreviation` | `abbreviation(self, instant: time.DateTime) -> str`, `is_dst(self, instant: time.DateTime) -> bool` | Zone abbreviation and daylight saving status at `instant`. |
+| `TimeZone.format` | `format(self, instant: time.DateTime, pattern: str) -> Result[str, tz.Error]` | Formats `instant` in this zone using all `time.format` directives plus `%Z`. |
+| `TimeZone.parse` | `parse(self, text: str, pattern: str, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Parses local date and time text and resolves it in this zone. |
+| `ZonedDateTime` | `datetime()`, `zone()`, `year()`, `month()`, `day()`, `date()`, `hour()`, `minute()`, `second()`, `nanosecond()`, `weekday()`, `day_of_year()`, `unix()`, `unix_ms()`, `offset_minutes()`, `offset_seconds()`, `abbreviation()`, `is_dst()`, `in_zone(other)`, `format(pattern)`, `to_rfc3339()`, `to_iso_string()` | Zoned instant accessors, zone conversion, and RFC 3339 or RFC 9557 formatting. |
+
 ## Collections
 
 [Collections](/manual/collections) covers ownership and iteration. The
