@@ -3630,6 +3630,57 @@ unsafe fn tag_map_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool 
     true
 }
 
+/// Tags a confined tuple whose element types are already the tag's, the
+/// way [`set_explicit_runtime_type_tag`] does, and returns whether it did:
+/// such a tuple takes only the tag's name, as a pair `split_once` makes
+/// takes `(str, str)`. Any other tuple, and a tuple shared between threads
+/// or frozen, is left to the general path.
+#[inline(always)]
+unsafe fn tag_tuple_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    let Type::Tuple(element_types) = &*tag.parsed else {
+        return false;
+    };
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if !value.shared_lock.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    let Value::Tuple(tuple) = (unsafe { &*value.value.get() }) else {
+        return false;
+    };
+    // A plain named type is its name: compared here, the pair of a
+    // `split_once` costs no call of `Type`'s comparison.
+    let same = tuple.element_types.len() == element_types.len()
+        && tuple
+            .element_types
+            .iter()
+            .zip(element_types)
+            .all(|pair| match pair {
+                (Type::Named(left, left_args), Type::Named(right, right_args))
+                    if left_args.is_empty() && right_args.is_empty() =>
+                {
+                    left == right
+                }
+                (left, right) => left == right,
+            });
+    if !same {
+        return false;
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    let already = stored
+        .as_ref()
+        .is_some_and(|existing| existing.is_same(&tag.name) || **existing == *tag.name);
+    if !already {
+        *stored = Some(tag.name.clone());
+    }
+    true
+}
+
 /// Tags a confined value with a tag that records only a name, such as
 /// `json.Value`, the way [`set_explicit_runtime_type_tag`] does, and
 /// returns whether it did. A channel or a task keeps a copy of its name,
@@ -18703,6 +18754,7 @@ pub extern "C-unwind" fn aura_direct_tag_value_type_cell(
             && !tag_map_in_place(value, tag)
             && !tag_variant_in_place(value, tag)
             && !tag_name_in_place(value, tag)
+            && !tag_tuple_in_place(value, tag)
         {
             set_explicit_runtime_type_tag(value, tag);
         }
