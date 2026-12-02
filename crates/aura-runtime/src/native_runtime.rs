@@ -11922,11 +11922,20 @@ pub extern "C-unwind" fn aura_direct_concat_str_words(
             runtime_diagnostic_error_at(error, runtime_span(line, column));
         }
         let text = if len <= crate::text::INLINE_CAPACITY {
+            // Both texts go straight into the value's own bytes, short
+            // ones without a call (see `copy_join_bytes`), and the bytes
+            // become the text where they lie.
             let mut bytes = [0_u8; crate::text::INLINE_CAPACITY];
-            bytes[..left.len()].copy_from_slice(left.as_bytes());
-            bytes[left.len()..len].copy_from_slice(right.as_bytes());
-            // SAFETY: two UTF-8 texts joined are UTF-8.
-            crate::text::Text::from(unsafe { str::from_utf8_unchecked(&bytes[..len]) })
+            // SAFETY: the two copies fill the first `len` bytes of
+            // `bytes`, which holds `INLINE_CAPACITY >= len` of them, and
+            // neither overlaps a text.
+            unsafe {
+                copy_join_bytes(left.as_bytes(), bytes.as_mut_ptr());
+                copy_join_bytes(right.as_bytes(), bytes.as_mut_ptr().add(left.len()));
+            }
+            // SAFETY: two UTF-8 texts joined are UTF-8, and every byte
+            // after them is still zero.
+            unsafe { crate::text::Text::from_inline_bytes(bytes, len) }
         } else {
             let mut text = String::with_capacity(len);
             text.push_str(left);
