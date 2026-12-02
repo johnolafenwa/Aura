@@ -1,0 +1,7 @@
+{
+  "function": "encode_runs",
+  "parameters": [
+    "list[int64]"
+  ],
+  "result": "list[list[int64]]"
+}

@@ -1,0 +1,2 @@
+def slice_bounds(length: int64, start: int64, stop: int64) -> list[int64]:
+    pass

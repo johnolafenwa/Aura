@@ -1,0 +1,2 @@
+def encode_runs(values: list[int64]) -> list[list[int64]]:
+    pass

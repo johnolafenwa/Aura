@@ -1,0 +1,2 @@
+def saturating_add(left: int64, right: int64) -> int64:
+    pass

@@ -1,0 +1,2 @@
+def count_stride(start: int64, stop: int64, stride: int64) -> int64:
+    pass
