@@ -2944,3 +2944,24 @@ fn a_variant_of_two_payload_boxes_keeps_its_block_in_itself() {
         unsafe { aura_direct_release_value(chain) };
     });
 }
+
+#[test]
+fn a_registered_enum_layout_read_tells_a_null_cell_from_an_empty_one() {
+    let empty: &'static EnumLayoutCell = Box::leak(Box::default());
+    assert_eq!(
+        unsafe { registered_enum_layout(empty) }.unwrap_err(),
+        "an enum layout was used before it was registered"
+    );
+    assert_eq!(
+        unsafe { registered_enum_layout(std::ptr::null()) }.unwrap_err(),
+        "direct runtime received a null layout cell"
+    );
+    let layout = layout("ReadBack", FIRST_TEST_ACCESS + 98);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    let stored = unsafe {
+        celled_enum_layout(cell, descriptor("ReadBack").as_bytes(), layout.access())
+    }
+    .expect("registered");
+    let read = unsafe { registered_enum_layout(cell) }.expect("registered");
+    assert!(std::ptr::eq(read, stored));
+}

@@ -1538,3 +1538,16 @@ fn shared_typed_fields_support_overlapping_and_concurrent_reads() {
     typed.refresh_views();
     assert_eq!(typed.get("title").as_deref(), Some(&text("t")));
 }
+
+#[test]
+fn a_registered_class_layout_read_names_the_exact_reason_it_found_none() {
+    let empty: &'static ClassLayoutCell = Box::leak(Box::default());
+    assert_eq!(
+        unsafe { super::registered_class_layout(empty) }.unwrap_err(),
+        "a class layout was used before it was registered"
+    );
+    assert_eq!(
+        unsafe { super::registered_class_layout(std::ptr::null()) }.unwrap_err(),
+        "direct runtime received a null layout cell"
+    );
+}

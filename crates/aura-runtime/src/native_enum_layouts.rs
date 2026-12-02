@@ -416,15 +416,35 @@ pub unsafe fn celled_enum_layout(
 /// # Safety
 ///
 /// As for [`celled_enum_layout`].
-#[inline]
+///
+/// Inlined into every caller, so a registered layout costs two loads and
+/// two tests; the message of a missing one is built out of line.
+#[inline(always)]
 pub unsafe fn registered_enum_layout(
     cell: *const EnumLayoutCell,
 ) -> Result<&'static EnumLayout, String> {
-    let cell = unsafe { cell.as_ref() }.ok_or("direct runtime received a null layout cell")?;
-    let stored = cell.layout.load(Ordering::Acquire);
-    // SAFETY: as in `celled_enum_layout`.
-    unsafe { stored.as_ref() }
-        .ok_or_else(|| "an enum layout was used before it was registered".into())
+    // SAFETY: the caller's contract.
+    if let Some(cell) = unsafe { cell.as_ref() } {
+        let stored = cell.layout.load(Ordering::Acquire);
+        // SAFETY: as in `celled_enum_layout`.
+        if let Some(layout) = unsafe { stored.as_ref() } {
+            return Ok(layout);
+        }
+        return Err(missing_enum_layout(false));
+    }
+    Err(missing_enum_layout(true))
+}
+
+/// Why [`registered_enum_layout`] found no layout: a null `cell`, or one
+/// nothing was registered into yet.
+#[cold]
+#[inline(never)]
+fn missing_enum_layout(null_cell: bool) -> String {
+    if null_cell {
+        "direct runtime received a null layout cell".into()
+    } else {
+        "an enum layout was used before it was registered".into()
+    }
 }
 
 /// The words a variant whose plan is `inline` keeps its block in.
@@ -522,6 +542,10 @@ impl TypedPayloads {
 
     /// Variant `variant` with every payload moved out: scalars are zero and
     /// every box is null.
+    ///
+    /// Inlined, so a variant without a heap block is written in place
+    /// with no call; a heap block still comes from its pool's call.
+    #[inline(always)]
     pub fn new(layout: &'static EnumLayout, variant: usize) -> Self {
         let plan = &layout.variants[variant];
         let data = plan
