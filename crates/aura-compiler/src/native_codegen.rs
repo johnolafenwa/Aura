@@ -11180,29 +11180,12 @@ impl<'a> FunctionCompiler<'a> {
             BinaryOp::Mod => {
                 self.emit_int_division_guard_for(trap, right, span)?;
                 if kind.is_signed() {
-                    let min = self.builder.iconst(types::I64, i64::MIN);
-                    let negative_one = self.builder.iconst(types::I64, -1);
-                    let is_min = self.builder.icmp(IntCC::Equal, left, min);
-                    let is_negative_one = self.builder.icmp(IntCC::Equal, right, negative_one);
-                    let exceptional = self.builder.band(is_min, is_negative_one);
-                    let normal_block = self.builder.create_block();
-                    let continue_block = self.builder.create_block();
-                    self.builder.append_block_param(continue_block, types::I64);
-                    let zero_remainder = self.builder.iconst(types::I64, 0);
-                    self.builder.brif(
-                        exceptional,
-                        continue_block,
-                        &[zero_remainder],
-                        normal_block,
-                        &[],
-                    );
-                    self.builder.switch_to_block(normal_block);
-                    let remainder = self.compile_signed_floor_divmod(left, right, false);
-                    self.builder.jump(continue_block, &[remainder]);
-                    self.builder.seal_block(normal_block);
-                    self.builder.switch_to_block(continue_block);
-                    self.builder.seal_block(continue_block);
-                    arithmetic(self.builder.block_params(continue_block)[0])
+                    // No branch for `int64.min % -1`: the backend's `srem`
+                    // divides by 1 where the divisor is -1, so the
+                    // remainder is 0 for every dividend, as it must be.
+                    // Unbranched, the division dominates a `//` of the
+                    // same operands after it, and the two share it.
+                    arithmetic(self.compile_signed_floor_divmod(left, right, false))
                 } else {
                     arithmetic(self.builder.urem(left, right))
                 }

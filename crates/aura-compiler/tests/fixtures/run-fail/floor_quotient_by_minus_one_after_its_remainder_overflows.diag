@@ -1,0 +1,6 @@
+error[AU4002]: integer value `9223372036854775808` does not fit in `int64`
+ --> crates/aura-compiler/tests/fixtures/run-fail/floor_quotient_by_minus_one_after_its_remainder_overflows.au:6:12
+  |
+6 |     return value // divisor
+  |            ^
+  = note: Aura call chain (innermost first): remainder_then_quotient at 3:1 -> main at 9:1

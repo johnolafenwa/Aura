@@ -21082,3 +21082,30 @@ def main():
         .collect::<BTreeSet<_>>();
     assert_eq!(kept.len(), 1, "{body}");
 }
+
+#[test]
+fn a_floor_remainder_of_a_variable_divisor_divides_without_a_branch_for_minus_one() {
+    let source = r#"
+def cell(node: int64, width: int64) -> int64:
+    return node % width * 1000 + node // width
+
+def main():
+    print(cell(25, 7))
+"#;
+    let mir = lower_source_to_mir(source).expect("the remainder should lower");
+    let validated = super::validated_for_emission(&mir).expect("MIR validates");
+    let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+        .expect("codegen initializes")
+        .emit_ir()
+        .expect("LLVM IR emits");
+    let body = ir_definition(&ir, "aura_fn_cell").to_string();
+    // Only the quotient compares the dividend with `int64.min`: once in
+    // its overflow test and once in the backend's own `sdiv` trap. The
+    // remainder by -1 is the backend's `srem` by 1, with no test of its own.
+    let minimum_tests = body
+        .lines()
+        .filter(|line| line.contains("icmp eq i64") && line.contains("-9223372036854775808"))
+        .count();
+    assert_eq!(minimum_tests, 2, "{body}");
+    assert!(body.contains("= srem i64 "), "{body}");
+}

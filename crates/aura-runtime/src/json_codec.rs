@@ -136,6 +136,41 @@ pub fn check_input_len(length: usize) -> Result<(), JsonCodecError> {
     }
 }
 
+/// `text.try_reserve(added)`, with its test made inline: a text that
+/// already has room for `added` more bytes, as nearly every push into a
+/// growing output finds, makes no call. Otherwise it reserves exactly as
+/// `try_reserve` does.
+#[inline(always)]
+pub(crate) fn reserve_text(
+    text: &mut String,
+    added: usize,
+) -> Result<(), std::collections::TryReserveError> {
+    if text.capacity() - text.len() >= added {
+        return Ok(());
+    }
+    reserve_text_slowly(text, added)
+}
+
+#[inline(never)]
+fn reserve_text_slowly(
+    text: &mut String,
+    added: usize,
+) -> Result<(), std::collections::TryReserveError> {
+    text.try_reserve(added)
+}
+
+/// [`reserve_text`] for a vector.
+#[inline(always)]
+pub(crate) fn reserve_items<T>(
+    items: &mut Vec<T>,
+    added: usize,
+) -> Result<(), std::collections::TryReserveError> {
+    if items.capacity() - items.len() >= added {
+        return Ok(());
+    }
+    items.try_reserve(added)
+}
+
 pub fn check_output_len(current: usize, added: usize) -> Result<(), JsonCodecError> {
     match current.checked_add(added) {
         Some(total)
@@ -446,7 +481,7 @@ impl<'a, T: JsonTree> FastJsonParser<'a, T> {
                 }
                 self.index += 1;
             }
-            text.try_reserve(self.index - run).ok()?;
+            reserve_text(&mut text, self.index - run).ok()?;
             text.push_str(&self.source[run..self.index]);
             match *self.bytes.get(self.index)? {
                 b'"' => {
@@ -478,14 +513,14 @@ impl<'a, T: JsonTree> FastJsonParser<'a, T> {
                                 0xdc00..=0xdfff => return None,
                                 code => code,
                             };
-                            text.try_reserve(4).ok()?;
+                            reserve_text(&mut text, 4).ok()?;
                             text.push(char::from_u32(code)?);
                             continue;
                         }
                         _ => return None,
                     };
                     self.index += 2;
-                    text.try_reserve(1).ok()?;
+                    reserve_text(&mut text, 1).ok()?;
                     text.push(escaped);
                 }
                 _ => return None,
@@ -561,7 +596,7 @@ pub fn dumps(value: &JsonValue, indent: Option<i64>) -> Result<String, JsonCodec
         }
     }
 
-    let mut output = BoundedOutput::default();
+    let mut output = BoundedOutput::with_room();
     write_value(&mut output, value, indent.map(|value| value as usize), 0)?;
     Ok(output.text)
 }
@@ -1235,12 +1270,22 @@ pub(crate) struct BoundedOutput {
     pub(crate) text: String,
 }
 
+/// The bytes a JSON dump's output starts with room for, as serde_json's
+/// `to_string` starts: a small document is written with no growth, and a
+/// larger one skips the first few doublings.
+pub(crate) const INITIAL_OUTPUT_ROOM: usize = 128;
+
 impl BoundedOutput {
+    /// An empty output with room for [`INITIAL_OUTPUT_ROOM`] bytes.
+    pub(crate) fn with_room() -> Self {
+        Self {
+            text: String::with_capacity(INITIAL_OUTPUT_ROOM),
+        }
+    }
+
     pub(crate) fn push_str(&mut self, text: &str) -> Result<(), JsonCodecError> {
         check_output_len(self.text.len(), text.len())?;
-        self.text
-            .try_reserve(text.len())
-            .map_err(allocation_error)?;
+        reserve_text(&mut self.text, text.len()).map_err(allocation_error)?;
         self.text.push_str(text);
         Ok(())
     }
@@ -1255,7 +1300,7 @@ impl BoundedOutput {
                 limit_bytes: MAX_JSON_OUTPUT_BYTES as u64,
             })?;
         check_output_len(self.text.len(), added)?;
-        self.text.try_reserve(added).map_err(allocation_error)?;
+        reserve_text(&mut self.text, added).map_err(allocation_error)?;
         self.text.push('"');
         self.text.push_str(text);
         self.text.push('"');

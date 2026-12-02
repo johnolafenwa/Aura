@@ -890,7 +890,7 @@ impl TapeParser<'_> {
 
     fn push(&mut self, tag: JsonTag, a: u32, b: u64) -> Option<u32> {
         let index = u32::try_from(self.nodes.len()).ok()?;
-        self.nodes.try_reserve(1).ok()?;
+        crate::json_codec::reserve_items(&mut self.nodes, 1).ok()?;
         self.nodes.push(Node { tag, a, b });
         Some(index)
     }
@@ -971,7 +971,7 @@ impl TapeParser<'_> {
                     return None;
                 }
                 let key = self.string()?;
-                self.keys.try_reserve(1).ok()?;
+                crate::json_codec::reserve_items(&mut self.keys, 1).ok()?;
                 let print = key_print(self.str_of(key));
                 self.keys.push((print, key));
                 self.skip_whitespace();
@@ -1044,13 +1044,13 @@ impl TapeParser<'_> {
             }
         }
         let offset = self.text.len();
-        self.text.try_reserve(self.index - start).ok()?;
+        crate::json_codec::reserve_text(&mut self.text, self.index - start).ok()?;
         let source = self.source;
         self.text.push_str(&source[start..self.index]);
         loop {
             let run = self.index;
             self.index += crate::json_codec::plain_json_run(self.bytes.get(run..)?);
-            self.text.try_reserve(self.index - run).ok()?;
+            crate::json_codec::reserve_text(&mut self.text, self.index - run).ok()?;
             self.text.push_str(&source[run..self.index]);
             match *self.bytes.get(self.index)? {
                 b'"' => {
@@ -1083,14 +1083,14 @@ impl TapeParser<'_> {
                                 0xdc00..=0xdfff => return None,
                                 code => code,
                             };
-                            self.text.try_reserve(4).ok()?;
+                            crate::json_codec::reserve_text(&mut self.text, 4).ok()?;
                             self.text.push(char::from_u32(code)?);
                             continue;
                         }
                         _ => return None,
                     };
                     self.index += 2;
-                    self.text.try_reserve(1).ok()?;
+                    crate::json_codec::reserve_text(&mut self.text, 1).ok()?;
                     self.text.push(escaped);
                 }
                 _ => return None,

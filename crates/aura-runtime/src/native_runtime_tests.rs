@@ -36884,3 +36884,52 @@ fn an_int64_is_written_in_decimal_two_digits_at_a_time() {
         assert_eq!(super::i64_decimal(value, &mut digits), value.to_string());
     }
 }
+
+#[test]
+fn joining_two_word_texts_that_fit_in_a_value_copies_every_split_whole() {
+    let pool = "abcdefghijklmnopqrstuvwxyz0123456789";
+    for total in 0..=crate::text::INLINE_CAPACITY + 2 {
+        for left_len in 0..=total {
+            let left = &pool[..left_len];
+            let right = &pool[pool.len() - (total - left_len)..];
+            let joined = expect_string(super::aura_direct_concat_str_words(
+                left.as_ptr(),
+                left.len(),
+                right.as_ptr(),
+                right.len(),
+                1,
+                1,
+            ));
+            assert_eq!(
+                joined,
+                format!("{left}{right}"),
+                "{left_len} + {}",
+                total - left_len
+            );
+        }
+    }
+    // The joined text's ASCII flag is the one its bytes give, both ways.
+    for (left, right) in [
+        ("é", "x"),
+        ("ab", "ü"),
+        ("€uro", "ñandú"),
+        ("", "日本"),
+        ("ab", "cd"),
+    ] {
+        let joined = super::aura_direct_concat_str_words(
+            left.as_ptr(),
+            left.len(),
+            right.as_ptr(),
+            right.len(),
+            1,
+            1,
+        );
+        match unsafe { take_value(joined) } {
+            Value::String(text) => {
+                assert_eq!(text.as_str(), format!("{left}{right}"));
+                assert_eq!(text.is_ascii(), text.as_str().is_ascii(), "{left}{right}");
+            }
+            other => panic!("expected string, found {other:?}"),
+        }
+    }
+}

@@ -21304,7 +21304,7 @@ fn json_dumps_runtime_direct(value: &Value, indent: Option<i64>) -> Option<Strin
     };
     let separator = if indent.is_some() { ": " } else { ":" };
     let mut remaining = json_runtime_node_limit();
-    let mut output = BoundedOutput::default();
+    let mut output = BoundedOutput::with_room();
     let mut frames: Vec<Frame<'_>> = Vec::new();
     let mut spare: Vec<Vec<(&str, &Value)>> = Vec::new();
     let mut next = Some((value, 0usize));

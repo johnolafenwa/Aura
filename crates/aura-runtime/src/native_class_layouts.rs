@@ -442,14 +442,34 @@ pub unsafe fn celled_class_layout(
 /// # Safety
 ///
 /// As for [`celled_class_layout`].
+///
+/// Inlined into every caller, as `registered_enum_layout` is.
+#[inline(always)]
 pub unsafe fn registered_class_layout(
     cell: *const ClassLayoutCell,
 ) -> Result<&'static ClassLayout, String> {
-    let cell = unsafe { cell.as_ref() }.ok_or("direct runtime received a null layout cell")?;
-    let stored = cell.layout.load(Ordering::Acquire);
-    // SAFETY: as in `celled_class_layout`.
-    unsafe { stored.as_ref() }
-        .ok_or_else(|| "a class layout was used before it was registered".into())
+    // SAFETY: the caller's contract.
+    if let Some(cell) = unsafe { cell.as_ref() } {
+        let stored = cell.layout.load(Ordering::Acquire);
+        // SAFETY: as in `celled_class_layout`.
+        if let Some(layout) = unsafe { stored.as_ref() } {
+            return Ok(layout);
+        }
+        return Err(missing_class_layout(false));
+    }
+    Err(missing_class_layout(true))
+}
+
+/// Why [`registered_class_layout`] found no layout: a null `cell`, or one
+/// nothing was registered into yet.
+#[cold]
+#[inline(never)]
+fn missing_class_layout(null_cell: bool) -> String {
+    if null_cell {
+        "direct runtime received a null layout cell".into()
+    } else {
+        "a class layout was used before it was registered".into()
+    }
 }
 
 /// The fields of one instance, in its class's layout.
