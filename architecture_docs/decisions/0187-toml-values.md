@@ -15,7 +15,7 @@ A date or time has one of four tags with canonical TOML text as payload.
 The format keeps its own value type because TOML has date and time literals,
 no null, and accepts non-finite floats. The existing TOML parser and serializer
 handle syntax. The output boundary validates date and time payloads against their
-tags. It also rejects tables or arrays nested over 128 levels. Text formatting
+tags. Both directions limit nested tables and arrays to 80 levels, including the root table. Text formatting
 and comments do not round-trip. Keep the three string-map and validation
 functions unchanged.
 

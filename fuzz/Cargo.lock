@@ -96,6 +96,7 @@ dependencies = [
  "sha2",
  "subtle",
  "toml",
+ "toml_edit",
  "triomphe",
  "tungstenite",
  "uds_windows",

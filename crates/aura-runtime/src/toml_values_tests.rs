@@ -56,7 +56,7 @@ name = "arm"
     let ("Ok", Value::String(output)) = variant(&output) else {
         panic!("expected serialized TOML, got {output:?}");
     };
-    let actual = toml::from_str::<toml::Table>(output).unwrap();
+    let actual = toml::from_str::<toml::Table>(&**output).unwrap();
     let expected = toml::from_str::<toml::Table>(source).unwrap();
     assert_eq!(actual, expected);
     assert_eq!(
@@ -103,14 +103,25 @@ fn invalid_date_tags_and_values_are_rejected() {
 }
 
 #[test]
-fn excessive_nesting_is_rejected_before_serializing() {
+fn nesting_is_limited_and_values_at_the_limit_round_trip() {
     let mut value = toml_value("Bool", Value::Bool(true));
-    for _ in 0..128 {
+    for _ in 0..79 {
         value = toml_value(
             "Array",
             Value::Vec(VecValue::new(Type::named("toml.Value"), vec![value].into())),
         );
     }
+    let dumped = host_dumps(vec![document(value.clone())], None).unwrap();
+    let ("Ok", output) = variant(&dumped) else {
+        panic!("expected a serialized document, got {dumped:?}");
+    };
+    let reparsed = host_parse(vec![output.clone()], None).unwrap();
+    assert_eq!(variant(&reparsed).0, "Ok");
+
+    value = toml_value(
+        "Array",
+        Value::Vec(VecValue::new(Type::named("toml.Value"), vec![value].into())),
+    );
     let dumped = host_dumps(vec![document(value)], None).unwrap();
     let ("Err", Value::String(error)) = variant(&dumped) else {
         panic!("expected a nesting error, got {dumped:?}");
@@ -125,11 +136,73 @@ fn malformed_host_arguments_are_diagnostics() {
     assert!(host_dumps(vec![], None).is_err());
     assert!(host_dumps(vec![Value::Bool(true)], None).is_err());
     assert!(host_dumps(vec![document(Value::Bool(true))], None).is_err());
-    assert!(
-        host_dumps(
-            vec![document(toml_value("Table", Value::string("not a table")))],
-            None,
-        )
-        .is_err()
+    assert!(host_dumps(
+        vec![document(toml_value("Table", Value::string("not a table")))],
+        None,
+    )
+    .is_err());
+}
+
+#[test]
+fn quoted_table_keys_have_no_reserved_date_spelling() {
+    let source = concat!(
+        "[settings]\r\n",
+        "\"$__toml_private_datetime\" = \"text\"\r\n",
+        "\"win.path\" = 'C:\\Aura'\r\n",
     );
+    let parsed = host_parse(vec![Value::string(source)], None).unwrap();
+    let ("Ok", document) = variant(&parsed) else {
+        panic!("expected a TOML document, got {parsed:?}");
+    };
+    let ("Table", settings) = variant(field(document, "settings")) else {
+        panic!("expected settings to be a table");
+    };
+    for (key, expected) in [
+        ("$__toml_private_datetime", "text"),
+        ("win.path", "C:\\Aura"),
+    ] {
+        let ("String", Value::String(text)) = variant(field(settings, key)) else {
+            panic!("expected a string for {key}");
+        };
+        assert_eq!(&**text, expected);
+    }
+    let dumped = host_dumps(vec![document.clone()], None).unwrap();
+    let ("Ok", Value::String(dumped)) = variant(&dumped) else {
+        panic!("expected serialized TOML, got {dumped:?}");
+    };
+    let reparsed = host_parse(vec![Value::string(dumped.clone())], None).unwrap();
+    assert_eq!(reparsed, parsed);
+}
+
+#[test]
+fn legacy_string_map_keeps_its_flat_string_contract() {
+    use crate::runtime_value::evaluate_host_builtin;
+
+    let flat = evaluate_host_builtin(
+        "toml::parse_string_map",
+        vec![Value::string("name = \"aura\"")],
+    )
+    .unwrap();
+    let ("Ok", value) = variant(&flat) else {
+        panic!("expected the legacy string map");
+    };
+    assert_eq!(field(value, "name"), &Value::string("aura"));
+    let typed =
+        evaluate_host_builtin("toml::parse_string_map", vec![Value::string("count = 1")]).unwrap();
+    assert_eq!(variant(&typed).0, "Err");
+}
+
+#[test]
+fn parse_checks_combined_nesting_in_table_paths_and_arrays() {
+    let source = format!(
+        "[{}leaf]\na = {}true{}",
+        "part.".repeat(50),
+        "[".repeat(40),
+        "]".repeat(40),
+    );
+    let parsed = host_parse(vec![Value::string(source)], None).unwrap();
+    let ("Err", Value::String(error)) = variant(&parsed) else {
+        panic!("expected a nesting error, got {parsed:?}");
+    };
+    assert!(error.contains("nesting"), "{error}");
 }
