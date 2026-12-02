@@ -1,0 +1,36 @@
+# ADR-0187: TOML Documents Keep Their Value Types
+
+- Status: Proposed
+- Date: 2026-12-02
+- Design checkpoint: [Data Formats](../53-data-formats-design-checkpoint.md)
+
+## Decision
+
+Add `toml.parse(text: str) -> Result[dict[str, toml.Value], str]` and
+`toml.dumps(value: dict[str, toml.Value]) -> Result[str, str]`. A TOML document
+always has a table at its root. Nested tables and arrays carry `toml.Value`.
+Strings, signed 64-bit integers, 64-bit floats and booleans retain their types.
+A date or time has one of four tags with canonical TOML text as payload.
+
+The format keeps its own value type because TOML has date and time literals,
+no null, and accepts non-finite floats. The existing TOML parser and serializer
+handle syntax. The output boundary validates date and time payloads against their
+tags. It also rejects tables or arrays nested over 128 levels. Text formatting
+and comments do not round-trip. Keep the three string-map and validation
+functions unchanged.
+
+## Native Registration
+
+The runtime codec uses the same owned host argument ABI as the existing TOML
+helpers. The compiler and runtime workstream needs these rows in
+`host_builtin_entries!` in `crates/aura-runtime/src/native_runtime.rs`.
+
+```rust
+owned "toml::parse" => aura_host_toml_parse(crate::toml_values::host_parse);
+owned "toml::dumps" => aura_host_toml_dumps(crate::toml_values::host_dumps);
+```
+
+Publish the corresponding compiler signatures, value enum and interpreter
+dispatch in the same change. The compiler tests require each published host
+function to have its native entry. The native emitter can then link just the
+wrapper that a program calls.

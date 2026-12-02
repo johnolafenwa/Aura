@@ -48,6 +48,8 @@ mod socket_watcher;
 pub mod text;
 pub mod text_encodings;
 pub mod text_methods;
+#[cfg(test)]
+mod toml_values_tests;
 pub mod union_runtime;
 #[cfg(windows)]
 mod windows_process;
