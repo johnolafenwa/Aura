@@ -12587,7 +12587,16 @@ pub extern "C-unwind" fn aura_direct_vec_contains(
         // SAFETY: generated code passes a live box, which nothing changes
         // during the search.
         if let Some(needle) = unsafe { unlocked_str_box(value) } {
-            return i64::from(with_vector(vec, |vector| vector.elements.contains(needle)));
+            return i64::from(with_vector(vec, |vector| {
+                match (&vector.elements, needle) {
+                    // A list of `Value`s, as a `list[str]` keeps its texts,
+                    // is searched text by text: a `str` equals only a `str`.
+                    (ListElements::Values(values), Value::String(text)) => values
+                        .iter()
+                        .any(|element| matches!(element, Value::String(other) if other == text)),
+                    (elements, needle) => elements.contains(needle),
+                }
+            }));
         }
         let needle = unsafe { take_value(value) };
         i64::from(with_vector(vec, |vector| vector.elements.contains(&needle)))

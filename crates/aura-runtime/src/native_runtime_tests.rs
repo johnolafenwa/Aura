@@ -29107,6 +29107,46 @@ fn lists_that_share_storage_have_no_room() {
 }
 
 #[test]
+fn a_str_is_found_text_by_text_in_a_list_of_values() {
+    let list_of = |elements: Vec<Value>| {
+        super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("str")),
+            elements: crate::runtime_value::ListElements::from(elements),
+            str_view: Default::default(),
+        }))
+    };
+    let texts = list_of(vec![Value::string("note"), Value::string("wide")]);
+    for (needle, found) in [("wide", 1), ("note", 1), ("not", 0), ("notes", 0), ("", 0)] {
+        assert_eq!(
+            super::aura_direct_vec_contains(texts, string_value(needle)),
+            found,
+            "{needle}"
+        );
+    }
+    // An element of another kind never equals a `str`.
+    let mixed = list_of(vec![
+        Value::Int(IntegerValue::from_i64(1)),
+        Value::string("1"),
+    ]);
+    assert_eq!(super::aura_direct_vec_contains(mixed, string_value("1")), 1);
+    assert_eq!(super::aura_direct_vec_contains(mixed, string_value("2")), 0);
+    assert_eq!(super::aura_direct_vec_contains(mixed, int_value(1)), 1);
+    let empty = list_of(Vec::new());
+    assert_eq!(super::aura_direct_vec_contains(empty, string_value("")), 0);
+    // A list in another form takes the general search.
+    let ints = super::boxed_value(Value::Vec(VecValue {
+        element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
+        elements: crate::runtime_value::ListElements::from(int_values(&[3, 4])),
+        str_view: Default::default(),
+    }));
+    assert_eq!(super::aura_direct_vec_contains(ints, string_value("3")), 0);
+    assert_eq!(super::aura_direct_vec_contains(ints, int_value(4)), 1);
+    for list in [texts, mixed, empty, ints] {
+        unsafe { release_value(list) };
+    }
+}
+
+#[test]
 fn a_tag_through_a_cell_records_the_shape_until_the_next_write() {
     let shape = |value: *mut OpaqueValue| {
         unsafe { &*value }
