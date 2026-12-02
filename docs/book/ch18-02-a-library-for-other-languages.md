@@ -14,7 +14,7 @@ small statistics library and save it as *stats.au*:
 
 ```aura
 export "C" def mean(total: float64, count: int64) -> float64:
-    assert count > 0, "the mean of no values is undefined"
+    requires count > 0
     return total / (count as float64)
 
 export "C" def greet(name: str) -> str:
@@ -86,7 +86,7 @@ $ ./main
 mean = 2.50
 Hello, C!
 mean of nothing = 0.0
-error[AU4001]: the mean of no values is undefined
+error[AU4009]: `requires` clause failed: `count > 0`
 ...
 ```
 
@@ -97,8 +97,10 @@ gives it back with `stats_free` when it is done. Freeing it with C's `free`
 would be wrong on Windows, where the library and the program can use
 different allocators, so the library provides its own.
 
-The call `mean(0.0, 0)` breaks the assertion. In an Aura program that would
-stop the program with a trap. Stopping a C program that only asked a library
+The call `mean(0.0, 0)` breaks the contract of `mean`. Inside an Aura
+program, `aura verify` would prove that no caller does that, but it cannot
+read the C program, so the library checks `requires` at every call. In an
+Aura program a failed check stops the program with a trap. Stopping a C program that only asked a library
 for an average would be rude, so a library does something else: the call
 returns zero, and `stats_last_error` returns the diagnostic you would have
 seen. This is the same idea as C's `errno`. The message belongs to the thread

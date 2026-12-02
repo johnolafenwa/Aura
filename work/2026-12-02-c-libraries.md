@@ -40,6 +40,16 @@ John approved the coordinator's plan item "Aura as a C library" with
   worker and spun briefly before sleeping, and before the stdout flush
   moved to shutdown.
 
+## Contracts
+
+`examples/c_library/stats.au` is written contract first, following the
+proof-driven rules that landed on main during this work. `aura verify`
+proves 12 of its 13 checks. The one left is the overflow check on
+`total = total + value` in `sum_of_squares`: `value` comes from
+`task.result()`, which the verifier does not model yet, so it stays a
+runtime check. A `requires` on an export is checked at every call, since
+C callers are outside what `aura verify` sees.
+
 ## Not done
 
 Lists, dictionaries and records across the boundary, `--target` and

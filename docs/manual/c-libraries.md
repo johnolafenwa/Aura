@@ -21,10 +21,12 @@ Mark each function C calls with `export "C"`. A library needs at least one.
 
 ```aura
 export "C" def mean(total: float64, count: int64) -> float64:
-    assert count > 0, "the mean of no values is undefined"
+    requires count > 0
     return total / (count as float64)
 
 export "C" def divide(a: int64, b: int64, remainder: mut int64) -> int64:
+    requires a >= 0 and b > 0
+    ensures 0 <= remainder and remainder < b
     remainder = a % b
     return a // b
 
@@ -95,6 +97,11 @@ if (error != NULL) {
 ```
 
 A `mut` argument keeps the value it had when a call fails.
+
+A `requires` clause on an exported function is checked at every call,
+because `aura verify` cannot see the C code that calls it. A call that
+breaks it fails with `AU4009` like any other trap. `aura verify` proves
+the exported function's own body and its `ensures` clauses as usual.
 
 ## Calling From C
 
