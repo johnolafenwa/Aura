@@ -888,3 +888,41 @@ for Duration conversion,
 for task stack sizes, and
 [ADR-0033](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0033-structural-transfer-and-task-results.md)
 for Transfer, task results, and Queue payloads.
+
+## Archives (`zip` And `tar`)
+
+[Archive Modules](/manual/archives) documents streaming archive readers,
+writers, extraction options, security rules, and error variants.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `zip.open` | `open(path: str) -> Result[zip.Reader, zip.Error]` | Opens a file-backed zip archive without loading entry payloads into memory. |
+| `zip.open_bytes` | `open_bytes(data: list[uint8]) -> Result[zip.Reader, zip.Error]` | Opens a zip archive from bytes. |
+| `zip.create` | `create(path: str) -> Result[zip.Writer, zip.Error]` | Creates a streaming zip writer at `path`. |
+| `zip.Reader.entries` / `list` | `entries(self) -> Result[list[zip.EntryInfo], zip.Error]` | Returns central-directory entry metadata. |
+| `zip.Reader.read_entry` | `read_entry(self, name: str, max_bytes: int64 = 67108864) -> Result[list[uint8], zip.Error]` | Reads entry bytes up to `max_bytes`. |
+| `zip.Reader.read_entry_string` | `read_entry_string(self, name: str, max_bytes: int64 = 67108864) -> Result[str, zip.Error]` | Reads entry as strict UTF-8 up to `max_bytes`. |
+| `zip.Reader.open_entry` | `open_entry(self, name: str) -> Result[zip.EntryReader, zip.Error]` | Opens a streaming chunk reader for entry `name`. |
+| `zip.Reader.extract_all` | `extract_all(self, target_dir: str, options: zip.ExtractOptions \| None = None) -> Result[zip.ExtractReport, zip.Error]` | Extracts all entries under path, link, entry-count, and byte limits. |
+| `zip.EntryReader.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, zip.Error]` | Reads up to `max_bytes` decompressed bytes, or `None` at EOF. |
+| `zip.EntryReader.read_all` | `read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], zip.Error]` | Reads remaining entry bytes up to `max_bytes`. |
+| `zip.Writer.add_bytes` | `add_bytes(mut self, name: str, data: list[uint8], method: zip.Method \| None = None) -> Result[None, zip.Error]` | Adds a byte slice entry, defaulting to `zip.Method.Deflate`. |
+| `zip.Writer.add_file` | `add_file(mut self, archive_name: str, source_path: str, method: zip.Method \| None = None) -> Result[None, zip.Error]` | Streams a file on disk into the archive, defaulting to `zip.Method.Deflate`. |
+| `zip.Writer.add_dir` | `add_dir(mut self, name: str) -> Result[None, zip.Error]` | Adds a directory entry. |
+| `zip.Writer.finish` | `finish(mut self) -> Result[None, zip.Error]` | Writes the central directory, flushes, and closes the writer. |
+| `tar.open` | `open(path: str) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar file for streaming reads. |
+| `tar.open_gz` | `open_gz(path: str) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar file for streaming reads. |
+| `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar archive from bytes. |
+| `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar archive from bytes. |
+| `tar.create` | `create(path: str) -> Result[tar.Writer, tar.Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[tar.Writer, tar.Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
+| `tar.Reader.next_entry` | `next_entry(mut self) -> Result[tar.Entry \| None, tar.Error]` | Advances to the next streaming entry or `None` at EOF. |
+| `tar.Reader.entries` / `list` | `entries(mut self) -> Result[list[tar.EntryInfo], tar.Error]` | Lists metadata for all remaining entries. |
+| `tar.Reader.extract_all` | `extract_all(mut self, target_dir: str, options: tar.ExtractOptions \| None = None) -> Result[tar.ExtractReport, tar.Error]` | Extracts remaining entries under path, link, entry-count, and byte limits. |
+| `tar.Entry.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, tar.Error]` | Reads up to `max_bytes` bytes of the current entry, or `None` at EOF. |
+| `tar.Entry.read_all` | `read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], tar.Error]` | Reads remaining entry bytes up to `max_bytes`. |
+| `tar.Entry.read_string` | `read_string(mut self, max_bytes: int64 = 67108864) -> Result[str, tar.Error]` | Reads remaining entry bytes as strict UTF-8 up to `max_bytes`. |
+| `tar.Writer.add_bytes` | `add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, tar.Error]` | Writes a byte entry. |
+| `tar.Writer.add_file` | `add_file(mut self, archive_name: str, source_path: str) -> Result[None, tar.Error]` | Streams a file on disk into the archive. |
+| `tar.Writer.add_dir` | `add_dir(mut self, name: str) -> Result[None, tar.Error]` | Adds a directory entry. |
+| `tar.Writer.finish` | `finish(mut self) -> Result[None, tar.Error]` | Writes the tar trailer, finishes gzip when enabled, and closes the writer. |

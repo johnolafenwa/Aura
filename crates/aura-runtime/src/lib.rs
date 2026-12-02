@@ -7,6 +7,7 @@
 
 pub use aura_core::{diag, integer};
 
+pub mod archive_host;
 mod array_elementwise;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]

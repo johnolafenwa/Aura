@@ -7530,6 +7530,49 @@ test("compiler bridge resolves delegated members, decorated methods, and propert
   }
 });
 
+test("zip and tar builtin modules expose public completions and hide internal host helpers", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-lsp-archives-"));
+  try {
+    const file = path.join(root, "main.au");
+    const uri = pathToFileURL(file).href;
+    const source = [
+      "import tar",
+      "import zip",
+      "",
+      "def main():",
+      "    _ = zip.",
+      "    _ = tar.",
+      "",
+    ].join("\n");
+    fs.writeFileSync(file, source);
+    const zipItems = await completeWithCompiler(uri, source, 4, "    _ = zip.".length, ".");
+    for (const expected of ["open", "open_bytes", "create", "Reader", "Writer", "ExtractOptions", "Error", "Method"]) {
+      assert.ok(
+        zipItems.some((item) => item.name === expected),
+        `missing zip completion: ${expected}`
+      );
+    }
+    assert.ok(
+      zipItems.every((item) => !item.name.startsWith("__aura_")),
+      "zip completions must hide internal __aura_ helpers"
+    );
+
+    const tarItems = await completeWithCompiler(uri, source, 5, "    _ = tar.".length, ".");
+    for (const expected of ["open", "open_gz", "open_bytes", "open_gz_bytes", "create", "create_gz", "Reader", "Entry", "Writer", "ExtractOptions", "Error"]) {
+      assert.ok(
+        tarItems.some((item) => item.name === expected),
+        `missing tar completion: ${expected}`
+      );
+    }
+    assert.ok(
+      tarItems.every((item) => !item.name.startsWith("__aura_")),
+      "tar completions must hide internal __aura_ helpers"
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("compiler completions expose tz module public API and hide internal host helpers", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-lsp-tz-"));
   const lines = [

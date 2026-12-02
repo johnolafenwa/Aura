@@ -1,0 +1,5 @@
+zip_empty=0
+zip_missing=missing.txt
+zip_bad=ok
+tar_empty=0
+tar_gz_empty=none

@@ -22,6 +22,7 @@ in this file.
   parameters, typed row reads, dictionary and fixed-arity tuple helpers, and
   `with`-scoped transactions that automatically roll back on exit without
   commit.
+- Standard library: adds pure-Rust streaming `zip` and `tar` (including `.tar.gz`) archive modules with safe-by-default extraction limits against path traversal, symlink and hardlink escapes, and decompression bombs.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 

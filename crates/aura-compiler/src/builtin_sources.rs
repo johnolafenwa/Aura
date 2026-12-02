@@ -29,6 +29,8 @@ const IMAGE_SOURCE: &str = include_str!("../std/image.au");
 const TZ_SOURCE: &str = include_str!("../std/tz.au");
 const FS_SOURCE: &str = include_str!("../std/fs.au");
 const SQLITE_SOURCE: &str = include_str!("../std/sqlite.au");
+const ZIP_SOURCE: &str = include_str!("../std/zip.au");
+const TAR_SOURCE: &str = include_str!("../std/tar.au");
 
 fn module_source(name: &str) -> Option<&'static str> {
     match name {
@@ -49,6 +51,8 @@ fn module_source(name: &str) -> Option<&'static str> {
         "tz" => Some(TZ_SOURCE),
         "fs" => Some(FS_SOURCE),
         "sqlite" => Some(SQLITE_SOURCE),
+        "zip" => Some(ZIP_SOURCE),
+        "tar" => Some(TAR_SOURCE),
         _ => None,
     }
 }
