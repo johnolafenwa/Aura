@@ -21836,6 +21836,38 @@ host_builtin_entries! {
     borrowed "iter::__aura_generator_resume" => aura_host_iter_generator_resume(|args| direct_generator_handle("iter::__aura_generator_resume", args));
     borrowed "iter::__aura_generator_take" => aura_host_iter_generator_take(|args| direct_generator_handle("iter::__aura_generator_take", args));
     borrowed "iter::__aura_generator_close" => aura_host_iter_generator_close(|args| direct_generator_handle("iter::__aura_generator_close", args));
+    owned "tz::__aura_lookup" => aura_host_tz_lookup(crate::tz_host::host_tz_lookup);
+    owned "tz::__aura_local" => aura_host_tz_local(crate::tz_host::host_tz_local);
+    owned "tz::__aura_name" => aura_host_tz_name(crate::tz_host::host_tz_name);
+    owned "tz::__aura_available" => aura_host_tz_available(crate::tz_host::host_tz_available);
+    owned "tz::__aura_offset_info" => aura_host_tz_offset_info(crate::tz_host::host_tz_offset_info);
+    owned "tz::__aura_resolve" => aura_host_tz_resolve(crate::tz_host::host_tz_resolve);
+    owned "tz::__aura_format" => aura_host_tz_format(crate::tz_host::host_tz_format);
+    owned "tz::__aura_iso_string" => aura_host_tz_iso_string(crate::tz_host::host_tz_iso_string);
+    owned "tz::__aura_parse" => aura_host_tz_parse(crate::tz_host::host_tz_parse);
+    owned "fs::__aura_truncate" => aura_host_fs_truncate(crate::fs_host::host_fs_truncate);
+    owned "fs::__aura_metadata" => aura_host_fs_metadata(crate::fs_host::host_fs_metadata);
+    owned "fs::__aura_permissions" => aura_host_fs_permissions(crate::fs_host::host_fs_permissions);
+    owned "fs::__aura_set_permissions" => aura_host_fs_set_permissions(crate::fs_host::host_fs_set_permissions);
+    owned "fs::__aura_create_dir_all" => aura_host_fs_create_dir_all(crate::fs_host::host_fs_create_dir_all);
+    owned "fs::__aura_remove_dir" => aura_host_fs_remove_dir(crate::fs_host::host_fs_remove_dir);
+    owned "fs::__aura_remove_dir_all" => aura_host_fs_remove_dir_all(crate::fs_host::host_fs_remove_dir_all);
+    owned "fs::__aura_copy_file" => aura_host_fs_copy_file(crate::fs_host::host_fs_copy_file);
+    owned "fs::__aura_copy_dir" => aura_host_fs_copy_dir(crate::fs_host::host_fs_copy_dir);
+    owned "fs::__aura_walk" => aura_host_fs_walk(crate::fs_host::host_fs_walk);
+    owned "fs::__aura_mmap_open" => aura_host_fs_mmap_open(crate::fs_host::host_fs_mmap_open);
+    owned "fs::__aura_mmap_len" => aura_host_fs_mmap_len(crate::fs_host::host_fs_mmap_len);
+    owned "fs::__aura_mmap_get" => aura_host_fs_mmap_get(crate::fs_host::host_fs_mmap_get);
+    owned "fs::__aura_mmap_read_slice" => aura_host_fs_mmap_read_slice(crate::fs_host::host_fs_mmap_read_slice);
+    owned "fs::__aura_mmap_to_bytes" => aura_host_fs_mmap_to_bytes(crate::fs_host::host_fs_mmap_to_bytes);
+    owned "fs::__aura_mmap_set" => aura_host_fs_mmap_set(crate::fs_host::host_fs_mmap_set);
+    owned "fs::__aura_mmap_write_slice" => aura_host_fs_mmap_write_slice(crate::fs_host::host_fs_mmap_write_slice);
+    owned "fs::__aura_mmap_flush" => aura_host_fs_mmap_flush(crate::fs_host::host_fs_mmap_flush);
+    owned "fs::__aura_mmap_close" => aura_host_fs_mmap_close(crate::fs_host::host_fs_mmap_close);
+    owned "fs::__aura_watch" => aura_host_fs_watch(crate::fs_host::host_fs_watch);
+    owned "fs::__aura_watcher_next" => aura_host_fs_watcher_next(crate::fs_host::host_fs_watcher_next);
+    owned "fs::__aura_watcher_try_next" => aura_host_fs_watcher_try_next(crate::fs_host::host_fs_watcher_try_next);
+    owned "fs::__aura_watcher_close" => aura_host_fs_watcher_close(crate::fs_host::host_fs_watcher_close);
 }
 
 /// Moves a generator body's per-call runtime state out of the task's state

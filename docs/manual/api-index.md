@@ -446,6 +446,26 @@ zone, RFC 3339 text, the pattern directives, and limits.
 | `DateTime.to_rfc3339` | `to_rfc3339(self) -> str` | RFC 3339 text. `print` and f-strings show the same text. |
 | `DateTime.format` | `format(self, pattern: str) -> Result[str, time.Error]` | Text laid out by `%` directives. |
 
+## Time Zones
+
+[Time Zones Module](/manual/tz) covers named IANA time zones, daylight saving
+time disambiguation, zone abbreviations, RFC 9557 strings, and zoned parsing.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `tz.get` | `get(name: str) -> Result[tz.TimeZone, tz.Error]` | Looks up an IANA time zone by name. Returns `tz.Error.UnknownZone` if not found. |
+| `tz.local` | `local() -> Result[tz.TimeZone, tz.Error]` | Returns the system local IANA time zone. |
+| `tz.utc` | `utc() -> tz.TimeZone` | Returns the UTC time zone. |
+| `tz.available` | `available() -> list[str]` | Returns a sorted list of available IANA zone names. |
+| `TimeZone.name` | `name(self) -> str` | Canonical IANA zone name. |
+| `TimeZone.to_local` | `to_local(self, instant: time.DateTime) -> tz.ZonedDateTime` | Converts `instant` into this zone. |
+| `TimeZone.resolve` | `resolve(self, year: int64, month: int64, day: int64, hour: int64 = 0, minute: int64 = 0, second: int64 = 0, nanosecond: int64 = 0, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Resolves local civil fields in this zone using `Strict`, `Earlier`, `Later`, or `Compatible` disambiguation. |
+| `TimeZone.offset_minutes` | `offset_minutes(self, instant: time.DateTime) -> int64`, `offset_seconds(self, instant: time.DateTime) -> int64` | Offset east of UTC at `instant`. |
+| `TimeZone.abbreviation` | `abbreviation(self, instant: time.DateTime) -> str`, `is_dst(self, instant: time.DateTime) -> bool` | Zone abbreviation and daylight saving status at `instant`. |
+| `TimeZone.format` | `format(self, instant: time.DateTime, pattern: str) -> Result[str, tz.Error]` | Formats `instant` in this zone using all `time.format` directives plus `%Z`. |
+| `TimeZone.parse` | `parse(self, text: str, pattern: str, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Parses local date and time text and resolves it in this zone. |
+| `ZonedDateTime` | `datetime()`, `zone()`, `year()`, `month()`, `day()`, `date()`, `hour()`, `minute()`, `second()`, `nanosecond()`, `weekday()`, `day_of_year()`, `unix()`, `unix_ms()`, `offset_minutes()`, `offset_seconds()`, `abbreviation()`, `is_dst()`, `in_zone(other)`, `format(pattern)`, `to_rfc3339()`, `to_iso_string()` | Zoned instant accessors, zone conversion, and RFC 3339 or RFC 9557 formatting. |
+
 ## Collections
 
 [Collections](/manual/collections) covers ownership and iteration. The
@@ -615,6 +635,20 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `fs.File.flush` | `flush() -> Result[None, io.Error]` | Flushes pending writes. |
 | `fs.File.sync` | `sync() -> Result[None, io.Error]` | Flushes pending writes and waits until they reach storage (`fsync`). |
 | `fs.File.close` | `close() -> None` | Closes the handle. |
+| `fs.truncate` | `truncate(path: str, size: int64) -> Result[None, io.Error]` | Resizes an existing file to `size` bytes. |
+| `fs.metadata` | `metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata, following symlinks. |
+| `fs.symlink_metadata` | `symlink_metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata without following symlinks. |
+| `fs.permissions` | `permissions(path: str) -> Result[fs.Permissions, io.Error]` | Reads permissions for `path`. |
+| `fs.set_permissions` | `set_permissions(path: str, perms: fs.Permissions) -> Result[None, io.Error]` | Updates permissions for `path`. |
+| `fs.create_dir_all` | `create_dir_all(path: str) -> Result[None, io.Error]` | Creates a directory and any missing parents. |
+| `fs.remove_dir` | `remove_dir(path: str) -> Result[None, io.Error]` | Removes one empty directory. |
+| `fs.remove_dir_all` | `remove_dir_all(path: str) -> Result[None, io.Error]` | Removes a directory tree without following symlinks. |
+| `fs.copy_file` | `copy_file(source: str, target: str) -> Result[int64, io.Error]` | Copies one file and returns its byte count. |
+| `fs.copy_dir` | `copy_dir(source: str, target: str, follow_symlinks: bool = false) -> Result[None, io.Error]` | Recursively copies a directory tree. |
+| `fs.walk` | `walk(root: str, follow_symlinks: bool = false, max_depth: int64 = -1) -> Result[list[fs.WalkEntry], io.Error]` | Walks descendants in sorted pre-order. |
+| `fs.mmap_read` | `mmap_read(path: str) -> Result[fs.Mmap, io.Error]` | Opens a read-only memory-mapped file handle. |
+| `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Opens a read-write memory-mapped file handle. |
+| `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Watches a path for filesystem events. |
 
 ## Control-Plane Modules
 

@@ -247,7 +247,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Size Limits
 
-- Filesystem one-shot reads and `fs.File` whole-file reads are capped at 256 MiB of remaining content. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. A file handle has no seek.
+- Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. `fs.File` has no `seek`, `tell`, or handle-level `truncate` method; one-shot `fs.truncate(path, size)` resizes by path. Zero-copy `Span[uint8]` views over `fs.Mmap` and automatic drop cleanup on unclosed `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` handles outside `with` or `close()` are not implemented.
 - Process-pipe and captured-output reads are capped at 64 MiB. So are TCP, Unix, and TLS whole and bounded reads.
 - TLS certificate, private-key, and CA-file loading uses the same independent 64 MiB ceiling.
 - A bounded byte count of zero is invalid.
@@ -273,6 +273,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 - Duration is a signed i128 nanosecond language value, but host timer ranges are narrower.
 - Negative values, out-of-range host conversions, and overflowing deadline calculations are invalid input, not unlimited waits. The exact error classification is fixed by the Duration design record.
+- Named IANA time zones live in the separate `tz` module so programs importing only `time` link no zone database. `time.DateTime` stores offsets in whole minutes, so historical sub-minute Local Mean Time offsets are preserved by `offset_seconds()` and `to_iso_string()` while `offset_minutes()` and `datetime()` round down to whole minutes.
 
 ### Images
 

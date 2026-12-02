@@ -1,0 +1,5 @@
+import fs
+
+
+def main():
+    _ = fs.__aura_truncate("a", 0)

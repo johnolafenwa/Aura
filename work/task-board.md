@@ -4886,6 +4886,19 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 
 - None currently.
 
+## Named IANA Time Zones (complete)
+
+- Target: Work Item 3 (`time-zones` on branch `gemini/time-zones`) adding named IANA time zones (`tz` module) with explicit DST disambiguation, cross-platform database support, and zero binary size overhead for unimported programs.
+- Done: Added design checkpoint 57, ADR-0192, `jiff` 1.1 runtime backend (`tz_host.rs` + `tz_host_tests.rs`), `std/tz.au`, `builtin_modules.rs` / `builtin_sources.rs` wiring, compiler unit tests, check/run fixtures, `examples/time/time_zones.au`, MIR + direct CLI tests (`stdlib_time_zones.rs`), LSP completion tests, and manual documentation (`docs/manual/tz.md`). [Work note](2026-12-02-time-zones.md)
+- Verified: Runtime `tz` (9/9) and `host_builtin` (32/32), compiler `tz_` and fixture suites, `stdlib_time_zones` (MIR + direct), `check:format`, `check:clippy`, `check:audit`, `check:hygiene`, `check:doc-examples` (1,231/1,231), LSP (190/190), `check-aura-libraries.py`, `check:native-binaries`, zero `jiff`/`tz_host` symbols in `hello_world` and `timestamps.au`, `tz_host.rs` coverage 98.71% lines / 100.00% funcs / 96.33% regions.
+
+## Extended file operations (complete)
+
+- Target: Work Item 4 (`file-ops`) adding richer `fs` metadata, cross-platform permissions, symlink-safe recursive directory operations, one-shot `fs.truncate`, memory-mapped file handles (`fs.Mmap` and `fs.MmapMut`), and task-cooperative filesystem watching (`fs.Watcher`) on branch `gemini/file-ops`.
+- Done: Added Checkpoint 58, ADR 0193, `crates/aura-runtime/src/fs_host.rs` and `fs_host_tests.rs`, `crates/aura-compiler/std/fs.au`, `examples/io/file_operations.au`, compiler fixtures, `crates/aura/tests/stdlib_file_ops.rs`, LSP completion test, and manual updates (`docs/manual/filesystem.md`, `api-index.md`, `current-limits.md`, `CHANGELOG.md`). [Work note](2026-12-02-file-ops.md)
+- Verification: `fs_host` 11/11 (97.51% line coverage), `host_builtin` 32/32, `builtin_modules`/`builtin_sources` 54/54, fixtures, `stdlib_file_ops` (MIR + direct native), `check:native-binaries` (`hello_world` +1.9%, `tls` +0.8% with `class_drop`/`memmap2`/`notify` absent), `check:clippy`, `check:format`, `check:audit`, `check:hygiene`, `check:doc-examples`, `docs:build`, and LSP 190/190 tests passed.
+- Follow-up: Four deferred items touching shared compiler/runtime-value internals (`fs.File.seek`/`tell`/`truncate`, `fs.read_dir` entry error propagation, zero-copy `Span[uint8]` over `Mmap`, and automatic drop cleanup on unclosed `Mmap`/`MmapMut`/`Watcher`) plus refreshing `docs/public/llms-full.txt` on the integration branch.
+
 ## Image formats: GIF, WebP, and BMP (complete)
 
 - Target: add GIF reading with animated GIF frames, static lossy VP8 and

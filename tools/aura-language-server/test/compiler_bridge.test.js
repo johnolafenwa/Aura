@@ -7530,6 +7530,108 @@ test("compiler bridge resolves delegated members, decorated methods, and propert
   }
 });
 
+test("compiler completions expose tz module public API and hide internal host helpers", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-lsp-tz-"));
+  const lines = [
+    "import tz",
+    "",
+    "def main():",
+    "    zone = tz.utc()",
+    "    print(zone.name())",
+    "    _ = tz.",
+    "",
+  ];
+  const source = lines.join("\n");
+  const uri = pathToFileURL(path.join(root, "main.au")).href;
+  try {
+    setWorkspaceRoots([repoRoot, root]);
+    const validSource = lines.slice(0, 5).join("\n") + "\n";
+    const analysis = await analyzeWithCompiler(uri, validSource);
+    assert.deepEqual(analysis?.diagnostics, []);
+    const tzItems = await completeWithCompiler(uri, source, 5, lines[5].length, ".");
+    for (const expected of ["get", "local", "utc", "available", "TimeZone", "ZonedDateTime", "Disambiguation", "Error"]) {
+      assert.ok(
+        tzItems.some((item) => item.name === expected),
+        `expected tz completion \`${expected}\``
+      );
+    }
+    assert.ok(
+      tzItems.every((item) => !item.name.startsWith("__aura_")),
+      "internal tz host helpers must not appear in completions"
+    );
+    const zoneMethodSource = [
+      "import tz",
+      "",
+      "def main():",
+      "    zone = tz.utc()",
+      "    _ = zone.",
+      "",
+    ].join("\n");
+    const zoneItems = await completeWithCompiler(uri, zoneMethodSource, 4, "    _ = zone.".length, ".");
+    for (const expected of ["name", "to_local", "resolve", "offset_minutes", "offset_seconds", "abbreviation", "is_dst", "format", "parse"]) {
+      assert.ok(
+        zoneItems.some((item) => item.name === expected),
+        `expected TimeZone completion \`${expected}\``
+      );
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("compiler bridge completions expose extended fs API and hide internal helpers", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-lsp-fs-ops-"));
+  const lines = [
+    "import fs",
+    "import io",
+    "",
+    "def demo(p: str) -> Result[None, io.Error]:",
+    "    _ = fs.",
+    "    return Result.Ok(None)",
+    "",
+  ];
+  const source = lines.join("\n");
+  const uri = pathToFileURL(path.join(root, "main.au")).href;
+  try {
+    setWorkspaceRoots([repoRoot, root]);
+    const items = await completeWithCompiler(uri, source, 4, lines[4].indexOf(".") + 1, ".");
+    const names = new Set(items.map((item) => item.name));
+    for (const expected of [
+      "truncate",
+      "metadata",
+      "symlink_metadata",
+      "permissions",
+      "set_permissions",
+      "create_dir_all",
+      "remove_dir",
+      "remove_dir_all",
+      "copy_file",
+      "copy_dir",
+      "walk",
+      "mmap_read",
+      "mmap_write",
+      "watch",
+      "Metadata",
+      "Permissions",
+      "WalkEntry",
+      "Mmap",
+      "MmapMut",
+      "Watcher",
+      "WatchEvent",
+      "FileKind",
+      "WatchEventKind",
+    ]) {
+      assert.ok(names.has(expected), `expected fs completion '${expected}'`);
+    }
+    assert.ok(
+      items.every((item) => !item.name.startsWith("__aura_")),
+      "internal __aura_* helpers must not appear in fs completions"
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("image module completions expose GIF, WebP, BMP, and Frame members", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-lsp-image-formats-"));
   const lines = [
