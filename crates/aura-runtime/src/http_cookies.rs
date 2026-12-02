@@ -23,8 +23,13 @@ pub(super) fn jar_from_value(value: &Value, call: &str) -> Result<Option<SyncVal
         Value::Union(union) => &union.payload,
         value => value,
     };
-    if matches!(value, Value::Unit) {
-        return Ok(None);
+    match value {
+        Value::Unit => return Ok(None),
+        // The native backend represents a sync wrapper by its handle box.
+        Value::Sync(cell) if cell.type_name() == "sync.Cell" => {
+            return Ok(Some(cell.clone()));
+        }
+        _ => {}
     }
     let cell = (|| {
         let Value::Instance(mutex) = value else {
