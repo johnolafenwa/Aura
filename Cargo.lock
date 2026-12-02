@@ -75,6 +75,14 @@ name = "aura-mem"
 version = "0.18.0"
 
 [[package]]
+name = "aura-mutate"
+version = "0.18.0"
+dependencies = [
+ "aura-compiler",
+ "serde",
+]
+
+[[package]]
 name = "aura-runtime"
 version = "0.18.0"
 dependencies = [

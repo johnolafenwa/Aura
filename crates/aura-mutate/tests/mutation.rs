@@ -21,8 +21,13 @@ fn strong_contract_kills_every_mutant() {
     let (source, mutants) = mutations("strong.au");
     for mutant in mutants {
         assert_eq!(
-            verify(&mutant.path, &mutant.apply(&source), Some(&mutant.function), 10_000)
-                .unwrap(),
+            verify(
+                &mutant.path,
+                &mutant.apply(&source),
+                Some(&mutant.function),
+                10_000
+            )
+            .unwrap(),
             Outcome::Killed,
             "{mutant:?}"
         );
@@ -40,8 +45,13 @@ fn weak_contract_accepts_wrong_constant_results() {
     for mutant in zeroes {
         assert_eq!(mutant.ensures, ["result >= 0"]);
         assert_eq!(
-            verify(&mutant.path, &mutant.apply(&source), Some(&mutant.function), 10_000)
-                .unwrap(),
+            verify(
+                &mutant.path,
+                &mutant.apply(&source),
+                Some(&mutant.function),
+                10_000
+            )
+            .unwrap(),
             Outcome::Survived,
             "{mutant:?}"
         );
@@ -58,8 +68,13 @@ fn reporting_an_absent_ensures() {
     assert_eq!(mutant.hint, "no ensures at all");
     assert!(mutant.ensures.is_empty());
     assert_eq!(
-        verify(&mutant.path, &mutant.apply(&source), Some(&mutant.function), 10_000)
-            .unwrap(),
+        verify(
+            &mutant.path,
+            &mutant.apply(&source),
+            Some(&mutant.function),
+            10_000
+        )
+        .unwrap(),
         Outcome::Survived
     );
 }
@@ -87,9 +102,14 @@ fn crlf_and_utf8_bytes_outside_the_edit_stay_unchanged() {
     let mutants = generate(Path::new("case.au"), source, &Selection::default()).unwrap();
     let mutant = mutants
         .iter()
-        .find(|mutant| mutant.operator == "off-by-one" && mutant.original == "3" && mutant.replacement == "4")
+        .find(|mutant| {
+            mutant.operator == "off-by-one" && mutant.original == "3" && mutant.replacement == "4"
+        })
         .unwrap();
-    assert_eq!((mutant.line, mutant.column), (4, source.lines().nth(3).unwrap().find("3").unwrap() + 1));
+    assert_eq!(
+        (mutant.line, mutant.column),
+        (4, source.lines().nth(3).unwrap().find("3").unwrap() + 1)
+    );
     assert_eq!(mutant.apply(source), source.replace("+ 3 ", "+ 4 "));
     assert!(mutants.iter().all(|mutant| mutant.line == 4));
 }
