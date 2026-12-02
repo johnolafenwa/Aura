@@ -1813,6 +1813,8 @@ maintained surface by area and states how it may change.
   `wait_all`, and scheduler-aware waits.
 - [Sync Module](/manual/sync) covers mutexes, atomic counters and flags, and shared maps.
 - [I/O Module](/manual/io): standard input and output, and `io.Error`.
+- [CSV Module](/manual/csv): record parsing and writing, streaming files,
+  and dictionary rows from a header.
 - [Filesystem Module](/manual/filesystem): one-shot helpers, `fs.File`, line
   and chunk reads, scoped file cleanup, and byte and text limits.
 - [Network Module](/manual/network): TCP, UDP, HTTP, WebSocket, Unix sockets,
@@ -2493,6 +2495,11 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `path.file_name` | `file_name(path: str) -> str \| None` |
 | `path.extension` | `extension(path: str) -> str \| None` |
 | `path.is_absolute` | `is_absolute(path: str) -> bool` |
+| `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
+| `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
+| `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
+| `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
+| `csv.Reader` | `read_row`, `read_header`, and `read_dict`. See [CSV Module](/manual/csv). |
 | `json.parse` | `parse(text: str) -> Result[json.Value, json.Error]` |
 | `json.dumps` | `dumps(value: json.Value, indent: int64 \| None = None) -> str` |
 | `json.is_null` | `is_null(value: json.Value) -> bool` |
@@ -8522,6 +8529,80 @@ behavior.
 - `architecture_docs/decisions/0018-fixed-resource-read-limits.md`: the fixed
   HTTP cap summarized here. Accepted.
 
+## Source: docs/manual/csv.md
+
+# CSV Module
+
+The `csv` module reads and writes comma-separated values. Quoted fields can
+contain commas, quotes, and newlines. Use `csv.reader` and `csv.write_row` to
+process a file one record at a time.
+
+<<< ../../examples/csv/contacts.au{aura}
+
+The example creates `contacts.csv` in its working directory and prints one
+contact. `read_header()` consumes the first record as column names.
+`read_dict(header)` pairs the names with the fields in each later record.
+Use `read_row()` for a file without a header.
+
+## Public API
+
+| API | Signature or fields |
+| --- | --- |
+| `csv.Dialect` | `delimiter: uint8 = 44`, `quote: uint8 = 34` |
+| `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
+| `Reader.read_row` | `read_row(mut self) -> Result[list[str] \| None, csv.Error]` |
+| `Reader.read_header` | `read_header(mut self) -> Result[csv.Header, csv.Error]` |
+| `Reader.read_dict` | `read_dict(mut self, header: csv.Header) -> Result[dict[str, str] \| None, csv.Error]` |
+| `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
+| `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
+| `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
+| `csv.Error` | `kind: csv.ErrorKind`, `line: int64`, `column: int64` |
+
+`reader` owns the file and starts at its current position. The reader keeps
+a chunk and the current record in memory. Dropping it closes the file.
+`read_row` and `read_dict` return `None` at end of file. After a read error,
+the reader returns `None` on later reads.
+
+`write_row` uses the file's write buffer. Call `file.flush()` before closing
+it so a late write error reaches the program.
+
+## Delimiters And Quoting
+
+The default dialect uses a comma and a double quote. To read semicolons
+with single quotes, pass `csv.Dialect(delimiter=59, quote=39)`. Both bytes
+must be printable ASCII and they must differ.
+
+The reader accepts CRLF or LF record endings and a final record without an
+ending. A quote must start a field. Inside a quoted field, a doubled quote
+represents one quote. Delimiters, CR, and LF inside a quoted field are kept
+as data. The writer adds CRLF after each record and quotes fields that contain
+a delimiter, quote, CR, or LF.
+
+An empty input has no records. A blank line is a record with one empty
+field. A delimiter with nothing after it represents a final empty field.
+Plain rows can have different field counts. Header-based reads require a
+field for every name.
+
+## Errors
+
+`csv.Error.line` and `column` count physical lines and UTF-8 byte columns from
+one. A syntax error points to the unexpected byte or end of input. Error
+coordinates are zero when the operation has no input position.
+
+| Kind | Cause |
+| --- | --- |
+| `InvalidDialect` | The delimiter and quote are equal or either is outside printable ASCII. |
+| `Syntax(message)` | Quoting or a record ending is malformed. |
+| `InvalidUtf8` | A field contains invalid UTF-8. The coordinates mark the first invalid sequence. |
+| `MissingHeader` | The file ends before the next header record. |
+| `DuplicateHeader(name)` | A header name occurs twice. The coordinates mark the record's start. |
+| `WrongWidth(expected, actual)` | The record has a different field count from the header. The coordinates mark the record's start. |
+| `EmptyRecord` | A writer receives a list with zero fields. |
+| `TooLarge` | A record or the result of `stringify` exceeds 64 MiB. |
+| `Io(error)` | The underlying file operation returns an `io.Error`. A `try` expression can also convert a filesystem error to this kind. |
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0184-streaming-csv-records.md)
+
 ## Source: docs/manual/current-limits.md
 
 # Current Limits
@@ -8783,6 +8864,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Byte-codec inputs have no separate byte-count cap. Byte conversions and the hex and padded-base64 codecs check each fresh destination against a fixed 2,147,483,647-byte safety ceiling first.
 - Crossing that codec output ceiling, or failing allocation, traps with `AU4005`. The ceiling is independent of the public str and `list` length domains.
 - SHA-256 always returns 32 raw bytes.
+
+### CSV
+
+- CSV reads and writes UTF-8, with a limit of 64 MiB per record. `csv.stringify`
+  also limits the full output to 64 MiB. Streaming over `fs.File` has no
+  separate limit on total file size.
+- CSV delimiters and quote bytes must differ and both must be printable ASCII.
 
 ### Networking
 
@@ -42225,6 +42313,9 @@ def main():
 ```
 
 ## Splitting and parsing
+
+A comma separates the scores in this example. When a CSV file can contain
+quoted commas or line breaks, use the [CSV module](/manual/csv) to read it.
 
 Now we have what we need to read a gradebook line. Let's write a function
 that turns the text after the colon into a list of scores, and use it from
