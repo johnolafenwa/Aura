@@ -12,6 +12,8 @@
 //! unknown (the solver gave up), or unsupported (the step is outside the
 //! subset the encoding models). Only proved obligations count as proof.
 
+#[path = "verify_arrays.rs"]
+mod arrays;
 #[path = "verify_bits.rs"]
 mod bits;
 #[path = "verify_cache.rs"]
@@ -2520,6 +2522,10 @@ mod tests_recovery;
 #[cfg(test)]
 #[path = "verify_soundness_tests.rs"]
 mod tests_soundness;
+
+#[cfg(test)]
+#[path = "verify_constructs_tests.rs"]
+mod tests_constructs;
 
 /// The builtin enum a checked list read returns: `Found(element)` or
 /// `Missing`.
