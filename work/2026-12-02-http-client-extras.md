@@ -19,3 +19,14 @@ regressions pass after the runtime change. The dependency audit and the
 eight binary-size script tests pass. `psl` and `psl-types` declare MIT
 or Apache-2.0 licenses. The runtime also uses `time`, which is already
 in the workspace lockfile.
+
+The focused HTTP runtime suite passes all 54 tests. It covers direct
+routing, HTTPS tunnels over cleartext and TLS proxies, `NO_PROXY`, cookie
+scope and expiry, and streamed redirects. Rust Clippy passes for all
+runtime targets with warnings treated as errors. The documentation
+checker passes all 1,230 examples.
+
+Both `aura run` and a direct native build of the upload example print the
+expected three lines for the generator and file inputs. The runtime
+accepts the native backend's bare sync handle and the interpreter's
+mutex wrapper through the same HTTP entry.
