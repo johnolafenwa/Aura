@@ -1,3 +1,65 @@
+use std::ops::Range;
+
+use aura_compiler::ast::{BinaryOp, ExprKind};
+
+use super::{Edits, Site};
+
+pub(crate) const ID: &str = "cmp-flip";
+
+pub(crate) fn visit(site: &Site<'_>, edits: &mut Edits<'_>) {
+    let Site::Expr(expr) = site else {
+        return;
+    };
+    match &expr.kind {
+        ExprKind::Binary { op, left, right } => {
+            if let Some(comparison) = comparison(*op)
+                && let Some(range) = edits.binary_operator(left, right, comparison.spelling)
+            {
+                comparison.replace(range, edits);
+            }
+        }
+        ExprKind::CompareChain { links, .. } => {
+            for link in links {
+                if let Some(comparison) = link.op.as_binary_op().and_then(comparison)
+                    && let Some(range) = edits.token(link.op_span)
+                {
+                    comparison.replace(range, edits);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+struct Comparison {
+    spelling: &'static str,
+    alternatives: &'static [&'static str],
+}
+
+impl Comparison {
+    fn replace(&self, range: Range<usize>, edits: &mut Edits<'_>) {
+        for &alternative in self.alternatives {
+            edits.replace(range.clone(), alternative);
+        }
+    }
+}
+
+fn comparison(op: BinaryOp) -> Option<Comparison> {
+    let (spelling, alternatives): (&str, &[&str]) = match op {
+        BinaryOp::Less => ("<", &["<=", ">", ">="]),
+        BinaryOp::LessEq => ("<=", &["<", ">", ">="]),
+        BinaryOp::Greater => (">", &["<", "<=", ">="]),
+        BinaryOp::GreaterEq => (">=", &["<", "<=", ">"]),
+        BinaryOp::Eq => ("==", &["!="]),
+        BinaryOp::NotEq => ("!=", &["=="]),
+        _ => return None,
+    };
+    Some(Comparison {
+        spelling,
+        alternatives,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
