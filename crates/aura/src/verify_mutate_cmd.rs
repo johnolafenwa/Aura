@@ -183,7 +183,7 @@ fn use_workspace_lockfile(package: &Path, copy: &Path) -> io::Result<()> {
                 .iter()
                 .filter_map(toml::Value::as_str)
                 .any(|member| {
-                    aura_compiler::host_path::canonicalize(&root.join(member))
+                    aura_compiler::host_path::canonicalize(root.join(member))
                         .is_ok_and(|member| member == package)
                 });
             if contains_package {
