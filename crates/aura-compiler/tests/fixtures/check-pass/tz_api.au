@@ -1,0 +1,53 @@
+import time
+import tz
+
+
+def main():
+    utc_zone = tz.utc()
+    print(utc_zone.name())
+    match tz.get("Europe/London"):
+        case Result.Ok(london):
+            match time.utc(2026, 7, 1, 11, 0, 0):
+                case Result.Ok(instant):
+                    zdt = london.to_local(instant)
+                    print(zdt.to_iso_string())
+                    print(zdt.to_rfc3339())
+                    print(zdt.offset_minutes())
+                    print(zdt.offset_seconds())
+                    print(zdt.abbreviation())
+                    print(zdt.is_dst())
+                    _ = zdt.datetime()
+                    _ = zdt.zone()
+                    _ = zdt.date()
+                    _ = zdt.year()
+                    _ = zdt.month()
+                    _ = zdt.day()
+                    _ = zdt.hour()
+                    _ = zdt.minute()
+                    _ = zdt.second()
+                    _ = zdt.nanosecond()
+                    _ = zdt.weekday()
+                    _ = zdt.day_of_year()
+                    _ = zdt.unix()
+                    _ = zdt.unix_ms()
+                    _ = zdt.in_zone(utc_zone)
+                    _ = zdt.format("%Y-%m-%d %H:%M:%S %Z")
+                    _ = london.offset_minutes(instant)
+                    _ = london.offset_seconds(instant)
+                    _ = london.abbreviation(instant)
+                    _ = london.is_dst(instant)
+                    _ = london.format(instant, "%Y-%m-%d %H:%M %Z")
+                    _ = london.resolve(2026, 7, 1, 12, 0, 0, 0, tz.Disambiguation.Strict)
+                    _ = london.parse("2026-07-01 12:00:00", "%Y-%m-%d %H:%M:%S", tz.Disambiguation.Compatible)
+                case Result.Err(_):
+                    pass
+        case Result.Err(tz.Error.UnknownZone(name)):
+            print(name)
+        case Result.Err(tz.Error.Ambiguous(message)):
+            print(message)
+        case Result.Err(tz.Error.Skipped(message)):
+            print(message)
+        case Result.Err(tz.Error.Invalid(message)):
+            print(message)
+    _ = tz.local()
+    _ = tz.available()

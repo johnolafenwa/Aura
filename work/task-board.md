@@ -4885,3 +4885,9 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 ## Blocked
 
 - None currently.
+
+## Named IANA Time Zones (complete)
+
+- Target: Work Item 3 (`time-zones` on branch `gemini/time-zones`) adding named IANA time zones (`tz` module) with explicit DST disambiguation, cross-platform database support, and zero binary size overhead for unimported programs.
+- Done: Added design checkpoint 57, ADR-0192, `jiff` 1.1 runtime backend (`tz_host.rs` + `tz_host_tests.rs`), `std/tz.au`, `builtin_modules.rs` / `builtin_sources.rs` wiring, compiler unit tests, check/run fixtures, `examples/time/time_zones.au`, MIR + direct CLI tests (`stdlib_time_zones.rs`), LSP completion tests, and manual documentation (`docs/manual/tz.md`). [Work note](2026-12-02-time-zones.md)
+- Verified: Runtime `tz` (9/9) and `host_builtin` (32/32), compiler `tz_` and fixture suites, `stdlib_time_zones` (MIR + direct), `check:format`, `check:clippy`, `check:audit`, `check:hygiene`, `check:doc-examples` (1,231/1,231), LSP (190/190), `check-aura-libraries.py`, `check:native-binaries`, zero `jiff`/`tz_host` symbols in `hello_world` and `timestamps.au`, `tz_host.rs` coverage 98.71% lines / 100.00% funcs / 96.33% regions.

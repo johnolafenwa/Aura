@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- Added the `tz` module for named IANA time zones (`tz.get`, `tz.local`, `tz.utc`, `tz.available`, `tz.TimeZone`, `tz.ZonedDateTime`, `tz.Disambiguation`, `tz.Error`) with explicit DST gap/fold disambiguation, `%Z` formatting and parsing, RFC 9557 strings, system zoneinfo lookup with bundled pure-Rust fallback, and zero binary size overhead for programs that do not import `tz`.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.

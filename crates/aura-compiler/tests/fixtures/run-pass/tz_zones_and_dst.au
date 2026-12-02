@@ -1,0 +1,85 @@
+import tz
+
+
+def show_resolution(res: Result[tz.ZonedDateTime, tz.Error]) -> str:
+    match res:
+        case Result.Ok(zdt):
+            return f"ok:{zdt.to_iso_string()}:{zdt.abbreviation()}:{zdt.is_dst()}"
+        case Result.Err(tz.Error.Ambiguous(_)):
+            return "err:ambiguous"
+        case Result.Err(tz.Error.Skipped(_)):
+            return "err:skipped"
+        case Result.Err(tz.Error.Invalid(_)):
+            return "err:invalid"
+        case Result.Err(tz.Error.UnknownZone(name)):
+            return f"err:unknown:{name}"
+
+
+def load_zone(name: str) -> tz.TimeZone:
+    match tz.get(name):
+        case Result.Ok(zone):
+            return zone
+        case Result.Err(_):
+            return tz.utc()
+
+
+def main():
+    # Program imports only `tz` (not `time`) to prove transitive time availability.
+    utc = tz.utc()
+    london = load_zone("Europe/London")
+    ny = load_zone("America/New_York")
+    tokyo = load_zone("Asia/Tokyo")
+
+    print(london.name())
+    print(ny.name())
+    print(tokyo.name())
+    print(utc.name())
+
+    match tz.get("Mars/Olympus"):
+        case Result.Ok(_):
+            print("unexpected")
+        case Result.Err(tz.Error.UnknownZone(name)):
+            print(f"unknown:{name}")
+        case Result.Err(_):
+            print("other")
+
+    # Resolve unambiguous summer instant in London and convert across zones.
+    match london.resolve(2026, 7, 1, 12, 0, 0):
+        case Result.Ok(summer_london):
+            print(summer_london.to_iso_string())
+            print(summer_london.to_rfc3339())
+            print(f"{summer_london.offset_minutes()}:{summer_london.offset_seconds()}:{summer_london.abbreviation()}:{summer_london.is_dst()}")
+            summer_ny = summer_london.in_zone(ny)
+            summer_tokyo = summer_london.in_zone(tokyo)
+            print(summer_ny.to_iso_string())
+            print(summer_tokyo.to_iso_string())
+            match summer_london.format("%Y-%m-%d %H:%M %Z %:z"):
+                case Result.Ok(text):
+                    print(text)
+                case Result.Err(_):
+                    print("format-err")
+        case Result.Err(_):
+            print("resolve-err")
+
+    # Spring-forward gap in Europe/London: 2026-03-29 01:30
+    print(show_resolution(london.resolve(2026, 3, 29, 1, 30, 0)))
+    print(show_resolution(london.resolve(2026, 3, 29, 1, 30, 0, 0, tz.Disambiguation.Earlier)))
+    print(show_resolution(london.resolve(2026, 3, 29, 1, 30, 0, 0, tz.Disambiguation.Later)))
+    print(show_resolution(london.resolve(2026, 3, 29, 1, 30, 0, 0, tz.Disambiguation.Compatible)))
+
+    # Fall-back fold in Europe/London: 2026-10-25 01:30
+    print(show_resolution(london.resolve(2026, 10, 25, 1, 30, 0)))
+    print(show_resolution(london.resolve(2026, 10, 25, 1, 30, 0, 0, tz.Disambiguation.Earlier)))
+    print(show_resolution(london.resolve(2026, 10, 25, 1, 30, 0, 0, tz.Disambiguation.Later)))
+    print(show_resolution(london.resolve(2026, 10, 25, 1, 30, 0, 0, tz.Disambiguation.Compatible)))
+
+    # Parse local date/time in America/New_York around DST transitions.
+    print(show_resolution(ny.parse("2026-03-08 02:30:00", "%Y-%m-%d %H:%M:%S")))
+    print(show_resolution(ny.parse("2026-03-08 02:30:00", "%Y-%m-%d %H:%M:%S", tz.Disambiguation.Compatible)))
+    print(show_resolution(ny.parse("2026-11-01 01:30:00", "%Y-%m-%d %H:%M:%S")))
+    print(show_resolution(ny.parse("2026-11-01 01:30:00", "%Y-%m-%d %H:%M:%S", tz.Disambiguation.Later)))
+
+    # Available zones list is non-empty and sorted.
+    zones = tz.available()
+    print(zones.len() > 300)
+    print(zones[0] < zones[zones.len() - 1])
