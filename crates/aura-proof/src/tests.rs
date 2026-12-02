@@ -97,8 +97,8 @@ fn div_and_mod_by_numerals() {
 
 #[test]
 fn booleans_and_uninterpreted_sorts() {
-    let decls = "(declare-const p Bool) (declare-const q Bool) (declare-const s String) \
-                 (declare-const t String) (declare-fun g (String) Bool)";
+    let decls = "(declare-const p Bool) (declare-const q Bool) (declare-const s Word) \
+                 (declare-const t Word) (declare-fun g (Word) Bool)";
     assert_eq!(
         prove(decls, &["(=> p q)", "p"], "(assert (not q))"),
         Answer::Proved
@@ -260,7 +260,7 @@ fn array_reads_see_writes() {
         prove(decls, &facts, "(assert (not (= (select c i) 7)))"),
         Answer::Unknown
     );
-    let sets = "(declare-const s (Array String Bool)) (declare-const t (Array String Bool))";
+    let sets = "(declare-const s (Array Word Bool)) (declare-const t (Array Word Bool))";
     let facts = ["(= t (store s \"linus\" true))"];
     assert_eq!(
         prove(sets, &facts, "(assert (not (select t \"linus\")))"),
@@ -279,8 +279,8 @@ fn array_axioms_hold_only_where_the_arrays_are_equal() {
     // In one case `k` is the empty set; the axiom about reading the empty
     // set must not leak into the other case.
     let decls =
-        "(declare-const n Int) (declare-const k (Array String Bool)) (declare-const line String)";
-    let facts = ["(=> (= n 0) (= k ((as const (Array String Bool)) false)))"];
+        "(declare-const n Int) (declare-const k (Array Word Bool)) (declare-const line Word)";
+    let facts = ["(=> (= n 0) (= k ((as const (Array Word Bool)) false)))"];
     assert_eq!(
         prove(decls, &facts, "(assert (select k line))"),
         Answer::Unknown
