@@ -1,5 +1,5 @@
 error[AU3008]: capture `table` holds the shared handle `sync.Map[str, int64]`, so the closure cannot be stored as `def() -> int64`
- --> crates/aura-compiler/tests/fixtures/check-fail/def_closure_captures_shared_map.au:4:25
+ --> crates/aura-compiler/tests/fixtures/check-fail/def_closure_captures_sync_table.au:4:25
   |
 4 |     return lambda: 1 if table is None else 2
   |                         ^
