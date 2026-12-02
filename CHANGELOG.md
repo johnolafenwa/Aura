@@ -11,6 +11,8 @@ in this file.
   JSON output, and named baselines with a regression threshold.
 - `aura test --coverage` reports line and branch hits by file. It writes an
   HTML report and can also export an LCOV tracefile.
+- Added the `csv` module for reading and writing UTF-8 CSV. File readers
+  stream records, with optional header-based dictionaries and typed errors.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 

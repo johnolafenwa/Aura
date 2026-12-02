@@ -1,0 +1,312 @@
+import bytes
+import fs
+import io
+
+def max_record_bytes() -> int64:
+    return 67108864
+
+
+public copy class Dialect:
+    """The distinct printable ASCII delimiter and quote bytes."""
+    public delimiter: uint8 = 44
+    public quote: uint8 = 34
+
+
+public enum ErrorKind:
+    """Why a CSV operation failed."""
+    InvalidDialect
+    Syntax(message: str)
+    InvalidUtf8
+    MissingHeader
+    DuplicateHeader(name: str)
+    WrongWidth(expected: int64, actual: int64)
+    EmptyRecord
+    TooLarge
+    Io(error: io.Error)
+
+
+public class Error:
+    """A CSV failure with a physical line and byte column, both one-based.
+    Configuration and writing errors use zero for both coordinates."""
+    public kind: ErrorKind
+    public line: int64
+    public column: int64
+
+
+impl From[io.Error] for Error:
+    def from(value: own io.Error) -> Error:
+        return Error(kind=ErrorKind.Io(error=value), line=0, column=0)
+
+
+impl Display for Error:
+    def display(self) -> str:
+        match self.kind:
+            case ErrorKind.InvalidDialect:
+                return "CSV delimiter and quote must be distinct printable ASCII bytes"
+            case ErrorKind.Syntax(message):
+                return f"CSV line {self.line}, column {self.column}: {message}"
+            case ErrorKind.InvalidUtf8:
+                return f"CSV line {self.line}, column {self.column}: field is not UTF-8"
+            case ErrorKind.MissingHeader:
+                return f"CSV line {self.line}, column {self.column}: missing header record"
+            case ErrorKind.DuplicateHeader(name):
+                return f"CSV line {self.line}, column {self.column}: duplicate header name {name}"
+            case ErrorKind.WrongWidth(expected, actual):
+                return f"CSV line {self.line}, column {self.column}: expected {expected} fields, got {actual}"
+            case ErrorKind.EmptyRecord:
+                return "CSV records must have at least one field"
+            case ErrorKind.TooLarge:
+                return "CSV record or output exceeds 64 MiB"
+            case ErrorKind.Io(error):
+                return f"CSV line {self.line}, column {self.column}: {error}"
+
+
+public class Header:
+    """Column names read from a header record by Reader.read_header."""
+    names: list[str]
+
+
+def check_dialect(value: Dialect | None) -> Result[Dialect, Error]:
+    mut dialect = Dialect()
+    if value is not None:
+        dialect = value
+    delimiter = dialect.delimiter
+    quote = dialect.quote
+    if delimiter < 32 or delimiter > 126 or quote < 32 or quote > 126 or delimiter == quote:
+        return Result.Err(Error(kind=ErrorKind.InvalidDialect, line=0, column=0))
+    return Result.Ok(dialect)
+
+
+def decode_field(field: list[uint8], line: int64, column: int64, quoted: bool, quote: uint8) -> Result[str, Error]:
+    match own str.from_bytes(field):
+        case Result.Ok(text):
+            return Result.Ok(text)
+        case Result.Err(bytes.Error.InvalidUtf8(index)):
+            mut bad_line = line
+            mut bad_column = column
+            if quoted:
+                bad_column += 1
+            for position in range(index as int64):
+                byte = field[position]
+                if byte == 10:
+                    bad_line += 1
+                    bad_column = 1
+                elif quoted and byte == quote:
+                    bad_column += 2
+                else:
+                    bad_column += 1
+            return Result.Err(Error(kind=ErrorKind.InvalidUtf8, line=bad_line, column=bad_column))
+        case Result.Err(_):
+            return Result.Err(Error(kind=ErrorKind.InvalidUtf8, line=line, column=column))
+
+
+public class Reader:
+    """Reads records from an owned filesystem handle in fixed-size chunks."""
+    file: fs.File | None
+    dialect: Dialect
+    chunk: list[uint8]
+    offset: int64 = 0
+    line: int64 = 1
+    column: int64 = 1
+    finished: bool = false
+
+    def read_byte(mut self) -> Result[uint8 | None, Error]:
+        if self.offset == self.chunk.len():
+            match self.file:
+                case fs.File as file:
+                    match own file.read_chunk(16384):
+                        case Result.Ok(list[uint8] as chunk):
+                            self.chunk = chunk
+                            self.offset = 0
+                        case Result.Ok(None):
+                            return Result.Ok(None)
+                        case Result.Err(error):
+                            return Result.Err(Error(kind=ErrorKind.Io(error=error), line=self.line, column=self.column))
+                case None:
+                    return Result.Ok(None)
+        byte = self.chunk[self.offset]
+        self.offset += 1
+        return Result.Ok(byte)
+
+    def syntax(self, message: str) -> Error:
+        return Error(kind=ErrorKind.Syntax(message=message.clone()), line=self.line, column=self.column)
+
+    def record(mut self) -> Result[list[str] | None, Error]:
+        mut fields = list[str]()
+        mut field = list[uint8]()
+        mut field_line = self.line
+        mut field_column = self.column
+        quote = self.dialect.quote
+        delimiter = self.dialect.delimiter
+        limit = max_record_bytes()
+        mut quoted = false
+        mut closed = false
+        mut used = 0
+        while true:
+            byte = try self.read_byte()
+            if byte is None:
+                if quoted:
+                    return Result.Err(self.syntax("unterminated quoted field"))
+                field_empty = field.is_empty()
+                if fields.is_empty() and field_empty and not closed:
+                    return Result.Ok(None)
+                break
+            used += 1
+            if used > limit:
+                return Result.Err(Error(kind=ErrorKind.TooLarge, line=self.line, column=self.column))
+            if quoted:
+                if byte == quote:
+                    quoted = false
+                    closed = true
+                else:
+                    field.append(byte)
+            elif closed and byte == quote:
+                field.append(byte)
+                quoted = true
+                closed = false
+            elif byte == delimiter:
+                value = try decode_field(field, field_line, field_column, closed, quote)
+                fields.append(value)
+                field.clear()
+                field_line = self.line
+                field_column = self.column + 1
+                closed = false
+            elif byte == 13 or byte == 10:
+                if byte == 13:
+                    self.column += 1
+                    following = try self.read_byte()
+                    if following != 10:
+                        return Result.Err(self.syntax("expected a line feed after a carriage return"))
+                    if used == limit:
+                        return Result.Err(Error(kind=ErrorKind.TooLarge, line=self.line, column=self.column))
+                self.line += 1
+                self.column = 1
+                break
+            elif closed:
+                return Result.Err(self.syntax("expected a delimiter or record ending after a closing quote"))
+            elif byte == quote:
+                if not field.is_empty():
+                    return Result.Err(self.syntax("quote in an unquoted field"))
+                quoted = true
+            else:
+                field.append(byte)
+            if byte == 10:
+                self.line += 1
+                self.column = 1
+            else:
+                self.column += 1
+        value = try decode_field(field, field_line, field_column, closed, quote)
+        fields.append(value)
+        return Result.Ok(fields)
+
+    public def read_row(mut self) -> Result[list[str] | None, Error]:
+        """Reads the next record, or returns None at the end of the input."""
+        if self.finished:
+            return Result.Ok(None)
+        match own self.record():
+            case Result.Ok(list[str] as row):
+                return Result.Ok(row)
+            case Result.Ok(None):
+                self.finished = true
+                return Result.Ok(None)
+            case Result.Err(error):
+                self.finished = true
+                return Result.Err(error)
+
+    public def read_header(mut self) -> Result[Header, Error]:
+        """Consumes a record of distinct column names."""
+        line = self.line
+        column = self.column
+        match own try self.read_row():
+            case list[str] as names:
+                mut seen = set[str]()
+                for name in names:
+                    if name in seen:
+                        self.finished = true
+                        return Result.Err(Error(kind=ErrorKind.DuplicateHeader(name=name.clone()), line=line, column=column))
+                    seen.add(name.clone())
+                return Result.Ok(Header(names=names))
+            case None:
+                return Result.Err(Error(kind=ErrorKind.MissingHeader, line=line, column=column))
+
+    public def read_dict(mut self, header: Header) -> Result[dict[str, str] | None, Error]:
+        """Reads a row and pairs each value with its header name."""
+        line = self.line
+        column = self.column
+        match own try self.read_row():
+            case list[str] as fields:
+                if fields.len() != header.names.len():
+                    self.finished = true
+                    return Result.Err(Error(kind=ErrorKind.WrongWidth(expected=header.names.len(), actual=fields.len()), line=line, column=column))
+                mut row = dict[str, str]()
+                for index in range(fields.len()):
+                    row[header.names[index].clone()] = fields[index].clone()
+                return Result.Ok(row)
+            case None:
+                return Result.Ok(None)
+
+
+public def reader(file: own fs.File, dialect: Dialect | None = None) -> Result[Reader, Error]:
+    """Takes ownership of a file and reads it from its current position."""
+    settings = try check_dialect(dialect)
+    return Result.Ok(Reader(file=file, dialect=settings, chunk=list[uint8]()))
+
+
+public def parse(text: str, dialect: Dialect | None = None) -> Result[list[list[str]], Error]:
+    """Reads every record from a UTF-8 string."""
+    settings = try check_dialect(dialect)
+    mut source = Reader(file=None, dialect=settings, chunk=text.to_bytes())
+    mut rows = list[list[str]]()
+    while true:
+        match own try source.read_row():
+            case list[str] as row:
+                rows.append(row)
+            case None:
+                return Result.Ok(rows)
+
+
+def format_record(row: list[str], delimiter: str, quote: str) -> Result[str, Error]:
+    if row.is_empty():
+        return Result.Err(Error(kind=ErrorKind.EmptyRecord, line=0, column=0))
+    mut size = row.len() + 1
+    mut fields = list[str]()
+    doubled_quote = quote + quote
+    for value in row:
+        quoted = value.contains(delimiter) or value.contains(quote) or value.contains("\r") or value.contains("\n")
+        size += value.byte_len()
+        if quoted:
+            size += 2 + value.count(quote)
+        if size > max_record_bytes():
+            return Result.Err(Error(kind=ErrorKind.TooLarge, line=0, column=0))
+        if quoted:
+            fields.append(quote + value.replace(quote, doubled_quote) + quote)
+        else:
+            fields.append(value.clone())
+    return Result.Ok(delimiter.join(fields) + "\r\n")
+
+
+public def stringify(rows: list[list[str]], dialect: Dialect | None = None) -> Result[str, Error]:
+    """Writes records to UTF-8 text, with CRLF after each record."""
+    settings = try check_dialect(dialect)
+    delimiter = chr(settings.delimiter as int64)
+    quote = chr(settings.quote as int64)
+    mut records = list[str]()
+    mut size = 0
+    for row in rows:
+        record = try format_record(row, delimiter, quote)
+        size += record.byte_len()
+        if size > max_record_bytes():
+            return Result.Err(Error(kind=ErrorKind.TooLarge, line=0, column=0))
+        records.append(record)
+    return Result.Ok("".join(records))
+
+
+public def write_row(file: mut fs.File, row: list[str], dialect: Dialect | None = None) -> Result[None, Error]:
+    """Writes one complete record to an open file."""
+    settings = try check_dialect(dialect)
+    record = try format_record(row, chr(settings.delimiter as int64), chr(settings.quote as int64))
+    match own file.write_all(record):
+        case Result.Ok(_):
+            return Result.Ok(None)
+        case Result.Err(error):
+            return Result.Err(Error(kind=ErrorKind.Io(error=error), line=0, column=0))

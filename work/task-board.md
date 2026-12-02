@@ -8,6 +8,21 @@ The benchmark runner discovers package source functions and measures them
 in native release builds. The report supports saved baselines and regression
 thresholds. [Work note](2026-12-02-native-benchmarks.md)
 
+## Data Formats
+
+The tools and formats integration branch includes staged YAML, XML and typed
+TOML runtime codecs. Publishing them requires native host entries from the
+compiler and runtime workstream. XML also needs an owned reader handle.
+[Design and verification](2026-12-02-data-formats.md)
+
+## CSV Records
+
+- Scope: UTF-8 reader and writer, custom quoting and delimiters, and streaming
+  header-based dictionary rows over `fs.File`.
+- The CSV smoke test passes on the MIR and native backends on Linux.
+  Hosted checks are pending.
+- [Work note](2026-12-02-csv-records.md)
+
 ## Release 0.18.0-preview (complete)
 
 - Target: John's 2026-11-29 request to release what has landed on

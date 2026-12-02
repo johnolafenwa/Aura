@@ -12580,6 +12580,87 @@ def main() -> int32:
 }
 
 #[test]
+fn csv_streams_records_on_both_backends() {
+    let fixtures = TempDir::new("aura-csv-streams");
+    let mut large = vec![b'"'];
+    large.extend(std::iter::repeat_n(b'x', 16_382));
+    large.extend_from_slice("é\"\"\n\",end\r\nlast,".as_bytes());
+    let fixtures_dir = fixtures.path();
+    let contents: [(&str, &[u8]); 5] = [
+        ("large.csv", &large),
+        ("width.csv", b"one,two\nshort\n"),
+        ("duplicate.csv", b"x,x"),
+        ("empty.csv", b""),
+        ("invalid.csv", b"a,b\nx,\xff"),
+    ];
+    for (name, bytes) in contents {
+        fs::write(fixtures_dir.join(name), bytes).expect("write CSV fixture");
+    }
+
+    for (source, stdout) in [
+        (
+            repo_root().join("examples").join("csv").join("contacts.au"),
+            "Zoë: Called on Monday, will reply\nnext week\n",
+        ),
+        (
+            repo_root()
+                .join("crates")
+                .join("aura-compiler")
+                .join("tests")
+                .join("fixtures")
+                .join("csv")
+                .join("streaming.au"),
+            "chunk boundary preserved\nstream errors have positions\n",
+        ),
+    ] {
+        let interpreted = Command::new(aura_bin())
+            .args(["run", "--backend", "mir"])
+            .arg(&source)
+            .current_dir(fixtures_dir)
+            .output()
+            .expect("run CSV source through MIR");
+        assert!(
+            interpreted.status.success(),
+            "{}: {}{}",
+            source.display(),
+            String::from_utf8_lossy(&interpreted.stdout),
+            String::from_utf8_lossy(&interpreted.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&interpreted.stdout), stdout);
+
+        let binary = fixtures_dir.join(source.file_stem().expect("source has a stem"));
+        let build = Command::new(aura_bin())
+            .args(["build", "--backend", "direct", "-o"])
+            .arg(&binary)
+            .arg(&source)
+            .output()
+            .expect("build native CSV source");
+        assert!(
+            build.status.success(),
+            "{}: {}",
+            source.display(),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let native = generated_binary(&binary)
+            .current_dir(fixtures_dir)
+            .output()
+            .expect("run native CSV source");
+        assert!(
+            native.status.success(),
+            "{}: {}{}",
+            source.display(),
+            String::from_utf8_lossy(&native.stdout),
+            String::from_utf8_lossy(&native.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&native.stdout), stdout);
+    }
+    assert_eq!(
+        fs::read(fixtures_dir.join("contacts.csv")).expect("read CSV written by the example"),
+        "name,note\r\nZoë,\"Called on Monday, will reply\nnext week\"\r\n".as_bytes()
+    );
+}
+
+#[test]
 fn run_and_direct_backends_run_read_lines_example() {
     let expected = "4 lines, 9 words\nthe quick brown fox\n24\n3\ntrue\n";
     let (_adapted, example) = host_example("examples/io/read_lines.au");

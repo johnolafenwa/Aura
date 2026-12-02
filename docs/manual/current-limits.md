@@ -258,6 +258,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Crossing that codec output ceiling, or failing allocation, traps with `AU4005`. The ceiling is independent of the public str and `list` length domains.
 - SHA-256 always returns 32 raw bytes.
 
+### CSV
+
+- CSV reads and writes UTF-8, with a limit of 64 MiB per record. `csv.stringify`
+  also limits the full output to 64 MiB. Streaming over `fs.File` has no
+  separate limit on total file size.
+- CSV delimiters and quote bytes must differ and both must be printable ASCII.
+
 ### Networking
 
 - TLS handshakes have a 10-second hard cap, even when the caller supplies no shorter timeout.
