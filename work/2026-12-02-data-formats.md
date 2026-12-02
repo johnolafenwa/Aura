@@ -34,6 +34,15 @@ two wrapper rows the compiler and runtime workstream needs to add.
 The builtin namespace and the interpreter dispatch can then publish them
 together with a native and interpreter parity fixture.
 
+## Default Runtime Build
+
+The staged codecs compile for runtime unit tests and for Cargo builds with
+`data-formats-preview`. The default runtime archive omits the staged modules
+and the new YAML and XML dependencies. Five compile-fail doctests check that
+the staged codec modules are absent from the default Rust runtime interface.
+Those doctests and all 35 codec unit tests pass. The preview feature builds
+with the workspace lockfile.
+
 ## Verification
 
 The focused TOML test command reached the missing adapter import before the

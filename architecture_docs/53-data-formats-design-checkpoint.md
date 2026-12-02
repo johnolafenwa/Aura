@@ -21,6 +21,10 @@ workstream. Keep such APIs internal until that workstream can add the native
 entries. Modules that use existing operations from Aura source do not need
 new host entries.
 
+The staged Rust codecs are available to runtime unit tests. To build their
+host adapters for integration, pass `--features data-formats-preview` to
+`cargo check -p aura-runtime`. Default release builds omit the staged modules.
+
 ## Design Records
 
 - [CSV Readers And Writers](decisions/0184-streaming-csv-records.md)
