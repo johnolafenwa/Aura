@@ -1,10 +1,12 @@
 # Image Module
 
-The `image` module reads and writes PNG, JPEG, and PPM pictures. A decoded
-picture is an `image.Image`: a width, a height, a channel count, and its
-samples as a `list[uint8]`. The module also crops, resizes, and converts
-pictures, and hands their samples to an [`Array`](/manual/numeric-arrays)
-for numeric work and [tensors](/manual/tensors).
+The `image` module reads PNG, JPEG, PPM, GIF, WebP, and BMP pictures, and
+writes PNG, JPEG, PPM, and BMP pictures. It also decodes animated GIF frames
+with display delays. A decoded picture is an `image.Image`: a width, a height,
+a channel count, and its samples as a `list[uint8]`. The module also crops,
+resizes, and converts pictures, and hands their samples to an
+[`Array`](/manual/numeric-arrays) for numeric work and
+[tensors](/manual/tensors).
 
 ```aura
 import image
@@ -139,6 +141,9 @@ traps with `AU4001`.
 | `image.decode` | `decode(data: list[uint8]) -> Result[Image, image.Error]` | The image in a byte list. |
 | `image.decode_up_to` | `decode_up_to(data: list[uint8], max_pixels: int64) -> Result[Image, image.Error]` | The image, when it has at most `max_pixels` pixels. |
 | `image.info` | `info(data: list[uint8]) -> Result[image.Info, image.Error]` | The format, width, height, and channel count from the header. No pixel is decoded. |
+| `image.decode_gif_frames` | `decode_gif_frames(data: list[uint8]) -> Result[list[image.Frame], image.Error]` | Every composited frame of a GIF with its display delay. |
+| `image.decode_gif_frames_up_to` | `decode_gif_frames_up_to(data: list[uint8], max_pixels: int64, max_frames: int64 = 1024) -> Result[list[image.Frame], image.Error]` | Composited GIF frames within total pixel and frame caps. |
+| `image.read_gif_frames` | `read_gif_frames(file_path: str) -> Result[list[image.Frame], image.Error]` | Every composited frame of a GIF file. |
 
 The format comes from the first bytes of the data, never from a file name.
 `image.Info` has the public fields `format: Format`, `width`, `height`, and
@@ -151,6 +156,9 @@ A decoded image has the channels its file has:
 | PNG | Every colour type and bit depth, interlaced or not. A palette expands to colour. A transparency key becomes an alpha channel. A 16-bit sample keeps its high byte. | `1` to `4` |
 | JPEG | Baseline and progressive files at 8 bits. A CMYK file is converted to red, green, blue. | `1` or `3` |
 | PPM | The Netpbm family, text or binary: PBM (`P1`, `P4`), PGM (`P2`, `P5`), and PPM (`P3`, `P6`). A maximum value other than `255` is scaled to it. | `1` or `3` |
+| GIF | GIF87a and GIF89a files. `decode` and `read` return the first frame composited onto the logical screen canvas. | `4` |
+| WebP | Static lossy (VP8) and lossless (VP8L) files, including extended WebP (`VP8X`) with alpha (`ALPH`). Animated WebP returns `image.Error.Unsupported`. | `3` or `4` |
+| BMP | Uncompressed 1-, 4-, and 8-bit palette files, 24-bit BGR, 32-bit BGRX (`BI_RGB` or `BI_BITFIELDS` without alpha), and 32-bit BGRA (`BI_BITFIELDS` or `BI_ALPHABITFIELDS` with an alpha mask), bottom-up or top-down. | `3` or `4` |
 
 A file's header can claim any size, so a few bytes can ask for gigabytes.
 The module reads the size from the header and refuses a larger image with
@@ -179,27 +187,63 @@ def load_avatar(file_path: str) -> image.Image | None:
 `max_pixels` must be from `1` to `536870911`. A value outside that range
 traps with `AU4001`.
 
+### Animated GIF
+
+```text
+public class Frame:
+    public image: Image
+    public delay_ms: int64
+```
+
+`decode_gif_frames`, `decode_gif_frames_up_to`, and `read_gif_frames` decode
+every frame of a GIF and composite each frame onto the logical screen canvas.
+Compositing applies sub-frame `left` and `top` offsets, palette transparency,
+and GIF89a disposal methods (`Keep`, `Background`, and `Previous`). Each
+`Frame.image` is 4-channel RGBA of the logical screen size, and `delay_ms` is
+the GIF frame delay converted from centiseconds to milliseconds (`delay * 10`).
+
+`decode_gif_frames_up_to` enforces two bounds before decoding each frame:
+
+- **Cumulative pixel budget**: Total decoded pixels across all frames
+  (`width * height * frame_count`) cannot exceed `max_pixels`. Exceeding the
+  budget returns `image.Error.TooLarge(limit_pixels=max_pixels)`.
+- **Frame cap**: The animation cannot have more than `max_frames` frames
+  (default `1024`, maximum `65536`). Exceeding `max_frames` returns
+  `image.Error.Unsupported`.
+
+A `max_pixels` outside `1` to `536870911` or a `max_frames` outside `1` to
+`65536` traps with `AU4001`.
+
+### Formats Example
+
+<<< ../../examples/io/image_formats.au{aura}
+
 ## Writing
 
 | API | Signature | Result |
 | --- | --- | --- |
 | `image.write` | `write(file_path: str, picture: Image) -> Result[None, image.Error]` | Writes the file in the format its extension names. |
 | `image.write_as` | `write_as(file_path: str, picture: Image, format: Format) -> Result[None, image.Error]` | Writes the file in `format`, whatever its name. |
-| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes, at PNG level `6` or JPEG quality `90`. |
+| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes, at PNG level `6`, JPEG quality `90`, PPM, or BMP. |
 | `image.encode_png` | `encode_png(picture: Image, level: int64 = 6) -> Result[list[uint8], image.Error]` | A PNG file. |
 | `image.encode_jpeg` | `encode_jpeg(picture: Image, quality: int64 = 90) -> Result[list[uint8], image.Error]` | A JPEG file. |
 | `image.encode_ppm` | `encode_ppm(picture: Image) -> Result[list[uint8], image.Error]` | A binary PGM file for gray, or a binary PPM file for colour. |
+| `image.encode_bmp` | `encode_bmp(picture: Image) -> Result[list[uint8], image.Error]` | A 24-bit BGR or 32-bit BGRA BMP file. |
 | `image.format_of` | `format_of(file_path: str) -> Format \| None` | The format an extension names. |
 
 `write` replaces a file that exists. Extensions are read in any letter case:
 
-| `Format` | Extensions |
-| --- | --- |
-| `Png` | `png` |
-| `Jpeg` | `jpg`, `jpeg` |
-| `Ppm` | `ppm`, `pgm`, `pnm` |
+| `Format` | Extensions | Writable |
+| --- | --- | --- |
+| `Png` | `png` | Yes |
+| `Jpeg` | `jpg`, `jpeg` | Yes |
+| `Ppm` | `ppm`, `pgm`, `pnm` | Yes |
+| `Bmp` | `bmp` | Yes |
+| `Gif` | `gif` | No |
+| `Webp` | `webp` | No |
 
-A name with any other extension, or none, is `image.Error.Unsupported`.
+A name with an unknown extension, no extension, or a read-only format
+(`Format.Gif` or `Format.Webp`) returns `image.Error.Unsupported`.
 
 **PNG** loses nothing and holds every channel count. `level` runs from `0`
 to `9`: `0` stores the samples uncompressed, `1` is the fastest compression,
@@ -217,6 +261,12 @@ of pixels (4:2:0 sampling). A side longer than 65,535 pixels is
 **PPM** is uncompressed and trivial to parse, which makes it useful for
 tests and for tools that read nothing else. An image with alpha is
 `image.Error.Unsupported`.
+
+**BMP** is uncompressed and preserves exact samples for every channel count.
+One-channel gray and 3-channel RGB write bottom-up 24-bit BGR with a 40-byte
+`BITMAPINFOHEADER`. Two-channel gray-alpha and 4-channel RGBA write bottom-up
+32-bit BGRA with a 108-byte `BITMAPV4HEADER` and explicit `BI_BITFIELDS` RGBA
+masks.
 
 A level outside `0` to `9` or a quality outside `1` to `100` is a
 programming error and traps with `AU4001`.
@@ -316,15 +366,19 @@ links none of it.
 
 - Samples are 8 bits. A 16-bit PNG or PPM is narrowed when it is read, and
   no format is written at 16 bits.
-- GIF, BMP, WebP, TIFF, and AVIF are not provided.
+- GIF encoding, WebP encoding, animated WebP decoding, TIFF, and AVIF are not
+  provided.
+- BMP decoding excludes 16-bit pixels, RLE4/RLE8/JPEG/PNG compression, and
+  OS/2 header formats, returning `image.Error.Unsupported`.
 - An animated PNG gives its first frame.
 - Metadata is neither returned nor written: EXIF, including the orientation
-  a camera records, colour profiles, gamma, and text chunks. A photograph
-  taken with the camera turned appears turned.
+  a camera records, GIF loop counts, colour profiles, gamma, and text chunks.
+  A photograph taken with the camera turned appears turned.
 - JPEG files that use arithmetic coding, lossless mode, or 12-bit samples
   are `image.Error.Unsupported`.
 - Reading and writing work on a whole image in memory. There is no decoding
   by rows or tiles.
 - There are no drawing operations, such as lines, shapes, or text.
 
-Design record: [ADR-0114: The `image` module](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0114-image-module.md).
+Design record: [ADR-0114: The `image` module](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0114-image-module.md)
+and [ADR-0194: GIF, WebP, and BMP support](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0194-image-gif-webp-bmp.md).

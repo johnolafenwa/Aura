@@ -4686,6 +4686,14 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
         params: &[borrowed("values"), borrowed("planes")],
     },
     DynamicHostAbi {
+        name: "image::__aura_decode_gif_frames",
+        params: &[
+            borrowed("data"),
+            borrowed("max_pixels"),
+            borrowed("max_frames"),
+        ],
+    },
+    DynamicHostAbi {
         name: "regex::__aura_is_match",
         params: &[borrowed("pattern"), borrowed("text")],
     },
@@ -21686,6 +21694,7 @@ host_builtin_entries! {
     borrowed "image::__aura_flip" => aura_host_image_flip(|args| direct_image("image::__aura_flip", args));
     borrowed "image::__aura_to_array" => aura_host_image_to_array(|args| direct_image("image::__aura_to_array", args));
     borrowed "image::__aura_from_array" => aura_host_image_from_array(|args| direct_image("image::__aura_from_array", args));
+    borrowed "image::__aura_decode_gif_frames" => aura_host_image_decode_gif_frames(|args| direct_image("image::__aura_decode_gif_frames", args));
     owned "numbers::__aura_big_add_words" => aura_host_numbers_big_add_words(crate::numbers_host::host_big_add_words);
     owned "numbers::__aura_small_pow_mod" => aura_host_numbers_small_pow_mod(crate::numbers_host::host_small_pow_mod);
     owned "numbers::__aura_big_binary" => aura_host_numbers_big_binary(crate::numbers_host::host_big_binary);

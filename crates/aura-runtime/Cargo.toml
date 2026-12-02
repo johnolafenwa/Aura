@@ -42,6 +42,8 @@ libm = { version = "0.2", default-features = false }
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-always"] }
 memmap2 = "0.9"
 notify = "8"
+gif = { version = "0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+image-webp = "0.2.5"
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.1"

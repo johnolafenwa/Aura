@@ -1,0 +1,5 @@
+error[AU2002]: argument type mismatch for function `decode_gif_frames`: expected `list[uint8]`, found `str`
+ --> crates/aura-compiler/tests/fixtures/check-fail/image_decode_gif_frames_rejects_str.au:5:36
+  |
+5 |     return image.decode_gif_frames("anim.gif")
+  |                                    ^
