@@ -2763,8 +2763,39 @@ unsafe fn release_untracked_value(value: *mut OpaqueValue) {
     };
     if release_ref_count(&opaque.ref_count).unwrap_or_else(|message| runtime_error(message)) {
         // SAFETY: the count reached zero, so this was the last reference.
-        unsafe { free_direct_value(value) };
+        unsafe {
+            if !free_unowned_str_box(value) {
+                free_direct_value(value);
+            }
+        }
     }
+}
+
+/// [`free_unlinked_str_box`] of a box whose last reference was just
+/// dropped, when it is confined and no ledger links it, as a field's or an
+/// element's box is: the text and the block are all there is to free.
+/// Returns whether it freed the box; any other box is left to
+/// [`free_direct_value`].
+///
+/// # Safety
+///
+/// The caller dropped the last reference to `value`.
+#[inline(always)]
+unsafe fn free_unowned_str_box(value: *mut OpaqueValue) -> bool {
+    // SAFETY: the caller's contract.
+    let header = unsafe { &*value };
+    // The kind is tested first, so a box of any other value leaves after
+    // one test. No other reference is left to change the cell.
+    // SAFETY: as above.
+    if !matches!(unsafe { &*header.value.get() }, Value::String(_)) {
+        return false;
+    }
+    if !header.shared_lock.load(Ordering::Acquire).is_null() || !header.owner.get().is_null() {
+        return false;
+    }
+    // SAFETY: the box is confined, no ledger links it, and its last
+    // reference is gone.
+    unsafe { free_unlinked_str_box(value) }
 }
 
 /// Frees a value whose count reached zero.
@@ -9563,14 +9594,68 @@ pub extern "C-unwind" fn aura_direct_string_affix_literal(
     part_len: usize,
     kind: i64,
 ) -> i64 {
+    // SAFETY: generated code passes a live box and a literal's bytes.
+    if let Some(holds) = unsafe { confined_str_affix(value, part_ptr, part_len, kind) } {
+        return i64::from(holds);
+    }
     task_runtime_boundary(|| {
         let part = literal_str(part_ptr, part_len);
-        i64::from(string_affix(value, part, |text, part| match kind {
-            1 => text.starts_with(part),
-            2 => text.ends_with(part),
-            _ => text.contains(part),
+        i64::from(string_affix(value, part, |text, part| {
+            affix_holds(text, part, kind)
         }))
     })
+}
+
+/// Whether `text` contains `part`, starts with it (`kind` 1), or ends with
+/// it (`kind` 2).
+#[inline(always)]
+fn affix_holds(text: &str, part: &str, kind: i64) -> bool {
+    match kind {
+        1 => text.starts_with(part),
+        2 => text.ends_with(part),
+        _ => text.contains(part),
+    }
+}
+
+/// [`aura_direct_string_affix_literal`] of a confined `str` box and a
+/// UTF-8 literal, outside the runtime boundary: the test only reads the
+/// text, so nothing can fail. `None` for any other box or literal, which
+/// the general path reads or reports.
+///
+/// # Safety
+///
+/// `value` is null or a live box, and `part_ptr` addresses `part_len`
+/// bytes, as for [`aura_direct_string_affix_literal`].
+#[inline(always)]
+unsafe fn confined_str_affix(
+    value: *mut OpaqueValue,
+    part_ptr: *const u8,
+    part_len: usize,
+    kind: i64,
+) -> Option<bool> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { value.as_ref() }?;
+    // What `with_value`'s access checks: no lock to take, and no elements
+    // generated code appended for the access to take in.
+    if header.shared_lock().is_some() || header.list_capacity.load(Ordering::Relaxed) != 0 {
+        return None;
+    }
+    // SAFETY: a confined value is read only on this thread, and no access
+    // to it is in progress while generated code calls the runtime.
+    let Value::String(text) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    // SAFETY: the caller's contract.
+    let bytes = unsafe { slice::from_raw_parts(part_ptr, part_len) };
+    // A literal is nearly always ASCII, which is UTF-8 without the general
+    // check, as `literal_str` reads it.
+    let part = if bytes.is_ascii() {
+        // SAFETY: ASCII is UTF-8.
+        unsafe { str::from_utf8_unchecked(bytes) }
+    } else {
+        str::from_utf8(bytes).ok()?
+    };
+    Some(affix_holds(text, part, kind))
 }
 
 /// `str.strip_prefix` (`kind` 1) or `str.strip_suffix` with a literal
@@ -16395,12 +16480,65 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_int64_word(
     key: i64,
     out: *mut i64,
 ) -> i64 {
+    // SAFETY: the caller's contract.
+    if let Some((found, word)) = unsafe { confined_indexed_map_word_of_i64(map, key) } {
+        // SAFETY: the caller's contract.
+        unsafe { out.write(word) };
+        return found;
+    }
+    // SAFETY: the caller's contract.
+    unsafe { map_get_int64_word_in_boundary(map, key, out) }
+}
+
+/// [`aura_direct_map_get_int64_word`] for every dict the confined read
+/// leaves alone, inside the runtime boundary. It is kept out of line so the
+/// confined read, which runs nearly always, saves and restores only the
+/// registers it needs itself.
+///
+/// # Safety
+///
+/// As for [`aura_direct_map_get_int64_word`].
+#[cold]
+#[inline(never)]
+unsafe fn map_get_int64_word_in_boundary(map: *mut OpaqueValue, key: i64, out: *mut i64) -> i64 {
     task_runtime_boundary(|| {
         // SAFETY: the caller's contract.
         with_map(map, |map| unsafe {
             map_lookup_word(map.entries.value_of_i64(key), out)
         })
     })
+}
+
+/// The two words of [`map_lookup_word`] for a lookup in a confined `dict`
+/// whose entries are indexed, when the key is missing or its value is an
+/// `int64`, or `None` for every other case, which takes the general path.
+/// Nothing here can fail, take a lock, or drop a value, so it needs no
+/// runtime boundary: the box is checked for null and for a lock as
+/// [`with_unlisted_value`] checks them, and the lookup only reads.
+///
+/// # Safety
+///
+/// `map` is null or a live box.
+#[inline(always)]
+unsafe fn confined_indexed_map_word_of_i64(map: *mut OpaqueValue, key: i64) -> Option<(i64, i64)> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { map.as_ref() }?;
+    if header.shared_lock().is_some() {
+        return None;
+    }
+    // SAFETY: a confined value is read only on this thread, and no access
+    // to it is in progress while generated code calls the runtime.
+    let Value::Map(map) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    match map.entries.indexed_value_of_i64(key)? {
+        None => Some((0, 0)),
+        Some(Value::Int(integer)) => integer
+            .as_i128()
+            .and_then(|wide| i64::try_from(wide).ok())
+            .map(|word| (1, word)),
+        Some(_) => None,
+    }
 }
 
 /// Turns an owned `Lookup` into the found value's own box, or null for
