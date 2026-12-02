@@ -260,6 +260,17 @@ limit with `--timeout-ms` for slow integration tests that talk to real files or
 processes, rather than splitting them up to fit. Delete `tests/slow_test.au`
 now; we don't want a test that can never pass.
 
+## Finding untested paths
+
+Run `aura test --coverage` to find lines and branch outcomes the suite never
+executes. Open `target/aura-coverage/index.html` and expand a file to see
+where the tests went. If a condition has only one covered outcome, look for
+an input that makes it take the other path. Coverage tells you what ran, so
+you still need an assertion to check what it did.
+
+The [coverage options](/manual/cli-and-tooling#test-coverage) also let you
+save an LCOV tracefile for other tools.
+
 ## Mistakes in a test's shape
 
 The runner is strict about what counts as a test, and tells you when a function

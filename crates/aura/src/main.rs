@@ -1,5 +1,6 @@
 mod build_options;
 mod freestanding_args;
+mod test_coverage;
 
 use std::fs;
 use std::io::Write;
@@ -998,6 +999,7 @@ fn handle_test_command(args: Vec<String>) {
     let mut filter = None;
     let mut format = TestReportFormat::Human;
     let mut verify = false;
+    let mut coverage_options = test_coverage::Options::default();
     let mut inputs = Vec::new();
     let mut args = args.into_iter();
     while let Some(argument) = args.next() {
@@ -1036,12 +1038,24 @@ fn handle_test_command(args: Vec<String>) {
             format = TestReportFormat::Json;
         } else if argument == "--verify" {
             verify = true;
-        } else if argument.starts_with('-') {
-            eprintln!("unknown aura test option `{argument}`");
-            process::exit(2);
         } else {
-            inputs.push(PathBuf::from(argument));
+            match coverage_options.consume(&argument, &mut args) {
+                Ok(true) => {}
+                Ok(false) if !argument.starts_with('-') => inputs.push(PathBuf::from(argument)),
+                Ok(false) => {
+                    eprintln!("unknown aura test option `{argument}`");
+                    process::exit(2);
+                }
+                Err(error) => {
+                    eprintln!("aura test: error[AU2112]: {error}");
+                    process::exit(2);
+                }
+            }
         }
+    }
+    if let Err(error) = coverage_options.validate() {
+        eprintln!("aura test: error[AU2112]: {error}");
+        process::exit(2);
     }
     // `--verify` proves the package's checks first. A failed check fails
     // the run before any test starts.
@@ -1081,6 +1095,9 @@ fn handle_test_command(args: Vec<String>) {
 
     let mut records = Vec::new();
     let mut discovery_outputs = Vec::new();
+    let mut coverage = coverage_options
+        .enabled
+        .then(aura_compiler::mir_coverage::Coverage::default);
     for path in paths {
         let source = fs::read_to_string(&path).unwrap_or_else(|error| {
             eprintln!("failed to read `{}`: {error}", path.display());
@@ -1088,7 +1105,11 @@ fn handle_test_command(args: Vec<String>) {
         });
         let rendered = normalized_test_display_path(&path);
 
-        let checked = match lower_path_to_checked_mir(&path) {
+        let lowered = match &mut coverage {
+            Some(coverage) => coverage.lower_test_file(&path),
+            None => lower_path_to_checked_mir(&path),
+        };
+        let checked = match lowered {
             Ok(module) => module,
             Err(error) => {
                 records.push(TestRecord::failed_diagnostic(
@@ -1168,6 +1189,10 @@ fn handle_test_command(args: Vec<String>) {
         .filter(|record| record.failure.is_none())
         .count();
     let failed = records.len() - passed;
+    let coverage = coverage.map(|coverage| coverage.report());
+    let coverage_error = coverage
+        .as_ref()
+        .and_then(|files| coverage_options.write_reports(files).err());
     match format {
         TestReportFormat::Human => {
             for output in &discovery_outputs {
@@ -1177,6 +1202,9 @@ fn handle_test_command(args: Vec<String>) {
                 record.write_human();
             }
             write_stdout(&format!("{passed} passed; {failed} failed\n"));
+            if let Some(files) = &coverage {
+                write_stdout(&test_coverage::human_summary(files));
+            }
         }
         TestReportFormat::Json => {
             let tests = records.iter().map(TestRecord::json).collect::<Vec<_>>();
@@ -1192,6 +1220,9 @@ fn handle_test_command(args: Vec<String>) {
             if let Some(totals) = &verification {
                 report["verification"] = verify_totals_json(totals);
             }
+            if let Some(files) = &coverage {
+                report["coverage"] = test_coverage::json_summary(files);
+            }
             if !discovery_outputs.is_empty() {
                 report["discovery"] = JsonValue::Array(
                     discovery_outputs
@@ -1203,7 +1234,10 @@ fn handle_test_command(args: Vec<String>) {
             write_stdout(&format!("{report}\n"));
         }
     }
-    if failed > 0 {
+    if let Some(error) = &coverage_error {
+        eprintln!("aura test: error[AU4041]: failed to write coverage report: {error}");
+    }
+    if failed > 0 || coverage_error.is_some() {
         process::exit(1);
     }
 }
@@ -6423,7 +6457,7 @@ fn usage_text() -> &'static str {
        or: aura new <project-path>\n\
        or: aura fmt [--check] [path ...]\n\
        or: aura doc [--out <dir>] [--json] [path ...]\n\
-       or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [path ...]\n\
+       or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [--coverage [--coverage-lcov <path>] [--coverage-html <dir>]] [path ...]\n\
        or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--must-verify <function>] [--cross-check] [--cross-solver <path>] [--no-cache] [--format human|json] [path ...]\n\
        or: aura deps update [--offline] [package]\n\
        or: aura upgrade\n\

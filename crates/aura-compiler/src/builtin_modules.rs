@@ -3694,6 +3694,8 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
             (metadata.qualified_name.clone(), metadata)
         })
         .collect::<BTreeMap<_, _>>();
+    let coverage = crate::mir_coverage::host_metadata();
+    metadata.insert(coverage.qualified_name.clone(), coverage);
     for associated in [
         HostBuiltinMetadata {
             qualified_name: "str.to_bytes".to_string(),

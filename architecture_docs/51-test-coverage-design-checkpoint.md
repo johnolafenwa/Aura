@@ -9,9 +9,10 @@ Both output options require `--coverage`. JSON runs put the file totals in
 
 The optional MIR pass uses statement locations already emitted for debug builds.
 It adds line counters and splits control-flow edges to count their executions.
-An outcome without a source location is omitted. A decision split into several
-blocks can have several outcomes on its statement line. Statically
-single-outcome decisions do not add branches. The runtime tracks hits in the
+If a decision's block has no statement marker, it inherits the nearest marker
+on every entry path. A decision split into several blocks can have several
+outcomes on its statement line. Outcomes with no marker and statically
+single-outcome decisions are omitted. The runtime tracks hits in the
 collecting process, independently of Aura program output and user metrics.
 
 Count the root package's loaded source and test modules, or the input file and

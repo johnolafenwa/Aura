@@ -66,7 +66,8 @@ fn coverage_tracks_package_lines_and_taken_edges_without_consuming_stdout() {
         .unwrap();
     assert!(
         output.status.success(),
-        "{}",
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -121,7 +122,8 @@ fn coverage_reports_failed_cases_and_validates_options_and_paths() {
         .output()
         .unwrap();
     assert_eq!(failed.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("reported failure"));
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("reported failure"), "{stderr}");
     assert!(String::from_utf8_lossy(&failed.stdout).contains("script.au: lines 1/1"));
     assert!(temp.0.join("report").join("index.html").is_file());
     fs::write(temp.0.join("script.au"), "assert true\r\n").unwrap();
@@ -153,4 +155,77 @@ fn coverage_reports_failed_cases_and_validates_options_and_paths() {
     let report: serde_json::Value = serde_json::from_slice(&plain.stdout).unwrap();
     assert!(report.get("coverage").is_none());
     assert!(!temp.0.join("target").exists());
+}
+
+#[test]
+fn coverage_counts_task_workers_but_excludes_external_modules() {
+    let temp = TempDir::new("coverage-workers");
+    let package = temp.0.join("app");
+    fs::create_dir(&package).unwrap();
+    install_example(&package);
+    let dependency = temp.0.join("coverage_dep");
+    let dependency_source = dependency.join("src");
+    fs::create_dir_all(&dependency_source).unwrap();
+    fs::write(
+        dependency.join("Aura.toml"),
+        "[package]\nname = 'coverage_dep'\nversion = '0.1.0'\nedition = '2026'\n",
+    )
+    .unwrap();
+    fs::write(
+        dependency_source.join("answers.au"),
+        "public def answer() -> int32:\n    return 5\n",
+    )
+    .unwrap();
+    let manifest = package.join("Aura.toml");
+    let template = fs::read_to_string(&manifest).unwrap();
+    let path = Path::new("..")
+        .join("coverage_dep")
+        .to_string_lossy()
+        .into_owned();
+    fs::write(
+        &manifest,
+        format!("{template}\n[dependencies]\ncoverage_dep = {{ path = '{path}' }}\n"),
+    )
+    .unwrap();
+    let task_file = package.join("tests").join("task.au");
+    fs::write(
+        &task_file,
+        "\
+import coverage_dep.answers
+
+def worker() -> int32:
+    return coverage_dep.answers.answer()
+
+def test_worker():
+    with TaskGroup() as group:
+        task = group.start(worker)
+        assert task.result_or(-1, timeout=2s) == 5
+",
+    )
+    .unwrap();
+    let run = aura_at(&package)
+        .args([
+            "test",
+            "--coverage",
+            "--coverage-lcov",
+            "trace.info",
+            "--format",
+            "json",
+        ])
+        .arg(&task_file)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let files = report["coverage"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0]["file"], "tests/task.au");
+    let lcov = fs::read_to_string(package.join("trace.info")).unwrap();
+    assert!(lcov.lines().any(|line| line == "DA:4,1"), "{lcov}");
+    assert!(!lcov.contains("answers.au"), "{lcov}");
 }

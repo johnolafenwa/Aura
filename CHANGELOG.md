@@ -7,6 +7,9 @@ in this file.
 
 ## Unreleased
 
+- `aura test --coverage` reports line and branch hits by file. It writes an
+  HTML report and can also export an LCOV tracefile.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.
