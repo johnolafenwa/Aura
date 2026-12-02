@@ -1,0 +1,19 @@
+def topological_order(edges: list[int64], n: int64) -> list[int64]:
+    mut out: list[int64] = []
+    for i in range(n):
+        mut next_node = -1
+        for v in range(n):
+            if v in out:
+                continue
+            mut ready = true
+            for u in range(n):
+                if u not in out and edges[u * n + v] == 1:
+                    ready = false
+                    break
+            if ready:
+                next_node = v
+                break
+        if next_node < 0:
+            return []
+        out.append(next_node)
+    return out

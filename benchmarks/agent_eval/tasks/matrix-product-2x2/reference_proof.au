@@ -1,0 +1,14 @@
+def matrix_product(left: list[int64], right: list[int64]) -> list[int64]:
+    requires len(left) == 4 and len(right) == 4
+    requires forall(x in left, -1000 <= x and x <= 1000)
+    requires forall(x in right, -1000 <= x and x <= 1000)
+    ensures len(result) == 4
+    ensures result[0] == left[0] * right[0] + left[1] * right[2]
+    ensures result[1] == left[0] * right[1] + left[1] * right[3]
+    ensures result[2] == left[2] * right[0] + left[3] * right[2]
+    ensures result[3] == left[2] * right[1] + left[3] * right[3]
+    row0col0 = left[0] * right[0] + left[1] * right[2]
+    row0col1 = left[0] * right[1] + left[1] * right[3]
+    row1col0 = left[2] * right[0] + left[3] * right[2]
+    row1col1 = left[2] * right[1] + left[3] * right[3]
+    return [row0col0, row0col1, row1col0, row1col1]

@@ -1,0 +1,27 @@
+def topological_order(edges: list[int64], n: int64) -> list[int64]:
+    requires 0 <= n and n <= 6
+    requires len(edges) == n * n
+    requires forall(edge in edges, edge == 0 or edge == 1)
+    ensures len(result) == 0 or len(result) == n
+    ensures forall(v in result, 0 <= v and v < n)
+    mut out: list[int64] = []
+    for i in range(n):
+        invariant len(out) == i
+        invariant forall(v in out, 0 <= v and v < n)
+        mut next_node = -1
+        for v in range(n):
+            invariant -1 <= next_node and next_node < n
+            if v in out:
+                continue
+            mut ready = true
+            for u in range(n):
+                if u not in out and edges[u * n + v] == 1:
+                    ready = false
+                    break
+            if ready:
+                next_node = v
+                break
+        if next_node < 0:
+            return []
+        out.append(next_node)
+    return out

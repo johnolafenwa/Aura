@@ -1,0 +1,13 @@
+def top_k(values: list[int64], k: int64) -> list[int64]:
+    requires len(values) <= 64
+    ensures len(result) == min(len(values), max(0, k))
+    ensures forall(i in range(1, len(result)), result[i - 1] >= result[i])
+    count = min(len(values), max(0, k))
+    ordered = sorted(values)
+    mut out: list[int64] = []
+    for i in range(count):
+        invariant len(out) == i
+        invariant len(ordered) == len(values)
+        invariant forall(j in range(i), out[j] == ordered[len(ordered) - 1 - j])
+        out.append(ordered[len(ordered) - 1 - i])
+    return out
