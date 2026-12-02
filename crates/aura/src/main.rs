@@ -1,3 +1,4 @@
+mod bench_command;
 mod build_options;
 mod freestanding_args;
 
@@ -59,7 +60,10 @@ fn main() {
         print_command_usage_and_exit(&command);
     }
     let mut config = aura_compiler::current_build_config();
-    let mut args = if matches!(command.as_str(), "build" | "run" | "check" | "test") {
+    let mut args = if matches!(
+        command.as_str(),
+        "build" | "run" | "check" | "test" | "bench"
+    ) {
         build_options::take_cfg(rest.clone(), &mut config)
             .unwrap_or_else(|error| {
                 let (format, _) = parse_diagnostic_format(rest);
@@ -80,6 +84,7 @@ fn main() {
         "fmt" => handle_fmt_command(args.collect()),
         "doc" => handle_doc_command(args.collect()),
         "test" => handle_test_command(args.collect()),
+        "bench" => process::exit(bench_command::run(args.collect())),
         "verify" => handle_verify_command(args.collect()),
         "deps" => {
             let remaining = args.collect::<Vec<_>>();
@@ -6424,6 +6429,7 @@ fn usage_text() -> &'static str {
        or: aura fmt [--check] [path ...]\n\
        or: aura doc [--out <dir>] [--json] [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [path ...]\n\
+       or: aura bench [--cfg name[=value]] [-k <substring>] [--json] [--save <name>] [--compare <name>] [--fail-threshold <percent>] [path ...]\n\
        or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--must-verify <function>] [--cross-check] [--cross-solver <path>] [--no-cache] [--format human|json] [path ...]\n\
        or: aura deps update [--offline] [package]\n\
        or: aura upgrade\n\

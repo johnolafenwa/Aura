@@ -405,6 +405,16 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "hardware operation unavailable on this target",
     },
     DiagnosticCodeInfo {
+        code: "AU2110",
+        band: "names/types",
+        title: "invalid benchmark function signature",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2111",
+        band: "names/types",
+        title: "benchmark source has an application entry",
+    },
+    DiagnosticCodeInfo {
         code: "AU2999",
         band: "names/types",
         title: "general compile-time rejection",
