@@ -130,6 +130,9 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
 
+#[path = "native_codegen_nonnegative.rs"]
+mod nonnegative;
+
 #[path = "native_codegen_typed_memory.rs"]
 mod typed_memory;
 
@@ -3661,6 +3664,9 @@ impl<'a> NativeCodegen<'a> {
             shaped_locals,
             reusable_array_temporaries: reusable_array_temporaries(function),
             array_binary_reuse: 0,
+            nonnegative_locals: nonnegative::nonnegative_locals(function),
+            nonnegative_dividend: false,
+            nonnegative_divisor: false,
             shaped_boxes: HashSet::new(),
             checked_variant: None,
             variant_read_place: None,
@@ -5545,6 +5551,14 @@ struct FunctionCompiler<'a> {
     /// The temporary flags of `aura_direct_array_binary` for the binary
     /// operation being compiled: which operands are such temporaries.
     array_binary_reuse: i64,
+    /// The locals that never hold a negative value (see
+    /// `nonnegative::nonnegative_locals`).
+    nonnegative_locals: HashSet<String>,
+    /// Whether the dividend of the floor division or remainder being
+    /// compiled is such a local.
+    nonnegative_dividend: bool,
+    /// Whether its divisor is such a local or a literal too.
+    nonnegative_divisor: bool,
     /// The boxes the instruction being compiled read that carry the tag of
     /// their static type: from a shaped local, a call whose callee tags
     /// what it returns, or a variant that keeps its payloads in place.
@@ -9011,10 +9025,23 @@ impl<'a> FunctionCompiler<'a> {
                 };
                 self.array_binary_reuse =
                     i64::from(reusable(left)) << 1 | i64::from(reusable(right)) << 2;
+                self.nonnegative_dividend = matches!(op, BinaryOp::Mod | BinaryOp::FloorDiv)
+                    && matches!(left, Operand::Place(place) | Operand::MovePlace(place)
+                        if self.nonnegative_locals.contains(place));
+                self.nonnegative_divisor = self.nonnegative_dividend
+                    && match right {
+                        Operand::Int(value) => i64::try_from(*value).is_ok(),
+                        Operand::Place(place) | Operand::MovePlace(place) => {
+                            self.nonnegative_locals.contains(place)
+                        }
+                        _ => false,
+                    };
                 let left = self.load_operand_with_integer_hint(left, left_integer_hint)?;
                 let right = self.load_operand_with_integer_hint(right, right_integer_hint)?;
                 let result = self.compile_binary(*op, left, right, Some(*span), *trap);
                 self.array_binary_reuse = 0;
+                self.nonnegative_dividend = false;
+                self.nonnegative_divisor = false;
                 result
             }
             Rvalue::Call {
@@ -11048,6 +11075,16 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn compile_signed_floor_divmod(&mut self, left: Val, right: Val, quotient: bool) -> Val {
+        if self.nonnegative_divisor {
+            // Neither operand is ever negative (see `nonnegative`), and a
+            // zero divisor stopped the program before this: the floor
+            // quotient and remainder are the unsigned ones.
+            return if quotient {
+                self.builder.udiv(left, right)
+            } else {
+                self.builder.urem(left, right)
+            };
+        }
         let truncating_remainder = self.builder.srem(left, right);
         let zero = self.builder.iconst(types::I64, 0);
         let remainder_nonzero = self
@@ -11057,8 +11094,14 @@ impl<'a> FunctionCompiler<'a> {
         // signs differ when its sign is not the divisor's. Tested on the
         // remainder, a positive constant divisor leaves `remainder < 0`,
         // and LLVM knows the floor remainder lies in `0..right`.
-        let signs = self.builder.bxor(truncating_remainder, right);
-        let signs_differ = self.builder.icmp(IntCC::SignedLessThan, signs, zero);
+        let signs_differ = if self.nonnegative_dividend {
+            // `left` is never negative (see `nonnegative`), so neither is
+            // the remainder: only a negative divisor differs from it.
+            self.builder.icmp(IntCC::SignedLessThan, right, zero)
+        } else {
+            let signs = self.builder.bxor(truncating_remainder, right);
+            self.builder.icmp(IntCC::SignedLessThan, signs, zero)
+        };
         let adjust = self.builder.band(remainder_nonzero, signs_differ);
 
         if quotient {
