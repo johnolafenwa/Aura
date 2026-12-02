@@ -15499,15 +15499,15 @@ This prints `wrapping` once, then `10006`.
 
 ### The Decorated Binding
 
-The decorated name is a module constant. Its type is `Callable[def(...) -> R]`, built from the function's parameter names, modes, keyword-only boundary, and result type. [Owned Callable Storage](/manual/closures#owned-callable-storage) describes the type. The constant is Shared, so any access can call it. It is not Copy.
+The decorated name is a function with the declared signature and contract. Its body calls what the decorators returned, a private module constant of type `Callable[def(...) -> R]`, built from the function's parameter names, modes, keyword-only boundary, and result type. [Owned Callable Storage](/manual/closures#owned-callable-storage) describes the type. The function's `requires` is checked before the decorators run and its `ensures` after they return, so a caller can rely on the contract whatever the decorators do. `aura verify` gives the name the status `trusted`, since it cannot see through the decorators, and verifies the body on its own.
 
 A decorator is any expression whose value can be called with that callable and returns the same type. A function name, a call such as `@tag("outer")`, and a module member such as `@tools.traced` all qualify. The usual decorator takes `f: own Callable[...]`, so its returned lambda can capture `f` with `[own f]`.
 
 A decorator whose parameter or result does not match reports `AU2002`. The message names the type the decorator must take and return.
 
-The body of a decorated function calls the decorated binding when it names itself. In the example, `fact(n - 1)` runs through `traced`, so each level adds 1000.
+The body of a decorated function calls the decorated function when it names itself. In the example, `fact(n - 1)` runs through `traced`, so each level adds 1000.
 
-Other modules see only the decorated binding. `from tools import fact` and `tools.fact(3)` both call it.
+Other modules see only the decorated function. `from tools import fact` and `tools.fact(3)` both call it.
 
 ### Order
 
@@ -15535,7 +15535,7 @@ print(run(1))
 
 This prints `evaluate outer`, `evaluate inner`, `apply inner`, `apply outer`, then `1`.
 
-The decorated constant initializes in declaration order with the module's other constants. A decorator expression that reads the decorated name reports `AU2001`, because the binding is not initialized yet. A trap inside a decorator stops module initialization, and no later decorator runs. An importing module never runs the decorators again.
+The constant that holds what the decorators returned initializes in declaration order with the module's other constants. A decorator expression that reads the decorated name reports `AU2001`, because that constant is not initialized yet. A trap inside a decorator stops module initialization, and no later decorator runs. An importing module never runs the decorators again.
 
 ### Generic Decorators
 
@@ -31482,10 +31482,13 @@ Of closures, these are not modeled:
   it returns
 - a closure with state of its own called in a loop, and a closure that
   captured a view a function returned
-- a decorated function. The decorated name is the function value the
-  decorator returned, so a call of it proves no `requires` and assumes no
-  `ensures`, even through a decorator that returns its argument. The
-  body is still verified against its own contract
+- what the decorators of a decorated function do. The decorated name
+  keeps the function's contract: a call of it proves the `requires` and
+  assumes the `ensures`, and a run checks both around whatever the
+  decorators do. The name itself is `trusted`, the body is reported as
+  `name (body)` and verified against the same contract, and the call the
+  decorators make into the body is reported as `name (decorators)`, whose
+  `requires` stays a run-time check (`AU5104`)
 
 A loop that builds a list proves what it builds with a quantified
 invariant:
@@ -31589,7 +31592,7 @@ relies on it.
 | `&` between two unknown values, and any bit operation on `int128` or `uint128` | Its sign and bounds only. `&` with a literal, and `\|`, `^`, `~`, `<<`, `>>` on other widths are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |
 | Lambdas and local `def` functions that escape, or are called in a loop while they keep state | Each body is verified with its captured values unknown, and a caller learns nothing about the result. One called where it is made is followed into its body with the values it captured. A local `def` cannot have a contract. A [callable alias](/manual/contracts#callable-contracts) can. |
-| Decorated functions | A caller learns nothing from the contract, and its `requires` is reported as `AU5104`. |
+| Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104`. |
 | Generator functions | Yielded values have no contract. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
 | `sync` values, `Queue` items, atomics, and `mem` reads | Unknown each time they are read, since another task or a device may change them. Inside a held lock, the guarded value keeps what is known about it. |
@@ -54794,12 +54797,13 @@ A decorator in Aura transforms one function and nothing else. When we need a
 table of tools later, we'll write it out explicitly.
 
 A decorated function can still state `requires` and `ensures` clauses, and
-they are checked on every call that reaches it through the wrapper.
-`aura verify` proves the function's body against them as usual. It can't see
-through the wrapper, though. The decorated name is a closure value, so
-callers aren't asked to prove the `requires` and learn nothing from the
-`ensures`, and the verifier reports the `requires` as `AU5104` at the
-decorated function to say that it stays a run-time check.
+they hold for the decorated function as a whole: the `requires` is checked
+before the decorators run and the `ensures` after they return. Callers
+prove the `requires` and rely on the `ensures`, as for any function.
+`aura verify` proves the body against the same clauses, and reports it as
+`name (body)`. It can't see through the decorators, so the decorated name
+itself is `trusted`, and a decorator that changes the result in a way the
+`ensures` forbids stops the run there.
 
 ## Stacking decorators
 
@@ -55214,9 +55218,9 @@ def dispatch(text: str) -> Result[json.Value, str]:
     match own json.decode_text[ToolCall](text):
         case Ok(call):
             if call.tool == "count":
-                return run(count, call.args)
+                return run(Tool[CountArgs, Count](count), call.args)
             if call.tool == "services":
-                return run(services, call.args)
+                return run(Tool[ServicesArgs, Services](services), call.args)
             return Err(f"unknown tool `{call.tool}`")
         case Err(error):
             return Err(f"bad call: {error}")
@@ -55262,12 +55266,14 @@ tool by name and hands it, with the still-undecoded `args`, to `run`.
 
 `run` is generic over the argument type `A` and the result type `R`, and its
 bounds `A: json.Codec` and `R: json.Codec` say that both must have codecs. The
-type arguments are inferred from the tool we pass: `run(count, call.args)`
-fixes `A = CountArgs` and `R = Count`. So `json.decode[A](args)` decodes the
+type arguments come from the tool we pass. A decorated function is a
+function like any other, so passing it where a `Callable` is expected takes
+an explicit `Tool[CountArgs, Count](count)`, which fixes `A = CountArgs` and
+`R = Count`. So `json.decode[A](args)` decodes the
 arguments as exactly the class `count` expects, and
-`json.encode(f(decoded))` encodes whatever the tool returned. `f` is a bare
-parameter, so `run` borrows the decorated binding for the call and leaves it
-in place for the next one.
+`json.encode(f(decoded))` encodes whatever the tool returned. The callable
+holds the decorated `count`, so a call through it still runs `traced` and
+still checks the contract of `count`.
 
 Each successful call prints `call count` or `call services` before its result.
 Those lines come from `traced`, and neither tool contains any tracing code. The

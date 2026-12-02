@@ -26,6 +26,9 @@ in this file.
   path and fix. `--report` lists the ids of open checks.
 - Z3 limits are now counted in resource units (`:rlimit`) with fixed seeds,
   so the same program gets the same report on any machine.
+- A decorated function keeps its `requires` and `ensures`: callers are
+  verified against them, and a run checks them around the decorators, so a
+  decorator that breaks the `ensures` now stops the run with `AU4009`.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 

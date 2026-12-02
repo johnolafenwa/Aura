@@ -201,11 +201,37 @@ pub(super) fn reported_name(name: &str) -> (String, bool) {
             // `<module>::<constant>`: the constant's name says enough.
             Some(constant) => {
                 let name = constant.rsplit("::").next().unwrap_or(constant);
-                (name.to_string(), false)
+                (
+                    decorated_slot_name(name).unwrap_or_else(|| name.to_string()),
+                    false,
+                )
             }
-            None => (public, false),
+            None => match public.split_once(crate::sema::UNDECORATED_PREFIX) {
+                // The body of a decorated function: the function's own
+                // name is the wrapper that keeps its contract.
+                Some((owner, function)) => (format!("{owner}{function} (body)"), false),
+                None => (public, false),
+            },
         },
     }
+}
+
+/// `run (decorators)` for the constant that holds decorated function
+/// `run`: its value is what the decorators return. A method's slot is
+/// keyed `method_<len>_<Class>_<name>` and reads `Class.name (decorators)`.
+fn decorated_slot_name(constant: &str) -> Option<String> {
+    let key = constant.strip_prefix(&format!("{}slot_", crate::sema::DECORATED_PREFIX))?;
+    let name = match key.strip_prefix("method_") {
+        Some(rest) => {
+            let (len, rest) = rest.split_once('_')?;
+            let len: usize = len.parse().ok()?;
+            let class = rest.get(..len)?;
+            let method = rest.get(len + 1..)?;
+            format!("{class}.{method}")
+        }
+        None => key.to_string(),
+    };
+    Some(format!("{name} (decorators)"))
 }
 
 /// Prefix of the MIR function that computes a module constant's value.

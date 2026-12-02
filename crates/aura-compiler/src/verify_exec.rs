@@ -1678,7 +1678,7 @@ impl<'a> Exec<'a> {
                 span,
                 format!(
                     "`requires` of `{}` holds where it is called through a value",
-                    crate::mir::public_function_name(name)
+                    super::workflow::reported_name(name).0
                 ),
                 pc,
                 Goal::Unsupported(

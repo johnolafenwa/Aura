@@ -765,10 +765,13 @@ Of closures, these are not modeled:
   it returns
 - a closure with state of its own called in a loop, and a closure that
   captured a view a function returned
-- a decorated function. The decorated name is the function value the
-  decorator returned, so a call of it proves no `requires` and assumes no
-  `ensures`, even through a decorator that returns its argument. The
-  body is still verified against its own contract
+- what the decorators of a decorated function do. The decorated name
+  keeps the function's contract: a call of it proves the `requires` and
+  assumes the `ensures`, and a run checks both around whatever the
+  decorators do. The name itself is `trusted`, the body is reported as
+  `name (body)` and verified against the same contract, and the call the
+  decorators make into the body is reported as `name (decorators)`, whose
+  `requires` stays a run-time check (`AU5104`)
 
 A loop that builds a list proves what it builds with a quantified
 invariant:
@@ -872,7 +875,7 @@ relies on it.
 | `&` between two unknown values, and any bit operation on `int128` or `uint128` | Its sign and bounds only. `&` with a literal, and `\|`, `^`, `~`, `<<`, `>>` on other widths are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |
 | Lambdas and local `def` functions that escape, or are called in a loop while they keep state | Each body is verified with its captured values unknown, and a caller learns nothing about the result. One called where it is made is followed into its body with the values it captured. A local `def` cannot have a contract. A [callable alias](/manual/contracts#callable-contracts) can. |
-| Decorated functions | A caller learns nothing from the contract, and its `requires` is reported as `AU5104`. |
+| Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104`. |
 | Generator functions | Yielded values have no contract. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
 | `sync` values, `Queue` items, atomics, and `mem` reads | Unknown each time they are read, since another task or a device may change them. Inside a held lock, the guarded value keeps what is known about it. |
