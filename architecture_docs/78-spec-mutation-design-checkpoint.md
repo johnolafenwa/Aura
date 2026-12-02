@@ -60,4 +60,5 @@ remove its current limits:
   writing a package lockfile. It would stop all solver work and return
   `Ok(None)` at the deadline. The existing public API applies its timeout
   to each solver query and can write the lockfile. The CLI uses a child
-  process for each wall-clock limit and a temporary copy for packages.
+  process for each wall-clock limit and an independent package copy per
+  worker so solver runs never share a writable lockfile.

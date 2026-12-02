@@ -122,7 +122,7 @@ fn mutation_preserves_the_workspace_lockfile_context() {
     .unwrap();
     fs::write(
         app.join("src").join("main.au"),
-        "def f() -> int64:\n    ensures result >= 0\n    return 2\n",
+        "def f() -> int64:\n    ensures result >= 0\n    return 2 + 3 + 4 + 5\n",
     )
     .unwrap();
     let output = Command::new(aura_bin())
@@ -132,13 +132,18 @@ fn mutation_preserves_the_workspace_lockfile_context() {
             "--mutate",
             "--operators",
             "off-by-one",
+            "--jobs",
+            "4",
+            "--timeout",
+            "30000",
             "--format",
             "json",
         ])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(report(&output)["summary"]["survived"], 2);
+    let report = report(&output);
+    assert_eq!(report["summary"]["survived"], 8, "{report}");
     assert_eq!(fs::read_to_string(lock).unwrap(), "version = 1\n");
     assert_eq!(fs::read_to_string(member_lock).unwrap(), "version = 999\n");
 }

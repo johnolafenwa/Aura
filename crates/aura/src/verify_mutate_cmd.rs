@@ -113,8 +113,12 @@ impl Options {
 struct Input {
     source: String,
     path: PathBuf,
-    package: Option<PathBuf>,
-    verification_path: PathBuf,
+    package: Option<PackageInput>,
+}
+
+struct PackageInput {
+    snapshot: PathBuf,
+    relative_path: PathBuf,
 }
 
 struct Scratch(PathBuf);
@@ -367,7 +371,31 @@ impl Verifier<'_> {
         command
     }
 
-    fn verify(&self, path: &Path, source: &str, function: &str) -> Result<Outcome, String> {
+    fn verify(
+        &self,
+        copies: &mut BTreeMap<PathBuf, Scratch>,
+        input: &Input,
+        source: &str,
+        function: &str,
+    ) -> Result<Outcome, String> {
+        let verification_path = if let Some(package) = &input.package {
+            // The public verifier can write Aura.lock. Give each worker a
+            // private copy to keep concurrent processes off the same lockfile.
+            use std::collections::btree_map::Entry;
+            let copy = match copies.entry(package.snapshot.clone()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let scratch = Scratch::new(self.scratch).map_err(|error| error.to_string())?;
+                    copy_tree(&package.snapshot, &scratch.0.join("package")).map_err(|error| {
+                        format!("could not copy package for verification: {error}")
+                    })?;
+                    entry.insert(scratch)
+                }
+            };
+            copy.0.join("package").join(&package.relative_path)
+        } else {
+            input.path.clone()
+        };
         let mut command = self.command();
         command.args([
             "verify",
@@ -382,7 +410,7 @@ impl Verifier<'_> {
             &self.timeout.as_millis().to_string(),
             "--stdin",
         ]);
-        command.arg(path);
+        command.arg(verification_path);
         match run_bounded(&mut command, self.scratch, Some(source), self.timeout)
             .map_err(|error| format!("could not run aura verify: {error}"))?
         {
@@ -395,18 +423,15 @@ impl Verifier<'_> {
         let Some(package) = input
             .package
             .as_ref()
-            .filter(|root| root.join("tests").is_dir())
+            .filter(|package| package.snapshot.join("tests").is_dir())
         else {
             return Ok(None);
         };
         let scratch = Scratch::new(self.scratch).map_err(|error| error.to_string())?;
         let copy = scratch.0.join("package");
-        copy_package(package, &copy)?;
-        let path = input
-            .path
-            .strip_prefix(package)
-            .map_err(|error| error.to_string())?;
-        fs::write(copy.join(path), source).map_err(|error| error.to_string())?;
+        copy_tree(&package.snapshot, &copy)
+            .map_err(|error| format!("could not copy package for tests: {error}"))?;
+        fs::write(copy.join(&package.relative_path), source).map_err(|error| error.to_string())?;
         let mut command = self.command();
         command.current_dir(copy).args(["test", "--format", "json"]);
         let tests = run_bounded(&mut command, self.scratch, None, Duration::from_secs(180))
@@ -436,20 +461,21 @@ impl Verifier<'_> {
 fn map_parallel<T: Sync, R: Send>(
     jobs: usize,
     items: &[T],
-    work: impl Fn(&T) -> R + Sync,
+    work: impl Fn(&mut BTreeMap<PathBuf, Scratch>, &T) -> R + Sync,
 ) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let mut rows = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..jobs.min(items.len()))
             .map(|_| {
                 scope.spawn(|| {
+                    let mut copies = BTreeMap::new();
                     let mut results = Vec::new();
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
                         let Some(item) = items.get(index) else {
                             break;
                         };
-                        results.push((index, work(item)));
+                        results.push((index, work(&mut copies, item)));
                     }
                     results
                 })
@@ -500,22 +526,25 @@ fn prepare(
             .skip(1)
             .find(|parent| parent.join("Aura.toml").is_file())
             .map(Path::to_path_buf);
-        let verification_path = if let Some(root) = &package {
-            let copy = if let Some(copy) = copies.get(root) {
+        let package = if let Some(root) = package {
+            let snapshot = if let Some(copy) = copies.get(&root) {
                 copy.clone()
             } else {
                 let copy = scratch.join(format!("package-{}", copies.len()));
-                copy_package(root, &copy)?;
+                copy_package(&root, &copy)?;
                 copies.insert(root.clone(), copy.clone());
                 copy
             };
-            copy.join(
-                absolute
-                    .strip_prefix(root)
-                    .map_err(|error| error.to_string())?,
-            )
+            let relative_path = absolute
+                .strip_prefix(root)
+                .map_err(|error| error.to_string())?
+                .to_path_buf();
+            Some(PackageInput {
+                snapshot,
+                relative_path,
+            })
         } else {
-            absolute.clone()
+            None
         };
         inputs.insert(
             path,
@@ -523,7 +552,6 @@ fn prepare(
                 source,
                 path: absolute,
                 package,
-                verification_path,
             },
         );
         mutants.extend(found);
@@ -548,12 +576,9 @@ fn execute(options: Options) -> Result<i32, String> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let checks = map_parallel(options.jobs, &targets, |(path, function)| {
-        verifier.verify(
-            &inputs[path].verification_path,
-            &inputs[path].source,
-            function,
-        )
+    let checks = map_parallel(options.jobs, &targets, |copies, (path, function)| {
+        let input = &inputs[path];
+        verifier.verify(copies, input, &input.source, function)
     });
     let baseline: BTreeMap<_, _> = targets
         .into_iter()
@@ -569,12 +594,12 @@ fn execute(options: Options) -> Result<i32, String> {
         ));
     }
 
-    let rows = map_parallel(options.jobs, &mutants, |mutant| {
+    let rows = map_parallel(options.jobs, &mutants, |copies, mutant| {
         let original_proved =
             baseline[&(mutant.path.clone(), mutant.function.clone())] == Outcome::Survived;
         let input = &inputs[&mutant.path];
         let source = mutant.apply(&input.source);
-        let mut outcome = verifier.verify(&input.verification_path, &source, &mutant.function)?;
+        let mut outcome = verifier.verify(copies, input, &source, &mutant.function)?;
         if !original_proved && outcome != Outcome::Invalid {
             outcome = Outcome::Undecided;
         }
