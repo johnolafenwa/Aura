@@ -4,12 +4,12 @@ Proposed on 2026-12-02 for the tools and formats integration branch.
 
 | Module | API | Errors and limits |
 | --- | --- | --- |
-| CSV | Read records from an owned `fs.File` or parse text. Write rows with an optional dialect. Read headers once and use them as dictionary keys. | Return a typed error with the record's line and column for malformed quotes, invalid dialects and header mismatches. Preserve I/O errors. Buffer one record and one input chunk. |
+| CSV | Use `csv.reader` with an owned `fs.File`, or use `csv.parse` for text. `Reader.read_header` and `read_dict` pair names and fields. `csv.write_row` and `stringify` accept an optional dialect. | Return a typed error with the record's line and column for malformed quotes, invalid dialects and header mismatches. Preserve I/O errors. Buffer one record and one input chunk. |
 | YAML | Load and dump YAML 1.2 core documents as `json.Value`. Read multi-document streams and pass individual values to `json.decode[T]`. | Return parse or representation errors with a position where available. Bound nesting and alias expansion. Reject mapping keys that cannot be represented as strings. |
 | XML | Pull start, end and text events with attributes and namespaces. Build a tree for simple path queries. Write escaped XML. | Return syntax, I/O and unsupported document type errors. Disallow DTDs and external entity loading. |
 | TOML | Parse and dump recursively typed values. Distinguish offset date-time, local date-time, date and time. Keep the string-map helpers. | Report malformed documents and invalid date values on output. Bound nesting before walking a value for output. |
 
-CSV supports one-character delimiters and quotes. XML tree paths select
+CSV supports distinct printable ASCII delimiter and quote bytes. XML tree paths select
 elements by name. Arbitrary XPath and schema validation are outside this scope.
 YAML custom tags and TOML preservation of comments and input formatting are
 outside this scope.
@@ -23,7 +23,7 @@ new host entries.
 
 ## Design Records
 
-- [CSV Readers And Writers](decisions/0184-csv-readers-and-writers.md)
+- [CSV Readers And Writers](decisions/0184-streaming-csv-records.md)
 - [YAML Documents](decisions/0185-yaml-documents.md)
 - [XML Events And Trees](decisions/0186-xml-events-and-trees.md)
 - [TOML Values](decisions/0187-toml-values.md)

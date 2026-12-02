@@ -68,6 +68,12 @@ executable size.
 | `set_algebra.au` | Set union, intersection, difference, and symmetric difference with `\|`, `&`, `-`, `^` and the named methods, the subset, superset, and disjoint tests, and `update` | `either: ada, grace, linus, margaret`, `both: grace`, `backend only: ada, linus`, `one team: ada, linus, margaret`, `either: ada, grace, linus, margaret`, `false`, `true`, `true`, `5` |
 | `set_basics.au` | `set[T]` literals, shared-borrow iteration, deduplication, and the set method surface | `3`, `true`, `false`, `true`, `true`, `9`, `true`, `true`, `1` |
 
+### `csv/`
+
+| File | Shows | Prints |
+| --- | --- | --- |
+| `contacts.au` | Writes a header and a quoted field to `contacts.csv`, then streams rows as dictionaries | `Zoë: Called on Monday, will reply`, `next week` |
+
 ### `classes/`
 
 | File | Shows | Prints |

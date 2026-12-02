@@ -627,6 +627,11 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `path.file_name` | `file_name(path: str) -> str \| None` |
 | `path.extension` | `extension(path: str) -> str \| None` |
 | `path.is_absolute` | `is_absolute(path: str) -> bool` |
+| `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
+| `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
+| `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
+| `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
+| `csv.Reader` | `read_row`, `read_header`, and `read_dict`. See [CSV Module](/manual/csv). |
 | `json.parse` | `parse(text: str) -> Result[json.Value, json.Error]` |
 | `json.dumps` | `dumps(value: json.Value, indent: int64 \| None = None) -> str` |
 | `json.is_null` | `is_null(value: json.Value) -> bool` |
