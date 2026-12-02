@@ -44,12 +44,20 @@ fn set_cookie_fields_are_never_combined_in_scalar_accessors() {
         r#"import http
 import io
 
-def main() -> Result[None, io.Error]:
+def check_headers() -> Result[None, io.Error]:
     with response = try http.Client(timeout=5s, trust_env=false).get("http://{address}/"):
         print(response.get_all("SeT-CoOkIe").len())
         print(response.header("SET-COOKIE"))
         print(response.headers()["set-cookie"])
     return Result.Ok(None)
+
+def main() -> int32:
+    match check_headers():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1
 "#,
     );
     let output = crate::run_source(&source).expect("the loopback HTTP program");
