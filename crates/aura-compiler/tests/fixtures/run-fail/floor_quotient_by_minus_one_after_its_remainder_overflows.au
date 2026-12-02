@@ -1,0 +1,14 @@
+# The remainder of int64.min by -1 is 0, and the quotient of the same
+# variable operands right after it still reports the overflow.
+def remainder_then_quotient(value: int64, divisor: int64) -> int64:
+    r = value % divisor
+    print(r)
+    return value // divisor
+
+
+def main() -> int32:
+    minimum: int64 = -9223372036854775807 - 1
+    divisors: list[int64] = [7, -7, -1]
+    for divisor in divisors:
+        print(remainder_then_quotient(minimum, divisor))
+    return 0
