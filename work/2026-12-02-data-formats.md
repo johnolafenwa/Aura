@@ -5,6 +5,15 @@
 Add CSV, YAML and XML modules. Extend the existing TOML module to preserve
 the types of values in a document. Follow [checkpoint 53](../architecture_docs/53-data-formats-design-checkpoint.md).
 
+## CSV And YAML
+
+CSV builds on the existing file and text operations. Its reader, writer and
+header dictionary API are available to Aura. [CSV work note](2026-12-02-csv-records.md)
+
+The YAML runtime codec extracts JSON-shaped documents from a bounded YAML
+1.2 core stream. Its Aura API needs four native host entries.
+[YAML work note](2026-12-02-yaml.md)
+
 ## TOML
 
 The runtime adapter reads and writes typed tables, arrays, strings, integers,
