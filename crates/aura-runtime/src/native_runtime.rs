@@ -11439,6 +11439,16 @@ unsafe fn empty_tagged_list<const ROOM: bool>(
         }
         return boxed;
     }
+    let boxed = new_empty_list_box::<ROOM>(tag, room);
+    link_new_box(boxed);
+    boxed
+}
+
+/// A new box of an empty list of the list type `tag` names, with storage
+/// for `room` elements when `ROOM`, written as [`empty_tagged_list`]
+/// describes, which no ledger links yet.
+#[inline(always)]
+fn new_empty_list_box<const ROOM: bool>(tag: &RuntimeTypeTag, room: usize) -> *mut OpaqueValue {
     let Some(element_type) = tag.list_element.clone() else {
         runtime_error(format!("an empty list cannot take the type `{}`", tag.name));
     };
@@ -11481,7 +11491,6 @@ unsafe fn empty_tagged_list<const ROOM: bool>(
             .shape_tag
             .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
     }
-    link_new_box(boxed);
     boxed
 }
 
@@ -20528,7 +20537,10 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed(
 ///
 /// As for [`aura_direct_instance_new_typed`], with `fields` the address of
 /// `count` pairs of a field box slot's offset in the layout's block and a
-/// live box the caller hands over a reference to.
+/// live box the caller hands over a reference to. A pair whose offset has
+/// [`EMPTY_LIST_FIELD`] set instead holds the address of the three words
+/// `aura_direct_vec_empty_tagged` takes, a tag cell and the bytes of a
+/// list type's tag, and its slot takes a new empty list of that type.
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
     cell: *const ClassLayoutCell,
@@ -20547,10 +20559,34 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
             // SAFETY: the caller's contract.
             let (offset, field) = unsafe {
                 (
-                    *fields.add(2 * position) as usize,
+                    *fields.add(2 * position),
                     *fields.add(2 * position + 1) as *mut OpaqueValue,
                 )
             };
+            let (offset, empty_list) = (
+                (offset & !EMPTY_LIST_FIELD) as usize,
+                offset & EMPTY_LIST_FIELD != 0,
+            );
+            if empty_list {
+                debug_assert!(layout.box_offsets().contains(&offset));
+                // SAFETY: the caller's contract: the pair holds the address
+                // of a tag cell and a list type's tag bytes.
+                let list = unsafe {
+                    let spec = field.cast::<u64>().cast_const();
+                    empty_list_field_box(
+                        *spec as *const AtomicPtr<c_void>,
+                        *spec.add(1) as *const u8,
+                        *spec.add(2) as usize,
+                    )
+                };
+                // SAFETY: the offset is a field box slot of the new
+                // instance's block, which holds no box yet.
+                unsafe {
+                    let slot = block.add(offset).cast::<Option<ElementBox>>();
+                    drop(slot.replace(Some(list)));
+                }
+                continue;
+            }
             debug_assert!(layout.box_offsets().contains(&offset));
             if field.is_null() {
                 runtime_error("direct runtime received a null field value");
@@ -20565,6 +20601,44 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
         }
         boxed
     })
+}
+
+/// The bit of a field box slot's offset that marks a pair given to
+/// [`aura_direct_instance_new_typed_boxes`] as an empty list's.
+pub const EMPTY_LIST_FIELD: u64 = 1 << 63;
+
+/// The box a field slot keeps of a new empty list of the list type the tag
+/// in `cell` names: the box `aura_direct_vec_empty_tagged` makes with the
+/// same arguments as `adopt_field_box` takes it over, made here with no
+/// ledger to link and unlink and no spare to look for.
+///
+/// # Safety
+///
+/// `cell` is null or the address of a tag cell, and `type_ptr` and
+/// `type_len` name the bytes of the list type's tag.
+unsafe fn empty_list_field_box(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+) -> ElementBox {
+    // SAFETY: the caller's contract.
+    let Some(cell) = (unsafe { cell.as_ref() }) else {
+        runtime_error("direct runtime received a null type tag cell");
+    };
+    // SAFETY: the caller's contract.
+    let tag = celled_runtime_type_tag(cell, unsafe { slice::from_raw_parts(type_ptr, type_len) });
+    let boxed = new_empty_list_box::<false>(tag, 0);
+    #[cfg(coverage)]
+    DIRECT_VALUE_LIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+    crate::runtime_value::representation_stats::note_opaque_box();
+    #[cfg(all(debug_assertions, not(test)))]
+    // SAFETY: the box is new and nothing else reads it yet.
+    unsafe {
+        (*boxed).owner_thread = LIST_ELEMENT_THREAD;
+    }
+    // SAFETY: the box is new, confined, and its one reference is the
+    // slot's.
+    unsafe { ElementBox::from_raw(boxed) }
 }
 
 /// A new box of an instance of `layout`'s class with every field moved
