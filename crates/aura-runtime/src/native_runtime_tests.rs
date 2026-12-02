@@ -32472,6 +32472,47 @@ fn a_literal_affix_is_stripped_into_a_new_text_or_null() {
 }
 
 #[test]
+fn literal_affix_tests_agree_whether_the_text_is_confined_shared_or_frozen() {
+    let cases = [
+        ("é&b", "&", 0, 1),
+        ("éab", "&", 0, 0),
+        ("é", "\u{a9}", 0, 0),
+        ("a&b", "&b", 0, 1),
+        ("!doctype", "!", 1, 1),
+        ("doctype!", "!", 1, 0),
+        ("name=", "=", 2, 1),
+        ("", "", 0, 1),
+        ("", "x", 0, 0),
+        ("<é>", "é>", 2, 1),
+    ];
+    for (text, part, kind, expected) in cases {
+        let confined = string_value(text);
+        let shared = string_value(text);
+        unsafe { super::share_direct_value(shared) };
+        let frozen = string_value(text);
+        unsafe { super::freeze_direct_value(frozen) };
+        for value in [confined, shared, frozen] {
+            assert_eq!(
+                super::aura_direct_string_affix_literal(value, part.as_ptr(), part.len(), kind),
+                expected,
+                "{text:?} {part:?} {kind}"
+            );
+        }
+        unsafe { release_value(confined) };
+        unsafe { release_value(shared) };
+    }
+    // A literal that is not UTF-8 takes the general path and its error.
+    let word = string_value("word");
+    let address = word as usize;
+    let message = capture_direct_boundary_error_message(move || {
+        let bytes = [0xff_u8];
+        super::aura_direct_string_affix_literal(address as *mut OpaqueValue, bytes.as_ptr(), 1, 0);
+    });
+    assert!(message.contains("invalid UTF-8"), "{message}");
+    unsafe { release_value(word) };
+}
+
+#[test]
 fn literal_affix_tests_and_str_element_copies_read_text_in_place() {
     let word = string_value("hello,");
     for (part, kind, expected) in [

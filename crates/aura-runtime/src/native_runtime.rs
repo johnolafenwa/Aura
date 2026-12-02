@@ -9588,14 +9588,68 @@ pub extern "C-unwind" fn aura_direct_string_affix_literal(
     part_len: usize,
     kind: i64,
 ) -> i64 {
+    // SAFETY: generated code passes a live box and a literal's bytes.
+    if let Some(holds) = unsafe { confined_str_affix(value, part_ptr, part_len, kind) } {
+        return i64::from(holds);
+    }
     task_runtime_boundary(|| {
         let part = literal_str(part_ptr, part_len);
-        i64::from(string_affix(value, part, |text, part| match kind {
-            1 => text.starts_with(part),
-            2 => text.ends_with(part),
-            _ => text.contains(part),
+        i64::from(string_affix(value, part, |text, part| {
+            affix_holds(text, part, kind)
         }))
     })
+}
+
+/// Whether `text` contains `part`, starts with it (`kind` 1), or ends with
+/// it (`kind` 2).
+#[inline(always)]
+fn affix_holds(text: &str, part: &str, kind: i64) -> bool {
+    match kind {
+        1 => text.starts_with(part),
+        2 => text.ends_with(part),
+        _ => text.contains(part),
+    }
+}
+
+/// [`aura_direct_string_affix_literal`] of a confined `str` box and a
+/// UTF-8 literal, outside the runtime boundary: the test only reads the
+/// text, so nothing can fail. `None` for any other box or literal, which
+/// the general path reads or reports.
+///
+/// # Safety
+///
+/// `value` is null or a live box, and `part_ptr` addresses `part_len`
+/// bytes, as for [`aura_direct_string_affix_literal`].
+#[inline(always)]
+unsafe fn confined_str_affix(
+    value: *mut OpaqueValue,
+    part_ptr: *const u8,
+    part_len: usize,
+    kind: i64,
+) -> Option<bool> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { value.as_ref() }?;
+    // What `with_value`'s access checks: no lock to take, and no elements
+    // generated code appended for the access to take in.
+    if header.shared_lock().is_some() || header.list_capacity.load(Ordering::Relaxed) != 0 {
+        return None;
+    }
+    // SAFETY: a confined value is read only on this thread, and no access
+    // to it is in progress while generated code calls the runtime.
+    let Value::String(text) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    // SAFETY: the caller's contract.
+    let bytes = unsafe { slice::from_raw_parts(part_ptr, part_len) };
+    // A literal is nearly always ASCII, which is UTF-8 without the general
+    // check, as `literal_str` reads it.
+    let part = if bytes.is_ascii() {
+        // SAFETY: ASCII is UTF-8.
+        unsafe { str::from_utf8_unchecked(bytes) }
+    } else {
+        str::from_utf8(bytes).ok()?
+    };
+    Some(affix_holds(text, part, kind))
 }
 
 /// `str.strip_prefix` (`kind` 1) or `str.strip_suffix` with a literal
