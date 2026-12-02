@@ -1,2 +1,3 @@
 def sparse_dot_product(left_positions: list[int64], left_values: list[int64], right_positions: list[int64], right_values: list[int64]) -> int64:
-    pass
+    assert false, "implement this function in solution.au"
+    return 0

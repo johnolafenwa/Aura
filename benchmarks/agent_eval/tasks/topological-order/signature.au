@@ -1,2 +1,3 @@
 def topological_order(edges: list[int64], n: int64) -> list[int64]:
-    pass
+    assert false, "implement this function in solution.au"
+    return []

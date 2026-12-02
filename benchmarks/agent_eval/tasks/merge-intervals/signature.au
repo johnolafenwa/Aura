@@ -1,2 +1,3 @@
 def merge_intervals(first_start: int64, first_end: int64, second_start: int64, second_end: int64) -> list[int64]:
-    pass
+    assert false, "implement this function in solution.au"
+    return []

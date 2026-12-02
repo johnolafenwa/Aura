@@ -1,2 +1,3 @@
 def saturating_abs(value: int64) -> int64:
-    pass
+    assert false, "implement this function in solution.au"
+    return 0

@@ -1,2 +1,3 @@
 def binary_search(values: list[int64], needle: int64) -> int64:
-    pass
+    assert false, "implement this function in solution.au"
+    return 0

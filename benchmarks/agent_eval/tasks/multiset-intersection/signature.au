@@ -1,2 +1,3 @@
 def multiset_intersection(left: list[int64], right: list[int64]) -> list[int64]:
-    pass
+    assert false, "implement this function in solution.au"
+    return []

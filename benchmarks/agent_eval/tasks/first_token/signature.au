@@ -1,2 +1,3 @@
 def first_token(text: str) -> str:
-    pass
+    assert false, "implement this function in solution.au"
+    return ""

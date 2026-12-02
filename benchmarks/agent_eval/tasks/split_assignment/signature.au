@@ -1,2 +1,3 @@
 def split_assignment(text: str) -> list[str]:
-    pass
+    assert false, "implement this function in solution.au"
+    return []

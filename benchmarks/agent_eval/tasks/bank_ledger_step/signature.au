@@ -1,2 +1,3 @@
 def bank_ledger_step(balance: int64, overdraft: int64, delta: int64) -> list[int64]:
-    pass
+    assert false, "implement this function in solution.au"
+    return []

@@ -1,2 +1,3 @@
 def unicode_slice(text: str, start: int64, end: int64) -> str:
-    pass
+    assert false, "implement this function in solution.au"
+    return ""

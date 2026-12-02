@@ -1,2 +1,3 @@
 def group_by_sign(values: list[int64]) -> list[list[int64]]:
-    pass
+    assert false, "implement this function in solution.au"
+    return []
