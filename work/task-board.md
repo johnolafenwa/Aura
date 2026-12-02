@@ -4,9 +4,9 @@ Last updated: 2026-11-29
 
 ## Data Formats
 
-The tools and formats integration branch tracks CSV, YAML, XML and typed TOML.
-The TOML runtime codec is staged. Publishing its Aura API requires two entries
-in the compiler and runtime workstream's native host table.
+The tools and formats integration branch includes staged YAML, XML and typed
+TOML runtime codecs. Publishing them requires native host entries from the
+compiler and runtime workstream. XML also needs an owned reader handle.
 [Design and verification](2026-12-02-data-formats.md)
 
 ## CSV Records

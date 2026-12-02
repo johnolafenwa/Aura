@@ -55,6 +55,10 @@ mod toml_values_tests;
 pub mod union_runtime;
 #[cfg(windows)]
 mod windows_process;
+#[doc(hidden)]
+pub mod xml_codec;
+#[doc(hidden)]
+pub mod xml_file;
 mod yaml_codec;
 #[doc(hidden)]
 pub mod yaml_host;

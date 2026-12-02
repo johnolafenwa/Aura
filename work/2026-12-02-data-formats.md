@@ -5,7 +5,7 @@
 Add CSV, YAML and XML modules. Extend the existing TOML module to preserve
 the types of values in a document. Follow [checkpoint 53](../architecture_docs/53-data-formats-design-checkpoint.md).
 
-## CSV And YAML
+## CSV, YAML And XML
 
 CSV builds on the existing file and text operations. Its reader, writer and
 header dictionary API are available to Aura. [CSV work note](2026-12-02-csv-records.md)
@@ -13,6 +13,11 @@ header dictionary API are available to Aura. [CSV work note](2026-12-02-csv-reco
 The YAML runtime codec extracts JSON-shaped documents from a bounded YAML
 1.2 core stream. Its Aura API needs four native host entries.
 [YAML work note](2026-12-02-yaml.md)
+
+The XML runtime codec reads a file in chunks, resolves namespaces, supports
+element paths, and writes escaped text and attributes. Its Aura module requires
+an owned reader handle and four native host entries.
+[XML work note](2026-12-02-xml-codec.md)
 
 ## TOML
 
@@ -36,3 +41,12 @@ implementation. All eight focused TOML tests pass after the change, including
 the legacy string-map contract and a document at the nesting limit.
 `npm run check:format`, `npm run check:audit` and the eight binary size script
 unit tests pass at the TOML staging checkpoint.
+
+Registered CSV passes interpreter and native CLI tests on Linux. The
+language-server suite passes all 189 tests, and the documentation example
+gate passes all 1,230 blocks.
+
+The first full runtime run passed 1,808 tests. Two existing tests failed.
+The file-cache case fails on both the baseline and the data branch because
+the Cloud overlay file system refuses `RWF_NOWAIT`. The blocking I/O timeout
+case passed three alternating retries on each build.

@@ -6,7 +6,7 @@ Proposed on 2026-12-02 for the tools and formats integration branch.
 | --- | --- | --- |
 | CSV | Use `csv.reader` with an owned `fs.File`, or use `csv.parse` for text. `Reader.read_header` and `read_dict` pair names and fields. `csv.write_row` and `stringify` accept an optional dialect. | Return a typed error with the record's line and column for malformed quotes, invalid dialects and header mismatches. Preserve I/O errors. Buffer one record and one input chunk. |
 | YAML | `yaml.load` and `dump` use `json.Value` for a single document. `load_all` and `dump_all` handle streams. Pass a document to `json.decode[T]`. | Return parse or representation errors with a position where available. Bound nesting and alias expansion. Reject mapping keys that cannot be represented as strings. |
-| XML | Pull start, end and text events with attributes and namespaces. Build a tree for simple path queries. Write escaped XML. | Return syntax, I/O and unsupported document type errors. Disallow DTDs and external entity loading. |
+| XML | Use `xml.reader(own fs.File)` to pull start, end and text events with attributes and namespaces. Parse to a tree for direct-child path queries and write escaped XML. | Return syntax, I/O and unsupported document type errors. Disallow DTDs and external entity loading. |
 | TOML | Parse and dump recursively typed values. Distinguish offset date-time, local date-time, date and time. Keep the string-map helpers. | Report malformed documents and invalid date values on output. Bound nesting before walking a value for output. |
 
 CSV supports distinct printable ASCII delimiter and quote bytes. XML tree paths select
