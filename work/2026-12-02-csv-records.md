@@ -25,3 +25,7 @@ positions and the last empty field.
 
 The builtin compiler build, full local gates, and hosted checks are pending
 on the data-formats branch.
+
+The registered builtin CLI test runs the contacts example and streaming
+fixture through the interpreter and native backends on Linux. It passes.
+The surrounding language-server suite passes all 189 tests.
