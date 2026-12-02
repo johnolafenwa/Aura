@@ -1,0 +1,7 @@
+{
+  "function": "integer_square_root",
+  "parameters": [
+    "int64"
+  ],
+  "result": "int64"
+}

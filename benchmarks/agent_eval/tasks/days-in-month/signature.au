@@ -1,0 +1,2 @@
+def days_in_month(year: int64, month: int64) -> int64:
+    pass

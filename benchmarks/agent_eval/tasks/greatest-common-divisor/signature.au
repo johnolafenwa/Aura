@@ -1,0 +1,2 @@
+def greatest_common_divisor(left: int64, right: int64) -> int64:
+    pass

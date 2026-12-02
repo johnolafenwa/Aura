@@ -1,0 +1,20 @@
+def greatest_common_divisor(left: int64, right: int64) -> int64:
+    requires left >= 0 and right >= 0
+    ensures left != 0 or result == right
+    ensures right != 0 or result == left
+    ensures left == 0 or right == 0 or (1 <= result and result <= left and result <= right)
+    if left == 0:
+        return right
+    if right == 0:
+        return left
+    mut current = left if left < right else right
+    larger = right if left < right else left
+    mut remainder = larger % current
+    while remainder != 0:
+        invariant 1 <= current and current <= left and current <= right
+        invariant 0 <= remainder and remainder < current
+        decreases remainder
+        next_remainder = current % remainder
+        current = remainder
+        remainder = next_remainder
+    return current

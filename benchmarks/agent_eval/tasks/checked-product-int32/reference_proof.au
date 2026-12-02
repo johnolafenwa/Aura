@@ -1,0 +1,8 @@
+def checked_product_int32(left: int64, right: int64) -> int64:
+    requires -2147483648 <= left and left <= 2147483647
+    requires -2147483648 <= right and right <= 2147483647
+    requires -2147483648 <= left * right and left * right <= 2147483647
+    ensures result == left * right
+    ensures -2147483648 <= result and result <= 2147483647
+    narrowed = (left * right) as int32
+    return narrowed as int64
