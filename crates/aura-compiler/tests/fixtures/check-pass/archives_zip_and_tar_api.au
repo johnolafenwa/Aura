@@ -1,0 +1,89 @@
+import zip
+import tar
+
+def check_zip_api(archive_path: str, out_dir: str) -> Result[None, zip.Error]:
+    mut writer = try zip.create(archive_path)
+    try writer.add_dir("docs")
+    try writer.add_bytes("docs/hello.txt", b"hello", method=zip.Method.Deflate)
+    try writer.add_bytes("raw.bin", b"\x01\x02", method=zip.Method.Stored)
+    try writer.add_file("copied.txt", archive_path)
+    try writer.finish()
+    writer.close()
+
+    mut reader = try zip.open(archive_path)
+    items = try reader.entries()
+    same_items = try reader.list()
+    _ = items.len() + same_items.len()
+    _ = try reader.read_entry("docs/hello.txt", max_bytes=1024)
+    _ = try reader.read_entry_string("docs/hello.txt", max_bytes=1024)
+    mut entry = try reader.open_entry("docs/hello.txt")
+    _ = try entry.read_chunk(16)
+    _ = try entry.read_all(1024)
+    entry.close()
+    opts = zip.ExtractOptions(
+        max_total_bytes=4096,
+        max_entries=16,
+        max_entry_bytes=2048,
+        allow_symlinks=false,
+    )
+    report = try reader.extract_all(out_dir, options=opts)
+    _ = report.entries + report.files + report.dirs + report.symlinks + report.bytes_written
+    reader.close()
+
+    mem_reader = try zip.open_bytes(b"")
+    _ = try mem_reader.entries()
+    return Result.Ok(None)
+
+def check_tar_api(archive_path: str, gz_path: str, out_dir: str) -> Result[None, tar.Error]:
+    mut writer = try tar.create(archive_path)
+    try writer.add_dir("sub")
+    try writer.add_bytes("sub/a.txt", b"alpha")
+    try writer.add_file("sub/copy.txt", archive_path)
+    try writer.finish()
+    writer.close()
+
+    mut gz_writer = try tar.create_gz(gz_path, level=6)
+    try gz_writer.add_bytes("b.txt", b"beta")
+    try gz_writer.finish()
+    gz_writer.close()
+
+    mut reader = try tar.open(archive_path)
+    while true:
+        maybe = try reader.next_entry()
+        if maybe is None:
+            break
+        mut entry = maybe
+        _ = entry.path.clone()
+        _ = entry.size
+        _ = entry.is_dir
+        _ = entry.is_symlink
+        _ = entry.link_target.clone()
+        _ = try entry.read_chunk(32)
+        _ = try entry.read_all(1024)
+        entry.close()
+    reader.close()
+
+    mut gz_reader = try tar.open_gz(gz_path)
+    listed = try gz_reader.entries()
+    _ = listed.len()
+    gz_reader.close()
+
+    mut mem_reader = try tar.open_bytes(b"")
+    _ = try mem_reader.list()
+    mem_reader.close()
+
+    mut mem_gz = try tar.open_gz_bytes(b"")
+    opts = tar.ExtractOptions(
+        max_total_bytes=4096,
+        max_entries=16,
+        max_entry_bytes=2048,
+        allow_symlinks=false,
+    )
+    report = try mem_gz.extract_all(out_dir, options=opts)
+    _ = report.entries + report.files + report.dirs + report.symlinks + report.bytes_written
+    mem_gz.close()
+    return Result.Ok(None)
+
+def main():
+    _ = check_zip_api
+    _ = check_tar_api

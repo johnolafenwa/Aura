@@ -3620,6 +3620,324 @@ fn numbers_namespace() -> ModuleNamespace {
     )
 }
 
+fn zip_namespace() -> ModuleNamespace {
+    let int64 = || type_ref("int64", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let text = || type_ref("str", Vec::new());
+    let none = || type_ref("None", Vec::new());
+    let bytes = || type_ref("list", vec![type_ref("uint8", Vec::new())]);
+    let str_list = || type_ref("list", vec![text()]);
+    let int_list = || type_ref("list", vec![int64()]);
+    let tuple = |items: Vec<TypeRef>| TypeRef::tuple(items, false, builtin_span());
+    let status_handle = || tuple(vec![int64(), int64(), text(), text()]);
+    let status_bytes = || tuple(vec![int64(), bytes(), int64(), text()]);
+    let status_str = || tuple(vec![int64(), text(), int64(), text()]);
+    let status_chunk = || tuple(vec![int64(), boolean(), bytes(), int64(), text()]);
+    let status_extract = || tuple(vec![int64(), int_list(), int64(), text(), text()]);
+    let entries_ret = || tuple(vec![int64(), str_list(), int_list(), text()]);
+
+    function_only_namespace(
+        "zip",
+        vec![
+            function_info(
+                "zip",
+                "__aura_open",
+                vec![borrow_param("path", text())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_open_bytes",
+                vec![borrow_param("data", bytes())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_entries",
+                vec![value_param("handle", int64())],
+                entries_ret(),
+            ),
+            function_info(
+                "zip",
+                "__aura_read_entry",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("name", text()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_bytes(),
+            ),
+            function_info(
+                "zip",
+                "__aura_read_entry_string",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("name", text()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_str(),
+            ),
+            function_info(
+                "zip",
+                "__aura_open_entry",
+                vec![value_param("handle", int64()), borrow_param("name", text())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_entry_read_chunk",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_chunk(),
+            ),
+            function_info(
+                "zip",
+                "__aura_entry_read_all",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_bytes(),
+            ),
+            function_info(
+                "zip",
+                "__aura_entry_close",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+            function_info(
+                "zip",
+                "__aura_extract_all",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("target_dir", text()),
+                    value_param("max_total_bytes", int64()),
+                    value_param("max_entries", int64()),
+                    value_param("max_entry_bytes", int64()),
+                    value_param("allow_symlinks", boolean()),
+                ],
+                status_extract(),
+            ),
+            function_info(
+                "zip",
+                "__aura_close_reader",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+            function_info(
+                "zip",
+                "__aura_create",
+                vec![borrow_param("path", text())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_add_bytes",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("name", text()),
+                    borrow_param("data", bytes()),
+                    value_param("method", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_add_file",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("archive_name", text()),
+                    borrow_param("source_path", text()),
+                    value_param("method", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_add_dir",
+                vec![value_param("handle", int64()), borrow_param("name", text())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_finish",
+                vec![value_param("handle", int64())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_close",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+        ],
+    )
+}
+
+fn tar_namespace() -> ModuleNamespace {
+    let int64 = || type_ref("int64", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let text = || type_ref("str", Vec::new());
+    let none = || type_ref("None", Vec::new());
+    let bytes = || type_ref("list", vec![type_ref("uint8", Vec::new())]);
+    let str_list = || type_ref("list", vec![text()]);
+    let int_list = || type_ref("list", vec![int64()]);
+    let tuple = |items: Vec<TypeRef>| TypeRef::tuple(items, false, builtin_span());
+    let status_handle = || tuple(vec![int64(), int64(), text(), text()]);
+    let status_bytes = || tuple(vec![int64(), bytes(), int64(), text()]);
+    let status_str = || tuple(vec![int64(), text(), int64(), text()]);
+    let status_chunk = || tuple(vec![int64(), boolean(), bytes(), int64(), text()]);
+    let status_extract = || tuple(vec![int64(), int_list(), int64(), text(), text()]);
+    let next_ret = || {
+        tuple(vec![
+            int64(),
+            boolean(),
+            int64(),
+            text(),
+            int64(),
+            int64(),
+            text(),
+            text(),
+        ])
+    };
+    let entries_ret = || tuple(vec![int64(), str_list(), str_list(), int_list(), text()]);
+
+    function_only_namespace(
+        "tar",
+        vec![
+            function_info(
+                "tar",
+                "__aura_open",
+                vec![borrow_param("path", text()), value_param("gzip", boolean())],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_open_bytes",
+                vec![
+                    borrow_param("data", bytes()),
+                    value_param("gzip", boolean()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_next_entry",
+                vec![value_param("handle", int64())],
+                next_ret(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entries",
+                vec![value_param("handle", int64())],
+                entries_ret(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entry_read_chunk",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_chunk(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entry_read_all",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_bytes(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entry_read_string",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_str(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entry_close",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+            function_info(
+                "tar",
+                "__aura_extract_all",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("target_dir", text()),
+                    value_param("max_total_bytes", int64()),
+                    value_param("max_entries", int64()),
+                    value_param("max_entry_bytes", int64()),
+                    value_param("allow_symlinks", boolean()),
+                ],
+                status_extract(),
+            ),
+            function_info(
+                "tar",
+                "__aura_close_reader",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+            function_info(
+                "tar",
+                "__aura_create",
+                vec![
+                    borrow_param("path", text()),
+                    value_param("gzip", boolean()),
+                    value_param("level", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_add_bytes",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("name", text()),
+                    borrow_param("data", bytes()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_add_file",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("archive_name", text()),
+                    borrow_param("source_path", text()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_add_dir",
+                vec![value_param("handle", int64()), borrow_param("name", text())],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_finish",
+                vec![value_param("handle", int64())],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_close",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+        ],
+    )
+}
+
 fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
     match name {
         "build" => Some(build::namespace()),
@@ -3652,6 +3970,8 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "collections" => Some(collections_namespace()),
         "toml" => Some(serialization_namespace(name)),
         "log" | "metrics" | "trace" => Some(telemetry_namespace(name)),
+        "zip" => Some(zip_namespace()),
+        "tar" => Some(tar_namespace()),
         _ => None,
     }
 }
@@ -3678,6 +3998,8 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "numbers",
     "collections",
     "sync",
+    "zip",
+    "tar",
 ];
 
 fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
@@ -3820,6 +4142,8 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "log"
             | "metrics"
             | "trace"
+            | "zip"
+            | "tar"
     )
 }
 
@@ -3866,6 +4190,8 @@ pub(crate) fn builtin_registry_for_imports(
         "numbers",
         "collections",
         "sync",
+        "zip",
+        "tar",
     ]
     .into_iter()
     .chain(imports_build.then_some("build"))

@@ -357,3 +357,11 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - [ADR-0032: Guarded lightweight-task stacks](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0032-guarded-lightweight-task-stacks.md)
 - [ADR-0033: Structural Transfer and task-result consumption](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0033-structural-transfer-and-task-results.md)
 - [ADR-0038: Place-based loans and views](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0038-place-based-loans-and-views.md)
+- [ADR-0191: Pure-Rust streaming `zip` and `tar` archive modules](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0191-archives-zip-and-tar.md)
+
+### Archives
+
+- `zip` supports `Method.Stored` and `Method.Deflate` only. Encrypted archives and other compression codecs return `zip.Error.Unsupported`.
+- `zip` and `tar` writers target filesystem paths and do not modify existing archives in place.
+- `extract_all` defaults to `max_total_bytes = 268435456` (256 MiB), `max_entries = 10000`, `max_entry_bytes = 67108864` (64 MiB), and `allow_symlinks = false`.
+- POSIX ownership, setuid or setgid bits, ACLs, extended attributes, and GNU sparse tar files are not implemented.

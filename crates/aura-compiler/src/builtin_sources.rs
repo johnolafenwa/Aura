@@ -26,6 +26,8 @@ const TENSOR_SOURCE: &str = include_str!("../std/tensor.au");
 const SYNC_SOURCE: &str = include_str!("../std/sync.au");
 const CONTROL_SOURCE: &str = include_str!("../std/control.au");
 const IMAGE_SOURCE: &str = include_str!("../std/image.au");
+const ZIP_SOURCE: &str = include_str!("../std/zip.au");
+const TAR_SOURCE: &str = include_str!("../std/tar.au");
 
 fn module_source(name: &str) -> Option<&'static str> {
     match name {
@@ -43,6 +45,8 @@ fn module_source(name: &str) -> Option<&'static str> {
         "control" => Some(CONTROL_SOURCE),
         "image" => Some(IMAGE_SOURCE),
         "numbers" => Some(NUMBERS_SOURCE),
+        "zip" => Some(ZIP_SOURCE),
+        "tar" => Some(TAR_SOURCE),
         _ => None,
     }
 }

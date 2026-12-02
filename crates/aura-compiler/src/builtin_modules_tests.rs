@@ -2563,3 +2563,138 @@ fn build_configuration_distinguishes_target_profile_and_feature_values() {
     let _ = std::panic::catch_unwind(|| with_build_config(base, || panic!("unwind test")));
     assert_eq!(current_build_config(), before);
 }
+
+#[test]
+fn archive_modules_register_host_metadata_and_source_exports() {
+    let zip_host =
+        builtin_module_namespace(&["zip".to_string()]).expect("zip should be a builtin module");
+    assert!(zip_host.functions.contains_key("__aura_open"));
+    assert!(zip_host.functions.contains_key("__aura_extract_all"));
+
+    let tar_host =
+        builtin_module_namespace(&["tar".to_string()]).expect("tar should be a builtin module");
+    assert!(tar_host.functions.contains_key("__aura_open"));
+    assert!(tar_host.functions.contains_key("__aura_next_entry"));
+    assert!(tar_host.functions.contains_key("__aura_extract_all"));
+
+    for host_name in [
+        "zip::__aura_open",
+        "zip::__aura_open_bytes",
+        "zip::__aura_entries",
+        "zip::__aura_read_entry",
+        "zip::__aura_read_entry_string",
+        "zip::__aura_open_entry",
+        "zip::__aura_entry_read_chunk",
+        "zip::__aura_entry_read_all",
+        "zip::__aura_entry_close",
+        "zip::__aura_extract_all",
+        "zip::__aura_close_reader",
+        "zip::__aura_create",
+        "zip::__aura_writer_add_bytes",
+        "zip::__aura_writer_add_file",
+        "zip::__aura_writer_add_dir",
+        "zip::__aura_writer_finish",
+        "zip::__aura_writer_close",
+        "tar::__aura_open",
+        "tar::__aura_open_bytes",
+        "tar::__aura_next_entry",
+        "tar::__aura_entries",
+        "tar::__aura_entry_read_chunk",
+        "tar::__aura_entry_read_all",
+        "tar::__aura_entry_read_string",
+        "tar::__aura_entry_close",
+        "tar::__aura_extract_all",
+        "tar::__aura_close_reader",
+        "tar::__aura_create",
+        "tar::__aura_writer_add_bytes",
+        "tar::__aura_writer_add_file",
+        "tar::__aura_writer_add_dir",
+        "tar::__aura_writer_finish",
+        "tar::__aura_writer_close",
+    ] {
+        assert!(
+            host_builtin_metadata(host_name).is_some(),
+            "missing host builtin metadata for `{host_name}`"
+        );
+    }
+
+    let zip_public = crate::builtin_sources::importable_builtin_namespace(&["zip".to_string()])
+        .expect("zip should be importable");
+    for name in ["open", "open_bytes", "create"] {
+        assert!(
+            zip_public.functions.contains_key(name),
+            "missing `zip.{name}`"
+        );
+    }
+    for name in [
+        "Reader",
+        "EntryReader",
+        "Writer",
+        "EntryInfo",
+        "ExtractOptions",
+        "ExtractReport",
+    ] {
+        assert!(
+            zip_public.classes.contains_key(name),
+            "missing `zip.{name}`"
+        );
+    }
+    for name in ["Error", "Method"] {
+        assert!(zip_public.enums.contains_key(name), "missing `zip.{name}`");
+    }
+    assert!(
+        !zip_public.functions.contains_key("__aura_open"),
+        "internal zip host helpers must stay hidden"
+    );
+
+    let tar_public = crate::builtin_sources::importable_builtin_namespace(&["tar".to_string()])
+        .expect("tar should be importable");
+    for name in [
+        "open",
+        "open_gz",
+        "open_bytes",
+        "open_gz_bytes",
+        "create",
+        "create_gz",
+    ] {
+        assert!(
+            tar_public.functions.contains_key(name),
+            "missing `tar.{name}`"
+        );
+    }
+    for name in [
+        "Reader",
+        "Entry",
+        "Writer",
+        "EntryInfo",
+        "ExtractOptions",
+        "ExtractReport",
+    ] {
+        assert!(
+            tar_public.classes.contains_key(name),
+            "missing `tar.{name}`"
+        );
+    }
+    assert!(
+        tar_public.enums.contains_key("Error"),
+        "missing `tar.Error`"
+    );
+    assert!(
+        !tar_public.functions.contains_key("__aura_open"),
+        "internal tar host helpers must stay hidden"
+    );
+}
+
+#[test]
+fn archive_internal_host_helpers_are_rejected_in_user_code() {
+    let source = include_str!("../tests/fixtures/check-fail/archives_zip_internal_hidden.au");
+    let error = crate::check_source(source).expect_err("hidden host helper should fail checking");
+    assert_eq!(error.code, "AU2001");
+    assert!(
+        error
+            .message
+            .contains("item `__aura_open` is private in module `zip`"),
+        "unexpected diagnostic: {}",
+        error.message
+    );
+}

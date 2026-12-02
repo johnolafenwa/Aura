@@ -1,0 +1,6 @@
+error[AU2001]: item `__aura_open` is private in module `zip`
+ --> crates/aura-compiler/tests/fixtures/check-fail/archives_zip_internal_hidden.au:4:13
+  |
+4 |     _ = zip.__aura_open("hidden.zip")
+  |             ^
+  = help: mark `__aura_open` as `public` in `zip` to call it from another module

@@ -1,0 +1,55 @@
+import gzip
+import tar
+import zip
+
+def check_zip() -> Result[None, zip.Error]:
+    # Minimal valid empty ZIP archive (22-byte End of Central Directory record).
+    empty_zip = b"PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    reader = try zip.open_bytes(empty_zip)
+    items = try reader.entries()
+    print(f"zip_empty={items.len()}")
+    match reader.read_entry("missing.txt"):
+        case Result.Ok(_):
+            print("unexpected_ok")
+        case Result.Err(zip.Error.NotFound(name)):
+            print(f"zip_missing={name}")
+        case Result.Err(error):
+            print(f"unexpected={error}")
+
+    match zip.open_bytes(b"not a zip"):
+        case Result.Ok(_):
+            print("unexpected_ok")
+        case Result.Err(zip.Error.InvalidArchive(_)):
+            print("zip_bad=ok")
+        case Result.Err(error):
+            print(f"unexpected={error}")
+    return Result.Ok(None)
+
+def check_tar() -> Result[None, tar.Error]:
+    # Minimal valid empty TAR archive (two 512-byte zero blocks), plain and gzipped.
+    zero_byte: list[uint8] = [0]
+    empty_tar = zero_byte * 1024
+    mut reader = try tar.open_bytes(empty_tar)
+    items = try reader.entries()
+    print(f"tar_empty={items.len()}")
+
+    empty_tar_gz = gzip.compress(empty_tar)
+    mut gz_reader = try tar.open_gz_bytes(empty_tar_gz)
+    maybe = try gz_reader.next_entry()
+    if maybe is None:
+        print("tar_gz_empty=none")
+    else:
+        print("unexpected_entry")
+    return Result.Ok(None)
+
+def main():
+    match check_zip():
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(f"unexpected={error}")
+    match check_tar():
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(f"unexpected={error}")

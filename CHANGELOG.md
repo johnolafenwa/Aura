@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- Standard library: adds pure-Rust streaming `zip` and `tar` (including `.tar.gz`) archive modules with safe-by-default extraction limits against path traversal, symlink and hardlink escapes, and decompression bombs.
+
 ## VS Code extension 0.18.0 — 2026-11-29
 
 - Bundles language server 0.18.0. The semantic interface version stays 20.

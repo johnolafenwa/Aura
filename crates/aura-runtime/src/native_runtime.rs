@@ -21827,6 +21827,39 @@ host_builtin_entries! {
     borrowed "iter::__aura_generator_resume" => aura_host_iter_generator_resume(|args| direct_generator_handle("iter::__aura_generator_resume", args));
     borrowed "iter::__aura_generator_take" => aura_host_iter_generator_take(|args| direct_generator_handle("iter::__aura_generator_take", args));
     borrowed "iter::__aura_generator_close" => aura_host_iter_generator_close(|args| direct_generator_handle("iter::__aura_generator_close", args));
+    owned "zip::__aura_open" => aura_host_zip_open(crate::archive_host::host_zip_open);
+    owned "zip::__aura_open_bytes" => aura_host_zip_open_bytes(crate::archive_host::host_zip_open_bytes);
+    owned "zip::__aura_entries" => aura_host_zip_entries(crate::archive_host::host_zip_entries);
+    owned "zip::__aura_read_entry" => aura_host_zip_read_entry(crate::archive_host::host_zip_read_entry);
+    owned "zip::__aura_read_entry_string" => aura_host_zip_read_entry_string(crate::archive_host::host_zip_read_entry_string);
+    owned "zip::__aura_open_entry" => aura_host_zip_open_entry(crate::archive_host::host_zip_open_entry);
+    owned "zip::__aura_entry_read_chunk" => aura_host_zip_entry_read_chunk(crate::archive_host::host_zip_entry_read_chunk);
+    owned "zip::__aura_entry_read_all" => aura_host_zip_entry_read_all(crate::archive_host::host_zip_entry_read_all);
+    owned "zip::__aura_entry_close" => aura_host_zip_entry_close(crate::archive_host::host_zip_entry_close);
+    owned "zip::__aura_extract_all" => aura_host_zip_extract_all(crate::archive_host::host_zip_extract_all);
+    owned "zip::__aura_close_reader" => aura_host_zip_close_reader(crate::archive_host::host_zip_close_reader);
+    owned "zip::__aura_create" => aura_host_zip_create(crate::archive_host::host_zip_create);
+    owned "zip::__aura_writer_add_bytes" => aura_host_zip_writer_add_bytes(crate::archive_host::host_zip_writer_add_bytes);
+    owned "zip::__aura_writer_add_file" => aura_host_zip_writer_add_file(crate::archive_host::host_zip_writer_add_file);
+    owned "zip::__aura_writer_add_dir" => aura_host_zip_writer_add_dir(crate::archive_host::host_zip_writer_add_dir);
+    owned "zip::__aura_writer_finish" => aura_host_zip_writer_finish(crate::archive_host::host_zip_writer_finish);
+    owned "zip::__aura_writer_close" => aura_host_zip_writer_close(crate::archive_host::host_zip_writer_close);
+    owned "tar::__aura_open" => aura_host_tar_open(crate::archive_host::host_tar_open);
+    owned "tar::__aura_open_bytes" => aura_host_tar_open_bytes(crate::archive_host::host_tar_open_bytes);
+    owned "tar::__aura_next_entry" => aura_host_tar_next_entry(crate::archive_host::host_tar_next_entry);
+    owned "tar::__aura_entries" => aura_host_tar_entries(crate::archive_host::host_tar_entries);
+    owned "tar::__aura_entry_read_chunk" => aura_host_tar_entry_read_chunk(crate::archive_host::host_tar_entry_read_chunk);
+    owned "tar::__aura_entry_read_all" => aura_host_tar_entry_read_all(crate::archive_host::host_tar_entry_read_all);
+    owned "tar::__aura_entry_read_string" => aura_host_tar_entry_read_string(crate::archive_host::host_tar_entry_read_string);
+    owned "tar::__aura_entry_close" => aura_host_tar_entry_close(crate::archive_host::host_tar_entry_close);
+    owned "tar::__aura_extract_all" => aura_host_tar_extract_all(crate::archive_host::host_tar_extract_all);
+    owned "tar::__aura_close_reader" => aura_host_tar_close_reader(crate::archive_host::host_tar_close_reader);
+    owned "tar::__aura_create" => aura_host_tar_create(crate::archive_host::host_tar_create);
+    owned "tar::__aura_writer_add_bytes" => aura_host_tar_writer_add_bytes(crate::archive_host::host_tar_writer_add_bytes);
+    owned "tar::__aura_writer_add_file" => aura_host_tar_writer_add_file(crate::archive_host::host_tar_writer_add_file);
+    owned "tar::__aura_writer_add_dir" => aura_host_tar_writer_add_dir(crate::archive_host::host_tar_writer_add_dir);
+    owned "tar::__aura_writer_finish" => aura_host_tar_writer_finish(crate::archive_host::host_tar_writer_finish);
+    owned "tar::__aura_writer_close" => aura_host_tar_writer_close(crate::archive_host::host_tar_writer_close);
 }
 
 /// Moves a generator body's per-call runtime state out of the task's state

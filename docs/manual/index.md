@@ -114,6 +114,9 @@ maintained surface by area and states how it may change.
   SHA-256, and HMAC-SHA256.
 - [Gzip Module](/manual/gzip): gzip compression and bounded decompression of
   byte lists, with typed errors.
+- [Archive Modules](/manual/archives): streaming `.zip`, `.tar`, and `.tar.gz`
+  readers and writers, with path, link, entry-count, and size limits on
+  extraction.
 - [Image Module](/manual/image): PNG, JPEG, and PPM pictures as pixel
   lists, with resizing, channel conversion, and `Array` forms for tensors.
 - [Regex Module](/manual/regex): compiled regular expressions with

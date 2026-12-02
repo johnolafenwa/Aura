@@ -39,6 +39,8 @@ url = "2"
 webpki-roots = "1"
 zune-jpeg = "0.5"
 libm = { version = "0.2", default-features = false }
+tar = { version = "0.4.46", default-features = false }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.1"
