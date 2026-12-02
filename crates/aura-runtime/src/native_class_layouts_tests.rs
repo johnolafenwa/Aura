@@ -15,7 +15,8 @@ use crate::integer::{IntegerKind, IntegerValue};
 use crate::list_elements::ListElements;
 use crate::native_runtime::{
     aura_direct_element_path_load, aura_direct_element_path_store, aura_direct_instance_copy_field,
-    aura_direct_instance_get_field, aura_direct_instance_new_typed, aura_direct_instance_put_field,
+    aura_direct_instance_get_field, aura_direct_instance_new_typed,
+    aura_direct_instance_new_typed_boxes, aura_direct_instance_put_field,
     aura_direct_instance_read_plain, aura_direct_instance_restore_field,
     aura_direct_instance_set_field, aura_direct_instance_set_field_owned,
     aura_direct_instance_take_field, aura_direct_register_class_layouts,
@@ -778,6 +779,60 @@ fn generated_code_builds_and_writes_typed_instances() {
     let failure = runtime_failure(|| {
         let cell: &'static ClassLayoutCell = Box::leak(Box::default());
         unsafe { aura_direct_instance_new_typed(cell) };
+    });
+    assert!(failure.contains("before it was registered"), "{failure}");
+}
+
+#[test]
+fn generated_code_builds_typed_instances_with_their_field_boxes_in_one_call() {
+    in_task(|| {
+        let prefix = "BuiltBoxes";
+        let layout = layout(prefix, FIRST_TEST_ACCESS + 93);
+        let cell = cell_of(layout);
+        let offset = |name: &str| layout.field(name).expect("a field").offset as u64;
+        // A box with one reference is adopted as it is; a box another
+        // reference holds is copied, and that reference kept, as
+        // `aura_direct_instance_put_field` puts them.
+        let title = boxed_value(text("t"));
+        let items = boxed_value(ints(&[1]));
+        unsafe { aura_direct_retain_value(items) };
+        let fields = [offset("items"), items as u64, offset("title"), title as u64];
+        let built = unsafe { aura_direct_instance_new_typed_boxes(cell, fields.as_ptr(), 2) };
+        let header = unsafe { &*built };
+        assert_eq!(header.list_access.load(Ordering::Relaxed), layout.access());
+        let block = header.list_elements.get();
+        let slot = |name: &str| {
+            let field = layout.field(name).expect("a field");
+            (block + field.offset) as *mut Option<ElementBox>
+        };
+        assert_eq!(
+            unsafe { (*slot("title")).as_ref() }.map(ElementBox::as_ptr),
+            Some(title)
+        );
+        let held = unsafe { (*slot("items")).as_ref() }.map(ElementBox::as_ptr);
+        assert!(held.is_some_and(|held| held != items));
+        assert_eq!(header.ref_count.load(Ordering::Relaxed), 1);
+        assert_eq!(field_of(built, "title"), text("t"));
+        assert_eq!(field_of(built, "items"), ints(&[1]));
+        assert_eq!(unsafe { value_ref(items) }, ints(&[1]));
+        // Scalar fields are zero until generated code stores them.
+        assert_eq!(field_of(built, "small"), int32(0));
+        unsafe { aura_direct_release_value(items) };
+        unsafe { aura_direct_release_value(built) };
+        // With no boxes it is a new instance with every field moved out.
+        let bare = unsafe { aura_direct_instance_new_typed_boxes(cell, std::ptr::null(), 0) };
+        assert_eq!(field_of(bare, "small"), int32(0));
+        unsafe { aura_direct_release_value(bare) };
+    });
+    let failure = runtime_failure(|| {
+        let layout = layout("BuiltBoxes", FIRST_TEST_ACCESS + 93);
+        let fields = [layout.field("title").expect("a title").offset as u64, 0];
+        unsafe { aura_direct_instance_new_typed_boxes(cell_of(layout), fields.as_ptr(), 1) };
+    });
+    assert!(failure.contains("null field value"), "{failure}");
+    let failure = runtime_failure(|| {
+        let cell: &'static ClassLayoutCell = Box::leak(Box::default());
+        unsafe { aura_direct_instance_new_typed_boxes(cell, std::ptr::null(), 0) };
     });
     assert!(failure.contains("before it was registered"), "{failure}");
 }

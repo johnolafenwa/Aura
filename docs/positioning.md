@@ -1,35 +1,24 @@
 # Why Aura
 
-Aura 0.18.0 is a technical preview of a compiled, statically typed language for
-reliable software. It combines Python-inspired syntax, deterministic
-ownership, structured concurrency, typed failure, contracts that
-`aura verify` proves, and native executables.
+Aura 0.18.0 is a technical preview of a proof-driven, compiled, statically
+typed language. In Aura you write a function's proof statements first and its
+code second. The proof statements are a contract: what the function
+requires, what it ensures, and the invariants of its loops and classes. The
+code is then checked against the contract. When they disagree, `aura verify`
+reports the input that breaks it, before the program runs.
 
-The current language focuses on agents, machine learning (ML) infrastructure,
-evaluation workers, network services, and the control-plane software around
-models. These workloads benefit from readable source code, explicit resource
-lifetimes, structured tasks, and failures that appear in the type system.
+Most code is now written by agents, and an agent can write a plausible
+function faster than anyone can review it. A contract is short enough to
+review, and a machine checks the code against it on every input. That makes
+Aura a language for agents to program in, and a language for the software
+around them: agent runtimes, training and inference infrastructure,
+evaluation workers, network services, and the control plane around models.
 
-Four commitments shape the language:
+## Proof-Driven Development
 
-- **Deterministic ownership.** Bare access is shared, `mut` is exclusive
-  mutation, and `own` transfers a value. The owning scope defines cleanup.
-- **Structured concurrency.** A `TaskGroup` owns every child task started in
-  its scope. When the scope exits, every child is accounted for.
-- **Typed failure.** Files, subprocesses, sockets, HTTP, retries, and
-  supervisors report recoverable failure through `Result`, `Option`, and
-  focused outcome enums.
-- **Verified contracts.** A function states what it needs with `requires` and
-  what it promises with `ensures`. Loops and classes state invariants. The
-  program checks them at run time, and `aura verify` proves them for every
-  input, together with the absence of integer overflow, zero divisors,
-  out-of-range indexes, and missing keys.
-
-## Verification Is Part Of The Language
-
-Most languages leave correctness beyond types to tests, and tests cover the
-inputs someone wrote down. Aura puts the specification in the function and
-ships the prover with the compiler:
+A proof in Aura is a contract checked automatically. You do not write proof
+scripts as in Lean or Coq. You write the contract, and an SMT solver proves
+that no input the contract allows can break it:
 
 ```aura
 def clamp(x: int64, lo: int64, hi: int64) -> int64:
@@ -43,17 +32,40 @@ def clamp(x: int64, lo: int64, hi: int64) -> int64:
 ```
 
 `aura verify` proves the `ensures` clause on every path, and proves at each
-call of `clamp` that the caller meets the `requires` clause. A check it
-cannot prove is reported with the input that breaks it. The VS Code extension
-runs the verifier on save and marks proved lines.
+call of `clamp` that the caller meets the `requires` clause. It also proves
+that the code cannot overflow an integer, divide by zero, index out of range,
+or read a missing key. A check it cannot prove is reported with the input
+that breaks it. The program also checks every contract at run time, so an
+unproved fact still traps instead of going wrong silently. The VS Code
+extension runs the verifier on save and marks proved lines.
 `aura build --remove-proved-checks` drops the run-time checks that a proof
 makes unnecessary.
+
+When the solver needs help, the help is written in Aura: a loop
+`invariant`, an `assert`, a `lemma def`, or a ghost value.
 
 The verifier models integers, floats, lists, strings, dictionaries, sets,
 tuples, classes, enums, trait contracts, task starts, and trusted contracts
 on C functions. It does not yet model every library call or every language
-form. [Verification](/manual/verification) lists what it proves and what it
-treats as unknown, and [Contracts](/manual/contracts) defines the clauses.
+form. `aura verify` is a separate command today: `aura build` and `aura run`
+do not run it. [Verification](/manual/verification) lists what it proves and
+what it treats as unknown, and [Contracts](/manual/contracts) defines the
+clauses.
+
+## Four Commitments
+
+- **Contracts first.** A function states what it needs with `requires` and
+  what it promises with `ensures`, and `aura verify` proves the code keeps
+  that promise for every input.
+- **Deterministic ownership.** Bare access is shared, `mut` is exclusive
+  mutation, and `own` transfers a value. The owning scope defines cleanup.
+  Because nothing is mutated through an alias, the verifier needs no heap
+  model.
+- **Structured concurrency.** A `TaskGroup` owns every child task started in
+  its scope. When the scope exits, every child is accounted for.
+- **Typed failure.** Files, subprocesses, sockets, HTTP, retries, and
+  supervisors report recoverable failure through `Result`, `Option`, and
+  focused outcome enums.
 
 Ownership governs access, transfer, and cleanup. It does not govern
 scheduling. Aura leaves unspecified the order in which concurrent tasks
@@ -73,11 +85,12 @@ again and again.
 
 Aura gives this work one coherent contract:
 
+- Contracts state what the code relies on and promises, and the verifier
+  proves the code keeps them.
 - Static types describe the data.
 - Ownership describes resource lifetime.
 - Structured concurrency accounts for child tasks.
 - Typed outcomes keep operational failure visible.
-- Contracts state what the code relies on, and the verifier proves them.
 - Native compilation produces deployable executables with no garbage
   collector.
 
@@ -92,6 +105,13 @@ models:
   requirements
 
 ## Long-Term Direction
+
+Proof-driven development will become the default way to write Aura.
+Later releases will run the verifier inside `aura build`, `aura run`, and
+`aura test`, show each function as proved, runtime-checked, trusted, or
+failed, and put common facts in types, such as a non-empty list or a tensor
+shape. A built-in prover will settle those facts without a solver call. The
+standard library, examples, and book will be rewritten contract first.
 
 Aura aims to become a general-purpose systems language that can build every
 type of software. The intended scope spans applications, services, databases,

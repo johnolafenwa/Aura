@@ -502,6 +502,7 @@ runtime_functions! {
     VariantTakePayload => ("aura_direct_variant_take_payload", [I64, I64], Some(I64)),
     InstanceEmpty => ("aura_direct_instance_empty", [I64, I64], Some(I64)),
     InstanceNewTyped => ("aura_direct_instance_new_typed", [I64], Some(I64)),
+    InstanceNewTypedBoxes => ("aura_direct_instance_new_typed_boxes", [I64, I64, I64], Some(I64)),
     EnumNewTyped => ("aura_direct_enum_new_typed", [I64, I64], Some(I64)),
     EnumUnitCell => ("aura_direct_enum_unit_cell", [I64, I64, I64], Some(I64)),
     EnumNewTypedBoxes => ("aura_direct_enum_new_typed_boxes", [I64, I64, I64, I64], Some(I64)),

@@ -407,6 +407,33 @@ pub fn hash_i64(integer: i64) -> u64 {
     KeyedHasher::hash_word(k0, k1, integer as u64)
 }
 
+thread_local! {
+    /// The last `int64` key a lookup on this thread hashed and did not
+    /// find, with its hash. A miss is nearly always followed by an insert
+    /// of the same key (`if k not in d: d[k] = v`), which then takes the
+    /// hash from here instead of hashing again. The hash of an integer
+    /// depends on the integer and this process's keys alone, so the pair
+    /// stays true whatever happens to any collection in between.
+    static MISSED_I64: std::cell::Cell<Option<(i64, u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Remembers that a lookup of `integer`, which hashes to `hash`, missed.
+#[inline(always)]
+fn remember_missed_i64(integer: i64, hash: u64) {
+    MISSED_I64.with(|missed| missed.set(Some((integer, hash))));
+}
+
+/// [`hash_i64`], taken from the last missed lookup when it was of
+/// `integer`.
+#[inline(always)]
+fn hash_i64_after_miss(integer: i64) -> u64 {
+    match MISSED_I64.with(std::cell::Cell::get) {
+        Some((missed, hash)) if missed == integer => hash,
+        _ => hash_i64(integer),
+    }
+}
+
 /// Writes an integer key as one word. Integers of different widths compare
 /// equal when their values do, so the word depends on the value alone: a
 /// value that fits in `i64` writes that `i64`, and any other value writes
@@ -563,17 +590,61 @@ fn hash_scalar(value: &Value, hasher: &mut impl Hasher) -> bool {
 /// What a stored entry exposes as its key.
 pub trait Keyed {
     fn key(&self) -> &Value;
+
+    /// Whether dropping the entry frees nothing, so a collection that lets
+    /// go of many entries may skip their drop.
+    fn holds_nothing_to_free(&self) -> bool;
+}
+
+/// Whether `value` is a scalar held in place, which has nothing to free.
+#[inline(always)]
+fn is_plain_scalar(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Duration(_) | Value::Unit
+    )
 }
 
 impl Keyed for Value {
     fn key(&self) -> &Value {
         self
     }
+
+    #[inline(always)]
+    fn holds_nothing_to_free(&self) -> bool {
+        is_plain_scalar(self)
+    }
 }
 
 impl Keyed for (Value, Value) {
     fn key(&self) -> &Value {
         &self.0
+    }
+
+    #[inline(always)]
+    fn holds_nothing_to_free(&self) -> bool {
+        is_plain_scalar(&self.0) && is_plain_scalar(&self.1)
+    }
+}
+
+/// Drops every entry in `slots` and leaves it empty with its room, without
+/// a call for an entry that holds nothing to free, such as an `int64` key
+/// with an `int64` value: a cleared dict of integers lets go of each of
+/// them in a test or two.
+fn clear_slots<T: Keyed>(slots: &mut Vec<Option<T>>) {
+    let len = slots.len();
+    let base = slots.as_mut_ptr();
+    // SAFETY: the length is zero before any entry drops, so an entry whose
+    // drop panics leaves the ones after it leaked, never dropped twice.
+    // Each of the first `len` slots is initialized and read once here.
+    unsafe {
+        slots.set_len(0);
+        for index in 0..len {
+            let slot = base.add(index);
+            if !(*slot).as_ref().is_some_and(Keyed::holds_nothing_to_free) {
+                std::ptr::drop_in_place(slot);
+            }
+        }
     }
 }
 
@@ -766,14 +837,31 @@ impl<T: Keyed> Large<T> {
             }
         }
         let hash = hash_i64(integer);
-        let &(_, slot) = self.index.find(hash, |&(entry_hash, slot)| {
-            entry_hash == hash
-                && self.slots[slot]
-                    .as_ref()
-                    .is_some_and(|entry| key_is_i64(entry.key(), integer))
-        })?;
-        self.cursor.set_hashed(slot);
-        self.slots[slot].as_ref().map(|entry| (slot, entry))
+        // The entry the index names is kept as the probe checks it, so it
+        // is neither looked up nor tested again.
+        let mut found = None;
+        let probed = self.index.find(hash, |&(entry_hash, slot)| {
+            if entry_hash != hash {
+                return false;
+            }
+            match self.slots.get(slot) {
+                Some(Some(entry)) if key_is_i64(entry.key(), integer) => {
+                    found = Some((slot, entry));
+                    true
+                }
+                _ => false,
+            }
+        });
+        match (probed, found) {
+            (Some(_), Some((slot, entry))) => {
+                self.cursor.set_hashed(slot);
+                Some((slot, entry))
+            }
+            _ => {
+                remember_missed_i64(integer, hash);
+                None
+            }
+        }
     }
 
     /// The slot of the entry whose key `matches`, where `hash` is the hash
@@ -1670,7 +1758,10 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
             EagerMut::Large(large) => {
                 // Clearing an unshared collection keeps its room.
                 let entries = match EntriesArc::get_mut(large) {
-                    Some(large) => Vec::with_capacity(large.slots.capacity()),
+                    Some(large) => {
+                        clear_slots(&mut large.slots);
+                        Vec::with_capacity(large.slots.capacity())
+                    }
                     None => Vec::new(),
                 };
                 self.storage = Storage::Small(EntriesArc::new(entries));
@@ -1772,6 +1863,18 @@ impl DictEntries {
         self.position_i64(integer).map(|slot| &self.at_slot(slot).1)
     }
 
+    /// [`Self::value_of_i64`] of indexed entries, or `None` for entries in
+    /// any other form. The read calls nothing that can fail: the keys of
+    /// the hash were chosen when the index was first built, and the probe
+    /// reads each slot it names with a checked read.
+    #[inline(always)]
+    pub fn indexed_value_of_i64(&self, integer: i64) -> Option<Option<&Value>> {
+        match &self.storage {
+            Storage::Large(large) => Some(large.lookup_i64(integer).map(|(_, entry)| &entry.1)),
+            _ => None,
+        }
+    }
+
     /// The value in `slot`, for writing.
     pub fn value_at_mut(&mut self, slot: usize) -> &mut Value {
         &mut self.at_slot_mut(slot).1
@@ -1784,7 +1887,7 @@ impl DictEntries {
         // hashes the key in place and probes and writes its table once.
         if let Storage::Large(large) = &mut self.storage {
             let large = EntriesArc::make_mut(large);
-            let hash = hash_i64(key);
+            let hash = hash_i64_after_miss(key);
             let found = large
                 .index
                 .find(hash, |&(entry_hash, slot)| {
@@ -1798,15 +1901,23 @@ impl DictEntries {
                 return Some(std::mem::replace(&mut entry.1, value));
             }
             let slot = large.slots.len();
-            large
-                .slots
-                .push(Some((Value::Int(IntegerValue::from_i64(key)), value)));
+            // The room is made before the entry is built, so the entry is
+            // written where it goes instead of being built aside and
+            // moved there.
+            large.slots.reserve(1);
+            large.slots.spare_capacity_mut()[0]
+                .write(Some((Value::Int(IntegerValue::from_i64(key)), value)));
+            // SAFETY: the slot after the last one was just written.
+            unsafe { large.slots.set_len(slot + 1) };
             large
                 .index
                 .insert_unique(hash, (hash, slot), |&(hash, _)| hash);
             return None;
         }
-        match self.probe(|| hash_i64(key), |candidate| key_is_i64(candidate, key)) {
+        match self.probe(
+            || hash_i64_after_miss(key),
+            |candidate| key_is_i64(candidate, key),
+        ) {
             (Some(slot), _) => Some(std::mem::replace(self.value_at_mut(slot), value)),
             (None, hash) => {
                 self.push_new_hashed((Value::Int(IntegerValue::from_i64(key)), value), hash);
@@ -1958,7 +2069,7 @@ impl SetElements {
     /// before a value is built for it.
     pub fn insert_i64(&mut self, integer: i64) -> bool {
         match self.probe(
-            || hash_i64(integer),
+            || hash_i64_after_miss(integer),
             |candidate| key_is_i64(candidate, integer),
         ) {
             (Some(_), _) => false,
@@ -2001,6 +2112,13 @@ impl<T> SharedVec<T> {
             holders: AtomicPtr::new(std::ptr::null_mut()),
             shared: PhantomData,
         }
+    }
+
+    /// Whether this handle never had storage and shares none, so its drop
+    /// frees nothing.
+    #[inline(always)]
+    pub fn holds_nothing(&self) -> bool {
+        self.holders.load(Ordering::Relaxed).is_null() && self.values.capacity() == 0
     }
 
     /// Whether another handle shares this storage.

@@ -412,6 +412,132 @@ fn recovered_calls_move_owned_values_across_nested_boundaries() {
 }
 
 #[test]
+fn a_last_untracked_release_frees_only_an_unlinked_confined_str_box_directly() {
+    super::with_direct_task_runtime_scope(|| {
+        let owned =
+            || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+        // A box the ledger links is freed by the general drop, which takes
+        // it out of the ledger as well.
+        let linked = super::boxed_value(Value::string("linked text that lives on the heap"));
+        assert!(!unsafe { &*linked }.owner.get().is_null());
+        assert!(owned()
+            .iter()
+            .any(|&(address, _)| address == linked as usize));
+        unsafe { super::release_untracked_value(linked) };
+        assert!(owned()
+            .iter()
+            .all(|&(address, _)| address != linked as usize));
+        assert!(super::with_direct_task_runtime_state(|state| state
+            .owned_values()
+            .is_empty()));
+    });
+    // Outside a task no ledger links a box: a confined `str` box with no
+    // type name is freed directly, and a named or shared one, or a box of
+    // anything else, by the general drop.
+    let plain = super::boxed_value(Value::string("plain text that lives on the heap"));
+    assert!(unsafe { &*plain }.owner.get().is_null());
+    let named = super::boxed_value(Value::string("named"));
+    unsafe {
+        *(*named).runtime_type_name.get() = Some(crate::runtime_value::RuntimeName::from("Name"))
+    };
+    let shared = super::boxed_value(Value::string("shared text that lives on the heap"));
+    unsafe { super::share_direct_value(shared) };
+    assert!(unsafe { &*shared }.shared_lock().is_some());
+    let list = super::boxed_value(Value::Vec(VecValue {
+        element_type: crate::runtime_value::SharedType::from(Type::named("str")),
+        elements: crate::runtime_value::ListElements::from(vec![Value::string("element")]),
+        str_view: Default::default(),
+    }));
+    let kept = super::boxed_value(Value::string("kept"));
+    unsafe { super::aura_direct_retain_value(kept) };
+    for value in [plain, named, shared, list, kept] {
+        unsafe { super::release_untracked_value(value) };
+    }
+    // The box another reference held is still there.
+    assert_eq!(unsafe { super::value_ref(kept) }, Value::string("kept"));
+    unsafe { super::release_untracked_value(kept) };
+}
+
+#[test]
+fn a_last_untracked_release_frees_an_unlinked_list_that_never_had_storage_directly() {
+    let list = |elements: crate::runtime_value::ListElements| {
+        super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
+            elements,
+            str_view: Default::default(),
+        }))
+    };
+    let empty = || list(crate::runtime_value::ListElements::new());
+    // The forms of a list that never had storage hold nothing; a list
+    // that had storage holds it even when empty, and a typed form always
+    // holds a block.
+    assert!(crate::runtime_value::ListElements::new().holds_nothing());
+    for form in [
+        crate::list_elements::ListForm::Int64,
+        crate::list_elements::ListForm::Uint8,
+        crate::list_elements::ListForm::Float32,
+        crate::list_elements::ListForm::Values,
+    ] {
+        assert!(crate::runtime_value::ListElements::empty_in(form)
+            .0
+            .holds_nothing());
+    }
+    let mut emptied =
+        crate::runtime_value::ListElements::from(vec![Value::Int(IntegerValue::from_i64(7))]);
+    let _ = emptied.pop();
+    assert!(emptied.is_empty());
+    assert!(!emptied.holds_nothing());
+    // Handles that share storage count their holders, which their drops
+    // free.
+    let shared = crate::runtime_value::ListElements::new();
+    let copy = shared.clone();
+    assert!(!shared.holds_nothing() && !copy.holds_nothing());
+
+    super::with_direct_task_runtime_scope(|| {
+        let owned =
+            || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+        // A box the ledger links is freed by the general drop, which takes
+        // it out of the ledger as well.
+        let linked = empty();
+        assert!(!unsafe { &*linked }.owner.get().is_null());
+        unsafe { super::release_untracked_value(linked) };
+        assert!(owned()
+            .iter()
+            .all(|&(address, _)| address != linked as usize));
+        assert!(owned().is_empty());
+    });
+    // Outside a task no ledger links a box: an empty list with no storage,
+    // named or not, is freed directly; a shared one, one with storage, one
+    // with a view, and one another reference holds take the general path.
+    let plain = empty();
+    let named = empty();
+    unsafe {
+        *(*named).runtime_type_name.get() =
+            Some(crate::runtime_value::RuntimeName::from("list[int64]"))
+    };
+    let shared = empty();
+    unsafe { super::share_direct_value(shared) };
+    assert!(unsafe { &*shared }.shared_lock().is_some());
+    let stored = list(emptied);
+    let viewed = empty();
+    if let Value::Vec(vector) = unsafe { &mut *(*viewed).value.get() } {
+        // SAFETY: the box is new, and nothing else reads its view.
+        unsafe { vector.str_view.get_or_create() };
+    }
+    let kept = empty();
+    unsafe { super::aura_direct_retain_value(kept) };
+    for value in [plain, named, shared, stored, viewed, kept] {
+        unsafe { super::release_untracked_value(value) };
+    }
+    // The box another reference held is still there.
+    assert!(matches!(
+        unsafe { super::value_ref(kept) },
+        Value::Vec(vector) if vector.elements.is_empty()
+    ));
+    unsafe { super::release_untracked_value(kept) };
+}
+
+#[test]
 fn adr0038_direct_returned_view_projection_handoff_is_exact_and_consuming() {
     unsafe {
         super::aura_direct_enter_call(1, 1, b"caller".as_ptr(), b"caller".len());
@@ -14525,6 +14651,24 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
                 let mut word = 0_i64;
                 unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut word) };
             }
+            // An indexed dict reads its `int64` values without the runtime
+            // boundary, and leaves every other value to the general path.
+            "lookup-word-overflow-indexed" | "lookup-word-type-indexed" => {
+                let map = super::aura_direct_map_empty();
+                for key in 2..20 {
+                    super::aura_direct_map_set_in_place(map, int_value(key), int_value(key));
+                }
+                let value = if case == "lookup-word-type-indexed" {
+                    bool_value(true)
+                } else {
+                    boxed_value(Value::Int(IntegerValue::from_literal(
+                        (i64::MAX as u128) + 1,
+                    )))
+                };
+                super::aura_direct_map_set_in_place(map, int_value(1), value);
+                let mut word = 0_i64;
+                unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut word) };
+            }
             "unbox-u64-negative" => {
                 super::aura_direct_unbox_u64(int_value(-1));
             }
@@ -15651,6 +15795,14 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         ),
         (
             "lookup-word-type",
+            "direct backend expected `int64`, found `bool`",
+        ),
+        (
+            "lookup-word-overflow-indexed",
+            "integer value `9223372036854775808` does not fit in `int64`",
+        ),
+        (
+            "lookup-word-type-indexed",
             "direct backend expected `int64`, found `bool`",
         ),
         (
@@ -28117,6 +28269,89 @@ fn a_spare_byte_list_filled_in_place_shows_its_bytes_in_its_view() {
 }
 
 #[test]
+fn two_lists_freed_together_are_both_taken_again() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let list_of = |element: &str| {
+                super::canonical_runtime_type_name(&Type::Named(
+                    "list".to_string(),
+                    vec![Type::named(element)],
+                ))
+            };
+            let (ints, floats, texts) = (list_of("int64"), list_of("float64"), list_of("str"));
+            let int_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let float_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let text_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let empty_ints = || {
+                super::aura_direct_vec_empty_tagged_with_room(
+                    &int_cell,
+                    ints.as_ptr(),
+                    ints.len(),
+                    5,
+                )
+            };
+            let empty_floats = || {
+                super::aura_direct_vec_empty_tagged_with_room(
+                    &float_cell,
+                    floats.as_ptr(),
+                    floats.len(),
+                    2,
+                )
+            };
+            let empty_texts =
+                || super::aura_direct_vec_empty_tagged(&text_cell, texts.as_ptr(), texts.len());
+            let slots = || super::SPARE_LIST.with(|spare| (spare.0.get(), spare.1.get()));
+            let int64 = super::DirectScalarKind::Int64 as i64;
+
+            // Two lists a pass builds and frees together are both kept,
+            // the newest first, and the next pass takes both again.
+            let values = empty_ints();
+            let best = empty_ints();
+            assert_ne!(values, best);
+            for bits in 0..5 {
+                super::aura_direct_vec_push_scalar(values, bits, int64);
+                super::aura_direct_vec_push_scalar(best, -bits, int64);
+            }
+            unsafe { super::aura_direct_release_last_owned_value(values) };
+            unsafe { super::aura_direct_release_last_owned_value(best) };
+            assert_eq!(slots(), (best, values));
+            let first = empty_ints();
+            let second = empty_ints();
+            assert_eq!((first, second), (best, values));
+            assert_eq!(slots(), (std::ptr::null_mut(), std::ptr::null_mut()));
+            // Room shows until the next runtime access takes it back.
+            for list in [first, second] {
+                assert!(list_view_capacity(list) >= 5);
+                assert_eq!(super::aura_direct_vec_len(list), 0);
+            }
+            // The older spare is taken when the newer is of another type,
+            // and a list of another type is made when neither fits.
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            let other = empty_floats();
+            assert_ne!(other, second);
+            unsafe { super::aura_direct_release_last_owned_value(other) };
+            assert_eq!(slots(), (other, first));
+            let again = empty_ints();
+            assert_eq!(again, first);
+            assert_eq!(slots(), (other, std::ptr::null_mut()));
+            // A third list freed drops the oldest spare.
+            unsafe { super::aura_direct_release_last_owned_value(again) };
+            unsafe { super::aura_direct_release_last_owned_value(second) };
+            assert_eq!(slots(), (second, again));
+            // A list of texts takes neither spare.
+            let text_list = empty_texts();
+            assert_ne!(text_list, second);
+            assert_ne!(text_list, again);
+            assert_eq!(slots(), (second, again));
+            unsafe { super::aura_direct_release_last_owned_value(text_list) };
+            assert_eq!(slots(), (second, again));
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
 fn a_spare_list_is_taken_by_its_shape_or_by_its_name_and_element_type() {
     let result = run_lightweight_root_task(move || {
         super::with_direct_task_runtime_scope(|| {
@@ -28868,6 +29103,46 @@ fn lists_that_share_storage_have_no_room() {
     assert_eq!(list_view_capacity(names), 0);
     for value in [original, copy, names] {
         unsafe { release_value(value) };
+    }
+}
+
+#[test]
+fn a_str_is_found_text_by_text_in_a_list_of_values() {
+    let list_of = |elements: Vec<Value>| {
+        super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("str")),
+            elements: crate::runtime_value::ListElements::from(elements),
+            str_view: Default::default(),
+        }))
+    };
+    let texts = list_of(vec![Value::string("note"), Value::string("wide")]);
+    for (needle, found) in [("wide", 1), ("note", 1), ("not", 0), ("notes", 0), ("", 0)] {
+        assert_eq!(
+            super::aura_direct_vec_contains(texts, string_value(needle)),
+            found,
+            "{needle}"
+        );
+    }
+    // An element of another kind never equals a `str`.
+    let mixed = list_of(vec![
+        Value::Int(IntegerValue::from_i64(1)),
+        Value::string("1"),
+    ]);
+    assert_eq!(super::aura_direct_vec_contains(mixed, string_value("1")), 1);
+    assert_eq!(super::aura_direct_vec_contains(mixed, string_value("2")), 0);
+    assert_eq!(super::aura_direct_vec_contains(mixed, int_value(1)), 1);
+    let empty = list_of(Vec::new());
+    assert_eq!(super::aura_direct_vec_contains(empty, string_value("")), 0);
+    // A list in another form takes the general search.
+    let ints = super::boxed_value(Value::Vec(VecValue {
+        element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
+        elements: crate::runtime_value::ListElements::from(int_values(&[3, 4])),
+        str_view: Default::default(),
+    }));
+    assert_eq!(super::aura_direct_vec_contains(ints, string_value("3")), 0);
+    assert_eq!(super::aura_direct_vec_contains(ints, int_value(4)), 1);
+    for list in [texts, mixed, empty, ints] {
+        unsafe { release_value(list) };
     }
 }
 
@@ -29903,6 +30178,95 @@ fn direct_lookup_word_gets_write_the_found_int64() {
     for value in [names, codes] {
         unsafe { release_value(value) };
     }
+}
+
+#[test]
+fn indexed_int64_words_agree_with_boxed_lookups_whether_confined_or_shared() {
+    // Twenty keys index the entries, so a confined dict takes the read
+    // without the runtime boundary and a shared one the general path.
+    let maps: Vec<_> = [false, true]
+        .into_iter()
+        .map(|shared| {
+            let map = super::aura_direct_map_empty();
+            for key in -10_i64..10 {
+                super::aura_direct_map_insert_in_place(map, int_value(key * 3), int_value(key * 7));
+            }
+            super::aura_direct_map_insert_in_place(map, int_value(1000), int_value(i64::MIN));
+            if shared {
+                unsafe { super::share_direct_value(map) };
+            }
+            map
+        })
+        .collect();
+    for &map in &maps {
+        for key in [-30_i64, -3, 0, 27, 1000, 1, 31, i64::MIN, i64::MAX] {
+            let expected = match key {
+                1000 => Some(i64::MIN),
+                key if key % 3 == 0 && (-30..30).contains(&key) => Some(key / 3 * 7),
+                _ => None,
+            };
+            let mut word = 77_i64;
+            assert_eq!(
+                unsafe { super::aura_direct_map_get_int64_word(map, key, &mut word) },
+                i64::from(expected.is_some()),
+                "key {key}"
+            );
+            assert_eq!(word, expected.unwrap_or(0), "key {key}");
+            let boxed_key = int_value(key);
+            word = 77;
+            assert_eq!(
+                unsafe { super::aura_direct_map_get_word(map, boxed_key, &mut word) },
+                i64::from(expected.is_some())
+            );
+            assert_eq!(word, expected.unwrap_or(0));
+            unsafe { release_value(boxed_key) };
+        }
+    }
+    for map in maps {
+        unsafe { release_value(map) };
+    }
+}
+
+#[test]
+fn an_int64_key_inserted_after_its_lookup_missed_is_found_by_every_path() {
+    // The insert takes the hash its missed lookup computed. A miss of
+    // another key in between must not lend its hash to this one.
+    let map = super::aura_direct_map_empty();
+    for key in 0_i64..12 {
+        super::aura_direct_map_insert_in_place(map, int_value(key), int_value(key));
+    }
+    for key in 100_i64..400 {
+        let mut word = 0_i64;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, key, &mut word) },
+            0
+        );
+        if key % 3 == 0 {
+            assert_eq!(
+                unsafe { super::aura_direct_map_get_int64_word(map, -key, &mut word) },
+                0
+            );
+        }
+        super::aura_direct_map_set_index_int64_pair(map, key, key * 2);
+    }
+    for key in (0_i64..12).chain(100..400) {
+        let expected = if key < 12 { key } else { key * 2 };
+        let mut word = 0_i64;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, key, &mut word) },
+            1
+        );
+        assert_eq!(word, expected);
+        let boxed_key = int_value(key);
+        word = 0;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_word(map, boxed_key, &mut word) },
+            1
+        );
+        assert_eq!(word, expected);
+        unsafe { release_value(boxed_key) };
+    }
+    unsafe { release_value(map) };
 }
 
 #[test]
@@ -32307,6 +32671,47 @@ fn a_literal_affix_is_stripped_into_a_new_text_or_null() {
     });
     assert_eq!(message, "expected `str`, found `integer`");
     unsafe { release_value(number) };
+}
+
+#[test]
+fn literal_affix_tests_agree_whether_the_text_is_confined_shared_or_frozen() {
+    let cases = [
+        ("é&b", "&", 0, 1),
+        ("éab", "&", 0, 0),
+        ("é", "\u{a9}", 0, 0),
+        ("a&b", "&b", 0, 1),
+        ("!doctype", "!", 1, 1),
+        ("doctype!", "!", 1, 0),
+        ("name=", "=", 2, 1),
+        ("", "", 0, 1),
+        ("", "x", 0, 0),
+        ("<é>", "é>", 2, 1),
+    ];
+    for (text, part, kind, expected) in cases {
+        let confined = string_value(text);
+        let shared = string_value(text);
+        unsafe { super::share_direct_value(shared) };
+        let frozen = string_value(text);
+        unsafe { super::freeze_direct_value(frozen) };
+        for value in [confined, shared, frozen] {
+            assert_eq!(
+                super::aura_direct_string_affix_literal(value, part.as_ptr(), part.len(), kind),
+                expected,
+                "{text:?} {part:?} {kind}"
+            );
+        }
+        unsafe { release_value(confined) };
+        unsafe { release_value(shared) };
+    }
+    // A literal that is not UTF-8 takes the general path and its error.
+    let word = string_value("word");
+    let address = word as usize;
+    let message = capture_direct_boundary_error_message(move || {
+        let bytes = [0xff_u8];
+        super::aura_direct_string_affix_literal(address as *mut OpaqueValue, bytes.as_ptr(), 1, 0);
+    });
+    assert!(message.contains("invalid UTF-8"), "{message}");
+    unsafe { release_value(word) };
 }
 
 #[test]

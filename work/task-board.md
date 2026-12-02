@@ -2,6 +2,13 @@
 
 Last updated: 2026-12-02
 
+## Proof-driven charter (complete)
+
+- Target: phase 0 of the proof-driven plan John accepted on 2026-12-02.
+- Done: checkpoint 70, ADR-0220, positioning, README and `AGENTS.md`.
+  [Work note](2026-12-02-proof-driven-charter.md)
+- Follow-up: phases 1 and 3 in their own threads.
+
 ## Release 0.18.0-preview (complete)
 
 - Target: John's 2026-11-29 request to release what has landed on
