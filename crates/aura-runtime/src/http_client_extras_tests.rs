@@ -417,3 +417,23 @@ fn a_streamed_post_can_follow_303_as_a_bodyless_get() {
     pool_discard(address.port());
     server.join().unwrap();
 }
+
+#[test]
+fn the_cookie_jar_adapter_accepts_the_native_handle_and_interpreter_wrapper() {
+    let cell = SyncValue::cell(Value::string(""));
+    let native = Value::Sync(cell.clone());
+    let interpreted = Value::Instance(InstanceValue {
+        class_name: "sync.Mutex".into(),
+        fields: InstanceFields::Map(BTreeMap::from([("cell".into(), native.clone())])),
+    });
+    for value in [native, interpreted] {
+        let selected = cookies::jar_from_value(&value, "http::__aura_send").unwrap();
+        assert!(selected.is_some_and(|selected| selected == cell));
+    }
+    assert!(cookies::jar_from_value(&Value::Unit, "http::__aura_send")
+        .unwrap()
+        .is_none());
+    assert!(
+        cookies::jar_from_value(&Value::Sync(SyncValue::atom(0)), "http::__aura_send").is_err()
+    );
+}
