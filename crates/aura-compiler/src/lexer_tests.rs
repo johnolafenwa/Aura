@@ -1093,3 +1093,32 @@ fn byte_strings_reject_what_is_not_one_byte() {
     }
     assert!(lex("value = b\"\\q\"\n").is_err());
 }
+
+#[test]
+fn delimited_lambda_opens_a_layout_island_only_when_its_colon_ends_the_line() {
+    let count = |source: &str, wanted: TokenKind| {
+        lex(source)
+            .expect("lambda layout should lex")
+            .into_iter()
+            .filter(|token| token.kind == wanted)
+            .count()
+    };
+    let block = [
+        "apply(lambda (value: int64) -> int64:  # a comment",
+        "    doubled = value * 2",
+        "    return doubled",
+        ", 3)",
+    ]
+    .join("\n");
+    assert_eq!(count(&block, TokenKind::Indent), 1);
+    assert_eq!(count(&block, TokenKind::Dedent), 1);
+    assert_eq!(count(&block, TokenKind::Newline), 4);
+
+    let inline = ["apply(lambda value: value + {1: 2}[1],", "    3)"].join("\n");
+    assert_eq!(count(&inline, TokenKind::Indent), 0);
+    assert_eq!(count(&inline, TokenKind::Newline), 1);
+
+    // A member named `lambda` does not start a lambda.
+    let member = ["read(item.lambda, {1:", "    2})"].join("\n");
+    assert_eq!(count(&member, TokenKind::Indent), 0);
+}

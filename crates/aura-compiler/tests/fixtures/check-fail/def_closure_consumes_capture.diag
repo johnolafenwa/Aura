@@ -1,0 +1,6 @@
+error[AU2002]: a closure that consumes its captures cannot be stored as `def() -> str`
+ --> crates/aura-compiler/tests/fixtures/check-fail/def_closure_consumes_capture.au:2:12
+  |
+2 |     return lambda [own text]: text
+  |            ^
+  = help: store it as `Callable[own def() -> str]`, which is called once

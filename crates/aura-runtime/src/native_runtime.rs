@@ -21703,12 +21703,18 @@ pub extern "C-unwind" fn aura_direct_callable_env_retain(env: *mut i64) {
         if env.is_null() {
             return;
         }
-        // SAFETY: `env` was returned by `aura_direct_callable_env_alloc`, so
-        // the reference-count word precedes it.
-        unsafe {
-            *env.sub(1) += 1;
-        }
+        callable_env_count(env).fetch_add(1, Ordering::Relaxed);
     })
+}
+
+/// The reference count of a block from `aura_direct_callable_env_alloc`.
+/// Copies of a `def` value share the block across tasks and workers, so
+/// the count changes atomically (ADR-0200).
+fn callable_env_count<'a>(env: *mut i64) -> &'a std::sync::atomic::AtomicI64 {
+    // SAFETY: `env` was returned by `aura_direct_callable_env_alloc`, so the
+    // reference-count word precedes it, is aligned, and lives as long as
+    // any reference to the block.
+    unsafe { std::sync::atomic::AtomicI64::from_ptr(env.sub(1)) }
 }
 
 /// Drops a reference to a block from `aura_direct_callable_env_alloc` and
@@ -21720,16 +21726,16 @@ pub extern "C-unwind" fn aura_direct_callable_env_release(env: *mut i64) -> i64 
         if env.is_null() {
             return 0;
         }
-        // SAFETY: `env` was returned by `aura_direct_callable_env_alloc`, so
-        // the reference-count word precedes it.
-        unsafe {
-            let count = env.sub(1);
-            if *count <= 0 {
-                runtime_error("attempted to release an already-freed callable environment");
-            }
-            *count -= 1;
-            i64::from(*count == 0)
+        let previous = callable_env_count(env).fetch_sub(1, Ordering::Release);
+        if previous <= 0 {
+            runtime_error("attempted to release an already-freed callable environment");
         }
+        if previous == 1 {
+            // The last owner sees every write the other owners made before
+            // they released.
+            std::sync::atomic::fence(Ordering::Acquire);
+        }
+        i64::from(previous == 1)
     })
 }
 

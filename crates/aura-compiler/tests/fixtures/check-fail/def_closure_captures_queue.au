@@ -1,0 +1,2 @@
+def make(jobs: own Queue[def() -> int64]) -> def() -> int64:
+    return lambda: 1 if jobs is None else 2

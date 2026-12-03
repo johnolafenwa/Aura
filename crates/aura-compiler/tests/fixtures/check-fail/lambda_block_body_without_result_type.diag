@@ -1,0 +1,6 @@
+error[AU2002]: a lambda with an indented body needs a written result type
+ --> crates/aura-compiler/tests/fixtures/check-fail/lambda_block_body_without_result_type.au:2:15
+  |
+2 |     invalid = lambda ():
+  |               ^
+  = help: write `lambda (value: T) -> R:` before the indented body

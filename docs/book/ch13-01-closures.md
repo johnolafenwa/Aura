@@ -161,15 +161,15 @@ error[AU2002]: lambda parameter types require an expected `def(...) -> ...` cont
   |
 3 |     is_slow = lambda ms: ms > limit
   |               ^
-  = help: annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
+  = help: write the parameter types, as in `lambda (value: int64): ...`, annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
 ```
 
 Aura doesn't guess a parameter's type from how the body uses it. `ms > limit`
 would work for several numeric types, and a guess that is right today can
 become wrong when someone edits the body. So a lambda with parameters needs an
 expected function type, either from the callback it is passed to or from an
-annotation. Lambda parameters themselves can't carry type annotations; the type
-always comes from outside. (A lambda with no parameters, such as
+annotation, or written on the lambda itself in parentheses:
+`lambda (ms: int64): ms > limit`. (A lambda with no parameters, such as
 `lambda: limit * 2`, can infer its result from the body, because there is
 nothing to guess about its inputs.)
 
@@ -423,10 +423,13 @@ $ aura run slow.au
 ## Passing closures to your own functions
 
 Built-in callback sites such as `filter`, `map`, and `sorted` accept capturing
-closures directly. Your own functions are a different matter. Let's write a
-`count_where` that takes a predicate:
+closures directly. Your own functions do too. A `def(...)` parameter accepts
+any closure that only reads what it captured. Let's write a `count_where` that
+takes a predicate, and a function that builds predicates:
 
-```aura check-fail:AU2002
+*Filename: slow.au*
+
+```aura
 def count_where(values: list[int64], keep: def(int64) -> bool) -> int64:
     mut total = 0
     for value in values:
@@ -434,45 +437,7 @@ def count_where(values: list[int64], keep: def(int64) -> bool) -> int64:
             total += 1
     return total
 
-def main():
-    durations = [12, 1840, 35, 410, 7]
-    print(count_where(durations, lambda ms: ms > 100))
-    limit = 30
-    print(count_where(durations, lambda ms: ms > limit))
-```
-
-```console
-$ aura check slow.au
-error[AU2002]: argument type mismatch for function `count_where`: expected `def(int64) -> bool`, found `closure def(int64) -> bool`
- --> slow.au:12:34
-   |
-12 |     print(count_where(durations, lambda ms: ms > limit))
-   |                                  ^
-```
-
-The first call is accepted and the second is not. The difference is the
-capture. `lambda ms: ms > 100` captures nothing, so it is a thin function
-value like `is_slow`. `lambda ms: ms > limit` carries an environment holding
-its copy of `limit`, and a `def(...)` parameter has room for a code pointer
-only. The message spells the difference as `def(int64) -> bool` versus
-`closure def(int64) -> bool`.
-
-To accept closures with captures, a function says so with an owned callable
-type, `Callable[def(...) -> R]`. It is usually given a short name with `type`:
-
-*Filename: slow.au*
-
-```aura
-type Check = Callable[def(int64) -> bool]
-
-def count_where(values: list[int64], keep: Check) -> int64:
-    mut total = 0
-    for value in values:
-        if keep(value):
-            total += 1
-    return total
-
-def slower_than(limit: int64) -> Check:
+def slower_than(limit: int64) -> def(int64) -> bool:
     return lambda ms: ms > limit
 
 def main():
@@ -484,7 +449,7 @@ def main():
     print(durations.filter(over_a_second))
 ```
 
-<span class="caption">Listing 13-5: Returning and passing closures as `Callable` values</span>
+<span class="caption">Listing 13-5: Returning and passing closures as `def` values</span>
 
 ```console
 $ aura run slow.au
@@ -494,27 +459,29 @@ $ aura run slow.au
 [1840]
 ```
 
-A `Check` holds a closure together with its environment. A lambda written
-where a `Check` is expected becomes one: the `return` in `slower_than` and the
-third call to `count_where` both do it. This is called *packing*. The `Check`
-type tells the lambda what its parameter and result types are, as a `def(...)`
-type would.
-
-A packed closure is a different kind of value from a thin one. It owns an
-environment, it is not a copy value, and it can't be cloned. That is why the
-two have different types, and why the type you write decides which one you
-get.
-
-A packed closure can go where thin function values go: into parameters like
-`keep`, out of functions like `slower_than`, into fields and lists.
 `slower_than` is a function that builds functions, and each one it returns
-remembers its own limit. `count_where` borrows `over_a_second` with a shared
-parameter, so we can use it again afterward, and `filter` accepts it too.
+remembers its own limit. When the lambda becomes a `def(int64) -> bool` value,
+its environment, holding its copy of `limit`, comes along. A `def` value is a
+copy value: copying one shares the same environment, which Aura frees when the
+last copy goes away. Nothing can change that environment after the closure is
+made, so sharing it is safe, even across tasks.
 
-Here are closures in a field and in a list:
+That rule has three consequences, and the compiler explains each one when it
+applies:
+
+- A closure that changes a capture, like `bump` above, is not a `def` value.
+  Its type is `Callable[mut def(...) -> R]`.
+- A closure that gives a capture away on its first call has the type
+  `Callable[own def(...) -> R]`.
+- A closure can't capture a shared mutable value such as a `Queue` or a
+  `sync.Mutex` and still be a `def` value. A shared environment that held a
+  handle back to itself could never be freed, so Aura rules the handle out.
+
+Closures in `def` values go anywhere a value goes. Here they are in a field
+and in a list:
 
 ```aura
-type Check = Callable[def(int64) -> bool]
+type Check = def(int64) -> bool
 
 class Rule:
     name: str
@@ -547,7 +514,7 @@ the lambda takes its own copy when it is created. A parameter that is not a
 copy value is different:
 
 ```aura check-fail:AU3002
-type Check = Callable[def(str) -> bool]
+type Check = def(str) -> bool
 
 def named(wanted: str) -> Check:
     return lambda service: service == wanted

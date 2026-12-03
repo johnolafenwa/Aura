@@ -550,3 +550,11 @@ fn formatting_preserves_both_conditional_declaration_suites() {
         "import build\nif build.os == \"none\":\n    import board\nelse:\n    const number: int64 = 2 + 3\n",
     );
 }
+
+#[test]
+fn a_lambda_with_an_indented_body_keeps_its_layout() {
+    assert_formats(
+        "def main() -> None:\n  values = [1]\n  print(values.map(lambda (value: int64) -> int64:\n      doubled = value * 2\n      return doubled\n  ))\n  square = lambda (value: int64) -> int64:\n      return value*value\n  print(square(3))\n",
+        "def main() -> None:\n    values = [1]\n    print(values.map(lambda (value: int64) -> int64:\n        doubled = value * 2\n        return doubled\n    ))\n    square = lambda (value: int64) -> int64:\n        return value * value\n    print(square(3))\n",
+    );
+}

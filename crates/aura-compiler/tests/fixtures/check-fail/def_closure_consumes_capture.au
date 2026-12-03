@@ -1,0 +1,2 @@
+def make(text: own str) -> def() -> str:
+    return lambda [own text]: text

@@ -264,6 +264,7 @@ fn rewrite(function: &mut FunctionDecl) -> Result<FunctionDecl> {
                     .collect(),
             ),
             params: Vec::new(),
+            return_type: None,
             body: crate::ast::ClosureBody::Expression(Box::new(call_body)),
         },
         span,

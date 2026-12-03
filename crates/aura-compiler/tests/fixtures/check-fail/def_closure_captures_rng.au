@@ -1,0 +1,4 @@
+import random
+
+def make(rng: own random.Rng) -> def() -> int64:
+    return lambda: 1 if rng is None else 2

@@ -1465,6 +1465,16 @@ fn discover_test_cases(
                     "test registration cases must be function values".to_string(),
                 ));
             };
+            // The runner calls each case by name in a fresh run, so a case
+            // cannot carry a closure's captured values.
+            if case.closure_environment.is_some() {
+                return Err(discovery_reason(
+                    base_name,
+                    format!(
+                        "test case `{label}` captures values; register a named function or a capture-free lambda"
+                    ),
+                ));
+            }
             if !is_parameterless_none_callable(&case.signature) {
                 return Err(discovery_reason(
                     base_name,
