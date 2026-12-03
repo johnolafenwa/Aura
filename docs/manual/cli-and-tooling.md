@@ -46,6 +46,7 @@ aura check app.au
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
 | `aura doc --html DIR [paths...]` | [Write a static HTML API site](#html-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
+| `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
 | `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
 | `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--must-verify NAME] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
@@ -693,6 +694,40 @@ exits with status 1 and runs no test. In JSON mode a passing verification
 adds a `verification` object with the totals to the test document. A
 failing one prints the verification document in its place. See
 [Verifying a Package](/manual/verification#verifying-a-package).
+
+### Test Coverage
+
+Use coverage to see which lines and branch outcomes your tests execute.
+Run this command from the `examples/packages/test_coverage` package.
+
+```sh
+aura test --coverage --coverage-lcov coverage.info -k test_positive
+```
+
+Open `target/aura-coverage/index.html` to find the untested return in
+`src/subject.au`. Run the tests again without `-k` to execute both outcomes.
+
+| Option | Result |
+| --- | --- |
+| `--coverage` | Prints the number of covered and total lines and branches for each file. Writes a standalone HTML report. |
+| `--coverage-html dir` | Writes `index.html` in `dir`. Requires `--coverage`. |
+| `--coverage-lcov path` | Writes an LCOV tracefile with line and branch hit counts. Requires `--coverage`. |
+| `--format json` with `--coverage` | Adds `coverage.files` to the existing JSON document. Each file has `file`, `lines`, and `branches` fields. The last two fields contain `hit` and `total` counts. |
+
+Coverage includes the package's loaded source and test modules. A standalone
+file includes its loaded local modules. External packages and the standard
+library are excluded. A compound condition can have several outcomes on one
+line. The runner measures interpreted code. Native executables and
+compile-time evaluation are outside the report.
+
+Failed tests still produce a report. A timed-out test can contribute partial
+hits. Invalid coverage options raise `AU2112`. Check the option table and
+provide each path once. An unwritable report path raises `AU4041`. Choose a
+writable, distinct location for each report. If a source file becomes
+unreadable during coverage setup, `AU4042` names the file. Restore its read
+access and run the tests again.
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0181-test-coverage.md)
 
 ## Benchmarking
 

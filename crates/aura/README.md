@@ -288,6 +288,9 @@ stripped from the archive.
 - A file that declares `def test_*()` functions reports one result per
   function, labelled `path::function`.
 - A file that declares none reports one result for the path.
+- Pass `--coverage` to report line and branch hits by file and write
+  `target/aura-coverage/index.html`. Pass `--coverage-lcov path` to export
+  an LCOV tracefile.
 
 ### Editor Service
 

@@ -349,6 +349,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Test discovery is based on the name prefix. Test annotations are not implemented.
 - `aura bench` needs dedicated benchmark files. It measures whole function calls, including the loop overhead.
 - A timed-out `aura test` stops waiting but cannot terminate its worker thread. The timed-out program may continue host side effects until the process exits.
+- [Test coverage](/manual/cli-and-tooling#test-coverage) counts interpreted code in loaded modules. Native executables and compile-time evaluation are outside the report.
 <!-- Superseded by HTML API documentation.
 - One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation. `aura doc` writes Markdown or JSON, not HTML.
 -->

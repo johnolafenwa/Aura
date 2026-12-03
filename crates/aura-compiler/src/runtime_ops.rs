@@ -2960,7 +2960,12 @@ impl PrintKind {
 pub struct HostBuiltin(u16);
 
 impl HostBuiltin {
-    /// Every host builtin a call can resolve to, in table order. A table
+    /// Interpreter-only probe with no standard library declaration or native export.
+    pub(crate) const fn coverage_hit() -> Self {
+        Self(HOST_BUILTIN_SYMBOLS.len() as u16)
+    }
+
+    /// Every native host builtin a call can resolve to, in table order. A table
     /// entry whose name a `FunctionOp` claims, such as
     /// `sys::monotonic_time_ms`, has a dedicated helper instead.
     pub fn all() -> impl Iterator<Item = HostBuiltin> {
@@ -2983,16 +2988,23 @@ impl HostBuiltin {
             .iter()
             .position(|(entry, _)| *entry == name)
             .map(|index| HostBuiltin(index as u16))
+            .or_else(|| (name == crate::mir_coverage::HOST_ENTRY.0).then(Self::coverage_hit))
     }
 
     /// The builtin's qualified name, such as `json::parse`.
     pub fn name(self) -> &'static str {
-        HOST_BUILTIN_SYMBOLS[usize::from(self.0)].0
+        self.entry().0
     }
 
     /// The exported runtime entry the native emitter calls.
     pub fn symbol(self) -> &'static str {
-        HOST_BUILTIN_SYMBOLS[usize::from(self.0)].1
+        self.entry().1
+    }
+
+    fn entry(self) -> &'static (&'static str, &'static str) {
+        HOST_BUILTIN_SYMBOLS
+            .get(usize::from(self.0))
+            .unwrap_or(&crate::mir_coverage::HOST_ENTRY)
     }
 
     /// The builtin's declared parameters and result type.

@@ -7,6 +7,9 @@
 #[path = "host_typed_memory.rs"]
 mod typed_memory;
 
+#[path = "test_coverage.rs"]
+pub mod test_coverage;
+
 use super::*;
 
 /// A host builtin evaluated over owned runtime arguments. The second argument
@@ -1374,6 +1377,7 @@ pub fn unsafe_mem_builtin_function(name: &str) -> Option<UnsafeHostBuiltinFn> {
 /// the safe table does not hold.
 pub fn host_builtin_function(name: &str) -> Option<HostBuiltinFn> {
     let function: HostBuiltinFn = match name {
+        test_coverage::HIT_NAME => test_coverage::hit,
         "collections::__aura_new" => ordered_collections::new,
         "collections::__aura_len" => ordered_collections::len,
         "collections::__aura_supported" => ordered_collections::supported,

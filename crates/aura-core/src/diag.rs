@@ -415,6 +415,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "benchmark source has an application entry",
     },
     DiagnosticCodeInfo {
+        code: "AU2112",
+        band: "names/types",
+        title: "invalid test coverage option",
+    },
+    DiagnosticCodeInfo {
         code: "AU2116",
         band: "names/types",
         title: "invalid package formatter settings",
@@ -613,6 +618,21 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU4035",
         band: "verify",
         title: "assembly is outside the verified subset",
+    },
+    DiagnosticCodeInfo {
+        code: "AU4040",
+        band: "runtime",
+        title: "invalid test coverage counter",
+    },
+    DiagnosticCodeInfo {
+        code: "AU4041",
+        band: "runtime",
+        title: "test coverage report write failed",
+    },
+    DiagnosticCodeInfo {
+        code: "AU4042",
+        band: "runtime",
+        title: "test coverage source read failed",
     },
     DiagnosticCodeInfo {
         code: "AU5001",
