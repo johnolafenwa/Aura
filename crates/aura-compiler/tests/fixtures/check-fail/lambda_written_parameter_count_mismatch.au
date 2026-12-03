@@ -1,0 +1,2 @@
+def build():
+    invalid: def(int64) -> int64 = lambda (left: int64, right: int64): left

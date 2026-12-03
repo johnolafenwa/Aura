@@ -4398,12 +4398,24 @@ pub fn normalize_slice_bounds(
     end: Option<i128>,
     len: usize,
 ) -> Result<(usize, usize)> {
-    // Endpoints already in order inside the sequence need no adjusting.
+    // Endpoints already in order inside the sequence need no adjusting,
+    // which the caller finds out with no call; any others take the call.
     if let (Some(start @ 0..), Some(end @ 0..)) = (start, end) {
         if start <= end && end <= len as i128 {
             return Ok((start as usize, end as usize));
         }
     }
+    adjusted_slice_bounds(start, end, len)
+}
+
+/// [`normalize_slice_bounds`] of endpoints that are missing, negative, out
+/// of order, or past the end.
+#[inline(never)]
+fn adjusted_slice_bounds(
+    start: Option<i128>,
+    end: Option<i128>,
+    len: usize,
+) -> Result<(usize, usize)> {
     // Every supported Rust pointer width fits losslessly in i128.
     let len = len as i128;
     let start = normalize_slice_endpoint(start, 0, "start", len)?;

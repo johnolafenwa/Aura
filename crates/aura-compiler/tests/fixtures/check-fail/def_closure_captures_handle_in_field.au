@@ -1,0 +1,5 @@
+class Inbox:
+    jobs: Queue[def() -> int64]
+
+def make(inbox: own Inbox) -> def() -> int64:
+    return lambda: 1 if inbox is None else 2

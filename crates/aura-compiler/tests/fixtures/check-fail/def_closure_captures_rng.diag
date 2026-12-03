@@ -1,0 +1,6 @@
+error[AU3008]: capture `rng` of type `random.Rng` is not Transfer, so the closure cannot be stored as `def() -> int64`: `random.Rng` is a stateful generator and is not Transfer
+ --> crates/aura-compiler/tests/fixtures/check-fail/def_closure_captures_rng.au:4:25
+  |
+4 |     return lambda: 1 if rng is None else 2
+  |                         ^
+  = help: a `def` value can be copied to other tasks; keep this closure in `Callable[def() -> int64]`

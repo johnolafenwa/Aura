@@ -376,6 +376,7 @@ fn repeated_constructor_alias_expansions_share_aggregate_accounting() {
             },
             span: TEST_SPAN,
             contracts: Vec::new(),
+            refinement: None,
         },
         target: Type::Named("Box".to_string(), vec![Type::TypeParam("T".to_string())]),
         type_param_bounds: Default::default(),

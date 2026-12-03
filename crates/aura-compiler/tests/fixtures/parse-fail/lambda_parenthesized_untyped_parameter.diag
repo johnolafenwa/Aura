@@ -1,0 +1,5 @@
+error[AU1101]: a parameter in a parenthesized lambda parameter list needs a type, as in `lambda (value: int64): ...`; without parentheses the parameter takes its type from context
+ --> crates/aura-compiler/tests/fixtures/parse-fail/lambda_parenthesized_untyped_parameter.au:2:23
+  |
+2 |     invalid = lambda (value): value
+  |                       ^

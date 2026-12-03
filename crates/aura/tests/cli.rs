@@ -16201,7 +16201,7 @@ fn aura_test_registration_type_rejects_capturing_closures() {
     assert_eq!(run.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        stderr.contains("found `(str, closure def() -> None)`"),
+        stderr.contains("test case `captured` captures values"),
         "{stderr}"
     );
     assert!(!stderr.contains("registered case"), "{stderr}");

@@ -1,0 +1,25 @@
+from tensor import Device, Tensor
+
+
+def rows(x: Tensor[float32, (N, _)]) -> int64:
+    return x.shape()[0]
+
+
+def product(
+    a: Tensor[float32, (M, K)],
+    b: Tensor[float32, (K, N)],
+) -> Tensor[float32, (M, N)]:
+    return a.matmul(b)
+
+
+def batch(x: Tensor[float32, (n, 4)], n: int64) -> int64:
+    return n * 4
+
+
+def main():
+    device = Device.cpu()
+    a = Tensor[float32].zeros([2, 3], device)
+    b = Tensor[float32].zeros([3, 5], device)
+    print(rows(a))
+    print(product(a, b).shape())
+    print(batch(Tensor[float32].zeros([6, 4], device), 6))

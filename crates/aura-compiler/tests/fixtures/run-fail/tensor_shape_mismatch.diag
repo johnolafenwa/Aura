@@ -1,0 +1,6 @@
+error[AU4009]: `requires` clause failed: `len(b.shape()) == 2 and b.shape()[0] == a.shape()[1]`
+ --> crates/aura-compiler/tests/fixtures/run-fail/tensor_shape_mismatch.au:4:60
+  |
+4 | def product(a: Tensor[float32, (M, K)], b: Tensor[float32, (K, N)]) -> Tensor[float32, (M, N)]:
+  |                                                            ^
+  = note: Aura call chain (innermost first): product at 4:1 -> main at 8:1

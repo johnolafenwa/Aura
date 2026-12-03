@@ -1,0 +1,2 @@
+def make(task: own Task[int64]) -> def() -> int64:
+    return lambda: 1 if task is None else 2

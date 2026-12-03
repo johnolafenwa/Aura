@@ -1,0 +1,5 @@
+error[AU1101]: a lambda cannot return a view
+ --> crates/aura-compiler/tests/fixtures/parse-fail/lambda_view_result.au:2:15
+  |
+2 |     invalid = lambda (value: int64) -> view int64 from value: value
+  |               ^

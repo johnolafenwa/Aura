@@ -2866,6 +2866,88 @@ fn a_copied_call_is_not_inlined_when_its_function_has_other_uses() {
     assert!(!debug.functions[callee.0 as usize].inline);
 }
 
+/// An exported `name` whose loop calls `callee` once and has a copy, as
+/// the loop of `define_copied_call`'s `looper` does.
+fn define_another_copied_call(module: &mut LlvmModule, name: &str, callee: FuncHandle) {
+    let looper = signature(CallConv::C, &[types::I64, types::I64], &[types::I64]);
+    define(module, name, Linkage::Export, &looper, move |builder| {
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        builder.seal_block(entry);
+        let [count, flag] = builder.block_params(entry)[..] else {
+            unreachable!("two parameters")
+        };
+        let total = Var(0);
+        builder.declare_var(total, types::I64);
+        let header = builder.create_block();
+        let index = builder.append_block_param(header, types::I64);
+        let body = builder.create_block();
+        let exit = builder.create_block();
+        let zero = builder.iconst(types::I64, 0);
+        builder.def_var(total, zero);
+        builder.jump(header, &[zero]);
+
+        builder.switch_to_block(header);
+        let more = builder.icmp(IntCC::SignedLessThan, index, count);
+        builder.brif(more, body, &[], exit, &[]);
+
+        builder.switch_to_block(body);
+        builder.seal_block(body);
+        let five = builder.iconst(types::I64, 5);
+        let holds = builder.icmp_imm(IntCC::NotEqual, flag, 0);
+        let select = builder.select(holds, five, index);
+        let target = builder.import_function(callee);
+        let called = builder.call(target, &[select]).results[0];
+        let sum = builder.use_var(total);
+        let added = builder.iadd(sum, called);
+        builder.def_var(total, added);
+        let next = builder.iadd_imm(index, 1);
+        builder.jump(header, &[next]);
+        builder.seal_block(header);
+
+        builder.switch_to_block(exit);
+        builder.seal_block(exit);
+        let returned = builder.use_var(total);
+        builder.return_(&[returned]);
+        assert!(builder.version_blocks(
+            &[header, body],
+            &[(select, None)],
+            &[(entry, flag, vec![(flag, 1)])],
+        ));
+    });
+}
+
+#[test]
+fn a_function_whose_every_call_a_loop_copy_doubled_is_inlined() {
+    // Two calls, each in a loop that has a copy, of a function heavier
+    // than the one-call rule once allowed.
+    let mut twice = module();
+    let callee = define_copied_call(&mut twice, 1_500, false);
+    define_another_copied_call(&mut twice, "other_looper", callee);
+    twice.inline_calls_copied_with_their_loops();
+    assert!(twice.functions[callee.0 as usize].inline);
+    let before = ir(&twice);
+    assert_eq!(before.matches("call i64 @callee").count(), 4, "{before}");
+    let after = optimized_ir(&twice);
+    assert!(!after.contains("@callee"), "{after}");
+
+    // A third call that no loop copy doubled leaves the function to LLVM.
+    let mut uncopied = module();
+    let callee = define_copied_call(&mut uncopied, 0, false);
+    define_another_copied_call(&mut uncopied, "other_looper", callee);
+    define_user_of(&mut uncopied, "other", Linkage::Export, callee, false);
+    uncopied.inline_calls_copied_with_their_loops();
+    assert!(!uncopied.functions[callee.0 as usize].inline);
+
+    // So does the weight.
+    let mut large = module();
+    let callee = define_copied_call(&mut large, super::COPIED_CALL_INLINE_WEIGHT, false);
+    define_another_copied_call(&mut large, "other_looper", callee);
+    large.inline_calls_copied_with_their_loops();
+    assert!(!large.functions[callee.0 as usize].inline);
+}
+
 #[test]
 fn a_call_no_loop_copied_leaves_its_function_to_llvm() {
     let mut module = module();

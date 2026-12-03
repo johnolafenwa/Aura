@@ -468,7 +468,7 @@ $ aura run src/main.au
 293.15
 ```
 
-A lambda's parameters have no type annotations. Instead, the lambda takes its
+We wrote no types on these lambdas' parameters. Instead, each lambda takes its
 types from where it is used. In the call to `sorted`, the compiler knows
 `key` receives each element of a `list[str]`, so `city` is a `str`. For
 `to_kelvin`, we wrote the type of the binding ourselves:
@@ -487,14 +487,15 @@ error[AU2002]: lambda parameter types require an expected `def(...) -> ...` cont
   |
 2 |     to_kelvin = lambda celsius: celsius + 273.15
   |                 ^
-  = help: annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
+  = help: write the parameter types, as in `lambda (value: int64): ...`, annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
 ```
 
 The second lambda also uses `offset`, a binding from the surrounding
 function. A lambda that does this is a *closure*: it captures the values it
 uses when it is created. Closures, function types, and decorators are covered
-in [Chapter 13](/book/ch13-00-closures-and-decorators). Until then, keep
-lambdas short, and use a named `def` for anything that needs more than one
+in [Chapter 13](/book/ch13-00-closures-and-decorators), along with lambdas that
+write their own parameter types and lambdas with an indented body. Until then,
+keep lambdas short, and use a named `def` for anything that needs more than one
 expression. The [Functions](/manual/functions) page of the Manual has the
 complete rules for parameters, defaults, and calls.
 

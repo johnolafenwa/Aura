@@ -1,0 +1,2 @@
+def build():
+    invalid: def(value: int64) -> int64 = lambda (value: int64) -> str: "a"

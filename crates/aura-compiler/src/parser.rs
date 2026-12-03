@@ -3,6 +3,9 @@ pub(crate) use conditional::root_imports;
 pub(crate) const CONDITION_RESULT: &str = "conditional predicate";
 mod module_state;
 mod property_setters;
+mod refinements;
+mod tensor_shapes;
+pub use refinements::Refinement;
 
 use crate::ast::{
     Argument, AssertStmt, AssignStmt, AssignTarget, AssocTypeBinding, AssocTypeDecl, BinaryOp,
@@ -60,6 +63,21 @@ fn misplaced_contract_error(span: Span, kind: ContractKind) -> Diagnostic {
             kind.keyword()
         ),
     )
+}
+
+/// A function's contract: the requires of its refined parameters, the
+/// clauses `written` in its body, then the ensures of a refined result.
+fn with_refinements(
+    refined: Vec<ContractClause>,
+    written: Vec<ContractClause>,
+) -> Vec<ContractClause> {
+    if refined.is_empty() {
+        return written;
+    }
+    let (requires, ensures): (Vec<_>, Vec<_>) = refined
+        .into_iter()
+        .partition(|clause| clause.kind == ContractKind::Requires);
+    requires.into_iter().chain(written).chain(ensures).collect()
 }
 
 /// The hidden method that checks a class's `invariant` clauses on entry.
@@ -369,6 +387,7 @@ fn parse_configured(
     parser.module_storage = declaration_module || parser.has_explicit_entry();
     parser.source_lines = source.lines().map(str::to_owned).collect();
     let mut module = parser.parse_with_possible_entry()?;
+    refinements::apply_alias_refinements(&mut module);
     if let Some(mut resolver) = resolver {
         parser.select_conditionals(&mut module, &mut resolver, declaration_module)?;
         parser.finish_naked_functions(&mut module)?;
@@ -514,6 +533,16 @@ struct Parser {
     /// generated source.
     module_storage: bool,
     source_lines: Vec<String>,
+    /// The clauses of the refinements read on the signature being parsed:
+    /// see `refinements`.
+    refinements: Vec<ContractClause>,
+    /// Whether the type being read is the whole type of a parameter or a
+    /// result, which may be a tensor shape type.
+    shape_site: bool,
+    /// The tensor shapes read on the signature being parsed.
+    shapes: Vec<tensor_shapes::TensorShape>,
+    /// The names of the parameters of the signature being parsed.
+    signature_params: Vec<String>,
     /// The `ghost` locals of the function being parsed. Reads of one in a
     /// ghost value, an `assert`, or a loop clause name it `ghost <name>`.
     ghost_locals: std::collections::BTreeSet<String>,
@@ -541,6 +570,10 @@ impl Parser {
             generated_items: Vec::new(),
             module_storage: false,
             source_lines: Vec::new(),
+            refinements: Vec::new(),
+            shape_site: false,
+            shapes: Vec::new(),
+            signature_params: Vec::new(),
             ghost_locals: Default::default(),
         }
     }
@@ -880,6 +913,7 @@ impl Parser {
         let (type_params, type_param_bounds) = self.parse_optional_type_params(true)?;
         self.expect_simple(TokenKind::Equal)?;
         let target = self.parse_type()?;
+        let refinement = self.parse_refinement()?;
         // A callable alias may end with `:` and its contract.
         let contracts = if self.eat_simple(&TokenKind::Colon).is_some() {
             self.parse_signature_contract("a callable type")?
@@ -895,6 +929,7 @@ impl Parser {
             target,
             span,
             contracts,
+            refinement,
         })
     }
 
@@ -997,6 +1032,7 @@ impl Parser {
         }
         self.reject_reserved_ffi_signature_syntax()?;
         self.expect_simple(TokenKind::LParen)?;
+        self.take_refinements();
         let (_, mut params) = self.parse_params(false)?;
         self.expect_simple(TokenKind::RParen)?;
         if params.iter().any(|param| param.default.is_some()) {
@@ -1036,12 +1072,14 @@ impl Parser {
         let c_string_result = take_c_string(&mut return_type);
         let symbol = self.parse_extern_symbol_clause()?;
         // An indented block holds only the trusted contract.
-        let contracts = if self.eat_simple(&TokenKind::Colon).is_some() {
+        let refined = self.take_refinements();
+        let written = if self.eat_simple(&TokenKind::Colon).is_some() {
             self.parse_signature_contract("an `extern` function")?
         } else {
             self.expect_newline()?;
             Vec::new()
         };
+        let contracts = with_refinements(refined, written);
 
         Ok(Item::ExternFunction(ExternFunctionDecl {
             public,
@@ -1368,6 +1406,7 @@ impl Parser {
                 methods.push(self.parse_function_with_receiver(true, method_public)?);
             } else {
                 fields.push(self.parse_field()?);
+                invariants.extend(self.take_refinements());
             }
         }
 
@@ -1695,6 +1734,20 @@ impl Parser {
         if self.extern_fields {
             self.parse_field_width(&name, &ty)?;
         }
+        // A field's refinement is about `self`, the field's value, and
+        // becomes a class invariant about `self.name`.
+        if let Some(mut refinement) = self.parse_refinement()? {
+            if self.extern_fields {
+                return Err(Diagnostic::coded_at(
+                    "AU2160",
+                    refinement.span,
+                    "a field of an `extern \"C\"` class cannot have a refinement",
+                ));
+            }
+            refinement = refinements::field_refinement(refinement, &name, span);
+            self.refinements
+                .push(refinements::clause(ContractKind::Invariant, refinement));
+        }
         let default = if self.eat_simple(&TokenKind::Equal).is_some() {
             Some(self.parse_expr()?)
         } else {
@@ -1879,9 +1932,11 @@ impl Parser {
         let name = self.expect_identifier()?;
         let (type_params, type_param_bounds) = self.parse_optional_type_params(true)?;
         self.expect_simple(TokenKind::LParen)?;
+        self.take_refinements();
         let (receiver, params) = self.parse_params(allow_receiver)?;
         self.expect_simple(TokenKind::RParen)?;
         let (return_type, view_return) = self.parse_return_annotation(span)?;
+        let refined = self.take_refinements();
         self.expect_simple(TokenKind::Colon)?;
         self.expect_newline()?;
         let previous_view_return = self.current_function_returns_view;
@@ -1891,6 +1946,7 @@ impl Parser {
         self.ghost_locals = previous_ghosts;
         self.current_function_returns_view = previous_view_return;
         let (doc, contracts, mut body) = body?;
+        let contracts = with_refinements(refined, contracts);
         if body.is_empty() {
             // A body of only a docstring or clauses has no statements.
             if let Some(span) = contracts
@@ -2145,9 +2201,11 @@ impl Parser {
         let name = self.expect_identifier()?;
         let (type_params, type_param_bounds) = self.parse_optional_type_params(true)?;
         self.expect_simple(TokenKind::LParen)?;
+        self.take_refinements();
         let (receiver, params) = self.parse_params(true)?;
         self.expect_simple(TokenKind::RParen)?;
         let (return_type, view_return) = self.parse_return_annotation(span)?;
+        let refined = self.take_refinements();
         // A body of only a docstring and clauses leaves the method
         // signature-only.
         let (doc, contracts, body) = if self.eat_simple(&TokenKind::Colon).is_some() {
@@ -2163,6 +2221,7 @@ impl Parser {
             self.expect_newline()?;
             (None, Vec::new(), Vec::new())
         };
+        let contracts = with_refinements(refined, contracts);
         Ok(FunctionDecl {
             public: false,
             name,
@@ -2223,7 +2282,13 @@ impl Parser {
             ));
         }
 
-        Ok((self.parse_type()?, None))
+        self.shape_site = true;
+        let return_type = self.parse_type();
+        self.shape_site = false;
+        let mut return_type = return_type?;
+        self.take_tensor_shape("result", ContractKind::Ensures, &mut return_type);
+        self.parse_signature_refinement(ContractKind::Ensures)?;
+        Ok((return_type, None))
     }
 
     fn parse_optional_type_params(&mut self, allow_bounds: bool) -> Result<ParsedTypeParams> {
@@ -2342,7 +2407,13 @@ impl Parser {
             } else if self.eat_simple(&TokenKind::KwMut).is_some() {
                 mode = ParamMode::BorrowMut;
             }
-            let ty = self.parse_type()?;
+            self.shape_site = true;
+            let ty = self.parse_type();
+            self.shape_site = false;
+            let mut ty = ty?;
+            self.take_tensor_shape(&name, ContractKind::Requires, &mut ty);
+            self.signature_params.push(name.clone());
+            self.parse_signature_refinement(ContractKind::Requires)?;
             let default = if self.eat_simple(&TokenKind::Equal).is_some() {
                 Some(self.parse_expr()?)
             } else {
@@ -3604,6 +3675,9 @@ impl Parser {
         let Some(pipe) = self.eat_simple(&TokenKind::Pipe) else {
             return Ok(first);
         };
+        if tensor_shapes::has_shape(&first) {
+            return Err(tensor_shapes::misplaced_shape(span));
+        }
         let mut members = vec![first];
         let mut previous_pipe = pipe.span;
         loop {
@@ -3660,6 +3734,9 @@ impl Parser {
     }
 
     fn parse_type_atom_core(&mut self) -> Result<TypeRef> {
+        // Only the outermost type of a parameter or result may have a
+        // tensor shape; the types inside it read this as false.
+        let shape_site = std::mem::take(&mut self.shape_site);
         let span = self.current_span();
         let capability = match self.current_kind() {
             TokenKind::KwMut => Some("mut"),
@@ -3757,7 +3834,15 @@ impl Parser {
                                 break;
                             }
                         }
-                        args.push(self.parse_type()?);
+                        // `Tensor[E, (B, T, C)]`: a tensor shape type.
+                        if args.len() == 1
+                            && name.rsplit('.').next() == Some("Tensor")
+                            && self.at_simple(&TokenKind::LParen)
+                        {
+                            args.push(self.parse_tensor_shape(shape_site)?);
+                        } else {
+                            args.push(self.parse_type()?);
+                        }
                         if !self.eat_list_comma(&TokenKind::RBracket) {
                             break;
                         }
@@ -4023,6 +4108,7 @@ impl Parser {
         let name = self.expect_identifier()?;
         let captures = self.parse_closure_captures()?;
         self.expect_simple(TokenKind::LParen)?;
+        let outer = self.take_refinements();
         let (_, params) = self.parse_params(false)?;
         self.expect_simple(TokenKind::RParen)?;
         if let Some(param) = params.iter().find(|param| param.default.is_some()) {
@@ -4038,6 +4124,8 @@ impl Parser {
             ));
         }
         let (result, view) = self.parse_return_annotation(span)?;
+        self.reject_refinements("a local function")?;
+        self.refinements = outer;
         if view.is_some() {
             return Err(parse_error(span, "a local function cannot return a view"));
         }
@@ -4070,6 +4158,7 @@ impl Parser {
                 name: param.name,
                 mode: param.mode,
                 keyword_only: param.keyword_only,
+                ty: None,
                 span: param.span,
             })
             .collect();
@@ -4085,6 +4174,7 @@ impl Parser {
                 kind: ExprKind::Lambda {
                     captures,
                     params,
+                    return_type: None,
                     body: crate::ast::ClosureBody::Function { name, statements },
                 },
             },
@@ -4100,6 +4190,133 @@ impl Parser {
 
         let captures = self.parse_closure_captures()?;
 
+        let (params, return_type) = if self.at_simple(&TokenKind::LParen) {
+            self.parse_typed_lambda_signature(token.span)?
+        } else {
+            (self.parse_untyped_lambda_params()?, None)
+        };
+
+        if self.eat_simple(&TokenKind::Colon).is_none() {
+            return Err(parse_error(
+                self.current_span(),
+                if return_type.is_none() && params.iter().all(|param| param.ty.is_none()) {
+                    "expected `:` after lambda parameter list"
+                } else {
+                    "expected `:` after the lambda signature"
+                },
+            ));
+        }
+        if self.at_eof() {
+            return Err(parse_error(
+                self.current_span(),
+                "expected a lambda body after `:`",
+            ));
+        }
+        if self.at_simple(&TokenKind::Newline) {
+            // `lambda (value: int64) -> int64:` at the end of a line opens an
+            // indented statement body, like a local `def`.
+            self.expect_newline()?;
+            if !self.at_simple(&TokenKind::Indent) {
+                return Err(parse_error(
+                    self.current_span(),
+                    "expected an indented lambda body on the next line",
+                ));
+            }
+            let old_view_return = std::mem::replace(&mut self.current_function_returns_view, false);
+            let old_ghosts = std::mem::take(&mut self.ghost_locals);
+            let body = self.parse_block();
+            self.current_function_returns_view = old_view_return;
+            self.ghost_locals = old_ghosts;
+            let statements = body?;
+            return Ok(Expr {
+                kind: ExprKind::Lambda {
+                    captures,
+                    params,
+                    return_type,
+                    body: crate::ast::ClosureBody::Function {
+                        name: "lambda".to_string(),
+                        statements,
+                    },
+                },
+                span: token.span,
+            });
+        }
+
+        let body = self.parse_non_tuple_expr()?;
+        if self.at_simple(&TokenKind::Colon) && looks_like_lambda_type_annotation(&body) {
+            return Err(parse_error(
+                self.current_span(),
+                "write typed lambda parameters in parentheses: `lambda (value: int64): expression`",
+            ));
+        }
+        Ok(Expr {
+            kind: ExprKind::Lambda {
+                captures,
+                params,
+                return_type,
+                body: crate::ast::ClosureBody::Expression(Box::new(body)),
+            },
+            span: token.span,
+        })
+    }
+
+    /// Parses `(name: Type, ...) [-> Result]` after `lambda` and its capture
+    /// list. Every parameter in the parentheses has a written type.
+    #[allow(clippy::type_complexity)]
+    fn parse_typed_lambda_signature(
+        &mut self,
+        span: Span,
+    ) -> Result<(Vec<LambdaParam>, Option<Box<TypeRef>>)> {
+        self.expect_simple(TokenKind::LParen)?;
+        let mut name_at = 0;
+        while matches!(
+            self.peek_kind(name_at),
+            Some(TokenKind::KwMut | TokenKind::KwOwn | TokenKind::Star | TokenKind::Comma)
+        ) {
+            name_at += 1;
+        }
+        if matches!(self.peek_kind(name_at), Some(TokenKind::Identifier(_)))
+            && matches!(
+                self.peek_kind(name_at + 1),
+                Some(TokenKind::Comma | TokenKind::RParen)
+            )
+        {
+            return Err(parse_error(
+                self.current_span(),
+                "a parameter in a parenthesized lambda parameter list needs a type, as in `lambda (value: int64): ...`; without parentheses the parameter takes its type from context",
+            ));
+        }
+        let (_, params) = self.parse_params(false)?;
+        self.expect_simple(TokenKind::RParen)?;
+        if let Some(param) = params.iter().find(|param| param.default.is_some()) {
+            return Err(parse_error(
+                param.span,
+                "lambda parameters cannot have defaults; pass values explicitly when calling the closure",
+            ));
+        }
+        let return_type = if self.at_simple(&TokenKind::Arrow) {
+            let (result, view) = self.parse_return_annotation(span)?;
+            if view.is_some() {
+                return Err(parse_error(span, "a lambda cannot return a view"));
+            }
+            Some(Box::new(result))
+        } else {
+            None
+        };
+        let params = params
+            .into_iter()
+            .map(|param| LambdaParam {
+                name: param.name,
+                mode: param.mode,
+                keyword_only: param.keyword_only,
+                ty: Some(param.ty),
+                span: param.span,
+            })
+            .collect();
+        Ok((params, return_type))
+    }
+
+    fn parse_untyped_lambda_params(&mut self) -> Result<Vec<LambdaParam>> {
         let mut params: Vec<LambdaParam> = Vec::new();
         let mut keyword_only = false;
         if !self.at_simple(&TokenKind::Colon) {
@@ -4143,6 +4360,7 @@ impl Parser {
                     name,
                     mode,
                     keyword_only,
+                    ty: None,
                     span: param_span,
                 });
 
@@ -4157,35 +4375,7 @@ impl Parser {
                 }
             }
         }
-
-        if self.eat_simple(&TokenKind::Colon).is_none() {
-            return Err(parse_error(
-                self.current_span(),
-                "expected `:` after lambda parameter list",
-            ));
-        }
-        if self.at_simple(&TokenKind::Newline) || self.at_eof() {
-            return Err(parse_error(
-                self.current_span(),
-                "lambda body must be a single expression after `:`; use a named `def` for multi-statement logic",
-            ));
-        }
-
-        let body = self.parse_non_tuple_expr()?;
-        if self.at_simple(&TokenKind::Colon) && looks_like_lambda_type_annotation(&body) {
-            return Err(parse_error(
-                self.current_span(),
-                "lambda parameter types are inferred from context; write `lambda value: expression` without a parameter type",
-            ));
-        }
-        Ok(Expr {
-            kind: ExprKind::Lambda {
-                captures,
-                params,
-                body: crate::ast::ClosureBody::Expression(Box::new(body)),
-            },
-            span: token.span,
-        })
+        Ok(params)
     }
 
     fn parse_conditional(&mut self) -> Result<Expr> {

@@ -140,6 +140,9 @@ struct DelimiterFrame {
 struct PendingDelimitedMatch {
     container_depth: usize,
     base_indent: usize,
+    /// A `lambda` opens an indented body only when its `:` ends the line;
+    /// a block `match` always does.
+    lambda: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -276,15 +279,24 @@ impl LexState {
     }
 
     fn note_match_keyword(&mut self, base_indent: usize) {
+        self.note_block_expression_keyword(base_indent, false);
+    }
+
+    fn note_lambda_keyword(&mut self, base_indent: usize) {
+        self.note_block_expression_keyword(base_indent, true);
+    }
+
+    fn note_block_expression_keyword(&mut self, base_indent: usize, lambda: bool) {
         if !self.delimiters.is_empty() {
             self.pending_delimited_matches.push(PendingDelimitedMatch {
                 container_depth: self.delimiters.len(),
                 base_indent,
+                lambda,
             });
         }
     }
 
-    fn note_colon(&mut self) {
+    fn note_colon(&mut self, ends_line: bool) {
         let depth = self.delimiters.len();
         let Some(index) = self
             .pending_delimited_matches
@@ -294,6 +306,9 @@ impl LexState {
             return;
         };
         let pending = self.pending_delimited_matches.remove(index);
+        if pending.lambda && !ends_line {
+            return;
+        }
         self.layout_islands.push(LayoutIsland {
             container_depth: pending.container_depth,
             base_indent: pending.base_indent,
@@ -747,7 +762,8 @@ fn tokenize_line(
             }
             ':' => {
                 tokens.push(simple(TokenKind::Colon, line_no, column));
-                state.note_colon();
+                let next = chars[index + 1..].iter().find(|(_, ch)| *ch != ' ');
+                state.note_colon(matches!(next, None | Some((_, '#'))));
                 index += 1;
             }
             ',' => {
@@ -1535,6 +1551,16 @@ fn tokenize_line(
                 };
                 if kind == TokenKind::KwMatch {
                     state.note_match_keyword(line_indent);
+                } else if text == "lambda"
+                    && !matches!(
+                        tokens.last(),
+                        Some(Token {
+                            kind: TokenKind::Dot,
+                            ..
+                        })
+                    )
+                {
+                    state.note_lambda_keyword(line_indent);
                 }
                 tokens.push(Token {
                     kind,

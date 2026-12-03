@@ -3632,6 +3632,57 @@ unsafe fn tag_map_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool 
     true
 }
 
+/// Tags a confined tuple whose element types are already the tag's, the
+/// way [`set_explicit_runtime_type_tag`] does, and returns whether it did:
+/// such a tuple takes only the tag's name, as a pair `split_once` makes
+/// takes `(str, str)`. Any other tuple, and a tuple shared between threads
+/// or frozen, is left to the general path.
+#[inline(always)]
+unsafe fn tag_tuple_in_place(ptr: *mut OpaqueValue, tag: &RuntimeTypeTag) -> bool {
+    let Type::Tuple(element_types) = &*tag.parsed else {
+        return false;
+    };
+    // SAFETY: the caller's contract: null or a live box.
+    let Some(value) = (unsafe { ptr.as_ref() }) else {
+        return false;
+    };
+    if !value.shared_lock.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    // SAFETY: the value is confined to this thread, and generated code
+    // holds no access to it during the call.
+    let Value::Tuple(tuple) = (unsafe { &*value.value.get() }) else {
+        return false;
+    };
+    // A plain named type is its name: compared here, the pair of a
+    // `split_once` costs no call of `Type`'s comparison.
+    let same = tuple.element_types.len() == element_types.len()
+        && tuple
+            .element_types
+            .iter()
+            .zip(element_types)
+            .all(|pair| match pair {
+                (Type::Named(left, left_args), Type::Named(right, right_args))
+                    if left_args.is_empty() && right_args.is_empty() =>
+                {
+                    left == right
+                }
+                (left, right) => left == right,
+            });
+    if !same {
+        return false;
+    }
+    // SAFETY: as above.
+    let stored = unsafe { &mut *value.runtime_type_name.get() };
+    let already = stored
+        .as_ref()
+        .is_some_and(|existing| existing.is_same(&tag.name) || **existing == *tag.name);
+    if !already {
+        *stored = Some(tag.name.clone());
+    }
+    true
+}
+
 /// Tags a confined value with a tag that records only a name, such as
 /// `json.Value`, the way [`set_explicit_runtime_type_tag`] does, and
 /// returns whether it did. A channel or a task keeps a copy of its name,
@@ -11390,6 +11441,16 @@ unsafe fn empty_tagged_list<const ROOM: bool>(
         }
         return boxed;
     }
+    let boxed = new_empty_list_box::<ROOM>(tag, room);
+    link_new_box(boxed);
+    boxed
+}
+
+/// A new box of an empty list of the list type `tag` names, with storage
+/// for `room` elements when `ROOM`, written as [`empty_tagged_list`]
+/// describes, which no ledger links yet.
+#[inline(always)]
+fn new_empty_list_box<const ROOM: bool>(tag: &RuntimeTypeTag, room: usize) -> *mut OpaqueValue {
     let Some(element_type) = tag.list_element.clone() else {
         runtime_error(format!("an empty list cannot take the type `{}`", tag.name));
     };
@@ -11432,7 +11493,6 @@ unsafe fn empty_tagged_list<const ROOM: bool>(
             .shape_tag
             .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
     }
-    link_new_box(boxed);
     boxed
 }
 
@@ -18705,6 +18765,7 @@ pub extern "C-unwind" fn aura_direct_tag_value_type_cell(
             && !tag_map_in_place(value, tag)
             && !tag_variant_in_place(value, tag)
             && !tag_name_in_place(value, tag)
+            && !tag_tuple_in_place(value, tag)
         {
             set_explicit_runtime_type_tag(value, tag);
         }
@@ -20478,7 +20539,10 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed(
 ///
 /// As for [`aura_direct_instance_new_typed`], with `fields` the address of
 /// `count` pairs of a field box slot's offset in the layout's block and a
-/// live box the caller hands over a reference to.
+/// live box the caller hands over a reference to. A pair whose offset has
+/// [`EMPTY_LIST_FIELD`] set instead holds the address of the three words
+/// `aura_direct_vec_empty_tagged` takes, a tag cell and the bytes of a
+/// list type's tag, and its slot takes a new empty list of that type.
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
     cell: *const ClassLayoutCell,
@@ -20497,10 +20561,34 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
             // SAFETY: the caller's contract.
             let (offset, field) = unsafe {
                 (
-                    *fields.add(2 * position) as usize,
+                    *fields.add(2 * position),
                     *fields.add(2 * position + 1) as *mut OpaqueValue,
                 )
             };
+            let (offset, empty_list) = (
+                (offset & !EMPTY_LIST_FIELD) as usize,
+                offset & EMPTY_LIST_FIELD != 0,
+            );
+            if empty_list {
+                debug_assert!(layout.box_offsets().contains(&offset));
+                // SAFETY: the caller's contract: the pair holds the address
+                // of a tag cell and a list type's tag bytes.
+                let list = unsafe {
+                    let spec = field.cast::<u64>().cast_const();
+                    empty_list_field_box(
+                        *spec as *const AtomicPtr<c_void>,
+                        *spec.add(1) as *const u8,
+                        *spec.add(2) as usize,
+                    )
+                };
+                // SAFETY: the offset is a field box slot of the new
+                // instance's block, which holds no box yet.
+                unsafe {
+                    let slot = block.add(offset).cast::<Option<ElementBox>>();
+                    drop(slot.replace(Some(list)));
+                }
+                continue;
+            }
             debug_assert!(layout.box_offsets().contains(&offset));
             if field.is_null() {
                 runtime_error("direct runtime received a null field value");
@@ -20515,6 +20603,44 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
         }
         boxed
     })
+}
+
+/// The bit of a field box slot's offset that marks a pair given to
+/// [`aura_direct_instance_new_typed_boxes`] as an empty list's.
+pub const EMPTY_LIST_FIELD: u64 = 1 << 63;
+
+/// The box a field slot keeps of a new empty list of the list type the tag
+/// in `cell` names: the box `aura_direct_vec_empty_tagged` makes with the
+/// same arguments as `adopt_field_box` takes it over, made here with no
+/// ledger to link and unlink and no spare to look for.
+///
+/// # Safety
+///
+/// `cell` is null or the address of a tag cell, and `type_ptr` and
+/// `type_len` name the bytes of the list type's tag.
+unsafe fn empty_list_field_box(
+    cell: *const AtomicPtr<c_void>,
+    type_ptr: *const u8,
+    type_len: usize,
+) -> ElementBox {
+    // SAFETY: the caller's contract.
+    let Some(cell) = (unsafe { cell.as_ref() }) else {
+        runtime_error("direct runtime received a null type tag cell");
+    };
+    // SAFETY: the caller's contract.
+    let tag = celled_runtime_type_tag(cell, unsafe { slice::from_raw_parts(type_ptr, type_len) });
+    let boxed = new_empty_list_box::<false>(tag, 0);
+    #[cfg(coverage)]
+    DIRECT_VALUE_LIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+    crate::runtime_value::representation_stats::note_opaque_box();
+    #[cfg(all(debug_assertions, not(test)))]
+    // SAFETY: the box is new and nothing else reads it yet.
+    unsafe {
+        (*boxed).owner_thread = LIST_ELEMENT_THREAD;
+    }
+    // SAFETY: the box is new, confined, and its one reference is the
+    // slot's.
+    unsafe { ElementBox::from_raw(boxed) }
 }
 
 /// A new box of an instance of `layout`'s class with every field moved
@@ -21579,12 +21705,18 @@ pub extern "C-unwind" fn aura_direct_callable_env_retain(env: *mut i64) {
         if env.is_null() {
             return;
         }
-        // SAFETY: `env` was returned by `aura_direct_callable_env_alloc`, so
-        // the reference-count word precedes it.
-        unsafe {
-            *env.sub(1) += 1;
-        }
+        callable_env_count(env).fetch_add(1, Ordering::Relaxed);
     })
+}
+
+/// The reference count of a block from `aura_direct_callable_env_alloc`.
+/// Copies of a `def` value share the block across tasks and workers, so
+/// the count changes atomically (ADR-0200).
+fn callable_env_count<'a>(env: *mut i64) -> &'a std::sync::atomic::AtomicI64 {
+    // SAFETY: `env` was returned by `aura_direct_callable_env_alloc`, so the
+    // reference-count word precedes it, is aligned, and lives as long as
+    // any reference to the block.
+    unsafe { std::sync::atomic::AtomicI64::from_ptr(env.sub(1)) }
 }
 
 /// Drops a reference to a block from `aura_direct_callable_env_alloc` and
@@ -21596,16 +21728,16 @@ pub extern "C-unwind" fn aura_direct_callable_env_release(env: *mut i64) -> i64 
         if env.is_null() {
             return 0;
         }
-        // SAFETY: `env` was returned by `aura_direct_callable_env_alloc`, so
-        // the reference-count word precedes it.
-        unsafe {
-            let count = env.sub(1);
-            if *count <= 0 {
-                runtime_error("attempted to release an already-freed callable environment");
-            }
-            *count -= 1;
-            i64::from(*count == 0)
+        let previous = callable_env_count(env).fetch_sub(1, Ordering::Release);
+        if previous <= 0 {
+            runtime_error("attempted to release an already-freed callable environment");
         }
+        if previous == 1 {
+            // The last owner sees every write the other owners made before
+            // they released.
+            std::sync::atomic::fence(Ordering::Acquire);
+        }
+        i64::from(previous == 1)
     })
 }
 

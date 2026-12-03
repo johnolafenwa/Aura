@@ -1,0 +1,9 @@
+[package]
+name = "aura-proof"
+description = "The built-in proof engine of the Aura verifier: congruence closure and linear integer arithmetic over SMT-LIB obligations, asked before an external solver."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
