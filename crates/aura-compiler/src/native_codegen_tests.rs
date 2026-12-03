@@ -15053,6 +15053,91 @@ def main():
 }
 
 #[test]
+fn native_empty_list_fields_are_made_in_the_call_that_builds_the_instance() {
+    let referenced = |source: &str| {
+        let mir = lower_source_to_mir(source).expect("class literal source should lower");
+        let object = emit_host_object(&mir).expect("class literal source should emit directly");
+        object_referenced_symbols(&object)
+    };
+    let calls = |referenced: &BTreeSet<String>, symbol: &str| {
+        referenced.iter().any(|name| name.ends_with(symbol))
+    };
+    // Empty list literals that only fill fields of the literal right after
+    // them make no list of their own: the call that builds the instance
+    // makes them.
+    let fields = referenced(
+        r#"
+class Node:
+    tag: str
+    classes: list[str]
+    text: str
+    children: list[int64]
+
+def text_node(text: own str) -> Node:
+    return Node(tag="", classes=[], text=text, children=[])
+
+def main():
+    print(text_node("t").text)
+"#,
+    );
+    assert!(
+        calls(&fields, "aura_direct_instance_new_typed_boxes"),
+        "{fields:?}"
+    );
+    assert!(
+        !calls(&fields, "aura_direct_vec_empty_tagged"),
+        "{fields:?}"
+    );
+    // A list read before the class literal keeps its literal.
+    let named = referenced(
+        r#"
+class Node:
+    tag: str
+    children: list[int64]
+
+def node(tag: own str) -> Node:
+    children: list[int64] = []
+    print(children.len())
+    return Node(tag=tag, children=children)
+
+def main():
+    print(node("t").tag)
+"#,
+    );
+    assert!(calls(&named, "aura_direct_vec_empty_tagged"), "{named:?}");
+    // A class literal built some other way makes the list where the
+    // literal reads it, as the literal would have.
+    for other in [
+        r#"
+class Holder[T]:
+    label: str
+    items: list[T]
+
+def holder(label: own str) -> Holder[int64]:
+    return Holder(label=label, items=[])
+
+def main():
+    print(holder("h").label)
+"#,
+        r#"
+class Spot:
+    name: str
+    pos: (int64, int64)
+    tags: list[str]
+
+def spot(name: own str) -> Spot:
+    return Spot(name=name, pos=(1, 2), tags=[])
+
+def main():
+    print(spot("s").name)
+"#,
+    ] {
+        let other = referenced(other);
+        assert!(calls(&other, "aura_direct_vec_empty_tagged"), "{other:?}");
+    }
+}
+
+#[test]
 fn native_records_with_union_fields_keep_their_boxes() {
     let source = r#"
 copy class Slot:

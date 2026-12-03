@@ -1,0 +1,64 @@
+class Node:
+    tag: str
+    classes: list[str]
+    href: str
+    text: str
+    children: list[int64]
+
+
+class Holder[T]:
+    label: str
+    items: list[T]
+
+
+class Spot:
+    name: str
+    pos: (int64, int64)
+    tags: list[str]
+
+
+class Bag:
+    name: str
+    items: list[int64]
+
+
+def text_node(text: own str) -> Node:
+    return Node(tag="", classes=[], href="", text=text, children=[])
+
+
+def holder_of(label: own str) -> Holder[int64]:
+    return Holder(label=label, items=[])
+
+
+def spot_of(name: own str) -> Spot:
+    return Spot(name=name, pos=(1, 2), tags=[])
+
+
+def churn(rounds: int64) -> int64:
+    mut total = 0
+    for r in range(rounds):
+        mut scratch: list[int64] = []
+        scratch.append(r)
+        mut bag = Bag(name="b", items=[])
+        bag.items.append(r)
+        bag.items.append(r + 1)
+        total += scratch.len() + bag.items.len() + bag.items[1]
+    return total
+
+
+def main():
+    mut nodes: list[Node] = []
+    for i in range(4):
+        nodes.append(text_node(f"t{i}"))
+    nodes[1].children.append(5)
+    nodes[1].classes.append("x")
+    nodes[2].classes.append("y")
+    print(f"{nodes.len()} {nodes[1].children.len()} {nodes[1].classes[0]} {nodes[2].classes[0]} {nodes[0].classes.len()} {nodes[3].text}")
+    mut held = holder_of("h")
+    held.items.append(3)
+    print(f"{held.label} {held.items.len()} {held.items[0]}")
+    mut spot = spot_of("s")
+    spot.tags.append("q")
+    print(f"{spot.name} {spot.pos[1]} {spot.tags[0]} {spot.tags.len()}")
+    print(churn(5))
+    print(nodes)
