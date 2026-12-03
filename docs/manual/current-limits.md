@@ -343,7 +343,10 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.
 - `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of comprehensions, slices, bit operations, closures, generators, most library calls, `Array`, and tensors as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
+<!-- Superseded by package formatting settings.
 - `aura fmt` has one fixed style with an 88-column width and no configuration. A statement without brackets cannot break, so it may stay longer than 88 columns.
+-->
+- The formatter reflows bracketed expressions. A statement without brackets can exceed the configured line width.
 - `aura test` discovers each parameterless `def test_*()` function as a separate result. A file with no such function still runs as one file-level test.
 - Optional `setup()` and `teardown()` run for each selected case. Teardown runs even after a setup or body failure.
 - Parameterized registration returns labeled capture-free `def() -> None` values in `list[(str, def() -> None)]`. Registration runs before `-k` filtering.
@@ -351,7 +354,10 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - `aura bench` needs dedicated benchmark files. It measures whole function calls, including the loop overhead.
 - A timed-out `aura test` stops waiting but cannot terminate its worker thread. The timed-out program may continue host side effects until the process exits.
 - [Test coverage](/manual/cli-and-tooling#test-coverage) counts interpreted code in loaded modules. Native executables and compile-time evaluation are outside the report.
+<!-- Superseded by HTML API documentation.
 - One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation. `aura doc` writes Markdown or JSON, not HTML.
+-->
+- One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation.
 - Recursive `aura fmt` and `aura test` traversal follows directory symlinks without cycle detection.
 
 ### Native Artifact Profile

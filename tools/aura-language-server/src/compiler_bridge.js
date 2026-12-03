@@ -118,7 +118,7 @@ async function completeWithCompiler(
 async function editorRequestWithCompiler(method, uri, source, position, cancellationToken) {
   try {
     const params = { path: uriToPath(uri) || uri, source, ...position };
-    // Formatting reads only the buffer, so it needs no other files.
+    // The formatter uses the buffer and reads package settings from disk.
     return await requestCompiler(
       method,
       method === "format" ? params : withSourceOverlays(uri, params),
