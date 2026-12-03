@@ -19,6 +19,26 @@ in this file.
   contract, a run that reaches it stops, and `aura verify` reports `AU5150`.
 - New diagnostics: `AU2150` (invalid proof status marker) and `AU5150`
   (`todo` stub).
+- `aura verify` has a built-in proof engine (the new `aura-proof` crate):
+  linear integer arithmetic, equalities and array reads after writes are
+  proved inside the compiler, in milliseconds and with the same answer on
+  every machine, before the solver is asked. On the repository's fixtures
+  it proves 88% of the checks Z3 proves with no solver call. It only
+  proves: other checks, and every counterexample, still come from the
+  solver. `--engine off` turns it off, and `--engine check` asks the
+  solver about every check it proves and reports a disagreement as
+  `AU5123`. The JSON report counts `engine_proved`.
+- Refinement types: `T where condition` on a parameter, a result, a class
+  field or a type alias (`type Percent = int64 where 0 <= self and self <=
+  100`). Each refinement is a `requires`, `ensures` or class `invariant`,
+  checked at run time and proved by `aura verify` like one. `AU2160` marks
+  a refinement where no contract can carry it.
+- Tensor shape types: `Tensor[float32, (B, T, C)]` on a parameter or a
+  result states the tensor's shape as a contract. An axis is a size, a
+  name (a parameter, or a size named where it first appears) or `_`. A
+  call with the wrong shapes fails with `AU4009`, and `aura verify` proves
+  shapes at each call. `AU2161` and `AU2162` mark misplaced shapes and bad
+  axes.
 - `aura verify --format json` writes schema version 2: each check has a
   stable `id`, the `path` of branches a failing run takes, and a `fix`
   category; counterexample values are typed.

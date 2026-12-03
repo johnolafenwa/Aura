@@ -538,6 +538,102 @@ everywhere it crosses a function boundary, and assumes it there; see
 
 The method name `__invariant__` is reserved for the check.
 
+## Refinement Types
+
+A refinement writes a contract on a type: `T where condition`. It reads as
+"a `T` for which the condition holds", and it is the shortest way to state
+the facts a signature depends on.
+
+```aura
+type Percent = int64 where 0 <= self and self <= 100
+
+
+def clamp(x: int64, lo: int64, hi: int64 where lo <= hi) -> int64 where lo <= result and result <= hi:
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+
+def half(p: Percent) -> Percent:
+    return p // 2
+
+
+class Meter:
+    reading: int64 where self >= 0
+    level: Percent
+
+
+def main():
+    print(clamp(15, 0, 10))  # 10
+    print(half(99))  # 49
+```
+
+Each refinement becomes a clause of the contract, so it is checked and
+proved exactly as one:
+
+| Written on | Its condition names the value as | It becomes |
+| --- | --- | --- |
+| a parameter | the parameter's name | a `requires` |
+| the result | `result` | an `ensures` |
+| a class field | `self` | an `invariant` about `self.field` |
+| a type alias | `self` | the clause above for each parameter, result and field of the alias's type in the module |
+
+A parameter's refinement may read the parameters before it, as `hi` reads
+`lo` above. Passing a value of a refined type where the same refinement is
+required needs no proof of its own: the caller's `requires` already gives
+it, so the verifier carries the fact through (refinement subtyping by
+implication). `aura verify` settles most refinements with its built-in
+engine, without the solver.
+
+A failed refinement reports `AU4009` like the clause it stands for, with
+the condition as written, for an alias with the value's name in place of
+`self`: `` `requires` clause failed: `0 <= p and p <= 100` ``.
+
+A refinement cannot be written on a local function's signature, a lambda,
+or a field of an `extern "C"` class (`AU2160`). Refinements inside other
+types, such as `list[int64 where self >= 0]`, and an alias's refinement
+used from another module, are not available yet: write the clause instead.
+
+### Tensor Shape Types
+
+A tensor type can carry its shape: `Tensor[float32, (B, T, C)]`. The shape
+is a contract about `shape()`, written on a parameter or the result, and
+it becomes a `requires` or an `ensures` the same way a refinement does.
+
+```aura
+from tensor import Tensor
+
+
+def product(a: Tensor[float32, (M, K)], b: Tensor[float32, (K, N)]) -> Tensor[float32, (M, N)]:
+    return a.matmul(b)
+
+
+def rows(x: Tensor[float32, (n, _)], n: int64) -> int64:
+    return n
+```
+
+Each axis is one of:
+
+| Axis | Means |
+| --- | --- |
+| a size such as `768` | the axis has exactly that size |
+| a parameter's name, such as `n` above | the axis has the size the parameter holds |
+| any other name, such as `K` | the size of the axis where the name first appears; every later axis with the name must match it |
+| `_` | any size |
+
+Every shape also fixes the number of axes. So `product` above requires
+`len(a.shape()) == 2` and `len(b.shape()) == 2 and b.shape()[0] ==
+a.shape()[1]`, and ensures the result is `M` by `N`. A call
+with tensors of the wrong shapes fails with `AU4009` at run time, and
+`aura verify` proves the shapes at each call site. See
+[Tensor Shapes](/manual/tensors#shape-types).
+
+A shape is allowed only as the whole type of a parameter or result
+(`AU2161`); inside another type, on a field, or on a local it is not
+available yet. Each axis must be a size, a name, or `_` (`AU2162`).
+
 ## Failures
 
 A failed clause stops the program with `AU4009`. The message names the
@@ -560,7 +656,8 @@ followed by the method or construction that ran the check.
 ## Contextual Keywords
 
 `requires`, `ensures`, `invariant`, and `decreases` are keywords only at
-the start of a clause line, `spec` and `lemma` only before `def`, and
+the start of a clause line, `where` only right after the type of a
+parameter, result, type alias or field, `spec` and `lemma` only before `def`, and
 `ghost` only before a local's assignment. Elsewhere they
 are ordinary names, so `requires = 1`, `invariant: int64`, and the call
 `requires(x)` keep their meaning. Write a space before a parenthesis that

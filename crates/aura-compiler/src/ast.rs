@@ -239,6 +239,10 @@ pub struct TypeAliasDecl {
     /// which `aura verify` proves where a function becomes one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contracts: Vec<ContractClause>,
+    /// `type Name = T where condition`: the condition about `self` that
+    /// every parameter, result and field of this type is refined with.
+    #[serde(skip)]
+    pub refinement: Option<crate::parser::Refinement>,
 }
 
 #[derive(Clone, Debug, Serialize)]

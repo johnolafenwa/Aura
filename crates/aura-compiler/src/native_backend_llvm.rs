@@ -450,18 +450,26 @@ impl ModuleBackend for LlvmModule {
 }
 
 /// A function of more recorded instructions is never marked for inlining
-/// because its one call was copied.
-const COPIED_CALL_INLINE_WEIGHT: usize = 1_024;
+/// because its calls were copied. A method of a few statements that
+/// checks each list access and each overflow records over a thousand,
+/// most of them in slow ways LLVM moves out of the loop's warm path.
+const COPIED_CALL_INLINE_WEIGHT: usize = 2_048;
 
 impl LlvmModule {
     /// Marks for inlining each local function that one call reaches, when
-    /// `version_blocks` copied that call with its loop.
+    /// `version_blocks` copied that call with its loop, and each one whose
+    /// every call `version_blocks` copied so.
     ///
     /// LLVM inlines a local function with one call whatever its size. A
     /// loop that reads a list view once has two copies, so the function it
     /// calls has two calls and LLVM weighs each against its size. The
     /// copies stand for one call in the source, and this keeps the
-    /// function inlined in both.
+    /// function inlined in both. A function called only from such loops,
+    /// as a method that updates a few fields for the loop of each side of
+    /// an order book, is inlined into each of them too: the call, its
+    /// saved registers, and the checks of the receiver it repeats cost the
+    /// loop more than the copy of the function's warm path, and its slow
+    /// ways stay out of the way.
     ///
     /// Only calls in functions the program can reach count: the emitter
     /// declares a thunk for every function, and LLVM drops the ones
@@ -547,7 +555,7 @@ impl LlvmModule {
                 && small
                 && !decl.cold
                 && copies[index] > 0
-                && calls[index] == copies[index] + 1
+                && (calls[index] == copies[index] + 1 || calls[index] == 2 * copies[index])
                 && !address_taken[index]
                 && !calls_itself[index]
             {

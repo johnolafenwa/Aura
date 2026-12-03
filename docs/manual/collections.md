@@ -779,9 +779,9 @@ def main():
 `largest` says that `best` is at least every element seen so far, which gives
 the `ensures` clause when the range runs out.
 
-The verifier does not model the result of a comprehension, a slice,
-`sorted`, `sum`, or `x in xs` on a list, or the inner lists of a nested
-list. [What It Does Not Model](/manual/verification#what-it-does-not-model)
+The verifier models comprehensions with one `for`, slices with or
+without a step, `sorted`, and `x in xs` on a list. It does not model
+`sum` or a comprehension with more than one `for`. [What It Does Not Model](/manual/verification#what-it-does-not-model)
 has the full list.
 
 

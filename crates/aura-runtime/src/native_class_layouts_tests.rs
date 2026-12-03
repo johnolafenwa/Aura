@@ -837,6 +837,106 @@ fn generated_code_builds_typed_instances_with_their_field_boxes_in_one_call() {
     assert!(failure.contains("before it was registered"), "{failure}");
 }
 
+#[test]
+fn generated_code_builds_empty_list_fields_in_the_call_that_builds_the_instance() {
+    use crate::native_runtime::{aura_direct_vec_empty_tagged, EMPTY_LIST_FIELD};
+    let name = "list[int64]";
+    let spec = |cell: &std::sync::atomic::AtomicPtr<std::ffi::c_void>, name: &str| {
+        [
+            std::ptr::from_ref(cell) as u64,
+            name.as_ptr() as u64,
+            name.len() as u64,
+        ]
+    };
+    in_task(move || {
+        let layout = layout("EmptyFields", FIRST_TEST_ACCESS + 94);
+        let cell = cell_of(layout);
+        let offset = |name: &str| layout.field(name).expect("a field").offset as u64;
+        let tag_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let owned = || {
+            crate::native_runtime::with_direct_task_runtime_state(|state| {
+                state.owned_values().entries()
+            })
+        };
+        // The list made in the call is the one `aura_direct_vec_empty_tagged`
+        // makes, which the slot then holds as `put_field` would leave it:
+        // the tag's name and shape, one reference, and no ledger.
+        let made = aura_direct_vec_empty_tagged(&tag_cell, name.as_ptr(), name.len());
+        let tag = tag_cell.load(Ordering::Relaxed);
+        for _ in 0..2 {
+            let title = boxed_value(text("t"));
+            let before = owned().len();
+            let words = spec(&tag_cell, name);
+            let fields = [
+                offset("items") | EMPTY_LIST_FIELD,
+                words.as_ptr() as u64,
+                offset("title"),
+                title as u64,
+            ];
+            let built = unsafe { aura_direct_instance_new_typed_boxes(cell, fields.as_ptr(), 2) };
+            // The ledger took the instance for the title it gave up.
+            assert_eq!(owned().len(), before);
+            let block = unsafe { &*built }.list_elements.get();
+            let items = unsafe {
+                (*((block + layout.field("items").expect("items").offset)
+                    as *const Option<ElementBox>))
+                    .as_ref()
+                    .map(ElementBox::as_ptr)
+                    .expect("the slot holds a list")
+            };
+            let header = unsafe { &*items };
+            assert_eq!(header.ref_count.load(Ordering::Relaxed), 1);
+            assert!(header.owner.get().is_null());
+            assert!(owned().iter().all(|(linked, _)| *linked != items as usize));
+            assert_eq!(header.shape_tag.load(Ordering::Relaxed).cast(), tag);
+            assert_eq!(
+                unsafe { crate::native_runtime::explicit_runtime_type_name(items) }.as_deref(),
+                Some(name)
+            );
+            let view = |boxed: *mut OpaqueValue| {
+                let header = unsafe { &*boxed };
+                (
+                    header.list_access.load(Ordering::Relaxed),
+                    header.list_elements.get(),
+                    header.list_len.get(),
+                    header.list_capacity.load(Ordering::Relaxed),
+                )
+            };
+            assert_eq!(view(items), view(made));
+            assert_eq!(field_of(built, "items"), unsafe { value_ref(made) }.clone());
+            assert_eq!(field_of(built, "title"), text("t"));
+            unsafe { aura_direct_release_value(built) };
+        }
+        unsafe { aura_direct_release_value(made) };
+        // A cell no tag filled yet takes the tag from the bytes.
+        let fresh = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let words = spec(&fresh, name);
+        let fields = [offset("items") | EMPTY_LIST_FIELD, words.as_ptr() as u64];
+        let built = unsafe { aura_direct_instance_new_typed_boxes(cell, fields.as_ptr(), 1) };
+        assert!(!fresh.load(Ordering::Relaxed).is_null());
+        assert_eq!(field_of(built, "items"), ints(&[]));
+        assert_eq!(field_of(built, "small"), int32(0));
+        unsafe { aura_direct_release_value(built) };
+    });
+    let failure = runtime_failure(move || {
+        let layout = layout("EmptyFields", FIRST_TEST_ACCESS + 94);
+        let words = [0u64, name.as_ptr() as u64, name.len() as u64];
+        let offset = layout.field("items").expect("items").offset as u64;
+        let fields = [offset | EMPTY_LIST_FIELD, words.as_ptr() as u64];
+        unsafe { aura_direct_instance_new_typed_boxes(cell_of(layout), fields.as_ptr(), 1) };
+    });
+    assert!(failure.contains("null type tag cell"), "{failure}");
+    let failure = runtime_failure(move || {
+        let layout = layout("EmptyFields", FIRST_TEST_ACCESS + 94);
+        let tag_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let words = spec(&tag_cell, "str");
+        let offset = layout.field("items").expect("items").offset as u64;
+        let fields = [offset | EMPTY_LIST_FIELD, words.as_ptr() as u64];
+        unsafe { aura_direct_instance_new_typed_boxes(cell_of(layout), fields.as_ptr(), 1) };
+    });
+    assert!(failure.contains("cannot take the type"), "{failure}");
+}
+
 /// A boxed typed `Book` with `prefix`, for the runtime's field helpers.
 fn boxed_book(prefix: &str, access: u32) -> *mut OpaqueValue {
     boxed_value(instance(

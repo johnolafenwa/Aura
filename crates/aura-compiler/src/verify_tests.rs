@@ -6373,7 +6373,8 @@ def main():
 }
 
 /// Recursive `spec def`s returning a float or a list under a quantifier: the
-/// float clause holds without the cut-off value, the list one stays open.
+/// float clause holds without the cut-off value, and the list one with it,
+/// since no list has a negative length.
 #[test]
 fn float_and_list_spec_defs_under_a_binder() {
     assert_open(
@@ -6399,7 +6400,7 @@ def g(xs: list[int64]) -> int64:
 def main():
     pass
 "#,
-        &["17 ensures unsupported"],
+        &[],
     );
 }
 

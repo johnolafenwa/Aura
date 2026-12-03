@@ -157,6 +157,7 @@ pub(super) fn expand(module: &mut Module, context: &mut ModuleContext) -> Result
         target: TypeRef::callable(false, ReceiverKind::Value, signature, first_span),
         span: first_span,
         contracts: Vec::new(),
+        refinement: None,
     }));
     module.items.extend(bodies);
     Ok(params)

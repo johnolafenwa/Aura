@@ -6286,9 +6286,9 @@ def main():
 `largest` says that `best` is at least every element seen so far, which gives
 the `ensures` clause when the range runs out.
 
-The verifier does not model the result of a comprehension, a slice,
-`sorted`, `sum`, or `x in xs` on a list, or the inner lists of a nested
-list. [What It Does Not Model](/manual/verification#what-it-does-not-model)
+The verifier models comprehensions with one `for`, slices with or
+without a step, `sorted`, and `x in xs` on a list. It does not model
+`sum` or a comprehension with more than one `for`. [What It Does Not Model](/manual/verification#what-it-does-not-model)
 has the full list.
 
 ## Limits And Implementation-Defined Behavior
@@ -8113,6 +8113,96 @@ everywhere it crosses a function boundary, and assumes it there; see
 
 The method name `__invariant__` is reserved for the check.
 
+## Refinement Types
+
+A refinement writes a contract on a type: `T where condition`. It reads as
+"a `T` for which the condition holds", and it is the shortest way to state
+the facts a signature depends on.
+
+```aura
+type Percent = int64 where 0 <= self and self <= 100
+
+def clamp(x: int64, lo: int64, hi: int64 where lo <= hi) -> int64 where lo <= result and result <= hi:
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+def half(p: Percent) -> Percent:
+    return p // 2
+
+class Meter:
+    reading: int64 where self >= 0
+    level: Percent
+
+def main():
+    print(clamp(15, 0, 10))  # 10
+    print(half(99))  # 49
+```
+
+Each refinement becomes a clause of the contract, so it is checked and
+proved exactly as one:
+
+| Written on | Its condition names the value as | It becomes |
+| --- | --- | --- |
+| a parameter | the parameter's name | a `requires` |
+| the result | `result` | an `ensures` |
+| a class field | `self` | an `invariant` about `self.field` |
+| a type alias | `self` | the clause above for each parameter, result and field of the alias's type in the module |
+
+A parameter's refinement may read the parameters before it, as `hi` reads
+`lo` above. Passing a value of a refined type where the same refinement is
+required needs no proof of its own: the caller's `requires` already gives
+it, so the verifier carries the fact through (refinement subtyping by
+implication). `aura verify` settles most refinements with its built-in
+engine, without the solver.
+
+A failed refinement reports `AU4009` like the clause it stands for, with
+the condition as written, for an alias with the value's name in place of
+`self`: `` `requires` clause failed: `0 <= p and p <= 100` ``.
+
+A refinement cannot be written on a local function's signature, a lambda,
+or a field of an `extern "C"` class (`AU2160`). Refinements inside other
+types, such as `list[int64 where self >= 0]`, and an alias's refinement
+used from another module, are not available yet: write the clause instead.
+
+### Tensor Shape Types
+
+A tensor type can carry its shape: `Tensor[float32, (B, T, C)]`. The shape
+is a contract about `shape()`, written on a parameter or the result, and
+it becomes a `requires` or an `ensures` the same way a refinement does.
+
+```aura
+from tensor import Tensor
+
+def product(a: Tensor[float32, (M, K)], b: Tensor[float32, (K, N)]) -> Tensor[float32, (M, N)]:
+    return a.matmul(b)
+
+def rows(x: Tensor[float32, (n, _)], n: int64) -> int64:
+    return n
+```
+
+Each axis is one of:
+
+| Axis | Means |
+| --- | --- |
+| a size such as `768` | the axis has exactly that size |
+| a parameter's name, such as `n` above | the axis has the size the parameter holds |
+| any other name, such as `K` | the size of the axis where the name first appears; every later axis with the name must match it |
+| `_` | any size |
+
+Every shape also fixes the number of axes. So `product` above requires
+`len(a.shape()) == 2` and `len(b.shape()) == 2 and b.shape()[0] ==
+a.shape()[1]`, and ensures the result is `M` by `N`. A call
+with tensors of the wrong shapes fails with `AU4009` at run time, and
+`aura verify` proves the shapes at each call site. See
+[Tensor Shapes](/manual/tensors#shape-types).
+
+A shape is allowed only as the whole type of a parameter or result
+(`AU2161`); inside another type, on a field, or on a local it is not
+available yet. Each axis must be a size, a name, or `_` (`AU2162`).
+
 ## Failures
 
 A failed clause stops the program with `AU4009`. The message names the
@@ -8135,7 +8225,8 @@ followed by the method or construction that ran the check.
 ## Contextual Keywords
 
 `requires`, `ensures`, `invariant`, and `decreases` are keywords only at
-the start of a clause line, `spec` and `lemma` only before `def`, and
+the start of a clause line, `where` only right after the type of a
+parameter, result, type alias or field, `spec` and `lemma` only before `def`, and
 `ghost` only before a local's assignment. Elsewhere they
 are ordinary names, so `requires = 1`, `invariant: int64`, and the call
 `requires(x)` keep their meaning. Write a space before a parenthesis that
@@ -8882,7 +8973,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - The direct backend is the maintained native backend for the implemented language surface.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.
-- `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of comprehensions, slices, bit operations, closures, generators, most library calls, `Array`, and tensors as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
+- `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of `sum`, nested comprehensions, escaping closures, generators, most library calls, the elements of tensors, and `int128` bit operations as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
 - `aura fmt` has one fixed style with an 88-column width and no configuration. A statement without brackets cannot break, so it may stay longer than 88 columns.
 - `aura test` discovers each parameterless `def test_*()` function as a separate result. A file with no such function still runs as one file-level test.
 - Optional `setup()` and `teardown()` run for each selected case. Teardown runs even after a setup or body failure.
@@ -9042,6 +9133,9 @@ String and format-specification diagnostics are described under
 | `AU2096` | interrupt convention | The interrupt target differs or the entry is used as an ordinary function. | Use the matching hardware entry convention. |
 | `AU2097` | hardware operation | The selected target does not provide this mem operation. | Choose an operation provided on this target. |
 | `AU2150` | invalid proof status marker | `@trusted` without a reason, with an empty reason, or with anything but one string literal; `@verified` with arguments; both markers, or one twice, on a function; a marker on a `spec def`; `@trusted` on a `lemma def`. | Write `@verified` or `@trusted("why the body is not proved")` once above the function. See [Function Statuses](/manual/verification#function-statuses). |
+| `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
+| `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
+| `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
 | `AU2999` | general compile-time rejection | A rejection that has no narrower public category. | Follow the message. |
 
 **`AU2002` type mismatch.** List `map`, `filter`, and keyed `sort` require the
@@ -9486,10 +9580,10 @@ commands never report them. See [Verification](/manual/verification).
 | `AU5102` | solver could not decide | The solver ran out of time or gave up, often on nonlinear arithmetic. | Raise `--timeout`, or add an `assert` or `invariant` that narrows the case. |
 | `AU5103` | solver unavailable | No Z3 or cvc5 on `PATH`, `AURA_SMT_SOLVER` or `--solver` names a missing program, or the solver stopped. | Install Z3 or cvc5, or point `--solver` at it. |
 | `AU4035` | assembly proof boundary | Verification encountered assembly whose effects it cannot prove. | Keep runtime checks around the machine operation. |
-| `AU5104` | check outside the verified subset | The check reads the result of a step the verifier does not model yet, such as `split`, a slice, a comprehension, a bit operation, a power with a large or unknown exponent, or a contract expression it cannot read. The message names the step. No counterexample is given. | Keep it as a runtime check, or restate the code or the contract with modeled operations. |
+| `AU5104` | check outside the verified subset | The check reads the result of a step the verifier does not model yet, such as `split`, `sum`, a nested comprehension, an `int128` bit operation, a power with a large or unknown exponent, or a contract expression it cannot read. The message names the step. No counterexample is given. | Keep it as a runtime check, or restate the code or the contract with modeled operations. |
 | `AU5120` | contract can never hold | The `requires` clauses and class invariants a function assumes on entry contradict each other, so no call can meet them and every check in the function would pass for nothing. | Fix the contradictory clause. The function does not count as proved until some input meets its contract. |
 | `AU5122` | function marked @verified has unproved checks | A function marked `@verified` has a check that failed, is not modeled, or is undecided. The note counts them, and each has its own diagnostic. | Fix or restate each open check, or mark the function `@trusted("reason")` instead. See [Functions That Must Verify](/manual/verification#functions-that-must-verify). |
-| `AU5123` | solvers disagree | With `aura verify --cross-check`, the first solver proved the check and the second solver found inputs that break it. One of them is wrong. The check counts as undecided, and a package run fails. | Report the check and the solver versions. Until the disagreement is resolved, treat the check as not proved. See [Cross-Checking With a Second Solver](/manual/verification#cross-checking-with-a-second-solver). |
+| `AU5123` | solvers disagree | With `aura verify --cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `aura verify --engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong. The check counts as undecided, and a package run fails. | Report the check and the solver versions. Until the disagreement is resolved, treat the check as not proved. See [Cross-Checking With a Second Solver](/manual/verification#cross-checking-with-a-second-solver). |
 | `AU5150` | todo stub | The function's body is a `todo` stub, or one of its paths ends in one. Callers are verified against its contract, and a run that reaches the stub stops with `AU4001`. The function is runtime-checked. | Write the body. See [Stubs](/manual/verification#stubs). |
 
 ## Diagnostic Structure
@@ -22771,8 +22865,14 @@ program's own compiled code.
 
 ## Verification
 
-`aura verify` does not model `Array` values. An element read, a shape, and
-a `matmul` are not checks of a proof, and a mismatch is a runtime failure.
+`aura verify` models an `Array`'s shape and elements. It checks each
+element read and write against the shape, the shape a constructor is
+given, the shape rules of `reshape`, `matmul`, `dot`, and elementwise
+operators, the overflow of integer elementwise arithmetic, and a float
+divisor of zero. It knows the elements of constructors, writes, `clone`,
+`flatten`, `reshape`, first-axis slices, and of `+`, `-`, `*`, and `/` of
+Arrays of the same shape. Of `transpose`, `matmul`, and the elementwise
+functions it knows only the result's shape.
 See [What It Does Not Model](/manual/verification#what-it-does-not-model).
 
 ## Status
@@ -29107,6 +29207,25 @@ See the [Image Module](/manual/image#arrays-and-tensors).
 Moving between an `Array` and a tensor is always written. No operation
 takes one where it expects the other.
 
+## Shape Types
+
+A parameter or result can state its tensor's shape in its type:
+
+```aura
+from tensor import Tensor
+
+def scores(q: Tensor[float32, (T, C)], k: Tensor[float32, (T, C)]) -> Tensor[float32, (T, T)]:
+    return q.matmul(k.transpose())
+```
+
+An axis is a size such as `768`, a name, or `_` for any size. A name that
+is a parameter of the function must equal that parameter. Any other name
+stands for the size where it first appears, and every later axis with the
+name must match. The shape is a contract: a call with the wrong shapes
+fails with `AU4009`, and `aura verify` proves the shapes at each call. The
+value's type is still `Tensor[float32]`. See
+[Tensor Shape Types](/manual/contracts#tensor-shape-types).
+
 ## Operations
 
 A tensor is never changed. Each operation gives a new tensor. Shapes
@@ -29606,8 +29725,8 @@ CI run.
 ## Limits
 
 - No integer division. `Array` has none either.
-- `aura verify` does not model tensors. It checks no shape, device, or
-  index of one, so a mismatch is a runtime failure.
+- `aura verify` models tensor shapes but not devices or element values,
+  so a device mismatch is a runtime failure.
 - Convolution and pooling take square kernels over two dimensions, with
   one stride and one padding for both. There is no dilation, no groups,
   and no one- or three-dimensional form.
@@ -30786,7 +30905,7 @@ The same holds for each such object inside a value that crosses a boundary:
 - a list built in a loop needs a loop invariant about its elements before
   it is passed on, such as `invariant forall(a in ys, a.balance >= 0)`
 - a part the verifier does not model is reported as `AU5104` at the
-  boundary: the values of a `dict`, the elements a comprehension builds,
+  boundary: the values of a `dict`, the elements of a nested comprehension,
   rows of a list of lists, and an object deeper than the encoding follows
 
 A method of an `impl Trait for Class:` block cannot be `public`, so no run
@@ -30994,10 +31113,10 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5101` | The check can fail. The counterexample gives parameter values that make it fail, as far as the solver reports them. An enum parameter shows as the name of its variant, as in `variant of light = Off`. |
 | `AU5102` | The solver gave up before deciding. Raise `--timeout`, or add a `requires`, `invariant`, or `assert` that narrows the case. |
 | `AU5103` | No solver could be started. |
-| `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, a stepped slice, the elements a comprehension builds, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
+| `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, `sum(xs)`, a nested comprehension, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
 | `AU5120` | The `requires` clauses and class invariants a function assumes on entry can never hold together, as in `requires x > 0 and x < 0`. No call can meet them, so every check in the function would pass for nothing, and the function does not count as proved. |
 | `AU5122` | A function marked `@verified` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
-| `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
+| `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `--engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver) and [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `AU5150` | The function is a `todo` stub. See [Stubs](#stubs). |
 
 A failure is reported only when the program can reach it. In this function
@@ -31243,8 +31362,9 @@ not calls, so they change nothing at run time.
 | `--explain <id>` | Print what is known of one check: its status, counterexample, the path a failing run takes, and a fix. See [Explaining a Check](#explaining-a-check). |
 | `--cross-check` | Ask a second solver about every check the first one proves. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
 | `--cross-solver <path>` | The second solver of a cross-check. It turns on `--cross-check`. |
+| `--engine on\|off\|check` | Whether the built-in proof engine answers checks before the solver. The default is `on`, or `AURA_PROOF_ENGINE` when it is set. See [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `--no-cache` | Solve every check again, without the proof cache. |
-| `--format json` | Print the report as JSON, `schema_version` 2: one entry for each check, with its stable `id`, kind, function, line, column, message, the `path` a failing run takes (each branch's `line` and whether it was `taken`), its `fix` (`category`, `hint`, and the `callee` for `strengthen-callee-ensures`, or `null` when proved), and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`; the `detail` of a failed check is its counterexample, each input with its `name`, its `text` as the diagnostic prints it, its `type` (`int`, `bool`, `float`, or `other`), and its `value` typed as JSON, with an integer beyond 64 bits as a string), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
+| `--format json` | Print the report as JSON, `schema_version` 2: one entry for each check, with its stable `id`, kind, function, line, column, message, the `path` a failing run takes (each branch's `line` and whether it was `taken`), its `fix` (`category`, `hint`, and the `callee` for `strengthen-callee-ensures`, or `null` when proved), and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`; the `detail` of a failed check is its counterexample, each input with its `name`, its `text` as the diagnostic prints it, its `type` (`int`, `bool`, `float`, or `other`), and its `value` typed as JSON, with an integer beyond 64 bits as a string), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, `engine_proved` (how many checks the built-in engine proved without the solver), the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
 
 ### Proof Cache
 
@@ -31289,6 +31409,33 @@ over two seconds past its wall-clock limit is stopped, the check is reported as
 undecided (`AU5102`), and the next check starts a fresh solver. Z3 does
 not always keep to its own limit on string queries, and the watchdog keeps
 such a query from stopping the run.
+
+### The Built-in Proof Engine
+
+Most checks are simple facts about integers, lengths and equal values:
+`i + 1` stays in range because `i < len(xs)`, an index is in bounds
+because of the loop condition. `aura verify` settles such checks with an
+engine built into the compiler before it asks the solver. The engine
+decides linear integer arithmetic, equalities between values, and reads
+of lists, dicts and sets after writes. It answers in a few milliseconds,
+needs no solver process, and gives the same answer on every machine: its
+limits count steps, not time.
+
+The engine only proves. A check it cannot prove goes to the solver as
+before, and counterexamples still come from the solver. Quantifiers,
+strings, floats, bit operations and products of two unknowns are left to
+the solver. The JSON report counts the checks the engine proved as
+`engine_proved`.
+
+```bash
+aura verify --engine off src/bank.au     # every check goes to the solver
+aura verify --engine check src/bank.au   # the solver checks the engine
+```
+
+With `--engine check` the solver is also asked about every check the
+engine proves. A check the engine proved and the solver refuted reports
+`AU5123`, saying the built-in proof engine proved it, and counts as
+undecided. The test suite runs the engine this way.
 
 ### Cross-Checking With a Second Solver
 
@@ -31338,12 +31485,20 @@ booleans, with each integer type's range as a check:
   passed to a function or `xs[0].add(1)`: it reads the element, and a
   write through it changes that element of the list
 - list slices `xs[a:b]`, `xs[a:]`, and `xs[:b]`: the length, each element,
-  and a check that the bounds are in order and inside the list. `reverse`,
+  and a check that the bounds are in order and inside the list. Slices
+  with a step, such as `xs[::2]`, `xs[::-1]`, and `xs[1:9:k]`, of lists and
+  of `str`: the length, and of a list each element, with the step checked
+  not to be zero. `reverse`,
   and `sort` and `sorted`: the result holds the same elements, and for
   integers sorted by their own order it is ordered. `k in xs` and
   `xs.contains(k)` for integers, `bool`, and `str`
-- a comprehension over one list or `range`: its length, or with an `if`
-  filter a bound on it. The elements it builds are not modeled. `min(xs)`
+- a comprehension over one list or `range`: its length and each element,
+  the value its expression gives on that pass. With an `if` filter, its
+  length is at most the input's, each element is one that passed the
+  filter, and the elements keep their order. A loop that appends one
+  element on each pass, such as `for x in xs: out.append(3 * x)`, gives
+  the same facts without a loop invariant. `==` of two lists of
+  integers, `bool`, or `str` compares them element by element. `min(xs)`
   and `max(xs)` of a list of integers: a bound of every element that is one
   of them
 - `float32` and `float64` as IEEE-754 values, rounding each `+`, `-`, `*`,
@@ -31361,12 +31516,20 @@ booleans, with each integer type's range as a check:
   span's own length, the bounds of the range where a span is made, and the
   elements, in code and in contracts. A write through a `mut` span or view
   reaches the list it views
-- `Array[T]`: its element count and its `shape()`. Each element read and
-  write is an index check: the number of coordinates is the rank, and each
-  coordinate is inside its dimension. A one-coordinate read such as `a[i]`
-  therefore needs `requires len(a.shape()) == 1`, because it traps on an
-  `Array` of any other rank. The elements themselves, slices, and slice
-  assignment are not modeled
+- `Array[T]`: its element count, its `shape()`, and its elements. Each
+  element read and write is an index check: the number of coordinates is
+  the rank, and each coordinate is inside its dimension. A one-coordinate
+  read such as `a[i]` therefore needs `requires len(a.shape()) == 1`,
+  because it traps on an `Array` of any other rank. `zeros`, `full`, and
+  `from_list` check their shape (rank at least 1, no negative dimension,
+  an element count that fits, and for `from_list` as many elements as the
+  shape holds) and give the elements. `clone`, `flatten`, `reshape`, and a
+  slice along the first axis keep the elements; `+`, `-`, `*`, and `/`
+  check that the shapes broadcast, the overflow of each integer element,
+  and a float divisor that is not zero, and give each element where the
+  shapes are equal. `transpose`, `matmul`, `dot`, comparisons, and the
+  elementwise functions check their shape rules and give the result's
+  shape, not its elements
 - tuples, classes, enums, and unions such as `int64 | None`, field by field
 - `match` statements and `match` expressions: each arm is taken where its
   pattern and guard hold, and a `match` over every variant of an enum takes
@@ -31383,11 +31546,10 @@ booleans, with each integer type's range as a check:
   `max(self.items)`
 - `len`, `abs`, `min`, and `max` of integers, list `append`, `pop`, `clear`,
   element reads and writes, and `copy`
-- integer bit operations and shifts. `<<` and `>>` are exact, with the
-  count and lost-bits checks of the run time; `>>` keeps the sign. `&`,
-  `|`, and `^` with a literal operand, and `~`, are exact. Of two values
-  that are not literals, `&`, `|`, and `^` have only the bounds the
-  operands' signs give, such as `0 <= a & b <= a` for `a >= 0`
+- integer bit operations and shifts up to 64 bits. `<<` and `>>` are
+  exact, with the count and lost-bits checks of the run time; `>>` keeps
+  the sign. `&`, `|`, `^`, and `~` are exact, of literals and of values
+  that are not literals alike
 - the `wrapping_` and `saturating_` methods of integers, exactly
 - integer `**` with a literal exponent up to 63, or with a literal base,
   as in `2 ** k`. A power of two values that are not literals has only
@@ -31585,17 +31747,17 @@ relies on it.
 
 | Feature | What the verifier knows |
 | --- | --- |
-| Comprehensions and `sum` | The length of a comprehension that maps (`len(xs)`) or filters (at most `len(xs)`). Not its elements, and nothing about `sum` or a nested comprehension. |
+| `sum`, and a comprehension with more than one `for` | Nothing about the result. A comprehension with one `for` is modeled: its length and each element. |
 | `sorted` and `list.sort` with `key=`, or on `str` and `float` elements | The length and the elements, not their order. Plain `int` lists are known to be in order. |
-| Slices with a step, such as `xs[::2]` | Nothing about the result. Slices without a step are modeled, and their bounds are a check. |
 | A `dict` whose values are lists or objects | The keys and the length. Not the inner lists, and not the class invariant of a value. |
-| `&` between two unknown values, and any bit operation on `int128` or `uint128` | Its sign and bounds only. `&` with a literal, and `\|`, `^`, `~`, `<<`, `>>` on other widths are exact. |
+| Bit operations on `int128` and `uint128` | Bounds only. On other widths, `&`, `\|`, `^`, `~`, `<<`, and `>>` are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |
 | Lambdas and local `def` functions that escape, or are called in a loop while they keep state | Each body is verified with its captured values unknown, and a caller learns nothing about the result. One called where it is made is followed into its body with the values it captured. A local `def` cannot have a contract. A [callable alias](/manual/contracts#callable-contracts) can. |
 | Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104`. |
 | Generator functions | Yielded values have no contract. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
 | `sync` values, `Queue` items, atomics, and `mem` reads | Unknown each time they are read, since another task or a device may change them. Inside a held lock, the guarded value keeps what is known about it. |
+| The elements of `Array` `transpose`, `matmul`, `dot`, comparisons, and elementwise functions, and slices along later axes | The result's shape only. A quantifier over `Array` elements in a contract, such as `forall(i in range(n), a[i] >= 0)`, is checked at run time only: state each element, or use a `list`. |
 | `tensor` values, and tensor operations such as `permute`, `slice`, `cat`, `where`, and `softmax` | The numbers are not modeled. Shapes are: `matmul`, elementwise operators with broadcasting, `reshape`, `transpose`, reductions along an axis, and `item` check their shape rules and give the result's shape. Device and dtype mismatches stay runtime failures. |
 | Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result. |
 | Recursive spec functions | Unfolded eight levels deep. A check that needs more is reported as `AU5104`. |
@@ -31606,8 +31768,8 @@ the function would hold for no reason.
 
 ## Trust
 
-A check counts as proved only when the solver answers that no input breaks
-it. `aura verify` itself removes nothing: every check stays in the program.
+A check counts as proved only when the solver, or the built-in proof
+engine, shows that no input breaks it. `aura verify` itself removes nothing: every check stays in the program.
 
 `aura build --remove-proved-checks` builds a native binary without the
 checks that the verifier proves can never fail, and prints how many of each
@@ -43412,13 +43574,15 @@ One more note on `sum`: it uses the same checked `+` as the rest of the
 language, so adding up `int64` values that overflow stops with `AU4002`
 instead of wrapping around to a negative number.
 
-`aura verify` knows part of what these one-liners return. A comprehension
-that maps has the length of its source, and one that filters is no longer.
-`min` and `max` of a non-empty list return one of its elements, no larger or
+`aura verify` knows most of what these one-liners return. A comprehension
+that maps has the length of its source, and each element is what its
+expression gives for that element of the source. One that filters is no
+longer, and holds only elements that passed the filter, in order. `min`
+and `max` of a non-empty list return one of its elements, no larger or
 smaller than any other. `sorted` keeps the elements, and puts a list of
-integers in order. It doesn't know the elements a comprehension builds or
-what `sum` adds up to, so a check that depends on those is reported as not
-modeled. When you want a proof about a total, write the loop with an
+integers in order. It doesn't know what `sum` adds up to, or what a
+comprehension with two `for` clauses builds, so a check that depends on
+those is reported as not modeled. When you want a proof about a total, write the loop with an
 `invariant`, as `highest` did in [the lists
 section](/book/ch08-01-lists#proving-list-code).
 

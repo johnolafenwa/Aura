@@ -631,8 +631,8 @@ def main():
 
 #[test]
 fn an_array_selection_is_reported_as_not_modeled() {
-    // A slice bound or a `set` coordinate outside the Array stops the
-    // program, and the encoding does not read them.
+    // A slice bound outside the first axis stops the program, and is a
+    // check. A slice assignment, and a `set` coordinate, are not read.
     assert_open(
         r#"
 def cut(a: mut Array[float64], n: int64) -> float64:
@@ -650,7 +650,7 @@ def main():
     print(1)
 "#,
         &[
-            "4 index in range unsupported",
+            "4 index in range failed",
             "5 index in range unsupported",
             "6 index in range unsupported",
             "7 index in range unsupported",
