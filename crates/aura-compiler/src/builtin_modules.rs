@@ -14,6 +14,8 @@ use crate::sema::{
 #[path = "builtin_modules_build.rs"]
 mod build;
 
+#[path = "builtin_modules_data_formats.rs"]
+pub(crate) mod data_formats;
 #[path = "builtin_modules_http_extras.rs"]
 pub(crate) mod http_extras;
 
@@ -3625,6 +3627,9 @@ fn numbers_namespace() -> ModuleNamespace {
 }
 
 fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
+    if let Some(namespace) = data_formats::namespace(name) {
+        return Some(namespace);
+    }
     match name {
         "build" => Some(build::namespace()),
         "io" => Some(io_namespace()),
@@ -3683,6 +3688,8 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "numbers",
     "collections",
     "sync",
+    "yaml",
+    "xml",
 ];
 
 fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
@@ -3829,6 +3836,8 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "log"
             | "metrics"
             | "trace"
+            | "yaml"
+            | "xml"
     )
 }
 
@@ -3876,6 +3885,8 @@ pub(crate) fn builtin_registry_for_imports(
         "numbers",
         "collections",
         "sync",
+        "yaml",
+        "xml",
     ]
     .into_iter()
     .chain(imports_build.then_some("build"))

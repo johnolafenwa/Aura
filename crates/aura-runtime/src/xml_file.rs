@@ -3,7 +3,7 @@
 use std::io::{self, BufReader, Read};
 
 use crate::runtime_value::FileValue;
-use crate::xml_codec::XmlReader;
+use crate::xml_codec::Stream;
 
 pub struct FileAdapter(FileValue);
 
@@ -22,8 +22,8 @@ impl Read for FileAdapter {
 }
 
 /// Takes ownership of an Aura file and reads XML at its current position.
-pub fn read_file(file: FileValue) -> XmlReader<BufReader<FileAdapter>> {
-    XmlReader::new(BufReader::new(FileAdapter(file)))
+pub fn read_file(file: FileValue) -> Stream {
+    Stream::new(Box::new(BufReader::new(FileAdapter(file))))
 }
 
 #[cfg(test)]

@@ -81,6 +81,14 @@ reports timing per invocation.
 | --- | --- | --- |
 | `contacts.au` | Writes a header and a quoted field to `contacts.csv`, then streams rows as dictionaries | `Zoë: Called on Monday, will reply`, `next week` |
 
+### `formats/`
+
+| File | Shows |
+| --- | --- |
+| `yaml_documents.au` | YAML document streams, alias errors, and decoding a class with `json.Codec` |
+| `xml_reader.au` | Pull events, namespace declarations, tree queries, and writing escaped XML. Pass the path to `order.xml`. |
+| `typed_toml.au` | Tables, arrays, dates, and the string-map compatibility API |
+
 ### `classes/`
 
 | File | Shows | Prints |

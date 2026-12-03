@@ -1815,6 +1815,9 @@ maintained surface by area and states how it may change.
 - [I/O Module](/manual/io): standard input and output, and `io.Error`.
 - [CSV Module](/manual/csv): record parsing and writing, streaming files,
   and dictionary rows from a header.
+- [YAML Module](/manual/yaml) covers core values, document streams, and typed decoding.
+- [XML Module](/manual/xml) covers streamed events, namespaces, and tree paths.
+- [TOML Module](/manual/toml) covers typed configuration values and date literals.
 - [Filesystem Module](/manual/filesystem): one-shot helpers, `fs.File`, line
   and chunk reads, scoped file cleanup, and byte and text limits.
 - [Network Module](/manual/network): TCP, UDP, HTTP, WebSocket, Unix sockets,
@@ -2506,6 +2509,14 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
 | `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
 | `csv.Reader` | `read_row`, `read_header`, and `read_dict`. See [CSV Module](/manual/csv). |
+| `yaml.load` / `yaml.dump` | Read or write one `json.Value` document. See [YAML Module](/manual/yaml). |
+| `yaml.load_all` / `yaml.dump_all` | Read or write an ordered document stream. See [YAML Module](/manual/yaml). |
+| `xml.reader` | `reader(file: own fs.File) -> xml.Reader` |
+| `xml.Reader.next` | `next(mut self) -> Result[xml.Event \| None, xml.Error]` |
+| `xml.parse` / `xml.dumps` | Read or write an XML element tree. See [XML Module](/manual/xml). |
+| `xml.find` | `find(element: xml.Element, path: list[str]) -> xml.Element \| None` |
+| `toml.parse` | `parse(text: str) -> Result[dict[str, toml.Value], str]` |
+| `toml.dumps` | `dumps(value: dict[str, toml.Value]) -> Result[str, str]` |
 | `json.parse` | `parse(text: str) -> Result[json.Value, json.Error]` |
 | `json.dumps` | `dumps(value: json.Value, indent: int64 \| None = None) -> str` |
 | `json.is_null` | `is_null(value: json.Value) -> bool` |
@@ -8345,6 +8356,9 @@ process. Use it to compare elapsed time, not as a wall-clock timestamp.
 
 ## JSON And TOML
 
+This section covers the compatibility helpers. For nested TOML values and
+date literals, see [TOML Module](/manual/toml).
+
 JSON represents an arbitrary recursive tree as `json.Value` and reports typed
 parse failures as `json.Error`:
 
@@ -9056,7 +9070,15 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Runtime materialization, JSON-aware clone and render, and dumping use iterative traversals.
 - The parse service lives for the whole process and has no 0.18 sizing or shutdown API.
 - The bounded `json.is_valid` and `json.parse_string_map` helpers keep their bounded caller-side paths and do not use that service.
+<!-- Superseded by the typed TOML API. -->
+<!--
 - JSON flat-dictionary and TOML helpers are restricted to typed `dict[str, str]`.
+-->
+- The compatibility string-map helpers use `dict[str, str]`. Typed TOML
+  reads and writes nested values up to 80 levels deep.
+- YAML bounds alias expansion and rejects recursive aliases and custom tags.
+- XML reads UTF-8 XML 1.0 and rejects document type declarations and external
+  entities. Tree paths follow direct children by qualified name.
 - JSON has no arbitrary-precision number, streaming codec, or schema validation. A derived `json.Codec` for a generic class or enum is not implemented.
 
 ### Randomness
@@ -30114,6 +30136,31 @@ time zone cannot be read.
 
 Design record: [ADR-0079: Dates and times](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0079-dates-and-times.md).
 
+## Source: docs/manual/toml.md
+
+# TOML Module
+
+Use `toml.parse` and `toml.dumps` for configuration that carries value types.
+A document starts with a table of string keys and `toml.Value` entries.
+
+<<< ../../examples/formats/typed_toml.au{aura}
+
+| API | Signature |
+| --- | --- |
+| `toml.parse` | `parse(text: str) -> Result[dict[str, toml.Value], str]` |
+| `toml.dumps` | `dumps(value: dict[str, toml.Value]) -> Result[str, str]` |
+
+`toml.Value` has `String(str)`, `Int(int64)`, `Float(float64)`, `Bool(bool)`,
+`Array(list[toml.Value])`, and `Table(dict[str, toml.Value])`. The four date
+and time cases are `OffsetDateTime(str)`, `LocalDateTime(str)`, `Date(str)`,
+and `Time(str)`. Their payloads hold canonical TOML text. The writer checks
+that the text agrees with the selected case.
+
+Both operations limit nesting to 80 levels, including the root table.
+Writing a document preserves its values and uses fresh formatting.
+`toml.is_valid`, `toml.parse_string_map`, and `toml.stringify_map` retain
+their [compatibility APIs](/manual/control-plane).
+
 ## Source: docs/manual/tuples.md
 
 # Tuples
@@ -31785,6 +31832,77 @@ At run time, the program checks both clauses around the foreign call and keeps
 those checks under `--remove-proved-checks`. A wrong `ensures` still misleads
 static proofs that rely on it, so keep such a contract to what the C function
 guarantees.
+
+## Source: docs/manual/xml.md
+
+# XML Module
+
+Use `xml.reader` to pull events from an open file. Use `xml.parse` when you
+want to query a whole document as a tree.
+
+<<< ../../examples/formats/xml_reader.au{aura}
+
+Pass `examples/formats/order.xml` as the example's argument. The example
+prints the start names, attribute and namespace counts, and text events.
+
+| API | Signature |
+| --- | --- |
+| `xml.reader` | `reader(file: own fs.File) -> xml.Reader` |
+| `Reader.next` | `next(mut self) -> Result[xml.Event \| None, xml.Error]` |
+| `xml.parse` | `parse(text: str) -> Result[xml.Element, xml.Error]` |
+| `xml.find` | `find(element: xml.Element, path: list[str]) -> xml.Element \| None` |
+| `xml.dumps` | `dumps(element: xml.Element) -> Result[str, xml.Error]` |
+
+The reader owns the file and starts at its current position. It buffers input
+in chunks and returns one event at a time. Dropping the reader closes the
+file. `next` returns `None` at the end of the document and on reads after
+an error.
+
+`Event.Start` holds a name, attributes, and namespace declarations from the
+start tag. `Event.End` holds a name. `Event.Text` holds character data and
+decoded references. An empty tag produces both a start and an end. A name
+has `qualified`, `local`, and `namespace` fields. The default namespace
+applies to elements.
+
+`Element.children` keeps element and text nodes in document order. `find`
+returns the first matching path of direct-child qualified names. `dumps`
+validates names and namespace bindings and escapes text and attributes.
+
+The codec accepts UTF-8 XML 1.0 with up to 128 elements nested. Document
+type declarations and non-predefined entity references return errors. The
+reader never loads external entities. Errors report their category, a
+zero-based byte offset, and a message.
+
+## Source: docs/manual/yaml.md
+
+# YAML Module
+
+The `yaml` module reads YAML 1.2 core documents as `json.Value`. Pass a
+loaded value to `json.decode[T]` to decode a class that implements
+[`json.Codec`](/manual/json#derived-codecs).
+
+<<< ../../examples/formats/yaml_documents.au{aura}
+
+| API | Signature |
+| --- | --- |
+| `yaml.load` | `load(text: str) -> Result[json.Value, str]` |
+| `yaml.load_all` | `load_all(text: str) -> Result[list[json.Value], str]` |
+| `yaml.dump` | `dump(value: json.Value) -> Result[str, str]` |
+| `yaml.dump_all` | `dump_all(values: list[json.Value]) -> Result[str, str]` |
+
+`load` requires exactly one document. `load_all` preserves document order and
+returns an empty list for an empty stream. The writers mark each document
+with `---` and escape strings so they load with their original value type.
+
+The core schema resolves booleans, nulls, integers and floating-point values.
+Quoted and block strings keep their text unless a core tag explicitly selects
+a different type. Mapping keys must be strings and must be unique. Custom
+tags return an error.
+
+Anchors and aliases share a stream-wide expansion budget. Recursive aliases
+return an error. The codec also limits nesting to 128 levels, input and output
+to 64 MiB each, and expanded values to 262,144 nodes. Errors include a line
+and column when the parser has a position.
 
 ## Source: docs/book/index.md
 
@@ -42539,6 +42657,10 @@ def main():
 
 A comma separates the scores in this example. When a CSV file can contain
 quoted commas or line breaks, use the [CSV module](/manual/csv) to read it.
+
+For structured text, use [YAML](/manual/yaml) for documents with JSON value
+shapes, [XML](/manual/xml) for markup with nested elements, or
+[TOML](/manual/toml) for configuration with typed values.
 
 Now we have what we need to read a gradebook line. Let's write a function
 that turns the text after the colon into a list of scores, and use it from

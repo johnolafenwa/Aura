@@ -10,6 +10,7 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 aura-core = { path = "../aura-core" }
+aura-format-codecs = { path = "../aura-format-codecs" }
 aura-mem = { path = "../aura-mem" }
 base64 = "0.22"
 corosensei = "0.3.3"
@@ -51,6 +52,7 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation",
     "Win32_Media", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [features]
+default = ["data-formats-preview"]
 # Test hooks and corpora that aura-compiler's tests also use.
 test-support = []
 # Staged codecs for future Aura registrations.

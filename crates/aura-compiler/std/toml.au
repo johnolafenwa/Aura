@@ -1,0 +1,11 @@
+public enum Value:
+    String(str)
+    Int(int64)
+    Float(float64)
+    Bool(bool)
+    Array(list[Value])
+    Table(dict[str, Value])
+    OffsetDateTime(str)
+    LocalDateTime(str)
+    Date(str)
+    Time(str)

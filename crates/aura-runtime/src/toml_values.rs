@@ -1,9 +1,7 @@
 //! Host adapters for TOML documents with typed values.
 
 use aura_core::types::Type;
-use toml_edit::{
-    Array, Datetime, DocumentMut, ImDocument, InlineTable, Item, TableLike, Value as TomlValue,
-};
+use toml_edit::{Array, Datetime, InlineTable, Item, TableLike, Value as TomlValue};
 
 use crate::diag::{Diagnostic, Result};
 use crate::integer::IntegerValue;
@@ -21,17 +19,15 @@ pub fn host_parse(args: Vec<Value>, _program_args: Option<&[String]>) -> Result<
     let [Value::String(text)] = args.as_slice() else {
         return Err(Diagnostic::new("`toml::parse` expects one string"));
     };
-    let document = match ImDocument::parse(&**text) {
+    let document = match aura_format_codecs::parse_toml(text) {
         Ok(document) => document,
         Err(error) => return Ok(result_err(Value::string(error.to_string()))),
     };
     let value_type = SharedType::named(VALUE_TYPE);
-    Ok(
-        match table_to_runtime(document.as_table(), &value_type, 0) {
-            Some(value) => result_ok(value),
-            None => result_err(Value::string(NESTING_ERROR)),
-        },
-    )
+    Ok(match table_to_runtime(&document, &value_type, 0) {
+        Some(value) => result_ok(value),
+        None => result_err(Value::string(NESTING_ERROR)),
+    })
 }
 
 /// The owned host adapter for serializing a fully typed TOML document.
@@ -48,9 +44,9 @@ pub fn host_dumps(args: Vec<Value>, _program_args: Option<&[String]>) -> Result<
             ));
         }
     };
-    Ok(result_ok(Value::string(
-        DocumentMut::from(document.into_table()).to_string(),
-    )))
+    Ok(result_ok(Value::string(aura_format_codecs::dumps_toml(
+        document,
+    ))))
 }
 
 fn date_variant(date: &Datetime) -> &'static str {

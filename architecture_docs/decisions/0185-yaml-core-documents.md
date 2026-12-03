@@ -1,6 +1,6 @@
 # ADR-0185: YAML Core Documents Use JSON Value Shapes
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 - Design checkpoint: [Data Formats](../53-data-formats-design-checkpoint.md)
 
@@ -38,10 +38,10 @@ as these rows in `host_builtin_entries!` in
 `crates/aura-runtime/src/native_runtime.rs`.
 
 ```rust
-owned "yaml::load" => aura_host_yaml_load(crate::yaml_host::host_load);
-owned "yaml::load_all" => aura_host_yaml_load_all(crate::yaml_host::host_load_all);
-owned "yaml::dump" => aura_host_yaml_dump(crate::yaml_host::host_dump);
-owned "yaml::dump_all" => aura_host_yaml_dump_all(crate::yaml_host::host_dump_all);
+owned "yaml::load" => aura_host_yaml_load(crate::format_imports::yaml_load);
+owned "yaml::load_all" => aura_host_yaml_load_all(crate::format_imports::yaml_load_all);
+owned "yaml::dump" => aura_host_yaml_dump(crate::format_imports::yaml_dump);
+owned "yaml::dump_all" => aura_host_yaml_dump_all(crate::format_imports::yaml_dump_all);
 ```
 
 Register `yaml` in the builtin root matcher, root namespace, registry and

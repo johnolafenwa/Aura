@@ -1,0 +1,41 @@
+import json
+import yaml
+
+
+class Job:
+    name: str
+    retries: int64
+
+
+impl json.Codec for Job
+
+
+def main() -> int32:
+    match own yaml.load("name: build\nretries: 3\n"):
+        case Result.Ok(value):
+            match own json.decode[Job](value):
+                case Result.Ok(job):
+                    print(f"{job.name}: {job.retries}")
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(error):
+            print(error)
+            return 1
+
+    match own yaml.load_all("---\ntrue\n---\n'false'\n"):
+        case Result.Ok(documents):
+            print(documents.len())
+            match own yaml.dump_all(documents):
+                case Result.Ok(text):
+                    print(yaml.load_all(text).is_ok())
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(error):
+            print(error)
+            return 1
+
+    print(yaml.load("---\n1\n---\n2\n").is_ok())
+    print(yaml.load("[&loop [*loop]]").is_ok())
+    return 0

@@ -1,0 +1,41 @@
+import toml
+
+
+def parse_config() -> Result[None, str]:
+    settings = try toml.parse("workers = 4\nstart = 2026-12-03\nweights = [0.5, 1.5]\n[cache]\nenabled = true\n")
+    match settings["workers"]:
+        case toml.Value.Int(workers):
+            print(workers)
+        case _:
+            return Result.Err("workers must be an integer")
+    match settings["start"]:
+        case toml.Value.Date(start):
+            print(start)
+        case _:
+            return Result.Err("start must be a date")
+    match settings["weights"]:
+        case toml.Value.Array(weights):
+            print(weights.len())
+        case _:
+            return Result.Err("weights must be an array")
+    match settings["cache"]:
+        case toml.Value.Table(cache):
+            match cache["enabled"]:
+                case toml.Value.Bool(enabled):
+                    print(enabled)
+                case _:
+                    return Result.Err("enabled must be a boolean")
+        case _:
+            return Result.Err("cache must be a table")
+    print(toml.parse(try toml.dumps(settings)).is_ok())
+    print(toml.parse_string_map("message = 'hello'").is_ok())
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    match own parse_config():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1

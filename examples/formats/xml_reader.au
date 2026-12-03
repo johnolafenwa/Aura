@@ -1,0 +1,49 @@
+import fs
+import sys
+import xml
+
+
+def inspect(file: own fs.File) -> Result[None, xml.Error]:
+    mut reader = xml.reader(file)
+    while true:
+        match own try reader.next():
+            case xml.Event as event:
+                match own event:
+                    case xml.Event.Start(start):
+                        print(start.name.qualified)
+                        print(start.attributes.len())
+                        print(start.namespaces.len())
+                    case xml.Event.Text(text):
+                        print(text)
+                    case xml.Event.End(_):
+                        pass
+            case None:
+                break
+
+    root = try xml.parse("<order xmlns:n='urn:items'><n:item>A &amp; B</n:item></order>")
+    match own xml.find(root, ["n:item"]):
+        case xml.Element as item:
+            print(item.tag.name.local)
+        case None:
+            print("item missing")
+    print((try xml.dumps(root)).contains("A &amp; B"))
+    print(xml.parse("<!DOCTYPE order SYSTEM 'https://example.invalid/order.dtd'><order/>").is_ok())
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if arguments.is_empty():
+        print("Pass the path to order.xml")
+        return 2
+    match own fs.open(arguments[0]):
+        case Result.Ok(file):
+            match own inspect(file):
+                case Result.Ok(_):
+                    return 0
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(error):
+            print(error)
+            return 1
