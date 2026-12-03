@@ -301,24 +301,13 @@ pub fn api_module_from_program(module_name: &str, program: &Program) -> ApiModul
                     .collect();
                 declarations.push(entry);
             }
+            // A decorated function's own name is the wrapper that keeps its
+            // signature, contract and decorators (ADR-0223).
             Item::Function(function) if function.public => {
-                declarations.push(function_declaration("function", function));
-            }
-            Item::Function(function) if !function.decorators.is_empty() => {
-                let Some(name) = function.name.strip_prefix(crate::sema::UNDECORATED_PREFIX) else {
-                    continue;
-                };
-                if !module
-                    .constants
-                    .iter()
-                    .any(|constant| constant.public && constant.name == name)
-                {
-                    continue;
+                let mut entry = function_declaration("function", function);
+                if !function.decorators.is_empty() {
+                    entry.signature = decorated_signature(function, &entry.signature);
                 }
-                let mut source = function.clone();
-                source.name = name.to_string();
-                let mut entry = function_declaration("function", &source);
-                entry.signature = decorated_signature(&source, &entry.signature);
                 declarations.push(entry);
             }
             Item::ExternFunction(function) if function.public => {

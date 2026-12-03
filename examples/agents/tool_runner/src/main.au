@@ -48,9 +48,9 @@ def increment(args: IncrementArgs) -> Result[Answer, ToolError]:
 
 def dispatch(call: own ToolCall) -> Result[json.Value, ToolError]:
     if call.tool == "double":
-        return agent.run(double, call.args)
+        return agent.run(agent.Fn[DoubleArgs, Result[Answer, ToolError]](double), call.args)
     if call.tool == "increment":
-        return agent.run(increment, call.args)
+        return agent.run(agent.Fn[IncrementArgs, Result[Answer, ToolError]](increment), call.args)
     return Err(ToolError.UnknownTool(name=call.tool))
 
 

@@ -232,12 +232,13 @@ A decorator in Aura transforms one function and nothing else. When we need a
 table of tools later, we'll write it out explicitly.
 
 A decorated function can still state `requires` and `ensures` clauses, and
-they are checked on every call that reaches it through the wrapper.
-`aura verify` proves the function's body against them as usual. It can't see
-through the wrapper, though. The decorated name is a closure value, so
-callers aren't asked to prove the `requires` and learn nothing from the
-`ensures`, and the verifier reports the `requires` as `AU5104` at the
-decorated function to say that it stays a run-time check.
+they hold for the decorated function as a whole: the `requires` is checked
+before the decorators run and the `ensures` after they return. Callers
+prove the `requires` and rely on the `ensures`, as for any function.
+`aura verify` proves the body against the same clauses, and reports it as
+`name (body)`. It can't see through the decorators, so the decorated name
+itself is `trusted`, and a decorator that changes the result in a way the
+`ensures` forbids stops the run there.
 
 ## Stacking decorators
 
@@ -652,9 +653,9 @@ def dispatch(text: str) -> Result[json.Value, str]:
     match own json.decode_text[ToolCall](text):
         case Ok(call):
             if call.tool == "count":
-                return run(count, call.args)
+                return run(Tool[CountArgs, Count](count), call.args)
             if call.tool == "services":
-                return run(services, call.args)
+                return run(Tool[ServicesArgs, Services](services), call.args)
             return Err(f"unknown tool `{call.tool}`")
         case Err(error):
             return Err(f"bad call: {error}")
@@ -700,12 +701,14 @@ tool by name and hands it, with the still-undecoded `args`, to `run`.
 
 `run` is generic over the argument type `A` and the result type `R`, and its
 bounds `A: json.Codec` and `R: json.Codec` say that both must have codecs. The
-type arguments are inferred from the tool we pass: `run(count, call.args)`
-fixes `A = CountArgs` and `R = Count`. So `json.decode[A](args)` decodes the
+type arguments come from the tool we pass. A decorated function is a
+function like any other, so passing it where a `Callable` is expected takes
+an explicit `Tool[CountArgs, Count](count)`, which fixes `A = CountArgs` and
+`R = Count`. So `json.decode[A](args)` decodes the
 arguments as exactly the class `count` expects, and
-`json.encode(f(decoded))` encodes whatever the tool returned. `f` is a bare
-parameter, so `run` borrows the decorated binding for the call and leaves it
-in place for the next one.
+`json.encode(f(decoded))` encodes whatever the tool returned. The callable
+holds the decorated `count`, so a call through it still runs `traced` and
+still checks the contract of `count`.
 
 Each successful call prints `call count` or `call services` before its result.
 Those lines come from `traced`, and neither tool contains any tracing code. The
