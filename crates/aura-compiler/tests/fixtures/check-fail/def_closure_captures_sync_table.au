@@ -1,0 +1,4 @@
+import sync
+
+def make(table: own sync.Map[str, int64]) -> def() -> int64:
+    return lambda: 1 if table is None else 2

@@ -1,3 +1,0 @@
-def build():
-    invalid = lambda value:
-        return value

@@ -1,0 +1,3 @@
+def build():
+    invalid = lambda ():
+        return 1

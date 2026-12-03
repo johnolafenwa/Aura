@@ -3690,8 +3690,15 @@ impl<'a> AnalysisBuilder<'a> {
             ExprKind::Lambda {
                 captures,
                 params,
+                return_type,
                 body,
             } => {
+                for ty in params.iter().filter_map(|param| param.ty.as_ref()) {
+                    self.visit_type_reference(ty);
+                }
+                if let Some(ty) = return_type {
+                    self.visit_type_reference(ty);
+                }
                 let mut lambda_scope = scope.clone();
                 if let Some(captures) = captures {
                     for capture in captures {

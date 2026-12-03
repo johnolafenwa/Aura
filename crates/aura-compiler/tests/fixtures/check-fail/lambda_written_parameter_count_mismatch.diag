@@ -1,0 +1,5 @@
+error[AU2002]: lambda has 2 parameters, but its function type provides 1
+ --> crates/aura-compiler/tests/fixtures/check-fail/lambda_written_parameter_count_mismatch.au:2:44
+  |
+2 |     invalid: def(int64) -> int64 = lambda (left: int64, right: int64): left
+  |                                            ^

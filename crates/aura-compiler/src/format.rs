@@ -901,13 +901,26 @@ impl<'a> Formatter<'a> {
         true
     }
 
+    /// Whether the line holds a block `match` or a lambda with an indented
+    /// body inside brackets. Such a line keeps its own layout.
     fn has_layout_island(&self, line: Logical) -> bool {
         let mut depth = 0usize;
-        for tok in &self.toks[line.first..=line.last] {
+        for index in line.first..=line.last {
+            let tok = &self.toks[index];
             match tok.class {
                 Class::Open => depth += 1,
                 Class::Close => depth = depth.saturating_sub(1),
                 Class::Keyword if depth > 0 && tok.text == "match" => return true,
+                Class::Colon
+                    if depth > 0
+                        && index < line.last
+                        && self.toks[index + 1].line > tok.end_line
+                        && self.toks[line.first..index]
+                            .iter()
+                            .any(|tok| tok.class == Class::Name && tok.text == "lambda") =>
+                {
+                    return true
+                }
                 _ => {}
             }
         }

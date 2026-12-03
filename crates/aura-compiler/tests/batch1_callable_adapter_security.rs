@@ -153,9 +153,12 @@ fn thin_adapter_over_a_capturing_closure_is_rejected_on_both_boundaries() {
     }});
     assign["value"]["CallableAdapt"]["destination"] = thin.clone();
     *local_type_mut(make, &target) = thin;
+    // A `def` value may hold a Shared closure (ADR-0200), so the forged
+    // adapter itself is admissible; returning it as the packed `Tool`
+    // contract is not.
     assert_rejected_on_both_boundaries(
         encoded,
-        "invalid MIR thin callable adapter in `make` captures an environment",
+        "invalid MIR return from `make` changes an authoritative callable contract",
     );
 }
 
