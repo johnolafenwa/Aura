@@ -103,6 +103,15 @@ def run() -> Result[None, io.Error]:
     watch_dir = path.join(root.clone(), "wdir")
     try fs.create_dir_all(watch_dir.clone())
     with watcher = try fs.watch(watch_dir.clone()):
+        # Drain any initial OS startup events (such as macOS FSEvents reporting
+        # the newly created directory right after watch starts).
+        mut drain = 0
+        while drain < 8:
+            match try watcher.next_event(timeout=30ms):
+                case None:
+                    break
+                case fs.WatchEvent as _:
+                    drain += 1
         match try watcher.try_next_event():
             case None:
                 print("try_next=none")
