@@ -456,6 +456,27 @@ pub(super) struct Obligation {
     /// For a check that fails wherever its block is reached, the branch
     /// condition that leads there: what the check reads.
     pub(super) guard: Option<String>,
+    /// How many branches the walk had taken when the check was reached:
+    /// the ones [`Exec::branches`] holds before this count.
+    pub(super) branches: usize,
+}
+
+/// A two-way branch the walk took: where it is, the path condition that
+/// reaches it, and its condition. A counterexample's values say which way
+/// each branch on its path went.
+#[derive(Clone, Debug)]
+pub(super) struct BranchRecord {
+    pub(super) line: usize,
+    pub(super) pc: String,
+    pub(super) condition: String,
+}
+
+/// What made a range of fresh constants: a call's result and what it may
+/// write, or the values a loop may change in an iteration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Origin {
+    Call(String),
+    Loop,
 }
 
 /// The loops of a function's control-flow graph.
@@ -515,6 +536,9 @@ pub(super) struct Exec<'a> {
     /// Set, for a build, while the integer operation at the current
     /// position is checked: each of its checks is also a site.
     trap_site: bool,
+    /// The blocks the walk reached, for the test that every trap in them
+    /// has an obligation.
+    pub(super) visited: BTreeSet<usize>,
     /// The declaration whose contract the call being made uses instead of
     /// its callee's own: a trait method's, for a call through the trait.
     pub(super) contract_override: Option<&'a crate::ast::FunctionDecl>,
@@ -581,6 +605,11 @@ pub(super) struct Exec<'a> {
     pub(super) guarded: BTreeMap<usize, usize>,
     /// The condition of the branch that last led to each block.
     branch_guards: BTreeMap<usize, String>,
+    /// Every two-way branch the walk took, in order.
+    pub(super) branches: Vec<BranchRecord>,
+    /// The ranges of constant numbers a call or a loop made, from first to
+    /// last, inclusive.
+    pub(super) origins: Vec<(usize, usize, Origin)>,
     /// What the `str` models remember.
     pub(super) text: super::text::TextState,
     /// What is known about the closures the function makes and calls.
@@ -624,6 +653,7 @@ impl<'a> Exec<'a> {
             func_ok: false,
             in_ghost: false,
             trap_site: false,
+            visited: BTreeSet::new(),
             contract_override: None,
             dynamic_call: false,
             labels,
@@ -649,6 +679,8 @@ impl<'a> Exec<'a> {
             lazy: BTreeMap::new(),
             guarded: BTreeMap::new(),
             branch_guards: BTreeMap::new(),
+            branches: Vec::new(),
+            origins: Vec::new(),
             text: Default::default(),
             closures: Default::default(),
             shapes: Default::default(),
@@ -786,6 +818,69 @@ impl<'a> Exec<'a> {
                 .find_map(|name| self.unmodeled.get(name))
                 .and_then(|step| self.unmodeled_steps.get(*step))
         })
+    }
+
+    /// What made the constants the check `obligation` reads, following the
+    /// facts that relate them as [`Exec::unmodeled_cause`] does: the calls
+    /// whose results it reads, and whether it reads a value a loop changes.
+    pub(super) fn origins_of(&self, obligation: &Obligation) -> Vec<&Origin> {
+        if self.origins.is_empty() {
+            return Vec::new();
+        }
+        let goal = match &obligation.goal {
+            Goal::Holds(goal) => goal.as_str(),
+            _ => return Vec::new(),
+        };
+        let facts: Vec<Vec<&str>> = self.facts[..obligation.facts.min(self.facts.len())]
+            .iter()
+            .enumerate()
+            .map(|(index, fact)| symbols(&fact[self.guarded.get(&index).copied().unwrap_or(0)..]))
+            .collect();
+        let mut reached: BTreeSet<&str> = BTreeSet::new();
+        let mut order: Vec<&str> = Vec::new();
+        for symbol in symbols(goal).into_iter().chain(symbols(&obligation.pc)) {
+            if reached.insert(symbol) {
+                order.push(symbol);
+            }
+        }
+        let mut used = vec![false; facts.len()];
+        let mut next = 0;
+        while next < order.len() {
+            let symbol = order[next];
+            next += 1;
+            for (index, names) in facts.iter().enumerate() {
+                if used[index] || !names.contains(&symbol) {
+                    continue;
+                }
+                let defines_other = names.first().is_some_and(|name| {
+                    *name != symbol && self.definitions.get(*name) == Some(&index)
+                });
+                if defines_other {
+                    continue;
+                }
+                used[index] = true;
+                for name in names {
+                    if reached.insert(name) {
+                        order.push(name);
+                    }
+                }
+            }
+        }
+        let mut found: Vec<&Origin> = Vec::new();
+        for symbol in order {
+            let Some(number) = symbol
+                .rsplit_once('!')
+                .and_then(|(_, number)| number.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            for (first, last, origin) in &self.origins {
+                if (*first..=*last).contains(&number) && !found.contains(&origin) {
+                    found.push(origin);
+                }
+            }
+        }
+        found
     }
 
     /// A fresh constant equal to `term`, with what `also` says of it as
@@ -939,6 +1034,7 @@ impl<'a> Exec<'a> {
                     .decl(&self.function.name)
                     .is_some_and(|decl| decl.lemma),
             guard: None,
+            branches: self.branches.len(),
         });
         if self.trap_site {
             self.copy_as_site(self.position);
@@ -1613,7 +1709,7 @@ impl<'a> Exec<'a> {
                 span,
                 format!(
                     "`requires` of `{}` holds where it is called through a value",
-                    crate::mir::public_function_name(name)
+                    super::workflow::reported_name(name).0
                 ),
                 pc,
                 Goal::Unsupported(
@@ -2148,6 +2244,7 @@ impl<'a> Exec<'a> {
             self.loop_checks(cfg, lp, state.clone());
         }
         let mut havoc = state.clone();
+        let first = self.counter + 1;
         for root in &lp.writes {
             // A temporary that carries a value from one iteration to the
             // next belongs to a loop the compiler wrote, for a
@@ -2163,6 +2260,9 @@ impl<'a> Exec<'a> {
             } else {
                 self.havoc_root(&mut havoc, root);
             }
+        }
+        if self.counter >= first {
+            self.origins.push((first, self.counter, Origin::Loop));
         }
         // A counter the loop only steps up stays at least its entry value,
         // and one it only steps down at most that value.
@@ -2524,6 +2624,7 @@ impl<'a> Exec<'a> {
 
     fn block(&mut self, index: usize, mut state: State) -> Vec<(usize, State)> {
         let block: &'a BasicBlock = &self.function.blocks[index];
+        self.visited.insert(index);
         self.in_ghost = crate::mir::is_ghost_label(&block.label);
         for (position, instruction) in block.instructions.iter().enumerate() {
             self.position = (index, position);
@@ -2560,6 +2661,15 @@ impl<'a> Exec<'a> {
                 };
                 let then_pc = and(&state.pc, &condition);
                 let else_pc = and(&state.pc, &not(&condition));
+                // A branch on the header line is one the compiler adds,
+                // such as a contract's check, not one the reader wrote.
+                if self.span.line != self.function.span.line {
+                    self.branches.push(BranchRecord {
+                        line: self.span.line,
+                        pc: state.pc.clone(),
+                        condition: condition.clone(),
+                    });
+                }
                 self.branch_guards.insert(pass, condition.clone());
                 self.branch_guards.insert(fail, condition);
                 let mut then_state = state.clone();
@@ -3416,6 +3526,7 @@ impl<'a> Exec<'a> {
             site: Some(self.position),
             erased: false,
             guard: None,
+            branches: self.branches.len(),
         });
     }
 
@@ -3456,6 +3567,7 @@ impl<'a> Exec<'a> {
                 site: Some(site),
                 erased: false,
                 guard: None,
+                branches: self.branches.len(),
             });
         }
         result
@@ -4842,6 +4954,7 @@ impl<'a> Exec<'a> {
         assume_now: bool,
     ) -> (Val, Vec<String>) {
         let callee = self.cx.function(name).expect("checked callee");
+        let first = self.counter + 1;
         let mut pre: Vec<(String, Val)> = Vec::new();
         let mut post_places: Vec<(String, String)> = Vec::new();
         if let Some((value, place)) = receiver {
@@ -4914,6 +5027,13 @@ impl<'a> Exec<'a> {
                 slot.1 = value.clone();
             }
             self.write_place(state, place, value);
+        }
+        if self.counter >= first {
+            self.origins.push((
+                first,
+                self.counter,
+                Origin::Call(crate::mir::public_function_name(name)),
+            ));
         }
         let ensures = self.call_ensures_terms(name, &pre, &post, &result);
         if assume_now {

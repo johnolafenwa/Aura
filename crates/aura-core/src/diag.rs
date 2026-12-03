@@ -846,6 +846,18 @@ pub fn visible_call_frames(frames: &[RuntimeCallFrame]) -> Vec<RuntimeCallFrame>
             continue;
         }
         after_body = false;
+        // The constant that holds what a decorated function's decorators
+        // returned shows under the function's name (ADR-0223).
+        if let Some(decorated) = name.strip_prefix("__aura_decorated_slot_") {
+            visible.push(RuntimeCallFrame {
+                function: match module {
+                    Some(module) => format!("{module}::{decorated}"),
+                    None => decorated.to_string(),
+                },
+                span: frame.span.clone(),
+            });
+            continue;
+        }
         visible.push(frame.clone());
     }
     for frame in &mut visible {

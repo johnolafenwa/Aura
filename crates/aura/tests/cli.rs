@@ -17778,7 +17778,7 @@ fn verify_reports_proved_and_failed_checks_in_human_and_json_form() {
         .expect("run aura verify --format json");
     assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("a JSON report");
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_eq!(report["functions"], 1);
     assert_eq!(report["proved"], 0);
     assert_eq!(report["failed"], 1);
@@ -17787,6 +17787,15 @@ fn verify_reports_proved_and_failed_checks_in_human_and_json_form() {
     assert_eq!(report["obligations"][0]["status"], "failed");
     assert_eq!(report["obligations"][0]["kind"], "overflow");
     assert_eq!(report["obligations"][0]["line"], 2);
+    let id = report["obligations"][0]["id"].as_str().expect("a check id");
+    assert!(id.starts_with("AV") && id.len() == 14, "{id}");
+    assert_eq!(
+        report["obligations"][0]["fix"]["category"],
+        "strengthen-requires"
+    );
+    assert_eq!(report["obligations"][0]["detail"][0]["type"], "int");
+    assert!(report["obligations"][0]["detail"][0]["value"].is_i64());
+    assert!(report["obligations"][0]["path"].is_array());
     assert_eq!(report["diagnostics"][0]["code"], "AU5101");
 
     let output = Command::new(aura_bin())
@@ -17904,7 +17913,7 @@ fn verify_package_mode_reports_each_file_and_totals() {
     );
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).expect("a JSON report");
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_eq!(report["files"][0]["path"], "src/main.au");
     assert_eq!(report["files"][0]["proved"], 1);
     assert_eq!(report["files"][0]["unchecked_modules"][0], "util");
@@ -18085,6 +18094,69 @@ def main():\n    print(port(\"80\"))\n",
     assert_eq!(code, Some(1));
     assert!(
         stderr.contains("`todo`: this body is not written yet"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn verify_explains_one_check_by_its_id() {
+    if !smt_solver_available() {
+        eprintln!("skipping: no SMT solver on PATH");
+        return;
+    }
+    let temp = TempDir::new("aura-verify-explain");
+    let path = temp.path().join("step.au");
+    fs::write(
+        &path,
+        "def step(x: int64) -> int64:\n    ensures result >= 0\n    if x > 10:\n        return x - 20\n    return x\n\n\
+def main():\n    print(step(3))\n",
+    )
+    .expect("write step.au");
+    let cache = temp.path().join("cache");
+    let (stdout, stderr, code) =
+        run_aura_verify_in(temp.path(), &cache, &["verify", "--report", "step.au"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let line = stdout
+        .lines()
+        .find(|line| line.contains("ensures in `step`"))
+        .unwrap_or_else(|| panic!("the open check is listed:\n{stdout}"));
+    assert!(line.ends_with(": strengthen-requires"), "{line}");
+    let id = line.split_whitespace().next().expect("an id").to_string();
+    let (stdout, stderr, code) = run_aura_verify_in(
+        temp.path(),
+        &cache,
+        &["verify", "--explain", &id, "step.au"],
+    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with(&format!("{id}: ensures in `step`")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("status: failed\n"), "{stdout}");
+    assert!(
+        stdout.contains("path to the failure:\n  line 3: false"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("fix (strengthen-requires): "), "{stdout}");
+    let (stdout, stderr, code) = run_aura_verify_in(
+        temp.path(),
+        &cache,
+        &["verify", "--format", "json", "--explain", &id, "step.au"],
+    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("a JSON report");
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["obligation"]["id"], id.as_str());
+    assert_eq!(report["obligation"]["path"][0]["line"], 3);
+    assert_eq!(report["obligation"]["path"][0]["taken"], false);
+    let (_, stderr, code) = run_aura_verify_in(
+        temp.path(),
+        &cache,
+        &["verify", "--explain", "AV000000000000", "step.au"],
+    );
+    assert_eq!(code, Some(2));
+    assert!(
+        stderr.contains("no check has the id `AV000000000000`"),
         "{stderr}"
     );
 }

@@ -26,7 +26,7 @@
 use super::{Diagnostic, Item, Module, Result};
 use crate::ast::{
     Argument, ClassDecl, ConstantDecl, Expr, ExprKind, FunctionDecl, FunctionTypeParam, Param,
-    ParamMode, ReturnStmt, Stmt, TypeAliasDecl, TypeRef, TypeRefKind,
+    ParamMode, ProofMarker, ReturnStmt, Stmt, TypeAliasDecl, TypeRef, TypeRefKind,
 };
 use crate::diag::Span;
 use aura_core::ops::ReceiverKind;
@@ -55,6 +55,27 @@ struct Application {
 
 impl Applications {
     pub(super) fn map_error(&self, mut diagnostic: Diagnostic) -> Diagnostic {
+        // A decorator that reads its own function reads the slot.
+        if let Some(start) = diagnostic
+            .message
+            .find(&format!("`{DECORATED_PREFIX}slot_"))
+        {
+            let rest = &diagnostic.message[start + 1..];
+            if let Some(end) = rest.find('`') {
+                let slot = &rest[..end];
+                if let Some(name) = slot
+                    .strip_prefix(DECORATED_PREFIX)
+                    .and_then(|slot| slot.strip_prefix("slot_"))
+                    .filter(|name| !name.starts_with("method_"))
+                {
+                    let (slot, name) = (slot.to_string(), name.to_string());
+                    diagnostic.message = diagnostic.message.replace(&slot, &name);
+                    for related in &mut diagnostic.secondary_spans {
+                        related.label = related.label.replace(&slot, &name);
+                    }
+                }
+            }
+        }
         let Some(span) = diagnostic.span else {
             return diagnostic;
         };
@@ -99,10 +120,17 @@ pub(super) fn expand(module: &mut Module) -> Result<Applications> {
     for mut item in std::mem::take(&mut module.items) {
         match item {
             Item::Function(function) if !function.decorators.is_empty() => {
-                let (alias, function, constant) = desugar(function, None, &mut applications)?;
+                let mut wrapper = function.clone();
+                let (alias, mut function, constant) = desugar(function, None, &mut applications)?;
+                let args = forwarded_args(&wrapper.params);
+                wrap(&mut wrapper, &constant.name, args);
+                // A proof status marker the reader wrote is about the body.
+                function.proof = wrapper.proof.take();
+                wrapper.proof = Some(wrapper_marker(wrapper.span));
                 insert_constant(module, constant);
                 items.push(Item::TypeAlias(alias));
                 items.push(Item::Function(function));
+                items.push(Item::Function(wrapper));
             }
             Item::Class(ref mut class) => {
                 expand_methods(class, module, &mut items, &mut applications)?;
@@ -158,7 +186,6 @@ fn expand_methods(
                 "an initializer cannot be decorated because its receiver is still under construction"));
         }
         let mut body = method.clone();
-        let mut args = Vec::new();
         if let Some(receiver) = body.receiver.take() {
             body.params.insert(
                 0,
@@ -176,31 +203,10 @@ fn expand_methods(
                 },
             );
         }
-        for p in &body.params {
-            args.push(Argument {
-                name: p.keyword_only.then(|| p.name.clone()),
-                value: Expr {
-                    kind: ExprKind::Name(p.name.clone()),
-                    span: p.span,
-                },
-                span: p.span,
-            });
-        }
+        let args = forwarded_args(&body.params);
         let (alias, mut body, constant) = desugar(body, Some(&class.name), applications)?;
-        method.body = vec![Stmt::Return(ReturnStmt {
-            value: Some(Expr {
-                kind: ExprKind::Call {
-                    callee: Box::new(Expr {
-                        kind: ExprKind::Name(constant.name.clone()),
-                        span,
-                    }),
-                    args,
-                },
-                span,
-            }),
-            view: None,
-            span,
-        })];
+        wrap(method, &constant.name, args);
+        method.proof = Some(wrapper_marker(span));
         body.decorators.clear();
         body.doc = None;
         bodies.push(body);
@@ -342,6 +348,7 @@ fn desugar(
         .map(|param| param.name.clone())
         .collect::<Vec<_>>();
     let signature = render(&callable);
+    let slot = format!("{DECORATED_PREFIX}slot_{key}");
     // The undecorated function keeps its decorators for hover and docs.
     for decorator in function.decorators.iter().rev() {
         applications.applications.push(Application {
@@ -350,18 +357,20 @@ fn desugar(
             signature: signature.clone(),
             owned: owned.clone(),
         });
-        value = call(decorator.expr.clone(), value, decorator.span);
+        let mut expr = decorator.expr.clone();
+        // A decorator that names the function it decorates reads the slot,
+        // which is not initialized yet; the checker says so.
+        if class.is_none() {
+            rename_reads(&mut expr, &function.name, &slot);
+        }
+        value = call(expr, value, decorator.span);
     }
     let constant = ConstantDecl {
+        name: slot,
         placement: None,
         required: false,
         mutable: false,
-        public: class.is_none() && function.public,
-        name: if class.is_some() {
-            format!("{DECORATED_PREFIX}slot_{key}")
-        } else {
-            name
-        },
+        public: false,
         annotation: Some(callable),
         value,
         span,
@@ -369,6 +378,64 @@ fn desugar(
     function.public = false;
     function.name = undecorated;
     Ok((alias, function, constant))
+}
+
+/// Rewrites each read of `name` in `expr` to read `slot`.
+fn rename_reads(expr: &mut Expr, name: &str, slot: &str) {
+    if let ExprKind::Name(read) = &mut expr.kind {
+        if read == name {
+            *read = slot.to_string();
+        }
+        return;
+    }
+    expr.for_each_child_mut(&mut |child| rename_reads(child, name, slot));
+}
+
+/// The arguments that pass each of `params` on by name or position.
+fn forwarded_args(params: &[Param]) -> Vec<Argument> {
+    params
+        .iter()
+        .map(|param| Argument {
+            name: param.keyword_only.then(|| param.name.clone()),
+            value: Expr {
+                kind: ExprKind::Name(param.name.clone()),
+                span: param.span,
+            },
+            span: param.span,
+        })
+        .collect()
+}
+
+/// Makes `function` the entry point of a decorated function: it keeps the
+/// signature and the `requires` and `ensures` clauses, and its body calls
+/// the decorated callable in `slot`. Callers see the contract, and a run
+/// checks it around whatever the decorators do (ADR-0223).
+fn wrap(function: &mut FunctionDecl, slot: &str, args: Vec<Argument>) {
+    let span = function.span;
+    function.body = vec![Stmt::Return(ReturnStmt {
+        value: Some(Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Name(slot.to_string()),
+                    span,
+                }),
+                args,
+            },
+            span,
+        }),
+        view: None,
+        span,
+    })];
+}
+
+/// The wrapper is trusted: the verifier does not see through the
+/// decorators, so the wrapper's contract stays a run-time check.
+fn wrapper_marker(span: Span) -> ProofMarker {
+    ProofMarker::Trusted {
+        reason: "decorated: the decorators wrap the body, so the contract is checked when it runs"
+            .to_string(),
+        span,
+    }
 }
 
 fn call(callee: Expr, argument: Expr, span: Span) -> Expr {

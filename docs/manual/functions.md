@@ -433,15 +433,15 @@ This prints `wrapping` once, then `10006`.
 
 ### The Decorated Binding
 
-The decorated name is a module constant. Its type is `Callable[def(...) -> R]`, built from the function's parameter names, modes, keyword-only boundary, and result type. [Owned Callable Storage](/manual/closures#owned-callable-storage) describes the type. The constant is Shared, so any access can call it. It is not Copy.
+The decorated name is a function with the declared signature and contract. Its body calls what the decorators returned, a private module constant of type `Callable[def(...) -> R]`, built from the function's parameter names, modes, keyword-only boundary, and result type. [Owned Callable Storage](/manual/closures#owned-callable-storage) describes the type. The function's `requires` is checked before the decorators run and its `ensures` after they return, so a caller can rely on the contract whatever the decorators do. `aura verify` gives the name the status `trusted`, since it cannot see through the decorators, and verifies the body on its own.
 
 A decorator is any expression whose value can be called with that callable and returns the same type. A function name, a call such as `@tag("outer")`, and a module member such as `@tools.traced` all qualify. The usual decorator takes `f: own Callable[...]`, so its returned lambda can capture `f` with `[own f]`.
 
 A decorator whose parameter or result does not match reports `AU2002`. The message names the type the decorator must take and return.
 
-The body of a decorated function calls the decorated binding when it names itself. In the example, `fact(n - 1)` runs through `traced`, so each level adds 1000.
+The body of a decorated function calls the decorated function when it names itself. In the example, `fact(n - 1)` runs through `traced`, so each level adds 1000.
 
-Other modules see only the decorated binding. `from tools import fact` and `tools.fact(3)` both call it.
+Other modules see only the decorated function. `from tools import fact` and `tools.fact(3)` both call it.
 
 ### Order
 
@@ -469,7 +469,7 @@ print(run(1))
 
 This prints `evaluate outer`, `evaluate inner`, `apply inner`, `apply outer`, then `1`.
 
-The decorated constant initializes in declaration order with the module's other constants. A decorator expression that reads the decorated name reports `AU2001`, because the binding is not initialized yet. A trap inside a decorator stops module initialization, and no later decorator runs. An importing module never runs the decorators again.
+The constant that holds what the decorators returned initializes in declaration order with the module's other constants. A decorator expression that reads the decorated name reports `AU2001`, because that constant is not initialized yet. A trap inside a decorator stops module initialization, and no later decorator runs. An importing module never runs the decorators again.
 
 ### Generic Decorators
 
