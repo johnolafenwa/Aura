@@ -63,6 +63,19 @@ The three freestanding targets support typed assembly, interrupt entries
 and privileged operations. The x86-64 kernel board checks two interrupt
 returns in QEMU. [Design and local results](2026-11-24-freestanding-machine-code.md)
 
+## Aura test coverage
+
+- Target: report lines and branch outcomes for the package's own modules
+  as a summary, an HTML page, and optional LCOV output.
+- Implementation: the opt-in pass counts interpreted code using the
+  compiler's existing source locations. The CLI example runs in the
+  coverage command tests.
+- Verified locally: all three coverage command tests, formatting, audits,
+  documentation examples, and the binary-size script tests pass.
+- Follow-up: native coverage needs a separate test entry point and counter
+  transport. Verification and ownership boundaries are recorded in the
+  [work note](2026-12-02-test-coverage.md).
+
 ## Release 0.18 systems data
 
 The integration branch adds writable freestanding module cells, inline arrays, typed pointers, C layout controls, wide integers and ordered subword atomics. [Implementation and validation](2026-11-24-systems-data.md)
