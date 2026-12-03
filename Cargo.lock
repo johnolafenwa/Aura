@@ -54,6 +54,7 @@ name = "aura-compiler"
 version = "0.18.0"
 dependencies = [
  "aura-core",
+ "aura-format-codecs",
  "aura-runtime",
  "corosensei",
  "getrandom 0.2.17",

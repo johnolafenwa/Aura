@@ -20,3 +20,7 @@ constant pools when there are no calls to the formats.
 The Linux release comparison measured 1,211,072 bytes on both revisions.
 The symbol and string checks found no format codec symbols or parser paths
 in hello world.
+
+The standalone runtime uses isolated parser objects. The compiler enables
+`interpreter-lto` for its Rust executable. A release link test exercises all
+three codecs with that feature.

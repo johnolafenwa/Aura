@@ -34,6 +34,8 @@ block. The XML reader stores the parser and file in the runtime's managed
 handle. The public reader requires an exclusive loan to advance. The example
 test runs each format through the interpreter and a native executable.
 
-The parser entry points live in `aura-format-codecs`. Compiling that crate
-outside the runtime's fat LTO unit lets the native linker drop its parser
-objects and constant pools from executables that never call them.
+The parser entry points live in `aura-format-codecs`. A standalone native
+runtime build compiles that crate outside the runtime's fat LTO unit so the
+native linker can drop parser objects and constant pools from executables
+that never call them. The compiler enables `interpreter-lto` when embedding
+the interpreter so its Rust executable preserves cross-crate references.

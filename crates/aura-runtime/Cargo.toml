@@ -62,6 +62,7 @@ data-formats-preview = ["dep:quick-xml", "dep:saphyr-parser", "dep:toml_edit"]
 cc = "1"
 
 [dev-dependencies]
+aura-format-codecs = { path = "../aura-format-codecs", features = ["interpreter-lto"] }
 quick-xml = "0.42.0"
 rcgen = "0.13"
 saphyr-parser = "0.4.1"

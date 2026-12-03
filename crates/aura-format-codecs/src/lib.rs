@@ -1,9 +1,10 @@
 //! Parser entry points that keep dependency code local to format users.
 
-// The Rust compiler leaves this crate's object files outside the runtime's
-// fat LTO unit. That lets native linkers discard their constant pools when
-// an Aura program has no format calls.
-#![no_builtins]
+// Standalone native runtime archives keep these objects outside their fat
+// LTO unit so the linker can discard the parser's constant pools. Rust
+// executables that embed the interpreter use whole-program LTO so its
+// optimizer preserves the standard-library references between crates.
+#![cfg_attr(not(feature = "interpreter-lto"), no_builtins)]
 
 pub mod xml;
 pub mod yaml;
