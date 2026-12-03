@@ -56,6 +56,26 @@ fn tree_conversion_keeps_namespaces_attributes_and_mixed_content() {
 }
 
 #[test]
+fn path_lookup_shares_the_canonical_optional_type() {
+    let root = parsed("<root><child/></root>");
+    let lookup = |name| {
+        let result = xml_find(vec![root.clone(), path(std::iter::once(name))], None).unwrap();
+        let Value::Union(result) = result else {
+            panic!("expected an optional element");
+        };
+        result
+    };
+    let present = lookup("child");
+    let absent = lookup("missing");
+    assert!(matches!(present.payload, Value::Instance(_)));
+    assert!(matches!(absent.payload, Value::Unit));
+    assert!(std::sync::Arc::ptr_eq(
+        &present.union_type,
+        &absent.union_type
+    ));
+}
+
+#[test]
 fn streaming_handle_releases_its_file_and_disallows_document_types() {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

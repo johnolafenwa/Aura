@@ -6,6 +6,7 @@
 // optimizer preserves the standard-library references between crates.
 #![cfg_attr(not(feature = "interpreter-lto"), no_builtins)]
 
+pub mod host_names;
 pub mod xml;
 pub mod yaml;
 

@@ -89,6 +89,27 @@ pub struct StartElement {
     pub namespaces: Vec<NamespaceBinding>,
 }
 
+/// An element that could not be read from a host value.
+pub enum TreeError {
+    Invalid,
+    Depth,
+}
+
+impl StartElement {
+    /// Collect validated parts into the same representation as a parsed tag.
+    pub fn from_parts(
+        name: Name,
+        attributes: &mut dyn Iterator<Item = Result<Attribute, TreeError>>,
+        namespaces: &mut dyn Iterator<Item = Result<NamespaceBinding, TreeError>>,
+    ) -> Result<Self, TreeError> {
+        Ok(Self {
+            name,
+            attributes: attributes.collect::<Result<_, _>>()?,
+            namespaces: namespaces.collect::<Result<_, _>>()?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Event {
     Start(StartElement),
@@ -438,6 +459,13 @@ pub enum Node {
 }
 
 impl Element {
+    /// Collect children while keeping their allocations with the XML codec.
+    pub fn collect_children(
+        children: &mut dyn Iterator<Item = Result<Node, TreeError>>,
+    ) -> Result<Vec<Node>, TreeError> {
+        children.collect()
+    }
+
     /// Finds the first element matching a direct-child path relative to this element.
     pub fn find(&self, path: &[&str]) -> Option<&Self> {
         let Some((name, remaining)) = path.split_first() else {

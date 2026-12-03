@@ -1,6 +1,7 @@
 //! Host adapters for TOML documents with typed values.
 
 use aura_core::types::Type;
+use aura_format_codecs::host_names::{TOML_PARSE_ARGUMENT, TOML_VALUE};
 use toml_edit::{Array, Datetime, InlineTable, Item, TableLike, Value as TomlValue};
 
 use crate::diag::{Diagnostic, Result};
@@ -9,7 +10,6 @@ use crate::runtime_value::{
     result_err, result_ok, EnumVariantValue, MapValue, RuntimeName, SharedType, Value, VecValue,
 };
 
-const VALUE_TYPE: &str = "toml.Value";
 // toml_edit's input parser limits nested arrays and inline tables to 79.
 const MAX_NESTING: usize = 80;
 const NESTING_ERROR: &str = "TOML nesting exceeds 80 levels";
@@ -17,13 +17,13 @@ const NESTING_ERROR: &str = "TOML nesting exceeds 80 levels";
 /// The owned host adapter for a fully typed TOML document.
 pub fn host_parse(args: Vec<Value>, _program_args: Option<&[String]>) -> Result<Value> {
     let [Value::String(text)] = args.as_slice() else {
-        return Err(Diagnostic::new("`toml::parse` expects one string"));
+        return Err(Diagnostic::new(TOML_PARSE_ARGUMENT));
     };
     let document = match aura_format_codecs::parse_toml(text) {
         Ok(document) => document,
         Err(error) => return Ok(result_err(Value::string(error.to_string()))),
     };
-    let value_type = SharedType::named(VALUE_TYPE);
+    let value_type = SharedType::named(TOML_VALUE);
     Ok(match table_to_runtime(&document, &value_type, 0) {
         Some(value) => result_ok(value),
         None => result_err(Value::string(NESTING_ERROR)),
@@ -89,7 +89,7 @@ fn table_to_runtime(table: &dyn TableLike, value_type: &SharedType, depth: usize
 
 fn enum_value(variant: &'static str, payload: Value) -> Value {
     Value::EnumVariant(EnumVariantValue {
-        enum_name: RuntimeName::from_static(VALUE_TYPE),
+        enum_name: RuntimeName::from_static(TOML_VALUE),
         variant_name: RuntimeName::from_static(variant),
         payloads: vec![payload].into(),
     })
@@ -159,7 +159,7 @@ fn table_from_runtime(
     depth: usize,
 ) -> std::result::Result<InlineTable, DumpError> {
     check_nesting(depth)?;
-    if !named_type(&table.key_type, "str") || !named_type(&table.value_type, VALUE_TYPE) {
+    if !named_type(&table.key_type, "str") || !named_type(&table.value_type, TOML_VALUE) {
         return Err(DumpError::Malformed);
     }
     let mut document = InlineTable::new();
@@ -176,7 +176,7 @@ fn value_from_runtime(value: &Value, depth: usize) -> std::result::Result<TomlVa
     let Value::EnumVariant(value) = value else {
         return Err(DumpError::Malformed);
     };
-    if &*value.enum_name != VALUE_TYPE || value.payloads.len() != 1 {
+    if &*value.enum_name != TOML_VALUE || value.payloads.len() != 1 {
         return Err(DumpError::Malformed);
     }
     let payload = value.payloads.get(0).ok_or(DumpError::Malformed)?;
@@ -200,7 +200,7 @@ fn value_from_runtime(value: &Value, depth: usize) -> std::result::Result<TomlVa
                 })?;
             TomlValue::from(date)
         }
-        ("Array", Value::Vec(array)) if named_type(&array.element_type, VALUE_TYPE) => {
+        ("Array", Value::Vec(array)) if named_type(&array.element_type, TOML_VALUE) => {
             check_nesting(depth)?;
             let mut values = Array::new();
             for element in array.elements.iter() {

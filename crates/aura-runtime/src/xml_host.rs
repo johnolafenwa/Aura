@@ -1,24 +1,24 @@
 //! Aura values and hosts for the streaming XML codec.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
 
 use aura_core::types::Type;
+use aura_format_codecs::host_names::XML;
 
 use crate::diag::{Diagnostic, Result};
 use crate::integer::IntegerValue;
 use crate::runtime_value::{
-    result_err, result_ok, union_value, EnumVariantValue, FfiHandleValue, InstanceFields,
-    InstanceValue, RuntimeName, Value, VecValue,
+    optional_named, optional_str_value, result_err, result_ok, EnumVariantValue, FfiHandleValue,
+    InstanceFields, InstanceValue, ListElements, RuntimeName, Value, VecValue,
 };
 use crate::xml_codec::{
     self, Attribute, Element, ErrorKind, Event, Name, NamespaceBinding, Node, StartElement,
+    TreeError,
 };
 use crate::xml_file;
 
-const READER_TYPE: &str = "xml.__ReaderHandle";
 const MAX_DEPTH: usize = 128;
 type Reader = Mutex<xml_codec::Stream>;
 
@@ -33,7 +33,7 @@ pub(crate) fn xml_reader(args: Vec<Value>, _program_args: Option<&[String]>) -> 
         return Err(Diagnostic::new("`xml.reader` expects one owned file"));
     };
     let pointer = Box::into_raw(Box::new(Mutex::new(xml_file::read_file(file)))).cast();
-    let handle = FfiHandleValue::owned(READER_TYPE.into(), pointer, Some(drop_reader))
+    let handle = FfiHandleValue::owned(XML.reader_handle.into(), pointer, Some(drop_reader))
         .expect("Box supplies a non-null pointer");
     Ok(Value::FfiHandle(handle))
 }
@@ -43,7 +43,7 @@ pub(crate) fn xml_next(args: Vec<Value>, _program_args: Option<&[String]>) -> Re
         return Err(Diagnostic::new("`xml.Reader.next` expects an XML reader"));
     };
     let pointer = handle.as_ptr().cast::<Reader>();
-    if handle.type_name() != READER_TYPE || pointer.is_null() {
+    if handle.type_name() != XML.reader_handle || pointer.is_null() {
         return Err(Diagnostic::new(
             "`xml.Reader.next` received an invalid reader",
         ));
@@ -55,7 +55,7 @@ pub(crate) fn xml_next(args: Vec<Value>, _program_args: Option<&[String]>) -> Re
         .lock()
         .map_err(|_| Diagnostic::new("XML reader lock is poisoned"))?;
     Ok(match reader.next_event() {
-        Ok(event) => result_ok(optional("xml.Event", event.map(event_value))),
+        Ok(event) => result_ok(optional_named(XML.event, event.map(event_value))),
         Err(error) => error_result(error),
     })
 }
@@ -93,25 +93,27 @@ pub(crate) fn xml_find(args: Vec<Value>, _program_args: Option<&[String]>) -> Re
         return Err(Diagnostic::new("`xml.find` expects a list of child names"));
     };
     if path.elements.len() >= MAX_DEPTH {
-        return Ok(optional("xml.Element", None));
+        return Ok(optional_named(XML.element, None));
     }
-    let name_values = path.elements.iter().collect::<Vec<_>>();
-    let names = name_values
+    if path
+        .elements
         .iter()
-        .map(|value| match value.as_ref() {
-            Value::String(name) => Ok(name.as_str()),
-            _ => Err(Diagnostic::new("`xml.find` expects a list of child names")),
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let found = find_child(element, &names);
-    Ok(optional("xml.Element", found))
+        .any(|name| !matches!(name.as_ref(), Value::String(_)))
+    {
+        return Err(Diagnostic::new("`xml.find` expects a list of child names"));
+    }
+    let found = find_child(element, &path.elements, 0);
+    Ok(optional_named(XML.element, found))
 }
 
-fn find_child(value: &Value, names: &[&str]) -> Option<Value> {
-    let Some((name, rest)) = names.split_first() else {
+fn find_child(value: &Value, path: &ListElements, index: usize) -> Option<Value> {
+    let Some(name) = path.get(index) else {
         return Some(value.clone());
     };
-    let children = field(value, "xml.Element", "children").ok()?;
+    let Value::String(name) = name.as_ref() else {
+        return None;
+    };
+    let children = field(value, XML.element, "children").ok()?;
     let Value::Vec(children) = children.as_ref() else {
         return None;
     };
@@ -119,15 +121,17 @@ fn find_child(value: &Value, names: &[&str]) -> Option<Value> {
         let Value::EnumVariant(child) = child.as_ref() else {
             return None;
         };
-        if &*child.enum_name != "xml.Node" || &*child.variant_name != "Element" {
+        if &*child.enum_name != XML.node || &*child.variant_name != "Element" {
             return None;
         }
         let element = child.single_payload()?;
-        let tag = field(element, "xml.Element", "tag").ok()?;
-        let actual = field(tag.as_ref(), "xml.StartElement", "name").ok()?;
-        let qualified = field(actual.as_ref(), "xml.Name", "qualified").ok()?;
+        let tag = field(element, XML.element, "tag").ok()?;
+        let actual = field(tag.as_ref(), XML.start_element, "name").ok()?;
+        let qualified = field(actual.as_ref(), XML.name, "qualified").ok()?;
         match qualified.as_ref() {
-            Value::String(qualified) if qualified.as_str() == *name => find_child(element, rest),
+            Value::String(qualified) if qualified.as_str() == name.as_str() => {
+                find_child(element, path, index + 1)
+            }
             _ => None,
         }
     })
@@ -142,29 +146,13 @@ fn error_result(error: xml_codec::Error) -> Value {
         ErrorKind::Limit => "Limit",
     };
     result_err(enum_value(
-        "xml.Error",
+        XML.error,
         variant,
         vec![
             Value::Int(IntegerValue::from_u64(error.offset)),
             Value::string(error.message),
         ],
     ))
-}
-
-fn optional(name: &str, value: Option<Value>) -> Value {
-    let present = Type::named(name);
-    let union = Type::normalize_union(vec![present.clone(), Type::Unit], "xml", &BTreeMap::new())
-        .expect("an XML optional value has two distinct types");
-    let Type::Union(members) = &union else {
-        unreachable!()
-    };
-    let kind = if value.is_some() { present } else { Type::Unit };
-    let index = members
-        .members
-        .iter()
-        .position(|member| member == &kind)
-        .expect("optional member");
-    union_value(union, index, value.unwrap_or(Value::Unit))
 }
 
 fn instance(name: &'static str, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
@@ -194,24 +182,21 @@ fn list(name: &str, values: impl Iterator<Item = Value>) -> Value {
 
 fn name_value(name: Name) -> Value {
     instance(
-        "xml.Name",
+        XML.name,
         [
             ("qualified", Value::string(name.qualified)),
             ("local", Value::string(name.local)),
-            (
-                "namespace",
-                optional("str", name.namespace.map(Value::string)),
-            ),
+            ("namespace", optional_str_value(name.namespace)),
         ],
     )
 }
 
 fn start_value(tag: StartElement) -> Value {
     let attributes = list(
-        "xml.Attribute",
+        XML.attribute,
         tag.attributes.into_iter().map(|attribute| {
             instance(
-                "xml.Attribute",
+                XML.attribute,
                 [
                     ("name", name_value(attribute.name)),
                     ("value", Value::string(attribute.value)),
@@ -220,22 +205,19 @@ fn start_value(tag: StartElement) -> Value {
         }),
     );
     let namespaces = list(
-        "xml.NamespaceBinding",
+        XML.namespace_binding,
         tag.namespaces.into_iter().map(|namespace| {
             instance(
-                "xml.NamespaceBinding",
+                XML.namespace_binding,
                 [
-                    (
-                        "prefix",
-                        optional("str", namespace.prefix.map(Value::string)),
-                    ),
+                    ("prefix", optional_str_value(namespace.prefix)),
                     ("uri", Value::string(namespace.uri)),
                 ],
             )
         }),
     );
     instance(
-        "xml.StartElement",
+        XML.start_element,
         [
             ("name", name_value(tag.name)),
             ("attributes", attributes),
@@ -250,29 +232,24 @@ fn event_value(event: Event) -> Value {
         Event::End(name) => ("End", name_value(name)),
         Event::Text(text) => ("Text", Value::string(text)),
     };
-    enum_value("xml.Event", variant, vec![value])
+    enum_value(XML.event, variant, vec![value])
 }
 
 fn element_value(element: Element) -> Value {
     let children = list(
-        "xml.Node",
+        XML.node,
         element.children.into_iter().map(|child| {
             let (variant, payload) = match child {
                 Node::Element(element) => ("Element", element_value(element)),
                 Node::Text(text) => ("Text", Value::string(text)),
             };
-            enum_value("xml.Node", variant, vec![payload])
+            enum_value(XML.node, variant, vec![payload])
         }),
     );
     instance(
-        "xml.Element",
+        XML.element,
         [("tag", start_value(element.tag)), ("children", children)],
     )
-}
-
-enum TreeError {
-    Invalid,
-    Depth,
 }
 
 type TreeResult<T> = std::result::Result<T, TreeError>;
@@ -306,60 +283,50 @@ fn optional_text(value: &Value) -> TreeResult<Option<String>> {
 
 fn read_name(value: &Value) -> TreeResult<Name> {
     Ok(Name {
-        qualified: text(field(value, "xml.Name", "qualified")?.as_ref())?,
-        local: text(field(value, "xml.Name", "local")?.as_ref())?,
-        namespace: optional_text(field(value, "xml.Name", "namespace")?.as_ref())?,
+        qualified: text(field(value, XML.name, "qualified")?.as_ref())?,
+        local: text(field(value, XML.name, "local")?.as_ref())?,
+        namespace: optional_text(field(value, XML.name, "namespace")?.as_ref())?,
     })
 }
 
-fn read_list<T>(value: &Value, read: impl Fn(&Value) -> TreeResult<T>) -> TreeResult<Vec<T>> {
-    let Value::Vec(values) = value else {
-        return Err(TreeError::Invalid);
-    };
-    values
-        .elements
-        .iter()
-        .map(|value| read(value.as_ref()))
-        .collect()
+fn list_elements(value: &Value) -> TreeResult<&ListElements> {
+    match value {
+        Value::Vec(values) => Ok(&values.elements),
+        _ => Err(TreeError::Invalid),
+    }
 }
 
 fn read_start(value: &Value) -> TreeResult<StartElement> {
-    let attributes = read_list(
-        field(value, "xml.StartElement", "attributes")?.as_ref(),
-        |attribute| {
-            Ok(Attribute {
-                name: read_name(field(attribute, "xml.Attribute", "name")?.as_ref())?,
-                value: text(field(attribute, "xml.Attribute", "value")?.as_ref())?,
-            })
-        },
-    )?;
-    let namespaces = read_list(
-        field(value, "xml.StartElement", "namespaces")?.as_ref(),
-        |namespace| {
-            Ok(NamespaceBinding {
-                prefix: optional_text(
-                    field(namespace, "xml.NamespaceBinding", "prefix")?.as_ref(),
-                )?,
-                uri: text(field(namespace, "xml.NamespaceBinding", "uri")?.as_ref())?,
-            })
-        },
-    )?;
-    Ok(StartElement {
-        name: read_name(field(value, "xml.StartElement", "name")?.as_ref())?,
-        attributes,
-        namespaces,
-    })
+    let name = read_name(field(value, XML.start_element, "name")?.as_ref())?;
+    let attributes = field(value, XML.start_element, "attributes")?;
+    let namespaces = field(value, XML.start_element, "namespaces")?;
+    let mut attributes = list_elements(attributes.as_ref())?.iter().map(|attribute| {
+        let attribute = attribute.as_ref();
+        Ok(Attribute {
+            name: read_name(field(attribute, XML.attribute, "name")?.as_ref())?,
+            value: text(field(attribute, XML.attribute, "value")?.as_ref())?,
+        })
+    });
+    let mut namespaces = list_elements(namespaces.as_ref())?.iter().map(|namespace| {
+        let namespace = namespace.as_ref();
+        Ok(NamespaceBinding {
+            prefix: optional_text(field(namespace, XML.namespace_binding, "prefix")?.as_ref())?,
+            uri: text(field(namespace, XML.namespace_binding, "uri")?.as_ref())?,
+        })
+    });
+    StartElement::from_parts(name, &mut attributes, &mut namespaces)
 }
 
 fn read_element(value: &Value, depth: usize) -> TreeResult<Element> {
     if depth >= MAX_DEPTH {
         return Err(TreeError::Depth);
     }
-    let children = read_list(field(value, "xml.Element", "children")?.as_ref(), |child| {
-        let Value::EnumVariant(child) = child else {
+    let children = field(value, XML.element, "children")?;
+    let mut children = list_elements(children.as_ref())?.iter().map(|child| {
+        let Value::EnumVariant(child) = child.as_ref() else {
             return Err(TreeError::Invalid);
         };
-        if &*child.enum_name != "xml.Node" || child.payloads.len() != 1 {
+        if &*child.enum_name != XML.node || child.payloads.len() != 1 {
             return Err(TreeError::Invalid);
         }
         let payload = &child.payloads[0];
@@ -368,9 +335,10 @@ fn read_element(value: &Value, depth: usize) -> TreeResult<Element> {
             "Text" => text(payload).map(Node::Text),
             _ => Err(TreeError::Invalid),
         }
-    })?;
+    });
+    let children = Element::collect_children(&mut children)?;
     Ok(Element {
-        tag: read_start(field(value, "xml.Element", "tag")?.as_ref())?,
+        tag: read_start(field(value, XML.element, "tag")?.as_ref())?,
         children,
     })
 }

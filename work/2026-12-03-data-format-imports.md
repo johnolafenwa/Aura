@@ -24,3 +24,8 @@ in hello world.
 The standalone runtime uses isolated parser objects. The compiler enables
 `interpreter-lto` for its Rust executable. A release link test exercises all
 three codecs with that feature.
+
+The same macOS runner image reproduced a 48-byte increase on the first
+import build. The codec crate now holds the XML type names, the TOML host
+constants, and the XML writer's typed collection allocations. XML lookups
+reuse canonical optional unions and read the existing path storage.
