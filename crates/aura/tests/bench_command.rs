@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -29,10 +30,15 @@ struct Sandbox(PathBuf);
 impl Sandbox {
     fn new() -> Self {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        Self::with_timestamp(nonce.as_nanos())
+    }
+
+    fn with_timestamp(timestamp: u128) -> Self {
+        static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
         let directory = std::env::temp_dir().join(format!(
-            "aura-bench-test-{}-{}",
-            std::process::id(),
-            nonce.as_nanos()
+            "aura-bench-test-{}-{timestamp}-{sequence}",
+            std::process::id()
         ));
         fs::create_dir(&directory).unwrap();
         Self(directory)
@@ -43,6 +49,17 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn bench_tests_create_distinct_sandboxes_on_the_same_clock_tick() {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let first = Sandbox::with_timestamp(timestamp);
+    let second = Sandbox::with_timestamp(timestamp);
+    assert_ne!(first.0, second.0);
 }
 
 #[test]
