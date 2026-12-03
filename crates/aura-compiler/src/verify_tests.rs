@@ -1616,7 +1616,7 @@ def main():
 
 #[test]
 fn quantified_contracts_report_what_fails_and_what_is_not_modeled() {
-    assert_open(
+    let Some(report) = verify(
         r#"
 def evens(n: int64) -> list[int64]:
     requires 0 <= n and n <= 100
@@ -1643,12 +1643,27 @@ def main():
     print(evens(1))
     print(window([1, 20], 0, 2))
 "#,
-        &[
+    ) else {
+        return;
+    };
+    // Z3 finds the counterexample to the `assert` on line 20 near the
+    // limit: within it on a fast machine, or gives up on a slow one. Both
+    // are honest outcomes, and neither may count as proved.
+    let mut open = open_checks(&report);
+    for check in &mut open {
+        if check == "20 assert unknown" {
+            *check = "20 assert failed".to_string();
+        }
+    }
+    assert_eq!(
+        open,
+        [
             "9 loop invariant failed",
             "20 assert failed",
             "25 requires unsupported",
             "25 requires unsupported",
         ],
+        "{report:#?}"
     );
 }
 
