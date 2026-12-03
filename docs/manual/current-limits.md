@@ -92,13 +92,13 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 
 ### Lambdas And Closures
 
-- A lambda with parameters requires complete expected parameter types. A zero-parameter lambda may infer `def() -> R` from its expression body.
+- A lambda with untyped parameters requires complete expected parameter types. Write `lambda (value: T) -> R:` otherwise. A zero-parameter lambda may infer `def() -> R` from its expression body.
 - A lambda without a capture list captures by value. An explicit exhaustive `[value, mut value, own value]` list creates shared loans, mutable loans, or owned captures.
-- Lambdas cannot have inline parameter types, defaults, generics, or statement bodies.
+- Lambdas cannot have defaults or generics. An indented lambda body needs a written result type.
 - A mutable-loan closure is repeatable through a mutable place. A consuming closure is single-use.
-- Capturing closures cannot pass through arbitrary written-`def` parameters, fields, collections, or annotated returns. Those boundaries describe capture-free code pointers.
+- A `def(...) -> R` value holds only Shared closures with owned Transfer captures and no shared mutable handle (`Queue`, `Task`, `sync` types, trait objects, owned callables, unresolved type parameters). Mutable and Consuming closures need `Callable[mut ...]` or `Callable[own ...]`.
 - Compiler-known repeatable callback sites keep closure metadata. Task start accepts a qualifying closure by move for one call.
-- Conditional and `match` expressions merge capturing closures only through an explicit common `Callable[...]` contract on the destination. Otherwise, invoke the closure within each branch, or use capture-free lambdas or named functions.
+- Conditional and `match` expressions merge capturing closures only through an explicit common `def` or `Callable[...]` contract on the destination. Otherwise, invoke the closure within each branch, or use capture-free lambdas or named functions.
 - Owned callable storage, `Callable[...]` and `TaskCallable[...]`, holds owned captures only. A callable value packs where the storage type is expected.
 
 ### Comprehensions And Slices

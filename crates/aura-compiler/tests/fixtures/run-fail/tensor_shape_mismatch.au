@@ -1,0 +1,12 @@
+from tensor import Device, Tensor
+
+
+def product(a: Tensor[float32, (M, K)], b: Tensor[float32, (K, N)]) -> Tensor[float32, (M, N)]:
+    return a.matmul(b)
+
+
+def main():
+    device = Device.cpu()
+    a = Tensor[float32].zeros([2, 3], device)
+    b = Tensor[float32].zeros([4, 5], device)
+    print(product(a, b).shape())

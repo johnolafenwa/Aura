@@ -307,6 +307,7 @@ fn desugar(
         target: callable.clone(),
         span,
         contracts: Vec::new(),
+        refinement: None,
     };
 
     let undecorated = format!("{UNDECORATED_PREFIX}{}", function.name);

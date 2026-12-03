@@ -104,6 +104,16 @@ impl Text {
         }
     }
 
+    /// [`From<&str>`] of a text longer than [`INLINE_CAPACITY`], which
+    /// keeps its bytes on the heap.
+    #[inline(never)]
+    fn from_long(text: &str) -> Self {
+        Self(Repr::Heap {
+            ascii: text.is_ascii(),
+            text: text.to_owned(),
+        })
+    }
+
     /// The text of the first `len` bytes of `bytes`, kept in the value
     /// itself, with its flag found as [`From<&str>`] finds it.
     ///
@@ -535,12 +545,13 @@ impl From<String> for Text {
 }
 
 impl From<&str> for Text {
+    /// A short text is copied where the caller keeps the value, so that
+    /// path is inlined into each caller; a long text takes
+    /// [`Text::from_long`].
+    #[inline]
     fn from(text: &str) -> Self {
         if text.len() > INLINE_CAPACITY {
-            return Self(Repr::Heap {
-                ascii: text.is_ascii(),
-                text: text.to_owned(),
-            });
+            return Self::from_long(text);
         }
         // A short text is copied into the value first and its flag found
         // there: the copy is a fixed number of bytes whose unused ones are

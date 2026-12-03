@@ -2,7 +2,7 @@
 
 use super::{
     bind_call_arguments, callable_params_from_decl, collect_binding_target_names,
-    has_unresolved_type_params, lower_type_with_self, resolve_param_passing,
+    has_unresolved_type_params, lower_type, lower_type_with_self, resolve_param_passing,
     substitute_trait_bound, substitute_type, substitutions_from_decl_type_args,
     type_contains_closure_value, type_contains_loan_closure, unify_type_pattern, Argument,
     BTreeMap, BTreeSet, BorrowedCallPlace, CallConvention, ComprehensionOutput, Diagnostic, Expr,
@@ -57,6 +57,8 @@ pub(super) struct LambdaCallableContext<'a> {
 pub(super) struct LambdaTypingRequest<'a> {
     pub(super) explicit_captures: Option<&'a [crate::ast::LambdaCapture]>,
     pub(super) params: &'a [LambdaParam],
+    /// The `-> T` of a lambda with a parenthesized, typed parameter list.
+    pub(super) return_annotation: Option<&'a crate::ast::TypeRef>,
     pub(super) body: &'a crate::ast::ClosureBody,
     pub(super) span: crate::diag::Span,
     pub(super) expected: Option<&'a Type>,
@@ -200,6 +202,61 @@ pub(super) fn default_argument_references_param(
     }
 }
 
+fn check_written_lambda_params(
+    params: &[LambdaParam],
+    written: &[FunctionParamContract],
+    expected: &[FunctionParamContract],
+) -> Result<()> {
+    if written.len() != expected.len() {
+        return Err(Diagnostic::coded_at(
+            "AU2002",
+            params
+                .first()
+                .map_or(crate::diag::Span::new(1, 1), |param| param.span),
+            format!(
+                "lambda has {} parameter{}, but its function type provides {}",
+                written.len(),
+                if written.len() == 1 { "" } else { "s" },
+                expected.len()
+            ),
+        ));
+    }
+    for ((param, written), expected) in params.iter().zip(written).zip(expected) {
+        if written.ty != expected.ty {
+            return Err(Diagnostic::coded_at(
+                "AU2002",
+                param.span,
+                format!(
+                    "lambda parameter `{}` is written `{}`, but the expected function type gives `{}`",
+                    param.name, written.ty, expected.ty
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_written_lambda_return(
+    annotation: Option<&crate::ast::TypeRef>,
+    written: Option<&Type>,
+    expected: Option<&Type>,
+) -> Result<()> {
+    if let (Some(annotation), Some(written), Some(expected)) = (annotation, written, expected) {
+        let mut named = BTreeSet::new();
+        super::types::collect_type_params_from_type(expected, &mut named);
+        if named.is_empty() && written != expected {
+            return Err(Diagnostic::coded_at(
+                "AU2002",
+                annotation.span,
+                format!(
+                    "lambda result is written `{written}`, but the expected function type gives `{expected}`"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn capturing_closure_branch_mismatch(expected: &Type, actual: &Type) -> bool {
     expected != actual
         && (type_contains_closure_value(expected) || type_contains_closure_value(actual))
@@ -218,7 +275,7 @@ pub(super) fn capturing_closure_branch_diagnostic(
         ),
     )
     .with_help(format!(
-        "call the closure inside each {branch_kind}, or use capture-free lambdas or named functions that share one `def(...) -> ...` type"
+        "annotate the destination with a `def(...) -> ...` type, call the closure inside each {branch_kind}, or use capture-free lambdas or named functions"
     ))
 }
 
@@ -258,7 +315,7 @@ pub(super) fn function_type_mismatch_message(expected: &Type, actual: &Type) -> 
     format!("expected `{expected}`, found `{actual}`")
 }
 
-pub(super) fn closure_signature_matches_function(closure: &Type, function: &Type) -> bool {
+pub(crate) fn closure_signature_matches_function(closure: &Type, function: &Type) -> bool {
     let (
         Type::Closure {
             params: closure_params,
@@ -779,11 +836,13 @@ impl<'a> FunctionChecker<'a> {
             ExprKind::Lambda {
                 captures,
                 params,
+                return_type,
                 body,
             } => self.type_of_lambda(
                 LambdaTypingRequest {
                     explicit_captures: captures.as_deref(),
                     params,
+                    return_annotation: return_type.as_deref(),
                     body,
                     span: callback.value.span,
                     expected: None,
@@ -1335,6 +1394,51 @@ impl<'a> FunctionChecker<'a> {
         }
     }
 
+    /// The contract a typed lambda writes: its parameter contracts and its
+    /// `-> T` result, or `None` for a lambda that takes its types from context.
+    #[allow(clippy::type_complexity)]
+    fn written_lambda_signature(
+        &self,
+        params: &[LambdaParam],
+        return_annotation: Option<&crate::ast::TypeRef>,
+    ) -> Result<Option<(Vec<FunctionParamContract>, Option<Type>)>> {
+        if return_annotation.is_none() && params.iter().all(|param| param.ty.is_none()) {
+            return Ok(None);
+        }
+        let lower = |ty: &crate::ast::TypeRef, what: &str| -> Result<Type> {
+            let lowered = lower_type(
+                ty,
+                self.type_names,
+                self.type_arities,
+                self.canonical_type_names,
+                &self.type_params,
+            )?;
+            super::types::reject_span_type(&lowered, ty.span, what)?;
+            Ok(lowered)
+        };
+        let mut contracts = Vec::with_capacity(params.len());
+        for param in params {
+            let Some(ty) = &param.ty else {
+                return Err(Diagnostic::coded_at(
+                    "AU2002",
+                    param.span,
+                    format!("lambda parameter `{}` needs a written type", param.name),
+                ));
+            };
+            contracts.push(FunctionParamContract {
+                keyword_only: param.keyword_only,
+                name: param.name.clone(),
+                ty: lower(ty, "a lambda parameter type")?,
+                passing: resolve_param_passing(param.mode),
+                has_default: false,
+            });
+        }
+        let result = return_annotation
+            .map(|ty| lower(ty, "a lambda result type"))
+            .transpose()?;
+        Ok(Some((contracts, result)))
+    }
+
     pub(super) fn type_of_lambda(
         &self,
         request: LambdaTypingRequest<'_>,
@@ -1343,11 +1447,82 @@ impl<'a> FunctionChecker<'a> {
         let LambdaTypingRequest {
             explicit_captures,
             params,
+            return_annotation,
             body,
             span,
             expected,
             callable_context,
         } = request;
+        // A typed lambda, `lambda (value: int64) -> int64: ...`, states its
+        // own contract. It must agree with any contract the context gives,
+        // and it is the contract when the context gives none.
+        let written = self.written_lambda_signature(params, return_annotation)?;
+        let written_context;
+        let expected_parts: Option<(&[FunctionParamContract], &Type)> = match expected {
+            Some(Type::Function {
+                params,
+                return_type,
+            }) => Some((params.as_slice(), return_type.as_ref())),
+            Some(Type::Closure {
+                params,
+                return_type,
+                ..
+            }) => Some((params.as_ref(), return_type.as_ref())),
+            _ => None,
+        };
+        let callable_context = match (&written, callable_context, expected_parts) {
+            (Some((written_params, written_return)), Some(context), _) => {
+                check_written_lambda_params(params, written_params, context.params)?;
+                check_written_lambda_return(
+                    return_annotation,
+                    written_return.as_ref(),
+                    context.return_type,
+                )?;
+                written_context = LambdaCallableContext {
+                    params: context.params,
+                    return_type: context.return_type.or(written_return.as_ref()),
+                };
+                Some(written_context)
+            }
+            (
+                Some((written_params, written_return)),
+                None,
+                Some((expected_params, expected_return)),
+            ) => {
+                // A contract that still names a type parameter the call has
+                // to infer, as in `map[U](f: def(T) -> U)`, is not checked
+                // here: the lambda's written types bind it when the call
+                // unifies the lambda's type.
+                let mut named = BTreeSet::new();
+                for param in expected_params.iter() {
+                    super::types::collect_type_params_from_type(&param.ty, &mut named);
+                }
+                super::types::collect_type_params_from_type(expected_return, &mut named);
+                if named.iter().all(|name| self.type_params.contains_key(name)) {
+                    check_written_lambda_params(params, written_params, expected_params)?;
+                    check_written_lambda_return(
+                        return_annotation,
+                        written_return.as_ref(),
+                        Some(expected_return),
+                    )?;
+                    None
+                } else {
+                    written_context = LambdaCallableContext {
+                        params: written_params,
+                        return_type: written_return.as_ref(),
+                    };
+                    Some(written_context)
+                }
+            }
+            (Some((written_params, written_return)), None, None) if expected.is_none() => {
+                written_context = LambdaCallableContext {
+                    params: written_params,
+                    return_type: written_return.as_ref(),
+                };
+                Some(written_context)
+            }
+            (_, context, _) => context,
+        };
         let expected_signature = match (callable_context, expected) {
             (Some(context), _) => Some((context.params, context.return_type)),
             (
@@ -1381,7 +1556,7 @@ impl<'a> FunctionChecker<'a> {
                 "lambda parameter types require an expected `def(...) -> ...` context",
             )
             .with_help(
-                "annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter",
+                "write the parameter types, as in `lambda (value: int64): ...`, annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter",
             ));
         }
         if let Some((expected_params, _)) = expected_signature {
@@ -1806,7 +1981,14 @@ impl<'a> FunctionChecker<'a> {
                 result
             }
             crate::ast::ClosureBody::Function { name, statements } => {
-                let result = expected_return.expect("a local function has a declared result");
+                let Some(result) = expected_return else {
+                    return Err(Diagnostic::coded_at(
+                        "AU2002",
+                        span,
+                        "a lambda with an indented body needs a written result type",
+                    )
+                    .with_help("write `lambda (value: T) -> R:` before the indented body"));
+                };
                 if super::generators::body_yields(statements) {
                     return Err(Diagnostic::coded_at(
                         "AU2005",
@@ -3939,4 +4121,200 @@ fn edit_distance(left: &str, right: &str) -> usize {
         previous = current;
     }
     previous[right.len()]
+}
+
+/// Whether `name` is a handle to storage that several owners can write:
+/// a closure that captured one could be stored where it reaches itself.
+fn is_shared_mutable_handle(name: &str) -> bool {
+    matches!(name, "Queue" | "Task") || name.starts_with("sync.")
+}
+
+impl FunctionChecker<'_> {
+    /// Checks that the closure of type `closure` can become the `def` value
+    /// `function` (ADR-0200): it only reads its captures, owns each one,
+    /// and every capture is Transfer and holds no shared mutable handle, so
+    /// copies can share its environment and no environment can reach
+    /// itself.
+    pub(super) fn check_closure_to_function(
+        &self,
+        span: crate::diag::Span,
+        closure: &Type,
+        function: &Type,
+    ) -> Result<()> {
+        let Type::Closure {
+            captures,
+            call_kind,
+            params,
+            return_type,
+        } = closure
+        else {
+            return Ok(());
+        };
+        let storage = |kind: &str| {
+            format!(
+                "Callable[{kind}{}]",
+                Type::Function {
+                    params: params.as_ref().clone(),
+                    return_type: return_type.clone(),
+                }
+            )
+        };
+        match call_kind {
+            ClosureCallKind::Repeatable => {}
+            ClosureCallKind::MutableRepeatable => {
+                return Err(Diagnostic::coded_at(
+                    "AU2002",
+                    span,
+                    format!("a closure that changes its captures cannot be stored as `{function}`"),
+                )
+                .with_help(format!(
+                    "store it as `{}`, which owns one copy of its state",
+                    storage("mut ")
+                )))
+            }
+            ClosureCallKind::Consuming => {
+                return Err(Diagnostic::coded_at(
+                    "AU2002",
+                    span,
+                    format!(
+                        "a closure that consumes its captures cannot be stored as `{function}`"
+                    ),
+                )
+                .with_help(format!(
+                    "store it as `{}`, which is called once",
+                    storage("own ")
+                )))
+            }
+        }
+        for capture in captures.iter() {
+            if matches!(
+                capture.mode,
+                ClosureCaptureMode::SharedView | ClosureCaptureMode::MutableView
+            ) {
+                return Err(Diagnostic::coded_at(
+                    "AU3010",
+                    capture.span,
+                    format!(
+                        "capture `{}` is a live loan and cannot be stored as `{function}`",
+                        capture.name
+                    ),
+                )
+                .with_help(
+                    "move or clone an owned value into the lambda, or keep the loan closure in a local and call it directly",
+                ));
+            }
+            if let Some(failure) = self.transfer_failure(&capture.ty) {
+                return Err(Diagnostic::coded_at(
+                    "AU3008",
+                    capture.span,
+                    format!(
+                        "capture `{}` of type `{}` is not Transfer, so the closure cannot be stored as `{function}`: {failure}",
+                        capture.name, capture.ty
+                    ),
+                )
+                .with_help(format!(
+                    "a `def` value can be copied to other tasks; keep this closure in `{}`",
+                    storage("")
+                )));
+            }
+            if let Some(reason) = self.shared_handle_in(&capture.ty, &mut BTreeSet::new(), false) {
+                return Err(Diagnostic::coded_at(
+                    "AU3008",
+                    capture.span,
+                    format!(
+                        "capture `{}` {reason}, so the closure cannot be stored as `{function}`",
+                        capture.name
+                    ),
+                )
+                .with_help(format!(
+                    "copies of a `def` value share one environment, and shared storage could hold the closure itself and keep it alive forever; keep this closure in `{}`",
+                    storage("")
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Why a value of `ty` might reach shared mutable storage, or `None`.
+    ///
+    /// Inside a class or enum definition (`in_definition`), a type
+    /// parameter stands for an argument the caller has already walked.
+    fn shared_handle_in(
+        &self,
+        ty: &Type,
+        visited: &mut BTreeSet<String>,
+        in_definition: bool,
+    ) -> Option<String> {
+        if ty.is_trait_object() {
+            return Some(format!(
+                "holds a trait object `{ty}`, which may hold a shared handle"
+            ));
+        }
+        match ty {
+            Type::Named(name, args) => {
+                if is_shared_mutable_handle(name) {
+                    return Some(format!("holds the shared handle `{ty}`"));
+                }
+                if let Some(found) = args
+                    .iter()
+                    .find_map(|arg| self.shared_handle_in(arg, visited, in_definition))
+                {
+                    return Some(found);
+                }
+                if !visited.insert(name.clone()) {
+                    return None;
+                }
+                if let Some(class_info) = self.classes.get(name).cloned().or_else(|| {
+                    super::properties::copy_class_info_from_modules(
+                        name,
+                        self.imported_modules,
+                        self.module_registry,
+                    )
+                    .cloned()
+                }) {
+                    if class_info.is_builtin {
+                        return None;
+                    }
+                    return class_info
+                        .fields
+                        .values()
+                        .find_map(|field| self.shared_handle_in(&field.ty, visited, true));
+                }
+                if let Some(enum_info) = self.enums.get(name).cloned().or_else(|| {
+                    super::properties::copy_enum_info_from_modules(
+                        name,
+                        self.imported_modules,
+                        self.module_registry,
+                    )
+                    .cloned()
+                }) {
+                    return enum_info.variants.values().find_map(|variant| {
+                        variant
+                            .payloads
+                            .iter()
+                            .find_map(|payload| self.shared_handle_in(&payload.ty, visited, true))
+                    });
+                }
+                None
+            }
+            Type::Tuple(elements) => elements
+                .iter()
+                .find_map(|element| self.shared_handle_in(element, visited, in_definition)),
+            Type::Union(union) => union
+                .members
+                .iter()
+                .find_map(|member| self.shared_handle_in(member, visited, in_definition)),
+            Type::Closure { captures, .. } => captures
+                .iter()
+                .find_map(|capture| self.shared_handle_in(&capture.ty, visited, in_definition)),
+            Type::Callable(_) => Some(format!(
+                "holds the owned callable `{ty}`, whose captures are not known"
+            )),
+            Type::TypeParam(_) if in_definition => None,
+            Type::TypeParam(name) => Some(format!(
+                "has the type parameter `{name}`, which may hold a shared handle"
+            )),
+            Type::Function { .. } | Type::ReturnedView(_) | Type::Module(_) | Type::Unit => None,
+        }
+    }
 }

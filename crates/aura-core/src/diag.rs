@@ -410,6 +410,21 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "invalid proof status marker",
     },
     DiagnosticCodeInfo {
+        code: "AU2160",
+        band: "names/types",
+        title: "refinement not allowed here",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2161",
+        band: "names/types",
+        title: "tensor shape type not allowed here",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2162",
+        band: "names/types",
+        title: "bad axis in a tensor shape type",
+    },
+    DiagnosticCodeInfo {
         code: "AU2999",
         band: "names/types",
         title: "general compile-time rejection",

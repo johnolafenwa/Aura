@@ -280,7 +280,7 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, `sum(xs)`, a nested comprehension, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
 | `AU5120` | The `requires` clauses and class invariants a function assumes on entry can never hold together, as in `requires x > 0 and x < 0`. No call can meet them, so every check in the function would pass for nothing, and the function does not count as proved. |
 | `AU5122` | A function marked `@verified` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
-| `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
+| `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `--engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver) and [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `AU5150` | The function is a `todo` stub. See [Stubs](#stubs). |
 
 A failure is reported only when the program can reach it. In this function
@@ -477,8 +477,9 @@ not calls, so they change nothing at run time.
 | `--report` | Print each function's [status](#function-statuses) and the proved share before the summary. |
 | `--cross-check` | Ask a second solver about every check the first one proves. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
 | `--cross-solver <path>` | The second solver of a cross-check. It turns on `--cross-check`. |
+| `--engine on\|off\|check` | Whether the built-in proof engine answers checks before the solver. The default is `on`, or `AURA_PROOF_ENGINE` when it is set. See [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `--no-cache` | Solve every check again, without the proof cache. |
-| `--format json` | Print the report as JSON: one entry for each check, with its kind, function, line, column, message, and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
+| `--format json` | Print the report as JSON: one entry for each check, with its kind, function, line, column, message, and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, `engine_proved` (how many checks the built-in engine proved without the solver), the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
 
 ### Proof Cache
 
@@ -512,6 +513,33 @@ over two seconds past the limit is stopped, the check is reported as
 undecided (`AU5102`), and the next check starts a fresh solver. Z3 does
 not always keep to its own limit on string queries, and the watchdog keeps
 such a query from stopping the run.
+
+### The Built-in Proof Engine
+
+Most checks are simple facts about integers, lengths and equal values:
+`i + 1` stays in range because `i < len(xs)`, an index is in bounds
+because of the loop condition. `aura verify` settles such checks with an
+engine built into the compiler before it asks the solver. The engine
+decides linear integer arithmetic, equalities between values, and reads
+of lists, dicts and sets after writes. It answers in a few milliseconds,
+needs no solver process, and gives the same answer on every machine: its
+limits count steps, not time.
+
+The engine only proves. A check it cannot prove goes to the solver as
+before, and counterexamples still come from the solver. Quantifiers,
+strings, floats, bit operations and products of two unknowns are left to
+the solver. The JSON report counts the checks the engine proved as
+`engine_proved`.
+
+```bash
+aura verify --engine off src/bank.au     # every check goes to the solver
+aura verify --engine check src/bank.au   # the solver checks the engine
+```
+
+With `--engine check` the solver is also asked about every check the
+engine proves. A check the engine proved and the solver refuted reports
+`AU5123`, saying the built-in proof engine proved it, and counts as
+undecided. The test suite runs the engine this way.
 
 ### Cross-Checking With a Second Solver
 
@@ -841,8 +869,8 @@ the function would hold for no reason.
 
 ## Trust
 
-A check counts as proved only when the solver answers that no input breaks
-it. `aura verify` itself removes nothing: every check stays in the program.
+A check counts as proved only when the solver, or the built-in proof
+engine, shows that no input breaks it. `aura verify` itself removes nothing: every check stays in the program.
 
 `aura build --remove-proved-checks` builds a native binary without the
 checks that the verifier proves can never fail, and prints how many of each

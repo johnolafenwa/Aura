@@ -1,5 +1,6 @@
-error[AU2002]: argument type mismatch for function `apply`: expected `def(int64) -> None`, found `mutable closure def(int64) -> None`
+error[AU2002]: a closure that changes its captures cannot be stored as `def(int64) -> None`
  --> crates/aura-compiler/tests/fixtures/check-fail/lambda_mutable_capture_access.au:6:11
   |
 6 |     apply(lambda value: values.append(value))
   |           ^
+  = help: store it as `Callable[mut def(int64) -> None]`, which owns one copy of its state

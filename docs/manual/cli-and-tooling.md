@@ -584,8 +584,9 @@ Each tuple holds:
 - a non-empty label, unique within that registration
 - a named, capture-free, repeatable, parameterless function returning `None`
 
-The required `def() -> None` element type excludes capturing closures. It
-keeps every expanded case independently invocable.
+A `def() -> None` value can hold a closure, but the runner calls each case
+by name in a fresh run. A case that captures values is a discovery failure,
+which keeps every expanded case independently invocable.
 
 Registration finishes before filtering, and it never runs a returned case. It
 never calls setup or teardown either. These are each one discovery failure for

@@ -3589,6 +3589,8 @@ impl<'a> NativeCodegen<'a> {
             lent_element_block: None,
             instance_appends: classes::instance_append_temps(function),
             deferred_instance: None,
+            empty_list_fields: classes::empty_list_field_temps(function),
+            deferred_empty_lists: HashMap::new(),
             lookup_payload: None,
             lookup_word: None,
             lookup_word_found: None,
@@ -5343,6 +5345,12 @@ struct FunctionCompiler<'a> {
     /// temporary, the class, and the field values, built into the list
     /// there (see `push_constructed_instance`).
     deferred_instance: Option<(String, String, Vec<crate::mir::MirFieldInit>)>,
+    /// The locals of `classes::empty_list_field_temps`.
+    empty_list_fields: HashSet<String>,
+    /// Each of `empty_list_fields` whose literal made no list yet, with its
+    /// list type and element type: the class literal that follows makes it, or the first
+    /// read does (see `defer_empty_list_literal`).
+    deferred_empty_lists: HashMap<String, (Type, Type)>,
     /// Set while a `get` for one of `lookup_slots` compiles: `Some(false)`
     /// asks for the payload form, and the helper that emits it sets
     /// `Some(true)`.
@@ -6705,6 +6713,9 @@ impl<'a> FunctionCompiler<'a> {
                 continue;
             }
             if self.defer_instance_construct(&block.instructions[instruction_index..])? {
+                continue;
+            }
+            if self.defer_empty_list_literal(instruction)? {
                 continue;
             }
             if self.compile_union_buffer_read(block, instruction_index)? {
@@ -14260,7 +14271,12 @@ impl<'a> FunctionCompiler<'a> {
         }
         match operand {
             Operand::Place(place) => self.load_place(place),
-            Operand::MovePlace(place) => self.take_place(place),
+            Operand::MovePlace(place) => {
+                if let Some(literal) = self.deferred_empty_lists.remove(place) {
+                    return self.empty_list_literal(literal);
+                }
+                self.take_place(place)
+            }
             Operand::Function { name, signature } => {
                 let key = CallableShapeKey {
                     function: name.clone(),

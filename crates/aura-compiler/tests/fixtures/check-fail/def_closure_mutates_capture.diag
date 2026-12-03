@@ -1,0 +1,6 @@
+error[AU2002]: a closure that changes its captures cannot be stored as `def() -> int64`
+ --> crates/aura-compiler/tests/fixtures/check-fail/def_closure_mutates_capture.au:6:12
+  |
+6 |     return bump
+  |            ^
+  = help: store it as `Callable[mut def() -> int64]`, which owns one copy of its state

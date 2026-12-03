@@ -1,0 +1,2 @@
+def build():
+    invalid = lambda (value: int64) -> view int64 from value: value

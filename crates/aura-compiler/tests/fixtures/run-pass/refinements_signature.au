@@ -1,0 +1,38 @@
+type Percent = int64 where 0 <= self and self <= 100
+
+
+def clamp(
+    x: int64,
+    lo: int64,
+    hi: int64 where lo <= hi,
+) -> int64 where lo <= result and result <= hi:
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+
+def half(p: Percent) -> Percent:
+    return p // 2
+
+
+def first(xs: list[int64] where len(xs) > 0) -> int64:
+    return xs[0]
+
+
+class Meter:
+    reading: int64 where self >= 0
+    level: Percent
+
+    def raise_level(mut self, by: int64 where 0 <= by and by <= 10):
+        self.level = clamp(self.level + by, 0, 100)
+
+
+def main():
+    print(clamp(15, 0, 10))
+    print(half(99))
+    print(first([7, 8]))
+    mut meter = Meter(reading=3, level=95)
+    meter.raise_level(10)
+    print(meter.level)
