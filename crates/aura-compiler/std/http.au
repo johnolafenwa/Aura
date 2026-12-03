@@ -3,6 +3,9 @@
 # functions that `builtin_modules.rs` declares. A `Response` keeps its body
 # as an `http.Stream`, the connection the runtime reads in pieces, so
 # dropping a response closes its connection.
+from iter import Generator
+from sync import Mutex
+import fs
 import http
 import io
 
@@ -36,10 +39,13 @@ public class Response:
 
     public def header(self, name: str) -> str | None:
         """The value of header `name`, compared without regard to case.
-        A header sent more than once has its values joined with ", "."""
+        A repeated field is joined with ", ". For Set-Cookie, returns
+        the first field."""
         values = self.header_values(name)
         if values.is_empty():
             return None
+        if name.to_lower() == "set-cookie":
+            return values[0].clone()
         return ", ".join(values)
 
     public def header_values(self, name: str) -> list[str]:
@@ -53,15 +59,22 @@ public class Response:
             index += 2
         return values
 
+    public def get_all(self, name: str) -> list[str]:
+        """Every value of header `name`, in the order sent."""
+        return self.header_values(name)
+
     public def headers(self) -> dict[str, str]:
-        """All headers, names in lower case. A header sent more than once
-        has its values joined with ", "."""
+        """All headers, names in lower case. A repeated field is joined
+        with ", ". For Set-Cookie, keeps the first field."""
         mut headers = dict[str, str]()
         mut index = 0
         while index < self.fields.len():
             name = self.fields[index].clone()
             mut value = self.fields[index + 1].clone()
             if name in headers:
+                if name == "set-cookie":
+                    index += 2
+                    continue
                 value = headers[name.clone()] + ", " + value
             headers[name] = value
             index += 2
@@ -120,6 +133,14 @@ public class Response:
         http.__aura_close(self.stream)
 
 
+public copy class CookieJar:
+    """Cookies kept in memory. Copies of the jar share its cookies."""
+    store: Mutex[str]
+
+    public def __init__(self):
+        self.store = Mutex[str]("")
+
+
 public class Client:
     """How requests are made. Every field has a default, so
     `http.Client()` behaves as the module functions do."""
@@ -138,8 +159,14 @@ public class Client:
     # A PEM file of certificate authorities to trust instead of the
     # built-in roots.
     public ca_file: str = ""
+    # The HTTP or HTTPS proxy URL. An empty value consults `trust_env`.
+    public proxy: str = ""
+    # Read HTTP_PROXY, HTTPS_PROXY, and NO_PROXY if no proxy is set.
+    public trust_env: bool = true
+    # Optional state for cookies received and sent by this client.
+    public cookies: CookieJar | None = None
 
-    def send(self, method: str, url: str, headers: dict[str, str], text: str, body: list[uint8]) -> Result[Response, io.Error]:
+    def send(self, method: str, url: str, headers: dict[str, str], text: str, body: list[uint8] | fs.File | Generator[list[uint8]]) -> Result[Response, io.Error]:
         mut flags = 0
         if self.decompress:
             flags += 1
@@ -155,7 +182,12 @@ public class Client:
         if read_limit is not None:
             read_timeout = read_limit
             flags += 8
-        (stream, status, reason, fields, final_url) = try http.__aura_send(method, url, headers, text, body, timeout, read_timeout, self.max_redirects, flags, self.ca_file)
+        mut store: Mutex[str] | None = None
+        jar = self.cookies
+        if jar is not None:
+            store = jar.store
+        settings = (self.ca_file.clone(), self.proxy.clone(), self.trust_env, store)
+        (stream, status, reason, fields, final_url) = try http.__aura_send(method, url, headers, text, body, timeout, read_timeout, self.max_redirects, flags, settings)
         return Result.Ok(Response(status=status, reason=reason, url=final_url, fields=fields, stream=stream))
 
     public def request(self, method: str, url: str, body: str, headers: dict[str, str]) -> Result[Response, io.Error]:
@@ -165,6 +197,14 @@ public class Client:
     public def request_bytes(self, method: str, url: str, body: list[uint8], headers: dict[str, str]) -> Result[Response, io.Error]:
         """Sends a request with a byte body."""
         return self.send(method, url, headers, "", body)
+
+    public def request_file(self, method: str, url: str, file: own fs.File, headers: dict[str, str]) -> Result[Response, io.Error]:
+        """Consumes an open file and streams its remaining bytes."""
+        return self.send(method, url, headers, "", file)
+
+    public def request_stream(self, method: str, url: str, chunks: own Generator[list[uint8]], headers: dict[str, str]) -> Result[Response, io.Error]:
+        """Consumes a generator and sends its byte lists in order."""
+        return self.send(method, url, headers, "", chunks)
 
     public def get(self, url: str) -> Result[Response, io.Error]:
         """Sends a GET request."""

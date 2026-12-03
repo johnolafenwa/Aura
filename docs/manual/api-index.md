@@ -395,6 +395,8 @@ replacement text, and limits.
 [HTTP Module](/manual/http) covers settings, body reading, server-sent
 events, kept connections, redirects, compression, and limits.
 
+Client settings also include `proxy=""`, `trust_env=true`, and `cookies=None`.
+
 | API | Signature | Behavior |
 | --- | --- | --- |
 | `http.get` | `get(url: str) -> Result[http.Response, io.Error]` | Sends a GET request. |
@@ -402,12 +404,16 @@ events, kept connections, redirects, compression, and limits.
 | `http.request` | `request(method: str, url: str, body: str, headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a request with a text body. |
 | `http.request_bytes` | `request_bytes(method: str, url: str, body: list[uint8], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a request with a byte body. |
 | `http.Client` | `Client(timeout=None, read_timeout=None, max_redirects=10, decompress=true, keep_alive=true, ca_file="")` | Request settings, with the methods `get`, `post`, `request`, and `request_bytes`. |
+| `http.CookieJar` | `CookieJar()` | An empty in-memory jar. Set `Client(cookies=jar)` to store and send cookies. |
+| `Client.request_file` | `request_file(method: str, url: str, file: own fs.File, headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a streamed file body. |
+| `Client.request_stream` | `request_stream(method: str, url: str, chunks: own Generator[list[uint8]], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends byte lists as they are generated. |
 | `http.idle_connections` | `idle_connections() -> int64` | The finished connections kept for reuse. |
 | `http.close_idle_connections` | `close_idle_connections() -> None` | Closes every kept connection. |
 | `Response.status` | `status: int64` | The status code. `reason` and `url` are the other public fields. |
 | `Response.ok` | `ok(self) -> bool` | Whether the status is from 200 to 299. |
 | `Response.header` | `header(self, name: str) -> str \| None` | A header value, found without regard to case. |
 | `Response.header_values` | `header_values(self, name: str) -> list[str]` | Every value of a header. |
+| `Response.get_all` | `get_all(self, name: str) -> list[str]` | Every matching field, in wire order. |
 | `Response.headers` | `headers(self) -> dict[str, str]` | All headers, names in lower case. |
 | `Response.text` | `text(mut self) -> Result[str, io.Error]` | The rest of the body as text, up to 64 MiB. `text_up_to(max_bytes)` takes another limit. |
 | `Response.bytes` | `bytes(mut self) -> Result[list[uint8], io.Error]` | The rest of the body, up to 64 MiB. `bytes_up_to(max_bytes)` takes another limit. |

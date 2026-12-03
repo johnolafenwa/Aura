@@ -2263,6 +2263,8 @@ replacement text, and limits.
 [HTTP Module](/manual/http) covers settings, body reading, server-sent
 events, kept connections, redirects, compression, and limits.
 
+Client settings also include `proxy=""`, `trust_env=true`, and `cookies=None`.
+
 | API | Signature | Behavior |
 | --- | --- | --- |
 | `http.get` | `get(url: str) -> Result[http.Response, io.Error]` | Sends a GET request. |
@@ -2270,12 +2272,16 @@ events, kept connections, redirects, compression, and limits.
 | `http.request` | `request(method: str, url: str, body: str, headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a request with a text body. |
 | `http.request_bytes` | `request_bytes(method: str, url: str, body: list[uint8], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a request with a byte body. |
 | `http.Client` | `Client(timeout=None, read_timeout=None, max_redirects=10, decompress=true, keep_alive=true, ca_file="")` | Request settings, with the methods `get`, `post`, `request`, and `request_bytes`. |
+| `http.CookieJar` | `CookieJar()` | An empty in-memory jar. Set `Client(cookies=jar)` to store and send cookies. |
+| `Client.request_file` | `request_file(method: str, url: str, file: own fs.File, headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a streamed file body. |
+| `Client.request_stream` | `request_stream(method: str, url: str, chunks: own Generator[list[uint8]], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends byte lists as they are generated. |
 | `http.idle_connections` | `idle_connections() -> int64` | The finished connections kept for reuse. |
 | `http.close_idle_connections` | `close_idle_connections() -> None` | Closes every kept connection. |
 | `Response.status` | `status: int64` | The status code. `reason` and `url` are the other public fields. |
 | `Response.ok` | `ok(self) -> bool` | Whether the status is from 200 to 299. |
 | `Response.header` | `header(self, name: str) -> str \| None` | A header value, found without regard to case. |
 | `Response.header_values` | `header_values(self, name: str) -> list[str]` | Every value of a header. |
+| `Response.get_all` | `get_all(self, name: str) -> list[str]` | Every matching field, in wire order. |
 | `Response.headers` | `headers(self) -> dict[str, str]` | All headers, names in lower case. |
 | `Response.text` | `text(mut self) -> Result[str, io.Error]` | The rest of the body as text, up to 64 MiB. `text_up_to(max_bytes)` takes another limit. |
 | `Response.bytes` | `bytes(mut self) -> Result[list[uint8], io.Error]` | The rest of the body, up to 64 MiB. `bytes_up_to(max_bytes)` takes another limit. |
@@ -9020,8 +9026,12 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - An `HttpListener` gives each client 30 seconds to send its request, and `respond_text`/`respond_bytes` 30 seconds to write the response. A client that sends a malformed request gets 400, 413 or 431, and one that asks for a transfer coding other than `chunked` gets 501; either way, and when a client disconnects or runs out of time, `accept` closes that client and waits for the next one. It fails only for its own timeout, cancellation or a listener error. One slow client still delays the clients behind it by up to its 30 seconds.
 - `websocket_connect` accepts only `ws://` and `wss://` URLs. Ping and pong frames are answered and skipped by `recv_text` and `recv_bytes`, which return `None` only at a close.
 - TLS APIs require PEM certificate and key assets.
+<!--
 - The `http` client supports HTTP/1.1 over `http://` and validated `https://`, with streamed bodies, redirects, kept connections, gzip and deflate decoding, and a custom CA file. HTTP/2, proxies, cookies, and streamed request bodies are not implemented.
 - The high-level dictionary header model cannot preserve repeated equal field names losslessly. When the wire message repeats a header name, conversion may expose duplicate equal dictionary keys. Repeated headers are not a lossless 0.18 contract.
+-->
+- The `http` client speaks HTTP/1.1. See the [HTTP client limits](/manual/http#limits).
+- The HTTP server exposes headers as a dictionary, which has no lossless representation for repeated fields. The client exposes all response values in wire order through `get_all`.
 - `WebSocketListener` has no explicit `close()` method. WebSocket cancellation and error propagation are not fully aligned with TCP and UDP.
 
 ### Time
@@ -18785,7 +18795,8 @@ The `http` module is the HTTP client. A request returns an `http.Response`
 as soon as the status and headers have arrived. The body stays on the
 connection and the program reads it whole, in chunks, by line, or as
 server-sent events. The client follows redirects, keeps connections for
-reuse, and decodes gzip and deflate bodies.
+reuse, and decodes gzip and deflate bodies. It can send a streamed body,
+route through a proxy, and keep cookies in a jar.
 
 ```aura
 import http
@@ -18810,7 +18821,10 @@ The HTTP server is in the [`net` module](/manual/network).
 | `http.request_bytes` | `request_bytes(method: str, url: str, body: list[uint8], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a request with a byte body. |
 | `http.idle_connections` | `idle_connections() -> int64` | The finished connections kept for reuse. |
 | `http.close_idle_connections` | `close_idle_connections() -> None` | Closes every kept connection. |
-| `http.Client` | `Client(timeout=None, read_timeout=None, max_redirects=10, decompress=true, keep_alive=true, ca_file="")` | The settings of a request. It has the methods `get`, `post`, `request`, and `request_bytes` with the signatures above. |
+| `http.Client` | `Client(timeout=None, read_timeout=None, max_redirects=10, decompress=true, keep_alive=true, ca_file="", proxy="", trust_env=true, cookies=None)` | The settings of a request. Its methods include all four request functions above. |
+| `http.CookieJar` | `CookieJar()` | Creates an empty jar. Pass it to `Client(cookies=...)` to store and send cookies. |
+| `Client.request_file` | `request_file(method: str, url: str, file: own fs.File, headers: dict[str, str]) -> Result[http.Response, io.Error]` | Streams the remaining bytes of an open file. |
+| `Client.request_stream` | `request_stream(method: str, url: str, chunks: own Generator[list[uint8]], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Streams the generator's byte lists. |
 
 The module functions use the default settings. They are the same as the
 methods of `http.Client()`.
@@ -18823,9 +18837,10 @@ methods of `http.Client()`.
 | `reason` | `reason: str` | The reason phrase. When the server sends none, the standard phrase of the status. |
 | `url` | `url: str` | The URL the response came from, after any redirects. |
 | `ok` | `ok(self) -> bool` | Whether the status is from 200 to 299. |
-| `header` | `header(self, name: str) -> str \| None` | The value of a header. The name is compared without regard to case. A header sent more than once has its values joined with `", "`. |
+| `header` | `header(self, name: str) -> str \| None` | The value of a header. The name is compared without regard to case. A repeated field is joined with `", "`. `Set-Cookie` returns the first field. |
 | `header_values` | `header_values(self, name: str) -> list[str]` | Every value of a header, in the order sent. |
-| `headers` | `headers(self) -> dict[str, str]` | All headers, with names in lower case. |
+| `get_all` | `get_all(self, name: str) -> list[str]` | Every value of a header, in the order sent. |
+| `headers` | `headers(self) -> dict[str, str]` | Header names in lower case and their joined values. `Set-Cookie` keeps the first field. |
 | `text` | `text(mut self) -> Result[str, io.Error]` | The rest of the body as UTF-8 text. |
 | `bytes` | `bytes(mut self) -> Result[list[uint8], io.Error]` | The rest of the body. |
 | `text_up_to` | `text_up_to(mut self, max_bytes: int64) -> Result[str, io.Error]` | The rest of the body as text, when it is at most `max_bytes` long. |
@@ -18864,6 +18879,9 @@ that no response arrived.
 | `decompress` | `true` | Ask for gzip and deflate bodies and decode them. |
 | `keep_alive` | `true` | Keep finished connections and use them for later requests. |
 | `ca_file` | `""` | A PEM file of certificate authorities to trust instead of the built-in roots. |
+| `proxy` | `""` | An explicit `http://` or `https://` proxy URL. |
+| `trust_env` | `true` | Consult proxy environment variables when no explicit proxy is set. |
+| `cookies` | `None` | An in-memory `http.CookieJar` to use for this client. |
 
 ```aura
 import http
@@ -18877,6 +18895,60 @@ def fetch_status(url: str) -> Result[int64, io.Error]:
 
 A request that passes its limit fails with `io.Error.TimedOut`. A request
 in a cancelled task fails with `io.Error.Cancelled`.
+
+## Proxies
+
+Set `proxy` to route requests through one proxy. With no explicit proxy,
+`trust_env=true` reads `HTTP_PROXY` for HTTP and `HTTPS_PROXY` for HTTPS.
+The lowercase forms take precedence when both are set.
+
+| `NO_PROXY` Entry | Bypasses The Environment Proxy For |
+| --- | --- |
+| `*` | Every host. |
+| `example.com` or `.example.com` | `example.com` and its subdomains. |
+| `example.com:8080` | That domain and its subdomains on port 8080. |
+| `127.0.0.1`, `[::1]:8080`, or `192.0.2.0/24` | A literal IP address, an IP and port, or an IP subnet. |
+
+Separate entries with commas. An explicit proxy takes precedence over
+`NO_PROXY`. Set `trust_env=false` and leave `proxy` empty to connect
+directly. HTTP requests carry the full URL to the proxy. HTTPS requests
+use `CONNECT` and validate the origin certificate inside the tunnel. An
+`https://` proxy also uses certificate validation for the proxy itself.
+The same `ca_file` applies to each TLS connection.
+
+A malformed proxy setting fails with `io.Error.InvalidInput`. A proxy
+that refuses `CONNECT` returns `io.Error.Other` with its status code.
+
+## Cookies And Repeated Headers
+
+Create a jar with `http.CookieJar()` and pass it to `http.Client`. The
+client reads `Set-Cookie` fields on every response, including redirects.
+It sends unexpired cookies with a matching domain and path on later
+requests. Secure cookies require HTTPS. An explicit `Cookie` request
+header takes precedence for its origin. Two clients can share a jar by
+receiving copies of the same handle.
+
+Use `response.get_all("set-cookie")` for the original field values in wire
+order. Header names are case-insensitive. The scalar `header` and
+`headers` accessors keep the first `Set-Cookie` field because each field
+sets a separate cookie.
+
+The jar accepts cookie fields of at most 4 KiB, keeps up to 256 cookies,
+and sends up to 16 KiB of cookie values in a request. Cookies above those
+limits are ignored or evicted. The jar lives in memory.
+
+## Streaming An Upload
+
+Use `request_file` to send an open file from its current position or
+`request_stream` to send byte lists from a generator. The client consumes
+the source and sends each piece using HTTP/1.1 chunked transfer coding.
+Provide neither `Content-Length` nor `Transfer-Encoding` for a streamed
+upload. The client returns `io.Error.InvalidInput` if either is supplied.
+
+A streamed upload can follow a redirect that changes it to a bodyless
+`GET`. It returns redirects that keep the original body to the caller.
+
+<<< ../../examples/io/http_streamed_upload.au{aura}
 
 ## Reading The Body
 
@@ -18941,7 +19013,7 @@ tool the model calls, and sends the result back.
 
 A response owns its connection until the body has been read to its end.
 The connection then goes back to the client for the next request to the
-same scheme, host, port, and `ca_file`. Closing or dropping a response
+same scheme, host, port, proxy, and `ca_file`. Closing or dropping a response
 before the end of its body closes the connection, because the unread part
 cannot be skipped safely. `with` closes the response at the end of its
 block.
@@ -18979,16 +19051,17 @@ caller sets `Accept-Encoding`, the body is returned as sent.
 ## Limits
 
 - The client speaks HTTP/1.1. It does not speak HTTP/2 or HTTP/3.
-- It does not use proxies and does not keep cookies.
-- A request body is sent whole. It cannot be streamed. A caller's
-  `Content-Length` header must match the body, a request may name one
-  `Host` and one `Content-Length`, and a `Transfer-Encoding` header fails
-  with `io.Error.InvalidInput`.
+- Proxy authentication, persistent cookies, and browser SameSite rules
+  are outside the HTTP client's scope.
+- A buffered request may have one `Host` and one `Content-Length`. The
+  length must match the body. The caller cannot set `Transfer-Encoding`.
 - A response may send at most 32 interim (1xx) responses and 64 KiB of
   chunked trailer fields, and a server-sent event at most 64 MiB of data.
 - A response head is limited to 256 KiB and 64 headers, and one line of a
   body to 64 MiB.
 - Server-sent event lines that end with a lone `\r` are not supported.
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0188-http-proxies-cookies-and-uploads.md)
 
 ## Source: docs/manual/image.md
 
@@ -21906,9 +21979,10 @@ Headers are exposed as `dict[str, str]`. That type cannot faithfully hold repeat
 
 ## HTTP Client
 
-The HTTP client is the [`http` module](/manual/http). It streams response
-bodies, follows redirects, keeps connections for reuse, and decodes gzip
-and deflate bodies.
+The HTTP client is the [`http` module](/manual/http). It streams request
+and response bodies, follows redirects, keeps connections for reuse, and
+decodes gzip and deflate bodies. Client settings include proxies and an
+optional cookie jar. `Response.get_all` returns repeated fields in order.
 
 ## WebSocket
 
@@ -61190,14 +61264,22 @@ Asking for a report twice is harmless. Repeating a `POST` that creates an
 order may create two, unless the server offers a way to recognize the
 duplicate.
 
-## What the client does not do
+## Streaming uploads and keeping cookies
 
-The client speaks HTTP/1.1, with redirects, connection reuse, and gzip and
-deflate decompression handled for you. It does not speak HTTP/2 or HTTP/3,
-it does not use a proxy, and it does not keep cookies between requests. A
-request body is sent whole and cannot be streamed, though a response body
-can be read in pieces as we saw. The [HTTP Module](/manual/http) page lists
-the exact limits.
+When a file is too large to read into memory, open it and pass it to
+`client.request_file`. To produce the body as you go, pass a generator
+that yields byte lists to `client.request_stream`. The client sends
+one piece at a time, so a generator can produce its next piece after
+it sends the last one. The loopback example uploads two chunks and
+prints the cookie that the server sees on the next request.
+
+<<< ../../examples/io/http_streamed_upload.au{aura}
+
+The jar in the example lives on the client. Give another client a copy
+of the same jar to share its cookies. Use `get_all("set-cookie")` to see
+each field the server sends. To connect through a proxy, set `proxy` or
+use the environment settings listed in the [HTTP Module](/manual/http).
+The client speaks HTTP/1.1 and keeps cookies in memory.
 
 HTTP is the protocol most programs need. The last section of this chapter
 is a short visit to the other four that the `net` module provides.

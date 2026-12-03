@@ -8,6 +8,12 @@ The benchmark runner discovers package source functions and measures them
 in native release builds. The report supports saved baselines and regression
 thresholds. [Work note](2026-12-02-native-benchmarks.md)
 
+## HTTP Client Extras
+
+- Target: HTTP and HTTPS proxies, an opt-in cookie jar, repeated response
+  headers, and streamed request bodies.
+- Scope and verification are in the [work note](2026-12-02-http-client-extras.md).
+
 ## Data Formats
 
 The tools and formats integration branch includes staged YAML, XML and typed

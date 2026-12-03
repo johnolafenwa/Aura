@@ -9,6 +9,8 @@ in this file.
 
 - Added `aura bench` for native release benchmarks, with adaptive sampling,
   JSON output, and named baselines with a regression threshold.
+- The HTTP client supports HTTP and HTTPS proxies, opt-in cookie jars,
+  ordered repeated response fields, and streamed file and generator uploads.
 - `aura doc --html DIR` writes searchable offline API docs with type and source links.
 - `aura fmt` and editor formatting read the package's optional `[fmt]` settings.
 - `aura test --coverage` reports line and branch hits by file. It writes an
