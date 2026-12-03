@@ -694,6 +694,7 @@ fn type_alias_items_report_their_alias_name() {
         target: dummy_type("int32"),
         span: Span::new(1, 1),
         contracts: Vec::new(),
+        refinement: None,
     });
     assert_eq!(alias.name(), "Pair");
 }

@@ -237,8 +237,14 @@ pub struct Report {
     /// The imported modules whose functions this run did not verify.
     pub unchecked_modules: Vec<String>,
     /// With [`Options::cross_check`], the checks the two solvers disagree
-    /// about. Each is undecided in `obligations`.
+    /// about, and with [`EngineMode::Check`] the checks the built-in
+    /// engine proved and the solver refuted. Each is undecided in
+    /// `obligations`.
     pub disputes: Vec<Dispute>,
+    /// How many checks the built-in proof engine proved without asking
+    /// the solver, counted per path and copy of a function, in the
+    /// functions this run solved (not those the cache answered).
+    pub engine_proved: usize,
     /// Every function the report covers and its status, in source order.
     pub function_reports: Vec<FunctionReport>,
 }
@@ -251,6 +257,9 @@ pub struct Dispute {
     pub obligation: usize,
     /// The second solver's program.
     pub second: String,
+    /// Whether the check was proved by the built-in engine, and the
+    /// solver (`second`) is what refuted it.
+    pub engine: bool,
 }
 
 impl Report {
@@ -320,7 +329,13 @@ impl Report {
             .enumerate()
             .filter_map(|(index, obligation)| {
                 let what = &obligation.message;
-                if let Some(second) = self.disputed_by(index) {
+                if let Some(dispute) = self.disputes.iter().find(|d| d.obligation == index) {
+                    let second = &dispute.second;
+                    let first = if dispute.engine {
+                        "the built-in proof engine".to_string()
+                    } else {
+                        self.solver.clone()
+                    };
                     return Some(
                         Diagnostic::coded_at(
                             "AU5123",
@@ -328,10 +343,9 @@ impl Report {
                             format!("solvers disagree about {what}"),
                         )
                         .with_note(format!(
-                            "in `{}` ({} check): {} proved it, and `{second}` found inputs that break it",
+                            "in `{}` ({} check): {first} proved it, and `{second}` found inputs that break it",
                             obligation.function,
                             obligation.kind.name(),
-                            self.solver
                         ))
                         .with_help("one of the solvers is wrong here, so the check counts as undecided"),
                     );
@@ -417,6 +431,42 @@ pub struct Options {
     /// The second solver of a cross-check; the other one of Z3 and cvc5
     /// when `None`.
     pub cross_solver: Option<String>,
+    /// Whether the built-in proof engine answers checks before the
+    /// solver. The default is `AURA_PROOF_ENGINE` (`on`, `off` or
+    /// `check`), or on.
+    pub engine: EngineMode,
+}
+
+/// How the built-in proof engine (the `aura-proof` crate) takes part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineMode {
+    /// A check the engine proves is proved, and the solver is not asked.
+    On,
+    /// Every check goes to the solver.
+    Off,
+    /// The engine answers first, and the solver is asked about every
+    /// check too. One the engine proves and the solver refutes is
+    /// undecided and reported as `AU5123`: the engine was wrong.
+    Check,
+}
+
+impl EngineMode {
+    /// The mode `text` names: `on`, `off` or `check`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "on" => Some(Self::On),
+            "off" => Some(Self::Off),
+            "check" => Some(Self::Check),
+            _ => None,
+        }
+    }
+
+    fn from_env() -> Self {
+        std::env::var("AURA_PROOF_ENGINE")
+            .ok()
+            .and_then(|text| Self::parse(&text))
+            .unwrap_or(Self::On)
+    }
 }
 
 impl Default for Options {
@@ -430,6 +480,7 @@ impl Default for Options {
             prove_sites: false,
             cross_check: false,
             cross_solver: None,
+            engine: EngineMode::from_env(),
         }
     }
 }
@@ -1500,6 +1551,7 @@ pub fn verify_module(
         BTreeMap::new();
     let mut proved_sites = BTreeSet::new();
     let mut disputed_keys = BTreeSet::new();
+    let mut engine_disputed_keys = BTreeSet::new();
     let proof_cache = options
         .cache_dir
         .as_deref()
@@ -1658,6 +1710,7 @@ pub fn verify_module(
         let cache = proof_cache
             .as_ref()
             .map(|proof_cache| (proof_cache, cache_key(&version, options, &exec)));
+        let mut engine_disputed = vec![false; exec.obligations.len()];
         let mut statuses = match cache
             .as_ref()
             .and_then(|(proof_cache, key)| proof_cache.read(key, exec.obligations.len()))
@@ -1693,8 +1746,19 @@ pub fn verify_module(
                         full_ms: options.timeout_ms,
                         start: &start,
                     });
-                let statuses = solve(main_lane, rough, sample, retry.as_ref(), &exec, trace)
-                    .map_err(|message| Diagnostic::coded("AU5103", message))?;
+                let solved = solve(
+                    main_lane,
+                    rough,
+                    sample,
+                    retry.as_ref(),
+                    &exec,
+                    trace,
+                    options.engine,
+                )
+                .map_err(|message| Diagnostic::coded("AU5103", message))?;
+                report.engine_proved += solved.engine_proved;
+                engine_disputed = solved.engine_disputed;
+                let statuses = solved.statuses;
                 // An answer the solver gave up on depends on the machine's
                 // speed, so it is solved again next time.
                 if let Some((proof_cache, key)) = &cache {
@@ -1716,6 +1780,7 @@ pub fn verify_module(
             }
             None => vec![false; statuses.len()],
         };
+        let disputed: Vec<(bool, bool)> = disputed.into_iter().zip(engine_disputed).collect();
         // A site is proved only when every path that reaches it is.
         let mut sites: BTreeMap<(usize, usize), bool> = BTreeMap::new();
         for ((obligation, status), disputed) in exec.obligations.iter().zip(statuses).zip(disputed)
@@ -1748,8 +1813,12 @@ pub fn verify_module(
                 obligation.kind,
                 obligation.message.clone(),
             );
-            if disputed {
+            let (by_second, by_engine) = disputed;
+            if by_second {
                 disputed_keys.insert(key.clone());
+            }
+            if by_engine {
+                engine_disputed_keys.insert(key.clone());
             }
             match merged.get_mut(&key) {
                 Some(existing) => {
@@ -1783,12 +1852,22 @@ pub fn verify_module(
     }
     // A check another path fails stays failed.
     for (index, (key, obligation)) in merged.iter().enumerate() {
-        if disputed_keys.contains(key) && obligation.status == Status::Unknown {
+        if obligation.status != Status::Unknown {
+            continue;
+        }
+        if engine_disputed_keys.contains(key) {
+            report.disputes.push(Dispute {
+                obligation: index,
+                second: command.program.display().to_string(),
+                engine: true,
+            });
+        } else if disputed_keys.contains(key) {
             report.disputes.push(Dispute {
                 obligation: index,
                 second: second
                     .as_ref()
                     .map_or(String::new(), |second| second.program.display().to_string()),
+                engine: false,
             });
         }
     }
@@ -1844,6 +1923,12 @@ fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String 
     };
     part("aura-verify-cache-3");
     part(version);
+    // The built-in engine can prove a check the solver gives up on, so
+    // its answers are kept apart from the solver's own.
+    part(match options.engine {
+        EngineMode::Off => "engine-off",
+        EngineMode::On | EngineMode::Check => "engine-1",
+    });
     part(&options.timeout_ms.to_string());
     for decl in &exec.decls {
         part(decl);
@@ -2262,6 +2347,48 @@ fn cross_check(
 }
 
 /// Checks each obligation of `exec` against its declarations and facts.
+/// Writes the check `obligation` the solver answered `status` to a file
+/// of its own in `dir`, as one SMT-LIB problem: its status, the
+/// declarations and shared facts, a `; query` line and the query. The
+/// `aura-proof` crate's `replay` example reads such files to measure the
+/// built-in engine against the solver. Set by `AURA_VERIFY_DUMP`.
+fn dump_query(
+    dir: &std::path::Path,
+    exec: &exec::Exec<'_>,
+    obligation: &exec::Obligation,
+    query: &str,
+    status: &Status,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static DUMPED: AtomicUsize = AtomicUsize::new(0);
+    let status = match status {
+        Status::Proved => "proved",
+        Status::Failed { .. } => "failed",
+        Status::Unknown | Status::Unsupported(_) => "unknown",
+    };
+    let mut text = format!("; status: {status}\n");
+    for decl in &exec.decls {
+        text.push_str(decl);
+        text.push('\n');
+    }
+    text.push_str(&shared_facts(exec, 0, obligation.facts));
+    text.push_str("; query\n");
+    text.push_str(query.strip_prefix("(push 1)\n").unwrap_or(query));
+    let number = DUMPED.fetch_add(1, Ordering::Relaxed);
+    let name = format!("{}-{number}.smt2", std::process::id());
+    let _ = std::fs::write(dir.join(name), text);
+}
+
+/// What [`solve`] found about a function's checks.
+struct Solved {
+    statuses: Vec<Status>,
+    /// By check: the built-in engine proved it and the solver refuted it
+    /// (only with [`EngineMode::Check`]).
+    engine_disputed: Vec<bool>,
+    /// How many checks the built-in engine proved.
+    engine_proved: usize,
+}
+
 fn solve(
     mut solver: Lane<'_>,
     mut rough: Option<Lane<'_>>,
@@ -2269,7 +2396,20 @@ fn solve(
     retry: Option<&Retry<'_>>,
     exec: &exec::Exec<'_>,
     trace: bool,
-) -> std::result::Result<Vec<Status>, String> {
+    engine_mode: EngineMode,
+) -> std::result::Result<Solved, String> {
+    // The built-in engine reads the same declarations and facts, and
+    // answers each check first.
+    let mut engine = (engine_mode != EngineMode::Off).then(|| {
+        let mut engine = aura_proof::Engine::new();
+        for decl in &exec.decls {
+            engine.declare(decl);
+        }
+        engine
+    });
+    let mut engine_disputed = vec![false; exec.obligations.len()];
+    let mut engine_proved = 0usize;
+    let dump = std::env::var_os("AURA_VERIFY_DUMP").map(std::path::PathBuf::from);
     let mut prelude = String::from("(push 1)\n");
     for decl in &exec.decls {
         prelude.push_str(decl);
@@ -2312,7 +2452,7 @@ fn solve(
     // What says what a made-up result is goes only to the checks that read
     // the result.
     let described = exec.described_by();
-    for obligation in &exec.obligations {
+    for (number, obligation) in exec.obligations.iter().enumerate() {
         // Facts are asserted in the order the walk assumed them, so each
         // check sees only what holds before it.
         if obligation.facts > asserted {
@@ -2321,9 +2461,12 @@ fn solve(
             for (index, fact) in exec.facts[asserted..obligation.facts].iter().enumerate() {
                 // A fact about constants of its own is asserted only for
                 // the checks that reach them.
-                if exec.lazy.contains_key(&(asserted + index))
-                    || exec.is_described(asserted + index)
-                {
+                let shared = !exec.lazy.contains_key(&(asserted + index))
+                    && !exec.is_described(asserted + index);
+                if let Some(engine) = engine.as_mut() {
+                    engine.assume(shared.then_some(fact.as_str()));
+                }
+                if !shared {
                     continue;
                 }
                 text.push_str(&format!("(assert {fact})\n"));
@@ -2376,6 +2519,20 @@ fn solve(
                 "; {} at {}:{}\n{query}",
                 obligation.message, obligation.span.line, obligation.span.column
             );
+        }
+        let by_engine = engine.as_mut().is_some_and(|engine| {
+            engine.prove(obligation.facts, &query, aura_proof::Budget::default())
+                == aura_proof::Answer::Proved
+        });
+        if by_engine {
+            engine_proved += 1;
+            if trace {
+                eprintln!("; => Proved by the built-in engine");
+            }
+            if engine_mode == EngineMode::On {
+                statuses.push(Status::Proved);
+                continue;
+            }
         }
         // A check the weaker problem proves is proved.
         if let Some(rough) = rough.as_mut() {
@@ -2445,6 +2602,17 @@ fn solve(
         if trace {
             eprintln!("; => {status:?}");
         }
+        if let Some(dir) = &dump {
+            dump_query(dir, exec, obligation, &query, &status);
+        }
+        // The engine proved a check the solver refutes: the engine is
+        // wrong, and the check is undecided.
+        let status = if by_engine && matches!(status, Status::Failed { .. }) {
+            engine_disputed[number] = true;
+            Status::Unknown
+        } else {
+            status
+        };
         statuses.push(status);
     }
     // A check that fails only by the solver's choice of a result the
@@ -2465,7 +2633,11 @@ fn solve(
     if let Some(rough) = rough {
         rough.close();
     }
-    Ok(statuses)
+    Ok(Solved {
+        statuses,
+        engine_disputed,
+        engine_proved,
+    })
 }
 
 #[cfg(test)]
@@ -2475,8 +2647,14 @@ mod tests;
 #[path = "verify_closures_tests.rs"]
 mod tests_closures;
 #[cfg(test)]
+#[path = "verify_engine_tests.rs"]
+mod tests_engine;
+#[cfg(test)]
 #[path = "verify_outcomes_tests.rs"]
 mod tests_outcomes;
+#[cfg(test)]
+#[path = "verify_refinements_tests.rs"]
+mod tests_refinements;
 #[cfg(test)]
 #[path = "verify_solver_tests.rs"]
 mod tests_solver;

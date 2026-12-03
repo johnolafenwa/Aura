@@ -1,0 +1,9 @@
+from tensor import Tensor
+
+
+def total(xs: list[Tensor[float32, (N,)]]) -> int64:
+    return len(xs)
+
+
+def main():
+    print(total([]))
