@@ -45,7 +45,8 @@ in this file.
 - `aura verify --explain <id>` prints one check with its counterexample,
   path and fix. `--report` lists the ids of open checks.
 - Z3 limits are now counted in resource units (`:rlimit`) with fixed seeds,
-  so the same program gets the same report on any machine.
+  so a check near the limit gets the same answer on fast and slow machines.
+  A few bit-vector queries still end on the wall clock, now twice the limit.
 - A decorated function keeps its `requires` and `ensures`: callers are
   verified against them, and a run checks them around the decorators, so a
   decorator that breaks the `ensures` now stops the run with `AU4009`.

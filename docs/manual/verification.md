@@ -555,8 +555,10 @@ units, Z3's `:rlimit`. A unit is a step of the solver's own work, so a
 check gets the same answer on a fast machine and a slow one, and on a
 loaded one. Z3 also runs with fixed random seeds (`smt.random_seed` and
 `sat.random_seed` are 0), so two runs of the same program on two machines
-with the same Z3 version give the same report. A wall-clock limit of six
-times `--timeout` stays as a backstop. The proof cache key holds the units
+with the same Z3 version give the same report. A wall-clock limit of twice
+`--timeout` stays as a backstop. A few queries, mostly over bit-vectors,
+barely move Z3's resource count; those still end on the clock, so they can
+be decided on a fast machine and undecided on a slow one. The proof cache key holds the units
 per millisecond, so a change to it solves every check again. cvc5 keeps the
 wall-clock limit.
 

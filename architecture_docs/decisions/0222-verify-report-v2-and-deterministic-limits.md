@@ -55,8 +55,11 @@ entry. An unknown id exits 2. `--report` lists the ids of the open checks.
 **Deterministic limits.** With Z3 every check runs under `:rlimit` =
 4,000 units per millisecond of `--timeout` (measured at 4 to 7 million
 units a second on the CI machines), with `smt.random_seed` and
-`sat.random_seed` fixed at 0. The wall-clock `:timeout` stays at six times
-the limit as a backstop, and the watchdog waits for that. The units per
+`sat.random_seed` fixed at 0. The wall-clock `:timeout` stays at twice the
+limit as a backstop, and the watchdog waits for that. Some bit-vector
+queries barely move the resource count; with a six-times clock they grew
+until Z3 ran out of memory, so the clock stays short and still decides
+those queries. The units per
 millisecond are part of the proof cache key. cvc5 keeps its wall-clock
 limit.
 

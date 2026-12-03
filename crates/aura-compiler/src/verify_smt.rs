@@ -177,9 +177,11 @@ struct Pending {
 pub const RLIMIT_PER_MS: u64 = 4_000;
 
 /// How many times a time limit the wall clock may run before Z3 is stopped
-/// regardless of its budget. It only catches a solver that ignores its
-/// budget, or a machine far slower than the budget assumes.
-pub const WALL_CLOCK_FACTOR: u64 = 6;
+/// regardless of its budget. It catches a machine much slower than the
+/// budget assumes, and the few queries, mostly over bit-vectors, whose
+/// work barely moves Z3's resource count: those still end on the clock,
+/// and a longer clock lets them grow until memory runs out.
+pub const WALL_CLOCK_FACTOR: u64 = 2;
 
 /// The wall-clock limit that stands behind a time limit of `timeout_ms`.
 pub fn wall_clock_ms(kind: SolverKind, timeout_ms: u64) -> u64 {
