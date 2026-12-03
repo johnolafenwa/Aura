@@ -18,6 +18,18 @@ Last updated: 2026-12-02
   extension 0.18.0 published. The packages are built and attached; their
   publish pushes wait on secrets.
 
+## Aura As A C Library (in progress)
+
+- Target: John's 2026-12-02 approval ("Start those 3") of hosted builds
+  that export `export "C"` functions as a C library for C and Python.
+  Details are in `2026-12-02-c-libraries.md`, ADR-0205 and checkpoint 62.
+- Done: `aura build --lib` for shared and static libraries on Linux, macOS
+  and Windows, the generated header, text across the boundary, calls from
+  any thread on the library's own workers, `<name>_last_error()`, and
+  `examples/c_library` with C and Python callers.
+- Follow-up: lists and records across the boundary, `--target` and
+  `--debug` for libraries, generated Python bindings.
+
 ## Rust speed (in progress)
 
 - Target: John's 2026-11-24 goal that Aura programs run as fast as their

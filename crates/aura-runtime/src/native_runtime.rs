@@ -132,6 +132,8 @@ mod enum_layouts;
 pub mod foreign_calls;
 #[path = "native_frame_stack.rs"]
 mod frame_stack;
+#[path = "native_library.rs"]
+pub mod library;
 #[path = "native_owned_values.rs"]
 mod owned_values;
 #[path = "native_str_views.rs"]

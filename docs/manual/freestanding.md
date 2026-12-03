@@ -53,8 +53,11 @@ int64_t divide(int64_t a, int64_t b, int64_t *remainder);
 
 `export` is a word only before the string `"C"` at the start of a
 declaration. Anywhere else it is an ordinary name. The declaration needs no
-permission in `Aura.toml`. In a hosted build it is an ordinary function and
-the binary does not export it.
+permission in `Aura.toml`. In a hosted program it is an ordinary function
+and the binary does not export it. `aura build --lib` exports it from a
+hosted library, where it may also take and return `str`: see
+[C Libraries](/manual/c-libraries). A freestanding export that takes or
+returns `str` is refused with `AU2052`.
 
 An exported function is a root for code generation. The compiler follows
 calls from each root across module boundaries. A retained function, a
