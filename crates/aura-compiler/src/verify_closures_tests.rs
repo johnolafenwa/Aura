@@ -732,9 +732,11 @@ def main():
 }
 
 #[test]
-fn a_decorated_function_is_not_modeled() {
-    // The decorated name is a function value the decorator returned, so a
-    // call of it has no contract: nothing about it is proved or refuted.
+fn a_decorated_function_keeps_its_contract() {
+    // The decorated name is a wrapper that keeps the contract and calls
+    // what the decorators return (ADR-0223). Callers rely on its `ensures`
+    // and must meet its `requires`; a run checks both around the
+    // decorators. What the decorators pass the body is not modeled.
     let source = r#"
 def same(f: own Callable[def(n: int64) -> int64]) -> Callable[def(n: int64) -> int64]:
     return f
@@ -768,15 +770,14 @@ def main():
             "6 overflow unsupported",
             "9 requires unsupported",
             "15 requires unsupported",
-            "22 assert unsupported",
-            "24 assert unsupported",
+            "25 requires failed",
         ],
     ) else {
         return;
     };
     assert!(!report.is_proved());
-    // The first assertion is false when the program runs, and the call
-    // with -5 breaks the `requires`.
+    // `negate` breaks the `ensures` of `below` when the program runs, and
+    // the call with -5 breaks the `requires` of `above`.
     assert!(crate::run_source(source).is_err());
 }
 
@@ -901,4 +902,54 @@ def main():
     print("ok")
 "#,
     );
+}
+
+#[test]
+fn a_decorated_method_keeps_its_contract_and_its_status_names_the_parts() {
+    let source = r#"
+type Read = Callable[def(self: Gauge, n: int64) -> int64]
+
+def same(f: own Read) -> Read:
+    return f
+
+class Gauge:
+    level: int64
+
+    @same
+    def read(self, n: int64) -> int64:
+        requires 0 <= n and n < 10
+        ensures result >= 0
+        return n
+
+def main():
+    g = Gauge(level=1)
+    r = g.read(3)
+    assert r >= 0
+    print(r)
+"#;
+    let Some(report) = assert_open(source, &["11 requires unsupported"]) else {
+        return;
+    };
+    let statuses: Vec<String> = report
+        .function_reports
+        .iter()
+        .map(|function| format!("{} {}", function.name, function.status.name()))
+        .collect();
+    assert!(
+        statuses.contains(&"Gauge.read trusted".to_string()),
+        "{statuses:?}"
+    );
+    assert!(
+        statuses.contains(&"Gauge.read (body) proved".to_string()),
+        "{statuses:?}"
+    );
+    assert!(
+        statuses.contains(&"main proved".to_string()),
+        "{statuses:?}"
+    );
+    assert!(
+        statuses.contains(&"Gauge.read (decorators) failed".to_string()),
+        "{statuses:?}"
+    );
+    crate::run_source(source).expect("the program runs");
 }
