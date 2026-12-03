@@ -169,7 +169,8 @@ fn racing(scoped: &str, alone: &str) -> String {
     .replace(
         "  case \"$line\" in\n",
         &format!(
-            "  case \"$line\" in\n    *push*) scope=1 ;;\n    *\":timeout {QUICK_TIMEOUT_MS})\"*) quick=1 ;;\n"
+            "  case \"$line\" in\n    *push*) scope=1 ;;\n    *\":rlimit {})\"*) quick=1 ;;\n",
+            QUICK_TIMEOUT_MS * smt::RLIMIT_PER_MS
         ),
     )
 }

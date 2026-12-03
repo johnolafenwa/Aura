@@ -249,11 +249,15 @@ line of totals. Its options are:
   run fail on those outcomes too. A package run otherwise fails only when a
   check failed. A run on one file fails unless every check is proved.
 - `--report` prints each function's status (proved, runtime-checked,
-  trusted, or failed) and the share of functions that are proved.
-- `--format json` prints the report as JSON: one entry for each check with
-  its kind, function, line, column, and status (`proved`, `failed`,
-  `unknown`, or `unsupported`), followed by the diagnostics in the same form
-  as `aura check --format json`.
+  trusted, or failed), the id of each open check with a fix category, and
+  the share of functions that are proved.
+- `--explain <id>` prints one check: its counterexample, the branches a
+  failing run takes, and what most likely fixes it.
+- `--format json` prints the report as JSON (schema version 2): one entry
+  for each check with its stable id, kind, function, line, column, status
+  (`proved`, `failed`, `unknown`, or `unsupported`), typed counterexample,
+  path and fix, followed by the diagnostics in the same form as
+  `aura check --format json`.
 
 Seven diagnostic codes belong to the verifier. `AU5101` means a check can
 fail, or the verifier is missing a fact it needs. `AU5102` means the solver

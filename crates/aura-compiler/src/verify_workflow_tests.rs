@@ -53,6 +53,8 @@ fn report_of(statuses: &[Status]) -> Report {
                 span: Span::new(1, 1),
                 message: "assertion".to_string(),
                 status: status.clone(),
+                fix: Fix::None,
+                id: String::new(),
             })
             .collect(),
         ..Report::default()
@@ -62,6 +64,7 @@ fn report_of(statuses: &[Status]) -> Report {
 fn failed() -> Status {
     Status::Failed {
         counterexample: Vec::new(),
+        path: Vec::new(),
     }
 }
 
@@ -204,7 +207,7 @@ fn generator_argument_copy_is_reported_as_the_function_it_copies() {
         .find(|obligation| obligation.status != Status::Proved)
         .expect("the open check");
     assert!(open.span.column < crate::diag::GENERATED_COLUMN_STRIDE);
-    let Status::Failed { counterexample } = &open.status else {
+    let Status::Failed { counterexample, .. } = &open.status else {
         panic!("the sum fails: {open:#?}");
     };
     assert!(
