@@ -4657,6 +4657,7 @@ fn handle_verify_command(args: Vec<String>) {
     };
     let mut deny = aura_compiler::verify::Deny::default();
     let mut per_function = false;
+    let mut explain: Option<String> = None;
     let mut rest = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -4693,6 +4694,10 @@ fn handle_verify_command(args: Vec<String>) {
                 per_function = true;
                 index += 1;
             }
+            "--explain" => {
+                explain = Some(value());
+                index += 2;
+            }
             "--no-cache" => {
                 options.cache_dir = None;
                 index += 1;
@@ -4727,6 +4732,20 @@ fn handle_verify_command(args: Vec<String>) {
     };
     if !single {
         let package = verify_package(&rest, &options);
+        if let Some(id) = &explain {
+            let found = package.files.iter().find_map(|file| {
+                let report = file.result.as_ref().ok()?;
+                let obligation = report.obligations.iter().find(|ob| &ob.id == id)?;
+                Some((
+                    normalized_test_display_path(&file.path),
+                    &file.source,
+                    report,
+                    obligation,
+                ))
+            });
+            explain_or_exit(diagnostic_format, id, found);
+            return;
+        }
         write_package_verification(diagnostic_format, &package, per_function);
         if !package.passes(deny) {
             process::exit(1);
@@ -4749,6 +4768,15 @@ fn handle_verify_command(args: Vec<String>) {
             process::exit(1);
         }
     };
+    if let Some(id) = &explain {
+        let found = report
+            .obligations
+            .iter()
+            .find(|obligation| &obligation.id == id)
+            .map(|obligation| (input.path.clone(), &input.source, &report, obligation));
+        explain_or_exit(diagnostic_format, id, found);
+        return;
+    }
     match diagnostic_format {
         DiagnosticFormat::Human => {
             for diagnostic in &report.diagnostics() {
@@ -4864,6 +4892,24 @@ fn function_status_table(report: &aura_compiler::verify::Report) -> String {
         table.push_str(line.trim_end());
         table.push('\n');
     }
+    let open: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|obligation| obligation.status != aura_compiler::verify::Status::Proved)
+        .collect();
+    if !open.is_empty() {
+        table.push_str("open checks (`aura verify --explain <id>` tells more):\n");
+        for obligation in open {
+            table.push_str(&format!(
+                "  {}  line {}  {} in `{}`: {}\n",
+                obligation.id,
+                obligation.span.line,
+                obligation.kind.name(),
+                obligation.function,
+                obligation.fix.category()
+            ));
+        }
+    }
     table.push_str(&format!(
         "proved share: {}\n",
         proved_share(
@@ -4872,6 +4918,106 @@ fn function_status_table(report: &aura_compiler::verify::Report) -> String {
         )
     ));
     table
+}
+
+/// `aura verify --explain <id>`: prints what is known of one check, or
+/// exits 2 when no check has the id.
+fn explain_or_exit(
+    format: DiagnosticFormat,
+    id: &str,
+    found: Option<(
+        String,
+        &String,
+        &aura_compiler::verify::Report,
+        &aura_compiler::verify::ObligationReport,
+    )>,
+) {
+    let Some((path, source, report, obligation)) = found else {
+        eprintln!("aura verify: no check has the id `{id}`; `aura verify --report` lists the ids of open checks");
+        process::exit(2);
+    };
+    match format {
+        DiagnosticFormat::Json => {
+            let index = report
+                .obligations
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, obligation))
+                .unwrap_or_default();
+            let entry = verify_report_json(&path, report)["obligations"][index].clone();
+            let output = serde_json::json!({
+                "schema_version": VERIFY_SCHEMA_VERSION,
+                "path": path,
+                "obligation": entry,
+            });
+            write_stdout(&format!("{output}\n"));
+        }
+        DiagnosticFormat::Human => write_stdout(&explain_obligation(&path, source, obligation)),
+    }
+}
+
+/// The human explanation of one check: where it is, what the verifier
+/// showed, the inputs and branches of a failing run, and what to try.
+fn explain_obligation(
+    path: &str,
+    source: &str,
+    obligation: &aura_compiler::verify::ObligationReport,
+) -> String {
+    use aura_compiler::verify::Status;
+    let line_text = |line: usize| {
+        source
+            .lines()
+            .nth(line.wrapping_sub(1))
+            .unwrap_or("")
+            .trim()
+    };
+    let mut text = format!(
+        "{}: {} in `{}` at {path}:{}:{}\n  {}\n  {}\n",
+        obligation.id,
+        obligation.kind.name(),
+        obligation.function,
+        obligation.span.line,
+        obligation.span.column,
+        line_text(obligation.span.line),
+        obligation.message
+    );
+    match &obligation.status {
+        Status::Proved => text.push_str("status: proved\n"),
+        Status::Unknown => {
+            text.push_str("status: undecided: the solver gave up within the limit\n")
+        }
+        Status::Unsupported(reason) => text.push_str(&format!("status: not modeled: {reason}\n")),
+        Status::Failed {
+            counterexample,
+            path: steps,
+        } => {
+            text.push_str("status: failed\n");
+            if !counterexample.is_empty() {
+                text.push_str("counterexample:\n");
+                for (name, value) in counterexample {
+                    text.push_str(&format!("  {name} = {value}\n"));
+                }
+            }
+            if !steps.is_empty() {
+                text.push_str("path to the failure:\n");
+                for step in steps {
+                    text.push_str(&format!(
+                        "  line {}: {}  {}\n",
+                        step.line,
+                        if step.taken { "true " } else { "false" },
+                        line_text(step.line)
+                    ));
+                }
+            }
+        }
+    }
+    if obligation.fix != aura_compiler::verify::Fix::None {
+        text.push_str(&format!(
+            "fix ({}): {}\n",
+            obligation.fix.category(),
+            obligation.fix.hint()
+        ));
+    }
+    text
 }
 
 /// `3 of 4 functions proved (75%)`.
@@ -4921,6 +5067,34 @@ fn status_counts_json(counts: [usize; 4]) -> JsonValue {
     JsonValue::Object(object)
 }
 
+/// The version of the JSON that `aura verify --format json` writes. 2 adds
+/// stable obligation ids, typed counterexample values, the path a failing
+/// run takes and a fix category (ADR-0222).
+const VERIFY_SCHEMA_VERSION: u32 = 2;
+
+/// One input of a counterexample as JSON: its name, the value as the
+/// report prints it, and the value typed as JSON where it is a number or a
+/// truth value.
+fn counterexample_value_json(name: &str, text: &str) -> JsonValue {
+    let (kind, value) = if let Ok(number) = text.parse::<i64>() {
+        ("int", JsonValue::from(number))
+    } else if text.parse::<i128>().is_ok() {
+        ("int", JsonValue::String(text.to_string()))
+    } else if let Ok(truth) = text.parse::<bool>() {
+        ("bool", JsonValue::Bool(truth))
+    } else if let Some(number) = text
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .and_then(serde_json::Number::from_f64)
+    {
+        ("float", JsonValue::Number(number))
+    } else {
+        ("other", JsonValue::String(text.to_string()))
+    };
+    serde_json::json!({"name": name, "type": kind, "value": value, "text": text})
+}
+
 /// One file's report as JSON.
 fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> JsonValue {
     let obligations = report
@@ -4935,11 +5109,11 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
                     JsonValue::String(report.disputed_by(index).unwrap_or_default().to_string()),
                 ),
                 aura_compiler::verify::Status::Proved => ("proved", JsonValue::Null),
-                aura_compiler::verify::Status::Failed { counterexample } => (
+                aura_compiler::verify::Status::Failed { counterexample, .. } => (
                     "failed",
                     serde_json::json!(counterexample
                         .iter()
-                        .map(|(name, value)| serde_json::json!({"name": name, "value": value}))
+                        .map(|(name, value)| counterexample_value_json(name, value))
                         .collect::<Vec<_>>()),
                 ),
                 aura_compiler::verify::Status::Unsupported(reason)
@@ -4952,7 +5126,28 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
                     ("unsupported", JsonValue::String(reason.clone()))
                 }
             };
+            let path = match &obligation.status {
+                aura_compiler::verify::Status::Failed { path, .. } => path
+                    .iter()
+                    .map(|step| serde_json::json!({"line": step.line, "taken": step.taken}))
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            };
+            let fix = match &obligation.fix {
+                aura_compiler::verify::Fix::None => JsonValue::Null,
+                fix => {
+                    let mut entry = serde_json::json!({
+                        "category": fix.category(),
+                        "hint": fix.hint(),
+                    });
+                    if let aura_compiler::verify::Fix::StrengthenCalleeEnsures(callee) = fix {
+                        entry["callee"] = JsonValue::String(callee.clone());
+                    }
+                    entry
+                }
+            };
             serde_json::json!({
+                "id": obligation.id,
                 "kind": obligation.kind.name(),
                 "function": obligation.function,
                 "line": obligation.span.line,
@@ -4960,6 +5155,8 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
                 "message": obligation.message,
                 "status": status,
                 "detail": detail,
+                "path": path,
+                "fix": fix,
             })
         })
         .collect::<Vec<_>>();
@@ -4975,7 +5172,7 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
         })
         .collect::<Vec<_>>();
     serde_json::json!({
-        "schema_version": 1,
+        "schema_version": VERIFY_SCHEMA_VERSION,
         "solver": report.solver,
         "functions": report.functions,
         "cached": report.cached,
@@ -5092,7 +5289,7 @@ fn write_package_verification(
                     let mut entry = match &file.result {
                         Ok(report) => verify_report_json(&path, report),
                         Err(error) => serde_json::json!({
-                            "schema_version": 1,
+                            "schema_version": VERIFY_SCHEMA_VERSION,
                             "error": error.structured(&path),
                         }),
                     };
@@ -5101,7 +5298,7 @@ fn write_package_verification(
                 })
                 .collect::<Vec<_>>();
             let output = serde_json::json!({
-                "schema_version": 1,
+                "schema_version": VERIFY_SCHEMA_VERSION,
                 "files": files,
                 "totals": verify_totals_json(&totals),
             });

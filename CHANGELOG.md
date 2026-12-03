@@ -51,6 +51,17 @@ in this file.
   call with the wrong shapes fails with `AU4009`, and `aura verify` proves
   shapes at each call. `AU2161` and `AU2162` mark misplaced shapes and bad
   axes.
+- `aura verify --format json` writes schema version 2: each check has a
+  stable `id`, the `path` of branches a failing run takes, and a `fix`
+  category; counterexample values are typed.
+- `aura verify --explain <id>` prints one check with its counterexample,
+  path and fix. `--report` lists the ids of open checks.
+- Z3 limits are now counted in resource units (`:rlimit`) with fixed seeds,
+  so a check near the limit gets the same answer on fast and slow machines.
+  A few bit-vector queries still end on the wall clock, now twice the limit.
+- A decorated function keeps its `requires` and `ensures`: callers are
+  verified against them, and a run checks them around the decorators, so a
+  decorator that breaks the `ensures` now stops the run with `AU4009`.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 
