@@ -919,6 +919,15 @@ fn runtime_dynamic_host_abi_matches_builtin_signatures() {
 }
 
 #[test]
+fn coverage_probe_metadata_is_separate_from_the_native_inventory() {
+    let name = crate::mir_coverage::HOST_ENTRY.0;
+    let metadata = host_builtin_metadata(name).expect("the interpreter can resolve the probe");
+    assert_eq!(metadata.return_type, Type::Unit);
+    assert!(!super::build_host_builtin_metadata().contains_key(name));
+    assert!(crate::native_runtime::host_builtin_symbol(name).is_none());
+}
+
+#[test]
 fn every_host_builtin_has_its_own_native_entry_symbol() {
     let metadata = super::build_host_builtin_metadata();
     let table = crate::native_runtime::HOST_BUILTIN_SYMBOLS;

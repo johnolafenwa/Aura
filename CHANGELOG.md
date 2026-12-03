@@ -9,6 +9,8 @@ in this file.
 
 - Added `aura bench` for native release benchmarks, with adaptive sampling,
   JSON output, and named baselines with a regression threshold.
+- `aura test --coverage` reports line and branch hits by file. It writes an
+  HTML report and can also export an LCOV tracefile.
 - Added the `csv` module for reading and writing UTF-8 CSV. File readers
   stream records, with optional header-based dictionaries and typed errors.
 

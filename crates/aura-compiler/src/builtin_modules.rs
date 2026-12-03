@@ -3763,6 +3763,9 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
 }
 
 pub(crate) fn host_builtin_metadata(name: &str) -> Option<&'static HostBuiltinMetadata> {
+    if let Some(metadata) = crate::mir_coverage::host_metadata(name) {
+        return Some(metadata);
+    }
     static METADATA: OnceLock<BTreeMap<String, HostBuiltinMetadata>> = OnceLock::new();
     METADATA.get_or_init(build_host_builtin_metadata).get(name)
 }
