@@ -1465,6 +1465,16 @@ fn discover_test_cases(
                     "test registration cases must be function values".to_string(),
                 ));
             };
+            // The runner calls each case by name in a fresh run, so a case
+            // cannot carry a closure's captured values.
+            if case.closure_environment.is_some() {
+                return Err(discovery_reason(
+                    base_name,
+                    format!(
+                        "test case `{label}` captures values; register a named function or a capture-free lambda"
+                    ),
+                ));
+            }
             if !is_parameterless_none_callable(&case.signature) {
                 return Err(discovery_reason(
                     base_name,
@@ -4691,6 +4701,14 @@ fn handle_verify_command(args: Vec<String>) {
                 options.cross_solver = Some(value());
                 index += 2;
             }
+            "--engine" => {
+                options.engine =
+                    aura_compiler::verify::EngineMode::parse(&value()).unwrap_or_else(|| {
+                        eprintln!("aura verify --engine accepts `on`, `off`, or `check`");
+                        process::exit(2);
+                    });
+                index += 2;
+            }
             _ => {
                 rest.push(args[index].clone());
                 index += 1;
@@ -4956,6 +4974,7 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
         "solver": report.solver,
         "functions": report.functions,
         "cached": report.cached,
+        "engine_proved": report.engine_proved,
         "proved": report.proved(),
         "failed": report.failed(),
         "not_modeled": report.not_modeled(),
@@ -5092,6 +5111,7 @@ fn verify_totals_json(totals: &aura_compiler::verify::Totals) -> JsonValue {
         "errors": totals.errors,
         "functions": totals.functions,
         "cached": totals.cached,
+        "engine_proved": totals.engine_proved,
         "checks": totals.checks,
         "proved": totals.proved,
         "failed": totals.failed,
@@ -6545,7 +6565,7 @@ fn usage_text() -> &'static str {
        or: aura fmt [--check] [path ...]\n\
        or: aura doc [--out <dir>] [--json] [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [path ...]\n\
-       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--report] [--cross-check] [--cross-solver <path>] [--no-cache] [--format human|json] [path ...]\n\
+       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--report] [--cross-check] [--cross-solver <path>] [--engine on|off|check] [--no-cache] [--format human|json] [path ...]\n\
        or: aura deps update [--offline] [package]\n\
        or: aura upgrade\n\
        or: aura help\n\

@@ -11698,16 +11698,8 @@ type Unary = def(int32) -> int32
         indirect_args.iter().any(|args| args.is_empty()),
         "an omitted dynamic argument must remain omitted for target-owned default binding"
     );
-    let dynamic_capture = instructions
-        .iter()
-        .find_map(|instruction| match instruction {
-            Instruction::Assign {
-                target,
-                value: Rvalue::Use(Operand::Place(place)),
-            } if place == "dynamic" => Some(target.as_str()),
-            _ => None,
-        })
-        .expect("the runtime-selected local should be captured at a sequence point");
+    // A local `def` that its arguments never name is called in place, so a
+    // closure's shared environment is not retained for each call.
     assert!(
         instructions.iter().any(|instruction| {
             matches!(
@@ -11718,12 +11710,12 @@ type Unary = def(int32) -> int32
                         args, ..
                     },
                     ..
-                } if place == dynamic_capture
+                } if place == "dynamic"
                     && args.len() == 1
                     && args[0].writeback_place.is_none()
             )
         }),
-        "the captured runtime-selected local must become the indirect callee"
+        "the runtime-selected local must be the indirect callee"
     );
 }
 

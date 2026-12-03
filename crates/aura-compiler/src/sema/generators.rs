@@ -157,6 +157,7 @@ pub(super) fn expand(module: &mut Module, context: &mut ModuleContext) -> Result
         target: TypeRef::callable(false, ReceiverKind::Value, signature, first_span),
         span: first_span,
         contracts: Vec::new(),
+        refinement: None,
     }));
     module.items.extend(bodies);
     Ok(params)
@@ -263,6 +264,7 @@ fn rewrite(function: &mut FunctionDecl) -> Result<FunctionDecl> {
                     .collect(),
             ),
             params: Vec::new(),
+            return_type: None,
             body: crate::ast::ClosureBody::Expression(Box::new(call_body)),
         },
         span,

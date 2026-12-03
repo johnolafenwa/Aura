@@ -31442,6 +31442,64 @@ fn a_confined_list_of_the_tag_element_type_takes_only_the_tag_name() {
 }
 
 #[test]
+fn a_confined_tuple_through_a_cell_takes_its_tag_as_the_general_path_does() {
+    let text = "(str, str)";
+    // Element types equal to the tag's, with no name, another name, and the
+    // tag's name, and a tuple shared between threads, whose element types
+    // differ from the tag's, or that has one element too many: each ends as
+    // the general path leaves it.
+    let cases: [(&[&str], Option<&str>, bool); 7] = [
+        (&["str", "str"], None, false),
+        (&["str", "str"], Some("Other"), false),
+        (&["str", "str"], Some("(str, str)"), false),
+        (&["str", "str"], None, true),
+        (&["Unknown", "str"], None, false),
+        (&["str", "Unknown"], Some("Other"), false),
+        (&["str", "str", "str"], None, false),
+    ];
+    for (types, first, shared) in cases {
+        let start = || {
+            let boxed = boxed_value(Value::Tuple(TupleValue {
+                element_types: types.iter().map(|name| Type::named(*name)).collect(),
+                elements: types.iter().map(|_| Value::String("part".into())).collect(),
+            }));
+            if let Some(first) = first {
+                super::aura_direct_tag_value_type(boxed, first.as_ptr(), first.len());
+            }
+            if shared {
+                unsafe { super::share_direct_value(boxed) };
+            }
+            boxed
+        };
+        let (celled, general) = (start(), start());
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        super::aura_direct_tag_value_type_cell(celled, &cell, text.as_ptr(), text.len());
+        super::aura_direct_tag_value_type(general, text.as_ptr(), text.len());
+        assert_eq!(
+            unsafe { super::explicit_runtime_type_name(celled) }.as_deref(),
+            Some(text)
+        );
+        assert_eq!(
+            unsafe { super::explicit_runtime_type_name(general) }.as_deref(),
+            Some(text)
+        );
+        let element_types_of = |boxed: *mut OpaqueValue| match unsafe { value_ref(boxed) } {
+            Value::Tuple(tuple) => tuple.element_types,
+            other => panic!("expected a tuple, found {other:?}"),
+        };
+        assert_eq!(element_types_of(celled), element_types_of(general));
+        assert_eq!(unsafe { value_ref(celled) }, unsafe { value_ref(general) });
+        assert_eq!(
+            unsafe { &*celled }.shape_tag.load(Ordering::Relaxed),
+            cell.load(Ordering::Relaxed).cast()
+        );
+        for boxed in [celled, general] {
+            unsafe { release_value(boxed) };
+        }
+    }
+}
+
+#[test]
 fn a_confined_value_through_a_cell_takes_a_name_only_tag_as_the_general_path_does() {
     let text = "Queue";
     let tag = super::interned_runtime_type_tag(text.as_bytes());

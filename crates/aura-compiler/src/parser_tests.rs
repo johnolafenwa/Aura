@@ -377,13 +377,13 @@ fn p63_lambda_rejects_non_contextual_parameter_syntax_with_teaching_diagnostics(
         .expect_err("lambda parameter types come from context");
     assert_eq!(
         typed.message,
-        "lambda parameter types are inferred from context; write `lambda value: expression` without a parameter type"
+        "write typed lambda parameters in parentheses: `lambda (value: int64): expression`"
     );
     let typed_generic = parse_expression("lambda value: Lookup[int32]: value")
         .expect_err("generic lambda parameter types come from context");
     assert_eq!(
         typed_generic.message,
-        "lambda parameter types are inferred from context; write `lambda value: expression` without a parameter type"
+        "write typed lambda parameters in parentheses: `lambda (value: int64): expression`"
     );
     for source in [
         "lambda value: (int32): value",
@@ -393,7 +393,7 @@ fn p63_lambda_rejects_non_contextual_parameter_syntax_with_teaching_diagnostics(
             .expect_err("grouped and tuple lambda parameter types come from context");
         assert_eq!(
             error.message,
-            "lambda parameter types are inferred from context; write `lambda value: expression` without a parameter type"
+            "write typed lambda parameters in parentheses: `lambda (value: int64): expression`"
         );
     }
     let slice_body_with_extra_colon =
@@ -405,13 +405,8 @@ fn p63_lambda_rejects_non_contextual_parameter_syntax_with_teaching_diagnostics(
             .expect_err("a literal body is not a type annotation");
     assert_eq!(literal_body_with_extra_colon.message, "expected Newline");
 
-    let statement_body =
-        parse("def main():\n    transform = lambda value:\n        return value\n")
-            .expect_err("lambda bodies must be one expression");
-    assert_eq!(
-        statement_body.message,
-        "lambda body must be a single expression after `:`; use a named `def` for multi-statement logic"
-    );
+    parse("def main():\n    transform = lambda value:\n        return value\n")
+        .expect("a lambda takes an indented body when its colon ends the line");
 
     let duplicate = parse_expression("lambda value, value: value")
         .expect_err("lambda parameter names must be unique");
@@ -6114,6 +6109,7 @@ fn local_function_signatures_and_statement_bodies_are_preserved() {
         captures: Some(captures),
         params,
         body: crate::ast::ClosureBody::Function { name, statements },
+        ..
     } = &binding.value.kind
     else {
         panic!("closure body")
@@ -6232,4 +6228,59 @@ fn member_assignment_records_the_written_field_position() {
         };
         assert_eq!(assignment.member_span, expected, "{source}");
     }
+}
+
+#[test]
+fn typed_lambdas_write_parameter_types_and_an_optional_result() {
+    let lambda = parse_expression(
+        "lambda [own scale] (value: int64, *, out: mut list[int64]) -> int64: value * scale",
+    )
+    .expect("a typed lambda should parse");
+    let ExprKind::Lambda {
+        captures: Some(captures),
+        params,
+        return_type: Some(return_type),
+        body: crate::ast::ClosureBody::Expression(_),
+    } = lambda.kind
+    else {
+        panic!("expected a typed expression lambda");
+    };
+    assert_eq!(captures.len(), 1);
+    assert_eq!(params.len(), 2);
+    assert!(params.iter().all(|param| param.ty.is_some()));
+    assert!(params[1].keyword_only);
+    assert_eq!(params[1].mode, ParamMode::BorrowMut);
+    assert!(return_type
+        .named_parts()
+        .is_some_and(|(name, _)| name == "int64"));
+
+    let untyped_result = parse_expression("lambda (): 1").expect("an empty typed list parses");
+    assert!(matches!(
+        untyped_result.kind,
+        ExprKind::Lambda { return_type: None, ref params, .. } if params.is_empty()
+    ));
+
+    let module = crate::parse_source(
+        "def main():\n    f = lambda (value: int64) -> int64:\n        doubled = value * 2\n        return doubled\n    print(f(2))\n",
+    )
+    .expect("a lambda with an indented body should parse");
+    let crate::ast::Item::Function(main) = &module.items[0] else {
+        panic!("expected main");
+    };
+    let crate::ast::Stmt::Assign(assign) = &main.body[0] else {
+        panic!("expected the lambda binding");
+    };
+    assert!(matches!(
+        &assign.value.kind,
+        ExprKind::Lambda { body: crate::ast::ClosureBody::Function { statements, .. }, .. }
+            if statements.len() == 2
+    ));
+    assert_eq!(main.body.len(), 2);
+
+    let missing =
+        crate::parse_source("def main():\n    f = lambda (value: int64) -> int64:\n    print(1)\n")
+            .expect_err("an indented body is required after a line-ending colon");
+    assert!(missing.message.contains("indented lambda body"));
+    let eof = parse_expression("lambda value:").expect_err("a body is required");
+    assert!(eof.message.contains("lambda body"));
 }

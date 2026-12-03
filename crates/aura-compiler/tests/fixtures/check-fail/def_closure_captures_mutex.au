@@ -1,0 +1,4 @@
+import sync
+
+def make(lock: own sync.Mutex[list[def() -> int64]]) -> def() -> int64:
+    return lambda: 1 if lock is None else 2

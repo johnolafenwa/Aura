@@ -7,6 +7,16 @@ in this file.
 
 ## Unreleased
 
+- A `def(...) -> R` value can hold a closure that only reads its captures:
+  pass it as an argument, store it in a field, list or dictionary, return it,
+  or merge it in a conditional. Copies share one environment counted by
+  reference. A closure that changes or consumes a capture still needs
+  `Callable[mut ...]` or `Callable[own ...]`, and a closure stored as `def`
+  cannot capture a `Queue`, `Task`, `sync` value, trait object or owned
+  callable, so these values cannot form reference cycles.
+- Lambdas can write their parameter types and result in parentheses,
+  `lambda (value: int64) -> str: ...`, and take an indented statement body
+  when the colon ends the line.
 - Every function now has a proof status: proved, runtime-checked, trusted, or
   failed. `aura verify` prints the counts after each summary, and
   `aura verify --report` prints each function's status and the proved share.
@@ -19,6 +29,26 @@ in this file.
   contract, a run that reaches it stops, and `aura verify` reports `AU5150`.
 - New diagnostics: `AU2150` (invalid proof status marker) and `AU5150`
   (`todo` stub).
+- `aura verify` has a built-in proof engine (the new `aura-proof` crate):
+  linear integer arithmetic, equalities and array reads after writes are
+  proved inside the compiler, in milliseconds and with the same answer on
+  every machine, before the solver is asked. On the repository's fixtures
+  it proves 88% of the checks Z3 proves with no solver call. It only
+  proves: other checks, and every counterexample, still come from the
+  solver. `--engine off` turns it off, and `--engine check` asks the
+  solver about every check it proves and reports a disagreement as
+  `AU5123`. The JSON report counts `engine_proved`.
+- Refinement types: `T where condition` on a parameter, a result, a class
+  field or a type alias (`type Percent = int64 where 0 <= self and self <=
+  100`). Each refinement is a `requires`, `ensures` or class `invariant`,
+  checked at run time and proved by `aura verify` like one. `AU2160` marks
+  a refinement where no contract can carry it.
+- Tensor shape types: `Tensor[float32, (B, T, C)]` on a parameter or a
+  result states the tensor's shape as a contract. An axis is a size, a
+  name (a parameter, or a size named where it first appears) or `_`. A
+  call with the wrong shapes fails with `AU4009`, and `aura verify` proves
+  shapes at each call. `AU2161` and `AU2162` mark misplaced shapes and bad
+  axes.
 - Added the `tz` module for named IANA time zones (`tz.get`, `tz.local`, `tz.utc`, `tz.available`, `tz.TimeZone`, `tz.ZonedDateTime`, `tz.Disambiguation`, `tz.Error`) with explicit DST gap/fold disambiguation, `%Z` formatting and parsing, RFC 9557 strings, system zoneinfo lookup with bundled pure-Rust fallback, and zero binary size overhead for programs that do not import `tz`.
 - Extended the `fs` module with `fs.truncate`, `fs.metadata`, `fs.symlink_metadata`, `fs.permissions`, `fs.set_permissions`, `fs.create_dir_all`, `fs.remove_dir`, `fs.remove_dir_all`, `fs.copy_file`, `fs.copy_dir`, `fs.walk`, `fs.mmap_read` / `fs.Mmap`, `fs.mmap_write` / `fs.MmapMut`, and `fs.watch` / `fs.Watcher`.
 - `image`: added pure Rust decoding for GIF (including composited animated GIF

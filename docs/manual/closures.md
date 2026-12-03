@@ -1,6 +1,6 @@
 # Closures
 
-A closure is a callable value that can capture its surroundings. Write a lambda for an expression body or declare a local function for a statement body. Lambda parameter types come from context. A zero-parameter lambda may infer its result type from its body. A lambda without a capture list captures by value. An explicit capture list names outer locals and requests shared, mutable, or owned access to each one, and it must be exhaustive.
+A closure is a callable value that can capture its surroundings. Write a lambda for an expression body or an indented body, or declare a local function. Lambda parameter types come from context or are written in parentheses. A zero-parameter lambda may infer its result type from its body. A closure that only reads what it owns can be stored in any `def(...) -> R` slot: a parameter, field, collection element, return value or union member. A lambda without a capture list captures by value. An explicit capture list names outer locals and requests shared, mutable, or owned access to each one, and it must be exhaustive.
 
 ```aura
 def main():
@@ -63,8 +63,19 @@ The closure productions are:
 ```ebnf
 lambda-expression
     = "lambda", [ lambda-capture-list ],
-      [ lambda-parameter,
-      { ",", lambda-parameter } ], ":", expression ;
+      ( typed-lambda-signature | untyped-lambda-parameters ),
+      ":", lambda-body ;
+
+untyped-lambda-parameters
+    = [ lambda-parameter, { ",", lambda-parameter } ] ;
+
+typed-lambda-signature
+    = "(", [ parameter, { ",", parameter } ], ")",
+      [ "->", type ] ;
+
+lambda-body
+    = expression
+    | NEWLINE, INDENT, statement, { statement }, DEDENT ;
 
 lambda-capture-list
     = "[", lambda-capture,
@@ -78,11 +89,12 @@ lambda-parameter
 ```
 
 - A lambda is the lowest-precedence expression form.
-- The body is exactly one expression. The colon does not introduce an indented suite.
-- Parameter lists do not accept types, defaults, or a trailing comma. A capture list may end with a trailing comma.
+- Without parentheses the parameters take their types from context. In parentheses every parameter is written `name: T`, `name: mut T` or `name: own T`, as in a `def`, and an optional `-> R` gives the result.
+- The body is one expression on the same line, or an indented block when the colon ends the line. An indented body needs a written result type and returns with `return`.
+- Parameter lists do not accept defaults. An unparenthesized list does not accept a trailing comma. A capture list may end with a trailing comma.
 - Zero parameters use `lambda: expression`.
 - A lambda may appear anywhere an expression is accepted, subject to the contextual typing rule below.
-- There is no arrow spelling, statement body, `async` form, or nested `def`.
+- There is no `async` form. A lambda cannot return a view.
 
 `lambda` is a contextual expression introducer. The lexer produces an identifier token for it, but at the start of an expression the spelling always begins a lambda. Member and named-argument positions may use the same identifier spelling.
 
@@ -118,21 +130,59 @@ combine: def(left: int64, *, right: int64) -> int64 = lambda left, *, right: lef
 print(combine(10, right=3))
 ```
 
-The compiler does not guess parameter types from operations in the body. Generic lambdas and lambda parameter type annotations are not available.
+The compiler does not guess parameter types from operations in the body. Generic lambdas are not available.
+
+### Written Parameter Types
+
+A lambda can spell its signature in parentheses. Then it needs no expected type, and an indented body can hold statements:
+
+```aura
+def main():
+    double = lambda (value: int64) -> int64: value * 2
+    label = lambda (value: int64) -> str:
+        if value < 0:
+            return "negative"
+        return "non-negative"
+    print(double(21))
+    print(label(-3))
+```
+
+Where the context also gives a type, the written signature must match it. A written parameter that differs reports `AU2002`, and so does a written result type or a parameter count that differs. Where the expected type names a type parameter that is not yet known, such as a generic callback, the written types are used to infer it. An indented body without a written result type reports `AU2002`.
 
 ### Capture-Free And Capturing Closures
 
 A capture-free lambda uses the ordinary function-value representation and is Copy and Transfer. It may appear anywhere an ordinary function value can appear, including arguments, fields, collections, and returns.
 
-A capturing closure carries environment and call-kind metadata that a written `def(...) -> R` storage type does not describe. A capturing closure may be:
+A capturing closure may be held in a local, called directly, passed to a callback site, moved into a task start, or stored in a `Callable[...]` type. A Shared closure can also become a `def(...) -> R` value.
 
-- held in an immutable local that is inferred or contextually typed
-- called directly
-- passed directly to a compiler-known repeatable callback site, such as the list algorithms and `control.retry`. These sites also borrow a packed Shared value with the same contract.
-- moved into a qualifying task start
-- stored in an owned callable storage type
+### Closures In `def` Values
 
-It cannot pass through a thin `def` parameter, field, element, or annotated result. Those boundaries report `AU2002`. Write the destination as a `Callable[...]` type to store a capturing closure there.
+A closure converts to a `def(...) -> R` value wherever one is stored: an argument, a field, a collection element, a return value, a union member, a conditional arm, or a `mut` local of a `def` type. The parameters and result must match the `def` type exactly. The closure must meet these rules:
+
+- It only reads its captures. A closure that changes a capture reports `AU2002` and belongs in `Callable[mut def(...) -> R]`. A closure that consumes a capture reports `AU2002` and belongs in `Callable[own def(...) -> R]`.
+- It owns its captures. A loan capture from an explicit list reports `AU3010`.
+- Every capture is Transfer, so the value can cross a task boundary like any other `def`. A capture that is not reports `AU3008`.
+- No capture holds a shared mutable handle: `Queue`, `Task`, any `sync` type, a trait object, an owned `Callable[...]` value, or a value of an unresolved type parameter, directly or inside a field, tuple, union or enum payload. Such a capture reports `AU3008`.
+
+```aura
+def adder(amount: int64) -> def(int64) -> int64:
+    return lambda value: value + amount
+
+class Button:
+    label: str
+    on_click: def() -> str
+
+def main():
+    add_five = adder(5)
+    print(add_five(1))
+    name = "save"
+    button = Button(label="Save", on_click=lambda: name + " clicked")
+    print(button.on_click())
+```
+
+A `def` value is Copy. Copies share one read-only environment, counted by reference and freed when the last copy is dropped. Because the environment never changes after creation, and because no capture can hold a handle that could later point back at it, a `def` value cannot take part in a reference cycle. There is no collector.
+
+An immutable local keeps the closure's own type even under a `def` annotation, so calls through it stay direct.
 
 ### Owned Callable Storage
 
@@ -258,7 +308,7 @@ How a packed value is called depends on its kind:
 
 ### Merging Closures In Branches
 
-A conditional or `match` expression merges capturing closures only when the destination has an explicit common `Callable` contract, from an annotation, parameter, or return type. Each reached branch packs its own value, and untaken lambda expressions acquire no captures. Without such a contract, different capturing closures cannot merge. Call the closure inside each branch instead, or return capture-free lambdas or named functions that share one structural `def(...) -> R` type.
+A conditional or `match` expression merges capturing closures when the destination has an explicit common `def` or `Callable` contract, from an annotation, parameter, or return type. Each reached branch packs its own value, and untaken lambda expressions acquire no captures. Without such a contract, different capturing closures cannot merge. Call the closure inside each branch instead, or return capture-free lambdas or named functions that share one structural `def(...) -> R` type.
 
 ### What A Lambda Captures
 
@@ -282,7 +332,7 @@ Evaluating a lambda constructs its callable value immediately. An ordinary lambd
 
 A call evaluates the arguments under the closure's contextual structural function signature, then evaluates the body. A closure whose body only reads its captures borrows its environment for the call and can be called repeatedly. A body that consumes a non-Copy capture consumes the closure on its first call, and the move checker rejects any later call or use.
 
-Capture-free lambdas dispatch as ordinary function values. Capturing closures carry an owned environment and are non-Copy, even when every capture is Copy. They are also not clone-safe. A clone-producing generic specialization that would duplicate the environment reports `AU3007`. Use a named function or a capture-free lambda when a callable must be copied or cloned.
+Capture-free lambdas dispatch as ordinary function values. A capturing closure in a local carries an owned environment and is non-Copy, even when every capture is Copy. It is also not clone-safe. A clone-producing generic specialization that would duplicate the environment reports `AU3007`. Convert a Shared closure to a `def(...) -> R` value when it must be copied: copies share the environment by reference count.
 
 ## Ownership And Evaluation Order
 
@@ -335,14 +385,14 @@ The ordinary storage boundary still applies. A capturing closure cannot be the r
 
 | Code | Cause |
 | --- | --- |
-| `AU1101` | Malformed lambda parameter or body syntax. |
-| `AU2002` | Missing or mismatched parameter context, parameter capability, or result type. A capturing closure at a thin `def` storage boundary. A consuming closure where a repeatable callback is required. |
+| `AU1101` | Malformed lambda parameter or body syntax, an untyped parameter inside parentheses, or a view result. |
+| `AU2002` | Missing or mismatched parameter context, parameter capability, or result type. A written signature that differs from the expected type. An indented body without a result type. A Mutable or Consuming closure stored as `def`. A consuming closure where a repeatable callback is required. |
 | `AU2015` | A packed value whose contract is not admitted. A call kind that would strengthen. |
 | `AU3001` | Use after a non-Copy value moved into a closure. Use after a consuming closure or consuming callable call. |
 | `AU3002` | Overlapping capture loans and source accesses. |
 | `AU3003` | Capability escalation, mutation of a shared-view capture, or a Mutable call through an immutable place. |
 | `AU3007` | Duplicating a packed callable. |
-| `AU3008` | A captured value is not Transfer, so the environment cannot cross a task boundary or become `TaskCallable`. |
+| `AU3008` | A captured value is not Transfer, or holds a shared mutable handle, so the environment cannot cross a task boundary or become `TaskCallable` or `def`. |
 | `AU3010` | A loan closure escaping into storage, a loan capture packed into owned callable storage, or a callable boundary that erases metadata. |
 
 The shared-capability diagnostic recommends cloning to an owned local or taking owned input. Move diagnostics name the closure creation or the consuming call as the ownership origin.
@@ -478,7 +528,7 @@ a named function passed as one is proved to fit the contract.
 
 ### Language Limits
 
-- Lambdas have one expression and obtain their parameter types from context. A local `def` has a written signature and a statement body.
+- A lambda obtains its parameter types from context unless it writes them in parentheses. A local `def` has a written signature and a statement body.
 - Both forms exclude parameter defaults, generics, implicit reference capture, trait objects, use as an FFI callback, asynchronous syntax, returned loan closures, and lifetime-bearing structural callable types.
 - Owned callable storage holds owned captures only. Loan captures stay in local loan closures.
 - A stored callable may return a view of one explicit parameter, but never of a captured receiver.
@@ -486,12 +536,13 @@ a named function passed as one is proved to fit the contract.
 
 ### Thin `def` Types And Callback Sites
 
-Arbitrary structural `def` parameters, stored `def` fields, collection elements, and annotated returns carry only capture-free code pointers in the current compiler. Compiler-known callback sites preserve repeatable closure metadata. They also borrow packed Shared values whose contract is ABI-equal and positionally callable. `control.retry` and the list callbacks reject consuming and Mutable callbacks. Task start accepts a qualifying closure by move for one call.
+A `def` value holds a capture-free function or a Shared closure with owned, Transfer captures. Mutable and Consuming closures need `Callable[...]` storage. Compiler-known callback sites preserve repeatable closure metadata. They also borrow packed Shared values whose contract is ABI-equal and positionally callable. `control.retry` and the list callbacks reject consuming and Mutable callbacks. Task start accepts a qualifying closure by move for one call.
 
-Conditional and `match` expressions cannot merge capturing closures from several branches unless the destination has an explicit common `Callable` contract. In that case each reached branch packs its own value, as described in [Merging Closures In Branches](#merging-closures-in-branches). This is an explicit closure-union boundary, not an implementation-defined coercion.
+Conditional and `match` expressions cannot merge capturing closures from several branches unless the destination has an explicit common `def` or `Callable` contract. In that case each reached branch packs its own value, as described in [Merging Closures In Branches](#merging-closures-in-branches). This is an explicit closure-union boundary, not an implementation-defined coercion.
 
 ### Representation
 
+- A wider environment block counts references atomically, so `def` copies on several workers share it safely.
 - A packed value uses the closure's existing environment as its storage, so packing allocates no second environment on either backend.
 - On the direct backend, every concrete union is one inline tagged value. A runtime-object member rides along as an owned handle word.
 - On the direct backend, a callable value is four words: a descriptor that names its shape, meaning the lowered function and its captures, plus three environment words.
@@ -511,6 +562,8 @@ The capture, callability, ownership, and Transfer rules are language-defined. Th
 Implemented:
 
 - expression closures and by-value capture
+- typed lambda parameters and indented lambda bodies
+- Shared closures stored as `def` values
 - explicit shared, mutable, and owned capture lists
 - mutable-repeatable closure calls
 - loan cleanup
@@ -518,4 +571,4 @@ Implemented:
 
 [Functions](/manual/functions) governs capture-free function values. The task-boundary Transfer rules govern closures that cross into tasks.
 
-Design record: ADR-0037, `architecture_docs/decisions/0037-expression-closures-and-value-capture.md`, for expression closures and by-value capture. ADR-0038 for explicit capture lists, mutable-repeatable calls, and loan cleanup. ADR-0039 for comprehensions. ADR-0033 for task-boundary Transfer. All are Accepted.
+Design record: ADR-0037, `architecture_docs/decisions/0037-expression-closures-and-value-capture.md`, for expression closures and by-value capture. ADR-0038 for explicit capture lists, mutable-repeatable calls, and loan cleanup. ADR-0039 for comprehensions. ADR-0200 for closures in `def` values and ADR-0201 for typed and indented lambdas. ADR-0033 for task-boundary Transfer. All are Accepted.

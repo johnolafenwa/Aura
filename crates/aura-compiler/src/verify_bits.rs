@@ -11,6 +11,31 @@ use aura_core::integer_bits::BitMethod;
 pub(super) struct BitTerms(BTreeMap<(u32, String), String>);
 
 impl BitTerms {
+    /// The bit vector of `width` bits that the integer `value` stands for.
+    pub(super) fn word(&self, width: u32, value: &str) -> String {
+        self.0
+            .get(&(width, value.to_string()))
+            .cloned()
+            .unwrap_or_else(|| format!("((_ int_to_bv {width}) {value})"))
+    }
+
+    /// Whether a bit vector is known for the integer `value`.
+    pub(super) fn known(&self, width: u32, value: &str) -> bool {
+        self.0.contains_key(&(width, value.to_string()))
+    }
+
+    /// Notes that the integer `value` is the bit vector `bits` read back.
+    pub(super) fn record(&mut self, width: u32, value: &str, bits: &str) {
+        self.0.insert((width, value.to_string()), bits.to_string());
+    }
+
+    /// Notes for `name` the bit vector known for the integer `value`.
+    pub(super) fn alias(&mut self, width: u32, name: &str, value: &str) {
+        if let Some(bits) = self.0.get(&(width, value.to_string())).cloned() {
+            self.0.insert((width, name.to_string()), bits);
+        }
+    }
+
     pub(super) fn evaluate(
         &mut self,
         method: BitMethod,
@@ -55,11 +80,7 @@ impl BitTerms {
                 format!("(concat {})", bytes.join(" "))
             }
         };
-        let source = self
-            .0
-            .get(&(width, value.to_string()))
-            .cloned()
-            .unwrap_or_else(|| format!("((_ int_to_bv {width}) {value})"));
+        let source = self.word(width, value);
         let distance = count
             .map(|count| format!(" (distance ((_ int_to_bv {width}) {count}))"))
             .unwrap_or_default();

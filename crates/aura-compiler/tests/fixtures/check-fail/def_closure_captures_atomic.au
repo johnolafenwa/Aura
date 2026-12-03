@@ -1,0 +1,4 @@
+import sync
+
+def make(counter: own sync.AtomicInt) -> def() -> int64:
+    return lambda: 1 if counter is None else 2

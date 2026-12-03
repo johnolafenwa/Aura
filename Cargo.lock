@@ -47,6 +47,7 @@ name = "aura-compiler"
 version = "0.18.0"
 dependencies = [
  "aura-core",
+ "aura-proof",
  "aura-runtime",
  "corosensei",
  "getrandom 0.2.17",
@@ -72,6 +73,10 @@ dependencies = [
 
 [[package]]
 name = "aura-mem"
+version = "0.18.0"
+
+[[package]]
+name = "aura-proof"
 version = "0.18.0"
 
 [[package]]
