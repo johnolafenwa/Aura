@@ -30,3 +30,10 @@ in the edited pages, and the eight binary-size Python tests pass locally.
 Benchmark functions live in dedicated source files. Selecting another
 native entry in a module with `main` would require a backend change. Manual
 timing regions and per-iteration setup are outside the CLI contract.
+
+## Fixture Isolation, 3 December 2026
+
+Parallel benchmark tests selected the same temporary directory on a macOS
+runner after reading the same clock tick. The fixture now includes a per-process
+sequence in each directory name. A regression test creates two live directories
+with the same timestamp.
