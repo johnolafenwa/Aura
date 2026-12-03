@@ -227,7 +227,7 @@ source files or package lockfiles.
 The server advertises whole-document formatting. It sends the buffer to the
 compiler service with the `format` method. The response is
 `{"formatted": text}`, or `{"formatted": null, "error": message}` when the
-source does not parse. The server replaces the whole document with the
-formatted text. It returns no edits when the text is unchanged, the source
-has a syntax error, or the request is cancelled or stale. The rules are those
-of `aura fmt`.
+source does not parse or formatter settings are invalid. The server replaces
+the whole document with the formatted text. It returns no edits when the text
+is unchanged, formatting fails, or the request is cancelled or stale.
+The compiler reads the document's package `[fmt]` settings, as `aura fmt` does.

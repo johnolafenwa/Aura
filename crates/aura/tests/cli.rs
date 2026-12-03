@@ -18775,3 +18775,6 @@ def main() -> None:
         );
     }
 }
+
+#[path = "cli/doc_html_fmt.rs"]
+mod doc_html_fmt;

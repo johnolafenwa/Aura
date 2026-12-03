@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
-use aura_compiler::format::{format_source, FormatError};
+use aura_compiler::format::{format_source_with_settings, FormatError, FormatSettings};
 use aura_compiler::{
     analyze_path_source, check_path, check_path_with_source, complete_path_source,
     emit_host_native_debug_objects_with_metadata, emit_host_native_objects_with_metadata,
@@ -23,6 +23,7 @@ use aura_compiler::{
 use serde_json::Value as JsonValue;
 
 mod check_all_targets;
+mod doc_html;
 
 struct Input {
     path: String,
@@ -773,7 +774,11 @@ fn handle_fmt_command(args: Vec<String>) {
                 eprintln!("failed to read standard input: {error}");
                 process::exit(1);
             });
-        let formatted = format_or_exit("<stdin>", &source);
+        let formatted = format_or_exit(
+            "<stdin>",
+            &source,
+            FormatSettings::for_directory(Path::new(".")),
+        );
         if check_only {
             if formatted != source {
                 eprintln!("would format `<stdin>`");
@@ -797,7 +802,11 @@ fn handle_fmt_command(args: Vec<String>) {
             eprintln!("failed to read `{}`: {error}", path.display());
             process::exit(1);
         });
-        let formatted = format_or_exit(&path.display().to_string(), &source);
+        let formatted = format_or_exit(
+            &path.display().to_string(),
+            &source,
+            FormatSettings::for_path(&path),
+        );
         if source != formatted {
             changed.push(path.clone());
             if !check_only {
@@ -820,6 +829,7 @@ fn handle_fmt_command(args: Vec<String>) {
 fn handle_doc_command(args: Vec<String>) {
     let mut json = false;
     let mut out_dir = None;
+    let mut html_dir = None;
     let mut inputs = Vec::new();
     let mut args = args.into_iter();
     while let Some(argument) = args.next() {
@@ -831,6 +841,12 @@ fn handle_doc_command(args: Vec<String>) {
                 process::exit(2);
             };
             out_dir = Some(PathBuf::from(dir));
+        } else if argument == "--html" {
+            let Some(dir) = args.next().filter(|dir| !dir.starts_with('-')) else {
+                eprintln!("aura doc --html requires a directory");
+                process::exit(2);
+            };
+            html_dir = Some(PathBuf::from(dir));
         } else if argument.starts_with('-') {
             eprintln!("unknown aura doc option `{argument}`");
             process::exit(2);
@@ -838,11 +854,26 @@ fn handle_doc_command(args: Vec<String>) {
             inputs.push(PathBuf::from(argument));
         }
     }
+    if html_dir.is_some() && (json || out_dir.is_some()) {
+        eprintln!("aura doc --html cannot be combined with --json or --out");
+        process::exit(2);
+    }
     if inputs.is_empty() {
         inputs.push(PathBuf::from("."));
     }
+    let mut names = std::collections::BTreeSet::new();
     let mut pages: Vec<(String, String)> = Vec::new();
+    let mut html_modules = Vec::new();
     for input in &inputs {
+        let package_sources = input.join("src");
+        let input = if html_dir.is_some()
+            && input.join("Aura.toml").is_file()
+            && package_sources.is_dir()
+        {
+            &package_sources
+        } else {
+            input
+        };
         let paths =
             collect_aura_source_paths(std::slice::from_ref(input)).unwrap_or_else(|error| {
                 eprintln!("{error}");
@@ -856,11 +887,19 @@ fn handle_doc_command(args: Vec<String>) {
                 emit_diagnostic(DiagnosticFormat::Human, &display, &source, &error);
                 process::exit(1);
             });
-            if pages.iter().any(|(existing, _)| *existing == name) {
+            if !names.insert(name.clone()) {
                 eprintln!("aura doc found two modules named `{name}`; document them separately");
                 process::exit(1);
             }
             let module = aura_compiler::analysis::api_module_from_program(&name, &program);
+            if html_dir.is_some() {
+                let source = fs::read_to_string(&path).unwrap_or_else(|error| {
+                    eprintln!("failed to read `{}`: {error}", path.display());
+                    process::exit(1);
+                });
+                html_modules.push(doc_html::Module::new(module, &program, source));
+                continue;
+            }
             let page = if json {
                 serde_json::to_string(&module).expect("API documentation serializes") + "\n"
             } else {
@@ -868,6 +907,20 @@ fn handle_doc_command(args: Vec<String>) {
             };
             pages.push((name, page));
         }
+    }
+    if let Some(directory) = html_dir {
+        doc_html::write_site(&directory, &mut html_modules).unwrap_or_else(|error| {
+            eprintln!(
+                "failed to write the API site in `{}`: {error}",
+                directory.display()
+            );
+            process::exit(1);
+        });
+        write_stdout(&format!(
+            "wrote {}\n",
+            directory.join("index.html").display()
+        ));
+        return;
     }
     let Some(out_dir) = out_dir else {
         let separator = if json { "" } else { "\n" };
@@ -910,8 +963,12 @@ fn doc_module_name(input: &Path, path: &Path) -> String {
         .join(".")
 }
 
-fn format_or_exit(label: &str, source: &str) -> String {
-    match format_source(source) {
+fn format_or_exit(
+    label: &str,
+    source: &str,
+    settings: Result<FormatSettings, Diagnostic>,
+) -> String {
+    match format_with_settings(source, settings) {
         Ok(formatted) => formatted,
         Err(FormatError::Syntax(error)) => {
             eprintln!("{}", error.render_with_source(label, source));
@@ -922,6 +979,15 @@ fn format_or_exit(label: &str, source: &str) -> String {
             process::exit(1);
         }
     }
+}
+
+/// Syntax and settings errors share the formatter's existing diagnostic path.
+fn format_with_settings(
+    source: &str,
+    settings: Result<FormatSettings, Diagnostic>,
+) -> Result<String, FormatError> {
+    let settings = settings.map_err(FormatError::Syntax)?;
+    format_source_with_settings(source, &settings)
 }
 
 fn collect_aura_source_paths(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
@@ -2072,17 +2138,25 @@ fn lsp_method_result(
         "signature-help" | "references" | "prepare-rename" | "rename" => {
             editor_request(method, path, source, request)
         }
-        "format" => Ok(match format_source(source) {
-            Ok(formatted) => serde_json::json!({ "formatted": formatted }),
-            Err(FormatError::Syntax(error)) => serde_json::json!({
-                "formatted": JsonValue::Null,
-                "error": error.render_with_source(path, source)
-            }),
-            Err(FormatError::Unstable(message)) => serde_json::json!({
-                "formatted": JsonValue::Null,
-                "error": message
-            }),
-        }),
+        "format" => {
+            let settings = if Path::new(path).is_absolute() {
+                FormatSettings::for_path(Path::new(path))
+            } else {
+                // The editor protocol passes non-file URIs for untitled buffers.
+                Ok(FormatSettings::default())
+            };
+            Ok(match format_with_settings(source, settings) {
+                Ok(formatted) => serde_json::json!({ "formatted": formatted }),
+                Err(FormatError::Syntax(error)) => serde_json::json!({
+                    "formatted": JsonValue::Null,
+                    "error": error.render_with_source(path, source)
+                }),
+                Err(FormatError::Unstable(message)) => serde_json::json!({
+                    "formatted": JsonValue::Null,
+                    "error": message
+                }),
+            })
+        }
         _ => Err(format!("unknown LSP compiler request method `{method}`")),
     }
 }
@@ -6461,7 +6535,9 @@ fn usage_text() -> &'static str {
        or: aura lsp\n\
        or: aura new <project-path>\n\
        or: aura fmt [--check] [path ...]\n\
+       or: aura fmt --stdin [--check]\n\
        or: aura doc [--out <dir>] [--json] [path ...]\n\
+       or: aura doc --html <dir> [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [--coverage [--coverage-lcov <path>] [--coverage-html <dir>]] [path ...]\n\
        or: aura bench [--cfg name[=value]] [-k <substring>] [--json] [--save <name>] [--compare <name>] [--fail-threshold <percent>] [path ...]\n\
        or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--must-verify <function>] [--cross-check] [--cross-solver <path>] [--no-cache] [--format human|json] [path ...]\n\

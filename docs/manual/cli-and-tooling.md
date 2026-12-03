@@ -44,6 +44,7 @@ aura check app.au
 | `aura fmt [--check] [paths...]` | Format Aura source files in place, or report files that would change. |
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
+| `aura doc --html DIR [paths...]` | [Write a static HTML API site](#html-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
 | `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
 | `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
@@ -472,7 +473,7 @@ aura fmt --check .
 aura fmt --stdin < src/main.au
 ```
 
-The formatter works on tokens. It applies these rules:
+The formatter works on tokens. It applies these rules by default.
 
 | Rule | Behavior |
 | --- | --- |
@@ -514,9 +515,59 @@ with one newline.
 
 The formatter accepts only source that parses. A syntax error is reported
 with its usual diagnostic, and the file is left unchanged. After formatting,
-the formatter lexes and parses its own output. The result must have the same
-tokens as the input, ignoring layout. If it does not, the command reports an
-internal formatter error and writes nothing.
+the formatter lexes and parses its own output. It checks that formatting
+preserves the input tokens except for optional trailing commas and the import
+ordering you select. If the check fails, the command reports an error and
+keeps the input.
+
+### Package Settings
+
+Add an optional `[fmt]` table to `Aura.toml` to set the package style.
+
+```toml
+[fmt]
+line_width = 72
+indent_width = 2
+quote_style = "single"
+trailing_commas = "preserve"
+sort_imports = false
+```
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `line_width` | Target column for bracketed reflow, from 20 to 240. | `88` |
+| `indent_width` | Spaces per indentation level, from 1 to 16. | `4` |
+| `quote_style` | `"preserve"`, `"single"`, or `"double"` for ordinary string literals. | `"preserve"` |
+| `trailing_commas` | `"multiline"` adds commas to expanded lists with multiple elements. `"preserve"` retains the source commas. `"never"` removes optional trailing commas. | `"multiline"` |
+| `sort_imports` | Sort adjacent single-line top-level imports by module path. Comments and blank lines divide groups. | `false` |
+
+`"never"` keeps a comma in a one-element parenthesized group and commas
+that carry comments.
+Raw strings, byte strings, f-strings, and triple-quoted strings keep their
+spelling. Leave import sorting off when module constants rely on import
+order for initialization.
+
+For each file, `aura fmt` and editor formatting use the nearest package
+manifest. `aura fmt --stdin` finds the package from the working directory.
+Invalid settings produce `AU2116`. Correct the manifest before retrying.
+
+## HTML API Docs
+
+Run `aura doc --html DIR` at a package root to document the modules under
+`src`.
+
+```bash
+aura doc --html api
+```
+
+Open `api/index.html` in a browser to search modules and public declarations.
+Module pages render docstrings and fenced code blocks. Signatures link to
+documented types, and source links jump to numbered lines. The output
+contains its stylesheet, search script, and source copies, so the site
+works offline. The source copies include private declarations.
+
+To document specific files or directories, pass their paths after the
+options. Use `--html` on its own as the output mode.
 
 ## Testing
 
