@@ -11,7 +11,7 @@ def check_zip_api(archive_path: str, out_dir: str) -> Result[None, zip.Error]:
     writer.close()
 
     mut reader = try zip.open(archive_path)
-    items = try reader.entries()
+    items = try reader.list()
     same_items = try reader.list()
     _ = items.len() + same_items.len()
     _ = try reader.read_entry("docs/hello.txt", max_bytes=1024)
@@ -31,7 +31,7 @@ def check_zip_api(archive_path: str, out_dir: str) -> Result[None, zip.Error]:
     reader.close()
 
     mem_reader = try zip.open_bytes(b"")
-    _ = try mem_reader.entries()
+    _ = try mem_reader.list()
     return Result.Ok(None)
 
 def check_tar_api(archive_path: str, gz_path: str, out_dir: str) -> Result[None, tar.Error]:
@@ -64,7 +64,7 @@ def check_tar_api(archive_path: str, gz_path: str, out_dir: str) -> Result[None,
     reader.close()
 
     mut gz_reader = try tar.open_gz(gz_path)
-    listed = try gz_reader.entries()
+    listed = try gz_reader.list()
     _ = listed.len()
     gz_reader.close()
 

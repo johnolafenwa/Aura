@@ -6,7 +6,7 @@ def check_zip() -> Result[None, zip.Error]:
     # Minimal valid empty ZIP archive (22-byte End of Central Directory record).
     empty_zip = b"PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     reader = try zip.open_bytes(empty_zip)
-    items = try reader.entries()
+    items = try reader.list()
     print(f"zip_empty={items.len()}")
     match reader.read_entry("missing.txt"):
         case Result.Ok(_):
@@ -30,7 +30,7 @@ def check_tar() -> Result[None, tar.Error]:
     zero_byte: list[uint8] = [0]
     empty_tar = zero_byte * 1024
     mut reader = try tar.open_bytes(empty_tar)
-    items = try reader.entries()
+    items = try reader.list()
     print(f"tar_empty={items.len()}")
 
     empty_tar_gz = gzip.compress(empty_tar)
