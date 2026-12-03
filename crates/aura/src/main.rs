@@ -1,6 +1,7 @@
 mod bench_command;
 mod build_options;
 mod freestanding_args;
+mod native_link_size;
 mod test_coverage;
 
 use std::fs;
@@ -3610,7 +3611,8 @@ fn native_cache_key_for_semantic_schema(
     let lowered = serde_json::to_vec(mir).ok()?;
     let runtime = native_runtime_identity_material(runtime_identity)?;
     let semantic_schema = semantic_schema_version.to_le_bytes();
-    let keep_symbols = [u8::from(native_keep_symbols())];
+    let retain_symbols = native_keep_symbols();
+    let keep_symbols = [u8::from(retain_symbols)];
     let target_cpu = aura_compiler::native_target_cpu_identity();
     let config = aura_compiler::current_build_config().cache_key_material();
     let mut material = Vec::with_capacity(lowered.len() + 256);
@@ -3629,6 +3631,11 @@ fn native_cache_key_for_semantic_schema(
     ] {
         material.extend_from_slice(part);
         material.push(0);
+    }
+    if aura_compiler::hosted_target().is_none()
+        && native_link_size::prune_macos_metadata(std::env::consts::OS, mir, retain_symbols)
+    {
+        material.extend_from_slice(b"macos-pruned-link-metadata\0");
     }
     material.extend_from_slice(&lowered);
     Some(aura_compiler::sha256_hex(&material))
@@ -5442,6 +5449,12 @@ fn link_direct_native_binary(
         }
     };
 
+    let prune_macos_metadata = !debug
+        && aura_compiler::hosted_target().is_none()
+        && native_link_size::prune_macos_metadata(std::env::consts::OS, mir, native_keep_symbols());
+    if prune_macos_metadata {
+        command.arg("-Wl,-dead_strip_dylibs");
+    }
     let result = command
         .output()
         .map_err(|error| format!("failed to run native linker for direct backend: {}", error));
@@ -5469,7 +5482,7 @@ fn link_direct_native_binary(
     remove_temp_objects();
     collected?;
     if !debug {
-        strip_user_binary(output_path)?;
+        strip_user_binary(output_path, prune_macos_metadata)?;
     }
     Ok(runtime_identity)
 }
@@ -5693,21 +5706,27 @@ fn collect_debug_symbols(output_path: &Path) -> std::result::Result<(), String> 
     Ok(())
 }
 
-fn user_binary_strip_command(path: &Path) -> Command {
+fn user_binary_strip_command(path: &Path, prune_macos_metadata: bool) -> Command {
     let mut command = Command::new("strip");
-    // Keep globals: package-authorized FFI may resolve process-global symbols.
-    command.args(["-S", "-x"]).arg(path);
+    if prune_macos_metadata {
+        // The dynamic linker needs undefined and dynamically referenced symbols.
+        command.args(["-u", "-r"]);
+    } else {
+        // Package-authorized FFI may resolve process-global symbols.
+        command.args(["-S", "-x"]);
+    }
+    command.arg(path);
     command
 }
 
-fn strip_user_binary(path: &Path) -> std::result::Result<(), String> {
+fn strip_user_binary(path: &Path, prune_macos_metadata: bool) -> std::result::Result<(), String> {
     if native_keep_symbols()
         || !matches!(std::env::consts::OS, "macos" | "linux")
         || aura_compiler::hosted_target().is_some()
     {
         return Ok(());
     }
-    let output = user_binary_strip_command(path)
+    let output = user_binary_strip_command(path, prune_macos_metadata)
         .output()
         .map_err(|error| format!("failed to strip user binary: {error}"))?;
     if !output.status.success() {
@@ -6672,12 +6691,66 @@ mod tests {
     }
 
     #[test]
+    fn macos_release_link_flags_discard_unused_dylibs() {
+        let mut mir = aura_compiler::lower_source_to_mir("def main() -> None:\n    pass\n")
+            .expect("plain Aura program");
+        assert!(super::native_link_size::prune_macos_metadata(
+            "macos", &mir, false
+        ));
+        assert!(!super::native_link_size::prune_macos_metadata(
+            "macos", &mir, true
+        ));
+        assert!(!super::native_link_size::prune_macos_metadata(
+            "linux", &mir, false
+        ));
+        mir.foreign_link.frameworks.push("Security".into());
+        assert!(!super::native_link_size::prune_macos_metadata(
+            "macos", &mir, false
+        ));
+    }
+
+    #[test]
+    fn macos_release_link_flags_keep_dylibs_for_extern_calls() {
+        let root = unique_temp_dir("macos-extern-call");
+        fs::write(
+            root.join("Aura.toml"),
+            "[package]\nname = \"ffi_call\"\nversion = \"0.1.0\"\nedition = \"2026\"\nallow_ffi = true\n",
+        )
+        .unwrap();
+        let source = root.join("src");
+        fs::create_dir(&source).unwrap();
+        let entry = source.join("main.au");
+        fs::write(
+            &entry,
+            "extern \"C\" def getpid() -> int32\n\ndef main() -> None:\n    print(getpid())\n",
+        )
+        .unwrap();
+        let mir = aura_compiler::lower_path_to_mir(&entry);
+        fs::remove_dir_all(root).unwrap();
+        let mir = mir.expect("authorized extern call");
+        assert!(mir.foreign_link.is_blank());
+        assert!(!super::native_link_size::prune_macos_metadata(
+            "macos", &mir, false
+        ));
+    }
+
+    #[test]
     fn user_binary_strip_command_keeps_global_symbols_for_ffi() {
-        let command = super::user_binary_strip_command(std::path::Path::new("program"));
+        let command = super::user_binary_strip_command(std::path::Path::new("program"), false);
         assert_eq!(command.get_program(), "strip");
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             vec!["-S", "-x", "program"]
+        );
+    }
+
+    #[test]
+    fn macos_release_strip_keeps_symbols_used_by_the_dynamic_linker() {
+        let command = super::user_binary_strip_command(std::path::Path::new("program"), true);
+        assert_eq!(command.get_program(), "strip");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            vec!["-u", "-r", "program"]
         );
     }
 

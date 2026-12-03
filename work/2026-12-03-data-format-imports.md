@@ -29,3 +29,8 @@ The same macOS runner image reproduced a 48-byte increase on the first
 import build. The codec crate now holds the XML type names, the TOML host
 constants, and the XML writer's typed collection allocations. XML lookups
 reuse canonical optional unions and read the existing path storage.
+
+The macOS linker also drops unused dynamic library load commands for release
+programs that have no foreign calls, assembly, or native linker settings.
+The strip step keeps undefined and dynamically referenced symbols for those
+programs. Foreign calls retain the existing linker and strip policy.

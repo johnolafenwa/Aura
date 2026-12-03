@@ -318,6 +318,11 @@ Linux, Aura runs `strip -S -x` on the user executable. This removes debug and
 local symbols but keeps globals for process-global FFI. A Windows build and a
 `--target` build have no strip step.
 
+On macOS, a release build with default symbol retention also discards unused
+dynamic library load commands when the program has an empty foreign link
+plan and uses neither foreign calls nor inline assembly. These executables
+use `strip -u -r` to retain undefined and dynamically referenced symbols.
+
 - On macOS and Linux the host C toolchain must supply `strip`. Missing or
   failing stripping is a build error.
 - Aura's embedded source metadata keeps typed call frames, task ancestry, and
