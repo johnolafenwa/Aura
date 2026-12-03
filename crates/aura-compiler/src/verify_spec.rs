@@ -832,7 +832,7 @@ impl Exec<'_> {
                         Ok(Val::Int(result, ty))
                     }
                     (UnaryOp::BitNot, Val::Int(term, ty)) if ty.modeled() => {
-                        Ok(Val::Int(super::integers::bitnot(&term, ty), ty))
+                        Ok(Val::Int(self.bitnot(&term, ty), ty))
                     }
                     _ => Err("this unary operator is not modeled in contracts yet".into()),
                 }
@@ -1841,6 +1841,9 @@ impl<'a> Exec<'a> {
         else {
             return None;
         };
+        if super::exec::is_todo(*kind, message.as_ref()) {
+            return None;
+        }
         let obligation = match kind {
             crate::mir::AssertKind::Assert => ObligationKind::Assert,
             crate::mir::AssertKind::Ensures => ObligationKind::Ensures,

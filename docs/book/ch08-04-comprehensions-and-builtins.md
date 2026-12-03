@@ -240,13 +240,15 @@ One more note on `sum`: it uses the same checked `+` as the rest of the
 language, so adding up `int64` values that overflow stops with `AU4002`
 instead of wrapping around to a negative number.
 
-`aura verify` knows part of what these one-liners return. A comprehension
-that maps has the length of its source, and one that filters is no longer.
-`min` and `max` of a non-empty list return one of its elements, no larger or
+`aura verify` knows most of what these one-liners return. A comprehension
+that maps has the length of its source, and each element is what its
+expression gives for that element of the source. One that filters is no
+longer, and holds only elements that passed the filter, in order. `min`
+and `max` of a non-empty list return one of its elements, no larger or
 smaller than any other. `sorted` keeps the elements, and puts a list of
-integers in order. It doesn't know the elements a comprehension builds or
-what `sum` adds up to, so a check that depends on those is reported as not
-modeled. When you want a proof about a total, write the loop with an
+integers in order. It doesn't know what `sum` adds up to, or what a
+comprehension with two `for` clauses builds, so a check that depends on
+those is reported as not modeled. When you want a proof about a total, write the loop with an
 `invariant`, as `highest` did in [the lists
 section](/book/ch08-01-lists#proving-list-code).
 
