@@ -44,7 +44,9 @@ aura check app.au
 | `aura fmt [--check] [paths...]` | Format Aura source files in place, or report files that would change. |
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
+| `aura doc --html DIR [paths...]` | [Write a static HTML API site](#html-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
+| `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
 | `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
 | `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--must-verify NAME] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
@@ -471,7 +473,7 @@ aura fmt --check .
 aura fmt --stdin < src/main.au
 ```
 
-The formatter works on tokens. It applies these rules:
+The formatter works on tokens. It applies these rules by default.
 
 | Rule | Behavior |
 | --- | --- |
@@ -513,9 +515,59 @@ with one newline.
 
 The formatter accepts only source that parses. A syntax error is reported
 with its usual diagnostic, and the file is left unchanged. After formatting,
-the formatter lexes and parses its own output. The result must have the same
-tokens as the input, ignoring layout. If it does not, the command reports an
-internal formatter error and writes nothing.
+the formatter lexes and parses its own output. It checks that formatting
+preserves the input tokens except for optional trailing commas and the import
+ordering you select. If the check fails, the command reports an error and
+keeps the input.
+
+### Package Settings
+
+Add an optional `[fmt]` table to `Aura.toml` to set the package style.
+
+```toml
+[fmt]
+line_width = 72
+indent_width = 2
+quote_style = "single"
+trailing_commas = "preserve"
+sort_imports = false
+```
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `line_width` | Target column for bracketed reflow, from 20 to 240. | `88` |
+| `indent_width` | Spaces per indentation level, from 1 to 16. | `4` |
+| `quote_style` | `"preserve"`, `"single"`, or `"double"` for ordinary string literals. | `"preserve"` |
+| `trailing_commas` | `"multiline"` adds commas to expanded lists with multiple elements. `"preserve"` retains the source commas. `"never"` removes optional trailing commas. | `"multiline"` |
+| `sort_imports` | Sort adjacent single-line top-level imports by module path. Comments and blank lines divide groups. | `false` |
+
+`"never"` keeps a comma in a one-element parenthesized group and commas
+that carry comments.
+Raw strings, byte strings, f-strings, and triple-quoted strings keep their
+spelling. Leave import sorting off when module constants rely on import
+order for initialization.
+
+For each file, `aura fmt` and editor formatting use the nearest package
+manifest. `aura fmt --stdin` finds the package from the working directory.
+Invalid settings produce `AU2116`. Correct the manifest before retrying.
+
+## HTML API Docs
+
+Run `aura doc --html DIR` at a package root to document the modules under
+`src`.
+
+```bash
+aura doc --html api
+```
+
+Open `api/index.html` in a browser to search modules and public declarations.
+Module pages render docstrings and fenced code blocks. Signatures link to
+documented types, and source links jump to numbered lines. The output
+contains its stylesheet, search script, and source copies, so the site
+works offline. The source copies include private declarations.
+
+To document specific files or directories, pass their paths after the
+options. Use `--html` on its own as the output mode.
 
 ## Testing
 
@@ -642,6 +694,40 @@ exits with status 1 and runs no test. In JSON mode a passing verification
 adds a `verification` object with the totals to the test document. A
 failing one prints the verification document in its place. See
 [Verifying a Package](/manual/verification#verifying-a-package).
+
+### Test Coverage
+
+Use coverage to see which lines and branch outcomes your tests execute.
+Run this command from the `examples/packages/test_coverage` package.
+
+```sh
+aura test --coverage --coverage-lcov coverage.info -k test_positive
+```
+
+Open `target/aura-coverage/index.html` to find the untested return in
+`src/subject.au`. Run the tests again without `-k` to execute both outcomes.
+
+| Option | Result |
+| --- | --- |
+| `--coverage` | Prints the number of covered and total lines and branches for each file. Writes a standalone HTML report. |
+| `--coverage-html dir` | Writes `index.html` in `dir`. Requires `--coverage`. |
+| `--coverage-lcov path` | Writes an LCOV tracefile with line and branch hit counts. Requires `--coverage`. |
+| `--format json` with `--coverage` | Adds `coverage.files` to the existing JSON document. Each file has `file`, `lines`, and `branches` fields. The last two fields contain `hit` and `total` counts. |
+
+Coverage includes the package's loaded source and test modules. A standalone
+file includes its loaded local modules. External packages and the standard
+library are excluded. A compound condition can have several outcomes on one
+line. The runner measures interpreted code. Native executables and
+compile-time evaluation are outside the report.
+
+Failed tests still produce a report. A timed-out test can contribute partial
+hits. Invalid coverage options raise `AU2112`. Check the option table and
+provide each path once. An unwritable report path raises `AU4041`. Choose a
+writable, distinct location for each report. If a source file becomes
+unreadable during coverage setup, `AU4042` names the file. Restore its read
+access and run the tests again.
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0181-test-coverage.md)
 
 ## Benchmarking
 

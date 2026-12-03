@@ -1,0 +1,7 @@
+"""Measure a square from the command line."""
+
+from shapes import Square, area
+
+
+def main():
+  print(area(Square(side=4)))

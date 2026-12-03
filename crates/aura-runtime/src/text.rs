@@ -90,7 +90,7 @@ impl Text {
     pub(crate) fn from_str_with(text: &str, ascii: bool) -> Self {
         if text.len() <= INLINE_CAPACITY {
             let mut bytes = [0; INLINE_CAPACITY];
-            bytes[..text.len()].copy_from_slice(text.as_bytes());
+            copy_short(text.as_bytes(), &mut bytes);
             Self(Repr::Inline {
                 ascii,
                 len: text.len() as u8,
@@ -132,7 +132,7 @@ impl Text {
     pub(crate) fn from_utf8(bytes: &[u8]) -> Option<Self> {
         if bytes.len() <= INLINE_CAPACITY {
             let mut copy = [0; INLINE_CAPACITY];
-            copy[..bytes.len()].copy_from_slice(bytes);
+            copy_short(bytes, &mut copy);
             if inline_bytes_are_ascii(&copy) {
                 return Some(Self(Repr::Inline {
                     ascii: true,
@@ -547,12 +547,38 @@ impl From<&str> for Text {
         // zero, so four overlapping words show whether any byte has its
         // top bit set, with no loop over a length.
         let mut bytes = [0; INLINE_CAPACITY];
-        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        copy_short(text.as_bytes(), &mut bytes);
         Self(Repr::Inline {
             ascii: inline_bytes_are_ascii(&bytes),
             len: text.len() as u8,
             bytes,
         })
+    }
+}
+
+/// Copies `bytes`, at most [`INLINE_CAPACITY`] of them, to the start of
+/// `into`, as `into[..bytes.len()].copy_from_slice(bytes)` would, with two
+/// overlapping copies of a fixed width (16, 8, 4 or 2 bytes, or the one
+/// byte) instead of a call for a copy of any length: a short text is
+/// copied in a few moves.
+#[inline(always)]
+fn copy_short(bytes: &[u8], into: &mut [u8; INLINE_CAPACITY]) {
+    let len = bytes.len();
+    assert!(len <= INLINE_CAPACITY);
+    if len >= 16 {
+        into[..16].copy_from_slice(&bytes[..16]);
+        into[len - 16..len].copy_from_slice(&bytes[len - 16..]);
+    } else if len >= 8 {
+        into[..8].copy_from_slice(&bytes[..8]);
+        into[len - 8..len].copy_from_slice(&bytes[len - 8..]);
+    } else if len >= 4 {
+        into[..4].copy_from_slice(&bytes[..4]);
+        into[len - 4..len].copy_from_slice(&bytes[len - 4..]);
+    } else if len >= 2 {
+        into[..2].copy_from_slice(&bytes[..2]);
+        into[len - 2..len].copy_from_slice(&bytes[len - 2..]);
+    } else if let [byte] = bytes {
+        into[0] = *byte;
     }
 }
 

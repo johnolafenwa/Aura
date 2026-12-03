@@ -3634,6 +3634,7 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "math" => Some(math_namespace()),
         "mem" => Some(mem_namespace()),
         "bytes" => Some(bytes_namespace()),
+        "csv" => Some(function_only_namespace("csv", Vec::new())),
         "gzip" => Some(gzip_namespace()),
         "image" => Some(image_namespace()),
         "regex" => Some(regex_namespace()),
@@ -3762,6 +3763,9 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
 }
 
 pub(crate) fn host_builtin_metadata(name: &str) -> Option<&'static HostBuiltinMetadata> {
+    if let Some(metadata) = crate::mir_coverage::host_metadata(name) {
+        return Some(metadata);
+    }
     static METADATA: OnceLock<BTreeMap<String, HostBuiltinMetadata>> = OnceLock::new();
     METADATA.get_or_init(build_host_builtin_metadata).get(name)
 }
@@ -3803,6 +3807,7 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "math"
             | "mem"
             | "bytes"
+            | "csv"
             | "gzip"
             | "image"
             | "http"
@@ -3849,6 +3854,7 @@ pub(crate) fn builtin_registry_for_imports(
         "math",
         "mem",
         "bytes",
+        "csv",
         "gzip",
         "image",
         "regex",

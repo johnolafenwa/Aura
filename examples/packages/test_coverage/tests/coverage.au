@@ -1,0 +1,10 @@
+import subject
+
+
+def test_positive():
+    print("test output")
+    assert subject.display(1) == "positive <value>"
+
+
+def test_zero():
+    assert subject.display(0) == "non-positive & value"

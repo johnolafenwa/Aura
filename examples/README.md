@@ -75,6 +75,12 @@ reports timing per invocation.
 | `set_algebra.au` | Set union, intersection, difference, and symmetric difference with `\|`, `&`, `-`, `^` and the named methods, the subset, superset, and disjoint tests, and `update` | `either: ada, grace, linus, margaret`, `both: grace`, `backend only: ada, linus`, `one team: ada, linus, margaret`, `either: ada, grace, linus, margaret`, `false`, `true`, `true`, `5` |
 | `set_basics.au` | `set[T]` literals, shared-borrow iteration, deduplication, and the set method surface | `3`, `true`, `false`, `true`, `true`, `9`, `true`, `true`, `1` |
 
+### `csv/`
+
+| File | Shows | Prints |
+| --- | --- | --- |
+| `contacts.au` | Writes a header and a quoted field to `contacts.csv`, then streams rows as dictionaries | `Zoë: Called on Monday, will reply`, `next week` |
+
 ### `classes/`
 
 | File | Shows | Prints |
@@ -264,6 +270,7 @@ package authorization.
 | --- | --- | --- |
 | `local_path_dependencies/app/` | `Aura.toml`, `src/`, a sibling path dependency, and a package-local helper module | `12` |
 | `workspace/app/` | A workspace-root `Aura.toml`, member packages, and a sibling path dependency resolved through the member package manifest | `8` |
+| `test_coverage/` | A test suite that covers both outcomes of a function in an imported package module | `2 passed; 0 failed` and file coverage totals |
 | `ffi_getpid/` | Selects the Windows `_getpid` or Unix `getpid` C function | `true` on both backends |
 | `sqlite_notes/` | A binding of the system SQLite library: `[ffi] libraries`, `cstr` text, `mut Handle \| None` out-parameters, a row callback, and opaque handles with `drop` functions | three row ids, two notes, a row report, an SQLite error message, and `0` bytes still allocated |
 | `raylib/` | A binding of the raylib graphics library, generated from raylib's API description: structs by value, `cstr` text, `mut` struct and scalar parameters, and constants. Three programs use it: a brick game with keyboard and mouse input, a 3D scene with a camera and a model, and a picture written to a PNG with no window | `picture.au` prints the size of its image and two colors |
@@ -274,6 +281,7 @@ Run commands:
   `cargo run -p aura -- run examples/packages/local_path_dependencies/app/src/main.au`
 - `workspace/app/`:
   `cargo run -p aura -- run examples/packages/workspace/app/src/main.au`
+- `test_coverage/`: Run `aura test --coverage` from the example package root.
 - `ffi_getpid/` through both backends:
   - `cargo run -p aura -- run --backend mir examples/packages/ffi_getpid/src/main.au`
   - `cargo run -p aura -- run --backend direct examples/packages/ffi_getpid/src/main.au`

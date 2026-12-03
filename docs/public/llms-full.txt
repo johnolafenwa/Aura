@@ -1813,6 +1813,8 @@ maintained surface by area and states how it may change.
   `wait_all`, and scheduler-aware waits.
 - [Sync Module](/manual/sync) covers mutexes, atomic counters and flags, and shared maps.
 - [I/O Module](/manual/io): standard input and output, and `io.Error`.
+- [CSV Module](/manual/csv): record parsing and writing, streaming files,
+  and dictionary rows from a header.
 - [Filesystem Module](/manual/filesystem): one-shot helpers, `fs.File`, line
   and chunk reads, scoped file cleanup, and byte and text limits.
 - [Network Module](/manual/network): TCP, UDP, HTTP, WebSocket, Unix sockets,
@@ -2493,6 +2495,11 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `path.file_name` | `file_name(path: str) -> str \| None` |
 | `path.extension` | `extension(path: str) -> str \| None` |
 | `path.is_absolute` | `is_absolute(path: str) -> bool` |
+| `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
+| `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
+| `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
+| `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
+| `csv.Reader` | `read_row`, `read_header`, and `read_dict`. See [CSV Module](/manual/csv). |
 | `json.parse` | `parse(text: str) -> Result[json.Value, json.Error]` |
 | `json.dumps` | `dumps(value: json.Value, indent: int64 \| None = None) -> str` |
 | `json.is_null` | `is_null(value: json.Value) -> bool` |
@@ -3936,7 +3943,9 @@ aura check app.au
 | `aura fmt [--check] [paths...]` | Format Aura source files in place, or report files that would change. |
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
+| `aura doc --html DIR [paths...]` | [Write a static HTML API site](#html-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
+| `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
 | `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
 | `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--must-verify NAME] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
@@ -4363,7 +4372,7 @@ aura fmt --check .
 aura fmt --stdin < src/main.au
 ```
 
-The formatter works on tokens. It applies these rules:
+The formatter works on tokens. It applies these rules by default.
 
 | Rule | Behavior |
 | --- | --- |
@@ -4404,9 +4413,59 @@ with one newline.
 
 The formatter accepts only source that parses. A syntax error is reported
 with its usual diagnostic, and the file is left unchanged. After formatting,
-the formatter lexes and parses its own output. The result must have the same
-tokens as the input, ignoring layout. If it does not, the command reports an
-internal formatter error and writes nothing.
+the formatter lexes and parses its own output. It checks that formatting
+preserves the input tokens except for optional trailing commas and the import
+ordering you select. If the check fails, the command reports an error and
+keeps the input.
+
+### Package Settings
+
+Add an optional `[fmt]` table to `Aura.toml` to set the package style.
+
+```toml
+[fmt]
+line_width = 72
+indent_width = 2
+quote_style = "single"
+trailing_commas = "preserve"
+sort_imports = false
+```
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `line_width` | Target column for bracketed reflow, from 20 to 240. | `88` |
+| `indent_width` | Spaces per indentation level, from 1 to 16. | `4` |
+| `quote_style` | `"preserve"`, `"single"`, or `"double"` for ordinary string literals. | `"preserve"` |
+| `trailing_commas` | `"multiline"` adds commas to expanded lists with multiple elements. `"preserve"` retains the source commas. `"never"` removes optional trailing commas. | `"multiline"` |
+| `sort_imports` | Sort adjacent single-line top-level imports by module path. Comments and blank lines divide groups. | `false` |
+
+`"never"` keeps a comma in a one-element parenthesized group and commas
+that carry comments.
+Raw strings, byte strings, f-strings, and triple-quoted strings keep their
+spelling. Leave import sorting off when module constants rely on import
+order for initialization.
+
+For each file, `aura fmt` and editor formatting use the nearest package
+manifest. `aura fmt --stdin` finds the package from the working directory.
+Invalid settings produce `AU2116`. Correct the manifest before retrying.
+
+## HTML API Docs
+
+Run `aura doc --html DIR` at a package root to document the modules under
+`src`.
+
+```bash
+aura doc --html api
+```
+
+Open `api/index.html` in a browser to search modules and public declarations.
+Module pages render docstrings and fenced code blocks. Signatures link to
+documented types, and source links jump to numbered lines. The output
+contains its stylesheet, search script, and source copies, so the site
+works offline. The source copies include private declarations.
+
+To document specific files or directories, pass their paths after the
+options. Use `--html` on its own as the output mode.
 
 ## Testing
 
@@ -4533,6 +4592,40 @@ exits with status 1 and runs no test. In JSON mode a passing verification
 adds a `verification` object with the totals to the test document. A
 failing one prints the verification document in its place. See
 [Verifying a Package](/manual/verification#verifying-a-package).
+
+### Test Coverage
+
+Use coverage to see which lines and branch outcomes your tests execute.
+Run this command from the `examples/packages/test_coverage` package.
+
+```sh
+aura test --coverage --coverage-lcov coverage.info -k test_positive
+```
+
+Open `target/aura-coverage/index.html` to find the untested return in
+`src/subject.au`. Run the tests again without `-k` to execute both outcomes.
+
+| Option | Result |
+| --- | --- |
+| `--coverage` | Prints the number of covered and total lines and branches for each file. Writes a standalone HTML report. |
+| `--coverage-html dir` | Writes `index.html` in `dir`. Requires `--coverage`. |
+| `--coverage-lcov path` | Writes an LCOV tracefile with line and branch hit counts. Requires `--coverage`. |
+| `--format json` with `--coverage` | Adds `coverage.files` to the existing JSON document. Each file has `file`, `lines`, and `branches` fields. The last two fields contain `hit` and `total` counts. |
+
+Coverage includes the package's loaded source and test modules. A standalone
+file includes its loaded local modules. External packages and the standard
+library are excluded. A compound condition can have several outcomes on one
+line. The runner measures interpreted code. Native executables and
+compile-time evaluation are outside the report.
+
+Failed tests still produce a report. A timed-out test can contribute partial
+hits. Invalid coverage options raise `AU2112`. Check the option table and
+provide each path once. An unwritable report path raises `AU4041`. Choose a
+writable, distinct location for each report. If a source file becomes
+unreadable during coverage setup, `AU4042` names the file. Restore its read
+access and run the tests again.
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0181-test-coverage.md)
 
 ## Benchmarking
 
@@ -8577,6 +8670,80 @@ behavior.
 - `architecture_docs/decisions/0018-fixed-resource-read-limits.md`: the fixed
   HTTP cap summarized here. Accepted.
 
+## Source: docs/manual/csv.md
+
+# CSV Module
+
+The `csv` module reads and writes comma-separated values. Quoted fields can
+contain commas, quotes, and newlines. Use `csv.reader` and `csv.write_row` to
+process a file one record at a time.
+
+<<< ../../examples/csv/contacts.au{aura}
+
+The example creates `contacts.csv` in its working directory and prints one
+contact. `read_header()` consumes the first record as column names.
+`read_dict(header)` pairs the names with the fields in each later record.
+Use `read_row()` for a file without a header.
+
+## Public API
+
+| API | Signature or fields |
+| --- | --- |
+| `csv.Dialect` | `delimiter: uint8 = 44`, `quote: uint8 = 34` |
+| `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
+| `Reader.read_row` | `read_row(mut self) -> Result[list[str] \| None, csv.Error]` |
+| `Reader.read_header` | `read_header(mut self) -> Result[csv.Header, csv.Error]` |
+| `Reader.read_dict` | `read_dict(mut self, header: csv.Header) -> Result[dict[str, str] \| None, csv.Error]` |
+| `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
+| `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
+| `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
+| `csv.Error` | `kind: csv.ErrorKind`, `line: int64`, `column: int64` |
+
+`reader` owns the file and starts at its current position. The reader keeps
+a chunk and the current record in memory. Dropping it closes the file.
+`read_row` and `read_dict` return `None` at end of file. After a read error,
+the reader returns `None` on later reads.
+
+`write_row` uses the file's write buffer. Call `file.flush()` before closing
+it so a late write error reaches the program.
+
+## Delimiters And Quoting
+
+The default dialect uses a comma and a double quote. To read semicolons
+with single quotes, pass `csv.Dialect(delimiter=59, quote=39)`. Both bytes
+must be printable ASCII and they must differ.
+
+The reader accepts CRLF or LF record endings and a final record without an
+ending. A quote must start a field. Inside a quoted field, a doubled quote
+represents one quote. Delimiters, CR, and LF inside a quoted field are kept
+as data. The writer adds CRLF after each record and quotes fields that contain
+a delimiter, quote, CR, or LF.
+
+An empty input has no records. A blank line is a record with one empty
+field. A delimiter with nothing after it represents a final empty field.
+Plain rows can have different field counts. Header-based reads require a
+field for every name.
+
+## Errors
+
+`csv.Error.line` and `column` count physical lines and UTF-8 byte columns from
+one. A syntax error points to the unexpected byte or end of input. Error
+coordinates are zero when the operation has no input position.
+
+| Kind | Cause |
+| --- | --- |
+| `InvalidDialect` | The delimiter and quote are equal or either is outside printable ASCII. |
+| `Syntax(message)` | Quoting or a record ending is malformed. |
+| `InvalidUtf8` | A field contains invalid UTF-8. The coordinates mark the first invalid sequence. |
+| `MissingHeader` | The file ends before the next header record. |
+| `DuplicateHeader(name)` | A header name occurs twice. The coordinates mark the record's start. |
+| `WrongWidth(expected, actual)` | The record has a different field count from the header. The coordinates mark the record's start. |
+| `EmptyRecord` | A writer receives a list with zero fields. |
+| `TooLarge` | A record or the result of `stringify` exceeds 64 MiB. |
+| `Io(error)` | The underlying file operation returns an `io.Error`. A `try` expression can also convert a filesystem error to this kind. |
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0184-streaming-csv-records.md)
+
 ## Source: docs/manual/current-limits.md
 
 # Current Limits
@@ -8839,6 +9006,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Crossing that codec output ceiling, or failing allocation, traps with `AU4005`. The ceiling is independent of the public str and `list` length domains.
 - SHA-256 always returns 32 raw bytes.
 
+### CSV
+
+- CSV reads and writes UTF-8, with a limit of 64 MiB per record. `csv.stringify`
+  also limits the full output to 64 MiB. Streaming over `fs.File` has no
+  separate limit on total file size.
+- CSV delimiters and quote bytes must differ and both must be printable ASCII.
+
 ### Networking
 
 - TLS handshakes have a 10-second hard cap, even when the caller supplies no shorter timeout.
@@ -8913,14 +9087,21 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.
 - `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of comprehensions, slices, bit operations, closures, generators, most library calls, `Array`, and tensors as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
+<!-- Superseded by package formatting settings.
 - `aura fmt` has one fixed style with an 88-column width and no configuration. A statement without brackets cannot break, so it may stay longer than 88 columns.
+-->
+- The formatter reflows bracketed expressions. A statement without brackets can exceed the configured line width.
 - `aura test` discovers each parameterless `def test_*()` function as a separate result. A file with no such function still runs as one file-level test.
 - Optional `setup()` and `teardown()` run for each selected case. Teardown runs even after a setup or body failure.
 - Parameterized registration returns labeled capture-free `def() -> None` values in `list[(str, def() -> None)]`. Registration runs before `-k` filtering.
 - Test discovery is based on the name prefix. Test annotations are not implemented.
 - `aura bench` needs dedicated benchmark files. It measures whole function calls, including the loop overhead.
 - A timed-out `aura test` stops waiting but cannot terminate its worker thread. The timed-out program may continue host side effects until the process exits.
+- [Test coverage](/manual/cli-and-tooling#test-coverage) counts interpreted code in loaded modules. Native executables and compile-time evaluation are outside the report.
+<!-- Superseded by HTML API documentation.
 - One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation. `aura doc` writes Markdown or JSON, not HTML.
+-->
+- One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation.
 - Recursive `aura fmt` and `aura test` traversal follows directory symlinks without cycle detection.
 
 ### Native Artifact Profile
@@ -42282,6 +42463,9 @@ def main():
 
 ## Splitting and parsing
 
+A comma separates the scores in this example. When a CSV file can contain
+quoted commas or line breaks, use the [CSV module](/manual/csv) to read it.
+
 Now we have what we need to read a gradebook line. Let's write a function
 that turns the text after the colon into a list of scores, and use it from
 `main`:
@@ -49645,6 +49829,17 @@ no diagnostic, because nothing trapped; the runner stopped waiting. Raise the
 limit with `--timeout-ms` for slow integration tests that talk to real files or
 processes, rather than splitting them up to fit. Delete `tests/slow_test.au`
 now; we don't want a test that can never pass.
+
+## Finding untested paths
+
+Run `aura test --coverage` to find lines and branch outcomes the suite never
+executes. Open `target/aura-coverage/index.html` and expand a file to see
+where the tests went. If a condition has only one covered outcome, look for
+an input that makes it take the other path. Coverage tells you what ran, so
+you still need an assertion to check what it did.
+
+The [coverage options](/manual/cli-and-tooling#test-coverage) also let you
+save an LCOV tracefile for other tools.
 
 ## Measuring a change
 
@@ -74070,10 +74265,10 @@ edits.
 
 ## Formatting with `aura fmt`
 
-Aura has one formatting style, and `aura fmt` applies it. There are no
-options to configure, on purpose: if every Aura project is formatted the same
-way, nobody has to argue about it in code review, and code you read in
-someone else's project looks like code you wrote.
+`aura fmt` uses a predictable default style, with settings in the package's
+`Aura.toml` when a project needs a different style. The editor reads the same
+settings. See [Package Settings](/manual/cli-and-tooling#package-settings)
+for the available keys.
 
 Let's see it at work. Here is a file written in a hurry:
 
@@ -74346,6 +74541,10 @@ wrote api/units.md
 `--json` produces the same information as JSON, for tools that render their
 own documentation sites. The same docstrings also show up in the editor, on
 hover and in completions.
+
+Use `aura doc --html api` to build a searchable site for the package. Open
+`api/index.html` to browse modules, follow type links, and view their source.
+The files work offline.
 
 ## The VS Code extension
 

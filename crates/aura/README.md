@@ -150,9 +150,10 @@ aura deps update util
 | `aura build [--no-rpath] -o <output> <file.au>` | Compiles a standalone native binary. `--no-rpath` omits embedded `library_paths` run-time search paths. |
 | `aura deps update [package]` | Refreshes git dependencies for the current package or workspace and rewrites `Aura.lock`. |
 | `aura new <project-path>` | Creates `Aura.toml` and `src/main.au`. It never overwrites an existing path. |
-| `aura fmt [--check] [path ...]` | Formats source files: indentation, spacing, blank lines, and 88-column reflow. `--check` lists files that would change without writing. |
+| `aura fmt [--check] [path ...]` | Formats source files using defaults or the package manifest's `[fmt]` settings. `--check` lists files that would change without writing. |
 | `aura fmt --stdin [--check]` | Formats standard input to standard output. |
 | `aura doc [--out DIR] [--json] [path ...]` | Checks each source and writes one API page per module with its public declarations and docstrings. Without `--out`, pages go to standard output. `--json` writes one JSON document per module. |
+| `aura doc --html DIR [path ...]` | Writes a searchable offline HTML API site with source links. |
 | `aura test [--timeout-ms N] [path ...]` | Runs package-aware Aura tests. |
 | `aura lsp` | Runs the persistent JSON-lines compiler service for editor tooling. |
 | `aura ast <file.au>` | Prints the parsed syntax tree. |
@@ -287,6 +288,9 @@ stripped from the archive.
 - A file that declares `def test_*()` functions reports one result per
   function, labelled `path::function`.
 - A file that declares none reports one result for the path.
+- Pass `--coverage` to report line and branch hits by file and write
+  `target/aura-coverage/index.html`. Pass `--coverage-lcov path` to export
+  an LCOV tracefile.
 
 ### Editor Service
 
