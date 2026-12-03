@@ -1767,6 +1767,7 @@ maintained surface by area and states how it may change.
   SMT solver, for every input, that contracts hold and that arithmetic,
   indexes, and key lookups cannot fail. It also covers the proof report,
   what the verifier models, and `aura build --remove-proved-checks`.
+- [Spec Mutation Testing](/manual/spec-mutation) finds function body edits that still verify.
 - [Functions](/manual/functions): signatures, the bare, `own`, and `mut`
   parameter modes, default and named arguments, `main`, owned returns, and
   call binding.
@@ -3963,6 +3964,7 @@ aura check app.au
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
 | `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
+| `aura verify --mutate [options] [paths...]` | Change one part of a function body at a time and report which edits still verify. See [Spec Mutation Testing](/manual/spec-mutation). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
 | `aura help` / `aura --help` | Print usage. |
@@ -8885,6 +8887,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ## Tooling
 
+- Spec mutation testing selects source edits with known syntax and skips unresolved call signatures. Survivors can be equivalent to the original function.
 - `build` requires a host C compiler, or on Windows the Microsoft linker from the Visual Studio C++ build tools. On Windows `run --backend direct` needs that linker too; plain `run` does not. Source-checkout builds may use Cargo to refresh the native runtime. Release archives carry that runtime and do not require Rust or the source checkout.
 - Native `run` cache entries larger than 512 MiB are not retained. The just-built program still runs, but a later invocation rebuilds it instead of using the cache.
 - The direct backend is the maintained native backend for the implemented language surface.
@@ -27095,6 +27098,85 @@ These limits apply:
   counted loop over a list checks its range once.
 - **`aura run` on the interpreter backend** computes each lane as a
   separate float. The results are the same and there is no speedup.
+
+## Source: docs/manual/spec-mutation.md
+
+# Spec Mutation Testing
+
+Use `aura verify --mutate` to find code changes a function's contract
+allows. The command tries one small edit at a time and verifies the changed
+function. A survivor shows a behavior the proof did not rule out.
+
+```sh
+aura verify --mutate --function magnitude --operators cmp-flip,constant-result src/math.au
+```
+
+```aura
+def magnitude(x: int64) -> int64:
+    requires -100 <= x and x <= 100
+    ensures result >= 0
+    if x < 0:
+        return -x
+    return x
+```
+
+Replacing a return expression with `0` can survive this contract. The
+report shows the edit, its location, and the active `ensures` clauses.
+
+## Run Mutation Testing
+
+Pass a source file, several paths, or a package directory. A directory
+uses its `src` directory when present. With no path, use the current
+directory. Install a solver as described in
+[Verification](/manual/verification).
+
+| Option | Effect |
+| --- | --- |
+| `--all-functions` | Include functions without contracts. |
+| `--function NAME` | Select function names containing `NAME`. |
+| `--operators ID,ID` | Select operators from the table below. |
+| `--max-mutants N` | Cap the number of edits in the run. |
+| `--seed N` | Choose the sample when the cap applies. The default is 0. |
+| `--jobs N` | Run up to `N` checks at once. The default is the CPU count. |
+| `--timeout MS` | Bound each verification run. The default is 10000 milliseconds. |
+| `--format human\|json` | Print findings and a summary or a JSON report of every edit. |
+| `--min-score PCT` | Exit with status 1 when the score is below this percentage. |
+| `--mutate-tests` | Run the package tests on every survivor in its own temporary copy. |
+
+The command edits function bodies. It leaves clauses, assertions,
+decorators, and specification helpers alone. It verifies each edit
+independently and disables the proof cache.
+
+| Operator | Edit |
+| --- | --- |
+| `cmp-flip` | Change a comparison, including to its negation. |
+| `off-by-one` | Add or subtract one at an integer literal, range bound, or index. |
+| `arith-swap` | Swap addition and subtraction, multiplication and floor division, or `min` and `max`. |
+| `boolean` | Swap `and` and `or`, remove `not`, or replace a condition with a boolean constant. |
+| `drop-stmt` | Drop an assignment, call, `break`, or `continue`. |
+| `swap-operands` | Reverse order-sensitive operands or swap compatible arguments of a direct call. |
+| `constant-result` | Replace a return expression with a compatible literal or parameter. |
+
+## Read The Report
+
+| Outcome | Meaning |
+| --- | --- |
+| Killed | The original function proved and the edit causes a check to fail. |
+| Survived | The changed function proves every check. |
+| Invalid | The edit produces code that fails to parse or type-check. |
+| Undecided | The solver could not prove an obligation, the run timed out, the body is trusted, or the original function already had an open check. |
+| Equivalent suspect | The edit survives verification and the package tests pass. It may still change behavior. |
+
+The score is killed divided by killed plus survived. Equivalent suspects
+are survivors for scoring. Invalid and undecided edits are excluded. A
+run with no scored edits has an undefined score and fails a positive
+minimum. JSON reports use a fraction from 0 to 1 for the score and
+`null` for an undefined score.
+
+A package test failure on a survivor is recorded separately. It means
+the runtime tests observe a failure on code the verifier accepts.
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0245-spec-mutation-testing.md)
 
 ## Source: docs/manual/statements.md
 

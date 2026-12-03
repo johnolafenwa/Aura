@@ -18735,3 +18735,6 @@ def main() -> None:
         );
     }
 }
+
+#[path = "verify_mutate_cli/cases.rs"]
+mod verify_mutate_cli;

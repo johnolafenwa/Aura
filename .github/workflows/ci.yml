@@ -369,6 +369,14 @@ jobs:
           set -f
           cargo test --locked $SUITE_TESTS --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/integration-tests.log"
 
+      - name: Run spec mutation tests
+        if: matrix.suite == 'command'
+        env:
+          RUST_MIN_STACK: 33554432
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo test --locked -p aura-mutate
+
       - name: Show the failures
         # The job log is long, so the failures are repeated at its end.
         if: ${{ failure() }}
