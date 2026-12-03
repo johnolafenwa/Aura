@@ -4661,6 +4661,11 @@ fn read_input_path(path: String) -> Input {
 /// verifies each module of the package and exits 1 when a check failed or
 /// has an outcome `--deny` names.
 fn handle_verify_command(args: Vec<String>) {
+    #[path = "verify_mutate_cmd.rs"]
+    mod verify_mutate_cmd;
+    if verify_mutate_cmd::requested(&args) {
+        process::exit(verify_mutate_cmd::run(args));
+    }
     let (diagnostic_format, args) = parse_diagnostic_format(args);
     let freestanding = args.iter().any(|arg| arg == "--freestanding");
     let (_target_scope, args) = if freestanding {

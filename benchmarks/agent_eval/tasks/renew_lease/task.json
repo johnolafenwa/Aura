@@ -1,0 +1,9 @@
+{
+  "function": "renew_lease",
+  "parameters": [
+    "int64",
+    "int64",
+    "int64"
+  ],
+  "result": "int64"
+}

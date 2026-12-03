@@ -1,0 +1,14 @@
+def clip_bound(length: int64, bound: int64) -> int64:
+    if bound < -length:
+        return 0
+    if bound < 0:
+        return length + bound
+    if bound > length:
+        return length
+    return bound
+
+
+def slice_bounds(length: int64, start: int64, stop: int64) -> list[int64]:
+    lo = clip_bound(length, start)
+    hi = clip_bound(length, stop)
+    return [lo, lo if lo > hi else hi]

@@ -1,0 +1,7 @@
+{
+  "function": "first_token",
+  "parameters": [
+    "str"
+  ],
+  "result": "str"
+}

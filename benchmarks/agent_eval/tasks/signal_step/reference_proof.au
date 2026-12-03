@@ -1,0 +1,22 @@
+def signal_step(state: str, event: str, vehicle_waiting: bool) -> str:
+    ensures state == "red" or state == "green" or state == "yellow" or state == "flash" or result == "invalid"
+    ensures state != "flash" or event == "reset" or result == "flash"
+    ensures state != "flash" or event != "reset" or result == "red"
+    ensures not (state == "red" and event == "tick") or result == ("green" if vehicle_waiting else "red")
+    if state != "red" and state != "green" and state != "yellow" and state != "flash":
+        return "invalid"
+    if event == "emergency":
+        return "flash"
+    if state == "flash":
+        if event == "reset":
+            return "red"
+        return state.clone()
+    if event != "tick":
+        return state.clone()
+    if state == "green":
+        return "yellow"
+    if state == "yellow":
+        return "red"
+    if vehicle_waiting:
+        return "green"
+    return "red"

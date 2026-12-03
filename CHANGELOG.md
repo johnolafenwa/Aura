@@ -25,6 +25,8 @@ in this file.
 - Lambdas can write their parameter types and result in parentheses,
   `lambda (value: int64) -> str: ...`, and take an indented statement body
   when the colon ends the line.
+- Add `aura verify --mutate` to measure which function body changes a contract rules out.
+- Add an agent evaluation suite for contract-first Aura, plain Aura and Python.
 - Every function now has a proof status: proved, runtime-checked, trusted, or
   failed. `aura verify` prints the counts after each summary, and
   `aura verify --report` prints each function's status and the proved share.

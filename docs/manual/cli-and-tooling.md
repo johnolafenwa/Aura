@@ -47,6 +47,7 @@ aura check app.au
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
 | `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--explain ID] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
+| `aura verify --mutate [options] [paths...]` | Change one part of a function body at a time and report which edits still verify. See [Spec Mutation Testing](/manual/spec-mutation). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
 | `aura help` / `aura --help` | Print usage. |
@@ -1039,6 +1040,14 @@ execution backend must have the same observable result or complete diagnostic
 in the other. This includes frame records and their source paths, subject only
 to the platform limits documented below. The parity harness performs no
 MIR-specific frame-note masking.
+
+## Agent Evaluation
+
+The repository's agent evaluation suite compares contract-first Aura, plain
+Aura and Python on shared tasks with hidden tests. Run
+`python3 scripts/agent-eval.py --help` from the repository root. The
+[suite README](https://github.com/johnolafenwa/Aura/tree/main/benchmarks/agent_eval)
+describes adapters, task selection and the report.
 
 ## Limits And Implementation-Defined Behavior
 

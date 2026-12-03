@@ -1,0 +1,7 @@
+{
+  "function": "saturating_abs",
+  "parameters": [
+    "int64"
+  ],
+  "result": "int64"
+}

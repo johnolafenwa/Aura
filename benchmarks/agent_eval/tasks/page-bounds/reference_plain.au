@@ -1,0 +1,6 @@
+def page_bounds(total: int64, page: int64, page_size: int64) -> list[int64]:
+    offset = page * page_size
+    if offset >= total:
+        return [total, total]
+    limit = offset + page_size
+    return [offset, limit if limit < total else total]

@@ -1,0 +1,7 @@
+{
+  "function": "group_by_sign",
+  "parameters": [
+    "list[int64]"
+  ],
+  "result": "list[list[int64]]"
+}

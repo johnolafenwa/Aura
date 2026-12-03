@@ -129,6 +129,18 @@ jobs:
       - name: Run repo gate
         run: npm run ci
 
+      - name: Validate the agent evaluation corpus
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        env:
+          AURA_BIN: ${{ github.workspace }}/target/debug/aura
+        run: |
+          npm run test:agent-eval
+          for mode in aura-proof aura-plain python; do
+            python3 scripts/agent-eval.py run --agent reference --mode "$mode" --jobs 2 --out "$RUNNER_TEMP/aura-agent-eval"
+          done
+          python3 scripts/agent-eval.py run --agent seeded-bug --mode python --jobs 2 --out "$RUNNER_TEMP/aura-agent-eval"
+
   platform-tests:
     # Hosts that run the workspace tests without the coverage floors, which
     # are recorded on x86-64 Linux and arm64 macOS only.
@@ -356,6 +368,14 @@ jobs:
         run: |
           set -f
           cargo test --locked $SUITE_TESTS --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/integration-tests.log"
+
+      - name: Run spec mutation tests
+        if: matrix.suite == 'command'
+        env:
+          RUST_MIN_STACK: 33554432
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo test --locked -p aura-mutate
 
       - name: Show the failures
         # The job log is long, so the failures are repeated at its end.

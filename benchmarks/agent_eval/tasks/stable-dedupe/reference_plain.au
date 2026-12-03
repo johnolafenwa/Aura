@@ -1,0 +1,7 @@
+def stable_dedupe(values: list[int64]) -> list[int64]:
+    mut out: list[int64] = []
+    for i in range(len(values)):
+        value = values[i]
+        if value not in out:
+            out.append(value)
+    return out

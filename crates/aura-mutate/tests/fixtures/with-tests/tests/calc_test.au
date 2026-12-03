@@ -1,0 +1,5 @@
+from calc import choose
+
+
+def main():
+    assert choose(7) <= 2

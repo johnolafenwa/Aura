@@ -1,0 +1,9 @@
+{
+  "function": "count_stride",
+  "parameters": [
+    "int64",
+    "int64",
+    "int64"
+  ],
+  "result": "int64"
+}

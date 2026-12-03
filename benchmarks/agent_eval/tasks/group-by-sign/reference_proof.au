@@ -1,0 +1,24 @@
+def group_by_sign(values: list[int64]) -> list[list[int64]]:
+    requires len(values) <= 64
+    ensures len(result) == 3
+    ensures len(result[0]) + len(result[1]) + len(result[2]) == len(values)
+    ensures forall(x in result[0], x < 0)
+    ensures forall(x in result[1], x == 0)
+    ensures forall(x in result[2], x > 0)
+    mut negative: list[int64] = []
+    mut zeros: list[int64] = []
+    mut positive: list[int64] = []
+    for i in range(len(values)):
+        invariant len(negative) <= i and len(zeros) <= i and len(positive) <= i
+        invariant len(negative) + len(zeros) + len(positive) == i
+        invariant forall(x in negative, x < 0)
+        invariant forall(x in zeros, x == 0)
+        invariant forall(x in positive, x > 0)
+        value = values[i]
+        if value < 0:
+            negative.append(value)
+        elif value == 0:
+            zeros.append(value)
+        else:
+            positive.append(value)
+    return [negative, zeros, positive]

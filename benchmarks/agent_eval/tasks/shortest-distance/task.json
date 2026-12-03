@@ -1,0 +1,10 @@
+{
+  "function": "shortest_distance",
+  "parameters": [
+    "list[int64]",
+    "int64",
+    "int64",
+    "int64"
+  ],
+  "result": "int64"
+}
