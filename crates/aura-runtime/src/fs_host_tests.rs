@@ -866,6 +866,18 @@ fn watcher_reports_events_timeouts_close_wakeup_and_kind_mapping() {
         host_fs_watch(vec![s(&dir.path_str()), b(true)], None).unwrap(),
     ));
 
+    // Drain any initial OS startup events (for example, macOS FSEvents can
+    // report the newly created temporary directory right after watch starts).
+    for _ in 0..8 {
+        let parts = as_tuple(unwrap_ok(
+            host_fs_watcher_next(vec![i(handle), b(true), Value::Duration(30_000_000)], None)
+                .unwrap(),
+        ));
+        if !as_bool(&parts[0]) {
+            break;
+        }
+    }
+
     // Empty try_next returns (false, ...)
     let parts = as_tuple(unwrap_ok(
         host_fs_watcher_try_next(vec![i(handle)], None).unwrap(),
@@ -911,19 +923,37 @@ fn watcher_reports_events_timeouts_close_wakeup_and_kind_mapping() {
     }
     assert!(saw_event, "expected at least one watcher event");
 
-    // Closing from another thread wakes blocked next_event with Closed
+    // Closing from another thread wakes blocked next_event with Closed.
+    // Loop past any initial OS startup events (such as macOS FSEvents reporting
+    // the freshly created directory itself) until Closed arrives.
     let dir2 = TempDir::new("watch-close");
     let h2 = as_i64(&unwrap_ok(
         host_fs_watch(vec![s(&dir2.path_str()), b(false)], None).unwrap(),
     ));
     let closer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(40));
+        thread::sleep(Duration::from_millis(60));
         host_fs_watcher_close(vec![i(h2)], None).unwrap();
     });
-    let closed_outcome =
-        host_fs_watcher_next(vec![i(h2), b(true), Value::Duration(5_000_000_000)], None).unwrap();
+    let mut closed_outcome = None;
+    for _ in 0..16 {
+        let outcome =
+            host_fs_watcher_next(vec![i(h2), b(true), Value::Duration(5_000_000_000)], None)
+                .unwrap();
+        if matches!(
+            outcome,
+            Value::EnumVariant(ref variant)
+                if variant.enum_name.as_str() == "Result"
+                    && variant.variant_name.as_str() == "Err"
+        ) {
+            closed_outcome = Some(outcome);
+            break;
+        }
+    }
     closer.join().unwrap();
-    assert_eq!(unwrap_err_variant(closed_outcome), "Closed");
+    assert_eq!(
+        unwrap_err_variant(closed_outcome.expect("watcher should wake with Closed")),
+        "Closed"
+    );
 
     // Subsequent calls on closed handle return Closed
     assert_eq!(
@@ -1010,6 +1040,9 @@ fn watcher_reports_events_timeouts_close_wakeup_and_kind_mapping() {
     let h3 = as_i64(&unwrap_ok(
         host_fs_watch(vec![s(&dir3.path_str()), b(false)], None).unwrap(),
     ));
+    if let Some(shared3) = lookup_watcher(h3) {
+        lock_unpoisoned(&shared3.queue).events.clear();
+    }
     let zero_parts = as_tuple(unwrap_ok(
         host_fs_watcher_next(vec![i(h3), b(true), Value::Duration(0)], None).unwrap(),
     ));
@@ -1030,9 +1063,17 @@ fn fs_host_argument_validation_and_boxed_bytes_paths() {
     fs::write(&file, b"abcd").unwrap();
     let path = file.to_string_lossy().into_owned();
 
-    // Opening a directory with mmap_open returns IsDirectory
+    // Opening a directory with mmap_open (read or write) or truncate returns IsDirectory on all platforms
     assert_eq!(
         unwrap_err_variant(host_fs_mmap_open(vec![s(&dir.path_str()), b(false)], None).unwrap()),
+        "IsDirectory"
+    );
+    assert_eq!(
+        unwrap_err_variant(host_fs_mmap_open(vec![s(&dir.path_str()), b(true)], None).unwrap()),
+        "IsDirectory"
+    );
+    assert_eq!(
+        unwrap_err_variant(host_fs_truncate(vec![s(&dir.path_str()), i(0)], None).unwrap()),
         "IsDirectory"
     );
 
@@ -1322,15 +1363,29 @@ fn fs_host_edge_states_closed_handles_cancellation_and_queue_bounds() {
             ),
         );
     });
-    let no_timeout_parts = as_tuple(unwrap_ok(
-        host_fs_watcher_next(vec![i(handle), b(false), Value::Duration(0)], None).unwrap(),
-    ));
+    // Drain past any initial OS startup event (for example, macOS FSEvents
+    // reporting the newly created directory) until our synthetic event arrives.
+    let mut matched_async = None;
+    for _ in 0..16 {
+        let parts = as_tuple(unwrap_ok(
+            host_fs_watcher_next(vec![i(handle), b(false), Value::Duration(0)], None).unwrap(),
+        ));
+        if as_bool(&parts[0]) && as_strings(&parts[2]) == vec!["async.txt"] {
+            matched_async = Some(parts);
+            break;
+        }
+    }
     bg.join().unwrap();
+    let no_timeout_parts = matched_async.expect("expected synthetic async.txt watcher event");
     assert!(as_bool(&no_timeout_parts[0]));
     assert_eq!(as_i64(&no_timeout_parts[1]), WATCH_KIND_CREATE);
     assert_eq!(as_strings(&no_timeout_parts[2]), vec!["async.txt"]);
 
     // Queued event read via host_fs_watcher_try_next
+    {
+        let mut guard = lock_unpoisoned(&live_shared.queue);
+        guard.events.clear();
+    }
     push_watcher_event(
         &live_shared,
         Ok(
@@ -1338,9 +1393,20 @@ fn fs_host_edge_states_closed_handles_cancellation_and_queue_bounds() {
                 .add_path(PathBuf::from("gone.txt")),
         ),
     );
-    let try_parts = as_tuple(unwrap_ok(
-        host_fs_watcher_try_next(vec![i(handle)], None).unwrap(),
-    ));
+    let mut matched_gone = None;
+    for _ in 0..16 {
+        let parts = as_tuple(unwrap_ok(
+            host_fs_watcher_try_next(vec![i(handle)], None).unwrap(),
+        ));
+        if !as_bool(&parts[0]) {
+            break;
+        }
+        if as_strings(&parts[2]) == vec!["gone.txt"] {
+            matched_gone = Some(parts);
+            break;
+        }
+    }
+    let try_parts = matched_gone.expect("expected synthetic gone.txt watcher event");
     assert!(as_bool(&try_parts[0]));
     assert_eq!(as_i64(&try_parts[1]), WATCH_KIND_REMOVE);
     assert_eq!(as_strings(&try_parts[2]), vec!["gone.txt"]);

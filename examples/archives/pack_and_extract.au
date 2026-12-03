@@ -29,7 +29,7 @@ def run_zip(work_dir: str, source_file: str) -> Result[None, zip.Error]:
     try writer.finish()
 
     reader = try zip.open(archive_path)
-    entries = try reader.entries()
+    entries = try reader.list()
     print(f"zip entries={entries.len()}")
 
     mut stream = try reader.open_entry("docs/readme.txt")

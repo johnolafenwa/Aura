@@ -620,6 +620,26 @@ fn watcher_event_tuple(event: Option<(i64, Vec<String>)>) -> Value {
     })
 }
 
+fn open_non_dir_file(path: &str, read: bool, write: bool, dir_msg: &str) -> io::Result<fs::File> {
+    let file = match OpenOptions::new().read(read).write(write).open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && fs::metadata(path)
+                    .map(|meta| meta.is_dir())
+                    .unwrap_or(false)
+            {
+                return Err(io::Error::new(io::ErrorKind::IsADirectory, dir_msg));
+            }
+            return Err(error);
+        }
+    };
+    if file.metadata()?.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::IsADirectory, dir_msg));
+    }
+    Ok(file)
+}
+
 pub fn host_fs_truncate(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
     let name = "fs::__aura_truncate";
     expect_arity(name, &args, 2)?;
@@ -633,7 +653,7 @@ pub fn host_fs_truncate(args: Vec<Value>, _: Option<&[String]>) -> Result<Value>
     }
     flush_buffered_files();
     let outcome = run_fs_io(move || {
-        let file = OpenOptions::new().write(true).open(path)?;
+        let file = open_non_dir_file(&path, false, true, "cannot truncate a directory")?;
         file.set_len(size as u64)
     });
     Ok(io_result_value(outcome.map(|()| Value::Unit)))
@@ -872,14 +892,8 @@ pub fn host_fs_mmap_open(args: Vec<Value>, _: Option<&[String]>) -> Result<Value
     let writable = bool_arg(&args, 1, name)?;
     flush_buffered_files();
     let outcome = run_fs_io(move || {
-        let file = OpenOptions::new().read(true).write(writable).open(&path)?;
+        let file = open_non_dir_file(&path, true, writable, "cannot memory-map a directory")?;
         let meta = file.metadata()?;
-        if meta.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::IsADirectory,
-                "cannot memory-map a directory",
-            ));
-        }
         let len = meta.len();
         if i64::try_from(len).is_err() {
             return Err(io::Error::new(
