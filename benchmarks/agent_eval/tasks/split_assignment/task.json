@@ -1,0 +1,7 @@
+{
+  "function": "split_assignment",
+  "parameters": [
+    "str"
+  ],
+  "result": "list[str]"
+}

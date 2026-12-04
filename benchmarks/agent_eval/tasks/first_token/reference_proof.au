@@ -1,0 +1,21 @@
+def first_token(text: str) -> str:
+    ensures len(result) <= len(text)
+    ensures len(text) != 0 or result == ""
+    n = len(text)
+    if n == 0:
+        return ""
+    mut start = 0
+    while start < n:
+        invariant 0 <= start and start <= n
+        c = text[start]
+        if c != " " and c != "\t":
+            break
+        start += 1
+    mut end = start
+    while end < n:
+        invariant start <= end and end <= n
+        c = text[end]
+        if c == " " or c == "\t":
+            break
+        end += 1
+    return text[start:end]

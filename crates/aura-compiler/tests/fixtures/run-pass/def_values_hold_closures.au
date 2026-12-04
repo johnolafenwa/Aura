@@ -1,0 +1,95 @@
+class Button:
+    label: str
+    on_click: def() -> str
+
+
+copy class Holder:
+    run: def() -> int64
+
+
+def make_adder(amount: int64) -> def(value: int64) -> int64:
+    return lambda value: value + amount
+
+
+def make_greeter(name: own str) -> def(greeting: str) -> str:
+    return lambda greeting: f"{greeting}, {name}"
+
+
+def wide(a: int64, b: int64, c: int64, tag: own str) -> def(value: int64) -> int64:
+    return lambda value: value + a + b + c + tag.len()
+
+
+def apply(step: def(value: int64) -> int64, start: int64) -> int64:
+    return step(start)
+
+
+def compose(
+    first: def(value: int64) -> int64,
+    second: def(value: int64) -> int64,
+) -> def(value: int64) -> int64:
+    return lambda value: second(first(value))
+
+
+def pick(flag: bool, left: own str, right: own str) -> def() -> int64:
+    return (lambda: left.len()) if flag else (lambda: right.len() * 10)
+
+
+def work(step: own def(value: int64) -> int64, rounds: int64) -> int64:
+    mut total = 0
+    for index in range(rounds):
+        copy = step
+        total += copy(index)
+    return total
+
+
+def main():
+    add_five = make_adder(5)
+    print(add_five(1))
+    scale = 10
+    print(apply(lambda value: value * scale, 4))
+
+    name = "save"
+    button = Button(label="Save", on_click=lambda: f"{name} clicked")
+    print(button.on_click())
+
+    steps: list[def(value: int64) -> int64] = [
+        lambda value: value + scale,
+        make_adder(1),
+        wide(1, 2, 3, "four".clone()),
+    ]
+    for step in steps:
+        print(step(2))
+
+    hello = make_greeter("Ada".clone())
+    again = hello
+    print(again("Hi"))
+    print(hello("Bye"))
+
+    both = compose(make_adder(1), lambda value: value * scale)
+    print(both(4))
+    print(pick(true, "abc".clone(), "de".clone())())
+    print(pick(false, "abc".clone(), "de".clone())())
+
+    holder = Holder(run=lambda: scale + 1)
+    holder_copy = holder
+    print(holder.run() + holder_copy.run())
+
+    mut current: def(greeting: str) -> str = hello
+    print(current("Yo"))
+    current = make_greeter("Lin".clone())
+    print(current("Yo"))
+
+    maybe: (def() -> int64) | None = lambda: scale * 3
+    if maybe is not None:
+        print(maybe())
+
+    shared = wide(1, 1, 1, "x".clone())
+    mut tasks: list[Task[int64]] = []
+    with group = TaskGroup():
+        for _ in range(4):
+            tasks.append(group.start(work, shared, 100))
+    mut total = 0
+    for task in tasks:
+        total += task.result_or(0)
+    print(total)
+    print(shared(0))

@@ -1,0 +1,22 @@
+def balanced_delimiters(text: str) -> bool:
+    requires len(text) <= 64
+    ensures len(text) > 0 or result
+    ensures not result or len(text) == 0 or (text[0] != ")" and text[0] != "]" and text[0] != "}")
+    mut stack: list[str] = []
+    for i in range(len(text)):
+        invariant len(stack) <= i
+        invariant i == 0 or (text[0] != ")" and text[0] != "]" and text[0] != "}")
+        character = text[i]
+        if character == "(":
+            stack.append(")")
+        elif character == "[":
+            stack.append("]")
+        elif character == "{":
+            stack.append("}")
+        elif character == ")" or character == "]" or character == "}":
+            if len(stack) == 0:
+                return false
+            expected = stack.pop()
+            if expected != character:
+                return false
+    return len(stack) == 0

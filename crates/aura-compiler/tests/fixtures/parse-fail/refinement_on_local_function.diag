@@ -1,0 +1,6 @@
+error[AU2160]: a local function cannot have a refinement
+ --> crates/aura-compiler/tests/fixtures/parse-fail/refinement_on_local_function.au:2:24
+  |
+2 |     def inner(x: int64 where x > 0) -> int64:
+  |                        ^
+  = help: write `T where condition` on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field

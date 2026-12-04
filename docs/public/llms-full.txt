@@ -6,12 +6,17 @@
 
 # Aura
 
-Aura is a compiled, statically typed programming language for reliable
-software. It pairs Python-inspired syntax with deterministic ownership,
-structured concurrency, typed failure, and native executables. Functions
-state what they need and what they promise, and `aura verify` proves those
-contracts for every input before the program runs. Aura has no garbage
-collector.
+Aura is a proof-driven programming language. You write each function's
+proof statements first, as a contract of what it requires and what it
+ensures, and then the code. `aura verify` proves the code meets the contract
+for every input, before the program runs. When they disagree, it shows the
+input that breaks it. The proofs are automatic: an SMT solver checks the
+contract, and nobody writes proof scripts.
+
+Aura is built for agents to write programs in, and for the software around
+them. It is compiled and statically typed, with Python-inspired syntax,
+deterministic ownership, structured concurrency, typed failure, and native
+executables. It has no garbage collector.
 
 ```aura
 def average(scores: list[int64]) -> int64:
@@ -399,36 +404,25 @@ limits.
 
 # Why Aura
 
-Aura 0.18.0 is a technical preview of a compiled, statically typed language for
-reliable software. It combines Python-inspired syntax, deterministic
-ownership, structured concurrency, typed failure, contracts that
-`aura verify` proves, and native executables.
+Aura 0.18.0 is a technical preview of a proof-driven, compiled, statically
+typed language. In Aura you write a function's proof statements first and its
+code second. The proof statements are a contract: what the function
+requires, what it ensures, and the invariants of its loops and classes. The
+code is then checked against the contract. When they disagree, `aura verify`
+reports the input that breaks it, before the program runs.
 
-The current language focuses on agents, machine learning (ML) infrastructure,
-evaluation workers, network services, and the control-plane software around
-models. These workloads benefit from readable source code, explicit resource
-lifetimes, structured tasks, and failures that appear in the type system.
+Most code is now written by agents, and an agent can write a plausible
+function faster than anyone can review it. A contract is short enough to
+review, and a machine checks the code against it on every input. That makes
+Aura a language for agents to program in, and a language for the software
+around them: agent runtimes, training and inference infrastructure,
+evaluation workers, network services, and the control plane around models.
 
-Four commitments shape the language:
+## Proof-Driven Development
 
-- **Deterministic ownership.** Bare access is shared, `mut` is exclusive
-  mutation, and `own` transfers a value. The owning scope defines cleanup.
-- **Structured concurrency.** A `TaskGroup` owns every child task started in
-  its scope. When the scope exits, every child is accounted for.
-- **Typed failure.** Files, subprocesses, sockets, HTTP, retries, and
-  supervisors report recoverable failure through `Result`, `Option`, and
-  focused outcome enums.
-- **Verified contracts.** A function states what it needs with `requires` and
-  what it promises with `ensures`. Loops and classes state invariants. The
-  program checks them at run time, and `aura verify` proves them for every
-  input, together with the absence of integer overflow, zero divisors,
-  out-of-range indexes, and missing keys.
-
-## Verification Is Part Of The Language
-
-Most languages leave correctness beyond types to tests, and tests cover the
-inputs someone wrote down. Aura puts the specification in the function and
-ships the prover with the compiler:
+A proof in Aura is a contract checked automatically. You do not write proof
+scripts as in Lean or Coq. You write the contract, and an SMT solver proves
+that no input the contract allows can break it:
 
 ```aura
 def clamp(x: int64, lo: int64, hi: int64) -> int64:
@@ -442,17 +436,40 @@ def clamp(x: int64, lo: int64, hi: int64) -> int64:
 ```
 
 `aura verify` proves the `ensures` clause on every path, and proves at each
-call of `clamp` that the caller meets the `requires` clause. A check it
-cannot prove is reported with the input that breaks it. The VS Code extension
-runs the verifier on save and marks proved lines.
+call of `clamp` that the caller meets the `requires` clause. It also proves
+that the code cannot overflow an integer, divide by zero, index out of range,
+or read a missing key. A check it cannot prove is reported with the input
+that breaks it. The program also checks every contract at run time, so an
+unproved fact still traps instead of going wrong silently. The VS Code
+extension runs the verifier on save and marks proved lines.
 `aura build --remove-proved-checks` drops the run-time checks that a proof
 makes unnecessary.
+
+When the solver needs help, the help is written in Aura: a loop
+`invariant`, an `assert`, a `lemma def`, or a ghost value.
 
 The verifier models integers, floats, lists, strings, dictionaries, sets,
 tuples, classes, enums, trait contracts, task starts, and trusted contracts
 on C functions. It does not yet model every library call or every language
-form. [Verification](/manual/verification) lists what it proves and what it
-treats as unknown, and [Contracts](/manual/contracts) defines the clauses.
+form. `aura verify` is a separate command today: `aura build` and `aura run`
+do not run it. [Verification](/manual/verification) lists what it proves and
+what it treats as unknown, and [Contracts](/manual/contracts) defines the
+clauses.
+
+## Four Commitments
+
+- **Contracts first.** A function states what it needs with `requires` and
+  what it promises with `ensures`, and `aura verify` proves the code keeps
+  that promise for every input.
+- **Deterministic ownership.** Bare access is shared, `mut` is exclusive
+  mutation, and `own` transfers a value. The owning scope defines cleanup.
+  Because nothing is mutated through an alias, the verifier needs no heap
+  model.
+- **Structured concurrency.** A `TaskGroup` owns every child task started in
+  its scope. When the scope exits, every child is accounted for.
+- **Typed failure.** Files, subprocesses, sockets, HTTP, retries, and
+  supervisors report recoverable failure through `Result`, `Option`, and
+  focused outcome enums.
 
 Ownership governs access, transfer, and cleanup. It does not govern
 scheduling. Aura leaves unspecified the order in which concurrent tasks
@@ -472,11 +489,12 @@ again and again.
 
 Aura gives this work one coherent contract:
 
+- Contracts state what the code relies on and promises, and the verifier
+  proves the code keeps them.
 - Static types describe the data.
 - Ownership describes resource lifetime.
 - Structured concurrency accounts for child tasks.
 - Typed outcomes keep operational failure visible.
-- Contracts state what the code relies on, and the verifier proves them.
 - Native compilation produces deployable executables with no garbage
   collector.
 
@@ -491,6 +509,13 @@ models:
   requirements
 
 ## Long-Term Direction
+
+Proof-driven development will become the default way to write Aura.
+Later releases will run the verifier inside `aura build`, `aura run`, and
+`aura test`, show each function as proved, runtime-checked, trusted, or
+failed, and put common facts in types, such as a non-empty list or a tensor
+shape. A built-in prover will settle those facts without a solver call. The
+standard library, examples, and book will be rewritten contract first.
 
 Aura aims to become a general-purpose systems language that can build every
 type of software. The intended scope spans applications, services, databases,
@@ -1742,6 +1767,7 @@ maintained surface by area and states how it may change.
   SMT solver, for every input, that contracts hold and that arithmetic,
   indexes, and key lookups cannot fail. It also covers the proof report,
   what the verifier models, and `aura build --remove-proved-checks`.
+- [Spec Mutation Testing](/manual/spec-mutation) finds function body edits that still verify.
 - [Functions](/manual/functions): signatures, the bare, `own`, and `mut`
   parameter modes, default and named arguments, `main`, owned returns, and
   call binding.
@@ -3336,6 +3362,208 @@ codecs for classes and enums. For JSON codecs and schemas, see
 
 Design record: [ADR-0023: Byte-vector codecs and hashing policy](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0023-byte-vector-codecs-and-hashing-policy.md).
 
+## Source: docs/manual/c-libraries.md
+
+# C Libraries
+
+`aura build --lib` builds an Aura program as a C library: a shared library
+(`.so`, `.dylib`, `.dll`) or a static one (`.a`, `.lib`). C, C++, Python
+and any other language that calls C functions can then call its
+`export "C"` functions. The build also writes a C header.
+
+```sh
+aura build --lib -o libstats.so stats.au       # Linux
+aura build --lib -o libstats.dylib stats.au    # macOS
+aura build --lib -o stats.dll stats.au         # Windows, with stats.lib to link against
+aura build --lib -o libstats.a stats.au        # a static library
+```
+
+The library holds the Aura runtime, so the exported functions may use
+everything a program may: text, collections, tasks, files, the network.
+
+## Exporting Functions
+
+Mark each function C calls with `export "C"`. A library needs at least one.
+
+```aura
+export "C" def mean(total: float64, count: int64) -> float64:
+    requires count > 0
+    return total / (count as float64)
+
+export "C" def divide(a: int64, b: int64, remainder: mut int64) -> int64:
+    requires a >= 0 and b > 0
+    ensures 0 <= remainder and remainder < b
+    remainder = a % b
+    return a // b
+
+export "C" def greet(name: str) -> str:
+    return f"Hello, {name}!"
+```
+
+| Aura | C parameter | C result |
+| --- | --- | --- |
+| `bool` | `bool` | `bool` |
+| `int8` to `int64`, `int` | `int8_t` to `int64_t` | the same |
+| `uint8` to `uint64` | `uint8_t` to `uint64_t` | the same |
+| `float32`, `float64` | `float`, `double` | the same |
+| `mut` of a scalar above | a pointer to it, such as `int64_t *` | not allowed |
+| `str` | `const char *`: UTF-8 text ending in a NUL byte | `char *`, which the caller frees |
+| `None` | not allowed | `void` |
+
+The shape rules of [Exported Functions](/manual/freestanding#exported-functions)
+apply: a module-level function with a body, no type parameters, no
+defaults and no decorators. The symbol is the function's name. A function
+without `export` stays inside the library, and the exported functions may
+call it.
+
+Pass any other address as a `uint64`. A `str` argument is copied when the call starts. Text that is not valid
+UTF-8, or a null pointer, makes the call fail. A `mut` argument may be a
+null pointer: the function then reads and writes a zero that C never sees.
+
+## The Header
+
+The header is the output path with the extension `.h`, or the path given
+with `--header`. For the functions above it declares:
+
+```c
+int stats_init(void);
+void stats_shutdown(void);
+const char *stats_last_error(void);
+void stats_free(char *text);
+
+double mean(double total, int64_t count);
+int64_t divide(int64_t a, int64_t b, int64_t *remainder);
+char *greet(const char *name);
+```
+
+The four functions before the exports are the library's own. Their prefix
+is the library name: the output file's name without its extension and
+without a leading `lib`, with any character that C does not allow in a
+name changed to `_`. `--name` sets another one.
+
+| Function | Use |
+| --- | --- |
+| `<name>_init()` | Starts the runtime. The first call starts it otherwise. Returns 0, or 1 with the reason in `<name>_last_error()`. |
+| `<name>_shutdown()` | Stops the runtime. Calls made afterwards fail. Call it before a program unloads the library, and never while a call runs. |
+| `<name>_last_error()` | The reason this thread's last call failed, or `NULL` after a call that succeeded. The text is valid until the thread's next call. |
+| `<name>_free(text)` | Frees text an exported function returned. `NULL` is ignored. |
+
+## Failures
+
+A trap in an exported function never crashes the program that called it.
+The call returns zero, `false`, or `NULL`, and `<name>_last_error()`
+returns the diagnostic as Aura prints it:
+
+```c
+double nothing = mean(0.0, 0);
+const char *error = stats_last_error();
+if (error != NULL) {
+    fprintf(stderr, "%s\n", error);
+}
+```
+
+A `mut` argument keeps the value it had when a call fails.
+
+A `requires` clause on an exported function is checked at every call,
+because `aura verify` cannot see the C code that calls it. A call that
+breaks it fails with `AU4009` like any other trap. `aura verify` proves
+the exported function's own body and its `ensures` clauses as usual.
+
+## Calling From C
+
+Link against the library and include the header:
+
+```sh
+cc main.c -I. -L. -lstats -Wl,-rpath,'$ORIGIN' -o main   # Linux
+cc main.c -I. -L. -lstats -Wl,-rpath,@loader_path -o main # macOS
+cl main.c stats.lib                                       # Windows
+```
+
+On Windows the build writes the import library `stats.lib` beside
+`stats.dll`. The program finds the DLL in its own directory or on `PATH`.
+
+A static library holds the program's code and the whole runtime, so a C
+program links it with the system libraries the runtime uses. The header
+lists them on a line that begins `Link ... with these system libraries`,
+for example on Linux:
+
+```sh
+cc main.c -I. libstats.a -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc -o main
+```
+
+## Calling From Python
+
+`ctypes` loads the shared library. Declare each function's argument and
+result types. Read returned text as an address, so that it can be freed:
+
+```python
+import ctypes
+
+lib = ctypes.CDLL("./libstats.so")
+lib.mean.argtypes = [ctypes.c_double, ctypes.c_int64]
+lib.mean.restype = ctypes.c_double
+lib.greet.argtypes = [ctypes.c_char_p]
+lib.greet.restype = ctypes.c_void_p
+lib.stats_free.argtypes = [ctypes.c_void_p]
+
+print(lib.mean(10.0, 4))
+address = lib.greet("Python".encode())
+print(ctypes.string_at(address).decode())
+lib.stats_free(address)
+```
+
+A `restype` of `ctypes.c_char_p` copies the text into a Python string and
+loses the address, so the library's copy is never freed.
+
+## Threads And The Runtime
+
+Any thread may call an exported function, and several threads may call at
+once. Each call runs as an Aura task on the library's own worker threads,
+which the first call or `<name>_init()` starts. The calling thread waits
+for the task to end. `AURA_WORKERS` sets the number of workers, as it
+does for a program.
+
+So the code a call reaches may start tasks, sleep, wait on queues, and do
+I/O. A call costs about 3 microseconds more than the work it does,
+because the call crosses to a worker thread and back. Pass a large piece
+of work per call, not one number at a time.
+
+A call made from a thread that already runs Aura code, such as a C
+function that Aura code called and that calls back into the library,
+runs on that thread instead.
+
+Output that Aura code prints goes to the process's standard output, but
+through its own buffer. A line appears when it is complete.
+`<name>_shutdown()` writes a last line that has no newline.
+
+## Shared And Static Libraries
+
+| | Shared | Static |
+| --- | --- | --- |
+| Extension | `.so`, `.dylib`, `.dll` | `.a`, `.lib` |
+| Exports | the exported functions and the library's own four | every symbol of the program and the runtime |
+| Several Aura libraries in one program | yes: each keeps its runtime to itself | no: their runtimes define the same symbols |
+| Linking | the library alone | the library and the system libraries in its header |
+
+A shared library on Linux and macOS records the run paths of the native
+libraries its packages name under `[ffi]`, as a program does.
+
+## Limits
+
+- `aura build --lib` builds for the machine it runs on. `--target` and
+  `--debug` do not apply to it.
+- Lists, dictionaries, classes and closures do not cross the boundary. Pass
+  text, numbers, and addresses as `uint64`. See [Foreign Function Interface](/manual/ffi)
+  for calling C from Aura.
+- A library cannot hold top-level statements, because no program runs
+  them. A `main` function is allowed: it is an ordinary function there.
+- The runtime does not start again after `<name>_shutdown()`.
+
+The checks a library build makes report `AU2098`. See
+[Diagnostics](/manual/diagnostics).
+
+Design record: [ADR-0205](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0205-c-libraries.md).
+
 ## Source: docs/manual/classes.md
 
 # Classes
@@ -3945,6 +4173,7 @@ aura check app.au
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
 | `aura build --remove-proved-checks -o path file.au` | Build a native binary without the bounds, overflow, divisor, and `assert` checks `aura verify` proves can never fail. See [Verification](/manual/verification#trust). |
+| `aura build --lib [--name c_name] [--header path.h] -o path file.au` | Build a shared (`.so`, `.dylib`, `.dll`) or static (`.a`, `.lib`) C library of the program's `export "C"` functions, and write its C header. See [C Libraries](/manual/c-libraries). |
 | `aura build --freestanding [--target name] [--kernel] -o path.o file.au` | Write one relocatable object with no dependency on the Aura runtime or an operating system. See [Freestanding Builds](/manual/freestanding). |
 | `aura check --freestanding [--target name] [--kernel] file.au` | Type-check, then report what a freestanding build cannot compile. |
 | `aura build --target name -o path file.au` | Build a native binary for another Linux machine. See [Building for Another Machine](#building-for-another-machine). |
@@ -3964,7 +4193,8 @@ aura check app.au
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
 | `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
 | `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
-| `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--must-verify NAME] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
+| `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--explain ID] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
+| `aura verify --mutate [options] [paths...]` | Change one part of a function body at a time and report which edits still verify. See [Spec Mutation Testing](/manual/spec-mutation). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
 | `aura help` / `aura --help` | Print usage. |
@@ -4556,8 +4786,9 @@ Each tuple holds:
 - a non-empty label, unique within that registration
 - a named, capture-free, repeatable, parameterless function returning `None`
 
-The required `def() -> None` element type excludes capturing closures. It
-keeps every expanded case independently invocable.
+A `def() -> None` value can hold a closure, but the runner calls each case
+by name in a fresh run. A case that captures values is a discovery failure,
+which keeps every expanded case independently invocable.
 
 Registration finishes before filtering, and it never runs a returned case. It
 never calls setup or teardown either. These are each one discovery failure for
@@ -5099,6 +5330,14 @@ in the other. This includes frame records and their source paths, subject only
 to the platform limits documented below. The parity harness performs no
 MIR-specific frame-note masking.
 
+## Agent Evaluation
+
+The repository's agent evaluation suite compares contract-first Aura, plain
+Aura and Python on shared tasks with hidden tests. Run
+`python3 scripts/agent-eval.py --help` from the repository root. The
+[suite README](https://github.com/johnolafenwa/Aura/tree/main/benchmarks/agent_eval)
+describes adapters, task selection and the report.
+
 ## Limits And Implementation-Defined Behavior
 
 - Native linking requires a supported host C compiler, or the Microsoft linker
@@ -5133,7 +5372,7 @@ Design record:
 
 # Closures
 
-A closure is a callable value that can capture its surroundings. Write a lambda for an expression body or declare a local function for a statement body. Lambda parameter types come from context. A zero-parameter lambda may infer its result type from its body. A lambda without a capture list captures by value. An explicit capture list names outer locals and requests shared, mutable, or owned access to each one, and it must be exhaustive.
+A closure is a callable value that can capture its surroundings. Write a lambda for an expression body or an indented body, or declare a local function. Lambda parameter types come from context or are written in parentheses. A zero-parameter lambda may infer its result type from its body. A closure that only reads what it owns can be stored in any `def(...) -> R` slot: a parameter, field, collection element, return value or union member. A lambda without a capture list captures by value. An explicit capture list names outer locals and requests shared, mutable, or owned access to each one, and it must be exhaustive.
 
 ```aura
 def main():
@@ -5195,8 +5434,19 @@ The closure productions are:
 ```ebnf
 lambda-expression
     = "lambda", [ lambda-capture-list ],
-      [ lambda-parameter,
-      { ",", lambda-parameter } ], ":", expression ;
+      ( typed-lambda-signature | untyped-lambda-parameters ),
+      ":", lambda-body ;
+
+untyped-lambda-parameters
+    = [ lambda-parameter, { ",", lambda-parameter } ] ;
+
+typed-lambda-signature
+    = "(", [ parameter, { ",", parameter } ], ")",
+      [ "->", type ] ;
+
+lambda-body
+    = expression
+    | NEWLINE, INDENT, statement, { statement }, DEDENT ;
 
 lambda-capture-list
     = "[", lambda-capture,
@@ -5210,11 +5460,12 @@ lambda-parameter
 ```
 
 - A lambda is the lowest-precedence expression form.
-- The body is exactly one expression. The colon does not introduce an indented suite.
-- Parameter lists do not accept types, defaults, or a trailing comma. A capture list may end with a trailing comma.
+- Without parentheses the parameters take their types from context. In parentheses every parameter is written `name: T`, `name: mut T` or `name: own T`, as in a `def`, and an optional `-> R` gives the result.
+- The body is one expression on the same line, or an indented block when the colon ends the line. An indented body needs a written result type and returns with `return`.
+- Parameter lists do not accept defaults. An unparenthesized list does not accept a trailing comma. A capture list may end with a trailing comma.
 - Zero parameters use `lambda: expression`.
 - A lambda may appear anywhere an expression is accepted, subject to the contextual typing rule below.
-- There is no arrow spelling, statement body, `async` form, or nested `def`.
+- There is no `async` form. A lambda cannot return a view.
 
 `lambda` is a contextual expression introducer. The lexer produces an identifier token for it, but at the start of an expression the spelling always begins a lambda. Member and named-argument positions may use the same identifier spelling.
 
@@ -5250,21 +5501,59 @@ combine: def(left: int64, *, right: int64) -> int64 = lambda left, *, right: lef
 print(combine(10, right=3))
 ```
 
-The compiler does not guess parameter types from operations in the body. Generic lambdas and lambda parameter type annotations are not available.
+The compiler does not guess parameter types from operations in the body. Generic lambdas are not available.
+
+### Written Parameter Types
+
+A lambda can spell its signature in parentheses. Then it needs no expected type, and an indented body can hold statements:
+
+```aura
+def main():
+    double = lambda (value: int64) -> int64: value * 2
+    label = lambda (value: int64) -> str:
+        if value < 0:
+            return "negative"
+        return "non-negative"
+    print(double(21))
+    print(label(-3))
+```
+
+Where the context also gives a type, the written signature must match it. A written parameter that differs reports `AU2002`, and so does a written result type or a parameter count that differs. Where the expected type names a type parameter that is not yet known, such as a generic callback, the written types are used to infer it. An indented body without a written result type reports `AU2002`.
 
 ### Capture-Free And Capturing Closures
 
 A capture-free lambda uses the ordinary function-value representation and is Copy and Transfer. It may appear anywhere an ordinary function value can appear, including arguments, fields, collections, and returns.
 
-A capturing closure carries environment and call-kind metadata that a written `def(...) -> R` storage type does not describe. A capturing closure may be:
+A capturing closure may be held in a local, called directly, passed to a callback site, moved into a task start, or stored in a `Callable[...]` type. A Shared closure can also become a `def(...) -> R` value.
 
-- held in an immutable local that is inferred or contextually typed
-- called directly
-- passed directly to a compiler-known repeatable callback site, such as the list algorithms and `control.retry`. These sites also borrow a packed Shared value with the same contract.
-- moved into a qualifying task start
-- stored in an owned callable storage type
+### Closures In `def` Values
 
-It cannot pass through a thin `def` parameter, field, element, or annotated result. Those boundaries report `AU2002`. Write the destination as a `Callable[...]` type to store a capturing closure there.
+A closure converts to a `def(...) -> R` value wherever one is stored: an argument, a field, a collection element, a return value, a union member, a conditional arm, or a `mut` local of a `def` type. The parameters and result must match the `def` type exactly. The closure must meet these rules:
+
+- It only reads its captures. A closure that changes a capture reports `AU2002` and belongs in `Callable[mut def(...) -> R]`. A closure that consumes a capture reports `AU2002` and belongs in `Callable[own def(...) -> R]`.
+- It owns its captures. A loan capture from an explicit list reports `AU3010`.
+- Every capture is Transfer, so the value can cross a task boundary like any other `def`. A capture that is not reports `AU3008`.
+- No capture holds a shared mutable handle: `Queue`, `Task`, any `sync` type, a trait object, an owned `Callable[...]` value, or a value of an unresolved type parameter, directly or inside a field, tuple, union or enum payload. Such a capture reports `AU3008`.
+
+```aura
+def adder(amount: int64) -> def(int64) -> int64:
+    return lambda value: value + amount
+
+class Button:
+    label: str
+    on_click: def() -> str
+
+def main():
+    add_five = adder(5)
+    print(add_five(1))
+    name = "save"
+    button = Button(label="Save", on_click=lambda: name + " clicked")
+    print(button.on_click())
+```
+
+A `def` value is Copy. Copies share one read-only environment, counted by reference and freed when the last copy is dropped. Because the environment never changes after creation, and because no capture can hold a handle that could later point back at it, a `def` value cannot take part in a reference cycle. There is no collector.
+
+An immutable local keeps the closure's own type even under a `def` annotation, so calls through it stay direct.
 
 ### Owned Callable Storage
 
@@ -5390,7 +5679,7 @@ How a packed value is called depends on its kind:
 
 ### Merging Closures In Branches
 
-A conditional or `match` expression merges capturing closures only when the destination has an explicit common `Callable` contract, from an annotation, parameter, or return type. Each reached branch packs its own value, and untaken lambda expressions acquire no captures. Without such a contract, different capturing closures cannot merge. Call the closure inside each branch instead, or return capture-free lambdas or named functions that share one structural `def(...) -> R` type.
+A conditional or `match` expression merges capturing closures when the destination has an explicit common `def` or `Callable` contract, from an annotation, parameter, or return type. Each reached branch packs its own value, and untaken lambda expressions acquire no captures. Without such a contract, different capturing closures cannot merge. Call the closure inside each branch instead, or return capture-free lambdas or named functions that share one structural `def(...) -> R` type.
 
 ### What A Lambda Captures
 
@@ -5414,7 +5703,7 @@ Evaluating a lambda constructs its callable value immediately. An ordinary lambd
 
 A call evaluates the arguments under the closure's contextual structural function signature, then evaluates the body. A closure whose body only reads its captures borrows its environment for the call and can be called repeatedly. A body that consumes a non-Copy capture consumes the closure on its first call, and the move checker rejects any later call or use.
 
-Capture-free lambdas dispatch as ordinary function values. Capturing closures carry an owned environment and are non-Copy, even when every capture is Copy. They are also not clone-safe. A clone-producing generic specialization that would duplicate the environment reports `AU3007`. Use a named function or a capture-free lambda when a callable must be copied or cloned.
+Capture-free lambdas dispatch as ordinary function values. A capturing closure in a local carries an owned environment and is non-Copy, even when every capture is Copy. It is also not clone-safe. A clone-producing generic specialization that would duplicate the environment reports `AU3007`. Convert a Shared closure to a `def(...) -> R` value when it must be copied: copies share the environment by reference count.
 
 ## Ownership And Evaluation Order
 
@@ -5467,14 +5756,14 @@ The ordinary storage boundary still applies. A capturing closure cannot be the r
 
 | Code | Cause |
 | --- | --- |
-| `AU1101` | Malformed lambda parameter or body syntax. |
-| `AU2002` | Missing or mismatched parameter context, parameter capability, or result type. A capturing closure at a thin `def` storage boundary. A consuming closure where a repeatable callback is required. |
+| `AU1101` | Malformed lambda parameter or body syntax, an untyped parameter inside parentheses, or a view result. |
+| `AU2002` | Missing or mismatched parameter context, parameter capability, or result type. A written signature that differs from the expected type. An indented body without a result type. A Mutable or Consuming closure stored as `def`. A consuming closure where a repeatable callback is required. |
 | `AU2015` | A packed value whose contract is not admitted. A call kind that would strengthen. |
 | `AU3001` | Use after a non-Copy value moved into a closure. Use after a consuming closure or consuming callable call. |
 | `AU3002` | Overlapping capture loans and source accesses. |
 | `AU3003` | Capability escalation, mutation of a shared-view capture, or a Mutable call through an immutable place. |
 | `AU3007` | Duplicating a packed callable. |
-| `AU3008` | A captured value is not Transfer, so the environment cannot cross a task boundary or become `TaskCallable`. |
+| `AU3008` | A captured value is not Transfer, or holds a shared mutable handle, so the environment cannot cross a task boundary or become `TaskCallable` or `def`. |
 | `AU3010` | A loan closure escaping into storage, a loan capture packed into owned callable storage, or a callable boundary that erases metadata. |
 
 The shared-capability diagnostic recommends cloning to an owned local or taking owned input. Move diagnostics name the closure creation or the consuming call as the ownership origin.
@@ -5609,7 +5898,7 @@ a named function passed as one is proved to fit the contract.
 
 ### Language Limits
 
-- Lambdas have one expression and obtain their parameter types from context. A local `def` has a written signature and a statement body.
+- A lambda obtains its parameter types from context unless it writes them in parentheses. A local `def` has a written signature and a statement body.
 - Both forms exclude parameter defaults, generics, implicit reference capture, trait objects, use as an FFI callback, asynchronous syntax, returned loan closures, and lifetime-bearing structural callable types.
 - Owned callable storage holds owned captures only. Loan captures stay in local loan closures.
 - A stored callable may return a view of one explicit parameter, but never of a captured receiver.
@@ -5617,12 +5906,13 @@ a named function passed as one is proved to fit the contract.
 
 ### Thin `def` Types And Callback Sites
 
-Arbitrary structural `def` parameters, stored `def` fields, collection elements, and annotated returns carry only capture-free code pointers in the current compiler. Compiler-known callback sites preserve repeatable closure metadata. They also borrow packed Shared values whose contract is ABI-equal and positionally callable. `control.retry` and the list callbacks reject consuming and Mutable callbacks. Task start accepts a qualifying closure by move for one call.
+A `def` value holds a capture-free function or a Shared closure with owned, Transfer captures. Mutable and Consuming closures need `Callable[...]` storage. Compiler-known callback sites preserve repeatable closure metadata. They also borrow packed Shared values whose contract is ABI-equal and positionally callable. `control.retry` and the list callbacks reject consuming and Mutable callbacks. Task start accepts a qualifying closure by move for one call.
 
-Conditional and `match` expressions cannot merge capturing closures from several branches unless the destination has an explicit common `Callable` contract. In that case each reached branch packs its own value, as described in [Merging Closures In Branches](#merging-closures-in-branches). This is an explicit closure-union boundary, not an implementation-defined coercion.
+Conditional and `match` expressions cannot merge capturing closures from several branches unless the destination has an explicit common `def` or `Callable` contract. In that case each reached branch packs its own value, as described in [Merging Closures In Branches](#merging-closures-in-branches). This is an explicit closure-union boundary, not an implementation-defined coercion.
 
 ### Representation
 
+- A wider environment block counts references atomically, so `def` copies on several workers share it safely.
 - A packed value uses the closure's existing environment as its storage, so packing allocates no second environment on either backend.
 - On the direct backend, every concrete union is one inline tagged value. A runtime-object member rides along as an owned handle word.
 - On the direct backend, a callable value is four words: a descriptor that names its shape, meaning the lowered function and its captures, plus three environment words.
@@ -5642,6 +5932,8 @@ The capture, callability, ownership, and Transfer rules are language-defined. Th
 Implemented:
 
 - expression closures and by-value capture
+- typed lambda parameters and indented lambda bodies
+- Shared closures stored as `def` values
 - explicit shared, mutable, and owned capture lists
 - mutable-repeatable closure calls
 - loan cleanup
@@ -5649,7 +5941,7 @@ Implemented:
 
 [Functions](/manual/functions) governs capture-free function values. The task-boundary Transfer rules govern closures that cross into tasks.
 
-Design record: ADR-0037, `architecture_docs/decisions/0037-expression-closures-and-value-capture.md`, for expression closures and by-value capture. ADR-0038 for explicit capture lists, mutable-repeatable calls, and loan cleanup. ADR-0039 for comprehensions. ADR-0033 for task-boundary Transfer. All are Accepted.
+Design record: ADR-0037, `architecture_docs/decisions/0037-expression-closures-and-value-capture.md`, for expression closures and by-value capture. ADR-0038 for explicit capture lists, mutable-repeatable calls, and loan cleanup. ADR-0039 for comprehensions. ADR-0200 for closures in `def` values and ADR-0201 for typed and indented lambdas. ADR-0033 for task-boundary Transfer. All are Accepted.
 
 ## Source: docs/manual/collections.md
 
@@ -6431,9 +6723,9 @@ def main():
 `largest` says that `best` is at least every element seen so far, which gives
 the `ensures` clause when the range runs out.
 
-The verifier does not model the result of a comprehension, a slice,
-`sorted`, `sum`, or `x in xs` on a list, or the inner lists of a nested
-list. [What It Does Not Model](/manual/verification#what-it-does-not-model)
+The verifier models comprehensions with one `for`, slices with or
+without a step, `sorted`, and `x in xs` on a list. It does not model
+`sum` or a comprehension with more than one `for`. [What It Does Not Model](/manual/verification#what-it-does-not-model)
 has the full list.
 
 ## Limits And Implementation-Defined Behavior
@@ -8258,6 +8550,96 @@ everywhere it crosses a function boundary, and assumes it there; see
 
 The method name `__invariant__` is reserved for the check.
 
+## Refinement Types
+
+A refinement writes a contract on a type: `T where condition`. It reads as
+"a `T` for which the condition holds", and it is the shortest way to state
+the facts a signature depends on.
+
+```aura
+type Percent = int64 where 0 <= self and self <= 100
+
+def clamp(x: int64, lo: int64, hi: int64 where lo <= hi) -> int64 where lo <= result and result <= hi:
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+def half(p: Percent) -> Percent:
+    return p // 2
+
+class Meter:
+    reading: int64 where self >= 0
+    level: Percent
+
+def main():
+    print(clamp(15, 0, 10))  # 10
+    print(half(99))  # 49
+```
+
+Each refinement becomes a clause of the contract, so it is checked and
+proved exactly as one:
+
+| Written on | Its condition names the value as | It becomes |
+| --- | --- | --- |
+| a parameter | the parameter's name | a `requires` |
+| the result | `result` | an `ensures` |
+| a class field | `self` | an `invariant` about `self.field` |
+| a type alias | `self` | the clause above for each parameter, result and field of the alias's type in the module |
+
+A parameter's refinement may read the parameters before it, as `hi` reads
+`lo` above. Passing a value of a refined type where the same refinement is
+required needs no proof of its own: the caller's `requires` already gives
+it, so the verifier carries the fact through (refinement subtyping by
+implication). `aura verify` settles most refinements with its built-in
+engine, without the solver.
+
+A failed refinement reports `AU4009` like the clause it stands for, with
+the condition as written, for an alias with the value's name in place of
+`self`: `` `requires` clause failed: `0 <= p and p <= 100` ``.
+
+A refinement cannot be written on a local function's signature, a lambda,
+or a field of an `extern "C"` class (`AU2160`). Refinements inside other
+types, such as `list[int64 where self >= 0]`, and an alias's refinement
+used from another module, are not available yet: write the clause instead.
+
+### Tensor Shape Types
+
+A tensor type can carry its shape: `Tensor[float32, (B, T, C)]`. The shape
+is a contract about `shape()`, written on a parameter or the result, and
+it becomes a `requires` or an `ensures` the same way a refinement does.
+
+```aura
+from tensor import Tensor
+
+def product(a: Tensor[float32, (M, K)], b: Tensor[float32, (K, N)]) -> Tensor[float32, (M, N)]:
+    return a.matmul(b)
+
+def rows(x: Tensor[float32, (n, _)], n: int64) -> int64:
+    return n
+```
+
+Each axis is one of:
+
+| Axis | Means |
+| --- | --- |
+| a size such as `768` | the axis has exactly that size |
+| a parameter's name, such as `n` above | the axis has the size the parameter holds |
+| any other name, such as `K` | the size of the axis where the name first appears; every later axis with the name must match it |
+| `_` | any size |
+
+Every shape also fixes the number of axes. So `product` above requires
+`len(a.shape()) == 2` and `len(b.shape()) == 2 and b.shape()[0] ==
+a.shape()[1]`, and ensures the result is `M` by `N`. A call
+with tensors of the wrong shapes fails with `AU4009` at run time, and
+`aura verify` proves the shapes at each call site. See
+[Tensor Shapes](/manual/tensors#shape-types).
+
+A shape is allowed only as the whole type of a parameter or result
+(`AU2161`); inside another type, on a field, or on a local it is not
+available yet. Each axis must be a size, a name, or `_` (`AU2162`).
+
 ## Failures
 
 A failed clause stops the program with `AU4009`. The message names the
@@ -8280,7 +8662,8 @@ followed by the method or construction that ran the check.
 ## Contextual Keywords
 
 `requires`, `ensures`, `invariant`, and `decreases` are keywords only at
-the start of a clause line, `spec` and `lemma` only before `def`, and
+the start of a clause line, `where` only right after the type of a
+parameter, result, type alias or field, `spec` and `lemma` only before `def`, and
 `ghost` only before a local's assignment. Elsewhere they
 are ordinary names, so `requires = 1`, `invariant: int64`, and the call
 `requires(x)` keep their meaning. Write a space before a parenthesis that
@@ -8865,13 +9248,13 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 
 ### Lambdas And Closures
 
-- A lambda with parameters requires complete expected parameter types. A zero-parameter lambda may infer `def() -> R` from its expression body.
+- A lambda with untyped parameters requires complete expected parameter types. Write `lambda (value: T) -> R:` otherwise. A zero-parameter lambda may infer `def() -> R` from its expression body.
 - A lambda without a capture list captures by value. An explicit exhaustive `[value, mut value, own value]` list creates shared loans, mutable loans, or owned captures.
-- Lambdas cannot have inline parameter types, defaults, generics, or statement bodies.
+- Lambdas cannot have defaults or generics. An indented lambda body needs a written result type.
 - A mutable-loan closure is repeatable through a mutable place. A consuming closure is single-use.
-- Capturing closures cannot pass through arbitrary written-`def` parameters, fields, collections, or annotated returns. Those boundaries describe capture-free code pointers.
+- A `def(...) -> R` value holds only Shared closures with owned Transfer captures and no shared mutable handle (`Queue`, `Task`, `sync` types, trait objects, owned callables, unresolved type parameters). Mutable and Consuming closures need `Callable[mut ...]` or `Callable[own ...]`.
 - Compiler-known repeatable callback sites keep closure metadata. Task start accepts a qualifying closure by move for one call.
-- Conditional and `match` expressions merge capturing closures only through an explicit common `Callable[...]` contract on the destination. Otherwise, invoke the closure within each branch, or use capture-free lambdas or named functions.
+- Conditional and `match` expressions merge capturing closures only through an explicit common `def` or `Callable[...]` contract on the destination. Otherwise, invoke the closure within each branch, or use capture-free lambdas or named functions.
 - Owned callable storage, `Callable[...]` and `TaskCallable[...]`, holds owned captures only. A callable value packs where the storage type is expected.
 
 ### Comprehensions And Slices
@@ -8931,6 +9314,14 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - A `cstr` result is copied and never freed. A result the caller must free needs an opaque handle.
 - The nullable Aura types that cross are `Handle | None` and `cstr | None`. A C union uses an `extern "C" union` declaration. See [FFI](/manual/ffi).
 - A false C signature or a misbehaving native function is outside Aura's safety guarantees and may terminate or corrupt the process.
+
+### C Libraries
+
+- `aura build --lib` builds for the machine it runs on, without `--target` or `--debug`.
+- Exported functions take and return scalars, pointers to one scalar, and `str` as C text. Lists, dictionaries, classes and closures do not cross. [C Libraries](/manual/c-libraries)
+- Each call runs as a task on the library's worker threads and costs about 3 microseconds more than its work.
+- Two static Aura libraries cannot link into one program. Shared libraries can.
+- The runtime does not start again after `<name>_shutdown()`.
 
 ### Kernel code
 
@@ -9118,12 +9509,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ## Tooling
 
+- Spec mutation testing selects source edits with known syntax and skips unresolved call signatures. Survivors can be equivalent to the original function.
 - `build` requires a host C compiler, or on Windows the Microsoft linker from the Visual Studio C++ build tools. On Windows `run --backend direct` needs that linker too; plain `run` does not. Source-checkout builds may use Cargo to refresh the native runtime. Release archives carry that runtime and do not require Rust or the source checkout.
 - Native `run` cache entries larger than 512 MiB are not retained. The just-built program still runs, but a later invocation rebuilds it instead of using the cache.
 - The direct backend is the maintained native backend for the implemented language surface.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.
-- `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of comprehensions, slices, bit operations, closures, generators, most library calls, `Array`, and tensors as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
+- `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of `sum`, nested comprehensions, escaping closures, generators, most library calls, the elements of tensors, and `int128` bit operations as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
 <!-- Superseded by package formatting settings.
 - `aura fmt` has one fixed style with an 88-column width and no configuration. A statement without brackets cannot break, so it may stay longer than 88 columns.
 -->
@@ -9290,6 +9682,11 @@ String and format-specification diagnostics are described under
 | `AU2095` | machine declaration | An attribute, signature, placement or body violates its contract. | Follow the declaration requirements in Freestanding Builds. |
 | `AU2096` | interrupt convention | The interrupt target differs or the entry is used as an ordinary function. | Use the matching hardware entry convention. |
 | `AU2097` | hardware operation | The selected target does not provide this mem operation. | Choose an operation provided on this target. |
+| `AU2098` | program cannot be built as a C library | `aura build --lib` found no `export "C" def`, found top-level statements, found two exports with one name, found an export named like one of the library's own functions (`<name>_init`, `<name>_shutdown`, `<name>_last_error`, `<name>_free`) or beginning with `aura_`, or was given a `--name` that is not a C identifier. | Export at least one function, move top-level statements into a function, and rename the clashing export or pass another `--name`. See [C Libraries](/manual/c-libraries). |
+| `AU2150` | invalid proof status marker | `@trusted` without a reason, with an empty reason, or with anything but one string literal; `@verified` with arguments; both markers, or one twice, on a function; a marker on a `spec def`; `@trusted` on a `lemma def`. | Write `@verified` or `@trusted("why the body is not proved")` once above the function. See [Function Statuses](/manual/verification#function-statuses). |
+| `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
+| `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
+| `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
 | `AU2999` | general compile-time rejection | A rejection that has no narrower public category. | Follow the message. |
 
 **`AU2002` type mismatch.** List `map`, `filter`, and keyed `sort` require the
@@ -9734,10 +10131,11 @@ commands never report them. See [Verification](/manual/verification).
 | `AU5102` | solver could not decide | The solver ran out of time or gave up, often on nonlinear arithmetic. | Raise `--timeout`, or add an `assert` or `invariant` that narrows the case. |
 | `AU5103` | solver unavailable | No Z3 or cvc5 on `PATH`, `AURA_SMT_SOLVER` or `--solver` names a missing program, or the solver stopped. | Install Z3 or cvc5, or point `--solver` at it. |
 | `AU4035` | assembly proof boundary | Verification encountered assembly whose effects it cannot prove. | Keep runtime checks around the machine operation. |
-| `AU5104` | check outside the verified subset | The check reads the result of a step the verifier does not model yet, such as `split`, a slice, a comprehension, a bit operation, a power with a large or unknown exponent, or a contract expression it cannot read. The message names the step. No counterexample is given. | Keep it as a runtime check, or restate the code or the contract with modeled operations. |
+| `AU5104` | check outside the verified subset | The check reads the result of a step the verifier does not model yet, such as `split`, `sum`, a nested comprehension, an `int128` bit operation, a power with a large or unknown exponent, or a contract expression it cannot read. The message names the step. No counterexample is given. | Keep it as a runtime check, or restate the code or the contract with modeled operations. |
 | `AU5120` | contract can never hold | The `requires` clauses and class invariants a function assumes on entry contradict each other, so no call can meet them and every check in the function would pass for nothing. | Fix the contradictory clause. The function does not count as proved until some input meets its contract. |
-| `AU5122` | function marked verified has unproved checks | A function named with `aura verify --must-verify` has a check that failed, is not modeled, or is undecided. The note counts them, and each has its own diagnostic. | Fix or restate each open check, or drop the function from `--must-verify`. See [Functions That Must Verify](/manual/verification#functions-that-must-verify). |
-| `AU5123` | solvers disagree | With `aura verify --cross-check`, the first solver proved the check and the second solver found inputs that break it. One of them is wrong. The check counts as undecided, and a package run fails. | Report the check and the solver versions. Until the disagreement is resolved, treat the check as not proved. See [Cross-Checking With a Second Solver](/manual/verification#cross-checking-with-a-second-solver). |
+| `AU5122` | function marked @verified has unproved checks | A function marked `@verified` has a check that failed, is not modeled, or is undecided. The note counts them, and each has its own diagnostic. | Fix or restate each open check, or mark the function `@trusted("reason")` instead. See [Functions That Must Verify](/manual/verification#functions-that-must-verify). |
+| `AU5123` | solvers disagree | With `aura verify --cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `aura verify --engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong. The check counts as undecided, and a package run fails. | Report the check and the solver versions. Until the disagreement is resolved, treat the check as not proved. See [Cross-Checking With a Second Solver](/manual/verification#cross-checking-with-a-second-solver). |
+| `AU5150` | todo stub | The function's body is a `todo` stub, or one of its paths ends in one. Callers are verified against its contract, and a run that reaches the stub stops with `AU4001`. The function is runtime-checked. | Write the body. See [Stubs](/manual/verification#stubs). |
 
 ## Diagnostic Structure
 
@@ -13544,7 +13942,9 @@ The rules for these declarations:
   an ordinary name everywhere else. See [Unions](#unions).
 
 To define a function that C code calls by name, see
-[Exported Functions](/manual/freestanding#exported-functions).
+[C Libraries](/manual/c-libraries) for a hosted build and
+[Exported Functions](/manual/freestanding#exported-functions) for a
+freestanding one.
 
 Raw pointer syntax and `...` variadics are reserved. The
 compiler rejects them with teaching diagnostics. Aura code cannot construct an
@@ -14720,8 +15120,11 @@ int64_t divide(int64_t a, int64_t b, int64_t *remainder);
 
 `export` is a word only before the string `"C"` at the start of a
 declaration. Anywhere else it is an ordinary name. The declaration needs no
-permission in `Aura.toml`. In a hosted build it is an ordinary function and
-the binary does not export it.
+permission in `Aura.toml`. In a hosted program it is an ordinary function
+and the binary does not export it. `aura build --lib` exports it from a
+hosted library, where it may also take and return `str`: see
+[C Libraries](/manual/c-libraries). A freestanding export that takes or
+returns `str` is refused with `AU2052`.
 
 An exported function is a root for code generation. The compiler follows
 calls from each root across module boundaries. A retained function, a
@@ -15623,7 +16026,7 @@ A module-level named function is a value. Its type uses declaration-shaped synta
 
 Public user-module functions are values, and so are maintained builtin-module functions such as `process.pipe`. Calling an imported builtin through a value uses the same builtin dispatch and result type as calling its qualified name.
 
-Function values are code pointers. They carry no captured environment, which this page calls thin. They are copy values, so cloning is unnecessary. Copying one, or passing one as an `own def(...) -> R` parameter, does not invalidate the source binding. Function values also satisfy `Transfer`.
+A function value is a code pointer, optionally with a read-only captured environment. A named function or capture-free lambda carries none, which this page calls thin. A Shared closure with owned Transfer captures converts to a function value too, and its copies share the environment by reference count. See [Closures In `def` Values](/manual/closures#closures-in-def-values). They are copy values, so cloning is unnecessary. Copying one, or passing one as an `own def(...) -> R` parameter, does not invalidate the source binding. Function values also satisfy `Transfer`.
 
 Inside a function type, `|` binds more loosely than `->`. So `def() -> int32 | None` is the union of a function type and `None`, that is `(def() -> int32) | None`. A function value that returns an optional groups its result type, as in `def() -> (int32 | None)`. The parenthesized single type is grouping, not a tuple.
 
@@ -15686,7 +16089,7 @@ A safe restriction requires an explicit adapter, such as `type Unary = def(int64
 
 An adapter cannot rename a slot, invent defaults, or make keyword-only slots positional. It also cannot change parameter types, modes, capabilities, or result guarantees.
 
-Use an adapter to bring each value to a common contract. Calling an alias of a thin `def` type with one function value or capture-free lambda, such as `Unary(increment)`, yields that alias's contract when the alias admits the value. A generic alias takes its type arguments first, as in `Check[int64](is_even)`. Otherwise it reports `AU2015`. Thin adapters add no environment. A capturing closure packs into an owned `Callable[...]` storage type instead. See [Closures](/manual/closures#typing-rules). Owned `Callable[...]` and `TaskCallable[...]` constructors keep their own capture, call-kind, and Transfer admission rules.
+Use an adapter to bring each value to a common contract. Calling an alias of a thin `def` type with one function value or capture-free lambda, such as `Unary(increment)`, yields that alias's contract when the alias admits the value. A generic alias takes its type arguments first, as in `Check[int64](is_even)`. Otherwise it reports `AU2015`. Thin adapters add no environment. A Mutable or Consuming closure packs into an owned `Callable[...]` storage type instead. See [Closures](/manual/closures#typing-rules). Owned `Callable[...]` and `TaskCallable[...]` constructors keep their own capture, call-kind, and Transfer admission rules.
 
 ### Generic Function Values
 
@@ -15746,15 +16149,15 @@ This prints `wrapping` once, then `10006`.
 
 ### The Decorated Binding
 
-The decorated name is a module constant. Its type is `Callable[def(...) -> R]`, built from the function's parameter names, modes, keyword-only boundary, and result type. [Owned Callable Storage](/manual/closures#owned-callable-storage) describes the type. The constant is Shared, so any access can call it. It is not Copy.
+The decorated name is a function with the declared signature and contract. Its body calls what the decorators returned, a private module constant of type `Callable[def(...) -> R]`, built from the function's parameter names, modes, keyword-only boundary, and result type. [Owned Callable Storage](/manual/closures#owned-callable-storage) describes the type. The function's `requires` is checked before the decorators run and its `ensures` after they return, so a caller can rely on the contract whatever the decorators do. `aura verify` gives the name the status `trusted`, since it cannot see through the decorators, and verifies the body on its own.
 
 A decorator is any expression whose value can be called with that callable and returns the same type. A function name, a call such as `@tag("outer")`, and a module member such as `@tools.traced` all qualify. The usual decorator takes `f: own Callable[...]`, so its returned lambda can capture `f` with `[own f]`.
 
 A decorator whose parameter or result does not match reports `AU2002`. The message names the type the decorator must take and return.
 
-The body of a decorated function calls the decorated binding when it names itself. In the example, `fact(n - 1)` runs through `traced`, so each level adds 1000.
+The body of a decorated function calls the decorated function when it names itself. In the example, `fact(n - 1)` runs through `traced`, so each level adds 1000.
 
-Other modules see only the decorated binding. `from tools import fact` and `tools.fact(3)` both call it.
+Other modules see only the decorated function. `from tools import fact` and `tools.fact(3)` both call it.
 
 ### Order
 
@@ -15782,7 +16185,7 @@ print(run(1))
 
 This prints `evaluate outer`, `evaluate inner`, `apply inner`, `apply outer`, then `1`.
 
-The decorated constant initializes in declaration order with the module's other constants. A decorator expression that reads the decorated name reports `AU2001`, because the binding is not initialized yet. A trap inside a decorator stops module initialization, and no later decorator runs. An importing module never runs the decorators again.
+The constant that holds what the decorators returned initializes in declaration order with the module's other constants. A decorator expression that reads the decorated name reports `AU2001`, because that constant is not initialized yet. A trap inside a decorator stops module initialization, and no later decorator runs. An importing module never runs the decorators again.
 
 ### Generic Decorators
 
@@ -23082,8 +23485,14 @@ program's own compiled code.
 
 ## Verification
 
-`aura verify` does not model `Array` values. An element read, a shape, and
-a `matmul` are not checks of a proof, and a mismatch is a runtime failure.
+`aura verify` models an `Array`'s shape and elements. It checks each
+element read and write against the shape, the shape a constructor is
+given, the shape rules of `reshape`, `matmul`, `dot`, and elementwise
+operators, the overflow of integer elementwise arithmetic, and a float
+divisor of zero. It knows the elements of constructors, writes, `clone`,
+`flatten`, `reshape`, first-axis slices, and of `+`, `-`, `*`, and `/` of
+Arrays of the same shape. Of `transpose`, `matmul`, and the elementwise
+functions it knows only the result's shape.
 See [What It Does Not Model](/manual/verification#what-it-does-not-model).
 
 ## Status
@@ -27393,6 +27802,85 @@ These limits apply:
 - **`aura run` on the interpreter backend** computes each lane as a
   separate float. The results are the same and there is no speedup.
 
+## Source: docs/manual/spec-mutation.md
+
+# Spec Mutation Testing
+
+Use `aura verify --mutate` to find code changes a function's contract
+allows. The command tries one small edit at a time and verifies the changed
+function. A survivor shows a behavior the proof did not rule out.
+
+```sh
+aura verify --mutate --function magnitude --operators cmp-flip,constant-result src/math.au
+```
+
+```aura
+def magnitude(x: int64) -> int64:
+    requires -100 <= x and x <= 100
+    ensures result >= 0
+    if x < 0:
+        return -x
+    return x
+```
+
+Replacing a return expression with `0` can survive this contract. The
+report shows the edit, its location, and the active `ensures` clauses.
+
+## Run Mutation Testing
+
+Pass a source file, several paths, or a package directory. A directory
+uses its `src` directory when present. With no path, use the current
+directory. Install a solver as described in
+[Verification](/manual/verification).
+
+| Option | Effect |
+| --- | --- |
+| `--all-functions` | Include functions without contracts. |
+| `--function NAME` | Select function names containing `NAME`. |
+| `--operators ID,ID` | Select operators from the table below. |
+| `--max-mutants N` | Cap the number of edits in the run. |
+| `--seed N` | Choose the sample when the cap applies. The default is 0. |
+| `--jobs N` | Run up to `N` checks at once. The default is the CPU count. |
+| `--timeout MS` | Bound each verification run. The default is 10000 milliseconds. |
+| `--format human\|json` | Print findings and a summary or a JSON report of every edit. |
+| `--min-score PCT` | Exit with status 1 when the score is below this percentage. |
+| `--mutate-tests` | Run the package tests on every survivor in its own temporary copy. |
+
+The command edits function bodies. It leaves clauses, assertions,
+decorators, and specification helpers alone. It verifies each edit
+independently and disables the proof cache.
+
+| Operator | Edit |
+| --- | --- |
+| `cmp-flip` | Change a comparison, including to its negation. |
+| `off-by-one` | Add or subtract one at an integer literal, range bound, or index. |
+| `arith-swap` | Swap addition and subtraction, multiplication and floor division, or `min` and `max`. |
+| `boolean` | Swap `and` and `or`, remove `not`, or replace a condition with a boolean constant. |
+| `drop-stmt` | Drop an assignment, call, `break`, or `continue`. |
+| `swap-operands` | Reverse order-sensitive operands or swap compatible arguments of a direct call. |
+| `constant-result` | Replace a return expression with a compatible literal or parameter. |
+
+## Read The Report
+
+| Outcome | Meaning |
+| --- | --- |
+| Killed | The original function proved and the edit causes a check to fail. |
+| Survived | The changed function proves every check. |
+| Invalid | The edit produces code that fails to parse or type-check. |
+| Undecided | The solver could not prove an obligation, the run timed out, the body is trusted, or the original function already had an open check. |
+| Equivalent suspect | The edit survives verification and the package tests pass. It may still change behavior. |
+
+The score is killed divided by killed plus survived. Equivalent suspects
+are survivors for scoring. Invalid and undecided edits are excluded. A
+run with no scored edits has an undefined score and fails a positive
+minimum. JSON reports use a fraction from 0 to 1 for the score and
+`null` for an undefined score.
+
+A package test failure on a survivor is recorded separately. It means
+the runtime tests observe a failure on code the verifier accepts.
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0245-spec-mutation-testing.md)
+
 ## Source: docs/manual/statements.md
 
 # Statements
@@ -29418,6 +29906,25 @@ See the [Image Module](/manual/image#arrays-and-tensors).
 Moving between an `Array` and a tensor is always written. No operation
 takes one where it expects the other.
 
+## Shape Types
+
+A parameter or result can state its tensor's shape in its type:
+
+```aura
+from tensor import Tensor
+
+def scores(q: Tensor[float32, (T, C)], k: Tensor[float32, (T, C)]) -> Tensor[float32, (T, T)]:
+    return q.matmul(k.transpose())
+```
+
+An axis is a size such as `768`, a name, or `_` for any size. A name that
+is a parameter of the function must equal that parameter. Any other name
+stands for the size where it first appears, and every later axis with the
+name must match. The shape is a contract: a call with the wrong shapes
+fails with `AU4009`, and `aura verify` proves the shapes at each call. The
+value's type is still `Tensor[float32]`. See
+[Tensor Shape Types](/manual/contracts#tensor-shape-types).
+
 ## Operations
 
 A tensor is never changed. Each operation gives a new tensor. Shapes
@@ -29917,8 +30424,8 @@ CI run.
 ## Limits
 
 - No integer division. `Array` has none either.
-- `aura verify` does not model tensors. It checks no shape, device, or
-  index of one, so a mismatch is a runtime failure.
+- `aura verify` models tensor shapes but not devices or element values,
+  so a device mismatch is a runtime failure.
 - Convolution and pooling take square kernels over two dimensions, with
   one stride and one padding for both. There is no dilation, no groups,
   and no one- or three-dimensional form.
@@ -31122,7 +31629,7 @@ The same holds for each such object inside a value that crosses a boundary:
 - a list built in a loop needs a loop invariant about its elements before
   it is passed on, such as `invariant forall(a in ys, a.balance >= 0)`
 - a part the verifier does not model is reported as `AU5104` at the
-  boundary: the values of a `dict`, the elements a comprehension builds,
+  boundary: the values of a `dict`, the elements of a nested comprehension,
   rows of a list of lists, and an object deeper than the encoding follows
 
 A method of an `impl Trait for Class:` block cannot be `public`, so no run
@@ -31317,21 +31824,24 @@ error[AU5101]: cannot prove integer result in range
   = note: in `double` (overflow check)
   = note: counterexample: x = 4611686018427387904
 verified scale.au: 0 of 1 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 1 proved, 1 runtime-checked, 0 trusted, 0 failed
 not proved: 1 failed, 0 not modeled, 0 undecided
 ```
 
-When a check is open, a second summary line counts the open checks by
-outcome: failed, not modeled, and undecided.
+The second line counts the functions by [status](#function-statuses). When
+a check is open, the last line counts the open checks by outcome: failed,
+not modeled, and undecided, and the `todo` stubs when there are any.
 
 | Code | Meaning |
 | --- | --- |
 | `AU5101` | The check can fail. The counterexample gives parameter values that make it fail, as far as the solver reports them. An enum parameter shows as the name of its variant, as in `variant of light = Off`. |
 | `AU5102` | The solver gave up before deciding. Raise `--timeout`, or add a `requires`, `invariant`, or `assert` that narrows the case. |
 | `AU5103` | No solver could be started. |
-| `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, a stepped slice, the elements a comprehension builds, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
+| `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, `sum(xs)`, a nested comprehension, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
 | `AU5120` | The `requires` clauses and class invariants a function assumes on entry can never hold together, as in `requires x > 0 and x < 0`. No call can meet them, so every check in the function would pass for nothing, and the function does not count as proved. |
-| `AU5122` | A function named with `--must-verify` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
-| `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
+| `AU5122` | A function marked `@verified` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
+| `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `--engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver) and [The Built-in Proof Engine](#the-built-in-proof-engine). |
+| `AU5150` | The function is a `todo` stub. See [Stubs](#stubs). |
 
 A failure is reported only when the program can reach it. In this function
 the verifier does not model `split`, so it cannot tell that the result has
@@ -31353,6 +31863,133 @@ A check in a copy the compiler makes of a function is reported under the
 function's own name, at the place it is written. The compiler makes such
 copies for a generic function and for a function that receives a generator
 as an argument.
+
+### Function Statuses
+
+Every function `aura verify` covers gets one of four statuses. No check is
+skipped in silence: each one is proved, stays a runtime check, sits in a
+trusted body, or fails its function.
+
+| Status | Meaning | At run time |
+| --- | --- | --- |
+| proved | Every check and contract clause of the function is proved. | Proved checks can be removed with `--remove-proved-checks`. |
+| runtime-checked | An implicit check (overflow, division, list index, `dict` key) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). | Those checks stop a run that breaks them. |
+| trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
+| failed | A written check is not proved: an `ensures`, `requires` at a call, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
+
+`aura verify --report` prints a table of the statuses before the summary,
+with the proved share of each function's checks, then the proved share of
+the file's functions:
+
+```text
+function  status           checks proved
+clamp     proved           1 of 1
+add       runtime-checked  0 of 1
+later     trusted          not checked  (trusted: reads the host clock)
+stub      runtime-checked  0 of 1
+main      proved           1 of 1
+open checks (`aura verify --explain <id>` tells more):
+  AV3d7d1d6e0239  line 8  overflow in `add`: strengthen-requires
+  AV1f0c2e9a5b47  line 15  todo in `stub`: write-body
+proved share: 2 of 5 functions proved (40%)
+```
+
+Each check that is not proved is listed under the table with its id, its
+line, its kind, and the [fix category](#explaining-a-check) that most likely
+closes it.
+
+A package run ends with the counts of the whole package and its proved
+share, as in `functions: 3 proved, 1 runtime-checked, 0 trusted, 0 failed;
+3 of 4 functions proved (75%)`.
+
+### Explaining a Check
+
+Every check has an id, such as `AV47822d74045b`. It is made from the
+function, the kind and message of the check, and which of the function's
+checks of that kind and message it is, so it stays the same when lines
+above the check move. `aura verify --explain <id>` prints what is known of
+one check:
+
+```text
+AV47822d74045b: ensures in `step` at step.au:2:13
+  ensures result >= 0
+  `ensures` clause `result >= 0`
+status: failed
+counterexample:
+  x = -1
+path to the failure:
+  line 3: false  if x > 10:
+fix (strengthen-requires): add a `requires` that rules out the counterexample's inputs, or fix the code if those inputs are valid
+```
+
+The path lists each branch the failing run reaches, once per line, and
+whether its condition held. The fix category is read off the kind of the
+check and the values its goal depends on. It is a guide, not a proof that
+the change is enough:
+
+| Category | When | What to try |
+| --- | --- | --- |
+| `strengthen-requires` | The inputs of the counterexample reach the failure. | Add a `requires` that rules them out, or fix the code. |
+| `add-loop-invariant` | The check reads a value a loop changes, or is a loop `invariant` or `decreases`. | State what the loop keeps true in an `invariant`. |
+| `strengthen-callee-ensures` | The check reads what a call returns or writes. JSON names the `callee`. | Strengthen the callee's `ensures`. |
+| `establish-callee-requires` | A callee's `requires` is not met at a call. | Establish it before the call, or require it of the callers. |
+| `fix-contract` | The `requires` clauses and invariants can never hold together. | Fix the clauses that contradict each other. |
+| `not-modeled` | The check depends on a step the verifier does not model. | Restate the code, keep the runtime check, or mark the function `@trusted`. |
+| `split-or-narrow` | The solver did not decide within its limit. | Add an `assert` that splits the case or a `requires` that narrows it. |
+| `write-body` | The function is a `todo` stub. | Write the body. |
+
+With `--format json`, `--explain` prints `{"schema_version": 2, "path": ...,
+"obligation": ...}` with the check's entry from the report. An id that no
+check has exits with status 2. In a package run `--explain` searches every
+module.
+
+### Trusted Functions
+
+`@trusted("reason")` above a function or method says that its body is not
+proved, and why. The verifier does not check the body. Callers are still
+verified against the function's contract, and that contract stays a runtime
+check on entry and return, so a trusted body that breaks its `ensures`
+stops the run instead of misleading its callers.
+
+```aura
+import time
+
+@trusted("the host clock is not modeled; it reads after 1970")
+def now_seconds() -> int64:
+    ensures result >= 0
+    return time.now().unix()
+
+def main():
+    print(now_seconds() >= 0)
+```
+
+Write a reason a reader can check, such as the step the verifier does not
+model or the outside system the body relies on. The reason must be a string
+literal that is not empty. `--remove-proved-checks` removes no check of a
+trusted body, and when a trusted body holds a check that a build would
+remove even unproved, such as a `lemma def` call's `requires`, it keeps
+every check of the program. A `spec def` takes no marker, and a `lemma def`
+cannot be trusted, since that would make it an axiom.
+
+### Stubs
+
+A `todo` line stands in for a body that is not written yet. The function
+checks with its contract, callers are verified against that contract right
+away, and a run that reaches the `todo` stops with `AU4001`:
+
+```aura
+def parse_port(text: str) -> int64:
+    requires len(text) > 0
+    ensures 0 <= result and result < 65536
+    todo
+
+def main():
+    print("not run yet")
+```
+
+`aura verify` reports `AU5150` at the stub, and the function is
+runtime-checked until the body is written. A `todo` can also end one branch
+of a body. A function marked `@verified` that holds a `todo` fails.
 
 ## Verifying a Package
 
@@ -31379,13 +32016,17 @@ each file's diagnostics and summary line, then one line of totals:
 
 ```text
 verified src/main.au: 1 of 1 checks proved in 1 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 1 proved, 0 runtime-checked, 0 trusted, 0 failed
 verified src/util.au: 3 of 4 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 1 proved, 1 runtime-checked, 0 trusted, 0 failed
 not proved: 1 failed, 0 not modeled, 0 undecided
 verified 2 files: 4 of 5 checks proved in 3 functions; 1 failed, 0 not modeled, 0 undecided
+functions: 2 proved, 1 runtime-checked, 0 trusted, 0 failed; 2 of 3 functions proved (66%)
 ```
 
 A run over a package exits with status 1 when a check failed, when a file
-does not compile, or when a function that must verify does not. A check
+does not compile, or when a `@verified` function has a check that is not
+proved. A check
 that is not modeled or undecided is reported and does not fail the run.
 This differs from a run on one file, which fails unless every check is
 proved. `--deny` makes those outcomes fail a package run too:
@@ -31402,28 +32043,36 @@ it runs the tests. A failed check fails the command, and no test runs. See
 
 ### Functions That Must Verify
 
-`--must-verify <function>` names a function whose checks must all be
-proved. Give the name a report shows, such as `withdraw` or
-`Account.deposit`. Repeat the option for more functions.
+`@verified` above a function or method says that all of its checks must be
+proved, including the implicit overflow, division, and index checks.
 
-```bash
-aura verify --must-verify withdraw --must-verify Account.deposit
+```aura
+@verified
+def half(x: int64) -> int64:
+    requires x >= 0
+    ensures result <= x
+    return x // 2
+
+def main():
+    print(half(10))
 ```
 
-A named function with a check that failed, is not modeled, or is undecided
-reports `AU5122` at its `def`, and the run fails in every mode:
+A `@verified` function with a check that failed, is not modeled, or is
+undecided reports `AU5122` at its `def`, its status is failed, and the run
+fails in every mode:
 
 ```text
-error[AU5122]: function `power` marked verified has unproved checks
- --> src/util.au:6:1
+error[AU5122]: `@verified` function `power` has checks that are not proved
+ --> src/util.au:7:1
   |
-6 | public def power(x: float64) -> float64:
+7 | public def power(x: float64) -> float64:
   | ^
   = note: checks not proved: 2; each has its own diagnostic
 ```
 
-A name that matches no verified function also fails the run, so a
-misspelled name cannot pass. Aura has no marker in the source for this.
+A function carries at most one marker: it is either `@verified` or
+`@trusted`. Markers mix with ordinary decorators in any order, and they are
+not calls, so they change nothing at run time.
 
 ### Options
 
@@ -31433,11 +32082,13 @@ misspelled name cannot pass. Aura has no marker in the source for this.
 | `--timeout <ms>` | The time limit for each check. The default is 10000. |
 | `--function <name>` | Verify only the functions whose name contains `name`. |
 | `--deny <class>` | Make a package run fail on checks that are `not-modeled`, `undecided`, or `all` of both. See [Verifying a Package](#verifying-a-package). |
-| `--must-verify <name>` | Report `AU5122` when function `name` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
+| `--report` | Print each function's [status](#function-statuses), the ids of the open checks, and the proved share before the summary. |
+| `--explain <id>` | Print what is known of one check: its status, counterexample, the path a failing run takes, and a fix. See [Explaining a Check](#explaining-a-check). |
 | `--cross-check` | Ask a second solver about every check the first one proves. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
 | `--cross-solver <path>` | The second solver of a cross-check. It turns on `--cross-check`. |
+| `--engine on\|off\|check` | Whether the built-in proof engine answers checks before the solver. The default is `on`, or `AURA_PROOF_ENGINE` when it is set. See [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `--no-cache` | Solve every check again, without the proof cache. |
-| `--format json` | Print the report as JSON: one entry for each check, with its kind, function, line, column, message, and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), the counts `proved`, `failed`, `not_modeled` and `undecided`, the `must_verify` functions with their count of `open` checks, the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, the `totals`, and `unmatched_must_verify`. A file that does not compile has an `error` in place of its report. |
+| `--format json` | Print the report as JSON, `schema_version` 2: one entry for each check, with its stable `id`, kind, function, line, column, message, the `path` a failing run takes (each branch's `line` and whether it was `taken`), its `fix` (`category`, `hint`, and the `callee` for `strengthen-callee-ensures`, or `null` when proved), and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`; the `detail` of a failed check is its counterexample, each input with its `name`, its `text` as the diagnostic prints it, its `type` (`int`, `bool`, `float`, or `other`), and its `value` typed as JSON, with an integer beyond 64 bits as a string), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, `engine_proved` (how many checks the built-in engine proved without the solver), the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
 
 ### Proof Cache
 
@@ -31458,7 +32109,20 @@ again.
 
 ### Time Limits
 
-`--timeout` limits each check. With Z3, a check first gets one second in
+`--timeout` limits each check. With Z3 the limit is counted in Z3's
+resource units, not in time: each millisecond of `--timeout` is 4,000
+units, Z3's `:rlimit`. A unit is a step of the solver's own work, so a
+check gets the same answer on a fast machine and a slow one, and on a
+loaded one. Z3 also runs with fixed random seeds (`smt.random_seed` and
+`sat.random_seed` are 0), so two runs of the same program on two machines
+with the same Z3 version give the same report. A wall-clock limit of twice
+`--timeout` stays as a backstop. A few queries, mostly over bit-vectors,
+barely move Z3's resource count; those still end on the clock, so they can
+be decided on a fast machine and undecided on a slow one. The proof cache key holds the units
+per millisecond, so a change to it solves every check again. cvc5 keeps the
+wall-clock limit.
+
+With Z3, a check first gets one second's worth of units in
 the solver process that holds the function's facts. Z3 gives up on some
 checks there that it decides at once as a problem of their own. So a check
 still open after that second is asked again in two fresh solver
@@ -31467,10 +32131,37 @@ with the full limit. The first answer that decides the check wins, and the
 other process stops.
 
 A watchdog guards every answer. A solver that has not answered a little
-over two seconds past the limit is stopped, the check is reported as
+over two seconds past its wall-clock limit is stopped, the check is reported as
 undecided (`AU5102`), and the next check starts a fresh solver. Z3 does
 not always keep to its own limit on string queries, and the watchdog keeps
 such a query from stopping the run.
+
+### The Built-in Proof Engine
+
+Most checks are simple facts about integers, lengths and equal values:
+`i + 1` stays in range because `i < len(xs)`, an index is in bounds
+because of the loop condition. `aura verify` settles such checks with an
+engine built into the compiler before it asks the solver. The engine
+decides linear integer arithmetic, equalities between values, and reads
+of lists, dicts and sets after writes. It answers in a few milliseconds,
+needs no solver process, and gives the same answer on every machine: its
+limits count steps, not time.
+
+The engine only proves. A check it cannot prove goes to the solver as
+before, and counterexamples still come from the solver. Quantifiers,
+strings, floats, bit operations and products of two unknowns are left to
+the solver. The JSON report counts the checks the engine proved as
+`engine_proved`.
+
+```bash
+aura verify --engine off src/bank.au     # every check goes to the solver
+aura verify --engine check src/bank.au   # the solver checks the engine
+```
+
+With `--engine check` the solver is also asked about every check the
+engine proves. A check the engine proved and the solver refuted reports
+`AU5123`, saying the built-in proof engine proved it, and counts as
+undecided. The test suite runs the engine this way.
 
 ### Cross-Checking With a Second Solver
 
@@ -31520,12 +32211,20 @@ booleans, with each integer type's range as a check:
   passed to a function or `xs[0].add(1)`: it reads the element, and a
   write through it changes that element of the list
 - list slices `xs[a:b]`, `xs[a:]`, and `xs[:b]`: the length, each element,
-  and a check that the bounds are in order and inside the list. `reverse`,
+  and a check that the bounds are in order and inside the list. Slices
+  with a step, such as `xs[::2]`, `xs[::-1]`, and `xs[1:9:k]`, of lists and
+  of `str`: the length, and of a list each element, with the step checked
+  not to be zero. `reverse`,
   and `sort` and `sorted`: the result holds the same elements, and for
   integers sorted by their own order it is ordered. `k in xs` and
   `xs.contains(k)` for integers, `bool`, and `str`
-- a comprehension over one list or `range`: its length, or with an `if`
-  filter a bound on it. The elements it builds are not modeled. `min(xs)`
+- a comprehension over one list or `range`: its length and each element,
+  the value its expression gives on that pass. With an `if` filter, its
+  length is at most the input's, each element is one that passed the
+  filter, and the elements keep their order. A loop that appends one
+  element on each pass, such as `for x in xs: out.append(3 * x)`, gives
+  the same facts without a loop invariant. `==` of two lists of
+  integers, `bool`, or `str` compares them element by element. `min(xs)`
   and `max(xs)` of a list of integers: a bound of every element that is one
   of them
 - `float32` and `float64` as IEEE-754 values, rounding each `+`, `-`, `*`,
@@ -31543,12 +32242,20 @@ booleans, with each integer type's range as a check:
   span's own length, the bounds of the range where a span is made, and the
   elements, in code and in contracts. A write through a `mut` span or view
   reaches the list it views
-- `Array[T]`: its element count and its `shape()`. Each element read and
-  write is an index check: the number of coordinates is the rank, and each
-  coordinate is inside its dimension. A one-coordinate read such as `a[i]`
-  therefore needs `requires len(a.shape()) == 1`, because it traps on an
-  `Array` of any other rank. The elements themselves, slices, and slice
-  assignment are not modeled
+- `Array[T]`: its element count, its `shape()`, and its elements. Each
+  element read and write is an index check: the number of coordinates is
+  the rank, and each coordinate is inside its dimension. A one-coordinate
+  read such as `a[i]` therefore needs `requires len(a.shape()) == 1`,
+  because it traps on an `Array` of any other rank. `zeros`, `full`, and
+  `from_list` check their shape (rank at least 1, no negative dimension,
+  an element count that fits, and for `from_list` as many elements as the
+  shape holds) and give the elements. `clone`, `flatten`, `reshape`, and a
+  slice along the first axis keep the elements; `+`, `-`, `*`, and `/`
+  check that the shapes broadcast, the overflow of each integer element,
+  and a float divisor that is not zero, and give each element where the
+  shapes are equal. `transpose`, `matmul`, `dot`, comparisons, and the
+  elementwise functions check their shape rules and give the result's
+  shape, not its elements
 - tuples, classes, enums, and unions such as `int64 | None`, field by field
 - `match` statements and `match` expressions: each arm is taken where its
   pattern and guard hold, and a `match` over every variant of an enum takes
@@ -31565,11 +32272,10 @@ booleans, with each integer type's range as a check:
   `max(self.items)`
 - `len`, `abs`, `min`, and `max` of integers, list `append`, `pop`, `clear`,
   element reads and writes, and `copy`
-- integer bit operations and shifts. `<<` and `>>` are exact, with the
-  count and lost-bits checks of the run time; `>>` keeps the sign. `&`,
-  `|`, and `^` with a literal operand, and `~`, are exact. Of two values
-  that are not literals, `&`, `|`, and `^` have only the bounds the
-  operands' signs give, such as `0 <= a & b <= a` for `a >= 0`
+- integer bit operations and shifts up to 64 bits. `<<` and `>>` are
+  exact, with the count and lost-bits checks of the run time; `>>` keeps
+  the sign. `&`, `|`, `^`, and `~` are exact, of literals and of values
+  that are not literals alike
 - the `wrapping_` and `saturating_` methods of integers, exactly
 - integer `**` with a literal exponent up to 63, or with a literal base,
   as in `2 ** k`. A power of two values that are not literals has only
@@ -31664,10 +32370,13 @@ Of closures, these are not modeled:
   it returns
 - a closure with state of its own called in a loop, and a closure that
   captured a view a function returned
-- a decorated function. The decorated name is the function value the
-  decorator returned, so a call of it proves no `requires` and assumes no
-  `ensures`, even through a decorator that returns its argument. The
-  body is still verified against its own contract
+- what the decorators of a decorated function do. The decorated name
+  keeps the function's contract: a call of it proves the `requires` and
+  assumes the `ensures`, and a run checks both around whatever the
+  decorators do. The name itself is `trusted`, the body is reported as
+  `name (body)` and verified against the same contract, and the call the
+  decorators make into the body is reported as `name (decorators)`, whose
+  `requires` stays a run-time check (`AU5104`)
 
 A loop that builds a list proves what it builds with a quantified
 invariant:
@@ -31764,17 +32473,17 @@ relies on it.
 
 | Feature | What the verifier knows |
 | --- | --- |
-| Comprehensions and `sum` | The length of a comprehension that maps (`len(xs)`) or filters (at most `len(xs)`). Not its elements, and nothing about `sum` or a nested comprehension. |
+| `sum`, and a comprehension with more than one `for` | Nothing about the result. A comprehension with one `for` is modeled: its length and each element. |
 | `sorted` and `list.sort` with `key=`, or on `str` and `float` elements | The length and the elements, not their order. Plain `int` lists are known to be in order. |
-| Slices with a step, such as `xs[::2]` | Nothing about the result. Slices without a step are modeled, and their bounds are a check. |
 | A `dict` whose values are lists or objects | The keys and the length. Not the inner lists, and not the class invariant of a value. |
-| `&` between two unknown values, and any bit operation on `int128` or `uint128` | Its sign and bounds only. `&` with a literal, and `\|`, `^`, `~`, `<<`, `>>` on other widths are exact. |
+| Bit operations on `int128` and `uint128` | Bounds only. On other widths, `&`, `\|`, `^`, `~`, `<<`, and `>>` are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |
 | Lambdas and local `def` functions that escape, or are called in a loop while they keep state | Each body is verified with its captured values unknown, and a caller learns nothing about the result. One called where it is made is followed into its body with the values it captured. A local `def` cannot have a contract. A [callable alias](/manual/contracts#callable-contracts) can. |
-| Decorated functions | A caller learns nothing from the contract, and its `requires` is reported as `AU5104`. |
+| Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104`. |
 | Generator functions | Yielded values have no contract. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
 | `sync` values, `Queue` items, atomics, and `mem` reads | Unknown each time they are read, since another task or a device may change them. Inside a held lock, the guarded value keeps what is known about it. |
+| The elements of `Array` `transpose`, `matmul`, `dot`, comparisons, and elementwise functions, and slices along later axes | The result's shape only. A quantifier over `Array` elements in a contract, such as `forall(i in range(n), a[i] >= 0)`, is checked at run time only: state each element, or use a `list`. |
 | `tensor` values, and tensor operations such as `permute`, `slice`, `cat`, `where`, and `softmax` | The numbers are not modeled. Shapes are: `matmul`, elementwise operators with broadcasting, `reshape`, `transpose`, reductions along an axis, and `item` check their shape rules and give the result's shape. Device and dtype mismatches stay runtime failures. |
 | Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result. |
 | Recursive spec functions | Unfolded eight levels deep. A check that needs more is reported as `AU5104`. |
@@ -31785,8 +32494,8 @@ the function would hold for no reason.
 
 ## Trust
 
-A check counts as proved only when the solver answers that no input breaks
-it. `aura verify` itself removes nothing: every check stays in the program.
+A check counts as proved only when the solver, or the built-in proof
+engine, shows that no input breaks it. `aura verify` itself removes nothing: every check stays in the program.
 
 `aura build --remove-proved-checks` builds a native binary without the
 checks that the verifier proves can never fail, and prints how many of each
@@ -35510,7 +36219,7 @@ $ aura run src/main.au
 293.15
 ```
 
-A lambda's parameters have no type annotations. Instead, the lambda takes its
+We wrote no types on these lambdas' parameters. Instead, each lambda takes its
 types from where it is used. In the call to `sorted`, the compiler knows
 `key` receives each element of a `list[str]`, so `city` is a `str`. For
 `to_kelvin`, we wrote the type of the binding ourselves:
@@ -35529,14 +36238,15 @@ error[AU2002]: lambda parameter types require an expected `def(...) -> ...` cont
   |
 2 |     to_kelvin = lambda celsius: celsius + 273.15
   |                 ^
-  = help: annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
+  = help: write the parameter types, as in `lambda (value: int64): ...`, annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
 ```
 
 The second lambda also uses `offset`, a binding from the surrounding
 function. A lambda that does this is a *closure*: it captures the values it
 uses when it is created. Closures, function types, and decorators are covered
-in [Chapter 13](/book/ch13-00-closures-and-decorators). Until then, keep
-lambdas short, and use a named `def` for anything that needs more than one
+in [Chapter 13](/book/ch13-00-closures-and-decorators), along with lambdas that
+write their own parameter types and lambdas with an indented body. Until then,
+keep lambdas short, and use a named `def` for anything that needs more than one
 expression. The [Functions](/manual/functions) page of the Manual has the
 complete rules for parameters, defaults, and calls.
 
@@ -43669,13 +44379,15 @@ One more note on `sum`: it uses the same checked `+` as the rest of the
 language, so adding up `int64` values that overflow stops with `AU4002`
 instead of wrapping around to a negative number.
 
-`aura verify` knows part of what these one-liners return. A comprehension
-that maps has the length of its source, and one that filters is no longer.
-`min` and `max` of a non-empty list return one of its elements, no larger or
+`aura verify` knows most of what these one-liners return. A comprehension
+that maps has the length of its source, and each element is what its
+expression gives for that element of the source. One that filters is no
+longer, and holds only elements that passed the filter, in order. `min`
+and `max` of a non-empty list return one of its elements, no larger or
 smaller than any other. `sorted` keeps the elements, and puts a list of
-integers in order. It doesn't know the elements a comprehension builds or
-what `sum` adds up to, so a check that depends on those is reported as not
-modeled. When you want a proof about a total, write the loop with an
+integers in order. It doesn't know what `sum` adds up to, or what a
+comprehension with two `for` clauses builds, so a check that depends on
+those is reported as not modeled. When you want a proof about a total, write the loop with an
 `invariant`, as `highest` did in [the lists
 section](/book/ch08-01-lists#proving-list-code).
 
@@ -50208,9 +50920,9 @@ Each case is named after the registration function with its label in brackets,
 `test_format_cents[large]`, and counted separately. The case functions are
 ordinary named functions, the first-class function values you'll meet properly
 in [Chapter 13](/book/ch13-00-closures-and-decorators). The type `def() ->
-None` means "a function with no parameters that returns nothing". It
-deliberately rules out closures that capture values, so every case can be run
-on its own, in any order, without depending on the registration function's
+None` means "a function with no parameters that returns nothing". The test
+runner rejects a case that is a closure capturing values, so every case can be
+run on its own, in any order, without depending on the registration function's
 local state. Labels must be non-empty and unique within the list.
 
 The label is part of the case name, so `-k` can select a single case. Brackets
@@ -50737,6 +51449,36 @@ check stays in the program, which is why a `requires` that the verifier
 couldn't prove still stops a bad call with a clear diagnostic. A contract
 you haven't proved yet is still a contract: it documents the function and
 guards it in every run, and the proof can come later.
+
+## Every function has a status
+
+`aura verify --report` sums the checks up by function. Each function is
+*proved* when all of its checks are, *runtime-checked* when an overflow,
+index, or key check is still open, *failed* when a contract clause or an
+`assert` is not proved, and *trusted* when you said so in the source.
+
+Two markers above a `def` change what a function promises. `@verified`
+says every check must be proved, the implicit ones too, so a single open
+check is an error. `@trusted("reason")` says the body is not proved, and
+why: callers are still verified against its contract, and the contract stays
+a run-time check. And while you write the contract first, the body can be a
+`todo` line, which callers are verified against at once:
+
+```aura
+@verified
+def cart_total(prices: list[int64]) -> int64:
+    requires len(prices) <= 1000
+    requires forall(price in prices, 0 <= price and price <= 100000)
+    ensures result >= 0
+    todo
+
+def main():
+    print("total later")
+```
+
+A run that reaches the `todo` stops, and `aura verify` reports it until the
+body is written. Because the function is `@verified`, it stays failed until
+every check of the finished body is proved.
 
 So far the contracts have been about single integers, and the one loop we
 proved clamps every price because it knows nothing about the list it was
@@ -54192,15 +54934,15 @@ error[AU2002]: lambda parameter types require an expected `def(...) -> ...` cont
   |
 3 |     is_slow = lambda ms: ms > limit
   |               ^
-  = help: annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
+  = help: write the parameter types, as in `lambda (value: int64): ...`, annotate the binding with a `def(...) -> ...` type, or pass the lambda directly to a callback parameter
 ```
 
 Aura doesn't guess a parameter's type from how the body uses it. `ms > limit`
 would work for several numeric types, and a guess that is right today can
 become wrong when someone edits the body. So a lambda with parameters needs an
 expected function type, either from the callback it is passed to or from an
-annotation. Lambda parameters themselves can't carry type annotations; the type
-always comes from outside. (A lambda with no parameters, such as
+annotation, or written on the lambda itself in parentheses:
+`lambda (ms: int64): ms > limit`. (A lambda with no parameters, such as
 `lambda: limit * 2`, can infer its result from the body, because there is
 nothing to guess about its inputs.)
 
@@ -54454,10 +55196,13 @@ $ aura run slow.au
 ## Passing closures to your own functions
 
 Built-in callback sites such as `filter`, `map`, and `sorted` accept capturing
-closures directly. Your own functions are a different matter. Let's write a
-`count_where` that takes a predicate:
+closures directly. Your own functions do too. A `def(...)` parameter accepts
+any closure that only reads what it captured. Let's write a `count_where` that
+takes a predicate, and a function that builds predicates:
 
-```aura check-fail:AU2002
+*Filename: slow.au*
+
+```aura
 def count_where(values: list[int64], keep: def(int64) -> bool) -> int64:
     mut total = 0
     for value in values:
@@ -54465,45 +55210,7 @@ def count_where(values: list[int64], keep: def(int64) -> bool) -> int64:
             total += 1
     return total
 
-def main():
-    durations = [12, 1840, 35, 410, 7]
-    print(count_where(durations, lambda ms: ms > 100))
-    limit = 30
-    print(count_where(durations, lambda ms: ms > limit))
-```
-
-```console
-$ aura check slow.au
-error[AU2002]: argument type mismatch for function `count_where`: expected `def(int64) -> bool`, found `closure def(int64) -> bool`
- --> slow.au:12:34
-   |
-12 |     print(count_where(durations, lambda ms: ms > limit))
-   |                                  ^
-```
-
-The first call is accepted and the second is not. The difference is the
-capture. `lambda ms: ms > 100` captures nothing, so it is a thin function
-value like `is_slow`. `lambda ms: ms > limit` carries an environment holding
-its copy of `limit`, and a `def(...)` parameter has room for a code pointer
-only. The message spells the difference as `def(int64) -> bool` versus
-`closure def(int64) -> bool`.
-
-To accept closures with captures, a function says so with an owned callable
-type, `Callable[def(...) -> R]`. It is usually given a short name with `type`:
-
-*Filename: slow.au*
-
-```aura
-type Check = Callable[def(int64) -> bool]
-
-def count_where(values: list[int64], keep: Check) -> int64:
-    mut total = 0
-    for value in values:
-        if keep(value):
-            total += 1
-    return total
-
-def slower_than(limit: int64) -> Check:
+def slower_than(limit: int64) -> def(int64) -> bool:
     return lambda ms: ms > limit
 
 def main():
@@ -54515,7 +55222,7 @@ def main():
     print(durations.filter(over_a_second))
 ```
 
-<span class="caption">Listing 13-5: Returning and passing closures as `Callable` values</span>
+<span class="caption">Listing 13-5: Returning and passing closures as `def` values</span>
 
 ```console
 $ aura run slow.au
@@ -54525,27 +55232,29 @@ $ aura run slow.au
 [1840]
 ```
 
-A `Check` holds a closure together with its environment. A lambda written
-where a `Check` is expected becomes one: the `return` in `slower_than` and the
-third call to `count_where` both do it. This is called *packing*. The `Check`
-type tells the lambda what its parameter and result types are, as a `def(...)`
-type would.
-
-A packed closure is a different kind of value from a thin one. It owns an
-environment, it is not a copy value, and it can't be cloned. That is why the
-two have different types, and why the type you write decides which one you
-get.
-
-A packed closure can go where thin function values go: into parameters like
-`keep`, out of functions like `slower_than`, into fields and lists.
 `slower_than` is a function that builds functions, and each one it returns
-remembers its own limit. `count_where` borrows `over_a_second` with a shared
-parameter, so we can use it again afterward, and `filter` accepts it too.
+remembers its own limit. When the lambda becomes a `def(int64) -> bool` value,
+its environment, holding its copy of `limit`, comes along. A `def` value is a
+copy value: copying one shares the same environment, which Aura frees when the
+last copy goes away. Nothing can change that environment after the closure is
+made, so sharing it is safe, even across tasks.
 
-Here are closures in a field and in a list:
+That rule has three consequences, and the compiler explains each one when it
+applies:
+
+- A closure that changes a capture, like `bump` above, is not a `def` value.
+  Its type is `Callable[mut def(...) -> R]`.
+- A closure that gives a capture away on its first call has the type
+  `Callable[own def(...) -> R]`.
+- A closure can't capture a shared mutable value such as a `Queue` or a
+  `sync.Mutex` and still be a `def` value. A shared environment that held a
+  handle back to itself could never be freed, so Aura rules the handle out.
+
+Closures in `def` values go anywhere a value goes. Here they are in a field
+and in a list:
 
 ```aura
-type Check = Callable[def(int64) -> bool]
+type Check = def(int64) -> bool
 
 class Rule:
     name: str
@@ -54578,7 +55287,7 @@ the lambda takes its own copy when it is created. A parameter that is not a
 copy value is different:
 
 ```aura check-fail:AU3002
-type Check = Callable[def(str) -> bool]
+type Check = def(str) -> bool
 
 def named(wanted: str) -> Check:
     return lambda service: service == wanted
@@ -55052,12 +55761,13 @@ A decorator in Aura transforms one function and nothing else. When we need a
 table of tools later, we'll write it out explicitly.
 
 A decorated function can still state `requires` and `ensures` clauses, and
-they are checked on every call that reaches it through the wrapper.
-`aura verify` proves the function's body against them as usual. It can't see
-through the wrapper, though. The decorated name is a closure value, so
-callers aren't asked to prove the `requires` and learn nothing from the
-`ensures`, and the verifier reports the `requires` as `AU5104` at the
-decorated function to say that it stays a run-time check.
+they hold for the decorated function as a whole: the `requires` is checked
+before the decorators run and the `ensures` after they return. Callers
+prove the `requires` and rely on the `ensures`, as for any function.
+`aura verify` proves the body against the same clauses, and reports it as
+`name (body)`. It can't see through the decorators, so the decorated name
+itself is `trusted`, and a decorator that changes the result in a way the
+`ensures` forbids stops the run there.
 
 ## Stacking decorators
 
@@ -55472,9 +56182,9 @@ def dispatch(text: str) -> Result[json.Value, str]:
     match own json.decode_text[ToolCall](text):
         case Ok(call):
             if call.tool == "count":
-                return run(count, call.args)
+                return run(Tool[CountArgs, Count](count), call.args)
             if call.tool == "services":
-                return run(services, call.args)
+                return run(Tool[ServicesArgs, Services](services), call.args)
             return Err(f"unknown tool `{call.tool}`")
         case Err(error):
             return Err(f"bad call: {error}")
@@ -55520,12 +56230,14 @@ tool by name and hands it, with the still-undecoded `args`, to `run`.
 
 `run` is generic over the argument type `A` and the result type `R`, and its
 bounds `A: json.Codec` and `R: json.Codec` say that both must have codecs. The
-type arguments are inferred from the tool we pass: `run(count, call.args)`
-fixes `A = CountArgs` and `R = Count`. So `json.decode[A](args)` decodes the
+type arguments come from the tool we pass. A decorated function is a
+function like any other, so passing it where a `Callable` is expected takes
+an explicit `Tool[CountArgs, Count](count)`, which fixes `A = CountArgs` and
+`R = Count`. So `json.decode[A](args)` decodes the
 arguments as exactly the class `count` expects, and
-`json.encode(f(decoded))` encodes whatever the tool returned. `f` is a bare
-parameter, so `run` borrows the decorated binding for the call and leaves it
-in place for the next one.
+`json.encode(f(decoded))` encodes whatever the tool returned. The callable
+holds the decorated `count`, so a call through it still runs `traced` and
+still checks the contract of `count`.
 
 Each successful call prints `call count` or `call services` before its result.
 Those lines come from `traced`, and neither tool contains any tracing code. The
@@ -64370,6 +65082,165 @@ format a float. State that lives at an address you manage through `mem`
 is out of reach of `aura verify`. The
 [Freestanding Builds](/manual/freestanding) and
 [Memory Module](/manual/mem) pages have the exact rules.
+
+The last section of this chapter turns `export "C"` around once more:
+[a library that C and Python programs load](/book/ch18-02-a-library-for-other-languages).
+
+## Source: docs/book/ch18-02-a-library-for-other-languages.md
+
+# A Library for Other Languages
+
+The first section of this chapter called C from Aura. Often you want the
+opposite: a C program, or a Python script, already exists, and you want one
+piece of it written in Aura. Rewriting the whole program is rarely an
+option. What you need is a library that the existing code can load and call
+like any other C library. `aura build --lib` builds one.
+
+## Exporting a function
+
+We met `export "C"` in the last section, where it marked the entry points of
+a freestanding program. A hosted program uses the same marker. Let's write a
+small statistics library and save it as *stats.au*:
+
+```aura
+export "C" def mean(total: float64, count: int64) -> float64:
+    requires count > 0
+    return total / (count as float64)
+
+export "C" def greet(name: str) -> str:
+    return f"Hello, {name}!"
+```
+
+Because this is a hosted build, the functions have the whole runtime behind
+them. `greet` takes and returns text, which a freestanding export cannot do.
+Now build it as a library instead of a program:
+
+```console
+$ aura build --lib -o libstats.so stats.au
+aura: built library `libstats.so` with header `libstats.h`
+```
+
+On macOS the file is *libstats.dylib*, and on Windows it is *stats.dll*. The
+extension you pass to `-o` decides what kind of library you get, and `.a` or
+`.lib` gives you a static one instead. There is no `main` here. A library
+does not run on its own, so the build would refuse any statement at the top
+level of the file: nothing would ever run it.
+
+## The header
+
+Next to the library, the build wrote *libstats.h*. Here is the part that
+matters:
+
+```c
+int stats_init(void);
+void stats_shutdown(void);
+const char *stats_last_error(void);
+void stats_free(char *text);
+
+double mean(double total, int64_t count);
+char *greet(const char *name);
+```
+
+The last two lines are our functions, with each Aura type turned into its C
+equivalent. `str` became `const char *` going in and `char *` coming out.
+The first four lines are functions every Aura library has, named after the
+library. We'll need two of them in a moment.
+
+## Calling it from C
+
+Here is a C program that uses the library:
+
+```c
+#include <stdio.h>
+#include "libstats.h"
+
+int main(void) {
+    printf("mean = %.2f\n", mean(10.0, 4));
+
+    char *greeting = greet("C");
+    printf("%s\n", greeting);
+    stats_free(greeting);
+
+    double nothing = mean(0.0, 0);
+    printf("mean of nothing = %.1f\n", nothing);
+    printf("%s\n", stats_last_error());
+
+    stats_shutdown();
+    return 0;
+}
+```
+
+```console
+$ cc main.c -I. -L. -lstats -Wl,-rpath,'$ORIGIN' -o main
+$ ./main
+mean = 2.50
+Hello, C!
+mean of nothing = 0.0
+error[AU4009]: `requires` clause failed: `count > 0`
+...
+```
+
+Two things in that program deserve a closer look.
+
+The text `greet` returns was allocated by the Aura library, so the program
+gives it back with `stats_free` when it is done. Freeing it with C's `free`
+would be wrong on Windows, where the library and the program can use
+different allocators, so the library provides its own.
+
+The call `mean(0.0, 0)` breaks the contract of `mean`. Inside an Aura
+program, `aura verify` would prove that no caller does that, but it cannot
+read the C program, so the library checks `requires` at every call. In an
+Aura program a failed check stops the program with a trap. Stopping a C program that only asked a library
+for an average would be rude, so a library does something else: the call
+returns zero, and `stats_last_error` returns the diagnostic you would have
+seen. This is the same idea as C's `errno`. The message belongs to the thread
+that made the call, and the next call on that thread replaces it.
+
+## Calling it from Python
+
+Python can load the same library with `ctypes`, which ships with Python:
+
+```python
+import ctypes
+
+lib = ctypes.CDLL("./libstats.so")
+lib.mean.argtypes = [ctypes.c_double, ctypes.c_int64]
+lib.mean.restype = ctypes.c_double
+lib.greet.argtypes = [ctypes.c_char_p]
+lib.greet.restype = ctypes.c_void_p
+lib.stats_free.argtypes = [ctypes.c_void_p]
+
+print(lib.mean(10.0, 4))
+address = lib.greet("Python".encode())
+print(ctypes.string_at(address).decode())
+lib.stats_free(address)
+```
+
+`ctypes` knows nothing about the header, so each function's types are
+spelled out again. The result of `greet` is declared as an address rather
+than as text, because we need the address to free it.
+
+## What runs where
+
+An Aura library carries the runtime inside it, and the runtime starts the
+first time you call one of the library's functions. From then on it keeps
+its own worker threads, the same ones a program's tasks run on. Every call
+from C becomes one task on those workers, and the calling thread waits for
+it to finish. This is why `greet` can format text and why an exported
+function could start tasks of its own or read a file: as far as the Aura
+code can tell, it is running in a program like any other.
+
+The price is the trip to a worker thread and back, about three microseconds
+per call. That is nothing next to a function that parses a file, and a lot
+next to one that adds two numbers. Design the exports of a library around
+pieces of work, not single operations. When the program is finished with
+the library, `stats_shutdown` stops the workers. Call it before a program
+unloads the library.
+
+The full rules, including the other types that cross and how static
+libraries link, are in [C Libraries](/manual/c-libraries). The repository's
+*examples/c_library* directory has this library with a C program and a
+Python script that call every function.
 
 ## Source: docs/book/ch19-00-final-project.md
 
@@ -74671,20 +75542,24 @@ line of totals. Its options are:
 - `--deny not-modeled`, `--deny undecided`, or `--deny all` makes a package
   run fail on those outcomes too. A package run otherwise fails only when a
   check failed. A run on one file fails unless every check is proved.
-- `--must-verify name` names a function whose checks must all be proved,
-  and reports `AU5122` when one is not. Give it once for each function.
-- `--format json` prints the report as JSON: one entry for each check with
-  its kind, function, line, column, and status (`proved`, `failed`,
-  `unknown`, or `unsupported`), followed by the diagnostics in the same form
-  as `aura check --format json`.
+- `--report` prints each function's status (proved, runtime-checked,
+  trusted, or failed), the id of each open check with a fix category, and
+  the share of functions that are proved.
+- `--explain <id>` prints one check: its counterexample, the branches a
+  failing run takes, and what most likely fixes it.
+- `--format json` prints the report as JSON (schema version 2): one entry
+  for each check with its stable id, kind, function, line, column, status
+  (`proved`, `failed`, `unknown`, or `unsupported`), typed counterexample,
+  path and fix, followed by the diagnostics in the same form as
+  `aura check --format json`.
 
-Six diagnostic codes belong to the verifier. `AU5101` means a check can
+Seven diagnostic codes belong to the verifier. `AU5101` means a check can
 fail, or the verifier is missing a fact it needs. `AU5102` means the solver
 gave up. `AU5103` means no solver could be started. `AU5104` means the check
 depends on something the verifier does not model, and names that step and
 its line. `AU5120` means a function's `requires` clauses can never hold
-together. `AU5122` means a function named with `--must-verify` has a check
-that is not proved.
+together. `AU5122` means a function marked `@verified` has a check
+that is not proved, and `AU5150` marks a `todo` stub.
 [Appendix E](/book/appendix-05-common-diagnostics#proofs) shows each one
 and what to do about it.
 

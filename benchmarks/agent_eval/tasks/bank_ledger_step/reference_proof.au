@@ -1,0 +1,26 @@
+def ledger_try(balance: int64, overdraft: int64, delta: int64) -> list[int64]:
+    requires overdraft >= 0
+    requires balance >= -overdraft
+    ensures len(result) == 2
+    ensures result[0] == 0 or result[0] == 1
+    ensures result[0] != 0 or result[1] == balance
+    ensures result[0] != 1 or (result[1] >= -overdraft and result[1] == balance + delta)
+    floor = -overdraft
+    if delta < 0 and balance < 0 and delta < floor - balance:
+        return [0, balance]
+    if delta >= 0 and balance > 9223372036854775807 - delta:
+        return [0, balance]
+    new_balance = balance + delta
+    if new_balance < floor:
+        return [0, balance]
+    return [1, new_balance]
+
+
+def bank_ledger_step(balance: int64, overdraft: int64, delta: int64) -> list[int64]:
+    ensures len(result) == 2
+    ensures result[0] == 0 or result[0] == 1
+    ensures result[0] != 0 or result[1] == balance
+    ensures result[0] != 1 or (overdraft >= 0 and result[1] >= -overdraft)
+    if overdraft < 0 or balance < -overdraft:
+        return [0, balance]
+    return ledger_try(balance, overdraft, delta)

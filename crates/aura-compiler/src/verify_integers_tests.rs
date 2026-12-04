@@ -393,10 +393,9 @@ def main():
 }
 
 #[test]
-fn a_claim_the_bounds_do_not_give_is_not_modeled() {
-    // `12 ^ 10` is 6, so the first claim is wrong, and the second is true
-    // but needs the bits. Neither is reported as failed with made-up
-    // values, and neither is proved.
+fn bit_operations_of_two_unknowns_are_exact() {
+    // `12 ^ 10` is 6, so the first claim is wrong. The others need the
+    // bits, which the verifier now has.
     assert_open(
         r#"
 def differ(a: int64, b: int64) -> int64:
@@ -409,35 +408,32 @@ def power(k: int64) -> int64:
     ensures result & (result - 1) == 0
     return 1 << k
 
+def undo(x: uint64, k: uint64) -> uint64:
+    ensures result == x
+    return (x ^ k) ^ k
+
+def de_morgan(x: int32, y: int32) -> int32:
+    ensures result == ~(~x | ~y)
+    return x & y
+
+def parts(x: uint16, y: uint16) -> uint16:
+    ensures (x & y) | (x ^ y) == result
+    return x | y
+
+def signs(x: int8, y: int8) -> int8:
+    requires x < 0
+    ensures result < 0
+    return x & y
+
 def main():
     print(differ(12, 10))
     print(power(3))
+    print(undo(12 as uint64, 10 as uint64))
+    print(de_morgan(12 as int32, 10 as int32))
+    print(parts(12 as uint16, 10 as uint16))
+    print(signs(-2 as int8, 127 as int8))
 "#,
-        &["4 ensures unsupported", "9 ensures unsupported"],
-    );
-    let Some(report) = verify(
-        r#"
-def differ(a: int64, b: int64) -> int64:
-    ensures result == 0
-    return a ^ b
-
-def main():
-    print(differ(12, 12))
-"#,
-    ) else {
-        return;
-    };
-    let reasons: Vec<&str> = report
-        .obligations
-        .iter()
-        .filter_map(|obligation| match &obligation.status {
-            Status::Unsupported(reason) => Some(reason.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        reasons,
-        ["it depends on `^` of two values that are not constants at line 4, which the verifier does not model"]
+        &["4 ensures failed", "26 ensures failed"],
     );
 }
 
@@ -792,11 +788,11 @@ fn shifts_match_the_interpreter() {
     }
 }
 
-/// The bounds stated for `a & b` of two unknowns must allow what the run
-/// time computes. With both pinned, a claim that the three results differ
-/// from the oracle's would be proved if a bound left the true value out.
+/// `a & b`, `a | b`, and `a ^ b` of two unknowns are what the run time
+/// computes. With both pinned, a claim that the three results differ from
+/// the oracle's is refuted, and the oracle's own results are what runs.
 #[test]
-fn bounds_of_unknown_bit_operations_allow_the_interpreter_results() {
+fn unknown_bit_operations_match_the_interpreter() {
     for (name, lo, hi) in TYPES {
         let pattern = 0x5555_5555_5555_5555 & hi;
         let mut values = vec![0, 1, pattern, hi];
@@ -843,7 +839,7 @@ fn bounds_of_unknown_bit_operations_allow_the_interpreter_results() {
         source.push_str("def main():\n    print(0)\n");
         let open: Vec<String> = lines
             .iter()
-            .map(|line| format!("{line} assert unsupported"))
+            .map(|line| format!("{line} assert failed"))
             .collect();
         let open: Vec<&str> = open.iter().map(String::as_str).collect();
         assert_open(&source, &open);

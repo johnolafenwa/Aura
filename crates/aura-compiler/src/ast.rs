@@ -239,6 +239,10 @@ pub struct TypeAliasDecl {
     /// which `aura verify` proves where a function becomes one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contracts: Vec<ContractClause>,
+    /// `type Name = T where condition`: the condition about `self` that
+    /// every parameter, result and field of this type is refined with.
+    #[serde(skip)]
+    pub refinement: Option<crate::parser::Refinement>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -368,6 +372,11 @@ pub struct FunctionDecl {
     /// to bottom.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decorators: Vec<Decorator>,
+    /// `@verified` or `@trusted("reason")`: what the function promises
+    /// about its proof status (ADR-0221). The marker is not a decorator
+    /// call and is kept out of [`FunctionDecl::decorators`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof: Option<ProofMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<Box<crate::machine_attributes::MachineAttributes>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -669,6 +678,33 @@ impl Expr {
     }
 }
 
+/// A proof status marker written above a function or method (ADR-0221).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum ProofMarker {
+    /// `@verified`: every check of the function must be proved.
+    Verified { span: Span },
+    /// `@trusted("reason")`: the body is not proved, and callers rely on
+    /// its contract, which is checked at run time.
+    Trusted { reason: String, span: Span },
+}
+
+impl ProofMarker {
+    pub fn span(&self) -> Span {
+        match self {
+            ProofMarker::Verified { span } | ProofMarker::Trusted { span, .. } => *span,
+        }
+    }
+
+    pub fn is_trusted(&self) -> bool {
+        matches!(self, ProofMarker::Trusted { .. })
+    }
+}
+
+/// The text of the statement a `todo` stub body lowers to. A run that
+/// reaches it stops with this message, and the verifier reports the
+/// function as runtime-checked rather than proving anything past it.
+pub const TODO_MESSAGE: &str = "`todo`: this body is not written yet";
+
 /// One `@expression` line above a module-level function.
 #[derive(Clone, Debug, Serialize)]
 pub struct Decorator {
@@ -866,6 +902,57 @@ pub enum Stmt {
     Expr(ExprStmt),
 }
 
+impl Stmt {
+    /// Calls `visit` on each expression this statement holds directly, not
+    /// on the expressions of nested statement blocks.
+    pub fn for_each_own_expr_mut(&mut self, visit: &mut dyn FnMut(&mut Expr)) {
+        match self {
+            Stmt::Assign(assign) => {
+                visit(&mut assign.value);
+                match &mut assign.target {
+                    AssignTarget::Name(_) => {}
+                    AssignTarget::Member { object, .. } => visit(object),
+                    AssignTarget::Index { object, index } => {
+                        visit(object);
+                        visit(index);
+                    }
+                }
+            }
+            Stmt::View(view) => visit(&mut view.source),
+            Stmt::Destructure(destructure) => visit(&mut destructure.value),
+            Stmt::Assert(assert) => {
+                visit(&mut assert.condition);
+                if let Some(message) = &mut assert.message {
+                    visit(message);
+                }
+            }
+            Stmt::Return(ret) => {
+                if let Some(value) = &mut ret.value {
+                    visit(value);
+                }
+            }
+            Stmt::If(if_stmt) => {
+                for branch in &mut if_stmt.branches {
+                    visit(&mut branch.condition);
+                }
+            }
+            Stmt::Match(match_stmt) => {
+                visit(&mut match_stmt.scrutinee);
+                for arm in &mut match_stmt.arms {
+                    if let Some(guard) = &mut arm.guard {
+                        visit(guard);
+                    }
+                }
+            }
+            Stmt::For(for_stmt) => visit(&mut for_stmt.iterable),
+            Stmt::With(with) => visit(&mut with.value),
+            Stmt::While(while_stmt) => visit(&mut while_stmt.condition),
+            Stmt::Expr(expr_stmt) => visit(&mut expr_stmt.expr),
+            Stmt::Pass(_) | Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewStmt {
     pub name: String,
@@ -889,6 +976,10 @@ pub struct AssertStmt {
     /// is checked as that clause.
     #[serde(skip)]
     pub clause: Option<Box<ContractClause>>,
+    /// Whether this check is a `todo` stub: `assert False` with
+    /// [`TODO_MESSAGE`], which ends every path through it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub todo: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1201,6 +1292,11 @@ pub struct LambdaParam {
     pub name: String,
     pub mode: ParamMode,
     pub keyword_only: bool,
+    /// The type written in a parenthesized parameter list,
+    /// `lambda (value: int64): ...`. An unparenthesized parameter has none
+    /// and takes its type from context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ty: Option<TypeRef>,
     pub span: Span,
 }
 
@@ -1283,6 +1379,10 @@ pub enum ExprKind {
     Lambda {
         captures: Option<Vec<LambdaCapture>>,
         params: Vec<LambdaParam>,
+        /// The result type written after `->` in a lambda with a
+        /// parenthesized parameter list.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        return_type: Option<Box<TypeRef>>,
         body: ClosureBody,
     },
     Call {

@@ -2574,9 +2574,17 @@ impl<'a> MirLoanValidationContext<'a> {
         };
         match destination {
             Type::Function { .. } => {
-                if matches!(&source, Type::Closure { captures, .. } if !captures.is_empty()) {
+                // A `def` value holds a Shared closure that owns its
+                // captures (ADR-0200): copies share its environment.
+                if matches!(&source, Type::Closure { captures, call_kind, .. }
+                if *call_kind != ClosureCallKind::Repeatable
+                    || captures.iter().any(|capture| matches!(
+                        capture.mode,
+                        ClosureCaptureMode::SharedView | ClosureCaptureMode::MutableView
+                    )))
+                {
                     return Err(format!(
-                        "invalid MIR thin callable adapter in `{}` captures an environment",
+                        "invalid MIR `def` adapter in `{}` holds a closure that changes, consumes or borrows its captures",
                         function.name
                     ));
                 }
@@ -15471,6 +15479,7 @@ impl<'a> Lowerer<'a> {
             }),
             span: condition.span,
             clause: None,
+            todo: false,
         };
         let assert_kind = match kind {
             crate::ast::ContractKind::Requires => AssertKind::Requires,
@@ -16022,11 +16031,22 @@ impl<'a> Lowerer<'a> {
                 let annotation = self.lower_type_ref_with_provenance(annotation);
                 // A structural `def` annotation leaves a closure its own
                 // type. Owned callable storage packs it (ADR-0115).
+                // A `mut` local of a `def` type is a `def` value, which a
+                // Shared closure becomes (ADR-0200).
                 let storage_type = self
                     .infer_expr_type(&assign.value)
                     .filter(|ty| {
-                        matches!(ty, Type::Closure { .. })
-                            && !matches!(annotation, Type::Callable(_))
+                        matches!(annotation, Type::Function { .. })
+                            && !Self::injects_per_arm(Self::peel_groups(&assign.value))
+                            && crate::sema::closure_signature_matches_function(ty, &annotation)
+                            && !(assign.mutable
+                                && matches!(
+                                    ty,
+                                    Type::Closure {
+                                        call_kind: ClosureCallKind::Repeatable,
+                                        ..
+                                    }
+                                ))
                     })
                     .unwrap_or(annotation);
                 Some((name, storage_type))
@@ -23401,8 +23421,10 @@ impl<'a> Lowerer<'a> {
                 // until StartTask consumes it; the thin function
                 // contract is only a contextual type for a lambda
                 // or thin function value.
+                // A closure keeps its own type, so the task takes its
+                // environment by move instead of a shared `def` copy.
                 let source_expected = match self.infer_expr_type(call.target) {
-                    Some(actual @ Type::Callable(_)) => actual,
+                    Some(actual @ (Type::Callable(_) | Type::Closure { .. })) => actual,
                     _ => function_type,
                 };
                 self.lower_expr_at_sequence_point(call.target, Some(&source_expected))
@@ -25299,6 +25321,9 @@ impl<'a> Lowerer<'a> {
         expr: &Expr,
         expected: Option<&Type>,
     ) -> Option<Operand> {
+        if let Some(expected @ Type::Function { .. }) = expected {
+            return self.lower_def_destination(expr, expected);
+        }
         let Some(expected @ Type::Callable(callable)) = expected else {
             return None;
         };
@@ -25318,7 +25343,54 @@ impl<'a> Lowerer<'a> {
         if !matches!(source, Type::Function { .. } | Type::Closure { .. }) {
             return None;
         }
-        let value = self.lower_expr_for_passing(expr, Some(&contract), ReceiverKind::Value);
+        // The source's own type, not the contract: a closure lowered under a
+        // `def` contract would become a `def` value first.
+        let hint = if matches!(source, Type::Closure { .. }) {
+            source.clone()
+        } else {
+            contract.clone()
+        };
+        let value = self.lower_expr_for_passing(expr, Some(&hint), ReceiverKind::Value);
+        let temp = self.new_typed_temp(expected.clone());
+        self.emit(Instruction::Assign {
+            target: temp.clone(),
+            value: Rvalue::CallableAdapt {
+                value,
+                destination: expected.clone(),
+            },
+        });
+        Some(Operand::Place(temp))
+    }
+
+    /// Converts a closure written where the `def` type `expected` is the
+    /// destination into that value (ADR-0200). The checker admitted only a
+    /// Shared closure with owned captures, so copies may share its
+    /// environment. A function value needs no conversion.
+    fn lower_def_destination(&mut self, expr: &Expr, expected: &Type) -> Option<Operand> {
+        if let ExprKind::Group(inner) = &expr.kind {
+            return self.lower_def_destination(inner, expected);
+        }
+        if Self::injects_per_arm(expr) {
+            return None;
+        }
+        let source = match &expr.kind {
+            ExprKind::Lambda { .. } | ExprKind::Member { .. } | ExprKind::Specialize { .. } => {
+                self.infer_expr_type_with_hint(expr, expected)
+            }
+            _ => self.infer_expr_type(expr),
+        }?;
+        // Only a Shared closure that owns its captures becomes a `def`
+        // value. Compiler-known callback and task sites keep any other
+        // closure with its own type.
+        if !matches!(&source, Type::Closure { call_kind: ClosureCallKind::Repeatable, captures, .. }
+        if !captures.iter().any(|capture| matches!(
+            capture.mode,
+            ClosureCaptureMode::SharedView | ClosureCaptureMode::MutableView
+        ))) || !crate::sema::closure_signature_matches_function(&source, expected)
+        {
+            return None;
+        }
+        let value = self.lower_expr_for_passing(expr, Some(&source), ReceiverKind::Value);
         let temp = self.new_typed_temp(expected.clone());
         self.emit(Instruction::Assign {
             target: temp.clone(),
@@ -25574,6 +25646,13 @@ impl<'a> Lowerer<'a> {
     /// The checker records union injections on each arm of a conditional or
     /// match, never on the whole expression. A conditional starts at its
     /// first arm's span, so looking it up would find that arm's injection.
+    fn peel_groups(mut expr: &Expr) -> &Expr {
+        while let ExprKind::Group(inner) = &expr.kind {
+            expr = inner;
+        }
+        expr
+    }
+
     fn injects_per_arm(expr: &Expr) -> bool {
         matches!(
             expr.kind,
@@ -26702,9 +26781,14 @@ impl<'a> Lowerer<'a> {
             // this explicit operation performs the permitted restriction.
             // Function values and lambdas still use the thin contract as
             // their contextual typing input for initial packing.
+            // A closure packs from its own type, so it does not become a
+            // `def` value first (ADR-0200).
             let source_expected = match self.infer_expr_type(&argument.value) {
                 Some(actual @ Type::Callable(_)) => actual,
-                _ => contract,
+                _ => match self.infer_expr_type_with_hint(&argument.value, &contract) {
+                    Some(closure @ Type::Closure { .. }) => closure,
+                    _ => contract,
+                },
             };
             let value = self.lower_expr_for_passing(
                 &argument.value,
@@ -26799,13 +26883,26 @@ impl<'a> Lowerer<'a> {
             // checker inferred from this outer call.
             let hint = self.curried_callee_hint(callee, args, expected);
             let callee_ty = hint.clone().or_else(|| self.infer_expr_type(callee));
+            // A local `def` the arguments never name is called in place.
+            // A copy would retain a closure's shared environment for every
+            // call (ADR-0200).
+            let call_in_place = matches!(callee_ty, Some(Type::Function { .. }))
+                && matches!(&callee.kind, ExprKind::Name(name)
+                if self.local_types.contains_key(&self.render_local_name(name))
+                    && !args.iter().any(|arg| {
+                        crate::sema::expr_references_name(&arg.value, name)
+                    }));
             if let Some(params) = callee_ty.and_then(|ty| match ty {
                 Type::Function { params, .. } => Some(params),
                 Type::Closure { params, .. } => Some(*params),
                 Type::Callable(callable) => Some(callable.params),
                 _ => None,
             }) {
-                let function = self.lower_expr_at_sequence_point(callee, hint.as_ref());
+                let function = if call_in_place {
+                    self.lower_expr_with_expected(callee, hint.as_ref())
+                } else {
+                    self.lower_expr_at_sequence_point(callee, hint.as_ref())
+                };
                 let args = self.lower_function_value_args(args, &params, callee.span);
                 self.emit(Instruction::Assign {
                     target: temp.clone(),

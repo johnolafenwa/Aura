@@ -40,12 +40,14 @@ name = "aura"
 version = "0.18.0"
 dependencies = [
  "aura-compiler",
+ "aura-mutate",
  "blake3",
  "find-msvc-tools",
  "libc",
  "pulldown-cmark",
  "rcgen",
  "serde_json",
+ "toml",
  "windows-sys 0.59.0",
 ]
 
@@ -55,6 +57,7 @@ version = "0.18.0"
 dependencies = [
  "aura-core",
  "aura-format-codecs",
+ "aura-proof",
  "aura-runtime",
  "corosensei",
  "getrandom 0.2.17",
@@ -89,6 +92,18 @@ dependencies = [
 
 [[package]]
 name = "aura-mem"
+version = "0.18.0"
+
+[[package]]
+name = "aura-mutate"
+version = "0.18.0"
+dependencies = [
+ "aura-compiler",
+ "serde",
+]
+
+[[package]]
+name = "aura-proof"
 version = "0.18.0"
 
 [[package]]
@@ -811,9 +826,9 @@ dependencies = [
 
 [[package]]
 name = "psl"
-version = "2.1.269"
+version = "2.1.271"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26479a87ea843315db315c144b32ce4a45e0ee4d07309e226d4e97cc11c62285"
+checksum = "25275108ac5be41cf3447b3abd2b6235f105947785db0fef91d7bea08cce80b6"
 dependencies = [
  "psl-types",
 ]

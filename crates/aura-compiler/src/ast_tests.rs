@@ -25,6 +25,7 @@ fn dummy_function(name: &str) -> FunctionDecl {
         span: Span::new(1, 1),
         property: None,
         decorators: Vec::new(),
+        proof: None,
         machine: None,
         doc: None,
         contracts: Vec::new(),
@@ -693,6 +694,7 @@ fn type_alias_items_report_their_alias_name() {
         target: dummy_type("int32"),
         span: Span::new(1, 1),
         contracts: Vec::new(),
+        refinement: None,
     });
     assert_eq!(alias.name(), "Pair");
 }

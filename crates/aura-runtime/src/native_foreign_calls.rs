@@ -766,6 +766,37 @@ fn with_callback_guard(body: impl FnOnce()) {
     });
 }
 
+/// Runs `body` as a callback runs, but hands its failure back instead of
+/// keeping it for the foreign call to raise: for a call into an Aura
+/// library made on a thread that already runs a task (ADR-0205).
+pub(super) fn run_as_callback(
+    body: impl FnOnce(),
+) -> std::result::Result<(), Box<dyn std::any::Any + Send>> {
+    let foreign_stack_bounds = crate::runtime_value::current_task_stack_floor()
+        .is_none()
+        .then(|| {
+            crate::runtime_value::enter_thread_stack_bounds(FOREIGN_THREAD_CALLBACK_STACK_SIZE)
+        });
+    let previous = super::with_direct_task_runtime_state(|state| {
+        if foreign_stack_bounds.is_some() {
+            state.refresh_stack_limit();
+        }
+        if !state.owned_values().tracking() {
+            state.owned_values_mut().set_tracking(true);
+        }
+        state
+            .foreign_callback_cleanup_base
+            .replace(state.cleanup_stack.len())
+    });
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    drop(foreign_stack_bounds);
+    super::with_direct_task_runtime_state(|state| {
+        state.foreign_callback_cleanup_base = previous;
+        state.refresh_stack_limit();
+    });
+    outcome
+}
+
 /// Calls a callback whose uses of its string arguments only inspect them.
 /// Each validated string owns its bytes in a Rust stack frame until the
 /// callback returns or unwinds. The ordinary Aura release of a parameter

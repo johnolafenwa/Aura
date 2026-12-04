@@ -1,0 +1,7 @@
+{
+  "function": "strip_line_ending",
+  "parameters": [
+    "str"
+  ],
+  "result": "str"
+}

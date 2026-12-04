@@ -1,0 +1,6 @@
+def saturating_abs(value: int64) -> int64:
+    if value == -9223372036854775808:
+        return 9223372036854775807
+    if value < 0:
+        return -value
+    return value

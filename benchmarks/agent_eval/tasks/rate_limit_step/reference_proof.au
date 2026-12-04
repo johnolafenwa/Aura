@@ -1,0 +1,23 @@
+def rate_active_step(start: int64, used: int64, now: int64, limit: int64, period: int64) -> list[int64]:
+    requires 0 <= start and start <= now
+    requires limit > 0 and period > 0
+    requires 0 <= used and used <= limit
+    ensures len(result) == 3
+    ensures result[0] == 0 or result[0] == 1
+    ensures result[0] != 0 or (result[1] == start and result[2] == used)
+    ensures result[0] != 1 or (start <= result[1] and result[1] <= now and 1 <= result[2] and result[2] <= limit)
+    ensures now - start < period or (result[0] == 1 and result[1] == now and result[2] == 1)
+    if now - start >= period:
+        return [1, now, 1]
+    if used == limit:
+        return [0, start, used]
+    return [1, start, used + 1]
+
+
+def rate_limit_step(start: int64, used: int64, now: int64, limit: int64, period: int64) -> list[int64]:
+    ensures len(result) == 3
+    ensures result[0] == 0 or result[0] == 1
+    ensures result[0] != 0 or (result[1] == start and result[2] == used)
+    if start < 0 or now < start or limit <= 0 or period <= 0 or used < 0 or used > limit:
+        return [0, start, used]
+    return rate_active_step(start, used, now, limit, period)

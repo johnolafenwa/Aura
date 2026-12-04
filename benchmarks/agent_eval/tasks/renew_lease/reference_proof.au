@@ -1,0 +1,15 @@
+def extend_lease(expires: int64, duration: int64) -> int64:
+    requires expires >= 0 and duration > 0
+    requires expires <= 9223372036854775807 - duration
+    ensures result == expires + duration
+    ensures result > expires
+    return expires + duration
+
+
+def renew_lease(expires: int64, now: int64, duration: int64) -> int64:
+    ensures result == -1 or result > expires
+    ensures not (0 <= now and now < expires and duration > 0 and expires <= 9223372036854775807 - duration) or result == expires + duration
+    ensures (0 <= now and now < expires and duration > 0 and expires <= 9223372036854775807 - duration) or result == -1
+    if now < 0 or now >= expires or duration <= 0 or expires > 9223372036854775807 - duration:
+        return -1
+    return extend_lease(expires, duration)

@@ -1,6 +1,13 @@
 # Task Board
 
-Last updated: 2026-11-29
+Last updated: 2026-12-02
+
+## Proof-driven charter (complete)
+
+- Target: phase 0 of the proof-driven plan John accepted on 2026-12-02.
+- Done: checkpoint 70, ADR-0220, positioning, README and `AGENTS.md`.
+  [Work note](2026-12-02-proof-driven-charter.md)
+- Follow-up: phases 1 and 3 in their own threads.
 
 ## Native Benchmarks
 
@@ -42,6 +49,18 @@ compiler and runtime workstream. XML also needs an owned reader handle.
   2026-11-29, Release run `46297879184` green, archives, target packs and
   extension 0.18.0 published. The packages are built and attached; their
   publish pushes wait on secrets.
+
+## Aura As A C Library (in progress)
+
+- Target: John's 2026-12-02 approval ("Start those 3") of hosted builds
+  that export `export "C"` functions as a C library for C and Python.
+  Details are in `2026-12-02-c-libraries.md`, ADR-0205 and checkpoint 62.
+- Done: `aura build --lib` for shared and static libraries on Linux, macOS
+  and Windows, the generated header, text across the boundary, calls from
+  any thread on the library's own workers, `<name>_last_error()`, and
+  `examples/c_library` with C and Python callers.
+- Follow-up: lists and records across the boundary, `--target` and
+  `--debug` for libraries, generated Python bindings.
 
 ## Rust speed (in progress)
 
@@ -4937,3 +4956,10 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 - Target. Add an offline HTML site to `aura doc` and package settings to the
   CLI and editor formatter.
 - Implementation and verification. [Work note](2026-12-02-html-docs-and-formatting.md)
+## Agent Evaluation
+
+The reference and seeded-bug adapters check the shared corpus. John and Claude run the agent comparison. [Work note](2026-12-02-agent-evaluation.md)
+
+## Spec Mutation Testing
+
+The mutation command reports edits that survive verification. [Work note](2026-12-02-spec-mutation.md)

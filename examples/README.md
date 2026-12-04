@@ -261,6 +261,12 @@ seven real loopback requests.
 The helper modules under `modules/pkg/` support these examples. They are not
 standalone entrypoints.
 
+### `c_library/`
+
+| Directory | Shows | Prints |
+| --- | --- | --- |
+| `.` | An Aura library built with `aura build --lib` and called from C (`main.c`) and Python through `ctypes` (`main.py`): numbers, a `mut` result, text in and out, tasks inside a call, and a failed call reported by `stats_last_error()`. See its README for the build commands. | `mean = 2.50`, `Hello, C!`, `sum of squares = 285` |
+
 ### `freestanding/`
 
 | Directory | Shows | Prints |

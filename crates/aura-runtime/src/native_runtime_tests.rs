@@ -459,6 +459,85 @@ fn a_last_untracked_release_frees_only_an_unlinked_confined_str_box_directly() {
 }
 
 #[test]
+fn a_last_untracked_release_frees_an_unlinked_list_that_never_had_storage_directly() {
+    let list = |elements: crate::runtime_value::ListElements| {
+        super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
+            elements,
+            str_view: Default::default(),
+        }))
+    };
+    let empty = || list(crate::runtime_value::ListElements::new());
+    // The forms of a list that never had storage hold nothing; a list
+    // that had storage holds it even when empty, and a typed form always
+    // holds a block.
+    assert!(crate::runtime_value::ListElements::new().holds_nothing());
+    for form in [
+        crate::list_elements::ListForm::Int64,
+        crate::list_elements::ListForm::Uint8,
+        crate::list_elements::ListForm::Float32,
+        crate::list_elements::ListForm::Values,
+    ] {
+        assert!(crate::runtime_value::ListElements::empty_in(form)
+            .0
+            .holds_nothing());
+    }
+    let mut emptied =
+        crate::runtime_value::ListElements::from(vec![Value::Int(IntegerValue::from_i64(7))]);
+    let _ = emptied.pop();
+    assert!(emptied.is_empty());
+    assert!(!emptied.holds_nothing());
+    // Handles that share storage count their holders, which their drops
+    // free.
+    let shared = crate::runtime_value::ListElements::new();
+    let copy = shared.clone();
+    assert!(!shared.holds_nothing() && !copy.holds_nothing());
+
+    super::with_direct_task_runtime_scope(|| {
+        let owned =
+            || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+        // A box the ledger links is freed by the general drop, which takes
+        // it out of the ledger as well.
+        let linked = empty();
+        assert!(!unsafe { &*linked }.owner.get().is_null());
+        unsafe { super::release_untracked_value(linked) };
+        assert!(owned()
+            .iter()
+            .all(|&(address, _)| address != linked as usize));
+        assert!(owned().is_empty());
+    });
+    // Outside a task no ledger links a box: an empty list with no storage,
+    // named or not, is freed directly; a shared one, one with storage, one
+    // with a view, and one another reference holds take the general path.
+    let plain = empty();
+    let named = empty();
+    unsafe {
+        *(*named).runtime_type_name.get() =
+            Some(crate::runtime_value::RuntimeName::from("list[int64]"))
+    };
+    let shared = empty();
+    unsafe { super::share_direct_value(shared) };
+    assert!(unsafe { &*shared }.shared_lock().is_some());
+    let stored = list(emptied);
+    let viewed = empty();
+    if let Value::Vec(vector) = unsafe { &mut *(*viewed).value.get() } {
+        // SAFETY: the box is new, and nothing else reads its view.
+        unsafe { vector.str_view.get_or_create() };
+    }
+    let kept = empty();
+    unsafe { super::aura_direct_retain_value(kept) };
+    for value in [plain, named, shared, stored, viewed, kept] {
+        unsafe { super::release_untracked_value(value) };
+    }
+    // The box another reference held is still there.
+    assert!(matches!(
+        unsafe { super::value_ref(kept) },
+        Value::Vec(vector) if vector.elements.is_empty()
+    ));
+    unsafe { super::release_untracked_value(kept) };
+}
+
+#[test]
 fn adr0038_direct_returned_view_projection_handoff_is_exact_and_consuming() {
     unsafe {
         super::aura_direct_enter_call(1, 1, b"caller".as_ptr(), b"caller".len());
@@ -28190,6 +28269,89 @@ fn a_spare_byte_list_filled_in_place_shows_its_bytes_in_its_view() {
 }
 
 #[test]
+fn two_lists_freed_together_are_both_taken_again() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let list_of = |element: &str| {
+                super::canonical_runtime_type_name(&Type::Named(
+                    "list".to_string(),
+                    vec![Type::named(element)],
+                ))
+            };
+            let (ints, floats, texts) = (list_of("int64"), list_of("float64"), list_of("str"));
+            let int_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let float_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let text_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let empty_ints = || {
+                super::aura_direct_vec_empty_tagged_with_room(
+                    &int_cell,
+                    ints.as_ptr(),
+                    ints.len(),
+                    5,
+                )
+            };
+            let empty_floats = || {
+                super::aura_direct_vec_empty_tagged_with_room(
+                    &float_cell,
+                    floats.as_ptr(),
+                    floats.len(),
+                    2,
+                )
+            };
+            let empty_texts =
+                || super::aura_direct_vec_empty_tagged(&text_cell, texts.as_ptr(), texts.len());
+            let slots = || super::SPARE_LIST.with(|spare| (spare.0.get(), spare.1.get()));
+            let int64 = super::DirectScalarKind::Int64 as i64;
+
+            // Two lists a pass builds and frees together are both kept,
+            // the newest first, and the next pass takes both again.
+            let values = empty_ints();
+            let best = empty_ints();
+            assert_ne!(values, best);
+            for bits in 0..5 {
+                super::aura_direct_vec_push_scalar(values, bits, int64);
+                super::aura_direct_vec_push_scalar(best, -bits, int64);
+            }
+            unsafe { super::aura_direct_release_last_owned_value(values) };
+            unsafe { super::aura_direct_release_last_owned_value(best) };
+            assert_eq!(slots(), (best, values));
+            let first = empty_ints();
+            let second = empty_ints();
+            assert_eq!((first, second), (best, values));
+            assert_eq!(slots(), (std::ptr::null_mut(), std::ptr::null_mut()));
+            // Room shows until the next runtime access takes it back.
+            for list in [first, second] {
+                assert!(list_view_capacity(list) >= 5);
+                assert_eq!(super::aura_direct_vec_len(list), 0);
+            }
+            // The older spare is taken when the newer is of another type,
+            // and a list of another type is made when neither fits.
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            let other = empty_floats();
+            assert_ne!(other, second);
+            unsafe { super::aura_direct_release_last_owned_value(other) };
+            assert_eq!(slots(), (other, first));
+            let again = empty_ints();
+            assert_eq!(again, first);
+            assert_eq!(slots(), (other, std::ptr::null_mut()));
+            // A third list freed drops the oldest spare.
+            unsafe { super::aura_direct_release_last_owned_value(again) };
+            unsafe { super::aura_direct_release_last_owned_value(second) };
+            assert_eq!(slots(), (second, again));
+            // A list of texts takes neither spare.
+            let text_list = empty_texts();
+            assert_ne!(text_list, second);
+            assert_ne!(text_list, again);
+            assert_eq!(slots(), (second, again));
+            unsafe { super::aura_direct_release_last_owned_value(text_list) };
+            assert_eq!(slots(), (second, again));
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
 fn a_spare_list_is_taken_by_its_shape_or_by_its_name_and_element_type() {
     let result = run_lightweight_root_task(move || {
         super::with_direct_task_runtime_scope(|| {
@@ -28941,6 +29103,46 @@ fn lists_that_share_storage_have_no_room() {
     assert_eq!(list_view_capacity(names), 0);
     for value in [original, copy, names] {
         unsafe { release_value(value) };
+    }
+}
+
+#[test]
+fn a_str_is_found_text_by_text_in_a_list_of_values() {
+    let list_of = |elements: Vec<Value>| {
+        super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("str")),
+            elements: crate::runtime_value::ListElements::from(elements),
+            str_view: Default::default(),
+        }))
+    };
+    let texts = list_of(vec![Value::string("note"), Value::string("wide")]);
+    for (needle, found) in [("wide", 1), ("note", 1), ("not", 0), ("notes", 0), ("", 0)] {
+        assert_eq!(
+            super::aura_direct_vec_contains(texts, string_value(needle)),
+            found,
+            "{needle}"
+        );
+    }
+    // An element of another kind never equals a `str`.
+    let mixed = list_of(vec![
+        Value::Int(IntegerValue::from_i64(1)),
+        Value::string("1"),
+    ]);
+    assert_eq!(super::aura_direct_vec_contains(mixed, string_value("1")), 1);
+    assert_eq!(super::aura_direct_vec_contains(mixed, string_value("2")), 0);
+    assert_eq!(super::aura_direct_vec_contains(mixed, int_value(1)), 1);
+    let empty = list_of(Vec::new());
+    assert_eq!(super::aura_direct_vec_contains(empty, string_value("")), 0);
+    // A list in another form takes the general search.
+    let ints = super::boxed_value(Value::Vec(VecValue {
+        element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
+        elements: crate::runtime_value::ListElements::from(int_values(&[3, 4])),
+        str_view: Default::default(),
+    }));
+    assert_eq!(super::aura_direct_vec_contains(ints, string_value("3")), 0);
+    assert_eq!(super::aura_direct_vec_contains(ints, int_value(4)), 1);
+    for list in [texts, mixed, empty, ints] {
+        unsafe { release_value(list) };
     }
 }
 
@@ -31237,6 +31439,64 @@ fn a_confined_list_of_the_tag_element_type_takes_only_the_tag_name() {
     super::aura_direct_tag_value_type_cell(list, &cell, b"Items".as_ptr(), 5);
     assert_eq!(name_of(list).as_deref(), Some("Items"));
     unsafe { release_value(list) };
+}
+
+#[test]
+fn a_confined_tuple_through_a_cell_takes_its_tag_as_the_general_path_does() {
+    let text = "(str, str)";
+    // Element types equal to the tag's, with no name, another name, and the
+    // tag's name, and a tuple shared between threads, whose element types
+    // differ from the tag's, or that has one element too many: each ends as
+    // the general path leaves it.
+    let cases: [(&[&str], Option<&str>, bool); 7] = [
+        (&["str", "str"], None, false),
+        (&["str", "str"], Some("Other"), false),
+        (&["str", "str"], Some("(str, str)"), false),
+        (&["str", "str"], None, true),
+        (&["Unknown", "str"], None, false),
+        (&["str", "Unknown"], Some("Other"), false),
+        (&["str", "str", "str"], None, false),
+    ];
+    for (types, first, shared) in cases {
+        let start = || {
+            let boxed = boxed_value(Value::Tuple(TupleValue {
+                element_types: types.iter().map(|name| Type::named(*name)).collect(),
+                elements: types.iter().map(|_| Value::String("part".into())).collect(),
+            }));
+            if let Some(first) = first {
+                super::aura_direct_tag_value_type(boxed, first.as_ptr(), first.len());
+            }
+            if shared {
+                unsafe { super::share_direct_value(boxed) };
+            }
+            boxed
+        };
+        let (celled, general) = (start(), start());
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        super::aura_direct_tag_value_type_cell(celled, &cell, text.as_ptr(), text.len());
+        super::aura_direct_tag_value_type(general, text.as_ptr(), text.len());
+        assert_eq!(
+            unsafe { super::explicit_runtime_type_name(celled) }.as_deref(),
+            Some(text)
+        );
+        assert_eq!(
+            unsafe { super::explicit_runtime_type_name(general) }.as_deref(),
+            Some(text)
+        );
+        let element_types_of = |boxed: *mut OpaqueValue| match unsafe { value_ref(boxed) } {
+            Value::Tuple(tuple) => tuple.element_types,
+            other => panic!("expected a tuple, found {other:?}"),
+        };
+        assert_eq!(element_types_of(celled), element_types_of(general));
+        assert_eq!(unsafe { value_ref(celled) }, unsafe { value_ref(general) });
+        assert_eq!(
+            unsafe { &*celled }.shape_tag.load(Ordering::Relaxed),
+            cell.load(Ordering::Relaxed).cast()
+        );
+        for boxed in [celled, general] {
+            unsafe { release_value(boxed) };
+        }
+    }
 }
 
 #[test]

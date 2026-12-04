@@ -405,9 +405,9 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "hardware operation unavailable on this target",
     },
     DiagnosticCodeInfo {
-        code: "AU2110",
+        code: "AU2098",
         band: "names/types",
-        title: "invalid benchmark function signature",
+        title: "program cannot be built as a C library",
     },
     DiagnosticCodeInfo {
         code: "AU2111",
@@ -423,6 +423,29 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU2116",
         band: "names/types",
         title: "invalid package formatter settings",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2150",
+        band: "names/types",
+        title: "invalid proof status marker",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2160",
+        band: "names/types",
+        title: "refinement not allowed here",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2161",
+        band: "names/types",
+        title: "tensor shape type not allowed here",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2162",
+        band: "names/types",
+        title: "bad axis in a tensor shape type",
+        code: "AU2110",
+        band: "names/types",
+        title: "invalid benchmark function signature",
     },
     DiagnosticCodeInfo {
         code: "AU2999",
@@ -667,12 +690,17 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
     DiagnosticCodeInfo {
         code: "AU5122",
         band: "verify",
-        title: "function marked verified has unproved checks",
+        title: "function marked @verified has unproved checks",
     },
     DiagnosticCodeInfo {
         code: "AU5123",
         band: "verify",
         title: "solvers disagree",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5150",
+        band: "verify",
+        title: "todo stub",
     },
 ];
 
@@ -851,6 +879,18 @@ pub fn visible_call_frames(frames: &[RuntimeCallFrame]) -> Vec<RuntimeCallFrame>
             continue;
         }
         after_body = false;
+        // The constant that holds what a decorated function's decorators
+        // returned shows under the function's name (ADR-0223).
+        if let Some(decorated) = name.strip_prefix("__aura_decorated_slot_") {
+            visible.push(RuntimeCallFrame {
+                function: match module {
+                    Some(module) => format!("{module}::{decorated}"),
+                    None => decorated.to_string(),
+                },
+                span: frame.span.clone(),
+            });
+            continue;
+        }
         visible.push(frame.clone());
     }
     for frame in &mut visible {

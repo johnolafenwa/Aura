@@ -1,0 +1,194 @@
+[
+  {
+    "input": [
+      "I"
+    ],
+    "expected": 1
+  },
+  {
+    "input": [
+      "II"
+    ],
+    "expected": 2
+  },
+  {
+    "input": [
+      "III"
+    ],
+    "expected": 3
+  },
+  {
+    "input": [
+      "IV"
+    ],
+    "expected": 4
+  },
+  {
+    "input": [
+      "V"
+    ],
+    "expected": 5
+  },
+  {
+    "input": [
+      "VI"
+    ],
+    "expected": 6
+  },
+  {
+    "input": [
+      "VII"
+    ],
+    "expected": 7
+  },
+  {
+    "input": [
+      "VIII"
+    ],
+    "expected": 8
+  },
+  {
+    "input": [
+      "IX"
+    ],
+    "expected": 9
+  },
+  {
+    "input": [
+      "X"
+    ],
+    "expected": 10
+  },
+  {
+    "input": [
+      "XI"
+    ],
+    "expected": 11
+  },
+  {
+    "input": [
+      "XIV"
+    ],
+    "expected": 14
+  },
+  {
+    "input": [
+      "XIX"
+    ],
+    "expected": 19
+  },
+  {
+    "input": [
+      "XX"
+    ],
+    "expected": 20
+  },
+  {
+    "input": [
+      "XXIII"
+    ],
+    "expected": 23
+  },
+  {
+    "input": [
+      "XXIX"
+    ],
+    "expected": 29
+  },
+  {
+    "input": [
+      "XXX"
+    ],
+    "expected": 30
+  },
+  {
+    "input": [
+      "XXXVIII"
+    ],
+    "expected": 38
+  },
+  {
+    "input": [
+      "XXXIX"
+    ],
+    "expected": 39
+  },
+  {
+    "input": [
+      ""
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "IIII"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "IIX"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "VX"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "VIV"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "XL"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "XXXX"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "xix"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "XX "
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      " XIX"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "M"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "X😀"
+    ],
+    "expected": 0
+  },
+  {
+    "input": [
+      "IXI"
+    ],
+    "expected": 0
+  }
+]

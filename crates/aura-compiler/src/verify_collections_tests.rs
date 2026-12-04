@@ -330,7 +330,7 @@ def main():
 }
 
 #[test]
-fn a_stepped_slice_stays_unmodeled() {
+fn a_stepped_slice_has_its_length() {
     assert_open(
         r#"
 def evens(xs: list[int64]) -> int64:
@@ -341,7 +341,7 @@ def evens(xs: list[int64]) -> int64:
 def main():
     print(evens([1, 2, 3, 4, 5]))
 "#,
-        &["4 ensures unsupported"],
+        &["4 ensures failed"],
     );
 }
 
@@ -669,8 +669,10 @@ def main():
 }
 
 #[test]
-fn a_wrong_claim_about_a_comprehension_is_not_proved() {
-    assert_open(
+fn a_wrong_claim_about_a_comprehension_fails() {
+    // The comprehension that runs a loop inside a loop is still not
+    // modeled.
+    assert_refuted_or_undecided(
         r#"
 def longer(xs: list[int64]) -> list[bool]:
     ensures len(result) == len(xs) + 1
@@ -708,10 +710,10 @@ def main():
         &[
             "3 ensures failed",
             "3 overflow failed",
-            "7 ensures unsupported",
+            "7 ensures failed",
             "12 index in range failed",
-            "17 index in range unsupported",
-            "21 ensures unsupported",
+            "17 index in range failed",
+            "21 ensures failed",
             "26 ensures unsupported",
         ],
     );

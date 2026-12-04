@@ -1,4 +1,4 @@
-error[AU1101]: lambda parameter types are inferred from context; write `lambda value: expression` without a parameter type
+error[AU1101]: write typed lambda parameters in parentheses: `lambda (value: int64): expression`
  --> crates/aura-compiler/tests/fixtures/parse-fail/lambda_typed_parameter.au:2:34
   |
 2 |     invalid = lambda value: int32: value

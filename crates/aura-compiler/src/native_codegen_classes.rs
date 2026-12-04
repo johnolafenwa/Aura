@@ -24,7 +24,9 @@
 use std::rc::Rc;
 
 use aura_core::layout::{encode_layouts, LayoutBuilder, LayoutId, LayoutKind, LayoutTable};
-use aura_runtime::native_runtime::{FIRST_CLASS_ACCESS, FIRST_INSTANCE_LIST_ACCESS};
+use aura_runtime::native_runtime::{
+    EMPTY_LIST_FIELD, FIRST_CLASS_ACCESS, FIRST_INSTANCE_LIST_ACCESS,
+};
 
 use super::plain::{collect_leaves, PlainLeaf, PlainRecords};
 use super::*;
@@ -246,6 +248,68 @@ pub(super) fn instance_append_temps(function: &MirFunction) -> HashSet<String> {
             }
         }
     }
+    temps
+}
+
+/// The locals of `function` that an empty list literal fills and the
+/// class literal right after it moves into a field, with nothing between
+/// them but other such literals, and that nothing else names:
+/// `Class(items=[], ...)`. Generated code may make such a list in the call
+/// that builds the instance (see `defer_empty_list_literal`).
+pub(super) fn empty_list_field_temps(function: &MirFunction) -> HashSet<String> {
+    use crate::mir::{instruction_place_mentions, terminator_place_mentions};
+    let empty_literal = |instruction: &Instruction| match instruction {
+        Instruction::Assign {
+            target,
+            value: Rvalue::VecLiteral { elements, .. },
+        } if elements.is_empty() && !target.contains('.') => Some(target.clone()),
+        _ => None,
+    };
+    let mut temps = HashSet::new();
+    for block in &function.blocks {
+        for (index, instruction) in block.instructions.iter().enumerate() {
+            let Some(temp) = empty_literal(instruction) else {
+                continue;
+            };
+            let Some(Instruction::Assign {
+                value: Rvalue::Construct { fields, .. },
+                ..
+            }) = block.instructions[index + 1..]
+                .iter()
+                .find(|later| empty_literal(later).is_none())
+            else {
+                continue;
+            };
+            if fields
+                .iter()
+                .filter(|field| matches!(&field.value, Operand::MovePlace(moved) if *moved == temp))
+                .count()
+                == 1
+            {
+                temps.insert(temp);
+            }
+        }
+    }
+    if temps.is_empty() {
+        return temps;
+    }
+    let mut mentions = HashMap::<&str, usize>::new();
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            let mut places = Vec::new();
+            instruction_place_mentions(instruction, &mut places);
+            if let Instruction::Assign { target, .. } = instruction {
+                places.push(target);
+            }
+            for place in places {
+                *mentions.entry(place_root(place)).or_default() += 1;
+            }
+        }
+        for place in terminator_place_mentions(&block.terminator) {
+            *mentions.entry(place_root(place)).or_default() += 1;
+        }
+    }
+    temps.retain(|temp| mentions.get(temp.as_str()) == Some(&2));
     temps
 }
 
@@ -965,6 +1029,55 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
+    /// Whether `instruction` is the literal of one of `empty_list_fields`,
+    /// whose list the class literal that follows then makes in the call
+    /// that builds the instance (see `construct_class_with_boxes`), or the
+    /// first read of the temporary makes as the literal would have. A list
+    /// of a type with no tag of its own, or of the type that takes the
+    /// function's kept spare list, is made here as before.
+    pub(super) fn defer_empty_list_literal(
+        &mut self,
+        instruction: &Instruction,
+    ) -> std::result::Result<bool, String> {
+        let Instruction::Assign {
+            target,
+            value: Rvalue::VecLiteral { .. },
+        } = instruction
+        else {
+            return Ok(false);
+        };
+        if !self.empty_list_fields.contains(target) {
+            return Ok(false);
+        }
+        let (list_type, element) = match self.local_type(target)? {
+            DirectType::Opaque(Type::Named(name, args)) if args.len() == 1 => {
+                let element = args[0].clone();
+                (Type::Named(name, args), element)
+            }
+            _ => return Ok(false),
+        };
+        let spare = self
+            .spare_lists
+            .as_ref()
+            .is_some_and(|(plan, _)| plan.element == element);
+        if spare || runtime_type_is_wildcard(&list_type) {
+            return Ok(false);
+        }
+        self.last_runtime_type_tag = None;
+        self.deferred_empty_lists
+            .insert(target.clone(), (list_type, element));
+        Ok(true)
+    }
+
+    /// The empty list a deferred literal of `list_type` with `element`s
+    /// makes (see `defer_empty_list_literal`), made where it is first read.
+    pub(super) fn empty_list_literal(
+        &mut self,
+        (list_type, element): (Type, Type),
+    ) -> std::result::Result<ValueRef, String> {
+        self.compile_vec_literal_for_target(&[], &element, Some(&DirectType::Opaque(list_type)))
+    }
+
     /// Appends the instance a deferred `Construct` describes to `list`:
     /// the fields go into a buffer laid out as the instance's block, each
     /// box as the reference the instance would own, and one call hands the
@@ -1538,6 +1651,17 @@ impl FunctionCompiler<'_> {
         }
         let cell = self.builder.import_data(record.cell);
         let cell = self.builder.symbol_value(types::I64, cell);
+        let handles = slots
+            .iter()
+            .filter(
+                |(_, _, slot)| matches!(slot, Some(slot) if matches!(slot.kind, SlotKind::Handle)),
+            )
+            .count();
+        if handles > 0 && slots.iter().all(|(_, _, slot)| slot.is_some()) {
+            return self
+                .construct_class_with_boxes(cell, slots, handles, target_ty)
+                .map(Some);
+        }
         let init = self
             .builder
             .call(self.runtime[RuntimeFn::InstanceNewTyped], &[cell]);
@@ -1571,6 +1695,90 @@ impl FunctionCompiler<'_> {
             }
         }
         Ok(Some(current))
+    }
+
+    /// As `construct_class_in_place`, for a literal whose every field has a
+    /// slot in the layout in `cell` and `handles` of them lie in boxes of
+    /// their own: the fields are read first, and one call makes the block
+    /// and puts each box into its slot, given as pairs of the slot's offset
+    /// and the box (see `aura_direct_instance_new_typed_boxes`). Then each
+    /// scalar field is stored at its offset.
+    fn construct_class_with_boxes(
+        &mut self,
+        cell: Val,
+        slots: Vec<(&crate::mir::MirFieldInit, DirectType, Option<ClassSlot>)>,
+        handles: usize,
+        target_ty: &Type,
+    ) -> std::result::Result<ValueRef, String> {
+        let pairs = self
+            .builder
+            .create_sized_stack_slot((16 * handles) as u32, 3);
+        let mut leaves = Vec::new();
+        let mut position = 0;
+        for (field, field_ty, slot) in slots {
+            let slot = slot.expect("every field has a slot");
+            // An empty list literal deferred for this field is made in the
+            // call, from the words its tag call would take: the tag cell
+            // and the tag's bytes, at an offset marked as an empty list's.
+            let deferred = match &field.value {
+                Operand::MovePlace(temp) => self
+                    .deferred_empty_lists
+                    .get(temp)
+                    .filter(|(list_type, _)| DirectType::Opaque(list_type.clone()) == field_ty)
+                    .map(|(list_type, _)| (temp.clone(), list_type.clone())),
+                _ => None,
+            };
+            if let (Some((temp, list_type)), SlotKind::Handle) = (deferred, &slot.kind) {
+                self.deferred_empty_lists.remove(&temp);
+                let encoded = crate::native_runtime::canonical_runtime_type_name(&list_type);
+                let (type_ptr, type_len) = self.string_constant(encoded.as_bytes())?;
+                let tag_cell = self.tag_cell(&encoded)?;
+                let words = self.builder.create_sized_stack_slot(24, 3);
+                let spec = self.builder.stack_addr(types::I64, words, 0);
+                for (index, word) in [tag_cell, type_ptr, type_len].into_iter().enumerate() {
+                    self.builder
+                        .store(MemFlags::trusted(), word, spec, (8 * index) as i32);
+                }
+                let offset = self.builder.iconst(
+                    types::I64,
+                    (i64::from(slot.offset) as u64 | EMPTY_LIST_FIELD) as i64,
+                );
+                let address = self.builder.stack_addr(types::I64, pairs, 16 * position);
+                self.builder.store(MemFlags::trusted(), offset, address, 0);
+                self.builder.store(MemFlags::trusted(), spec, address, 8);
+                position += 1;
+                continue;
+            }
+            let loaded = self.load_operand_for_target(&field.value, &field_ty)?;
+            let loaded = self.coerce_value(loaded, &field_ty)?;
+            match slot.kind {
+                SlotKind::Leaves(slot_leaves) => leaves.push((slot_leaves, loaded)),
+                SlotKind::Handle => {
+                    let boxed = self.ensure_opaque(loaded)?;
+                    let boxed = self.transfer_owned_opaque_value(&boxed);
+                    let offset = self.builder.iconst(types::I64, i64::from(slot.offset));
+                    let address = self.builder.stack_addr(types::I64, pairs, 16 * position);
+                    self.builder.store(MemFlags::trusted(), offset, address, 0);
+                    self.builder.store(MemFlags::trusted(), boxed, address, 8);
+                    position += 1;
+                }
+            }
+        }
+        let address = self.builder.stack_addr(types::I64, pairs, 0);
+        let count = self.builder.iconst(types::I64, handles as i64);
+        let init = self.builder.call(
+            self.runtime[RuntimeFn::InstanceNewTypedBoxes],
+            &[cell, address, count],
+        );
+        let current = self.owned_opaque_result(init.results, target_ty.clone());
+        // A new instance is confined and keeps its fields in place.
+        let block = self.class_block(current.values[0]);
+        for (slot_leaves, loaded) in leaves {
+            for (leaf, word) in slot_leaves.iter().zip(&loaded.values) {
+                self.store_leaf(*leaf, *word, block);
+            }
+        }
+        Ok(current)
     }
 
     /// A new `i64` variable.

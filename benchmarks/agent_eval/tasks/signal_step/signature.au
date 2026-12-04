@@ -1,0 +1,3 @@
+def signal_step(state: str, event: str, vehicle_waiting: bool) -> str:
+    assert false, "implement this function in solution.au"
+    return ""

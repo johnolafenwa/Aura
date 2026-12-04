@@ -174,7 +174,9 @@ The rules for these declarations:
   an ordinary name everywhere else. See [Unions](#unions).
 
 To define a function that C code calls by name, see
-[Exported Functions](/manual/freestanding#exported-functions).
+[C Libraries](/manual/c-libraries) for a hosted build and
+[Exported Functions](/manual/freestanding#exported-functions) for a
+freestanding one.
 
 Raw pointer syntax and `...` variadics are reserved. The
 compiler rejects them with teaching diagnostics. Aura code cannot construct an

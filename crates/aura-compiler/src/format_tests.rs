@@ -614,3 +614,9 @@ fn format_settings_resolve_the_example_package_and_bound_widths() {
         );
     }
 }
+fn a_lambda_with_an_indented_body_keeps_its_layout() {
+    assert_formats(
+        "def main() -> None:\n  values = [1]\n  print(values.map(lambda (value: int64) -> int64:\n      doubled = value * 2\n      return doubled\n  ))\n  square = lambda (value: int64) -> int64:\n      return value*value\n  print(square(3))\n",
+        "def main() -> None:\n    values = [1]\n    print(values.map(lambda (value: int64) -> int64:\n        doubled = value * 2\n        return doubled\n    ))\n    square = lambda (value: int64) -> int64:\n        return value * value\n    print(square(3))\n",
+    );
+}

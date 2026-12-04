@@ -16284,7 +16284,7 @@ fn aura_test_registration_type_rejects_capturing_closures() {
     assert_eq!(run.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        stderr.contains("found `(str, closure def() -> None)`"),
+        stderr.contains("test case `captured` captures values"),
         "{stderr}"
     );
     assert!(!stderr.contains("registered case"), "{stderr}");
@@ -17861,7 +17861,7 @@ fn verify_reports_proved_and_failed_checks_in_human_and_json_form() {
         .expect("run aura verify --format json");
     assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("a JSON report");
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_eq!(report["functions"], 1);
     assert_eq!(report["proved"], 0);
     assert_eq!(report["failed"], 1);
@@ -17870,6 +17870,15 @@ fn verify_reports_proved_and_failed_checks_in_human_and_json_form() {
     assert_eq!(report["obligations"][0]["status"], "failed");
     assert_eq!(report["obligations"][0]["kind"], "overflow");
     assert_eq!(report["obligations"][0]["line"], 2);
+    let id = report["obligations"][0]["id"].as_str().expect("a check id");
+    assert!(id.starts_with("AV") && id.len() == 14, "{id}");
+    assert_eq!(
+        report["obligations"][0]["fix"]["category"],
+        "strengthen-requires"
+    );
+    assert_eq!(report["obligations"][0]["detail"][0]["type"], "int");
+    assert!(report["obligations"][0]["detail"][0]["value"].is_i64());
+    assert!(report["obligations"][0]["path"].is_array());
     assert_eq!(report["diagnostics"][0]["code"], "AU5101");
 
     let output = Command::new(aura_bin())
@@ -17972,6 +17981,12 @@ fn verify_package_mode_reports_each_file_and_totals() {
     );
     assert!(stderr.contains("error[AU5101]"), "{stderr}");
     assert!(stderr.contains(" --> src/util.au:7:12"), "{stderr}");
+    assert!(
+        stdout.contains(
+            "functions: 2 proved, 1 runtime-checked, 0 trusted, 0 failed; 2 of 3 functions proved (66%)\n"
+        ),
+        "{stdout}"
+    );
 
     // A directory, as JSON.
     let (stdout, stderr, code) = run_aura_verify_in(
@@ -17981,7 +17996,7 @@ fn verify_package_mode_reports_each_file_and_totals() {
     );
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).expect("a JSON report");
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_eq!(report["files"][0]["path"], "src/main.au");
     assert_eq!(report["files"][0]["proved"], 1);
     assert_eq!(report["files"][0]["unchecked_modules"][0], "util");
@@ -17997,7 +18012,15 @@ fn verify_package_mode_reports_each_file_and_totals() {
     assert_eq!(report["totals"]["not_modeled"], 0);
     assert_eq!(report["totals"]["undecided"], 0);
     assert_eq!(report["totals"]["cached"], 0);
-    assert_eq!(report["unmatched_must_verify"], serde_json::json!([]));
+    assert_eq!(
+        report["totals"]["status_counts"],
+        serde_json::json!({"proved": 2, "runtime_checked": 1, "trusted": 0, "failed": 0})
+    );
+    assert_eq!(report["files"][1]["function_statuses"][1]["name"], "double");
+    assert_eq!(
+        report["files"][1]["function_statuses"][1]["status"],
+        "runtime-checked"
+    );
 
     // Several files are a run of the same kind.
     let (stdout, _, code) = run_aura_verify_in(
@@ -18054,79 +18077,171 @@ fn verify_package_mode_fails_on_open_checks_only_when_denied() {
 }
 
 #[test]
-fn verify_must_verify_reports_a_function_with_open_checks() {
+fn verify_marked_functions_report_their_status() {
     if !smt_solver_available() {
         eprintln!("skipping: no SMT solver on PATH");
         return;
     }
-    let util = format!("{VERIFY_UTIL_HALF}{VERIFY_UTIL_POWER}");
-    let temp = write_verify_package("aura-verify-must", &util);
+    let util = format!(
+        "@verified\n{VERIFY_UTIL_HALF}\n@verified{VERIFY_UTIL_POWER}\n@trusted(\"overflow is checked at run time\")\n{}",
+        VERIFY_UTIL_DOUBLE.trim_start()
+    );
+    let temp = write_verify_package("aura-verify-marked", &util);
     let cache = temp.path().join("cache");
 
     // `power` has no failed check, and still must not pass.
-    let (stdout, stderr, code) = run_aura_verify_in(
-        temp.path(),
-        &cache,
-        &["verify", "--must-verify", "power", "--must-verify", "half"],
-    );
+    let (stdout, stderr, code) = run_aura_verify_in(temp.path(), &cache, &["verify", "--report"]);
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert!(
-        stderr.contains("error[AU5122]: function `power` marked verified has unproved checks"),
+        stderr
+            .contains("error[AU5122]: `@verified` function `power` has checks that are not proved"),
         "{stderr}"
     );
     assert!(stderr.contains("checks not proved: 2"), "{stderr}");
-    assert!(!stderr.contains("function `half` marked"), "{stderr}");
-
-    // A proved function passes, in a package and in one file.
-    for args in [
-        &["verify", "--must-verify", "half"][..],
-        &["verify", "--must-verify", "main", "src/main.au"][..],
+    assert!(!stderr.contains("function `half` has"), "{stderr}");
+    for line in [
+        "half      proved           3 of 3  (@verified)\n",
+        "power     failed           0 of 2  (@verified)\n",
+        "double    trusted          not checked  (trusted: overflow is checked at run time)\n",
+        "proved share: 1 of 3 functions proved (33%)\n",
+        "functions: 2 proved, 0 runtime-checked, 1 trusted, 1 failed; 2 of 4 functions proved (50%)\n",
     ] {
-        let (stdout, stderr, code) = run_aura_verify_in(temp.path(), &cache, args);
-        assert_eq!(code, Some(0), "{stdout}{stderr}");
-        assert!(!stderr.contains("AU5122"), "{stderr}");
+        assert!(stdout.contains(line), "{line:?} in\n{stdout}");
     }
 
-    // A name that matches nothing fails the run.
-    for args in [
-        &["verify", "--must-verify", "nope"][..],
-        &["verify", "--must-verify", "nope", "src/main.au"][..],
-    ] {
-        let (stdout, stderr, code) = run_aura_verify_in(temp.path(), &cache, args);
-        assert_eq!(code, Some(1), "{stdout}{stderr}");
-        assert!(
-            stderr.contains("aura verify: `--must-verify nope` names no verified function"),
-            "{stderr}"
-        );
-    }
-
-    let (stdout, _, code) = run_aura_verify_in(
-        temp.path(),
-        &cache,
-        &[
-            "verify",
-            "--format",
-            "json",
-            "--must-verify",
-            "power",
-            "--must-verify",
-            "nope",
-        ],
+    // The flag the marker replaced is gone.
+    let (_, stderr, code) =
+        run_aura_verify_in(temp.path(), &cache, &["verify", "--must-verify", "half"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        stderr.contains("write `@verified` above the function"),
+        "{stderr}"
     );
+
+    let (stdout, _, code) =
+        run_aura_verify_in(temp.path(), &cache, &["verify", "--format", "json"]);
     assert_eq!(code, Some(1), "{stdout}");
     let report: serde_json::Value = serde_json::from_str(&stdout).expect("a JSON report");
-    assert_eq!(report["unmatched_must_verify"], serde_json::json!(["nope"]));
-    let marked = &report["files"][1]["must_verify"][0];
-    assert_eq!(marked["function"], "power");
-    assert_eq!(marked["line"], 6);
-    assert_eq!(marked["open"], 2);
-    let codes: Vec<&str> = report["files"][1]["diagnostics"]
+    let util = &report["files"][1];
+    let marked = &util["must_verify"];
+    assert_eq!(marked[0]["function"], "half");
+    assert_eq!(marked[0]["open"], 0);
+    assert_eq!(marked[1]["function"], "power");
+    assert_eq!(marked[1]["line"], 8);
+    assert_eq!(marked[1]["open"], 2);
+    let statuses = &util["function_statuses"];
+    assert_eq!(statuses[2]["name"], "double");
+    assert_eq!(statuses[2]["status"], "trusted");
+    assert_eq!(statuses[2]["marker"], "trusted");
+    assert_eq!(statuses[2]["reason"], "overflow is checked at run time");
+    assert_eq!(statuses[1]["marker"], "verified");
+    let codes: Vec<&str> = util["diagnostics"]
         .as_array()
         .expect("diagnostics")
         .iter()
         .map(|diagnostic| diagnostic["code"].as_str().expect("a code"))
         .collect();
     assert_eq!(codes, ["AU5104", "AU5104", "AU5122"]);
+}
+
+#[test]
+fn verify_reports_a_todo_stub() {
+    if !smt_solver_available() {
+        eprintln!("skipping: no SMT solver on PATH");
+        return;
+    }
+    let temp = TempDir::new("aura-verify-todo");
+    let path = temp.path().join("stub.au");
+    fs::write(
+        &path,
+        "def port(text: str) -> int64:\n    requires len(text) > 0\n    ensures 0 <= result\n    todo\n\n\
+def main():\n    print(port(\"80\"))\n",
+    )
+    .expect("write stub.au");
+    let cache = temp.path().join("cache");
+    let (stdout, stderr, code) = run_aura_verify_in(temp.path(), &cache, &["verify", "stub.au"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("error[AU5150]: `port` is a `todo` stub"),
+        "{stderr}"
+    );
+    assert!(
+        stdout.contains("functions: 1 proved, 1 runtime-checked, 0 trusted, 0 failed\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("not proved: 0 failed, 0 not modeled, 0 undecided, 1 todo\n"),
+        "{stdout}"
+    );
+    let (_, stderr, code) = run_aura_verify_in(temp.path(), &cache, &["run", "stub.au"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains("`todo`: this body is not written yet"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn verify_explains_one_check_by_its_id() {
+    if !smt_solver_available() {
+        eprintln!("skipping: no SMT solver on PATH");
+        return;
+    }
+    let temp = TempDir::new("aura-verify-explain");
+    let path = temp.path().join("step.au");
+    fs::write(
+        &path,
+        "def step(x: int64) -> int64:\n    ensures result >= 0\n    if x > 10:\n        return x - 20\n    return x\n\n\
+def main():\n    print(step(3))\n",
+    )
+    .expect("write step.au");
+    let cache = temp.path().join("cache");
+    let (stdout, stderr, code) =
+        run_aura_verify_in(temp.path(), &cache, &["verify", "--report", "step.au"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let line = stdout
+        .lines()
+        .find(|line| line.contains("ensures in `step`"))
+        .unwrap_or_else(|| panic!("the open check is listed:\n{stdout}"));
+    assert!(line.ends_with(": strengthen-requires"), "{line}");
+    let id = line.split_whitespace().next().expect("an id").to_string();
+    let (stdout, stderr, code) = run_aura_verify_in(
+        temp.path(),
+        &cache,
+        &["verify", "--explain", &id, "step.au"],
+    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with(&format!("{id}: ensures in `step`")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("status: failed\n"), "{stdout}");
+    assert!(
+        stdout.contains("path to the failure:\n  line 3: false"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("fix (strengthen-requires): "), "{stdout}");
+    let (stdout, stderr, code) = run_aura_verify_in(
+        temp.path(),
+        &cache,
+        &["verify", "--format", "json", "--explain", &id, "step.au"],
+    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("a JSON report");
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["obligation"]["id"], id.as_str());
+    assert_eq!(report["obligation"]["path"][0]["line"], 3);
+    assert_eq!(report["obligation"]["path"][0]["taken"], false);
+    let (_, stderr, code) = run_aura_verify_in(
+        temp.path(),
+        &cache,
+        &["verify", "--explain", "AV000000000000", "step.au"],
+    );
+    assert_eq!(code, Some(2));
+    assert!(
+        stderr.contains("no check has the id `AV000000000000`"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -18778,3 +18893,5 @@ def main() -> None:
 
 #[path = "cli/doc_html_fmt.rs"]
 mod doc_html_fmt;
+#[path = "verify_mutate_cli/cases.rs"]
+mod verify_mutate_cli;

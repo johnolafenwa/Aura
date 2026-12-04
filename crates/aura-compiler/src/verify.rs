@@ -12,6 +12,8 @@
 //! unknown (the solver gave up), or unsupported (the step is outside the
 //! subset the encoding models). Only proved obligations count as proof.
 
+#[path = "verify_arrays.rs"]
+mod arrays;
 #[path = "verify_bits.rs"]
 mod bits;
 #[path = "verify_cache.rs"]
@@ -46,8 +48,8 @@ mod text;
 #[path = "verify_workflow.rs"]
 mod workflow;
 pub use workflow::{
-    package_source_root, unmatched_must_verify, verify_files, Deny, FileReport, MustVerify,
-    PackageReport, Totals, MODULE_BODY,
+    package_source_root, verify_files, Deny, FileReport, MustVerify, PackageReport, Totals,
+    MODULE_BODY,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,6 +86,12 @@ pub enum ObligationKind {
     /// The `requires` clauses and class invariants a function assumes on
     /// entry can hold together.
     Satisfiable,
+    /// The whole body, when it takes a step the verifier cannot reason
+    /// about at all (raw memory effects, for example).
+    Body,
+    /// A `todo` stub: the body is not written yet, and a run that reaches
+    /// it stops.
+    Todo,
 }
 
 impl ObligationKind {
@@ -100,8 +108,87 @@ impl ObligationKind {
             Self::ClassInvariant => "class invariant",
             Self::KeyPresent => "key present",
             Self::Satisfiable => "satisfiable contract",
+            Self::Body => "function body",
+            Self::Todo => "todo",
         }
     }
+
+    /// Whether the check states something the program wrote: an `assert`,
+    /// a contract clause, or a class invariant. Implicit checks (overflow,
+    /// division, indexes, keys) and the outcomes of a whole body are not.
+    /// A written check that is not proved makes its function failed.
+    pub fn is_written(self) -> bool {
+        matches!(
+            self,
+            Self::Assert
+                | Self::Requires
+                | Self::Ensures
+                | Self::LoopInvariant
+                | Self::Decreases
+                | Self::ClassInvariant
+                | Self::Satisfiable
+        )
+    }
+}
+
+/// What `aura verify` says about one function as a whole (ADR-0221).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FunctionStatus {
+    /// Every check and contract clause is proved.
+    Proved,
+    /// Some implicit check (overflow, index, key, division) is not proved,
+    /// or depends on a step the verifier does not model, or the body is a
+    /// `todo` stub. Those checks stay in the program and stop a run that
+    /// breaks them.
+    RuntimeChecked,
+    /// Marked `@trusted("reason")`: the body is not proved, and callers
+    /// rely on its contract, which is checked at run time.
+    Trusted,
+    /// A written contract clause, `assert`, or class invariant is not
+    /// proved, the contract can never hold, or a `@verified` function has a
+    /// check that is not proved.
+    Failed,
+}
+
+impl FunctionStatus {
+    pub const ALL: [FunctionStatus; 4] = [
+        FunctionStatus::Proved,
+        FunctionStatus::RuntimeChecked,
+        FunctionStatus::Trusted,
+        FunctionStatus::Failed,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Proved => "proved",
+            Self::RuntimeChecked => "runtime-checked",
+            Self::Trusted => "trusted",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// One function of a report and its status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionReport {
+    /// The name the report shows for the function.
+    pub name: String,
+    pub span: Span,
+    pub status: FunctionStatus,
+    /// The `@verified` or `@trusted` marker the function carries.
+    pub marker: Option<crate::ast::ProofMarker>,
+    /// How many of its checks the report holds, and how many are proved.
+    /// A trusted function's body is not checked, so it has none.
+    pub checks: usize,
+    pub proved: usize,
+}
+
+/// A branch on the path of a failing run: its line, and whether its
+/// condition held there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PathStep {
+    pub line: usize,
+    pub taken: bool,
 }
 
 /// The outcome of one obligation.
@@ -111,6 +198,9 @@ pub enum Status {
     /// The solver found inputs that break the check.
     Failed {
         counterexample: Vec<(String, String)>,
+        /// Which way each branch on the failing run's path went.
+        #[serde(default)]
+        path: Vec<PathStep>,
     },
     /// The solver gave up or ran out of time.
     Unknown,
@@ -139,6 +229,123 @@ pub struct ObligationReport {
     pub span: Span,
     pub message: String,
     pub status: Status,
+    /// What most likely closes the check when it is not proved.
+    pub fix: Fix,
+    /// An identifier that stays the same while the function, the kind and
+    /// message of the check, and its place among the function's checks of
+    /// that kind and message do: lines moving above it do not change it.
+    pub id: String,
+}
+
+/// What most likely closes a check that is not proved (ADR-0222). It is a
+/// guide for a reader or an agent, read off the kind of the check and the
+/// values its goal depends on, not a proof that the change suffices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Fix {
+    /// The check is proved.
+    #[default]
+    None,
+    /// The inputs the counterexample names reach the failure: add a
+    /// `requires` that rules them out, or the code has a bug.
+    StrengthenRequires,
+    /// The check reads a value a loop changes: state what the loop keeps
+    /// true in an `invariant`, or strengthen the one it has.
+    AddLoopInvariant,
+    /// The check reads what a call returns or writes: the callee's
+    /// `ensures` says too little about it.
+    StrengthenCalleeEnsures(String),
+    /// A callee's `requires` is not met at the call: establish it before
+    /// the call, or require it of this function's callers.
+    EstablishCalleeRequires,
+    /// The `requires` clauses and invariants can never hold together.
+    FixContract,
+    /// The check depends on a step the verifier does not model: restate
+    /// the code, or keep the runtime check.
+    NotModeled,
+    /// The solver could not decide in time: add an `assert` that splits
+    /// the case, or a fact that narrows it.
+    SplitOrNarrow,
+    /// A `todo` stub: write the body.
+    WriteBody,
+}
+
+impl Fix {
+    /// The fix category as one word for JSON.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Fix::None => "none",
+            Fix::StrengthenRequires => "strengthen-requires",
+            Fix::AddLoopInvariant => "add-loop-invariant",
+            Fix::StrengthenCalleeEnsures(_) => "strengthen-callee-ensures",
+            Fix::EstablishCalleeRequires => "establish-callee-requires",
+            Fix::FixContract => "fix-contract",
+            Fix::NotModeled => "not-modeled",
+            Fix::SplitOrNarrow => "split-or-narrow",
+            Fix::WriteBody => "write-body",
+        }
+    }
+
+    /// One sentence on what to do.
+    pub fn hint(&self) -> String {
+        match self {
+            Fix::None => "nothing: the check is proved".to_string(),
+            Fix::StrengthenRequires => "add a `requires` that rules out the counterexample's inputs, or fix the code if those inputs are valid".to_string(),
+            Fix::AddLoopInvariant => "state what the loop keeps true in an `invariant`, or strengthen the one it has".to_string(),
+            Fix::StrengthenCalleeEnsures(callee) => format!("strengthen the `ensures` of `{callee}`, whose result or writes the check reads"),
+            Fix::EstablishCalleeRequires => "establish the callee's `requires` before the call, or require it of this function's callers".to_string(),
+            Fix::FixContract => "fix the `requires` clauses or invariants that contradict each other".to_string(),
+            Fix::NotModeled => "restate the code with steps the verifier models, or keep the runtime check (or mark the function `@trusted`)".to_string(),
+            Fix::SplitOrNarrow => "add an `assert` that splits the case, a `requires` that narrows it, or raise `--timeout`".to_string(),
+            Fix::WriteBody => "write the body of the `todo` stub".to_string(),
+        }
+    }
+}
+
+/// The fix for `obligation` of `exec` with `status`.
+fn fix_for(exec: &exec::Exec<'_>, obligation: &exec::Obligation, status: &Status) -> Fix {
+    match status {
+        Status::Proved => return Fix::None,
+        Status::Unknown => return Fix::SplitOrNarrow,
+        Status::Unsupported(_) if obligation.kind == ObligationKind::Todo => return Fix::WriteBody,
+        Status::Unsupported(_) => return Fix::NotModeled,
+        Status::Failed { .. } => {}
+    }
+    match obligation.kind {
+        ObligationKind::Satisfiable => return Fix::FixContract,
+        ObligationKind::LoopInvariant | ObligationKind::Decreases => return Fix::AddLoopInvariant,
+        _ => {}
+    }
+    let origins = exec.origins_of(obligation);
+    if origins.contains(&&exec::Origin::Loop) {
+        return Fix::AddLoopInvariant;
+    }
+    if let Some(exec::Origin::Call(callee)) = origins
+        .iter()
+        .find(|origin| matches!(origin, exec::Origin::Call(_)))
+    {
+        return Fix::StrengthenCalleeEnsures(callee.clone());
+    }
+    if obligation.kind == ObligationKind::Requires {
+        return Fix::EstablishCalleeRequires;
+    }
+    Fix::StrengthenRequires
+}
+
+/// The stable identifier of the `nth` check of `function` with `kind` and
+/// `message` in a module.
+fn obligation_id(function: &str, kind: ObligationKind, message: &str, nth: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in [function, kind.name(), message, &nth.to_string()] {
+        hasher.update(part.len().to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let hex: String = digest[..6]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("AV{hex}")
 }
 
 /// The result of `aura verify`.
@@ -158,8 +365,16 @@ pub struct Report {
     /// The imported modules whose functions this run did not verify.
     pub unchecked_modules: Vec<String>,
     /// With [`Options::cross_check`], the checks the two solvers disagree
-    /// about. Each is undecided in `obligations`.
+    /// about, and with [`EngineMode::Check`] the checks the built-in
+    /// engine proved and the solver refuted. Each is undecided in
+    /// `obligations`.
     pub disputes: Vec<Dispute>,
+    /// How many checks the built-in proof engine proved without asking
+    /// the solver, counted per path and copy of a function, in the
+    /// functions this run solved (not those the cache answered).
+    pub engine_proved: usize,
+    /// Every function the report covers and its status, in source order.
+    pub function_reports: Vec<FunctionReport>,
 }
 
 /// A check the first solver proved and the second solver of a cross-check
@@ -170,6 +385,9 @@ pub struct Dispute {
     pub obligation: usize,
     /// The second solver's program.
     pub second: String,
+    /// Whether the check was proved by the built-in engine, and the
+    /// solver (`second`) is what refuted it.
+    pub engine: bool,
 }
 
 impl Report {
@@ -197,7 +415,21 @@ impl Report {
 
     /// How many checks depend on a step the verifier does not model.
     pub fn not_modeled(&self) -> usize {
-        self.count(|status| matches!(status, Status::Unsupported(_)))
+        self.obligations
+            .iter()
+            .filter(|obligation| {
+                obligation.kind != ObligationKind::Todo
+                    && matches!(obligation.status, Status::Unsupported(_))
+            })
+            .count()
+    }
+
+    /// How many `todo` stubs the report holds.
+    pub fn todos(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|obligation| obligation.kind == ObligationKind::Todo)
+            .count()
     }
 
     /// How many checks the solver could not decide in time.
@@ -225,7 +457,13 @@ impl Report {
             .enumerate()
             .filter_map(|(index, obligation)| {
                 let what = &obligation.message;
-                if let Some(second) = self.disputed_by(index) {
+                if let Some(dispute) = self.disputes.iter().find(|d| d.obligation == index) {
+                    let second = &dispute.second;
+                    let first = if dispute.engine {
+                        "the built-in proof engine".to_string()
+                    } else {
+                        self.solver.clone()
+                    };
                     return Some(
                         Diagnostic::coded_at(
                             "AU5123",
@@ -233,16 +471,22 @@ impl Report {
                             format!("solvers disagree about {what}"),
                         )
                         .with_note(format!(
-                            "in `{}` ({} check): {} proved it, and `{second}` found inputs that break it",
+                            "in `{}` ({} check): {first} proved it, and `{second}` found inputs that break it",
                             obligation.function,
                             obligation.kind.name(),
-                            self.solver
                         ))
                         .with_help("one of the solvers is wrong here, so the check counts as undecided"),
                     );
                 }
                 let diagnostic = match &obligation.status {
                     Status::Proved => return None,
+                    _ if obligation.kind == ObligationKind::Todo => Diagnostic::coded_at(
+                        "AU5150",
+                        obligation.span,
+                        format!("`{}` is a `todo` stub", obligation.function),
+                    )
+                    .with_note("a run that reaches it stops; callers are verified against the contract alone")
+                    .with_help("write the body, then `aura verify` proves it against the contract"),
                     Status::Failed { .. } if obligation.kind == ObligationKind::Satisfiable => {
                         Diagnostic::coded_at(
                             "AU5120",
@@ -254,7 +498,7 @@ impl Report {
                             obligation.function
                         ))
                     }
-                    Status::Failed { counterexample } => {
+                    Status::Failed { counterexample, .. } => {
                         let mut diagnostic = Diagnostic::coded_at(
                             "AU5101",
                             obligation.span,
@@ -310,14 +554,47 @@ pub struct Options {
     /// Also prove which element accesses can skip their bounds check, for
     /// a build that removes proved checks.
     pub prove_sites: bool,
-    /// The functions that must verify completely, by the name a report
-    /// shows. One with a check that is not proved is reported as `AU5122`.
-    pub must_verify: Vec<String>,
     /// Ask a second solver about every check the first one proves.
     pub cross_check: bool,
     /// The second solver of a cross-check; the other one of Z3 and cvc5
     /// when `None`.
     pub cross_solver: Option<String>,
+    /// Whether the built-in proof engine answers checks before the
+    /// solver. The default is `AURA_PROOF_ENGINE` (`on`, `off` or
+    /// `check`), or on.
+    pub engine: EngineMode,
+}
+
+/// How the built-in proof engine (the `aura-proof` crate) takes part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineMode {
+    /// A check the engine proves is proved, and the solver is not asked.
+    On,
+    /// Every check goes to the solver.
+    Off,
+    /// The engine answers first, and the solver is asked about every
+    /// check too. One the engine proves and the solver refutes is
+    /// undecided and reported as `AU5123`: the engine was wrong.
+    Check,
+}
+
+impl EngineMode {
+    /// The mode `text` names: `on`, `off` or `check`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "on" => Some(Self::On),
+            "off" => Some(Self::Off),
+            "check" => Some(Self::Check),
+            _ => None,
+        }
+    }
+
+    fn from_env() -> Self {
+        std::env::var("AURA_PROOF_ENGINE")
+            .ok()
+            .and_then(|text| Self::parse(&text))
+            .unwrap_or(Self::On)
+    }
 }
 
 impl Default for Options {
@@ -329,9 +606,9 @@ impl Default for Options {
             trace: std::env::var_os("AURA_VERIFY_TRACE").is_some(),
             cache_dir: None,
             prove_sites: false,
-            must_verify: Vec::new(),
             cross_check: false,
             cross_solver: None,
+            engine: EngineMode::from_env(),
         }
     }
 }
@@ -1402,6 +1679,7 @@ pub fn verify_module(
         BTreeMap::new();
     let mut proved_sites = BTreeSet::new();
     let mut disputed_keys = BTreeSet::new();
+    let mut engine_disputed_keys = BTreeSet::new();
     let proof_cache = options
         .cache_dir
         .as_deref()
@@ -1419,6 +1697,7 @@ pub fn verify_module(
     let at_calls = closures::checked_at_calls(program, &cx, module);
     let top_level_name = module.top_level.as_ref().map(|f| f.name.as_str());
     let mut function_spans: BTreeMap<String, Span> = BTreeMap::new();
+    let mut markers: BTreeMap<String, crate::ast::ProofMarker> = BTreeMap::new();
     for function in module.functions.iter().chain(module.top_level.iter()) {
         let is_top_level = top_level_name == Some(function.name.as_str());
         let is_primary =
@@ -1459,11 +1738,28 @@ pub fn verify_module(
             None => workflow::reported_name(&function.name),
         };
         let reported_span = |span: Span| if is_copy { span.written() } else { span };
+        let marker = cx
+            .entry_decl(&function.name)
+            .and_then(|decl| decl.proof.as_ref());
         if is_primary && !is_copy {
             report.functions += 1;
             function_spans
                 .entry(public.clone())
                 .or_insert(function.span);
+            if let Some(marker) = marker {
+                markers
+                    .entry(public.clone())
+                    .or_insert_with(|| marker.clone());
+            }
+        }
+        // A trusted body is not proved: callers rely on its contract, which
+        // stays a run-time check. A build that removes proved checks still
+        // needs to know whether the body holds a check that no run makes.
+        if is_primary && marker.is_some_and(crate::ast::ProofMarker::is_trusted) {
+            if options.prove_sites {
+                erased_open |= trusted_body_erases(&cx, function, &raw_effects);
+            }
+            continue;
         }
         let module_order = if function.module_name == program.module_name {
             String::new()
@@ -1521,17 +1817,19 @@ pub fn verify_module(
             let key = (
                 module_order,
                 (function.span.line, function.span.column),
-                ObligationKind::Assert,
+                ObligationKind::Body,
                 "function body".to_string(),
             );
             merged.insert(
                 key,
                 ObligationReport {
-                    kind: ObligationKind::Assert,
+                    kind: ObligationKind::Body,
                     function: public.clone(),
                     span: function.span,
                     message: "the function body".to_string(),
                     status: Status::Unsupported(reason),
+                    fix: Fix::NotModeled,
+                    id: String::new(),
                 },
             );
             continue;
@@ -1542,6 +1840,7 @@ pub fn verify_module(
         let cache = proof_cache
             .as_ref()
             .map(|proof_cache| (proof_cache, cache_key(&version, options, &exec)));
+        let mut engine_disputed = vec![false; exec.obligations.len()];
         let mut statuses = match cache
             .as_ref()
             .and_then(|(proof_cache, key)| proof_cache.read(key, exec.obligations.len()))
@@ -1577,8 +1876,19 @@ pub fn verify_module(
                         full_ms: options.timeout_ms,
                         start: &start,
                     });
-                let statuses = solve(main_lane, rough, sample, retry.as_ref(), &exec, trace)
-                    .map_err(|message| Diagnostic::coded("AU5103", message))?;
+                let solved = solve(
+                    main_lane,
+                    rough,
+                    sample,
+                    retry.as_ref(),
+                    &exec,
+                    trace,
+                    options.engine,
+                )
+                .map_err(|message| Diagnostic::coded("AU5103", message))?;
+                report.engine_proved += solved.engine_proved;
+                engine_disputed = solved.engine_disputed;
+                let statuses = solved.statuses;
                 // An answer the solver gave up on depends on the machine's
                 // speed, so it is solved again next time.
                 if let Some((proof_cache, key)) = &cache {
@@ -1600,6 +1910,7 @@ pub fn verify_module(
             }
             None => vec![false; statuses.len()],
         };
+        let disputed: Vec<(bool, bool)> = disputed.into_iter().zip(engine_disputed).collect();
         // A site is proved only when every path that reaches it is.
         let mut sites: BTreeMap<(usize, usize), bool> = BTreeMap::new();
         for ((obligation, status), disputed) in exec.obligations.iter().zip(statuses).zip(disputed)
@@ -1632,17 +1943,23 @@ pub fn verify_module(
                 obligation.kind,
                 obligation.message.clone(),
             );
-            if disputed {
+            let (by_second, by_engine) = disputed;
+            if by_second {
                 disputed_keys.insert(key.clone());
+            }
+            if by_engine {
+                engine_disputed_keys.insert(key.clone());
             }
             match merged.get_mut(&key) {
                 Some(existing) => {
                     if status.rank() > existing.status.rank() {
+                        existing.fix = fix_for(&exec, obligation, &status);
                         existing.status = status;
                         existing.function = public.clone();
                     }
                 }
                 None => {
+                    let fix = fix_for(&exec, obligation, &status);
                     merged.insert(
                         key,
                         ObligationReport {
@@ -1651,6 +1968,8 @@ pub fn verify_module(
                             span,
                             message: obligation.message.clone(),
                             status,
+                            fix,
+                            id: String::new(),
                         },
                     );
                 }
@@ -1667,17 +1986,51 @@ pub fn verify_module(
     }
     // A check another path fails stays failed.
     for (index, (key, obligation)) in merged.iter().enumerate() {
-        if disputed_keys.contains(key) && obligation.status == Status::Unknown {
+        if obligation.status != Status::Unknown {
+            continue;
+        }
+        if engine_disputed_keys.contains(key) {
+            report.disputes.push(Dispute {
+                obligation: index,
+                second: command.program.display().to_string(),
+                engine: true,
+            });
+        } else if disputed_keys.contains(key) {
             report.disputes.push(Dispute {
                 obligation: index,
                 second: second
                     .as_ref()
                     .map_or(String::new(), |second| second.program.display().to_string()),
+                engine: false,
             });
         }
     }
     report.obligations = merged.into_values().collect();
-    report.must_verify = workflow::must_verify(&options.must_verify, &function_spans, &report);
+    // Count the checks of each function, kind and message in source order.
+    let mut seen: BTreeMap<(String, ObligationKind, String), usize> = BTreeMap::new();
+    for obligation in &mut report.obligations {
+        let nth = seen
+            .entry((
+                obligation.function.clone(),
+                obligation.kind,
+                obligation.message.clone(),
+            ))
+            .or_insert(0);
+        obligation.id = obligation_id(
+            &obligation.function,
+            obligation.kind,
+            &obligation.message,
+            *nth,
+        );
+        *nth += 1;
+    }
+    let verified: Vec<String> = markers
+        .iter()
+        .filter(|(_, marker)| !marker.is_trusted())
+        .map(|(name, _)| name.clone())
+        .collect();
+    report.must_verify = workflow::must_verify(&verified, &function_spans, &report);
+    report.function_reports = workflow::function_reports(&report, &function_spans, &markers);
     report.unchecked_modules = workflow::unchecked_modules(program, module);
     // A lemma or erased contract obligation that is not proved may have let the
     // verifier assume what no run checks, so no access counts as proved.
@@ -1685,6 +2038,30 @@ pub fn verify_module(
         report.proved_sites = proved_sites;
     }
     Ok(report)
+}
+
+/// Whether the body of trusted function `function` holds an obligation
+/// that a build which removes proved checks would also remove from the
+/// program, such as a lemma's own checks. Nothing proves such a check in a
+/// trusted body, so no access may count as proved.
+fn trusted_body_erases<'a>(
+    cx: &'a VerifyContext<'a>,
+    function: &'a MirFunction,
+    raw_effects: &BTreeSet<&str>,
+) -> bool {
+    if raw_effects.contains(function.name.as_str()) {
+        return cx.has_erased_contracts();
+    }
+    let mut exec = exec::Exec::new(cx, function);
+    let entry = exec.entry_state();
+    exec.assume_entry_requires(&entry);
+    exec.assume_entry_invariant(&entry);
+    exec.assume_entry_parameters(&entry);
+    exec.run(entry);
+    if exec.unsupported.is_some() {
+        return cx.has_erased_contracts();
+    }
+    exec.obligations.iter().any(|obligation| obligation.erased)
 }
 
 /// The proof cache key of a function's queries: everything the solver
@@ -1696,8 +2073,15 @@ fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String 
         hasher.update(text.len().to_le_bytes());
         hasher.update(text.as_bytes());
     };
-    part("aura-verify-cache-3");
+    part("aura-verify-cache-4");
+    part(&smt::RLIMIT_PER_MS.to_string());
     part(version);
+    // The built-in engine can prove a check the solver gives up on, so
+    // its answers are kept apart from the solver's own.
+    part(match options.engine {
+        EngineMode::Off => "engine-off",
+        EngineMode::On | EngineMode::Check => "engine-1",
+    });
     part(&options.timeout_ms.to_string());
     for decl in &exec.decls {
         part(decl);
@@ -1895,7 +2279,7 @@ impl<'a> Lane<'a> {
     fn ask(
         &mut self,
         query: &str,
-        exec: Option<&exec::Exec<'_>>,
+        exec: Option<Asked<'_, '_>>,
     ) -> std::result::Result<Status, String> {
         let mut retried = false;
         let status = loop {
@@ -1931,29 +2315,38 @@ impl<'a> Lane<'a> {
     }
 }
 
+/// The function and check a query asks about, for its counterexample.
+type Asked<'e, 'a> = (&'e exec::Exec<'a>, &'e exec::Obligation);
+
 fn ask_once(
     solver: &mut smt::Solver,
     query: &str,
-    exec: Option<&exec::Exec<'_>>,
+    exec: Option<Asked<'_, '_>>,
 ) -> std::result::Result<Status, String> {
     solver.send(query)?;
     Ok(match solver.check()? {
         smt::SatResult::Unsat => Status::Proved,
         smt::SatResult::Unknown => Status::Unknown,
-        smt::SatResult::Sat => Status::Failed {
-            counterexample: match exec {
-                Some(exec) => counterexample(solver, exec),
-                None => Vec::new(),
+        smt::SatResult::Sat => match exec {
+            Some((exec, obligation)) => failure(solver, exec, obligation),
+            None => Status::Failed {
+                counterexample: Vec::new(),
+                path: Vec::new(),
             },
         },
     })
 }
 
-/// The model's values of `exec`'s inputs, after `sat`. Empty when the
-/// solver gives no model.
-fn counterexample(solver: &mut smt::Solver, exec: &exec::Exec<'_>) -> Vec<(String, String)> {
+/// A failed check after `sat`: the model's values of `exec`'s inputs, and
+/// which way each branch on the way to `obligation` went. Both are empty
+/// when the solver gives no model.
+fn failure(
+    solver: &mut smt::Solver,
+    exec: &exec::Exec<'_>,
+    obligation: &exec::Obligation,
+) -> Status {
     let terms: Vec<String> = exec.inputs.iter().map(|(_, term)| term.clone()).collect();
-    solver
+    let counterexample = solver
         .values(&terms)
         .map(|values| {
             exec.inputs
@@ -1964,7 +2357,46 @@ fn counterexample(solver: &mut smt::Solver, exec: &exec::Exec<'_>) -> Vec<(Strin
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    Status::Failed {
+        counterexample,
+        path: path_taken(solver, exec, obligation),
+    }
+}
+
+/// The branches the model's run takes before it reaches `obligation`: each
+/// branch whose path condition holds, and whether its condition does. A
+/// branch is listed once per line, the first time the run takes it.
+fn path_taken(
+    solver: &mut smt::Solver,
+    exec: &exec::Exec<'_>,
+    obligation: &exec::Obligation,
+) -> Vec<PathStep> {
+    let branches = &exec.branches[..obligation.branches.min(exec.branches.len())];
+    if branches.is_empty() {
+        return Vec::new();
+    }
+    let terms: Vec<String> = branches
+        .iter()
+        .flat_map(|branch| [branch.pc.clone(), branch.condition.clone()])
+        .collect();
+    let Some(values) = solver.values(&terms) else {
+        return Vec::new();
+    };
+    let mut path: Vec<PathStep> = Vec::new();
+    for (branch, pair) in branches.iter().zip(values.chunks(2)) {
+        let [reached, taken] = pair else {
+            continue;
+        };
+        if reached.trim() != "true" || path.iter().any(|step| step.line == branch.line) {
+            continue;
+        }
+        path.push(PathStep {
+            line: branch.line,
+            taken: taken.trim() == "true",
+        });
+    }
+    path
 }
 
 /// How a check that Z3 does not decide quickly is asked again.
@@ -2020,9 +2452,7 @@ impl Retry<'_> {
                     Ok(None) => index += 1,
                     Ok(Some(smt::SatResult::Unsat)) => return Status::Proved,
                     Ok(Some(smt::SatResult::Sat)) => {
-                        return Status::Failed {
-                            counterexample: counterexample(&mut racers[index], exec),
-                        }
+                        return failure(&mut racers[index], exec, obligation);
                     }
                     _ => {
                         racers.remove(index);
@@ -2116,6 +2546,48 @@ fn cross_check(
 }
 
 /// Checks each obligation of `exec` against its declarations and facts.
+/// Writes the check `obligation` the solver answered `status` to a file
+/// of its own in `dir`, as one SMT-LIB problem: its status, the
+/// declarations and shared facts, a `; query` line and the query. The
+/// `aura-proof` crate's `replay` example reads such files to measure the
+/// built-in engine against the solver. Set by `AURA_VERIFY_DUMP`.
+fn dump_query(
+    dir: &std::path::Path,
+    exec: &exec::Exec<'_>,
+    obligation: &exec::Obligation,
+    query: &str,
+    status: &Status,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static DUMPED: AtomicUsize = AtomicUsize::new(0);
+    let status = match status {
+        Status::Proved => "proved",
+        Status::Failed { .. } => "failed",
+        Status::Unknown | Status::Unsupported(_) => "unknown",
+    };
+    let mut text = format!("; status: {status}\n");
+    for decl in &exec.decls {
+        text.push_str(decl);
+        text.push('\n');
+    }
+    text.push_str(&shared_facts(exec, 0, obligation.facts));
+    text.push_str("; query\n");
+    text.push_str(query.strip_prefix("(push 1)\n").unwrap_or(query));
+    let number = DUMPED.fetch_add(1, Ordering::Relaxed);
+    let name = format!("{}-{number}.smt2", std::process::id());
+    let _ = std::fs::write(dir.join(name), text);
+}
+
+/// What [`solve`] found about a function's checks.
+struct Solved {
+    statuses: Vec<Status>,
+    /// By check: the built-in engine proved it and the solver refuted it
+    /// (only with [`EngineMode::Check`]).
+    engine_disputed: Vec<bool>,
+    /// How many checks the built-in engine proved.
+    engine_proved: usize,
+}
+
 fn solve(
     mut solver: Lane<'_>,
     mut rough: Option<Lane<'_>>,
@@ -2123,7 +2595,20 @@ fn solve(
     retry: Option<&Retry<'_>>,
     exec: &exec::Exec<'_>,
     trace: bool,
-) -> std::result::Result<Vec<Status>, String> {
+    engine_mode: EngineMode,
+) -> std::result::Result<Solved, String> {
+    // The built-in engine reads the same declarations and facts, and
+    // answers each check first.
+    let mut engine = (engine_mode != EngineMode::Off).then(|| {
+        let mut engine = aura_proof::Engine::new();
+        for decl in &exec.decls {
+            engine.declare(decl);
+        }
+        engine
+    });
+    let mut engine_disputed = vec![false; exec.obligations.len()];
+    let mut engine_proved = 0usize;
+    let dump = std::env::var_os("AURA_VERIFY_DUMP").map(std::path::PathBuf::from);
     let mut prelude = String::from("(push 1)\n");
     for decl in &exec.decls {
         prelude.push_str(decl);
@@ -2166,7 +2651,7 @@ fn solve(
     // What says what a made-up result is goes only to the checks that read
     // the result.
     let described = exec.described_by();
-    for obligation in &exec.obligations {
+    for (number, obligation) in exec.obligations.iter().enumerate() {
         // Facts are asserted in the order the walk assumed them, so each
         // check sees only what holds before it.
         if obligation.facts > asserted {
@@ -2175,9 +2660,12 @@ fn solve(
             for (index, fact) in exec.facts[asserted..obligation.facts].iter().enumerate() {
                 // A fact about constants of its own is asserted only for
                 // the checks that reach them.
-                if exec.lazy.contains_key(&(asserted + index))
-                    || exec.is_described(asserted + index)
-                {
+                let shared = !exec.lazy.contains_key(&(asserted + index))
+                    && !exec.is_described(asserted + index);
+                if let Some(engine) = engine.as_mut() {
+                    engine.assume(shared.then_some(fact.as_str()));
+                }
+                if !shared {
                     continue;
                 }
                 text.push_str(&format!("(assert {fact})\n"));
@@ -2208,11 +2696,12 @@ fn solve(
             // that cannot tell is not a reason to report one.
             exec::Goal::CanHold => {
                 let limit = retry.map_or(String::new(), |retry| {
-                    format!("(set-option :timeout {})\n", retry.full_ms)
+                    smt::limit_options(smt::SolverKind::Z3, retry.full_ms)
                 });
                 let status = match solver.ask(&format!("{limit}(push 1)\n"), None)? {
                     Status::Proved => Status::Failed {
                         counterexample: Vec::new(),
+                        path: Vec::new(),
                     },
                     _ => Status::Proved,
                 };
@@ -2230,6 +2719,20 @@ fn solve(
                 "; {} at {}:{}\n{query}",
                 obligation.message, obligation.span.line, obligation.span.column
             );
+        }
+        let by_engine = engine.as_mut().is_some_and(|engine| {
+            engine.prove(obligation.facts, &query, aura_proof::Budget::default())
+                == aura_proof::Answer::Proved
+        });
+        if by_engine {
+            engine_proved += 1;
+            if trace {
+                eprintln!("; => Proved by the built-in engine");
+            }
+            if engine_mode == EngineMode::On {
+                statuses.push(Status::Proved);
+                continue;
+            }
         }
         // A check the weaker problem proves is proved.
         if let Some(rough) = rough.as_mut() {
@@ -2256,7 +2759,10 @@ fn solve(
             let goal = &query["(push 1)\n".len()..];
             for fixed in rows.iter().take(attempts) {
                 attempts -= 1;
-                match lane.ask(&format!("(push 1)\n{fixed}{facts}{goal}"), Some(exec))? {
+                match lane.ask(
+                    &format!("(push 1)\n{fixed}{facts}{goal}"),
+                    Some((exec, obligation)),
+                )? {
                     Status::Proved => {}
                     status @ Status::Failed { .. } => {
                         refuted = Some(status);
@@ -2280,8 +2786,11 @@ fn solve(
         }
         let status = match retry {
             Some(retry) => {
-                let quick = format!("(set-option :timeout {})\n{query}", retry.quick_ms);
-                match solver.ask(&quick, Some(exec))? {
+                let quick = format!(
+                    "{}{query}",
+                    smt::limit_options(smt::SolverKind::Z3, retry.quick_ms)
+                );
+                match solver.ask(&quick, Some((exec, obligation)))? {
                     Status::Unknown => {
                         if trace {
                             eprintln!(
@@ -2294,11 +2803,22 @@ fn solve(
                     status => status,
                 }
             }
-            None => solver.ask(&query, Some(exec))?,
+            None => solver.ask(&query, Some((exec, obligation)))?,
         };
         if trace {
             eprintln!("; => {status:?}");
         }
+        if let Some(dir) = &dump {
+            dump_query(dir, exec, obligation, &query, &status);
+        }
+        // The engine proved a check the solver refutes: the engine is
+        // wrong, and the check is undecided.
+        let status = if by_engine && matches!(status, Status::Failed { .. }) {
+            engine_disputed[number] = true;
+            Status::Unknown
+        } else {
+            status
+        };
         statuses.push(status);
     }
     // A check that fails only by the solver's choice of a result the
@@ -2319,7 +2839,11 @@ fn solve(
     if let Some(rough) = rough {
         rough.close();
     }
-    Ok(statuses)
+    Ok(Solved {
+        statuses,
+        engine_disputed,
+        engine_proved,
+    })
 }
 
 #[cfg(test)]
@@ -2329,8 +2853,14 @@ mod tests;
 #[path = "verify_closures_tests.rs"]
 mod tests_closures;
 #[cfg(test)]
+#[path = "verify_engine_tests.rs"]
+mod tests_engine;
+#[cfg(test)]
 #[path = "verify_outcomes_tests.rs"]
 mod tests_outcomes;
+#[cfg(test)]
+#[path = "verify_refinements_tests.rs"]
+mod tests_refinements;
 #[cfg(test)]
 #[path = "verify_solver_tests.rs"]
 mod tests_solver;
@@ -2359,6 +2889,12 @@ mod tests_collections;
 mod tests_integers;
 
 #[cfg(test)]
+#[path = "verify_report_tests.rs"]
+mod tests_report;
+#[cfg(test)]
+#[path = "verify_status_tests.rs"]
+mod tests_status;
+#[cfg(test)]
 #[path = "verify_workflow_tests.rs"]
 mod tests_workflow;
 
@@ -2373,6 +2909,10 @@ mod tests_recovery;
 #[cfg(test)]
 #[path = "verify_soundness_tests.rs"]
 mod tests_soundness;
+
+#[cfg(test)]
+#[path = "verify_constructs_tests.rs"]
+mod tests_constructs;
 
 /// The builtin enum a checked list read returns: `Found(element)` or
 /// `Missing`.

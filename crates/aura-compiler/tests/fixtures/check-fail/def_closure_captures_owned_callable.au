@@ -1,0 +1,2 @@
+def make(step: own Callable[def() -> int64]) -> def() -> int64:
+    return lambda: step()

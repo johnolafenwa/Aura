@@ -1,0 +1,272 @@
+[
+  {
+    "input": [
+      "locked",
+      "coin"
+    ],
+    "expected": [
+      "unlocked",
+      "accepted"
+    ]
+  },
+  {
+    "input": [
+      "unlocked",
+      "coin"
+    ],
+    "expected": [
+      "unlocked",
+      "refunded"
+    ]
+  },
+  {
+    "input": [
+      "out",
+      "coin"
+    ],
+    "expected": [
+      "out",
+      "refunded"
+    ]
+  },
+  {
+    "input": [
+      "locked",
+      "push"
+    ],
+    "expected": [
+      "locked",
+      "blocked"
+    ]
+  },
+  {
+    "input": [
+      "unlocked",
+      "push"
+    ],
+    "expected": [
+      "locked",
+      "entered"
+    ]
+  },
+  {
+    "input": [
+      "out",
+      "push"
+    ],
+    "expected": [
+      "out",
+      "blocked"
+    ]
+  },
+  {
+    "input": [
+      "locked",
+      "service"
+    ],
+    "expected": [
+      "out",
+      "offline"
+    ]
+  },
+  {
+    "input": [
+      "unlocked",
+      "service"
+    ],
+    "expected": [
+      "out",
+      "offline"
+    ]
+  },
+  {
+    "input": [
+      "out",
+      "service"
+    ],
+    "expected": [
+      "out",
+      "offline"
+    ]
+  },
+  {
+    "input": [
+      "out",
+      "reset"
+    ],
+    "expected": [
+      "locked",
+      "ready"
+    ]
+  },
+  {
+    "input": [
+      "locked",
+      "reset"
+    ],
+    "expected": [
+      "locked",
+      "ignored"
+    ]
+  },
+  {
+    "input": [
+      "unlocked",
+      "reset"
+    ],
+    "expected": [
+      "unlocked",
+      "ignored"
+    ]
+  },
+  {
+    "input": [
+      "",
+      "reset"
+    ],
+    "expected": [
+      "",
+      "invalid"
+    ]
+  },
+  {
+    "input": [
+      "",
+      "service"
+    ],
+    "expected": [
+      "",
+      "invalid"
+    ]
+  },
+  {
+    "input": [
+      "",
+      "push"
+    ],
+    "expected": [
+      "",
+      "invalid"
+    ]
+  },
+  {
+    "input": [
+      "Locked",
+      "coin"
+    ],
+    "expected": [
+      "Locked",
+      "invalid"
+    ]
+  },
+  {
+    "input": [
+      "unlocked",
+      "Push"
+    ],
+    "expected": [
+      "unlocked",
+      "ignored"
+    ]
+  },
+  {
+    "input": [
+      "out",
+      ""
+    ],
+    "expected": [
+      "out",
+      "ignored"
+    ]
+  },
+  {
+    "input": [
+      "out",
+      "unlock"
+    ],
+    "expected": [
+      "out",
+      "ignored"
+    ]
+  },
+  {
+    "input": [
+      "out ",
+      "reset"
+    ],
+    "expected": [
+      "out ",
+      "invalid"
+    ]
+  },
+  {
+    "input": [
+      "locked",
+      "idle"
+    ],
+    "expected": [
+      "locked",
+      "ignored"
+    ]
+  },
+  {
+    "input": [
+      "unlocked",
+      "idle"
+    ],
+    "expected": [
+      "unlocked",
+      "ignored"
+    ]
+  },
+  {
+    "input": [
+      "x",
+      "x"
+    ],
+    "expected": [
+      "x",
+      "invalid"
+    ]
+  },
+  {
+    "input": [
+      "😀",
+      "coin"
+    ],
+    "expected": [
+      "😀",
+      "invalid"
+    ]
+  },
+  {
+    "input": [
+      "out",
+      "RESET"
+    ],
+    "expected": [
+      "out",
+      "ignored"
+    ]
+  },
+  {
+    "input": [
+      "locked",
+      "coin "
+    ],
+    "expected": [
+      "locked",
+      "ignored"
+    ]
+  },
+  {
+    "input": [
+      "locked",
+      "\npush"
+    ],
+    "expected": [
+      "locked",
+      "ignored"
+    ]
+  }
+]

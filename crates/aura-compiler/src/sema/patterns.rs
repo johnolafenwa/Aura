@@ -1425,12 +1425,16 @@ impl FunctionChecker<'_> {
                         &mut arm_locals,
                         &mut guard_state,
                     )?;
+                    self.inferred_branch_hint
+                        .set(expected.is_none() && result_ty.is_some());
                     let arm_ty = self.type_of_match_arm_value(
                         &arm.value,
                         &mut arm_locals,
                         result_ty.as_ref(),
                         result_use,
-                    )?;
+                    );
+                    self.inferred_branch_hint.set(false);
+                    let arm_ty = arm_ty?;
                     if let Some(expected_ty) = result_ty.as_ref() {
                         if arm_ty != *expected_ty {
                             return Err(Diagnostic::at(arm.value.span,
@@ -1675,12 +1679,16 @@ impl FunctionChecker<'_> {
                         &mut arm_locals,
                         &mut guard_state,
                     )?;
+                    self.inferred_branch_hint
+                        .set(expected.is_none() && result_ty.is_some());
                     let arm_ty = self.type_of_match_arm_value(
                         &arm.value,
                         &mut arm_locals,
                         result_ty.as_ref(),
                         result_use,
-                    )?;
+                    );
+                    self.inferred_branch_hint.set(false);
+                    let arm_ty = arm_ty?;
                     if let Some(expected_ty) = result_ty.as_ref() {
                         if arm_ty != *expected_ty {
                             if capturing_closure_branch_mismatch(expected_ty, &arm_ty) {
@@ -1896,12 +1904,16 @@ impl FunctionChecker<'_> {
                     &mut arm_locals,
                     &mut guard_state,
                 )?;
+                self.inferred_branch_hint
+                    .set(expected.is_none() && result_ty.is_some());
                 let arm_ty = self.type_of_match_arm_value(
                     &arm.value,
                     &mut arm_locals,
                     result_ty.as_ref(),
                     result_use,
-                )?;
+                );
+                self.inferred_branch_hint.set(false);
+                let arm_ty = arm_ty?;
                 if let Some(expected_ty) = result_ty.as_ref() {
                     if arm_ty != *expected_ty {
                         if capturing_closure_branch_mismatch(expected_ty, &arm_ty) {

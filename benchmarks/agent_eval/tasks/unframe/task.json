@@ -1,0 +1,7 @@
+{
+  "function": "unframe",
+  "parameters": [
+    "str"
+  ],
+  "result": "str"
+}

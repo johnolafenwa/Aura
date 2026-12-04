@@ -1,0 +1,5 @@
+error[AU2002]: lambda parameter `value` is written `str`, but the expected function type gives `int64`
+ --> crates/aura-compiler/tests/fixtures/check-fail/lambda_written_parameter_type_mismatch.au:2:44
+  |
+2 |     invalid: def(int64) -> int64 = lambda (value: str) -> int64: 1
+  |                                            ^

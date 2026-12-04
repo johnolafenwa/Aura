@@ -256,7 +256,7 @@ impl NativeCodegen<'_> {
                 &body,
                 &format!("callback body for `{name}`"),
                 |_, builder| {
-                    foreign::emit_callback_body(builder, &callback, function, None);
+                    foreign::emit_callback_body(builder, &callback, function, None, None);
                     Ok(())
                 },
             )?;
@@ -657,6 +657,26 @@ pub(crate) fn prepare(module: &MirModule) -> std::result::Result<MirModule, Vec<
                     export.symbol
                 ),
             ));
+        }
+    }
+    for export in &module.foreign_link.exports {
+        let text = |ty: &Type| *ty == Type::named("str");
+        if let Some(function) = module.functions.iter().find(|function| {
+            function.name == export.function
+                && (function.params.iter().any(|param| text(&param.ty))
+                    || text(&function.return_type))
+        }) {
+            problems.push(
+                Diagnostic::coded_at(
+                    UNSUPPORTED,
+                    function.span,
+                    format!(
+                        "exported function `{}` passes text, which a freestanding export cannot",
+                        export.symbol
+                    ),
+                )
+                .with_help("a freestanding export takes and returns scalars; pass an address and a length as `uint64` values"),
+            );
         }
     }
     if !problems.is_empty() {

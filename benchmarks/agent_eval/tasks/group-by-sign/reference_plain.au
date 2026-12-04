@@ -1,0 +1,13 @@
+def group_by_sign(values: list[int64]) -> list[list[int64]]:
+    mut negative: list[int64] = []
+    mut zeros: list[int64] = []
+    mut positive: list[int64] = []
+    for i in range(len(values)):
+        value = values[i]
+        if value < 0:
+            negative.append(value)
+        elif value == 0:
+            zeros.append(value)
+        else:
+            positive.append(value)
+    return [negative, zeros, positive]

@@ -1,0 +1,6 @@
+error[AU3008]: capture `step` of type `Callable[def() -> int64]` is not Transfer, so the closure cannot be stored as `def() -> int64`: an erased `Callable` hides its environment and is not Transfer; pack a `TaskCallable[...]` to prove its captures
+ --> crates/aura-compiler/tests/fixtures/check-fail/def_closure_captures_owned_callable.au:2:20
+  |
+2 |     return lambda: step()
+  |                    ^
+  = help: a `def` value can be copied to other tasks; keep this closure in `Callable[def() -> int64]`

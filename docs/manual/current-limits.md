@@ -92,13 +92,13 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 
 ### Lambdas And Closures
 
-- A lambda with parameters requires complete expected parameter types. A zero-parameter lambda may infer `def() -> R` from its expression body.
+- A lambda with untyped parameters requires complete expected parameter types. Write `lambda (value: T) -> R:` otherwise. A zero-parameter lambda may infer `def() -> R` from its expression body.
 - A lambda without a capture list captures by value. An explicit exhaustive `[value, mut value, own value]` list creates shared loans, mutable loans, or owned captures.
-- Lambdas cannot have inline parameter types, defaults, generics, or statement bodies.
+- Lambdas cannot have defaults or generics. An indented lambda body needs a written result type.
 - A mutable-loan closure is repeatable through a mutable place. A consuming closure is single-use.
-- Capturing closures cannot pass through arbitrary written-`def` parameters, fields, collections, or annotated returns. Those boundaries describe capture-free code pointers.
+- A `def(...) -> R` value holds only Shared closures with owned Transfer captures and no shared mutable handle (`Queue`, `Task`, `sync` types, trait objects, owned callables, unresolved type parameters). Mutable and Consuming closures need `Callable[mut ...]` or `Callable[own ...]`.
 - Compiler-known repeatable callback sites keep closure metadata. Task start accepts a qualifying closure by move for one call.
-- Conditional and `match` expressions merge capturing closures only through an explicit common `Callable[...]` contract on the destination. Otherwise, invoke the closure within each branch, or use capture-free lambdas or named functions.
+- Conditional and `match` expressions merge capturing closures only through an explicit common `def` or `Callable[...]` contract on the destination. Otherwise, invoke the closure within each branch, or use capture-free lambdas or named functions.
 - Owned callable storage, `Callable[...]` and `TaskCallable[...]`, holds owned captures only. A callable value packs where the storage type is expected.
 
 ### Comprehensions And Slices
@@ -158,6 +158,14 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - A `cstr` result is copied and never freed. A result the caller must free needs an opaque handle.
 - The nullable Aura types that cross are `Handle | None` and `cstr | None`. A C union uses an `extern "C" union` declaration. See [FFI](/manual/ffi).
 - A false C signature or a misbehaving native function is outside Aura's safety guarantees and may terminate or corrupt the process.
+
+### C Libraries
+
+- `aura build --lib` builds for the machine it runs on, without `--target` or `--debug`.
+- Exported functions take and return scalars, pointers to one scalar, and `str` as C text. Lists, dictionaries, classes and closures do not cross. [C Libraries](/manual/c-libraries)
+- Each call runs as a task on the library's worker threads and costs about 3 microseconds more than its work.
+- Two static Aura libraries cannot link into one program. Shared libraries can.
+- The runtime does not start again after `<name>_shutdown()`.
 
 ### Kernel code
 
@@ -345,12 +353,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ## Tooling
 
+- Spec mutation testing selects source edits with known syntax and skips unresolved call signatures. Survivors can be equivalent to the original function.
 - `build` requires a host C compiler, or on Windows the Microsoft linker from the Visual Studio C++ build tools. On Windows `run --backend direct` needs that linker too; plain `run` does not. Source-checkout builds may use Cargo to refresh the native runtime. Release archives carry that runtime and do not require Rust or the source checkout.
 - Native `run` cache entries larger than 512 MiB are not retained. The just-built program still runs, but a later invocation rebuilds it instead of using the cache.
 - The direct backend is the maintained native backend for the implemented language surface.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.
-- `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of comprehensions, slices, bit operations, closures, generators, most library calls, `Array`, and tensors as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
+- `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of `sum`, nested comprehensions, escaping closures, generators, most library calls, the elements of tensors, and `int128` bit operations as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
 <!-- Superseded by package formatting settings.
 - `aura fmt` has one fixed style with an 88-column width and no configuration. A statement without brackets cannot break, so it may stay longer than 88 columns.
 -->

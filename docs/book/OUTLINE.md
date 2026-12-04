@@ -156,6 +156,7 @@ Every `aura verify` report in the book is pasted from a real run.
 
 - 18.1 FFI (`ch18-00-calling-c.md` single page is fine)
 - 18.2 Without an operating system: `export "C"`, freestanding builds, the trap hook, the `mem` module, booting under QEMU
+- 18.3 A library for other languages: `aura build --lib`, the generated header, calling Aura from C and Python, failures and threads
 
 ## 19. Final project: a supervised job runner
 

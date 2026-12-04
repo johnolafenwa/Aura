@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::{Options, Report, Status};
+use super::{FunctionReport, FunctionStatus, Options, Report, Status};
+use crate::ast::ProofMarker;
 use crate::diag::{Diagnostic, Span};
 use crate::mir::MirModule;
 use crate::sema::Program;
@@ -51,7 +52,7 @@ impl MustVerify {
             "AU5122",
             self.span,
             format!(
-                "function `{}` marked verified has unproved checks",
+                "`@verified` function `{}` has checks that are not proved",
                 self.function
             ),
         )
@@ -79,8 +80,8 @@ impl Report {
     }
 }
 
-/// The functions `names` asks to verify completely that the report covers,
-/// each with its count of open checks.
+/// The `@verified` functions `names` that the report covers, each with its
+/// count of open checks.
 pub(super) fn must_verify(
     names: &[String],
     spans: &BTreeMap<String, Span>,
@@ -106,22 +107,80 @@ pub(super) fn must_verify(
         .collect()
 }
 
-/// The names in `names` that no report in `reports` covers. A name that
-/// matches nothing is most likely misspelled, and would otherwise pass.
-pub fn unmatched_must_verify<'a>(
-    names: &'a [String],
-    reports: impl IntoIterator<Item = &'a Report>,
-) -> Vec<&'a str> {
-    let matched: BTreeSet<&str> = reports
-        .into_iter()
-        .flat_map(|report| &report.must_verify)
-        .map(|marked| marked.function.as_str())
-        .collect();
-    names
+/// The status of each function `spans` names, and of any other function
+/// the report holds a check of, in source order.
+pub(super) fn function_reports(
+    report: &Report,
+    spans: &BTreeMap<String, Span>,
+    markers: &BTreeMap<String, ProofMarker>,
+) -> Vec<FunctionReport> {
+    let mut functions: BTreeMap<&str, FunctionReport> = spans
         .iter()
-        .map(String::as_str)
-        .filter(|name| !matched.contains(name))
-        .collect()
+        .map(|(name, span)| {
+            let marker = markers.get(name).cloned();
+            let status = match &marker {
+                Some(marker) if marker.is_trusted() => FunctionStatus::Trusted,
+                _ => FunctionStatus::Proved,
+            };
+            (
+                name.as_str(),
+                FunctionReport {
+                    name: name.clone(),
+                    span: *span,
+                    status,
+                    marker,
+                    checks: 0,
+                    proved: 0,
+                },
+            )
+        })
+        .collect();
+    for (index, obligation) in report.obligations.iter().enumerate() {
+        let function = functions
+            .entry(obligation.function.as_str())
+            .or_insert_with(|| FunctionReport {
+                name: obligation.function.clone(),
+                span: obligation.span,
+                status: FunctionStatus::Proved,
+                marker: None,
+                checks: 0,
+                proved: 0,
+            });
+        function.checks += 1;
+        let proved = obligation.status == Status::Proved && report.disputed_by(index).is_none();
+        if proved {
+            function.proved += 1;
+            continue;
+        }
+        let status = if obligation.kind.is_written() || report.disputed_by(index).is_some() {
+            FunctionStatus::Failed
+        } else {
+            FunctionStatus::RuntimeChecked
+        };
+        if function.status != FunctionStatus::Trusted {
+            function.status = function.status.max(status);
+        }
+    }
+    for marked in report.unverified() {
+        if let Some(function) = functions.get_mut(marked.function.as_str()) {
+            function.status = FunctionStatus::Failed;
+        }
+    }
+    let mut functions: Vec<FunctionReport> = functions.into_values().collect();
+    functions.sort_by(|a, b| {
+        (a.span.line, a.span.column, &a.name).cmp(&(b.span.line, b.span.column, &b.name))
+    });
+    functions
+}
+
+impl Report {
+    /// How many functions have `status`.
+    pub fn count_status(&self, status: FunctionStatus) -> usize {
+        self.function_reports
+            .iter()
+            .filter(|function| function.status == status)
+            .count()
+    }
 }
 
 /// The name a report shows for MIR function `name`, and whether the
@@ -142,11 +201,37 @@ pub(super) fn reported_name(name: &str) -> (String, bool) {
             // `<module>::<constant>`: the constant's name says enough.
             Some(constant) => {
                 let name = constant.rsplit("::").next().unwrap_or(constant);
-                (name.to_string(), false)
+                (
+                    decorated_slot_name(name).unwrap_or_else(|| name.to_string()),
+                    false,
+                )
             }
-            None => (public, false),
+            None => match public.split_once(crate::sema::UNDECORATED_PREFIX) {
+                // The body of a decorated function: the function's own
+                // name is the wrapper that keeps its contract.
+                Some((owner, function)) => (format!("{owner}{function} (body)"), false),
+                None => (public, false),
+            },
         },
     }
+}
+
+/// `run (decorators)` for the constant that holds decorated function
+/// `run`: its value is what the decorators return. A method's slot is
+/// keyed `method_<len>_<Class>_<name>` and reads `Class.name (decorators)`.
+fn decorated_slot_name(constant: &str) -> Option<String> {
+    let key = constant.strip_prefix(&format!("{}slot_", crate::sema::DECORATED_PREFIX))?;
+    let name = match key.strip_prefix("method_") {
+        Some(rest) => {
+            let (len, rest) = rest.split_once('_')?;
+            let len: usize = len.parse().ok()?;
+            let class = rest.get(..len)?;
+            let method = rest.get(len + 1..)?;
+            format!("{class}.{method}")
+        }
+        None => key.to_string(),
+    };
+    Some(format!("{name} (decorators)"))
 }
 
 /// Prefix of the MIR function that computes a module constant's value.
@@ -162,7 +247,11 @@ pub const MODULE_BODY: &str = "<module>";
 /// report it: without the values of the names the checker made up.
 pub(super) fn copy_status(status: Status) -> Status {
     match status {
-        Status::Failed { counterexample } => Status::Failed {
+        Status::Failed {
+            counterexample,
+            path,
+        } => Status::Failed {
+            path,
             counterexample: counterexample
                 .into_iter()
                 .filter(|(name, _)| !name.starts_with("__aura_"))
@@ -223,11 +312,15 @@ pub struct Totals {
     pub errors: usize,
     pub functions: usize,
     pub cached: usize,
+    /// Checks the built-in proof engine proved without the solver.
+    pub engine_proved: usize,
     pub checks: usize,
     pub proved: usize,
     pub failed: usize,
     pub not_modeled: usize,
     pub undecided: usize,
+    /// Functions by status, in the order of [`FunctionStatus::ALL`].
+    pub statuses: [usize; 4],
 }
 
 impl PackageReport {
@@ -247,11 +340,15 @@ impl PackageReport {
         for report in self.reports() {
             totals.functions += report.functions;
             totals.cached += report.cached;
+            totals.engine_proved += report.engine_proved;
             totals.checks += report.obligations.len();
             totals.proved += report.proved();
             totals.failed += report.failed();
             totals.not_modeled += report.not_modeled();
             totals.undecided += report.undecided();
+            for (count, status) in totals.statuses.iter_mut().zip(FunctionStatus::ALL) {
+                *count += report.count_status(status);
+            }
         }
         totals
     }

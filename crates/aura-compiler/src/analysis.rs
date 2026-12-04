@@ -3690,8 +3690,15 @@ impl<'a> AnalysisBuilder<'a> {
             ExprKind::Lambda {
                 captures,
                 params,
+                return_type,
                 body,
             } => {
+                for ty in params.iter().filter_map(|param| param.ty.as_ref()) {
+                    self.visit_type_reference(ty);
+                }
+                if let Some(ty) = return_type {
+                    self.visit_type_reference(ty);
+                }
                 let mut lambda_scope = scope.clone();
                 if let Some(captures) = captures {
                     for capture in captures {
@@ -7505,9 +7512,15 @@ fn format_function_hover(function_decl: &FunctionDecl) -> String {
         .map(format_param_decl)
         .collect::<Vec<_>>()
         .join(", ");
+    // A decorated function shows its decorators above its signature.
+    let decorators = function_decl
+        .decorators
+        .iter()
+        .map(|decorator| format!("{}\n", decorator.text))
+        .collect::<String>();
     with_doc(
         format!(
-            "```aura\nfunction {}({}) -> {}\n```",
+            "```aura\n{decorators}function {}({}) -> {}\n```",
             function_decl.name,
             params,
             format_decl_return(function_decl)

@@ -1,0 +1,7 @@
+{
+  "function": "balanced_delimiters",
+  "parameters": [
+    "str"
+  ],
+  "result": "bool"
+}

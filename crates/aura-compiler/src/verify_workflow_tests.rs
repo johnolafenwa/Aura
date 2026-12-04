@@ -53,6 +53,8 @@ fn report_of(statuses: &[Status]) -> Report {
                 span: Span::new(1, 1),
                 message: "assertion".to_string(),
                 status: status.clone(),
+                fix: Fix::None,
+                id: String::new(),
             })
             .collect(),
         ..Report::default()
@@ -62,6 +64,7 @@ fn report_of(statuses: &[Status]) -> Report {
 fn failed() -> Status {
     Status::Failed {
         counterexample: Vec::new(),
+        path: Vec::new(),
     }
 }
 
@@ -204,7 +207,7 @@ fn generator_argument_copy_is_reported_as_the_function_it_copies() {
         .find(|obligation| obligation.status != Status::Proved)
         .expect("the open check");
     assert!(open.span.column < crate::diag::GENERATED_COLUMN_STRIDE);
-    let Status::Failed { counterexample } = &open.status else {
+    let Status::Failed { counterexample, .. } = &open.status else {
         panic!("the sum fails: {open:#?}");
     };
     assert!(
@@ -325,17 +328,20 @@ fn a_run_passes_unless_a_check_failed_or_has_a_denied_outcome() {
     assert!(!has_undecided.passes(Deny::ALL));
 }
 
-// --- functions that must verify --------------------------------------
+// --- functions marked @verified -----------------------------------------
 
 const MUST_VERIFY: &str = r#"
+@verified
 def half(x: int64) -> int64:
     requires x >= 0
     ensures result <= x
     return x // 2
 
+@verified
 def double(x: int64) -> int64:
     return x * 2
 
+@verified
 def parts(x: float64) -> float64:
     ensures result >= 0.0
     return x ** 2.0
@@ -347,17 +353,8 @@ def main():
 "#;
 
 #[test]
-fn a_function_that_must_verify_reports_its_open_checks() {
-    let options = Options {
-        must_verify: vec![
-            "half".to_string(),
-            "double".to_string(),
-            "parts".to_string(),
-            "missing".to_string(),
-        ],
-        ..Options::default()
-    };
-    let Some(report) = verify_with(MUST_VERIFY, &options) else {
+fn a_verified_function_reports_its_open_checks() {
+    let Some(report) = verify(MUST_VERIFY) else {
         return;
     };
     let marked: Vec<(&str, usize, usize)> = report
@@ -369,7 +366,7 @@ fn a_function_that_must_verify_reports_its_open_checks() {
     // not modeled, so both of the checks of `parts` are open.
     assert_eq!(
         marked,
-        [("half", 2, 0), ("double", 7, 1), ("parts", 10, 2)],
+        [("double", 9, 1), ("half", 3, 0), ("parts", 13, 2)],
         "{report:#?}"
     );
     let unverified: Vec<&str> = report
@@ -377,10 +374,6 @@ fn a_function_that_must_verify_reports_its_open_checks() {
         .map(|marked| marked.function.as_str())
         .collect();
     assert_eq!(unverified, ["double", "parts"]);
-    assert_eq!(
-        unmatched_must_verify(&options.must_verify, [&report]),
-        ["missing"]
-    );
 
     let diagnostics = report.diagnostics();
     let codes: Vec<&str> = diagnostics
@@ -388,17 +381,16 @@ fn a_function_that_must_verify_reports_its_open_checks() {
         .map(|diagnostic| diagnostic.code.as_str())
         .collect();
     assert_eq!(codes, ["AU5101", "AU5104", "AU5104", "AU5122", "AU5122"]);
-    let last = &diagnostics[3];
+    let first = &diagnostics[3];
     assert_eq!(
-        last.message,
-        "function `double` marked verified has unproved checks"
+        first.message,
+        "`@verified` function `double` has checks that are not proved"
     );
-    assert_eq!(last.span, Some(Span::new(7, 1)));
-    assert!(last.notes[0].contains("checks not proved: 1"), "{last:?}");
+    assert_eq!(first.span, Some(Span::new(9, 1)));
+    assert!(first.notes[0].contains("checks not proved: 1"), "{first:?}");
 
     // `parts` has no failed check, and still does not pass.
     let only_parts = Options {
-        must_verify: vec!["parts".to_string()],
         function_filter: Some("parts".to_string()),
         ..Options::default()
     };
@@ -408,9 +400,8 @@ fn a_function_that_must_verify_reports_its_open_checks() {
 }
 
 #[test]
-fn a_function_that_must_verify_and_does_passes() {
+fn a_verified_function_that_verifies_passes() {
     let options = Options {
-        must_verify: vec!["half".to_string()],
         function_filter: Some("half".to_string()),
         ..Options::default()
     };
@@ -423,9 +414,9 @@ fn a_function_that_must_verify_and_does_passes() {
         .diagnostics()
         .iter()
         .all(|diagnostic| diagnostic.code != "AU5122"));
-    assert!(unmatched_must_verify(&options.must_verify, [&report]).is_empty());
-    // Without the option nothing is marked.
-    let report = verify(MUST_VERIFY).expect("the solver was found above");
+    // Without the marker nothing is held to it.
+    let report =
+        verify(&MUST_VERIFY.replace("@verified\n", "")).expect("the solver was found above");
     assert!(report.must_verify.is_empty());
 }
 
@@ -493,11 +484,7 @@ fn a_package_run_verifies_every_module_once() {
         src.join("main.au"),
         src.join("util.au"),
     ];
-    let options = Options {
-        must_verify: vec!["clamp".to_string(), "main".to_string(), "gone".to_string()],
-        ..Options::default()
-    };
-    let package = verify_files(&paths, &options);
+    let package = verify_files(&paths, &Options::default());
     let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(package.files.len(), 3);
@@ -519,9 +506,11 @@ fn a_package_run_verifies_every_module_once() {
     assert_eq!(totals.proved + totals.failed, totals.checks);
     assert!(totals.proved >= 2, "{totals:?}");
     assert!(!package.passes(Deny::default()));
+    // `double` can overflow; `clamp` and `main` are proved.
     assert_eq!(
-        unmatched_must_verify(&options.must_verify, package.reports()),
-        ["gone"]
+        totals.statuses,
+        [2, 1, 0, 0],
+        "proved, runtime-checked, trusted, failed: {totals:?}"
     );
 
     // A file that does not compile fails the run on its own.

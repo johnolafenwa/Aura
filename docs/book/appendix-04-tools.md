@@ -248,20 +248,24 @@ line of totals. Its options are:
 - `--deny not-modeled`, `--deny undecided`, or `--deny all` makes a package
   run fail on those outcomes too. A package run otherwise fails only when a
   check failed. A run on one file fails unless every check is proved.
-- `--must-verify name` names a function whose checks must all be proved,
-  and reports `AU5122` when one is not. Give it once for each function.
-- `--format json` prints the report as JSON: one entry for each check with
-  its kind, function, line, column, and status (`proved`, `failed`,
-  `unknown`, or `unsupported`), followed by the diagnostics in the same form
-  as `aura check --format json`.
+- `--report` prints each function's status (proved, runtime-checked,
+  trusted, or failed), the id of each open check with a fix category, and
+  the share of functions that are proved.
+- `--explain <id>` prints one check: its counterexample, the branches a
+  failing run takes, and what most likely fixes it.
+- `--format json` prints the report as JSON (schema version 2): one entry
+  for each check with its stable id, kind, function, line, column, status
+  (`proved`, `failed`, `unknown`, or `unsupported`), typed counterexample,
+  path and fix, followed by the diagnostics in the same form as
+  `aura check --format json`.
 
-Six diagnostic codes belong to the verifier. `AU5101` means a check can
+Seven diagnostic codes belong to the verifier. `AU5101` means a check can
 fail, or the verifier is missing a fact it needs. `AU5102` means the solver
 gave up. `AU5103` means no solver could be started. `AU5104` means the check
 depends on something the verifier does not model, and names that step and
 its line. `AU5120` means a function's `requires` clauses can never hold
-together. `AU5122` means a function named with `--must-verify` has a check
-that is not proved.
+together. `AU5122` means a function marked `@verified` has a check
+that is not proved, and `AU5150` marks a `todo` stub.
 [Appendix E](/book/appendix-05-common-diagnostics#proofs) shows each one
 and what to do about it.
 

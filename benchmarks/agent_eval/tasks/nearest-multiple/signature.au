@@ -1,0 +1,3 @@
+def nearest_multiple(value: int64, unit: int64) -> int64:
+    assert false, "implement this function in solution.au"
+    return 0

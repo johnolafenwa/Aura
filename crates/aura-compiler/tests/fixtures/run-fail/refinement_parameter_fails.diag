@@ -1,0 +1,6 @@
+error[AU4009]: `requires` clause failed: `0 <= p and p <= 100`
+ --> crates/aura-compiler/tests/fixtures/run-fail/refinement_parameter_fails.au:4:11
+  |
+4 | def scale(p: Percent, factor: int64 where factor > 0) -> int64:
+  |           ^
+  = note: Aura call chain (innermost first): scale at 4:1 -> main at 8:1
