@@ -410,6 +410,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "program cannot be built as a C library",
     },
     DiagnosticCodeInfo {
+        code: "AU2110",
+        band: "names/types",
+        title: "invalid benchmark function signature",
+    },
+    DiagnosticCodeInfo {
         code: "AU2111",
         band: "names/types",
         title: "benchmark source has an application entry",
@@ -443,9 +448,6 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU2162",
         band: "names/types",
         title: "bad axis in a tensor shape type",
-        code: "AU2110",
-        band: "names/types",
-        title: "invalid benchmark function signature",
     },
     DiagnosticCodeInfo {
         code: "AU2999",
