@@ -6411,6 +6411,41 @@ impl OpenFile {
         Ok((!chunk.is_empty()).then_some(chunk))
     }
 
+    /// See [`FileValue::seek`].
+    fn seek(&mut self, target: io::SeekFrom) -> io::Result<u64> {
+        self.flush_pending()?;
+        let target = match target {
+            io::SeekFrom::Current(delta) => {
+                let unread = i64::try_from(self.read.unread().len()).unwrap_or(i64::MAX);
+                io::SeekFrom::Current(delta.checked_sub(unread).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "file seek offset is out of range",
+                    )
+                })?)
+            }
+            other => other,
+        };
+        let position = self.file.seek(target)?;
+        self.read.reset();
+        Ok(position)
+    }
+
+    /// See [`FileValue::tell`].
+    fn tell(&mut self) -> io::Result<u64> {
+        self.flush_pending()?;
+        let host = self.file.stream_position()?;
+        Ok(host.saturating_sub(self.read.unread().len() as u64))
+    }
+
+    /// See [`FileValue::truncate`]. Only a handle opened for writing can
+    /// be resized, and such a handle never reads ahead, so no buffered
+    /// bytes can outlive the new end.
+    fn truncate(&mut self, size: u64) -> io::Result<()> {
+        self.flush_pending()?;
+        self.file.set_len(size)
+    }
+
     /// Hands the buffered bytes to the operating system. The buffer is
     /// emptied even when the write fails, so the failure is reported once
     /// and a later flush does not write a partly written prefix again.
@@ -15997,6 +16032,52 @@ impl FileValue {
                 open.flush_pending()?;
                 open.file.flush()?;
                 open.file.sync_all()
+            },
+            current_lightweight_task_cancellation().as_ref(),
+        )
+    }
+
+    /// Moves the file position and returns the new position, counted in
+    /// bytes from the start of the file. Buffered writes reach the host
+    /// first and bytes read ahead are dropped, so the next read or write
+    /// happens at the new position. A move relative to the current
+    /// position counts from where the program is, not from how far the
+    /// read buffer has read ahead.
+    pub fn seek(&self, target: io::SeekFrom) -> io::Result<u64> {
+        self.with_open_file(move |open| open.seek(target))
+    }
+
+    /// The file position, in bytes from the start of the file, as the
+    /// program sees it: buffered writes count and bytes read ahead do not.
+    pub fn tell(&self) -> io::Result<u64> {
+        self.with_open_file(OpenFile::tell)
+    }
+
+    /// Sets the file's length to `size` bytes, cutting it short or
+    /// extending it with zero bytes. The file position does not move.
+    pub fn truncate(&self, size: i64) -> io::Result<()> {
+        let size = u64::try_from(size).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file truncate requires a size of zero or more",
+            )
+        })?;
+        self.with_open_file(move |open| open.truncate(size))
+    }
+
+    /// Runs `operation` on the open file on the blocking pool.
+    fn with_open_file<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut OpenFile) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let state = self.inner.clone();
+        run_blocking_io(
+            move || {
+                let mut file = lock_mutex(&state.file);
+                let Some(open) = file.as_mut() else {
+                    return Err(closed_resource_error());
+                };
+                operation(open)
             },
             current_lightweight_task_cancellation().as_ref(),
         )

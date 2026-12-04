@@ -182,14 +182,27 @@ impl Owners {
 /// All nominal layouts that can contain an owner, including through fields
 /// of another class. Native field and local storage use the same set.
 pub(super) fn owner_types(module: &MirModule) -> HashSet<String> {
+    // A hook that no instruction arms belongs to a class the program never
+    // builds, such as a standard-library handle of a module it imports for
+    // other things. Such a class needs no owner tracking.
+    let armed: HashSet<&str> = module
+        .functions
+        .iter()
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            Instruction::ArmDrop { function, .. } => Some(function.as_str()),
+            _ => None,
+        })
+        .collect();
     let hooks: HashSet<_> = module
         .classes
         .iter()
         .filter(|class| {
-            class
-                .methods
-                .iter()
-                .any(|method| method.name == crate::sema::DROP_HOOK)
+            class.methods.iter().any(|method| {
+                method.name == crate::sema::DROP_HOOK
+                    && armed.contains(method.function_name.as_str())
+            })
         })
         .map(|class| class.name.clone())
         .collect();

@@ -1,0 +1,7 @@
+import fs
+import io
+
+def rewind() -> Result[None, io.Error]:
+    mut file = try fs.open("data.bin")
+    _ = try file.seek("0")
+    return Result.Ok(None)
