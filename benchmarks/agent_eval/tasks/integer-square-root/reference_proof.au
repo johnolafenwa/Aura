@@ -1,0 +1,9 @@
+import math
+
+
+def integer_square_root(value: int64) -> int64:
+    requires value >= 0
+    ensures 0 <= result and result <= 3037000499
+    ensures result * result <= value
+    ensures result == 3037000499 or value < (result + 1) * (result + 1)
+    return math.isqrt(value)

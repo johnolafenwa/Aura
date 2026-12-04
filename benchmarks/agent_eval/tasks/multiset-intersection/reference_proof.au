@@ -1,0 +1,29 @@
+def multiset_intersection(left: list[int64], right: list[int64]) -> list[int64]:
+    requires len(left) <= 64 and len(right) <= 64
+    ensures len(result) <= len(left) and len(result) <= len(right)
+    ensures forall(x in result, x in left and x in right)
+    mut available: list[bool] = []
+    for j in range(len(right)):
+        invariant len(available) == j
+        available.append(true)
+    mut out: list[int64] = []
+    mut remaining = len(right)
+    for i in range(len(left)):
+        invariant len(available) == len(right)
+        invariant 0 <= remaining and remaining <= len(right)
+        invariant len(out) <= i and len(out) + remaining == len(right)
+        invariant forall(x in out, x in left and x in right)
+        if remaining == 0:
+            return out
+        value = left[i]
+        for j in range(len(right)):
+            invariant len(available) == len(right)
+            invariant 0 < remaining and remaining <= len(right)
+            invariant len(out) <= i and len(out) + remaining == len(right)
+            invariant forall(x in out, x in left and x in right)
+            if available[j] and right[j] == value:
+                available[j] = false
+                out.append(value)
+                remaining -= 1
+                break
+    return out

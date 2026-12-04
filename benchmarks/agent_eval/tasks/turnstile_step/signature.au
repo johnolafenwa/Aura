@@ -1,0 +1,3 @@
+def turnstile_step(state: str, event: str) -> list[str]:
+    assert false, "implement this function in solution.au"
+    return []

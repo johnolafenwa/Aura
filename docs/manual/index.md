@@ -62,6 +62,7 @@ maintained surface by area and states how it may change.
   SMT solver, for every input, that contracts hold and that arithmetic,
   indexes, and key lookups cannot fail. It also covers the proof report,
   what the verifier models, and `aura build --remove-proved-checks`.
+- [Spec Mutation Testing](/manual/spec-mutation) finds function body edits that still verify.
 - [Functions](/manual/functions): signatures, the bare, `own`, and `mut`
   parameter modes, default and named arguments, `main`, owned returns, and
   call binding.

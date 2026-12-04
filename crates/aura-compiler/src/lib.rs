@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod ast;
 pub mod build_config;
+pub mod c_library;
 pub use build_config::{current_build_config, with_build_config, BuildConfig};
 mod builtin_modules;
 mod builtin_sources;
@@ -77,7 +78,7 @@ pub use native_backend::{
 pub use native_codegen::{check_freestanding, emit_freestanding_object};
 pub use native_codegen::{
     emit_host_debug_objects_with_metadata as emit_host_native_debug_objects_with_metadata,
-    emit_host_object as emit_host_native_object,
+    emit_host_library_objects, emit_host_object as emit_host_native_object,
     emit_host_object_with_metadata as emit_host_native_object_with_metadata,
     emit_host_objects_with_metadata as emit_host_native_objects_with_metadata,
 };

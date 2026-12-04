@@ -159,6 +159,14 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - The nullable Aura types that cross are `Handle | None` and `cstr | None`. A C union uses an `extern "C" union` declaration. See [FFI](/manual/ffi).
 - A false C signature or a misbehaving native function is outside Aura's safety guarantees and may terminate or corrupt the process.
 
+### C Libraries
+
+- `aura build --lib` builds for the machine it runs on, without `--target` or `--debug`.
+- Exported functions take and return scalars, pointers to one scalar, and `str` as C text. Lists, dictionaries, classes and closures do not cross. [C Libraries](/manual/c-libraries)
+- Each call runs as a task on the library's worker threads and costs about 3 microseconds more than its work.
+- Two static Aura libraries cannot link into one program. Shared libraries can.
+- The runtime does not start again after `<name>_shutdown()`.
+
 ### Kernel code
 
 Machine assembly, hardware access and machine attributes require a
@@ -324,10 +332,10 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Metrics are process-global counters within one running program.
 - Log and trace APIs emit structured stderr records. They do not include exporters or scoped spans.
 - Package support has local path and git dependencies, but no registry publish or install flow.
-- `fs.read_dir` silently skips an individual directory entry that fails after the directory itself was opened.
 
 ## Tooling
 
+- Spec mutation testing selects source edits with known syntax and skips unresolved call signatures. Survivors can be equivalent to the original function.
 - `build` requires a host C compiler, or on Windows the Microsoft linker from the Visual Studio C++ build tools. On Windows `run --backend direct` needs that linker too; plain `run` does not. Source-checkout builds may use Cargo to refresh the native runtime. Release archives carry that runtime and do not require Rust or the source checkout.
 - Native `run` cache entries larger than 512 MiB are not retained. The just-built program still runs, but a later invocation rebuilds it instead of using the cache.
 - The direct backend is the maintained native backend for the implemented language surface.

@@ -18,6 +18,18 @@ Last updated: 2026-12-02
   extension 0.18.0 published. The packages are built and attached; their
   publish pushes wait on secrets.
 
+## Aura As A C Library (in progress)
+
+- Target: John's 2026-12-02 approval ("Start those 3") of hosted builds
+  that export `export "C"` functions as a C library for C and Python.
+  Details are in `2026-12-02-c-libraries.md`, ADR-0205 and checkpoint 62.
+- Done: `aura build --lib` for shared and static libraries on Linux, macOS
+  and Windows, the generated header, text across the boundary, calls from
+  any thread on the library's own workers, `<name>_last_error()`, and
+  `examples/c_library` with C and Python callers.
+- Follow-up: lists and records across the boundary, `--target` and
+  `--debug` for libraries, generated Python bindings.
+
 ## Rust speed (in progress)
 
 - Target: John's 2026-11-24 goal that Aura programs run as fast as their
@@ -4944,3 +4956,10 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 - Done: Added checkpoint `architecture_docs/56-archives-design-checkpoint.md`, ADR `architecture_docs/decisions/0191-archives-zip-and-tar.md`, runtime host builtins in `crates/aura-runtime/src/archive_host.rs`, stdlib modules `crates/aura-compiler/std/zip.au` and `crates/aura-compiler/std/tar.au`, example `examples/archives/pack_and_extract.au`, manual page `docs/manual/archives.md`, and runtime, compiler, fixture, CLI, and LSP tests. Details are in `work/2026-12-02-archives.md`.
 - Verification: Passed runtime archive and host-builtin tests (38/38), CLI integration tests on MIR and direct native backends (2/2), clippy, rustfmt, cargo audit, doc-examples (1,232/1,232), repo hygiene, LSP tests (190/190), native binary checks (`hello_world` 1,211,432 bytes with zero `zip`/`tar`/`archive_host` symbols), dynamic library check, and coverage (`archive_host.rs` 97.17% lines / 98.65% functions; `builtin_modules.rs` 99.35% lines).
 - Remaining: None on branch.
+## Agent Evaluation
+
+The reference and seeded-bug adapters check the shared corpus. John and Claude run the agent comparison. [Work note](2026-12-02-agent-evaluation.md)
+
+## Spec Mutation Testing
+
+The mutation command reports edits that survive verification. [Work note](2026-12-02-spec-mutation.md)

@@ -79,6 +79,29 @@ pub fn emit_host_debug_objects_with_metadata(
     codegen.emit_units()
 }
 
+/// The objects of a program built as the C library `name` (ADR-0205): a
+/// C entry for each `export "C" def`, plus `<name>_init`,
+/// `<name>_shutdown`, `<name>_last_error` and `<name>_free`. There is no
+/// `main`.
+pub fn emit_host_library_objects(
+    module: &MirModule,
+    program_path: &str,
+    program_source: &str,
+    name: &str,
+) -> std::result::Result<Vec<Vec<u8>>, String> {
+    let module = validated_for_emission(module)?;
+    let mut codegen = NativeCodegen::with_validated_loans(&module, program_path, program_source)?;
+    codegen.library = Some(name.to_string());
+    codegen.emit_units()
+}
+
+/// The names of the functions a library `name` defines besides its
+/// exports: `<name>_init`, `<name>_shutdown`, `<name>_last_error` and
+/// `<name>_free`.
+pub(crate) fn library_service_symbols(name: &str) -> [String; 4] {
+    library::service_symbols(name)
+}
+
 /// The relocatable object of a freestanding program for `target`
 /// (ADR-0094): the functions `module`'s exports reach, with no call into
 /// the Aura runtime. `Err` holds the constructs the program uses that
@@ -752,6 +775,9 @@ struct NativeCodegen<'a> {
     /// The machine of a freestanding object (ADR-0094), or `None` for a
     /// host object that links the runtime.
     freestanding: Option<FreestandingTarget>,
+    /// The name of the C library the program is built as (ADR-0205), or
+    /// `None` for a program with a `main`.
+    library: Option<String>,
     /// The locals each function states ownership for, by function name.
     explicit_locals: HashMap<String, crate::mir::ownership::ExplicitLocals>,
     reachable_blocks: HashMap<String, HashSet<String>>,
@@ -1480,6 +1506,7 @@ impl<'a> NativeCodegen<'a> {
         Ok(Self {
             module,
             freestanding,
+            library: None,
             explicit_locals,
             reachable_blocks,
             safepoints_enabled,
@@ -1609,7 +1636,10 @@ impl<'a> NativeCodegen<'a> {
         self.define_ownership_fast_paths()?;
         self.define_cycle_frame_entry()?;
         self.define_frame_entry()?;
-        self.define_main_wrapper()
+        match self.library.clone() {
+            Some(name) => self.define_library_entries(&name),
+            None => self.define_main_wrapper(),
+        }
     }
 
     /// Defines the module's retain and release.
@@ -4278,10 +4308,24 @@ impl<'a> NativeCodegen<'a> {
         let entry_block = builder.create_block();
         builder.switch_to_block(entry_block);
         builder.seal_block(entry_block);
-
-        let runtime_init = builder.import_function(self.runtime[RuntimeFn::RuntimeInit]);
+        self.emit_runtime_setup(builder)?;
         let run_root = builder.import_function(self.runtime[RuntimeFn::RunRoot]);
         let entry_thunk_ref = builder.import_function(entry_thunk_id);
+        let thunk_ptr = builder.func_addr(types::I64, entry_thunk_ref);
+        let result = builder.call(run_root, &[thunk_ptr]);
+        let return_code = result.results[0];
+        builder.return_(&[return_code]);
+        Ok(())
+    }
+
+    /// Hands the runtime the program's text and the tables generated code
+    /// relies on: what a program's `main` does before it runs the entry,
+    /// and what a library's setup does before its first call.
+    pub(super) fn emit_runtime_setup(
+        &mut self,
+        builder: &mut dyn FunctionBackend,
+    ) -> std::result::Result<(), String> {
+        let runtime_init = builder.import_function(self.runtime[RuntimeFn::RuntimeInit]);
         let (path_ptr, path_len) =
             declare_string_constant(&mut self.string_data, builder, self.program_path.as_bytes())?;
         let (source_ptr, source_len) = declare_string_constant(
@@ -4392,10 +4436,6 @@ impl<'a> NativeCodegen<'a> {
             let register = builder.import_function(self.runtime[RuntimeFn::RegisterFloat32Slots]);
             builder.call(register, &[slots_ptr, slots_len]);
         }
-        let thunk_ptr = builder.func_addr(types::I64, entry_thunk_ref);
-        let result = builder.call(run_root, &[thunk_ptr]);
-        let return_code = result.results[0];
-        builder.return_(&[return_code]);
         Ok(())
     }
 }
@@ -26991,6 +27031,8 @@ mod json_literals;
 mod json_views;
 #[path = "native_codegen_key_loops.rs"]
 mod key_loops;
+#[path = "native_codegen_library.rs"]
+mod library;
 #[path = "native_codegen_list_snapshots.rs"]
 mod list_snapshots;
 #[path = "native_codegen_lookups.rs"]

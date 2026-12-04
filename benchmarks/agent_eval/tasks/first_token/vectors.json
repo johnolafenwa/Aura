@@ -1,0 +1,170 @@
+[
+  {
+    "input": [
+      ""
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      " "
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "\t"
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      " \t "
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "abc"
+    ],
+    "expected": "abc"
+  },
+  {
+    "input": [
+      "abc def"
+    ],
+    "expected": "abc"
+  },
+  {
+    "input": [
+      " abc def"
+    ],
+    "expected": "abc"
+  },
+  {
+    "input": [
+      "\tabc\tdef"
+    ],
+    "expected": "abc"
+  },
+  {
+    "input": [
+      "a\tb"
+    ],
+    "expected": "a"
+  },
+  {
+    "input": [
+      "a b"
+    ],
+    "expected": "a"
+  },
+  {
+    "input": [
+      "  a  "
+    ],
+    "expected": "a"
+  },
+  {
+    "input": [
+      "é😀 Ω"
+    ],
+    "expected": "é😀"
+  },
+  {
+    "input": [
+      " x y"
+    ],
+    "expected": " x"
+  },
+  {
+    "input": [
+      "a b c"
+    ],
+    "expected": "a b"
+  },
+  {
+    "input": [
+      "a\nb z"
+    ],
+    "expected": "a\nb"
+  },
+  {
+    "input": [
+      "\na x"
+    ],
+    "expected": "\na"
+  },
+  {
+    "input": [
+      "\r"
+    ],
+    "expected": "\r"
+  },
+  {
+    "input": [
+      "\tx\r y"
+    ],
+    "expected": "x\r"
+  },
+  {
+    "input": [
+      "a,b c"
+    ],
+    "expected": "a,b"
+  },
+  {
+    "input": [
+      "\t,\t."
+    ],
+    "expected": ","
+  },
+  {
+    "input": [
+      "é Ω"
+    ],
+    "expected": "é"
+  },
+  {
+    "input": [
+      "č\tx"
+    ],
+    "expected": "č"
+  },
+  {
+    "input": [
+      "ñ  "
+    ],
+    "expected": "ñ"
+  },
+  {
+    "input": [
+      "   xyz"
+    ],
+    "expected": "xyz"
+  },
+  {
+    "input": [
+      "\tABC"
+    ],
+    "expected": "ABC"
+  },
+  {
+    "input": [
+      "x\t y"
+    ],
+    "expected": "x"
+  },
+  {
+    "input": [
+      "z  q"
+    ],
+    "expected": "z"
+  },
+  {
+    "input": [
+      "  😀"
+    ],
+    "expected": "😀"
+  }
+]

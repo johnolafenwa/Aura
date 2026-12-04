@@ -10210,9 +10210,10 @@ impl MirRuntime {
                 match run_blocking_io(
                     move || {
                         let mut names = std::fs::read_dir(path)?
-                            .filter_map(|entry| entry.ok())
-                            .map(|entry| entry.file_name().to_string_lossy().to_string())
-                            .collect::<Vec<_>>();
+                            .map(|entry| {
+                                entry.map(|entry| entry.file_name().to_string_lossy().to_string())
+                            })
+                            .collect::<std::io::Result<Vec<_>>>()?;
                         names.sort();
                         Ok(names)
                     },

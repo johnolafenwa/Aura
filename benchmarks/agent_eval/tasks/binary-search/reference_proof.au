@@ -1,0 +1,21 @@
+def binary_search(values: list[int64], needle: int64) -> int64:
+    requires len(values) <= 4096
+    requires forall(i in range(len(values)), forall(j in range(i, len(values)), values[i] <= values[j]))
+    ensures result == -1 or (0 <= result and result < len(values) and values[result] == needle)
+    ensures result <= 0 or forall(i in range(result), values[i] < needle)
+    ensures result != -1 or forall(i in range(len(values)), values[i] != needle)
+    mut low = 0
+    mut high = len(values)
+    while low < high:
+        invariant 0 <= low and low <= high and high <= len(values)
+        invariant forall(i in range(low), values[i] < needle)
+        invariant forall(i in range(high, len(values)), values[i] >= needle)
+        decreases high - low
+        middle = low + (high - low) // 2
+        if values[middle] < needle:
+            low = middle + 1
+        else:
+            high = middle
+    if low < len(values) and values[low] == needle:
+        return low
+    return -1

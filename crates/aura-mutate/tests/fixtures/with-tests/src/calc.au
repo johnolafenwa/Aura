@@ -1,0 +1,3 @@
+public def choose(x: int64) -> int64:
+    ensures result >= 0
+    return 2

@@ -44,8 +44,6 @@ Every filesystem API returns `Result[..., io.Error]`, except `fs.exists(...)`, w
 
 The 256 MiB read cap is part of the API contract. It also applies to `fs.File.read_all()`, `fs.File.read_bytes()`, `fs.Mmap.to_bytes()`, `fs.Mmap.read_slice()`, `fs.MmapMut.to_bytes()`, and `fs.MmapMut.read_slice()`. To process a larger file, or to keep memory flat on any file, open it and read it in pieces with `read_lines`, `read_line`, or `read_chunk` (see [Reading A File In Pieces](#reading-a-file-in-pieces)).
 
-`fs.read_dir` has a known defect. It reports a failure to open the directory. After the directory is open, it silently skips any entry whose metadata or read operation fails. If you need a complete, audited directory listing, use `fs.walk(path, max_depth=1)` or check the result with a host helper until the defect is fixed.
-
 ## fs.File
 
 `fs.File` is an owned resource. Use `with` for deterministic cleanup:
@@ -358,12 +356,12 @@ These features are not implemented:
 
 The host decides paths, permissions, case sensitivity, separators, and symlink traversal.
 
-In `fs.read_dir`, after a directory is open, an entry that fails during enumeration is skipped. Only a failure to open the directory is returned. Non-Unicode entry names are converted lossily. Partial writes and other visible side effects can remain after a host failure or task cancellation.
+`fs.read_dir` returns an error if opening the directory or reading any entry fails; it never returns a partial list. Non-Unicode entry names are converted lossily. Partial writes and other visible side effects can remain after a host failure or task cancellation.
 
 ## Status
 
 Aura implements the one-shot functions, `fs.File` methods, metadata and permission APIs, recursive directory operations, `fs.walk`, `fs.Mmap` and `fs.MmapMut`, `fs.Watcher`, typed errors, deterministic cleanup through `with` and `close()`, and the limits on this page. The fixed 256 MiB whole-read limit is an accepted design decision.
 
-The skipped-entry behavior in `fs.read_dir` is a known defect. Do not rely on it. `fs.File.seek`, `fs.File.tell`, handle-level `fs.File.truncate`, zero-copy `Span[uint8]` views over `fs.Mmap`, and automatic drop cleanup on unclosed `Mmap`/`MmapMut`/`Watcher` handles are not implemented yet.
+`fs.File.seek`, `fs.File.tell`, handle-level `fs.File.truncate`, zero-copy `Span[uint8]` views over `fs.Mmap`, and automatic drop cleanup on unclosed `Mmap`/`MmapMut`/`Watcher` handles are not implemented yet.
 
 Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md), [ADR-0073: Streaming reads, gzip, and HMAC](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0073-streaming-reads-gzip-and-hmac.md), and [ADR-0193: Extended file operations](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0193-extended-file-operations.md).

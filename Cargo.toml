@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/aura-core", "crates/aura-mem", "crates/aura-runtime", "crates/aura-proof", "crates/aura-compiler", "crates/aura"]
+members = ["crates/aura-core", "crates/aura-mem", "crates/aura-runtime", "crates/aura-proof", "crates/aura-compiler", "crates/aura", "crates/aura-mutate"]
 exclude = ["benchmarks/rust_baselines"]
 resolver = "2"
 

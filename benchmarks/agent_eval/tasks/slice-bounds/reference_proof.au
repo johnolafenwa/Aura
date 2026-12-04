@@ -1,0 +1,31 @@
+def clip_bound(length: int64, bound: int64) -> int64:
+    requires length >= 0
+    ensures 0 <= result and result <= length
+    ensures bound >= -length or result == 0
+    ensures bound < -length or bound >= 0 or result == length + bound
+    ensures bound < 0 or bound > length or result == bound
+    ensures bound <= length or result == length
+    if bound < -length:
+        return 0
+    if bound < 0:
+        return length + bound
+    if bound > length:
+        return length
+    return bound
+
+
+def slice_bounds(length: int64, start: int64, stop: int64) -> list[int64]:
+    requires length >= 0
+    ensures len(result) == 2
+    ensures 0 <= result[0] and result[0] <= result[1] and result[1] <= length
+    ensures start >= -length or result[0] == 0
+    ensures start < -length or start >= 0 or result[0] == length + start
+    ensures start < 0 or start > length or result[0] == start
+    ensures start <= length or result[0] == length
+    ensures stop >= -length or result[1] == result[0]
+    ensures stop > length or stop < 0 or result[1] == (result[0] if result[0] > stop else stop)
+    ensures stop < -length or stop >= 0 or result[1] == (result[0] if result[0] > length + stop else length + stop)
+    ensures stop <= length or result[1] == length
+    lo = clip_bound(length, start)
+    hi = clip_bound(length, stop)
+    return [lo, lo if lo > hi else hi]

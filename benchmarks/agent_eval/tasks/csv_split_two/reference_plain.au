@@ -1,0 +1,36 @@
+def csv_split_two(line: str) -> list[str]:
+    if "\r" in line or "\n" in line:
+        return []
+    mut left = ""
+    mut right = ""
+    mut second = false
+    # 0 begins a field, 1 reads unquoted text, 2 reads quoted text,
+    # and 3 follows a quote inside a quoted field.
+    mut state = 0
+    for i in range(len(line)):
+        c = line[i]
+        if state == 2 and c == "\"":
+            state = 3
+            continue
+        if state == 3 and c == "\"":
+            state = 2
+        elif state != 2 and c == ",":
+            if second:
+                return []
+            second = true
+            state = 0
+            continue
+        elif state == 0 and c == "\"":
+            state = 2
+            continue
+        elif state == 3 or (state == 1 and c == "\""):
+            return []
+        elif state == 0:
+            state = 1
+        if second:
+            right = right + c
+        else:
+            left = left + c
+    if not second or state == 2:
+        return []
+    return [left, right]

@@ -1,0 +1,9 @@
+{
+  "function": "signal_step",
+  "parameters": [
+    "str",
+    "str",
+    "bool"
+  ],
+  "result": "str"
+}

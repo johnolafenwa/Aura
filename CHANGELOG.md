@@ -7,6 +7,14 @@ in this file.
 
 ## Unreleased
 
+- `aura build --lib -o <file>` builds a program as a C library: a shared
+  library (`.so`, `.dylib`, `.dll`) or a static one (`.a`, `.lib`), with a
+  generated C header. Its `export "C"` functions may take and return `str`
+  and may use the whole runtime, tasks included. C, Python (`ctypes`) and
+  other languages call them from any thread. A trap returns zero and leaves
+  the diagnostic in `<name>_last_error()`. See
+  [C Libraries](docs/manual/c-libraries.md), ADR-0205 and
+  `examples/c_library`. New diagnostic `AU2098`.
 - A `def(...) -> R` value can hold a closure that only reads its captures:
   pass it as an argument, store it in a field, list or dictionary, return it,
   or merge it in a conditional. Copies share one environment counted by
@@ -17,6 +25,8 @@ in this file.
 - Lambdas can write their parameter types and result in parentheses,
   `lambda (value: int64) -> str: ...`, and take an indented statement body
   when the colon ends the line.
+- Add `aura verify --mutate` to measure which function body changes a contract rules out.
+- Add an agent evaluation suite for contract-first Aura, plain Aura and Python.
 - Every function now has a proof status: proved, runtime-checked, trusted, or
   failed. `aura verify` prints the counts after each summary, and
   `aura verify --report` prints each function's status and the proved share.

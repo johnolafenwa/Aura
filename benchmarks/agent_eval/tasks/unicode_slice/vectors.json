@@ -1,0 +1,226 @@
+[
+  {
+    "input": [
+      "abc",
+      0,
+      3
+    ],
+    "expected": "abc"
+  },
+  {
+    "input": [
+      "abc",
+      1,
+      2
+    ],
+    "expected": "b"
+  },
+  {
+    "input": [
+      "abc",
+      3,
+      3
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "abc",
+      0,
+      0
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "abc",
+      2,
+      3
+    ],
+    "expected": "c"
+  },
+  {
+    "input": [
+      "abc",
+      1,
+      3
+    ],
+    "expected": "bc"
+  },
+  {
+    "input": [
+      "abc",
+      -1,
+      3
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "abc",
+      0,
+      -1
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "abc",
+      3,
+      2
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "abc",
+      0,
+      4
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "abc",
+      4,
+      5
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "",
+      0,
+      0
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "",
+      0,
+      1
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "",
+      -9223372036854775808,
+      9223372036854775807
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "x",
+      0,
+      9223372036854775807
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "x",
+      -9223372036854775808,
+      1
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "éΩ😀",
+      0,
+      1
+    ],
+    "expected": "é"
+  },
+  {
+    "input": [
+      "éΩ😀",
+      1,
+      2
+    ],
+    "expected": "Ω"
+  },
+  {
+    "input": [
+      "éΩ😀",
+      2,
+      3
+    ],
+    "expected": "😀"
+  },
+  {
+    "input": [
+      "éΩ😀",
+      0,
+      3
+    ],
+    "expected": "éΩ😀"
+  },
+  {
+    "input": [
+      "é",
+      1,
+      2
+    ],
+    "expected": "́"
+  },
+  {
+    "input": [
+      "é",
+      0,
+      1
+    ],
+    "expected": "e"
+  },
+  {
+    "input": [
+      "👨‍👩",
+      1,
+      2
+    ],
+    "expected": "‍"
+  },
+  {
+    "input": [
+      "日本語",
+      1,
+      3
+    ],
+    "expected": "本語"
+  },
+  {
+    "input": [
+      "\tx\n",
+      0,
+      3
+    ],
+    "expected": "\tx\n"
+  },
+  {
+    "input": [
+      "a😀z",
+      0,
+      4
+    ],
+    "expected": ""
+  },
+  {
+    "input": [
+      "a😀z",
+      1,
+      3
+    ],
+    "expected": "😀z"
+  },
+  {
+    "input": [
+      "\u0000",
+      0,
+      1
+    ],
+    "expected": "\u0000"
+  }
+]

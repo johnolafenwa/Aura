@@ -132,6 +132,8 @@ mod enum_layouts;
 pub mod foreign_calls;
 #[path = "native_frame_stack.rs"]
 mod frame_stack;
+#[path = "native_library.rs"]
+pub mod library;
 #[path = "native_owned_values.rs"]
 mod owned_values;
 #[path = "native_str_views.rs"]
@@ -24601,9 +24603,10 @@ pub extern "C-unwind" fn aura_direct_fs_read_dir(path: *mut OpaqueValue) -> *mut
             Value::String(path) => match run_blocking_io(
                 move || {
                     let mut names = std::fs::read_dir(path)?
-                        .filter_map(|entry| entry.ok())
-                        .map(|entry| entry.file_name().to_string_lossy().to_string())
-                        .collect::<Vec<_>>();
+                        .map(|entry| {
+                            entry.map(|entry| entry.file_name().to_string_lossy().to_string())
+                        })
+                        .collect::<std::io::Result<Vec<_>>>()?;
                     names.sort();
                     Ok(names)
                 },

@@ -1,0 +1,10 @@
+{
+  "function": "merge_intervals",
+  "parameters": [
+    "int64",
+    "int64",
+    "int64",
+    "int64"
+  ],
+  "result": "list[int64]"
+}

@@ -1,0 +1,11 @@
+def strip_line_ending(line: str) -> str:
+    ensures not line.ends_with("\r\n") or len(result) == len(line) - 2
+    ensures not (line.ends_with("\n") and not line.ends_with("\r\n")) or len(result) == len(line) - 1
+    ensures line.ends_with("\n") or result == line
+    crlf = line.strip_suffix("\r\n")
+    if crlf is not None:
+        return crlf
+    lf = line.strip_suffix("\n")
+    if lf is not None:
+        return lf
+    return line.clone()

@@ -1,0 +1,10 @@
+[package]
+name = "aura-mutate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aura-compiler = { path = "../aura-compiler" }
+serde = { version = "1", features = ["derive"] }

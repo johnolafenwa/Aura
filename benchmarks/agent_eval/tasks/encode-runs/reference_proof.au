@@ -1,0 +1,31 @@
+def encode_runs(values: list[int64]) -> list[list[int64]]:
+    requires len(values) <= 1024
+    ensures len(result) <= len(values)
+    ensures len(values) == 0 or len(result) > 0
+    ensures len(values) == 0 or (len(result[0]) == 2 and result[0][0] == values[0])
+    ensures len(result) != 1 or result[0][1] == len(values)
+    ensures len(values) == 0 or len(result[len(result) - 1]) == 2
+    ensures len(values) == 0 or result[len(result) - 1][0] == values[len(values) - 1]
+    ensures len(values) == 0 or (1 <= result[len(result) - 1][1] and result[len(result) - 1][1] <= len(values))
+    mut encoded: list[list[int64]] = []
+    if len(values) == 0:
+        return encoded
+    mut current = values[0]
+    mut count = 1
+    mut index = 1
+    while index < len(values):
+        invariant 1 <= index and index <= len(values)
+        invariant 1 <= count and count <= index
+        invariant len(encoded) < index
+        invariant current == values[index - 1]
+        invariant len(encoded) != 0 or (count == index and current == values[0])
+        invariant len(encoded) == 0 or (len(encoded[0]) == 2 and encoded[0][0] == values[0])
+        if values[index] == current:
+            count += 1
+        else:
+            encoded.append([current, count])
+            current = values[index]
+            count = 1
+        index += 1
+    encoded.append([current, count])
+    return encoded

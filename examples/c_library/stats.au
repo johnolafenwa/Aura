@@ -1,0 +1,56 @@
+# A small library that C and Python programs call. Build it with
+# `aura build --lib -o libstats.so stats.au`; see README.md.
+
+def square(n: int64) -> int64:
+    requires 0 <= n and n < 3037000000
+    ensures result >= 0
+    return n * n
+
+
+# The mean of `count` values that add up to `total`.
+# C that passes a `count` of zero gets a failed call and the reason in
+# `stats_last_error()`.
+export "C" def mean(total: float64, count: int64) -> float64:
+    requires count > 0
+    return total / (count as float64)
+
+
+# The quotient of `a` by `b`, with the remainder written to `remainder`.
+export "C" def divide(a: int64, b: int64, remainder: mut int64) -> int64:
+    requires a >= 0 and b > 0
+    ensures 0 <= remainder and remainder < b
+    remainder = a % b
+    return a // b
+
+
+# The number of words in `text`, split at single spaces.
+export "C" def word_count(text: str) -> int64:
+    ensures result >= 0
+    if text == "":
+        return 0
+    return len(text.split(" "))
+
+
+# A greeting for `name`. The caller frees the result with `stats_free`.
+export "C" def greet(name: str) -> str:
+    return f"Hello, {name}!"
+
+
+# The sum of the squares of 0 to n - 1, each square computed by its own task.
+export "C" def sum_of_squares(n: int64) -> int64:
+    requires 0 <= n and n <= 100000
+    mut total: int64 = 0
+    with TaskGroup() as group:
+        mut tasks: list[Task[int64]] = []
+        mut i: int64 = 0
+        while i < n:
+            invariant 0 <= i and i <= n
+            tasks.append(group.start(square, i))
+            i = i + 1
+        for task in tasks:
+            match task.result():
+                case TaskResult.Ready(value):
+                    total = total + value
+                case _:
+                    pass
+    return total

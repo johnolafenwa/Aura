@@ -306,7 +306,11 @@ impl NativeCodegen<'_> {
                         )),
                         None => None,
                     };
-                    codegen.emit_callback_entry(builder, &callback, body_id, local);
+                    let guard = match local {
+                        Some((mask, name, length)) => EntryGuard::LocalText(mask, name, length),
+                        None => EntryGuard::Callback,
+                    };
+                    codegen.emit_callback_entry(builder, &callback, body_id, guard, false);
                     Ok(())
                 },
             )?;
@@ -331,7 +335,7 @@ impl NativeCodegen<'_> {
                             }),
                             false => None,
                         };
-                    emit_callback_body(builder, &callback, target, text);
+                    emit_callback_body(builder, &callback, target, text, None);
                     Ok(())
                 },
             )?;
@@ -342,13 +346,18 @@ impl NativeCodegen<'_> {
     /// The code C calls: it writes the arguments to a frame as Aura words,
     /// runs the body under the runtime's guard, and returns what the body
     /// left in the frame.
-    fn emit_callback_entry(
+    pub(super) fn emit_callback_entry(
         &mut self,
         builder: &mut dyn FunctionBackend,
         callback: &CCallback,
         body_id: FuncHandle,
-        local: Option<(u64, DataHandle, usize)>,
+        guard: EntryGuard,
+        text_result: bool,
     ) {
+        let local = match guard {
+            EntryGuard::LocalText(mask, name, length) => Some((mask, name, length)),
+            _ => None,
+        };
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
@@ -399,6 +408,11 @@ impl NativeCodegen<'_> {
             let length = builder.iconst(types::I64, length as i64);
             let guard = builder.import_function(self.runtime[RuntimeFn::FfiCallbackLocalTextGuard]);
             builder.call(guard, &[body, frame, mask, name, length]);
+        } else if let EntryGuard::Library(setup) = guard {
+            let setup = builder.import_function(setup);
+            let setup = builder.func_addr(types::I64, setup);
+            let call = builder.import_function(self.runtime[RuntimeFn::LibraryCall]);
+            builder.call(call, &[setup, body, frame]);
         } else {
             let guard = builder.import_function(self.runtime[RuntimeFn::FfiCallbackGuard]);
             builder.call(guard, &[body, frame]);
@@ -422,6 +436,12 @@ impl NativeCodegen<'_> {
             builder.return_(&[]);
             return;
         };
+        if text_result {
+            // The body left the address of the C copy, or zero.
+            let address = builder.load(types::I64, flags, frame, count as i32 * 8);
+            builder.return_(&[address]);
+            return;
+        }
         let scalar = foreign_scalar(result.ffi_type()).expect("a callback returns a scalar");
         let word = builder.load(scalar.kind.signature_type(), flags, frame, count as i32 * 8);
         let narrow = callback_narrow(builder, callback_result_type(result), word);
@@ -429,13 +449,25 @@ impl NativeCodegen<'_> {
     }
 }
 
+/// The runtime function an entry calls the body through.
+pub(super) enum EntryGuard {
+    /// A callback's guard, which keeps a failure for the foreign call.
+    Callback,
+    /// A callback's guard for text the function only inspects: the mask of
+    /// its text arguments, and the function's name and its length.
+    LocalText(u64, DataHandle, usize),
+    /// An export of a library (ADR-0205), which runs the body as a task;
+    /// the handle is the library's setup.
+    Library(FuncHandle),
+}
+
 /// What a callback's body needs to pass C text to its function: the
 /// runtime function that copies the text, and the
 /// name of the Aura function, for the report of text that is not valid.
 pub(super) struct CallbackText {
-    copy: FuncHandle,
-    name: DataHandle,
-    name_length: usize,
+    pub(super) copy: FuncHandle,
+    pub(super) name: DataHandle,
+    pub(super) name_length: usize,
 }
 
 /// The code the guard runs: it calls the Aura function `target` with the
@@ -446,6 +478,7 @@ pub(super) fn emit_callback_body(
     callback: &CCallback,
     target: FuncHandle,
     text: Option<CallbackText>,
+    text_result: Option<FuncHandle>,
 ) {
     let entry = builder.create_block();
     builder.append_block_params_for_function_params(entry);
@@ -488,7 +521,16 @@ pub(super) fn emit_callback_body(
     let written = callback.params.iter().filter(|param| param.pointer).count();
     let mut cursor = results.len() - written;
     if callback.result.is_some() {
-        builder.store(flags, results[0], frame, count as i32 * 8);
+        let result = match text_result {
+            // A library export's text becomes a C copy in the task, so a
+            // NUL byte in it traps there.
+            Some(convert) => {
+                let convert = builder.import_function(convert);
+                builder.call(convert, &[results[0]]).results[0]
+            }
+            None => results[0],
+        };
+        builder.store(flags, result, frame, count as i32 * 8);
     }
     for (index, param) in callback.params.iter().enumerate() {
         if param.pointer {

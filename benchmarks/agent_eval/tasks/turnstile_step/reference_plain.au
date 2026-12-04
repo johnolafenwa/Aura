@@ -1,0 +1,16 @@
+def turnstile_step(state: str, event: str) -> list[str]:
+    if state != "locked" and state != "unlocked" and state != "out":
+        return [state.clone(), "invalid"]
+    if event == "coin":
+        if state == "locked":
+            return ["unlocked", "accepted"]
+        return [state.clone(), "refunded"]
+    if event == "push":
+        if state == "unlocked":
+            return ["locked", "entered"]
+        return [state.clone(), "blocked"]
+    if event == "service":
+        return ["out", "offline"]
+    if event == "reset" and state == "out":
+        return ["locked", "ready"]
+    return [state.clone(), "ignored"]

@@ -1,0 +1,8 @@
+{
+  "function": "checked_product_int32",
+  "parameters": [
+    "int64",
+    "int64"
+  ],
+  "result": "int64"
+}
