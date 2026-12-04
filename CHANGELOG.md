@@ -7,6 +7,18 @@ in this file.
 
 ## Unreleased
 
+- Added `aura bench` for native release benchmarks, with adaptive sampling,
+  JSON output, and named baselines with a regression threshold.
+- The HTTP client supports HTTP and HTTPS proxies, opt-in cookie jars,
+  ordered repeated response fields, and streamed file and generator uploads.
+- `aura doc --html DIR` writes searchable offline API docs with type and source links.
+- `aura fmt` and editor formatting read the package's optional `[fmt]` settings.
+- `aura test --coverage` reports line and branch hits by file. It writes an
+  HTML report and can also export an LCOV tracefile.
+- Added the `csv` module for reading and writing UTF-8 CSV. File readers
+  stream records, with optional header-based dictionaries and typed errors.
+- Added YAML documents and streams, XML pull readers and trees, and typed
+  TOML values to the standard library.
 - `aura build --lib -o <file>` builds a program as a C library: a shared
   library (`.so`, `.dylib`, `.dll`) or a static one (`.a`, `.lib`), with a
   generated C header. Its `export "C"` functions may take and return `str`

@@ -50,6 +50,9 @@ process. Use it to compare elapsed time, not as a wall-clock timestamp.
 
 ## JSON And TOML
 
+This section covers the compatibility helpers. For nested TOML values and
+date literals, see [TOML Module](/manual/toml).
+
 JSON represents an arbitrary recursive tree as `json.Value` and reports typed
 parse failures as `json.Error`:
 

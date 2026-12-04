@@ -1,0 +1,70 @@
+import fs
+import xml
+
+
+public class Name:
+    public qualified: str
+    public local: str
+    public namespace: str | None
+
+
+public class Attribute:
+    public name: Name
+    public value: str
+
+
+public class NamespaceBinding:
+    public prefix: str | None
+    public uri: str
+
+
+public class StartElement:
+    public name: Name
+    public attributes: list[Attribute]
+    public namespaces: list[NamespaceBinding]
+
+
+public enum Event:
+    Start(StartElement)
+    End(Name)
+    Text(str)
+
+
+public enum Error:
+    Io(offset: uint64, message: str)
+    Syntax(offset: uint64, message: str)
+    DoctypeForbidden(offset: uint64, message: str)
+    UnsupportedDeclaration(offset: uint64, message: str)
+    Limit(offset: uint64, message: str)
+
+
+public enum Node:
+    Element(Element)
+    Text(str)
+
+
+public class Element:
+    public tag: StartElement
+    public children: list[Node]
+
+public class Reader:
+    handle: xml.__ReaderHandle
+
+    public def next(mut self) -> Result[xml.Event | None, xml.Error]:
+        return xml.__aura_next(self.handle)
+
+
+public def reader(file: own fs.File) -> Reader:
+    return Reader(handle=xml.__aura_reader(file))
+
+
+public def parse(text: str) -> Result[xml.Element, xml.Error]:
+    return xml.__aura_parse(text)
+
+
+public def dumps(element: xml.Element) -> Result[str, xml.Error]:
+    return xml.__aura_dumps(element)
+
+
+public def find(element: xml.Element, path: list[str]) -> xml.Element | None:
+    return xml.__aura_find(element, path)

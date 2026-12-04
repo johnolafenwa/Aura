@@ -4,8 +4,9 @@ This directory holds runnable Aura programs, grouped by topic. They serve as
 quick references and as a companion to the chapters of the book in
 `docs/book/`.
 
-Every table lists the file, what it shows, and what it prints. Run any example
-from the repository root with `cargo run -p aura -- run <path>`. See
+Every table lists the file, what it shows, and what it prints. Run example
+programs from the repository root with `cargo run -p aura -- run <path>`.
+The [tooling examples](#tooling) list their own commands. See
 [Run Examples](#run-examples) for the full command list. Building `aura`
 from source needs LLVM 22. Run `scripts/install-llvm.sh` first, as
 CONTRIBUTING.md describes.
@@ -51,6 +52,12 @@ schema-versioned output and filtering after registration.
 `basics/hello_world.au` prints a single line. It is the baseline for
 executable size.
 
+### `tooling/`
+
+Run `tooling/benchmarks.au` with
+`aura bench examples/tooling/benchmarks.au`. It measures a small checksum and
+reports timing per invocation.
+
 ### `collections/`
 
 | File | Shows | Prints |
@@ -67,6 +74,20 @@ executable size.
 | `lookup_in_place.au` | Arm-scoped `lookup` on lists and dictionaries: a mutable `Found` view that appends in place, the `Missing` arm for an invalid position or absent key, and a shared read | `no team at 2`, `core: 1`, `2`, `1`, `1` |
 | `set_algebra.au` | Set union, intersection, difference, and symmetric difference with `\|`, `&`, `-`, `^` and the named methods, the subset, superset, and disjoint tests, and `update` | `either: ada, grace, linus, margaret`, `both: grace`, `backend only: ada, linus`, `one team: ada, linus, margaret`, `either: ada, grace, linus, margaret`, `false`, `true`, `true`, `5` |
 | `set_basics.au` | `set[T]` literals, shared-borrow iteration, deduplication, and the set method surface | `3`, `true`, `false`, `true`, `true`, `9`, `true`, `true`, `1` |
+
+### `csv/`
+
+| File | Shows | Prints |
+| --- | --- | --- |
+| `contacts.au` | Writes a header and a quoted field to `contacts.csv`, then streams rows as dictionaries | `Zoë: Called on Monday, will reply`, `next week` |
+
+### `formats/`
+
+| File | Shows |
+| --- | --- |
+| `yaml_documents.au` | YAML document streams, alias errors, and decoding a class with `json.Codec` |
+| `xml_reader.au` | Pull events, namespace declarations, tree queries, and writing escaped XML. Pass the path to `order.xml`. |
+| `typed_toml.au` | Tables, arrays, dates, and the string-map compatibility API |
 
 ### `classes/`
 
@@ -263,6 +284,7 @@ package authorization.
 | --- | --- | --- |
 | `local_path_dependencies/app/` | `Aura.toml`, `src/`, a sibling path dependency, and a package-local helper module | `12` |
 | `workspace/app/` | A workspace-root `Aura.toml`, member packages, and a sibling path dependency resolved through the member package manifest | `8` |
+| `test_coverage/` | A test suite that covers both outcomes of a function in an imported package module | `2 passed; 0 failed` and file coverage totals |
 | `ffi_getpid/` | Selects the Windows `_getpid` or Unix `getpid` C function | `true` on both backends |
 | `sqlite_notes/` | A binding of the system SQLite library: `[ffi] libraries`, `cstr` text, `mut Handle \| None` out-parameters, a row callback, and opaque handles with `drop` functions | three row ids, two notes, a row report, an SQLite error message, and `0` bytes still allocated |
 | `raylib/` | A binding of the raylib graphics library, generated from raylib's API description: structs by value, `cstr` text, `mut` struct and scalar parameters, and constants. Three programs use it: a brick game with keyboard and mouse input, a 3D scene with a camera and a model, and a picture written to a PNG with no window | `picture.au` prints the size of its image and two colors |
@@ -273,6 +295,7 @@ Run commands:
   `cargo run -p aura -- run examples/packages/local_path_dependencies/app/src/main.au`
 - `workspace/app/`:
   `cargo run -p aura -- run examples/packages/workspace/app/src/main.au`
+- `test_coverage/`: Run `aura test --coverage` from the example package root.
 - `ffi_getpid/` through both backends:
   - `cargo run -p aura -- run --backend mir examples/packages/ffi_getpid/src/main.au`
   - `cargo run -p aura -- run --backend direct examples/packages/ffi_getpid/src/main.au`
@@ -322,6 +345,7 @@ compiler, CLI, and language-server regression tests cover them instead.
 | `tcp_bytes.au` | TCP byte reads and writes with timeouts through `connect_timeout(...)`, `read_exact(...)`, `read_bytes(...)`, and `write_bytes(...)` | `4`, `116` |
 | `udp_echo.au` | UDP binding, datagram receive and send, and `net.UdpDatagram` | `udp:ping`, `ping` |
 | `http_roundtrip.au` | An HTTP listener and an `http` client request on the shared evented runtime scheduler, plus `HttpExchange` and `http.Response` | `200`, `POST:/hello:body:ok` |
+| `http_streamed_upload.au` | A byte generator streams an upload to a loopback server. An opt-in cookie jar sends the server cookie on the next request. | `Aura`, `1`, `visit=first` |
 | `websocket_roundtrip.au` | WebSocket listener and connect helpers with timeouts on the nonblocking socket runtime | `ws:hi` |
 | `unix_tls_roundtrip.au` | A Unix-socket and TLS roundtrip with an embedded self-signed certificate. Unix only. | `unix:ping`, `9` |
 

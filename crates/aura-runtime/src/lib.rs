@@ -23,7 +23,10 @@ pub mod bytes_codec;
 pub mod c_layout;
 pub mod c_values;
 pub mod collection_index;
+#[cfg(all(doctest, not(feature = "data-formats-preview")))]
+mod default_codec_tests;
 pub mod ffi;
+mod format_imports;
 pub mod frozen_value;
 pub mod fs_host;
 pub mod gzip_codec;
@@ -51,10 +54,29 @@ mod socket_watcher;
 pub mod text;
 pub mod text_encodings;
 pub mod text_methods;
+#[cfg(any(test, feature = "data-formats-preview"))]
+#[doc(hidden)]
+pub mod toml_values;
+#[cfg(test)]
+mod toml_values_tests;
 pub mod tz_host;
 pub mod union_runtime;
 #[cfg(windows)]
 mod windows_process;
+#[cfg(any(test, feature = "data-formats-preview"))]
+#[doc(hidden)]
+pub mod xml_codec;
+#[cfg(any(test, feature = "data-formats-preview"))]
+#[doc(hidden)]
+pub mod xml_file;
+#[cfg(any(test, feature = "data-formats-preview"))]
+mod xml_host;
+#[cfg(any(test, feature = "data-formats-preview"))]
+#[doc(hidden)]
+pub mod yaml_codec;
+#[cfg(any(test, feature = "data-formats-preview"))]
+#[doc(hidden)]
+pub mod yaml_host;
 
 pub mod sqlite_host;
 

@@ -267,6 +267,13 @@ def main():
 
 ## Splitting and parsing
 
+A comma separates the scores in this example. When a CSV file can contain
+quoted commas or line breaks, use the [CSV module](/manual/csv) to read it.
+
+For structured text, use [YAML](/manual/yaml) for documents with JSON value
+shapes, [XML](/manual/xml) for markup with nested elements, or
+[TOML](/manual/toml) for configuration with typed values.
+
 Now we have what we need to read a gradebook line. Let's write a function
 that turns the text after the colon into a list of scores, and use it from
 `main`:

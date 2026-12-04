@@ -1,0 +1,14 @@
+[package]
+name = "aura-format-codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+interpreter-lto = []
+
+[dependencies]
+quick-xml = "0.42.0"
+saphyr-parser = "0.4.1"
+toml_edit = "0.22"

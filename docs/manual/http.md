@@ -4,7 +4,8 @@ The `http` module is the HTTP client. A request returns an `http.Response`
 as soon as the status and headers have arrived. The body stays on the
 connection and the program reads it whole, in chunks, by line, or as
 server-sent events. The client follows redirects, keeps connections for
-reuse, and decodes gzip and deflate bodies.
+reuse, and decodes gzip and deflate bodies. It can send a streamed body,
+route through a proxy, and keep cookies in a jar.
 
 ```aura
 import http
@@ -29,7 +30,10 @@ The HTTP server is in the [`net` module](/manual/network).
 | `http.request_bytes` | `request_bytes(method: str, url: str, body: list[uint8], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a request with a byte body. |
 | `http.idle_connections` | `idle_connections() -> int64` | The finished connections kept for reuse. |
 | `http.close_idle_connections` | `close_idle_connections() -> None` | Closes every kept connection. |
-| `http.Client` | `Client(timeout=None, read_timeout=None, max_redirects=10, decompress=true, keep_alive=true, ca_file="")` | The settings of a request. It has the methods `get`, `post`, `request`, and `request_bytes` with the signatures above. |
+| `http.Client` | `Client(timeout=None, read_timeout=None, max_redirects=10, decompress=true, keep_alive=true, ca_file="", proxy="", trust_env=true, cookies=None)` | The settings of a request. Its methods include all four request functions above. |
+| `http.CookieJar` | `CookieJar()` | Creates an empty jar. Pass it to `Client(cookies=...)` to store and send cookies. |
+| `Client.request_file` | `request_file(method: str, url: str, file: own fs.File, headers: dict[str, str]) -> Result[http.Response, io.Error]` | Streams the remaining bytes of an open file. |
+| `Client.request_stream` | `request_stream(method: str, url: str, chunks: own Generator[list[uint8]], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Streams the generator's byte lists. |
 
 The module functions use the default settings. They are the same as the
 methods of `http.Client()`.
@@ -42,9 +46,10 @@ methods of `http.Client()`.
 | `reason` | `reason: str` | The reason phrase. When the server sends none, the standard phrase of the status. |
 | `url` | `url: str` | The URL the response came from, after any redirects. |
 | `ok` | `ok(self) -> bool` | Whether the status is from 200 to 299. |
-| `header` | `header(self, name: str) -> str \| None` | The value of a header. The name is compared without regard to case. A header sent more than once has its values joined with `", "`. |
+| `header` | `header(self, name: str) -> str \| None` | The value of a header. The name is compared without regard to case. A repeated field is joined with `", "`. `Set-Cookie` returns the first field. |
 | `header_values` | `header_values(self, name: str) -> list[str]` | Every value of a header, in the order sent. |
-| `headers` | `headers(self) -> dict[str, str]` | All headers, with names in lower case. |
+| `get_all` | `get_all(self, name: str) -> list[str]` | Every value of a header, in the order sent. |
+| `headers` | `headers(self) -> dict[str, str]` | Header names in lower case and their joined values. `Set-Cookie` keeps the first field. |
 | `text` | `text(mut self) -> Result[str, io.Error]` | The rest of the body as UTF-8 text. |
 | `bytes` | `bytes(mut self) -> Result[list[uint8], io.Error]` | The rest of the body. |
 | `text_up_to` | `text_up_to(mut self, max_bytes: int64) -> Result[str, io.Error]` | The rest of the body as text, when it is at most `max_bytes` long. |
@@ -83,6 +88,9 @@ that no response arrived.
 | `decompress` | `true` | Ask for gzip and deflate bodies and decode them. |
 | `keep_alive` | `true` | Keep finished connections and use them for later requests. |
 | `ca_file` | `""` | A PEM file of certificate authorities to trust instead of the built-in roots. |
+| `proxy` | `""` | An explicit `http://` or `https://` proxy URL. |
+| `trust_env` | `true` | Consult proxy environment variables when no explicit proxy is set. |
+| `cookies` | `None` | An in-memory `http.CookieJar` to use for this client. |
 
 ```aura
 import http
@@ -96,6 +104,60 @@ def fetch_status(url: str) -> Result[int64, io.Error]:
 
 A request that passes its limit fails with `io.Error.TimedOut`. A request
 in a cancelled task fails with `io.Error.Cancelled`.
+
+## Proxies
+
+Set `proxy` to route requests through one proxy. With no explicit proxy,
+`trust_env=true` reads `HTTP_PROXY` for HTTP and `HTTPS_PROXY` for HTTPS.
+The lowercase forms take precedence when both are set.
+
+| `NO_PROXY` Entry | Bypasses The Environment Proxy For |
+| --- | --- |
+| `*` | Every host. |
+| `example.com` or `.example.com` | `example.com` and its subdomains. |
+| `example.com:8080` | That domain and its subdomains on port 8080. |
+| `127.0.0.1`, `[::1]:8080`, or `192.0.2.0/24` | A literal IP address, an IP and port, or an IP subnet. |
+
+Separate entries with commas. An explicit proxy takes precedence over
+`NO_PROXY`. Set `trust_env=false` and leave `proxy` empty to connect
+directly. HTTP requests carry the full URL to the proxy. HTTPS requests
+use `CONNECT` and validate the origin certificate inside the tunnel. An
+`https://` proxy also uses certificate validation for the proxy itself.
+The same `ca_file` applies to each TLS connection.
+
+A malformed proxy setting fails with `io.Error.InvalidInput`. A proxy
+that refuses `CONNECT` returns `io.Error.Other` with its status code.
+
+## Cookies And Repeated Headers
+
+Create a jar with `http.CookieJar()` and pass it to `http.Client`. The
+client reads `Set-Cookie` fields on every response, including redirects.
+It sends unexpired cookies with a matching domain and path on later
+requests. Secure cookies require HTTPS. An explicit `Cookie` request
+header takes precedence for its origin. Two clients can share a jar by
+receiving copies of the same handle.
+
+Use `response.get_all("set-cookie")` for the original field values in wire
+order. Header names are case-insensitive. The scalar `header` and
+`headers` accessors keep the first `Set-Cookie` field because each field
+sets a separate cookie.
+
+The jar accepts cookie fields of at most 4 KiB, keeps up to 256 cookies,
+and sends up to 16 KiB of cookie values in a request. Cookies above those
+limits are ignored or evicted. The jar lives in memory.
+
+## Streaming An Upload
+
+Use `request_file` to send an open file from its current position or
+`request_stream` to send byte lists from a generator. The client consumes
+the source and sends each piece using HTTP/1.1 chunked transfer coding.
+Provide neither `Content-Length` nor `Transfer-Encoding` for a streamed
+upload. The client returns `io.Error.InvalidInput` if either is supplied.
+
+A streamed upload can follow a redirect that changes it to a bodyless
+`GET`. It returns redirects that keep the original body to the caller.
+
+<<< ../../examples/io/http_streamed_upload.au{aura}
 
 ## Reading The Body
 
@@ -160,7 +222,7 @@ tool the model calls, and sends the result back.
 
 A response owns its connection until the body has been read to its end.
 The connection then goes back to the client for the next request to the
-same scheme, host, port, and `ca_file`. Closing or dropping a response
+same scheme, host, port, proxy, and `ca_file`. Closing or dropping a response
 before the end of its body closes the connection, because the unread part
 cannot be skipped safely. `with` closes the response at the end of its
 block.
@@ -198,13 +260,14 @@ caller sets `Accept-Encoding`, the body is returned as sent.
 ## Limits
 
 - The client speaks HTTP/1.1. It does not speak HTTP/2 or HTTP/3.
-- It does not use proxies and does not keep cookies.
-- A request body is sent whole. It cannot be streamed. A caller's
-  `Content-Length` header must match the body, a request may name one
-  `Host` and one `Content-Length`, and a `Transfer-Encoding` header fails
-  with `io.Error.InvalidInput`.
+- Proxy authentication, persistent cookies, and browser SameSite rules
+  are outside the HTTP client's scope.
+- A buffered request may have one `Host` and one `Content-Length`. The
+  length must match the body. The caller cannot set `Transfer-Encoding`.
 - A response may send at most 32 interim (1xx) responses and 64 KiB of
   chunked trailer fields, and a server-sent event at most 64 MiB of data.
 - A response head is limited to 256 KiB and 64 headers, and one line of a
   body to 64 MiB.
 - Server-sent event lines that end with a lone `\r` are not supported.
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0188-http-proxies-cookies-and-uploads.md)

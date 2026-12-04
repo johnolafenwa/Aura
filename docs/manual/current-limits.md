@@ -266,6 +266,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Crossing that codec output ceiling, or failing allocation, traps with `AU4005`. The ceiling is independent of the public str and `list` length domains.
 - SHA-256 always returns 32 raw bytes.
 
+### CSV
+
+- CSV reads and writes UTF-8, with a limit of 64 MiB per record. `csv.stringify`
+  also limits the full output to 64 MiB. Streaming over `fs.File` has no
+  separate limit on total file size.
+- CSV delimiters and quote bytes must differ and both must be printable ASCII.
+
 ### Networking
 
 - TLS handshakes have a 10-second hard cap, even when the caller supplies no shorter timeout.
@@ -273,8 +280,12 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - An `HttpListener` gives each client 30 seconds to send its request, and `respond_text`/`respond_bytes` 30 seconds to write the response. A client that sends a malformed request gets 400, 413 or 431, and one that asks for a transfer coding other than `chunked` gets 501; either way, and when a client disconnects or runs out of time, `accept` closes that client and waits for the next one. It fails only for its own timeout, cancellation or a listener error. One slow client still delays the clients behind it by up to its 30 seconds.
 - `websocket_connect` accepts only `ws://` and `wss://` URLs. Ping and pong frames are answered and skipped by `recv_text` and `recv_bytes`, which return `None` only at a close.
 - TLS APIs require PEM certificate and key assets.
+<!--
 - The `http` client supports HTTP/1.1 over `http://` and validated `https://`, with streamed bodies, redirects, kept connections, gzip and deflate decoding, and a custom CA file. HTTP/2, proxies, cookies, and streamed request bodies are not implemented.
 - The high-level dictionary header model cannot preserve repeated equal field names losslessly. When the wire message repeats a header name, conversion may expose duplicate equal dictionary keys. Repeated headers are not a lossless 0.18 contract.
+-->
+- The `http` client speaks HTTP/1.1. See the [HTTP client limits](/manual/http#limits).
+- The HTTP server exposes headers as a dictionary, which has no lossless representation for repeated fields. The client exposes all response values in wire order through `get_all`.
 - `WebSocketListener` has no explicit `close()` method. WebSocket cancellation and error propagation are not fully aligned with TCP and UDP.
 
 ### Time
@@ -301,7 +312,15 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Runtime materialization, JSON-aware clone and render, and dumping use iterative traversals.
 - The parse service lives for the whole process and has no 0.18 sizing or shutdown API.
 - The bounded `json.is_valid` and `json.parse_string_map` helpers keep their bounded caller-side paths and do not use that service.
+<!-- Superseded by the typed TOML API. -->
+<!--
 - JSON flat-dictionary and TOML helpers are restricted to typed `dict[str, str]`.
+-->
+- The compatibility string-map helpers use `dict[str, str]`. Typed TOML
+  reads and writes nested values up to 80 levels deep.
+- YAML bounds alias expansion and rejects recursive aliases and custom tags.
+- XML reads UTF-8 XML 1.0 and rejects document type declarations and external
+  entities. Tree paths follow direct children by qualified name.
 - JSON has no arbitrary-precision number, streaming codec, or schema validation. A derived `json.Codec` for a generic class or enum is not implemented.
 
 ### Randomness
@@ -342,13 +361,21 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.
 - `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of `sum`, nested comprehensions, escaping closures, generators, most library calls, the elements of tensors, and `int128` bit operations as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
+<!-- Superseded by package formatting settings.
 - `aura fmt` has one fixed style with an 88-column width and no configuration. A statement without brackets cannot break, so it may stay longer than 88 columns.
+-->
+- The formatter reflows bracketed expressions. A statement without brackets can exceed the configured line width.
 - `aura test` discovers each parameterless `def test_*()` function as a separate result. A file with no such function still runs as one file-level test.
 - Optional `setup()` and `teardown()` run for each selected case. Teardown runs even after a setup or body failure.
 - Parameterized registration returns labeled capture-free `def() -> None` values in `list[(str, def() -> None)]`. Registration runs before `-k` filtering.
 - Test discovery is based on the name prefix. Test annotations are not implemented.
+- `aura bench` needs dedicated benchmark files. It measures whole function calls, including the loop overhead.
 - A timed-out `aura test` stops waiting but cannot terminate its worker thread. The timed-out program may continue host side effects until the process exits.
+- [Test coverage](/manual/cli-and-tooling#test-coverage) counts interpreted code in loaded modules. Native executables and compile-time evaluation are outside the report.
+<!-- Superseded by HTML API documentation.
 - One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation. `aura doc` writes Markdown or JSON, not HTML.
+-->
+- One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation.
 - Recursive `aura fmt` and `aura test` traversal follows directory symlinks without cycle detection.
 
 ### Native Artifact Profile

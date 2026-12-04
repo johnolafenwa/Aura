@@ -48,10 +48,10 @@ edits.
 
 ## Formatting with `aura fmt`
 
-Aura has one formatting style, and `aura fmt` applies it. There are no
-options to configure, on purpose: if every Aura project is formatted the same
-way, nobody has to argue about it in code review, and code you read in
-someone else's project looks like code you wrote.
+`aura fmt` uses a predictable default style, with settings in the package's
+`Aura.toml` when a project needs a different style. The editor reads the same
+settings. See [Package Settings](/manual/cli-and-tooling#package-settings)
+for the available keys.
 
 Let's see it at work. Here is a file written in a hurry:
 
@@ -332,6 +332,10 @@ wrote api/units.md
 `--json` produces the same information as JSON, for tools that render their
 own documentation sites. The same docstrings also show up in the editor, on
 hover and in completions.
+
+Use `aura doc --html api` to build a searchable site for the package. Open
+`api/index.html` to browse modules, follow type links, and view their source.
+The files work offline.
 
 ## The VS Code extension
 

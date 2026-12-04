@@ -140,6 +140,11 @@ maintained surface by area and states how it may change.
   `wait_all`, and scheduler-aware waits.
 - [Sync Module](/manual/sync) covers mutexes, atomic counters and flags, and shared maps.
 - [I/O Module](/manual/io): standard input and output, and `io.Error`.
+- [CSV Module](/manual/csv): record parsing and writing, streaming files,
+  and dictionary rows from a header.
+- [YAML Module](/manual/yaml) covers core values, document streams, and typed decoding.
+- [XML Module](/manual/xml) covers streamed events, namespaces, and tree paths.
+- [TOML Module](/manual/toml) covers typed configuration values and date literals.
 - [Filesystem Module](/manual/filesystem): one-shot helpers, `fs.File`, line
   and chunk reads, scoped file cleanup, and byte and text limits.
 - [Network Module](/manual/network): TCP, UDP, HTTP, WebSocket, Unix sockets,

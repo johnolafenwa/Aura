@@ -5,6 +5,14 @@ fn path(name: &str) -> Vec<String> {
 }
 
 #[test]
+fn csv_source_reads_and_writes_records() {
+    let source = include_str!("../tests/fixtures/run-pass/csv_records.au");
+    let expected = include_str!("../tests/fixtures/run-pass/csv_records.stdout");
+    let output = crate::run_source(source).expect("CSV records should run");
+    assert_eq!(output.stdout, expected.replace("\r\n", "\n"));
+}
+
+#[test]
 fn json_source_part_merges_into_the_host_namespace() {
     let host = builtin_module_namespace(&path("json")).expect("json is builtin");
     let part = source_part("json").expect("json has a source part");

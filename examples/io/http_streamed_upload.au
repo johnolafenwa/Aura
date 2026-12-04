@@ -1,0 +1,78 @@
+from iter import Generator
+import fs
+import http
+import io
+import net
+import sys
+
+
+def chunks() -> Generator[list[uint8]]:
+    first: list[uint8] = [65, 117]
+    second: list[uint8] = [114, 97]
+    yield first
+    yield second
+
+
+def serve(addresses: Queue[str]) -> Result[None, io.Error]:
+    with listener = try net.http_listen("127.0.0.1:0"):
+        _ = addresses.put(try listener.local_addr())
+        with request = try listener.accept(timeout=5s):
+            body = try request.body_text()
+            try request.respond_text(200, body, {"Set-Cookie": "visit=first; Path=/"})
+        with request = try listener.accept(timeout=5s):
+            headers = request.headers()
+            match own headers.get("Cookie"):
+                case Lookup.Found(cookie):
+                    try request.respond_text(200, cookie, dict[str, str]())
+                case Lookup.Missing:
+                    try request.respond_text(400, "missing cookie", dict[str, str]())
+    return Result.Ok(None)
+
+
+def receive_address(addresses: Queue[str]) -> Result[str, io.Error]:
+    match own addresses.get(timeout=5s):
+        case QueueReceive.Item(address):
+            return Result.Ok(address)
+        case _:
+            return Result.Err(io.Error.Other(message="HTTP address unavailable"))
+
+
+def upload(client: http.Client, url: str, path: str) -> Result[http.Response, io.Error]:
+    headers = dict[str, str]()
+    if path != "":
+        file = try fs.open(path)
+        return client.request_file("POST", url, file, headers)
+    return client.request_stream("POST", url, chunks(), headers)
+
+
+def run(path: str) -> Result[None, io.Error]:
+    with TaskGroup() as group:
+        addresses = Queue[str](capacity=1)
+        server = group.start(serve, addresses)
+        address = try receive_address(addresses)
+        url = "http://" + address + "/"
+        client = http.Client(timeout=5s, read_timeout=5s, keep_alive=false, trust_env=false, cookies=http.CookieJar())
+        with response = try upload(client, url, path):
+            print(try response.text())
+            print(response.get_all("set-cookie").len())
+        with response = try client.get(url):
+            print(try response.text())
+        match own server.result():
+            case TaskResult.Ready(result):
+                return result
+            case _:
+                return Result.Err(io.Error.Other(message="HTTP server did not finish"))
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    arguments = sys.args()
+    mut path = ""
+    if not arguments.is_empty():
+        path = arguments[0].clone()
+    match run(path):
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1

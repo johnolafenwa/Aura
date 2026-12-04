@@ -400,6 +400,8 @@ replacement text, and limits.
 [HTTP Module](/manual/http) covers settings, body reading, server-sent
 events, kept connections, redirects, compression, and limits.
 
+Client settings also include `proxy=""`, `trust_env=true`, and `cookies=None`.
+
 | API | Signature | Behavior |
 | --- | --- | --- |
 | `http.get` | `get(url: str) -> Result[http.Response, io.Error]` | Sends a GET request. |
@@ -407,12 +409,16 @@ events, kept connections, redirects, compression, and limits.
 | `http.request` | `request(method: str, url: str, body: str, headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a request with a text body. |
 | `http.request_bytes` | `request_bytes(method: str, url: str, body: list[uint8], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a request with a byte body. |
 | `http.Client` | `Client(timeout=None, read_timeout=None, max_redirects=10, decompress=true, keep_alive=true, ca_file="")` | Request settings, with the methods `get`, `post`, `request`, and `request_bytes`. |
+| `http.CookieJar` | `CookieJar()` | An empty in-memory jar. Set `Client(cookies=jar)` to store and send cookies. |
+| `Client.request_file` | `request_file(method: str, url: str, file: own fs.File, headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends a streamed file body. |
+| `Client.request_stream` | `request_stream(method: str, url: str, chunks: own Generator[list[uint8]], headers: dict[str, str]) -> Result[http.Response, io.Error]` | Sends byte lists as they are generated. |
 | `http.idle_connections` | `idle_connections() -> int64` | The finished connections kept for reuse. |
 | `http.close_idle_connections` | `close_idle_connections() -> None` | Closes every kept connection. |
 | `Response.status` | `status: int64` | The status code. `reason` and `url` are the other public fields. |
 | `Response.ok` | `ok(self) -> bool` | Whether the status is from 200 to 299. |
 | `Response.header` | `header(self, name: str) -> str \| None` | A header value, found without regard to case. |
 | `Response.header_values` | `header_values(self, name: str) -> list[str]` | Every value of a header. |
+| `Response.get_all` | `get_all(self, name: str) -> list[str]` | Every matching field, in wire order. |
 | `Response.headers` | `headers(self) -> dict[str, str]` | All headers, names in lower case. |
 | `Response.text` | `text(mut self) -> Result[str, io.Error]` | The rest of the body as text, up to 64 MiB. `text_up_to(max_bytes)` takes another limit. |
 | `Response.bytes` | `bytes(mut self) -> Result[list[uint8], io.Error]` | The rest of the body, up to 64 MiB. `bytes_up_to(max_bytes)` takes another limit. |
@@ -666,6 +672,19 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `path.file_name` | `file_name(path: str) -> str \| None` |
 | `path.extension` | `extension(path: str) -> str \| None` |
 | `path.is_absolute` | `is_absolute(path: str) -> bool` |
+| `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
+| `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
+| `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
+| `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
+| `csv.Reader` | `read_row`, `read_header`, and `read_dict`. See [CSV Module](/manual/csv). |
+| `yaml.load` / `yaml.dump` | Read or write one `json.Value` document. See [YAML Module](/manual/yaml). |
+| `yaml.load_all` / `yaml.dump_all` | Read or write an ordered document stream. See [YAML Module](/manual/yaml). |
+| `xml.reader` | `reader(file: own fs.File) -> xml.Reader` |
+| `xml.Reader.next` | `next(mut self) -> Result[xml.Event \| None, xml.Error]` |
+| `xml.parse` / `xml.dumps` | Read or write an XML element tree. See [XML Module](/manual/xml). |
+| `xml.find` | `find(element: xml.Element, path: list[str]) -> xml.Element \| None` |
+| `toml.parse` | `parse(text: str) -> Result[dict[str, toml.Value], str]` |
+| `toml.dumps` | `dumps(value: dict[str, toml.Value]) -> Result[str, str]` |
 | `json.parse` | `parse(text: str) -> Result[json.Value, json.Error]` |
 | `json.dumps` | `dumps(value: json.Value, indent: int64 \| None = None) -> str` |
 | `json.is_null` | `is_null(value: json.Value) -> bool` |

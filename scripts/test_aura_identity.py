@@ -107,6 +107,28 @@ def _shadowed_surface_identifiers(source: str) -> set[str]:
     return shadowed
 
 
+def _enum_variant_declarations(source: str) -> set[int]:
+    """Return the offsets of variant names, leaving their payload types visible."""
+
+    declarations: set[int] = set()
+    enum_indent: int | None = None
+    variant_indent: int | None = None
+    for line in re.finditer(r"(?m)^([ \t]*)(\S[^\n]*)", source):
+        indent = len(line.group(1))
+        declaration = line.group(2)
+        if re.match(r"(?:public\s+)?(?:copy\s+)?enum\s+\w+", declaration):
+            enum_indent = indent
+            variant_indent = None
+        elif enum_indent is not None and indent <= enum_indent:
+            enum_indent = None
+        elif enum_indent is not None:
+            if variant_indent is None:
+                variant_indent = indent
+            if indent == variant_indent and re.match(r"\w+\s*(?:\(|$)", declaration):
+                declarations.add(line.start(2))
+    return declarations
+
+
 def _user_method_receivers(source: str) -> tuple[dict[str, set[str]], dict[str, str]]:
     """Return locally provable user methods and receiver nominal types."""
 
@@ -183,6 +205,7 @@ def scan_aura_collection_surface(source: str) -> list[tuple[int, str]]:
 
     code = _mask_aura_comments_and_strings(source)
     nominals = _shadowed_surface_identifiers(code)
+    variants = _enum_variant_declarations(code)
     methods, receivers = _user_method_receivers(code)
     findings: list[tuple[int, str]] = []
 
@@ -196,6 +219,7 @@ def scan_aura_collection_surface(source: str) -> list[tuple[int, str]]:
         findings.extend(
             (_line_number(code, match.start()), f"builtin type {spelling}")
             for match in pattern.finditer(code)
+            if match.start() not in variants
         )
 
     set_spelling = re.escape(NONCANONICAL_COLLECTION_TYPES[2])
@@ -874,6 +898,21 @@ def inspect(stack: Stack, item: Vec[int64], alias: int64):
                 "The enum variants are `String`, `Array`, and `Set`."
             ),
             [],
+        )
+
+    def test_python_surface_scanner_distinguishes_variant_names_from_builtin_types(self) -> None:
+        source = """public enum Value:
+    String(str)
+    Nothing
+"""
+        self.assertEqual(scan_aura_collection_surface(source), [])
+        self.assertEqual(
+            scan_aura_collection_surface(source.replace("String(str)", "String(String)")),
+            [(2, "builtin type String")],
+        )
+        self.assertEqual(
+            scan_aura_collection_surface(source + "\ndef use(value: String):\n    pass\n"),
+            [(5, "builtin type String")],
         )
 
     def test_heap_push_needs_a_known_heap_receiver(self) -> None:

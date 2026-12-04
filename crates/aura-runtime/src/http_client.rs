@@ -14,6 +14,16 @@
 use super::*;
 use flate2::write::{MultiGzDecoder, ZlibDecoder};
 
+#[path = "http_cookies.rs"]
+mod cookies;
+#[path = "http_proxy.rs"]
+mod proxy;
+#[path = "http_upload.rs"]
+mod upload;
+
+use proxy::{NestedTls, Proxy};
+use upload::RequestBody;
+
 /// The most bytes a response head may take.
 const MAX_HEAD_BYTES: usize = 256 * 1024;
 /// The bytes asked of the connection in one read.
@@ -56,12 +66,14 @@ struct PoolKey {
     host: String,
     port: u16,
     ca_pem_path: String,
+    proxy: Option<Proxy>,
 }
 
 enum Transport {
     Plain(StdTcpStream),
     /// Empty only after a failed step, which loses the stream.
     Tls(Option<Box<TlsClientStream>>),
+    NestedTls(Option<Box<NestedTls>>),
 }
 
 impl Transport {
@@ -79,6 +91,18 @@ impl Transport {
                 let stream = slot.take().ok_or_else(closed_resource_error)?;
                 let (stream, bytes) =
                     tls_client_read_some_owned(*stream, max_bytes, deadline, cancellation)?;
+                *slot = Some(Box::new(stream));
+                Ok(bytes)
+            }
+            Transport::NestedTls(slot) => {
+                let stream = slot.take().ok_or_else(closed_resource_error)?;
+                let (stream, bytes) =
+                    proxy::nested_step(*stream, deadline, cancellation, move |stream| {
+                        let mut bytes = vec![0; max_bytes];
+                        let count = stream.read(&mut bytes)?;
+                        bytes.truncate(count);
+                        Ok((count != 0).then_some(bytes))
+                    })?;
                 *slot = Some(Box::new(stream));
                 Ok(bytes)
             }
@@ -101,6 +125,30 @@ impl Transport {
                 *slot = Some(Box::new(stream));
                 Ok(())
             }
+            Transport::NestedTls(slot) => {
+                let mut stream = *slot.take().ok_or_else(closed_resource_error)?;
+                for mut block in bytes.chunks(READ_BLOCK) {
+                    while !block.is_empty() {
+                        let pending = block.to_vec();
+                        let (returned, count) =
+                            proxy::nested_step(stream, deadline, cancellation, move |stream| {
+                                stream.write(&pending)
+                            })?;
+                        stream = returned;
+                        if count == 0 {
+                            return Err(io::Error::new(
+                                io::ErrorKind::WriteZero,
+                                "HTTP tunnel stopped accepting bytes",
+                            ));
+                        }
+                        block = &block[count..];
+                    }
+                }
+                let (stream, ()) =
+                    proxy::nested_step(stream, deadline, cancellation, Write::flush)?;
+                *slot = Some(Box::new(stream));
+                Ok(())
+            }
         }
     }
 
@@ -115,7 +163,8 @@ impl Transport {
         let handle = match self {
             Transport::Plain(stream) => stream.as_raw_fd(),
             Transport::Tls(Some(stream)) => stream.sock.as_raw_fd(),
-            Transport::Tls(None) => return true,
+            Transport::NestedTls(Some(stream)) => stream.sock.sock.as_raw_fd(),
+            Transport::Tls(None) | Transport::NestedTls(None) => return true,
         };
         // A zero timeout returns at once. A poll the host refuses also
         // marks the connection stale, since it cannot be trusted.
@@ -131,7 +180,18 @@ impl Transport {
                 .conn
                 .process_new_packets()
                 .map_or(true, |state| state.plaintext_bytes_to_read() > 0),
-            Transport::Tls(None) => true,
+            Transport::NestedTls(Some(stream)) => {
+                stream
+                    .conn
+                    .process_new_packets()
+                    .map_or(true, |state| state.plaintext_bytes_to_read() > 0)
+                    || stream
+                        .sock
+                        .conn
+                        .process_new_packets()
+                        .map_or(true, |state| state.plaintext_bytes_to_read() > 0)
+            }
+            Transport::Tls(None) | Transport::NestedTls(None) => true,
         }
     }
 }
@@ -280,11 +340,10 @@ fn connect(
     deadline: Option<Instant>,
     cancellation: Option<&CancellationContext>,
 ) -> io::Result<Connection> {
-    let address = if key.host.contains(':') {
-        format!("[{}]:{}", key.host, key.port)
-    } else {
-        format!("{}:{}", key.host, key.port)
-    };
+    if let Some(proxy) = &key.proxy {
+        return connect_through_proxy(key, proxy, deadline, cancellation);
+    }
+    let address = proxy::authority(&key.host, key.port);
     let transport = if key.tls {
         let stream = TlsStreamValue::connect_before(
             &address,
@@ -313,6 +372,84 @@ fn connect(
         start: 0,
         reused: false,
     })
+}
+
+fn connect_through_proxy(
+    key: &PoolKey,
+    proxy: &Proxy,
+    deadline: Option<Instant>,
+    cancellation: Option<&CancellationContext>,
+) -> io::Result<Connection> {
+    let address = proxy::authority(&proxy.host, proxy.port);
+    let transport = if proxy.tls {
+        let stream = TlsStreamValue::connect_before(
+            &address,
+            &proxy.host,
+            Some(&key.ca_pem_path),
+            deadline,
+            cancellation,
+        )?;
+        let Some(TlsStreamKind::Client(raw)) = lock_mutex(&stream.inner.stream).take() else {
+            return Err(closed_resource_error());
+        };
+        Transport::Tls(Some(Box::new(raw)))
+    } else {
+        let stream = TcpStreamValue::connect_before(&address, deadline, cancellation)?;
+        let Some(raw) = lock_mutex(&stream.inner.stream).take() else {
+            return Err(closed_resource_error());
+        };
+        Transport::Plain(raw)
+    };
+    let mut connection = Connection {
+        transport,
+        key: key.clone(),
+        buffer: Vec::new(),
+        start: 0,
+        reused: false,
+    };
+    if !key.tls {
+        return Ok(connection);
+    }
+    let origin = proxy::authority(&key.host, key.port);
+    let request = format!("CONNECT {origin} HTTP/1.1\r\nHost: {origin}\r\n\r\n");
+    let reply = exchange(
+        &mut connection,
+        request.as_bytes(),
+        &mut RequestBody::Buffered(b""),
+        deadline,
+        cancellation,
+    )
+    .map_err(|(error, _)| error)?;
+    if !(200..300).contains(&reply.status) {
+        return Err(io::Error::other(format!(
+            "HTTP proxy refused CONNECT with status {}",
+            reply.status,
+        )));
+    }
+    if !connection.unread().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "HTTP proxy sent unexpected data after CONNECT",
+        ));
+    }
+    connection.transport = match connection.transport {
+        Transport::Plain(raw) => {
+            let tls = proxy::start_tls(raw, &key.host, &key.ca_pem_path, deadline, cancellation)?;
+            let tls = complete_tls_client_handshake(
+                tls,
+                tls_handshake_deadline(deadline)?,
+                cancellation,
+            )?;
+            Transport::Tls(Some(Box::new(tls)))
+        }
+        Transport::Tls(Some(raw)) => {
+            let tls = proxy::start_tls(*raw, &key.host, &key.ca_pem_path, deadline, cancellation)?;
+            let tls = proxy::complete_nested_handshake(tls, deadline, cancellation)?;
+            Transport::NestedTls(Some(Box::new(tls)))
+        }
+        Transport::Tls(None) | Transport::NestedTls(_) => return Err(closed_resource_error()),
+    };
+    Ok(connection)
 }
 
 /// How a request is carried out.
@@ -1145,6 +1282,7 @@ fn parse_request_url(text: &str) -> io::Result<(Url, PoolKey)> {
         host,
         port: url.port_or_known_default().unwrap_or(80),
         ca_pem_path: String::new(),
+        proxy: None,
     };
     Ok((url, key))
 }
@@ -1154,12 +1292,15 @@ fn parse_request_url(text: &str) -> io::Result<(Url, PoolKey)> {
 fn exchange(
     connection: &mut Connection,
     request: &[u8],
+    body: &mut RequestBody<'_>,
     deadline: Option<Instant>,
     cancellation: Option<&CancellationContext>,
 ) -> std::result::Result<ResponseHead, (io::Error, bool)> {
     connection
         .transport
         .write_all(request, deadline, cancellation)
+        .map_err(|error| (error, false))?;
+    body.write_chunks(&mut connection.transport, deadline, cancellation)
         .map_err(|error| (error, false))?;
     let mut interim = 0usize;
     loop {
@@ -1316,18 +1457,58 @@ pub fn http_send(
     options: &HttpRequestOptions,
     cancellation: Option<&CancellationContext>,
 ) -> io::Result<HttpBody> {
+    send_request(
+        method,
+        url,
+        headers,
+        RequestBody::Buffered(body),
+        options,
+        &RequestExtras::default(),
+        cancellation,
+    )
+}
+
+#[derive(Default)]
+struct RequestExtras<'a> {
+    proxy: &'a str,
+    trust_env: bool,
+    cookies: Option<SyncValue>,
+}
+
+fn send_request(
+    method: &str,
+    url: &str,
+    headers: Vec<(String, String)>,
+    mut body: RequestBody<'_>,
+    options: &HttpRequestOptions,
+    extras: &RequestExtras<'_>,
+    cancellation: Option<&CancellationContext>,
+) -> io::Result<HttpBody> {
     let deadline = deadline_from_timeout(options.timeout)?;
     validate_method(method)?;
     validate_http_headers(&headers)?;
     let mut method = method.to_string();
     let mut headers = headers;
-    let mut body = body;
     let (mut url, mut key) = parse_request_url(url)?;
     let mut redirects = 0usize;
     loop {
         key.ca_pem_path.clone_from(&options.ca_pem_path);
+        key.proxy = Proxy::select(extras.proxy, extras.trust_env, &key, |name| {
+            std::env::var(name).ok()
+        })?;
         let mut request_headers = headers.clone();
+        let forwards_via_proxy = key.proxy.is_some() && !key.tls;
+        if !forwards_via_proxy && key.proxy.is_some() {
+            request_headers.retain(|(name, _)| !name.eq_ignore_ascii_case("proxy-authorization"));
+        }
         let has = |name: &str| header_value(&headers, name).is_some();
+        if let Some(jar) = &extras.cookies {
+            if !has("cookie") {
+                if let Some(header) = cookies::cookie_header(jar, &key, &url)? {
+                    request_headers.push(("Cookie".to_string(), header));
+                }
+            }
+        }
         let asked_for_compression = options.decompress && !has("accept-encoding");
         if asked_for_compression {
             request_headers.push(("Accept-Encoding".to_string(), "gzip, deflate".to_string()));
@@ -1346,7 +1527,7 @@ pub fn http_send(
         }
         let asked_to_close =
             !options.keep_alive || header_has_token(&headers, "connection", "close");
-        let request = build_http_request_bytes(&method, &url, body, request_headers)?;
+        let request = body.render(&method, &url, request_headers, forwards_via_proxy)?;
 
         let pooled = if options.keep_alive {
             pool_take(&key)
@@ -1357,7 +1538,7 @@ pub fn http_send(
             Some(connection) => connection,
             None => connect(&key, deadline, cancellation)?,
         };
-        let head = match exchange(&mut connection, &request, deadline, cancellation) {
+        let head = match exchange(&mut connection, &request, &mut body, deadline, cancellation) {
             Ok(head) => head,
             Err((error, wrote_request)) => {
                 // A kept connection the server has since closed fails
@@ -1370,6 +1551,7 @@ pub fn http_send(
                     io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
                 );
                 let retry = connection.reused
+                    && !body.streamed()
                     && nothing_arrived
                     && !timed_out_or_cancelled
                     && (!wrote_request || is_idempotent(&method));
@@ -1377,7 +1559,7 @@ pub fn http_send(
                     return Err(error);
                 }
                 connection = connect(&key, deadline, cancellation)?;
-                exchange(&mut connection, &request, deadline, cancellation)
+                exchange(&mut connection, &request, &mut body, deadline, cancellation)
                     .map_err(|(error, _)| error)?
             }
         };
@@ -1392,7 +1574,15 @@ pub fn http_send(
             options.read_timeout,
         )?;
 
-        let location = if is_redirect(response.status) && options.max_redirects > 0 {
+        if let Some(jar) = &extras.cookies {
+            cookies::store_response(jar, &key, &url, &response.headers)?;
+        }
+        let becomes_get = response.status == 303 && method != "HEAD"
+            || (matches!(response.status, 301 | 302) && method == "POST");
+        let location = if is_redirect(response.status)
+            && options.max_redirects > 0
+            && (!body.streamed() || becomes_get)
+        {
             header_value(&response.headers, "location").map(str::to_string)
         } else {
             None
@@ -1408,7 +1598,6 @@ pub fn http_send(
             )));
         }
         redirects += 1;
-        let status = response.status;
         response.drain_for_reuse(deadline, cancellation);
         let next = url.join(&location).map_err(|error| {
             io::Error::new(
@@ -1434,11 +1623,9 @@ pub fn http_send(
                     .any(|secret| name.eq_ignore_ascii_case(secret))
             });
         }
-        let becomes_get =
-            status == 303 && method != "HEAD" || (matches!(status, 301 | 302) && method == "POST");
         if becomes_get {
             method = "GET".to_string();
-            body = &[];
+            body = RequestBody::Buffered(b"");
             headers.retain(|(name, _)| {
                 ![
                     "content-type",
@@ -1620,13 +1807,20 @@ impl HttpSnapshot {
                 host: String::new(),
                 port: 0,
                 ca_pem_path: String::new(),
+                proxy: None,
             },
             buffer: Vec::new(),
             start: 0,
             reused: false,
         };
-        let head =
-            exchange(&mut connection, b"", deadline, cancellation).map_err(|(error, _)| error)?;
+        let head = exchange(
+            &mut connection,
+            b"",
+            &mut RequestBody::Buffered(b""),
+            deadline,
+            cancellation,
+        )
+        .map_err(|(error, _)| error)?;
         let timeout = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
         let mut response = begin_body(connection, head, "GET", "", false, true, timeout)?;
         let body = response.read_all(limit as i64, cancellation)?;
@@ -1728,6 +1922,36 @@ fn int_value(value: i64) -> Value {
     Value::Int(IntegerValue::from_i64(value))
 }
 
+fn request_settings_arg<'a>(value: &'a Value, call: &str) -> Result<(&'a str, RequestExtras<'a>)> {
+    match value {
+        Value::String(ca) => Ok((ca, RequestExtras::default())),
+        Value::Tuple(settings) => match settings.elements.as_slice() {
+            [Value::String(ca), Value::String(proxy), Value::Bool(trust_env), cookies] => Ok((
+                ca,
+                RequestExtras {
+                    proxy,
+                    trust_env: *trust_env,
+                    cookies: cookies::jar_from_value(cookies, call)?,
+                },
+            )),
+            _ => Err(http_argument_error(call, "invalid HTTP request settings")),
+        },
+        _ => Err(http_argument_error(call, "expects HTTP request settings")),
+    }
+}
+
+fn generator_chunk(generator: &GeneratorValue) -> io::Result<Option<Vec<u8>>> {
+    let io_error = |error: Diagnostic| io::Error::other(error.message);
+    if !generator.resume().map_err(io_error)? {
+        return Ok(None);
+    }
+    let item = generator.take_item().map_err(io_error)?;
+    let bytes =
+        host_builtins::host_bytes_arg(std::slice::from_ref(&item), 0, "http::request_stream")
+            .map_err(io_error)?;
+    Ok(Some(bytes.into_owned()))
+}
+
 /// `http::__aura_send`.
 pub fn host_http_send(args: Vec<Value>, _program_args: Option<&[String]>) -> Result<Value> {
     let name = "http::__aura_send";
@@ -1751,12 +1975,6 @@ pub fn host_http_send(args: Vec<Value>, _program_args: Option<&[String]>) -> Res
         headers.push((key.to_string(), value.to_string()));
     }
     let text = host_string_ref_arg(&args, 3, name)?;
-    let bytes = host_builtins::host_bytes_arg(&args, 4, name)?;
-    let body: &[u8] = if bytes.is_empty() {
-        text.as_bytes()
-    } else {
-        &bytes
-    };
     let max_redirects = int_arg(&args, 7, name)?;
     if !(0..=MAX_REDIRECT_LIMIT).contains(&max_redirects) {
         return Err(http_argument_error(
@@ -1767,19 +1985,57 @@ pub fn host_http_send(args: Vec<Value>, _program_args: Option<&[String]>) -> Res
     let flags = int_arg(&args, 8, name)?;
     let timeout = timeout_arg(&args, 5, flags & 4 != 0, name)?;
     let read_timeout = timeout_arg(&args, 6, flags & 8 != 0, name)?;
-    let ca_pem_path = host_string_ref_arg(&args, 9, name)?.to_string();
+    let (ca_pem_path, extras) = request_settings_arg(&args[9], name)?;
     let cancellation = current_lightweight_task_cancellation();
-    let response = timeout.and_then(|timeout| {
-        let options = HttpRequestOptions {
-            timeout,
-            read_timeout: read_timeout?,
-            max_redirects: max_redirects as usize,
-            decompress: flags & 1 != 0,
-            keep_alive: flags & 2 != 0,
-            ca_pem_path,
-        };
-        http_send(method, url, headers, body, &options, cancellation.as_ref())
-    });
+    let send = |body: RequestBody<'_>| {
+        timeout.and_then(|timeout| {
+            let options = HttpRequestOptions {
+                timeout,
+                read_timeout: read_timeout?,
+                max_redirects: max_redirects as usize,
+                decompress: flags & 1 != 0,
+                keep_alive: flags & 2 != 0,
+                ca_pem_path: ca_pem_path.to_owned(),
+            };
+            send_request(
+                method,
+                url,
+                headers,
+                body,
+                &options,
+                &extras,
+                cancellation.as_ref(),
+            )
+        })
+    };
+    let body_value = match &args[4] {
+        Value::Union(body) => &body.payload,
+        body => body,
+    };
+    let response = match body_value {
+        Value::File(file) => send(RequestBody::Stream(&mut || {
+            file.read_chunk(READ_BLOCK as i64)
+        })),
+        Value::Instance(instance) => {
+            let handle = instance.fields.get("handle");
+            let Some(Value::Generator(generator)) = handle.as_deref() else {
+                return Err(http_argument_error(
+                    name,
+                    "expects a generator of byte lists",
+                ));
+            };
+            send(RequestBody::Stream(&mut || generator_chunk(generator)))
+        }
+        value => {
+            let bytes = host_builtins::host_bytes_arg(std::slice::from_ref(value), 0, name)?;
+            let body = if bytes.is_empty() {
+                text.as_bytes()
+            } else {
+                &bytes
+            };
+            send(RequestBody::Buffered(body))
+        }
+    };
     Ok(io_result(response.map(|body| {
         let status = int_value(i64::from(body.status()));
         let reason = Value::string(body.reason());
