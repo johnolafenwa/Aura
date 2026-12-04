@@ -23,6 +23,7 @@ mod machine_attributes;
 mod machine_data;
 pub mod mir;
 mod mir_copies;
+pub mod mir_coverage;
 pub mod mir_runtime;
 mod native_backend;
 mod native_codegen;

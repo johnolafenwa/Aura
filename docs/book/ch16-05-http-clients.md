@@ -415,14 +415,22 @@ Asking for a report twice is harmless. Repeating a `POST` that creates an
 order may create two, unless the server offers a way to recognize the
 duplicate.
 
-## What the client does not do
+## Streaming uploads and keeping cookies
 
-The client speaks HTTP/1.1, with redirects, connection reuse, and gzip and
-deflate decompression handled for you. It does not speak HTTP/2 or HTTP/3,
-it does not use a proxy, and it does not keep cookies between requests. A
-request body is sent whole and cannot be streamed, though a response body
-can be read in pieces as we saw. The [HTTP Module](/manual/http) page lists
-the exact limits.
+When a file is too large to read into memory, open it and pass it to
+`client.request_file`. To produce the body as you go, pass a generator
+that yields byte lists to `client.request_stream`. The client sends
+one piece at a time, so a generator can produce its next piece after
+it sends the last one. The loopback example uploads two chunks and
+prints the cookie that the server sees on the next request.
+
+<<< ../../examples/io/http_streamed_upload.au{aura}
+
+The jar in the example lives on the client. Give another client a copy
+of the same jar to share its cookies. Use `get_all("set-cookie")` to see
+each field the server sends. To connect through a proxy, set `proxy` or
+use the environment settings listed in the [HTTP Module](/manual/http).
+The client speaks HTTP/1.1 and keeps cookies in memory.
 
 HTTP is the protocol most programs need. The last section of this chapter
 is a short visit to the other four that the `net` module provides.

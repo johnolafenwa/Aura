@@ -37396,3 +37396,37 @@ fn joining_two_word_texts_that_fit_in_a_value_copies_every_split_whole() {
         }
     }
 }
+
+#[test]
+fn yaml_document_hosts_round_trip_through_the_native_entries() {
+    let source = boxed_value(Value::string("message: hello\n"));
+    let document = expect_result_ok_payload(direct_host_builtin_call("yaml::load", &[source]));
+    unsafe { release_value(source) };
+    let document = boxed_value(document);
+    let text = expect_result_ok_string(direct_host_builtin_call("yaml::dump", &[document]));
+    unsafe { release_value(document) };
+    assert!(text.contains("hello"));
+}
+
+#[test]
+fn xml_tree_hosts_round_trip_through_the_native_entries() {
+    let source = boxed_value(Value::string("<root>one &amp; two</root>"));
+    let element =
+        expect_result_ok_payload(direct_host_builtin_call("xml::__aura_parse", &[source]));
+    unsafe { release_value(source) };
+    let element = boxed_value(element);
+    let text = expect_result_ok_string(direct_host_builtin_call("xml::__aura_dumps", &[element]));
+    unsafe { release_value(element) };
+    assert_eq!(text, "<root>one &amp; two</root>");
+}
+
+#[test]
+fn typed_toml_hosts_round_trip_through_the_native_entries() {
+    let source = boxed_value(Value::string("date = 2026-12-03\n"));
+    let table = expect_result_ok_payload(direct_host_builtin_call("toml::parse", &[source]));
+    unsafe { release_value(source) };
+    let table = boxed_value(table);
+    let text = expect_result_ok_string(direct_host_builtin_call("toml::dumps", &[table]));
+    unsafe { release_value(table) };
+    assert_eq!(text.trim(), "date = 2026-12-03");
+}

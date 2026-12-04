@@ -22237,6 +22237,20 @@ host_builtin_entries! {
     borrowed "iter::__aura_generator_resume" => aura_host_iter_generator_resume(|args| direct_generator_handle("iter::__aura_generator_resume", args));
     borrowed "iter::__aura_generator_take" => aura_host_iter_generator_take(|args| direct_generator_handle("iter::__aura_generator_take", args));
     borrowed "iter::__aura_generator_close" => aura_host_iter_generator_close(|args| direct_generator_handle("iter::__aura_generator_close", args));
+
+    owned "yaml::load" => aura_host_yaml_load(crate::format_imports::yaml_load);
+    owned "yaml::load_all" => aura_host_yaml_load_all(crate::format_imports::yaml_load_all);
+    owned "yaml::dump" => aura_host_yaml_dump(crate::format_imports::yaml_dump);
+    owned "yaml::dump_all" => aura_host_yaml_dump_all(crate::format_imports::yaml_dump_all);
+
+    owned "xml::__aura_reader" => aura_host_xml_reader(crate::format_imports::xml_reader);
+    owned "xml::__aura_next" => aura_host_xml_next(crate::format_imports::xml_next);
+    owned "xml::__aura_parse" => aura_host_xml_parse(crate::format_imports::xml_parse);
+    owned "xml::__aura_dumps" => aura_host_xml_dumps(crate::format_imports::xml_dumps);
+    owned "xml::__aura_find" => aura_host_xml_find(crate::format_imports::xml_find);
+
+    owned "toml::parse" => aura_host_toml_parse(crate::format_imports::toml_parse);
+    owned "toml::dumps" => aura_host_toml_dumps(crate::format_imports::toml_dumps);
 }
 
 /// Moves a generator body's per-call runtime state out of the task's state

@@ -168,9 +168,10 @@ Headers are exposed as `dict[str, str]`. That type cannot faithfully hold repeat
 
 ## HTTP Client
 
-The HTTP client is the [`http` module](/manual/http). It streams response
-bodies, follows redirects, keeps connections for reuse, and decodes gzip
-and deflate bodies.
+The HTTP client is the [`http` module](/manual/http). It streams request
+and response bodies, follows redirects, keeps connections for reuse, and
+decodes gzip and deflate bodies. Client settings include proxies and an
+optional cookie jar. `Response.get_all` returns repeated fields in order.
 
 ## WebSocket
 

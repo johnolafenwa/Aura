@@ -9,6 +9,38 @@ Last updated: 2026-12-02
   [Work note](2026-12-02-proof-driven-charter.md)
 - Follow-up: phases 1 and 3 in their own threads.
 
+## Native Benchmarks
+
+The benchmark runner discovers package source functions and measures them
+in native release builds. The report supports saved baselines and regression
+thresholds. [Work note](2026-12-02-native-benchmarks.md)
+
+## HTTP Client Extras
+
+- Target: HTTP and HTTPS proxies, an opt-in cookie jar, repeated response
+  headers, and streamed request bodies.
+- Scope and verification are in the [work note](2026-12-02-http-client-extras.md).
+
+## Data Formats
+
+The import follow-up publishes `yaml`, `xml`, and typed `toml` for the
+interpreter and LLVM backend. [Work note](2026-12-03-data-format-imports.md)
+
+<!-- Historical staging checkpoint.
+The tools and formats integration branch includes staged YAML, XML and typed
+TOML runtime codecs. Publishing them requires native host entries from the
+compiler and runtime workstream. XML also needs an owned reader handle.
+[Design and verification](2026-12-02-data-formats.md)
+-->
+
+## CSV Records
+
+- Scope: UTF-8 reader and writer, custom quoting and delimiters, and streaming
+  header-based dictionary rows over `fs.File`.
+- The CSV smoke test passes on the MIR and native backends on Linux.
+  Hosted checks are pending.
+- [Work note](2026-12-02-csv-records.md)
+
 ## Release 0.18.0-preview (complete)
 
 - Target: John's 2026-11-29 request to release what has landed on
@@ -54,6 +86,19 @@ Module constants can evaluate through MIR at build time. Conditional suites sele
 The three freestanding targets support typed assembly, interrupt entries
 and privileged operations. The x86-64 kernel board checks two interrupt
 returns in QEMU. [Design and local results](2026-11-24-freestanding-machine-code.md)
+
+## Aura test coverage
+
+- Target: report lines and branch outcomes for the package's own modules
+  as a summary, an HTML page, and optional LCOV output.
+- Implementation: the opt-in pass counts interpreted code using the
+  compiler's existing source locations. The CLI example runs in the
+  coverage command tests.
+- Verified locally: all three coverage command tests, formatting, audits,
+  documentation examples, and the binary-size script tests pass.
+- Follow-up: native coverage needs a separate test entry point and counter
+  transport. Verification and ownership boundaries are recorded in the
+  [work note](2026-12-02-test-coverage.md).
 
 ## Release 0.18 systems data
 
@@ -4905,6 +4950,12 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 
 - None currently.
 
+
+## HTML API Docs And Package Formatting
+
+- Target. Add an offline HTML site to `aura doc` and package settings to the
+  CLI and editor formatter.
+- Implementation and verification. [Work note](2026-12-02-html-docs-and-formatting.md)
 ## Agent Evaluation
 
 The reference and seeded-bug adapters check the shared corpus. John and Claude run the agent comparison. [Work note](2026-12-02-agent-evaluation.md)

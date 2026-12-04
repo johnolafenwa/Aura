@@ -552,6 +552,70 @@ fn formatting_preserves_both_conditional_declaration_suites() {
 }
 
 #[test]
+fn settings_adjust_layout_and_quote_style_without_changing_values() {
+    let settings: super::FormatSettings = toml::from_str(
+        "line_width = 24\nindent_width = 2\nquote_style = \"single\"\ntrailing_commas = \"never\"\n",
+    )
+    .unwrap();
+    let source = r#"def show():
+    values = ["it's", "a longer string",]
+    print(("one",), r"raw", b"bytes", """triple""")
+"#;
+    let formatted = super::format_source_with_settings(source, &settings).unwrap();
+    assert!(formatted.contains("  values = [\n    'it\\'s',\n    'a longer string'\n  ]"));
+    assert!(formatted.contains("('one',)"));
+    assert!(formatted.contains(r#"r"raw""#));
+    assert!(formatted.contains(r#"b"bytes""#));
+    assert!(formatted.contains(r#""""triple""""#));
+    assert_eq!(
+        super::format_source_with_settings(&formatted, &settings).unwrap(),
+        formatted
+    );
+}
+
+#[test]
+fn format_imports_only_sorts_adjacent_top_level_statements_without_comments() {
+    let source = "import zed\nfrom alpha import Entry\n# barrier\nimport zulu  # keep\nimport beta\nimport alpha\n\nfrom other import (\n    One,\n    Two,\n)\nimport gamma\n";
+    let settings: super::FormatSettings = toml::from_str("sort_imports = true").unwrap();
+    let formatted = super::format_source_with_settings(source, &settings).unwrap();
+    assert_eq!(
+        formatted,
+        "from alpha import Entry\nimport zed\n# barrier\nimport zulu  # keep\nimport alpha\nimport beta\n\nfrom other import (\n    One,\n    Two,\n)\nimport gamma\n"
+    );
+    assert_eq!(
+        super::format_source_with_settings(&formatted, &settings).unwrap(),
+        formatted
+    );
+}
+
+#[test]
+fn format_settings_resolve_the_example_package_and_bound_widths() {
+    let package = repository_root()
+        .join("examples")
+        .join("tooling")
+        .join("package_docs");
+    let settings = super::FormatSettings::for_path(&package.join("src").join("main.au")).unwrap();
+    assert_eq!(settings.line_width, 72);
+    assert_eq!(settings.indent_width, 2);
+
+    let preview =
+        super::FormatSettings::for_directory(&package.join("new").join("nested")).unwrap();
+    assert_eq!(preview.line_width, 72);
+    for invalid in [
+        "line_width = 19",
+        "indent_width = 17",
+        "quote_style = \"wrong\"",
+        "sort_imports = \"true\"",
+        "unknown = true",
+    ] {
+        assert!(
+            toml::from_str::<super::FormatSettings>(invalid).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
 fn a_lambda_with_an_indented_body_keeps_its_layout() {
     assert_formats(
         "def main() -> None:\n  values = [1]\n  print(values.map(lambda (value: int64) -> int64:\n      doubled = value * 2\n      return doubled\n  ))\n  square = lambda (value: int64) -> int64:\n      return value*value\n  print(square(3))\n",

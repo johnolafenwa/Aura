@@ -45,7 +45,10 @@ aura check app.au
 | `aura fmt [--check] [paths...]` | Format Aura source files in place, or report files that would change. |
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
+| `aura doc --html DIR [paths...]` | [Write a static HTML API site](#html-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
+| `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
+| `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
 | `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--explain ID] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
 | `aura verify --mutate [options] [paths...]` | Change one part of a function body at a time and report which edits still verify. See [Spec Mutation Testing](/manual/spec-mutation). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
@@ -317,6 +320,11 @@ Linux, Aura runs `strip -S -x` on the user executable. This removes debug and
 local symbols but keeps globals for process-global FFI. A Windows build and a
 `--target` build have no strip step.
 
+On macOS, a release build with default symbol retention also discards unused
+dynamic library load commands when the program has an empty foreign link
+plan and uses neither foreign calls nor inline assembly. These executables
+use `strip -u -r` to retain undefined and dynamically referenced symbols.
+
 - On macOS and Linux the host C toolchain must supply `strip`. Missing or
   failing stripping is a build error.
 - Aura's embedded source metadata keeps typed call frames, task ancestry, and
@@ -472,7 +480,7 @@ aura fmt --check .
 aura fmt --stdin < src/main.au
 ```
 
-The formatter works on tokens. It applies these rules:
+The formatter works on tokens. It applies these rules by default.
 
 | Rule | Behavior |
 | --- | --- |
@@ -514,9 +522,59 @@ with one newline.
 
 The formatter accepts only source that parses. A syntax error is reported
 with its usual diagnostic, and the file is left unchanged. After formatting,
-the formatter lexes and parses its own output. The result must have the same
-tokens as the input, ignoring layout. If it does not, the command reports an
-internal formatter error and writes nothing.
+the formatter lexes and parses its own output. It checks that formatting
+preserves the input tokens except for optional trailing commas and the import
+ordering you select. If the check fails, the command reports an error and
+keeps the input.
+
+### Package Settings
+
+Add an optional `[fmt]` table to `Aura.toml` to set the package style.
+
+```toml
+[fmt]
+line_width = 72
+indent_width = 2
+quote_style = "single"
+trailing_commas = "preserve"
+sort_imports = false
+```
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `line_width` | Target column for bracketed reflow, from 20 to 240. | `88` |
+| `indent_width` | Spaces per indentation level, from 1 to 16. | `4` |
+| `quote_style` | `"preserve"`, `"single"`, or `"double"` for ordinary string literals. | `"preserve"` |
+| `trailing_commas` | `"multiline"` adds commas to expanded lists with multiple elements. `"preserve"` retains the source commas. `"never"` removes optional trailing commas. | `"multiline"` |
+| `sort_imports` | Sort adjacent single-line top-level imports by module path. Comments and blank lines divide groups. | `false` |
+
+`"never"` keeps a comma in a one-element parenthesized group and commas
+that carry comments.
+Raw strings, byte strings, f-strings, and triple-quoted strings keep their
+spelling. Leave import sorting off when module constants rely on import
+order for initialization.
+
+For each file, `aura fmt` and editor formatting use the nearest package
+manifest. `aura fmt --stdin` finds the package from the working directory.
+Invalid settings produce `AU2116`. Correct the manifest before retrying.
+
+## HTML API Docs
+
+Run `aura doc --html DIR` at a package root to document the modules under
+`src`.
+
+```bash
+aura doc --html api
+```
+
+Open `api/index.html` in a browser to search modules and public declarations.
+Module pages render docstrings and fenced code blocks. Signatures link to
+documented types, and source links jump to numbered lines. The output
+contains its stylesheet, search script, and source copies, so the site
+works offline. The source copies include private declarations.
+
+To document specific files or directories, pass their paths after the
+options. Use `--html` on its own as the output mode.
 
 ## Testing
 
@@ -644,6 +702,94 @@ exits with status 1 and runs no test. In JSON mode a passing verification
 adds a `verification` object with the totals to the test document. A
 failing one prints the verification document in its place. See
 [Verifying a Package](/manual/verification#verifying-a-package).
+
+### Test Coverage
+
+Use coverage to see which lines and branch outcomes your tests execute.
+Run this command from the `examples/packages/test_coverage` package.
+
+```sh
+aura test --coverage --coverage-lcov coverage.info -k test_positive
+```
+
+Open `target/aura-coverage/index.html` to find the untested return in
+`src/subject.au`. Run the tests again without `-k` to execute both outcomes.
+
+| Option | Result |
+| --- | --- |
+| `--coverage` | Prints the number of covered and total lines and branches for each file. Writes a standalone HTML report. |
+| `--coverage-html dir` | Writes `index.html` in `dir`. Requires `--coverage`. |
+| `--coverage-lcov path` | Writes an LCOV tracefile with line and branch hit counts. Requires `--coverage`. |
+| `--format json` with `--coverage` | Adds `coverage.files` to the existing JSON document. Each file has `file`, `lines`, and `branches` fields. The last two fields contain `hit` and `total` counts. |
+
+Coverage includes the package's loaded source and test modules. A standalone
+file includes its loaded local modules. External packages and the standard
+library are excluded. A compound condition can have several outcomes on one
+line. The runner measures interpreted code. Native executables and
+compile-time evaluation are outside the report.
+
+Failed tests still produce a report. A timed-out test can contribute partial
+hits. Invalid coverage options raise `AU2112`. Check the option table and
+provide each path once. An unwritable report path raises `AU4041`. Choose a
+writable, distinct location for each report. If a source file becomes
+unreadable during coverage setup, `AU4042` names the file. Restore its read
+access and run the tests again.
+
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0181-test-coverage.md)
+
+## Benchmarking
+
+Run `aura bench` to measure functions in a native release build. Declare a
+module-level `bench_*` function in a file dedicated to benchmarks.
+
+<<< ../../examples/tooling/benchmarks.au{aura}
+
+```bash
+aura bench examples/tooling/benchmarks.au --save reference
+aura bench examples/tooling/benchmarks.au --compare reference --fail-threshold 10
+```
+
+With no paths, the runner walks `tests/`. In a package, put benchmark files
+under `src/` or `tests/`. Use `bench_*(seed: int64) -> int64` for a
+computation. The runner starts the seed at 1, passes each result into the
+next invocation, and consumes the final result. Use `bench_*() -> None` for
+work with observable effects. Class methods, traits, and imported functions
+are outside discovery.
+
+| Option | Behavior |
+| --- | --- |
+| `--cfg name[=value]` | Select conditional code with a package feature. |
+| `-k substring` | Select canonical `path::bench_name` names containing the case-sensitive substring. |
+| `--json` | Write a single versioned JSON report. |
+| `--save name` | Save the measurements in `.aura/bench/name.json` under the current directory. |
+| `--compare name` | Show the percentage change from each matching saved median. Positive values indicate slower code. |
+| `--fail-threshold percent` | Exit 1 if any comparable median increases by more than the given nonnegative percentage. Requires `--compare`. |
+
+A baseline name starts with a lowercase ASCII letter or digit. The remaining
+characters may also include underscores and hyphens, up to 64 characters in
+total. Windows device names are reserved on all platforms. Run comparisons
+from the same directory and use a comparable
+machine and configuration.
+
+Each benchmark runs in a separate process. The runner calibrates the number
+of iterations per batch, runs three warm-up batches, and times 15 batches.
+Timing uses the monotonic clock inside the native executable and covers the
+loop and benchmark calls. The report shows the median time per iteration,
+the difference between the upper and lower quartiles, and the total timed
+iterations. Benchmark standard output is discarded.
+
+JSON has `schema_version: 1` and a `benchmarks` array ordered by name.
+Each entry has `name`, `median_ns`, `spread_ns`, and `iterations`. A
+comparison also adds `change_percent`, which is `null` when the benchmark
+has no positive matching baseline, and `regressed`, which indicates a
+threshold violation. The command writes its report before exiting for a
+regression.
+
+A missing selection, a build error, a failing benchmark, or an unreadable
+baseline exits with 1. An invalid command option exits with 2. `AU2110`
+marks an incompatible benchmark signature. `AU2111` marks a benchmark
+file with an application entry point or executable top-level statements.
+Move benchmarks into their own file and import the code they measure.
 
 ## VS Code And LSP
 

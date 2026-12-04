@@ -14,6 +14,11 @@ use crate::sema::{
 #[path = "builtin_modules_build.rs"]
 mod build;
 
+#[path = "builtin_modules_data_formats.rs"]
+pub(crate) mod data_formats;
+#[path = "builtin_modules_http_extras.rs"]
+pub(crate) mod http_extras;
+
 fn builtin_span() -> Span {
     Span::new(1, 1)
 }
@@ -2038,6 +2043,7 @@ fn http_namespace() -> ModuleNamespace {
         .classes
         .insert(body.decl.name.clone(), body.clone());
     namespace.all_classes.insert(body.decl.name.clone(), body);
+    http_extras::extend(&mut namespace);
     namespace
 }
 
@@ -3623,6 +3629,9 @@ fn numbers_namespace() -> ModuleNamespace {
 }
 
 fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
+    if let Some(namespace) = data_formats::namespace(name) {
+        return Some(namespace);
+    }
     match name {
         "build" => Some(build::namespace()),
         "io" => Some(io_namespace()),
@@ -3636,6 +3645,7 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "math" => Some(math_namespace()),
         "mem" => Some(mem_namespace()),
         "bytes" => Some(bytes_namespace()),
+        "csv" => Some(function_only_namespace("csv", Vec::new())),
         "gzip" => Some(gzip_namespace()),
         "image" => Some(image_namespace()),
         "regex" => Some(regex_namespace()),
@@ -3680,6 +3690,8 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "numbers",
     "collections",
     "sync",
+    "yaml",
+    "xml",
 ];
 
 fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
@@ -3764,6 +3776,9 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
 }
 
 pub(crate) fn host_builtin_metadata(name: &str) -> Option<&'static HostBuiltinMetadata> {
+    if let Some(metadata) = crate::mir_coverage::host_metadata(name) {
+        return Some(metadata);
+    }
     static METADATA: OnceLock<BTreeMap<String, HostBuiltinMetadata>> = OnceLock::new();
     METADATA.get_or_init(build_host_builtin_metadata).get(name)
 }
@@ -3805,6 +3820,7 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "math"
             | "mem"
             | "bytes"
+            | "csv"
             | "gzip"
             | "image"
             | "http"
@@ -3822,6 +3838,8 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "log"
             | "metrics"
             | "trace"
+            | "yaml"
+            | "xml"
     )
 }
 
@@ -3851,6 +3869,7 @@ pub(crate) fn builtin_registry_for_imports(
         "math",
         "mem",
         "bytes",
+        "csv",
         "gzip",
         "image",
         "regex",
@@ -3868,6 +3887,8 @@ pub(crate) fn builtin_registry_for_imports(
         "numbers",
         "collections",
         "sync",
+        "yaml",
+        "xml",
     ]
     .into_iter()
     .chain(imports_build.then_some("build"))

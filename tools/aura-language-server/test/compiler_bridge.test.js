@@ -4768,6 +4768,7 @@ test("compiler bridge exposes control-plane module completions", async () => {
       "regex",
       "time",
       "simd",
+      "csv",
     ];
     const prelude = [...modules.map((name) => `import ${name}`), "", "def main() -> int32:"];
     const completions = async (moduleName) => {
@@ -4794,6 +4795,10 @@ test("compiler bridge exposes control-plane module completions", async () => {
     assert.ok((await completionNames("log")).has("info"));
     assert.ok((await completionNames("metrics")).has("increment"));
     assert.ok((await completionNames("trace")).has("event"));
+    const csvNames = await completionNames("csv");
+    for (const expected of ["reader", "parse", "write_row", "Reader", "Dialect", "Error"]) {
+      assert.ok(csvNames.has(expected), `csv completion should include ${expected}`);
+    }
     const gzipNames = await completionNames("gzip");
     for (const expected of ["compress", "decompress", "Error"]) {
       assert.ok(gzipNames.has(expected), `gzip completion should include ${expected}`);

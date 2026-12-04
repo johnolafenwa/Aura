@@ -1,18 +1,24 @@
 //! Token-based source formatter for `aura fmt` and editor formatting.
 //!
 //! The formatter re-lays out tokens. It sets indentation, spacing, and blank
-//! lines, and it joins or breaks bracketed lists at 88 columns. It never
-//! rewrites the text of a token, so string, f-string, and triple-quoted
-//! literals stay byte for byte. Comments stay on the line they started on.
+//! lines, and it joins or breaks bracketed lists. Optional package settings
+//! change the style, including the delimiters of ordinary strings.
 //!
-//! A result is accepted only when it lexes to the same token stream as the
-//! input and parses. Otherwise formatting fails and the caller keeps the
-//! original text.
+//! The formatter checks that the output parses and preserves the tokens, with
+//! optional trailing commas and explicitly sorted groups accounted for.
 
 use std::collections::HashSet;
 
 use crate::diag::Diagnostic;
 use crate::lexer::{lex, Token, TokenKind};
+
+#[path = "format_imports.rs"]
+mod imports;
+#[path = "format_settings.rs"]
+mod settings;
+
+pub use settings::FormatSettings;
+use settings::{change_string_quotes, QuoteStyle, TrailingCommas};
 
 /// The column limit that reflow aims for.
 pub const LINE_WIDTH: usize = 88;
@@ -33,14 +39,32 @@ pub enum FormatError {
 /// The output ends with one newline unless it is empty. Line endings become
 /// `\n` and a leading byte order mark is dropped.
 pub fn format_source(source: &str) -> Result<String, FormatError> {
+    format_source_with_settings(source, &FormatSettings::default())
+}
+
+/// Formats source using the selected package style.
+pub fn format_source_with_settings(
+    source: &str,
+    settings: &FormatSettings,
+) -> Result<String, FormatError> {
     let source = source
         .strip_prefix('\u{feff}')
         .unwrap_or(source)
         .replace("\r\n", "\n");
     let source = strip_trailing_whitespace(&source);
-    let original = lex(&source).map_err(FormatError::Syntax)?;
+    let mut original = lex(&source).map_err(FormatError::Syntax)?;
     crate::parser::parse_all_syntax(&source).map_err(FormatError::Syntax)?;
-    let formatted = Formatter::new(&source).format();
+    let sorted = settings
+        .sort_imports
+        .then(|| imports::sorted(&source, &original))
+        .flatten();
+    let source = if let Some(sorted) = sorted.as_deref() {
+        original = lex(sorted).map_err(FormatError::Syntax)?;
+        sorted
+    } else {
+        &source
+    };
+    let formatted = Formatter::new(source, settings).format();
     verify(&original, &formatted)?;
     Ok(formatted)
 }
@@ -551,6 +575,7 @@ struct BracketContext {
 
 struct Formatter<'a> {
     lines: Vec<&'a str>,
+    settings: &'a FormatSettings,
     toks: Vec<Tok>,
     comments: Vec<LineComment>,
     starts_in_string: Vec<bool>,
@@ -559,12 +584,17 @@ struct Formatter<'a> {
 }
 
 impl<'a> Formatter<'a> {
-    fn new(source: &'a str) -> Self {
+    fn new(source: &'a str, settings: &'a FormatSettings) -> Self {
         let Scan {
             mut toks,
             comments,
             starts_in_string,
         } = scan(source);
+        if settings.quote_style != QuoteStyle::Preserve {
+            for tok in toks.iter_mut().filter(|tok| tok.class == Class::Literal) {
+                change_string_quotes(&mut tok.text, settings.quote_style);
+            }
+        }
         let synthetic_comma = toks.len();
         toks.push(Tok {
             text: ",".to_string(),
@@ -578,6 +608,7 @@ impl<'a> Formatter<'a> {
         let space_before = vec![false; toks.len()];
         Self {
             lines: source.split('\n').collect(),
+            settings,
             toks,
             comments,
             starts_in_string,
@@ -658,7 +689,7 @@ impl<'a> Formatter<'a> {
                 Entry::Comment(index) => {
                     output.push(format!(
                         "{}{}",
-                        " ".repeat(level * INDENT_WIDTH),
+                        " ".repeat(level * self.settings.indent_width),
                         self.comments[index].text
                     ));
                     previous_top_comment = level == 0;
@@ -929,7 +960,7 @@ impl<'a> Formatter<'a> {
 
     fn render_logical(&self, line: Logical, level: usize) -> Vec<String> {
         if self.has_layout_island(line) {
-            return self.verbatim(line, level * INDENT_WIDTH);
+            return self.verbatim(line, level * self.settings.indent_width);
         }
         let mut cursor = line.first;
         let mut items = Vec::new();
@@ -940,7 +971,7 @@ impl<'a> Formatter<'a> {
         let mut emitted = HashSet::new();
         self.layout(None, &items, None, level, &mut out, &mut emitted);
         self.render(&out, &emitted)
-            .unwrap_or_else(|| self.verbatim(line, level * INDENT_WIDTH))
+            .unwrap_or_else(|| self.verbatim(line, level * self.settings.indent_width))
     }
 
     fn build_item(&self, cursor: &mut usize) -> Item {
@@ -997,6 +1028,14 @@ impl<'a> Formatter<'a> {
         }
         let close = *cursor;
         *cursor += 1;
+        let single_parenthesized = self.toks[open].text == "(" && elements.len() == 1;
+        if let Some(last) = elements.last_mut().filter(|_| {
+            self.settings.trailing_commas == TrailingCommas::Never && !single_parenthesized
+        }) {
+            last.comma = last.comma.filter(|&index| {
+                !self.toks[index].leading.is_empty() || self.toks[index].trailing.is_some()
+            });
+        }
         let magic = elements
             .last()
             .is_some_and(|element| element.comma.is_some())
@@ -1010,7 +1049,8 @@ impl<'a> Formatter<'a> {
             .iter()
             .flat_map(|element| &element.items)
             .any(|item| matches!(item, Item::Group(group) if group.forced));
-        let takes_trailing_comma = elements.len() > 1;
+        let takes_trailing_comma =
+            elements.len() > 1 && self.settings.trailing_commas == TrailingCommas::Multiline;
         Item::Group(Group {
             open,
             close,
@@ -1138,7 +1178,7 @@ impl<'a> Formatter<'a> {
     /// last physical line of a multi-line string count, because its inner
     /// lines are literal content.
     fn fits(&self, tokens: &[usize], indent: usize) -> bool {
-        let mut column = indent * INDENT_WIDTH;
+        let mut column = indent * self.settings.indent_width;
         for (position, index) in tokens.iter().enumerate() {
             if position > 0 && self.space_before[*index] {
                 column += 1;
@@ -1146,7 +1186,7 @@ impl<'a> Formatter<'a> {
             let text = &self.toks[*index].text;
             match (text.find('\n'), text.rfind('\n')) {
                 (Some(first_break), Some(last_break)) => {
-                    if column + text[..first_break].chars().count() > LINE_WIDTH {
+                    if column + text[..first_break].chars().count() > self.settings.line_width {
                         return false;
                     }
                     column = text[last_break + 1..].chars().count();
@@ -1154,7 +1194,7 @@ impl<'a> Formatter<'a> {
                 _ => column += text.chars().count(),
             }
         }
-        column <= LINE_WIDTH
+        column <= self.settings.line_width
     }
 
     fn join(&self, tokens: &[usize]) -> String {
@@ -1176,7 +1216,10 @@ impl<'a> Formatter<'a> {
         for line in out {
             match line {
                 Out::Comment(indent, text) => {
-                    lines.push(format!("{}{text}", " ".repeat(indent * INDENT_WIDTH)));
+                    lines.push(format!(
+                        "{}{text}",
+                        " ".repeat(indent * self.settings.indent_width)
+                    ));
                 }
                 Out::Code(indent, tokens) => {
                     for (position, index) in tokens.iter().enumerate() {
@@ -1194,7 +1237,7 @@ impl<'a> Formatter<'a> {
                             return None;
                         }
                     }
-                    let mut text = " ".repeat(indent * INDENT_WIDTH);
+                    let mut text = " ".repeat(indent * self.settings.indent_width);
                     text.push_str(&self.join(tokens));
                     if let Some(comment) = tokens
                         .iter()
