@@ -17,6 +17,8 @@ in this file.
   HTML report and can also export an LCOV tracefile.
 - Added the `csv` module for reading and writing UTF-8 CSV. File readers
   stream records, with optional header-based dictionaries and typed errors.
+- Added YAML documents and streams, XML pull readers and trees, and typed
+  TOML values to the standard library.
 
 ## VS Code extension 0.18.0 — 2026-11-29
 

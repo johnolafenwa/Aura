@@ -24,6 +24,7 @@ pub mod collection_index;
 #[cfg(all(doctest, not(feature = "data-formats-preview")))]
 mod default_codec_tests;
 pub mod ffi;
+mod format_imports;
 pub mod frozen_value;
 pub mod gzip_codec;
 pub mod host_io;
@@ -64,6 +65,8 @@ pub mod xml_codec;
 #[cfg(any(test, feature = "data-formats-preview"))]
 #[doc(hidden)]
 pub mod xml_file;
+#[cfg(any(test, feature = "data-formats-preview"))]
+mod xml_host;
 #[cfg(any(test, feature = "data-formats-preview"))]
 #[doc(hidden)]
 pub mod yaml_codec;

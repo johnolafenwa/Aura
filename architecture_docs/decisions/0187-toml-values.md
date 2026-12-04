@@ -1,6 +1,6 @@
 # ADR-0187: TOML Documents Keep Their Value Types
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 - Design checkpoint: [Data Formats](../53-data-formats-design-checkpoint.md)
 
@@ -39,8 +39,8 @@ helpers. The compiler and runtime workstream needs these rows in
 `host_builtin_entries!` in `crates/aura-runtime/src/native_runtime.rs`.
 
 ```rust
-owned "toml::parse" => aura_host_toml_parse(crate::toml_values::host_parse);
-owned "toml::dumps" => aura_host_toml_dumps(crate::toml_values::host_dumps);
+owned "toml::parse" => aura_host_toml_parse(crate::format_imports::toml_parse);
+owned "toml::dumps" => aura_host_toml_dumps(crate::format_imports::toml_dumps);
 ```
 
 Publish the corresponding compiler signatures, value enum and interpreter

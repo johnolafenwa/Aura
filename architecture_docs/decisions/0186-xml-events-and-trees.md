@@ -1,6 +1,6 @@
 # ADR-0186: Read XML As Events And Write Trees
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 - Design checkpoint: [Data Formats](../53-data-formats-design-checkpoint.md)
 
@@ -29,28 +29,21 @@ spelling are outside this scope.
 
 ## Aura Integration
 
-The Rust codec uses `std::io::BufRead` and `std::io::Write` so it can be
-exercised without generated code. Publishing `xml.reader(own fs.File)`
-requires a reader handle that keeps this codec and its file alive. The
-runtime value and native host table belong to the compiler workstream.
-The language binding is pending those hooks.
-
-Use an opaque, owned `xml.Reader` runtime value that carries
-`xml_codec::XmlReader<BufReader<FileAdapter>>`. Use
-`xml_file::read_file` to create it from the existing file resource.
-Register owned open, parse, and write calls and a borrowed next call in
-`host_builtin_entries!` in `crates/aura-runtime/src/native_runtime.rs`.
-The borrowed wrapper receives the reader handle and advances its state
-through an exclusive loan. These are the needed names and entry symbols.
+The Rust codec uses `std::io::BufRead` and `std::io::Write`. The public
+`xml.Reader` owns a private managed handle carrying
+`xml_codec::XmlReader<BufReader<FileAdapter>>`. The handle's destructor
+releases the parser and its file. `Reader.next(mut self)` advances under an
+exclusive Aura loan. The native entry consumes an ABI transport reference
+to the managed handle.
 
 | Host Function | Native Entry | Aura Result |
 | --- | --- | --- |
-| `xml::__aura_reader(own fs.File)` | `aura_host_xml_reader` | `xml.Reader` |
-| `xml::__aura_next(mut xml.Reader)` | `aura_host_xml_next` | `Result[xml.Event \| None, xml.Error]` |
+| `xml::__aura_reader(own fs.File)` | `aura_host_xml_reader` | Private reader handle |
+| `xml::__aura_next` | `aura_host_xml_next` | `Result[xml.Event \| None, xml.Error]` |
 | `xml::__aura_parse(str)` | `aura_host_xml_parse` | `Result[xml.Element, xml.Error]` |
 | `xml::__aura_dumps(xml.Element)` | `aura_host_xml_dumps` | `Result[str, xml.Error]` |
+| `xml::__aura_find(xml.Element, list[str])` | `aura_host_xml_find` | `xml.Element \| None` |
 
-Publish the matching host metadata and MIR dispatch in the same patch.
-Give the handle runtime drop, clone policy, rendering, and type identity
-before exposing the module. Add interpreter and native parity fixtures for
-the public entry points. Link each wrapper only when a program calls it.
+The interpreter uses the same host adapters. Example coverage exercises
+streaming, tree lookup, escaping, and the document type error on the
+interpreter and LLVM backend. Each wrapper links when a program calls it.

@@ -638,6 +638,14 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
 | `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
 | `csv.Reader` | `read_row`, `read_header`, and `read_dict`. See [CSV Module](/manual/csv). |
+| `yaml.load` / `yaml.dump` | Read or write one `json.Value` document. See [YAML Module](/manual/yaml). |
+| `yaml.load_all` / `yaml.dump_all` | Read or write an ordered document stream. See [YAML Module](/manual/yaml). |
+| `xml.reader` | `reader(file: own fs.File) -> xml.Reader` |
+| `xml.Reader.next` | `next(mut self) -> Result[xml.Event \| None, xml.Error]` |
+| `xml.parse` / `xml.dumps` | Read or write an XML element tree. See [XML Module](/manual/xml). |
+| `xml.find` | `find(element: xml.Element, path: list[str]) -> xml.Element \| None` |
+| `toml.parse` | `parse(text: str) -> Result[dict[str, toml.Value], str]` |
+| `toml.dumps` | `dumps(value: dict[str, toml.Value]) -> Result[str, str]` |
 | `json.parse` | `parse(text: str) -> Result[json.Value, json.Error]` |
 | `json.dumps` | `dumps(value: json.Value, indent: int64 \| None = None) -> str` |
 | `json.is_null` | `is_null(value: json.Value) -> bool` |

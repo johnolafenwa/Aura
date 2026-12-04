@@ -302,7 +302,15 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Runtime materialization, JSON-aware clone and render, and dumping use iterative traversals.
 - The parse service lives for the whole process and has no 0.18 sizing or shutdown API.
 - The bounded `json.is_valid` and `json.parse_string_map` helpers keep their bounded caller-side paths and do not use that service.
+<!-- Superseded by the typed TOML API. -->
+<!--
 - JSON flat-dictionary and TOML helpers are restricted to typed `dict[str, str]`.
+-->
+- The compatibility string-map helpers use `dict[str, str]`. Typed TOML
+  reads and writes nested values up to 80 levels deep.
+- YAML bounds alias expansion and rejects recursive aliases and custom tags.
+- XML reads UTF-8 XML 1.0 and rejects document type declarations and external
+  entities. Tree paths follow direct children by qualified name.
 - JSON has no arbitrary-precision number, streaming codec, or schema validation. A derived `json.Codec` for a generic class or enum is not implemented.
 
 ### Randomness

@@ -54,6 +54,7 @@ name = "aura-compiler"
 version = "0.18.0"
 dependencies = [
  "aura-core",
+ "aura-format-codecs",
  "aura-runtime",
  "corosensei",
  "getrandom 0.2.17",
@@ -78,6 +79,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aura-format-codecs"
+version = "0.18.0"
+dependencies = [
+ "quick-xml",
+ "saphyr-parser",
+ "toml_edit",
+]
+
+[[package]]
 name = "aura-mem"
 version = "0.18.0"
 
@@ -86,6 +96,7 @@ name = "aura-runtime"
 version = "0.18.0"
 dependencies = [
  "aura-core",
+ "aura-format-codecs",
  "aura-mem",
  "base64",
  "cc",

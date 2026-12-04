@@ -44,6 +44,8 @@ fn module_source(name: &str) -> Option<&'static str> {
         "control" => Some(CONTROL_SOURCE),
         "image" => Some(IMAGE_SOURCE),
         "numbers" => Some(NUMBERS_SOURCE),
+        "xml" => Some(include_str!("../std/xml.au")),
+        "toml" => Some(include_str!("../std/toml.au")),
         _ => None,
     }
 }
@@ -109,6 +111,11 @@ fn source_part(name: &str) -> Option<ModuleNamespace> {
     let dependencies = imported_source_parts(&module);
     let mut module_registry =
         crate::builtin_modules::builtin_registry_for_imports(dependencies.contains("build"));
+    let imported_bindings = crate::builtin_modules::data_formats::xml_source_imports(
+        name,
+        imported_bindings,
+        &mut module_registry,
+    );
     for dependency in dependencies {
         if dependency != name {
             if let (Some(namespace), Some(part)) = (
@@ -200,6 +207,12 @@ fn merge_with(host: &mut ModuleNamespace, part: ModuleNamespace, hide_internal: 
     host.all_traits.extend(part.all_traits);
     host.trait_impls.extend(part.trait_impls);
     host.imported_modules.extend(part.imported_modules);
+    if hide_internal && host.name == "xml" {
+        host.opaque_handles.remove("__ReaderHandle");
+        if let Some(raw) = host.imported_modules.get_mut("xml") {
+            raw.opaque_handles.remove("__ReaderHandle");
+        }
+    }
     if hide_internal {
         // Keep internal host handle representations in `all_classes` for
         // lowering without publishing them as nameable user types.
