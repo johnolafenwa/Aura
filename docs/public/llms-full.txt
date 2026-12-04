@@ -2534,6 +2534,11 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `fs.File.write_bytes` | `write_bytes(bytes: list[uint8]) -> Result[None, io.Error]` | Writes all of the bytes. |
 | `fs.File.flush` | `flush() -> Result[None, io.Error]` | Flushes pending writes. |
 | `fs.File.sync` | `sync() -> Result[None, io.Error]` | Flushes pending writes and waits until they reach storage (`fsync`). |
+| `fs.File.seek` | `seek(offset: int64) -> Result[int64, io.Error]` | Moves to `offset` bytes from the start; returns the new position. |
+| `fs.File.seek_relative` | `seek_relative(offset: int64) -> Result[int64, io.Error]` | Moves by `offset` bytes from the current position; returns the new position. |
+| `fs.File.seek_from_end` | `seek_from_end(offset: int64) -> Result[int64, io.Error]` | Moves to `offset` bytes from the end; returns the new position. |
+| `fs.File.tell` | `tell() -> Result[int64, io.Error]` | The current position, in bytes from the start. |
+| `fs.File.truncate` | `truncate(size: int64) -> Result[None, io.Error]` | Sets the file length to `size` bytes; the position does not move. |
 | `fs.File.close` | `close() -> None` | Closes the handle. |
 | `fs.truncate` | `truncate(path: str, size: int64) -> Result[None, io.Error]` | Resizes an existing file to `size` bytes. |
 | `fs.metadata` | `metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata, following symlinks. |
@@ -9502,7 +9507,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Size Limits
 
-- Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. `fs.File` has no `seek`, `tell`, or handle-level `truncate` method; one-shot `fs.truncate(path, size)` resizes by path. Zero-copy `Span[uint8]` views over `fs.Mmap` and automatic drop cleanup on unclosed `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` handles outside `with` or `close()` are not implemented.
+- Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. Zero-copy `Span[uint8]` views over `fs.Mmap` are not implemented.
 - Process-pipe and captured-output reads are capped at 64 MiB. So are TCP, Unix, and TLS whole and bounded reads.
 - TLS certificate, private-key, and CA-file loading uses the same independent 64 MiB ceiling.
 - A bounded byte count of zero is invalid.
@@ -14930,7 +14935,14 @@ def show_file() -> Result[None, io.Error]:
 | `write_bytes` | `write_bytes(bytes: list[uint8]) -> Result[None, io.Error]` | Writes all the raw bytes to the file. The bytes may wait in the handle's write buffer. |
 | `flush` | `flush() -> Result[None, io.Error]` | Hands buffered writes to the operating system. |
 | `sync` | `sync() -> Result[None, io.Error]` | Flushes buffered writes, then waits until the file's data and metadata reach storage. This is `fsync`. |
+| `seek` | `seek(offset: int64) -> Result[int64, io.Error]` | Moves the position to `offset` bytes from the start and returns it. A negative offset returns `io.Error.InvalidInput`. |
+| `seek_relative` | `seek_relative(offset: int64) -> Result[int64, io.Error]` | Moves the position by `offset` bytes from where the program is and returns the new position. |
+| `seek_from_end` | `seek_from_end(offset: int64) -> Result[int64, io.Error]` | Moves the position to `offset` bytes from the end (usually zero or negative) and returns the new position. |
+| `tell` | `tell() -> Result[int64, io.Error]` | Returns the position in bytes from the start of the file. |
+| `truncate` | `truncate(size: int64) -> Result[None, io.Error]` | Sets the file length to `size` bytes, cutting it short or padding it with zero bytes. The position does not move. Needs a handle opened for writing. |
 | `close` | `close() -> None` | Flushes buffered writes and closes the handle. Any later use is invalid. |
+
+The position is the one the program sees. Buffered writes reach the operating system before any of these five methods runs, and bytes the handle read ahead for `read_line`, `read_lines` or `read_chunk` do not count: after `read_line` returns the first line, `tell` is the length of that line and its line ending, and `seek_relative` counts from there. A seek drops the bytes read ahead, so the next read starts at the new position. Writing after seeking past the end, or after `truncate` shortens the file under the position, fills the gap with zero bytes.
 
 ### Reading A File In Pieces
 
@@ -15086,7 +15098,7 @@ Each `fs.WalkEntry` carries `path: str`, `name: str`, `depth: int64`, `kind: fs.
 
 ## Memory-Mapped Files
 
-`fs.mmap_read` opens a read-only `fs.Mmap` handle. `fs.mmap_write` opens a read-write `fs.MmapMut` handle. Both are non-copy owned resources. Use `with` or call `close()` to unmap the region deterministically.
+`fs.mmap_read` opens a read-only `fs.Mmap` handle. `fs.mmap_write` opens a read-write `fs.MmapMut` handle. Both are non-copy owned resources. Use `with` or call `close()` to unmap the region at a point you choose. A mapping the program drops without closing is unmapped when its last owner goes out of scope, and an `fs.Watcher` stops the same way.
 
 | API | Signature | Contract |
 | --- | --- | --- |
@@ -15152,7 +15164,7 @@ The signatures in the tables on this page are normative.
 - Text reads produce `str`. Binary reads produce `list[uint8]`.
 - `fs.File`, `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` are non-copy resource types.
 
-`fs.File.write_all`, `write_bytes`, `flush`, `sync`, and `close` need a mutable receiver place. `read_all`, `read_bytes`, `read_line`, `read_lines`, and `read_chunk` work through a shared receiver, even though the host file cursor advances. `MmapMut.set`, `MmapMut.write_slice`, `MmapMut.flush`, `Watcher.next_event`, `Watcher.try_next_event`, and every `close` method also require a mutable receiver place.
+`fs.File.write_all`, `write_bytes`, `flush`, `sync`, `seek`, `seek_relative`, `seek_from_end`, `truncate`, and `close` need a mutable receiver place. `read_all`, `read_bytes`, `read_line`, `read_lines`, `read_chunk`, and `tell` work through a shared receiver, even though the host file cursor advances. `MmapMut.set`, `MmapMut.write_slice`, `MmapMut.flush`, `Watcher.next_event`, `Watcher.try_next_event`, and every `close` method also require a mutable receiver place.
 
 The ordinary static rules check a method called on the wrong type, a wrong argument type, and an ignored `Result` where a `try` expression needs one.
 
@@ -15210,9 +15222,7 @@ Each one-shot read, each whole-file read on `fs.File`, and each `read_slice` or 
 
 These features are not implemented:
 
-- `fs.File.seek`, `fs.File.tell`, and handle-level `fs.File.truncate`
 - zero-copy `Span[uint8]` views over `fs.Mmap` or `fs.MmapMut`
-- automatic drop cleanup on unclosed `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` handles outside `with` or `close()`
 - transactional writes
 - a one-call atomic replace helper. Use `sync()` and `fs.rename` as shown above.
 - a directory sync call
@@ -15223,9 +15233,9 @@ The host decides paths, permissions, case sensitivity, separators, and symlink t
 
 ## Status
 
-Aura implements the one-shot functions, `fs.File` methods, metadata and permission APIs, recursive directory operations, `fs.walk`, `fs.Mmap` and `fs.MmapMut`, `fs.Watcher`, typed errors, deterministic cleanup through `with` and `close()`, and the limits on this page. The fixed 256 MiB whole-read limit is an accepted design decision.
+Aura implements the one-shot functions, `fs.File` methods, metadata and permission APIs, recursive directory operations, `fs.walk`, `fs.Mmap` and `fs.MmapMut`, `fs.Watcher`, typed errors, deterministic cleanup through `with` and `close()`, cleanup of `Mmap`, `MmapMut` and `Watcher` handles the program drops without closing, and the limits on this page. The fixed 256 MiB whole-read limit is an accepted design decision.
 
-`fs.File.seek`, `fs.File.tell`, handle-level `fs.File.truncate`, zero-copy `Span[uint8]` views over `fs.Mmap`, and automatic drop cleanup on unclosed `Mmap`/`MmapMut`/`Watcher` handles are not implemented yet.
+Zero-copy `Span[uint8]` views over `fs.Mmap` are not implemented yet.
 
 Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md), [ADR-0073: Streaming reads, gzip, and HMAC](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0073-streaming-reads-gzip-and-hmac.md), and [ADR-0193: Extended file operations](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0193-extended-file-operations.md).
 

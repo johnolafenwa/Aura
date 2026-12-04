@@ -1,0 +1,58 @@
+# `fs.File` moves its position with `seek`, `seek_relative` and
+# `seek_from_end`, reports it with `tell`, and resizes with `truncate`.
+# Buffered writes land before a move, and bytes read ahead do not count.
+import fs
+import io
+
+
+def rewrite(path: str) -> Result[None, io.Error]:
+    with writer = try fs.create(path.clone()):
+        try writer.write_all("header\nbody-one\nbody-two\n")
+        print(try writer.tell())
+        _ = try writer.seek(0)
+        try writer.write_all("HEADER")
+        try writer.truncate(16)
+        print(try writer.tell())
+    return Result.Ok(None)
+
+
+def reread(path: str) -> Result[None, io.Error]:
+    with reader = try fs.open(path.clone()):
+        match own try reader.read_line():
+            case str as line:
+                print(line)
+            case None:
+                print("empty")
+        print(try reader.tell())
+        print(try reader.seek_relative(5))
+        print(try reader.read_all())
+        print(try reader.seek_from_end(-3))
+        print(try reader.read_all())
+        print(try reader.seek(0))
+        match reader.seek(-1):
+            case Result.Ok(_):
+                print("negative seek moved")
+            case Result.Err(error):
+                print(error)
+        match reader.truncate(1):
+            case Result.Ok(_):
+                print("read-only handle resized")
+            case Result.Err(_):
+                print("read-only handle refused")
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    path = "/tmp/aura-file-seek-tell-truncate.txt"
+    match rewrite(path.clone()):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)
+    match reread(path.clone()):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)
+    _ = fs.remove_file(path)
+    return 0

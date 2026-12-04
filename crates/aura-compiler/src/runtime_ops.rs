@@ -192,6 +192,11 @@ resource_ops! {
     FileWriteBytes => ("fs.File", FileWriteBytes),
     FileFlush => ("fs.File", FileFlush),
     FileSync => ("fs.File", FileSync),
+    FileSeek => ("fs.File", FileSeek),
+    FileSeekRelative => ("fs.File", FileSeekRelative),
+    FileSeekFromEnd => ("fs.File", FileSeekFromEnd),
+    FileTell => ("fs.File", FileTell),
+    FileTruncate => ("fs.File", FileTruncate),
     FileClose => ("fs.File", FileClose),
     TcpListenerAccept => ("net.TcpListener", TcpListenerAccept),
     TcpListenerLocalAddr => ("net.TcpListener", TcpListenerLocalAddr),
@@ -324,10 +329,12 @@ impl ResourceOp {
                 io(bytes())
             }
             FileReadLines => io(Type::Named("list".to_string(), vec![str()])),
+            FileSeek | FileSeekRelative | FileSeekFromEnd | FileTell => io(Type::named("int64")),
             FileWriteAll
             | FileWriteBytes
             | FileFlush
             | FileSync
+            | FileTruncate
             | TcpStreamWriteAll
             | TcpStreamWriteBytes
             | TcpStreamFlush

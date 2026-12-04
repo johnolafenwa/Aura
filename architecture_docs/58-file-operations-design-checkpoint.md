@@ -129,25 +129,19 @@ Both crates use only system libraries already allowed by `scripts/check-aura-lib
 
 Four items require edits to compiler-core and `runtime_value.rs` files outside the library-only scope of this change and are deferred with exact specifications:
 
-1. **`fs.File.seek`, `fs.File.tell`, and `fs.File.truncate`.**
-   - Add `fs.SeekFrom` enum (`Start(offset: int64)`, `Current(offset: int64)`, `End(offset: int64)`).
-   - Update `FileValue` in `crates/aura-runtime/src/runtime_value.rs`: flush write buffer and drop buffered read-ahead before seeking; compute `tell()` from the OS cursor minus unread read-ahead bytes after flushing pending writes; implement `truncate(size: int64)` by flushing writes, rejecting `size < 0` with `io.Error.InvalidInput`, calling `set_len(size as u64)`, and dropping any buffered read-ahead bytes beyond `size`.
-   - Register the methods in `crates/aura-compiler/src/sema/call.rs` (and builtin receiver tables), `crates/aura-compiler/src/mir_runtime.rs`, `crates/aura-runtime/src/native_runtime.rs`, and `crates/aura-compiler/src/native_codegen*.rs`.
-   - One-shot `fs.truncate(path, size)` is shipped in this change.
+1. **`fs.File.seek`, `fs.File.tell`, and `fs.File.truncate`. Done (follow-up PR, 2026-12-04).**
+   - Shipped as five builtin methods: `seek(offset)` from the start, `seek_relative(offset)`, `seek_from_end(offset)`, `tell()` and `truncate(size)`. The seeks return the new position.
+   - The planned `fs.SeekFrom` enum was dropped: no builtin resource method takes a standard-library enum argument, and three named methods give the same choice with plain `int64` arguments through the existing runtime ABI.
+   - Before a seek or `tell`, buffered writes are flushed. `seek` drops the read-ahead buffer, and `seek_relative` subtracts the unread read-ahead bytes so it counts from the program's position. `tell` is the host position minus the unread bytes. `truncate` rejects `size < 0` with `io.Error.InvalidInput`, flushes and calls `set_len`; only write handles can be resized, and they never read ahead.
 
-2. **`fs.read_dir` skipped-entry defect.**
-   - In `crates/aura-compiler/src/mir_runtime.rs:10212-10215`, replace `.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().to_string()).collect::<Vec<_>>()` with `.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().to_string())).collect::<io::Result<Vec<_>>>()?`.
-   - Apply the same two-line replacement in `crates/aura-runtime/src/native_runtime.rs:24092-24095`.
-   - Update the known-defect note in `docs/manual/filesystem.md` and `docs/manual/current-limits.md` once fixed.
+2. **`fs.read_dir` skipped-entry defect. Fixed when this work landed on main (2026-12-04).** `fs.read_dir` now returns the first entry error instead of skipping the entry, in both backends.
 
 3. **Zero-copy `Span[uint8]` over `fs.Mmap` and `fs.MmapMut`.**
    - `Span[T]` currently covers `list[T]` only in `crates/aura-compiler/src/sema*.rs`, `crates/aura-compiler/src/mir*.rs`, and `crates/aura-compiler/src/native_codegen*.rs`.
    - Extending `Span[uint8]` to borrow mapped memory directly requires teaching `sema` borrow checking to hold a shared borrow on `Mmap` or `MmapMut` while the `Span[uint8]` lives (blocking `close()` and mutating methods) and teaching MIR and native codegen to extract `(ptr, len)` from the mapped backing slice.
    - Owned `fs.Mmap` and `fs.MmapMut` handles with byte and slice methods ship in this change.
 
-4. **Automatic drop cleanup on unclosed `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` without linking `class_drop` into `tls`.**
-   - Declaring `def __drop__(mut self)` in `crates/aura-compiler/std/fs.au` causes `mir.rs` to place those unused classes into `MirModule.classes` for every program that imports `fs`, including `examples/io/unix_tls_roundtrip.au` (`tls`). `crates/aura-compiler/src/native_codegen_class_drop.rs::owner_types` then becomes non-empty, causing `unix_tls_roundtrip.au`'s `TaskGroup.start(...)` callable to emit `aura_direct_drain_class_drops`, which violates `benchmarks/native_binaries/contents.json`'s `absent: ["class_drop"]` check for `tls`.
-   - Two clean follow-up routes exist in compiler-core / runtime-core:
-     - **Route A (compiler-core):** Prune hooked classes that are never constructed (no reachable `Instruction::ArmDrop`) in `mir_class_drop.rs` and `native_codegen_class_drop.rs::owner_types`, then add `def __drop__(mut self): self.close()` to `Mmap`, `MmapMut`, and `Watcher` in `std/fs.au`.
-     - **Route B (runtime-core, matching `http.Stream` and `collections.__Store`):** Back `Mmap`, `MmapMut`, and `Watcher` with private `runtime_value.rs` resource variants whose Rust `Drop` unmaps or stops the watcher with zero `class_drop` hook overhead.
-   - In this change, `Mmap`, `MmapMut`, and `Watcher` provide deterministic cleanup through `close()` and `with` blocks, matching `fs.File` and `http.Response`.
+4. **Automatic drop cleanup on unclosed `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher`. Done (follow-up PR, 2026-12-04), Route A.**
+   - The three classes declare `def __drop__(mut self): self.close()`.
+   - The native backend's `owner_types` now counts only hooked classes whose drop hook some `ArmDrop` instruction arms. A program that imports `fs` but never builds one of these handles (such as `examples/io/unix_tls_roundtrip.au`) gets no class-drop code, so the `absent: ["class_drop"]` checks in `benchmarks/native_binaries/contents.json` still hold.
+   - The run-pass fixture `fs_mmap_unmaps_on_drop.au` checks on Linux, through `/proc/self/maps`, that a mapping the program never closes is gone after its owner returns.

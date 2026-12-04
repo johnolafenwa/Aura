@@ -53,7 +53,7 @@ public class WalkEntry:
 
 
 public class Mmap:
-    """A read-only memory-mapped file handle. Unmaps on `close()` or exiting a `with` block."""
+    """A read-only memory-mapped file handle. Unmaps on `close()`, on exiting a `with` block, or when dropped."""
     handle: int64
 
     public def len(self) -> int64:
@@ -82,9 +82,12 @@ public class Mmap:
             fs.__aura_mmap_close(self.handle)
             self.handle = 0
 
+    def __drop__(mut self):
+        self.close()
+
 
 public class MmapMut:
-    """A read-write memory-mapped file handle. Unmaps on `close()` or exiting a `with` block."""
+    """A read-write memory-mapped file handle. Unmaps on `close()`, on exiting a `with` block, or when dropped."""
     handle: int64
 
     public def len(self) -> int64:
@@ -125,6 +128,9 @@ public class MmapMut:
             fs.__aura_mmap_close(self.handle)
             self.handle = 0
 
+    def __drop__(mut self):
+        self.close()
+
 
 public enum WatchEventKind:
     """The kind of change reported by `fs.Watcher`."""
@@ -142,7 +148,7 @@ public class WatchEvent:
 
 
 public class Watcher:
-    """An active filesystem watcher handle. Stops on `close()` or exiting a `with` block."""
+    """An active filesystem watcher handle. Stops on `close()`, on exiting a `with` block, or when dropped."""
     handle: int64
 
     public def next_event(mut self, timeout: Duration | None = None) -> Result[WatchEvent | None, io.Error]:
@@ -169,6 +175,9 @@ public class Watcher:
         if self.handle != 0:
             fs.__aura_watcher_close(self.handle)
             self.handle = 0
+
+    def __drop__(mut self):
+        self.close()
 
 
 def __file_kind(code: int64) -> FileKind:
