@@ -10,8 +10,9 @@ Last updated: 2026-12-05
   by the verifier (AU5174) and run by `aura test`, `aura spec`.
   Checkpoint 72, ADR-0231 to ADR-0233.
   [Work note](2026-12-05-spec-quality.md)
-- Follow-up: the build reads the level from `Aura.toml`; mutation scores of
-  the stdlib and examples.
+- Mutation scores: examples 68.09%, fixtures 52.85%, stdlib none yet (no
+  contracts). [Scores](2026-12-05-mutation-scores.md)
+- Follow-up: the build reads the level from `Aura.toml`.
 
 ## Proof-driven charter (complete)
 

@@ -40,6 +40,6 @@ is separate work.
 
 - The level setting in `Aura.toml` maps `off`, `contracts` and `strict` to
   `SpecLints`; the build gate lands with that work.
-- Publish the mutation score of the stdlib and examples.
+- Mutation scores are in [2026-12-05-mutation-scores.md](2026-12-05-mutation-scores.md).
 - Reserved and unused: ADR-0234, AU5175 to AU5179, AU2158, AU2159, AU2163,
   AU2164.
