@@ -607,8 +607,6 @@ struct Parser {
     pending_examples: Vec<(Expr, Span, String)>,
     /// How many example functions the module has so far.
     example_count: usize,
-    /// How many function bodies enclose the current token.
-    function_depth: usize,
 }
 
 impl Parser {
@@ -640,7 +638,6 @@ impl Parser {
             ghost_locals: Default::default(),
             pending_examples: Vec::new(),
             example_count: 0,
-            function_depth: 0,
         }
     }
 
@@ -2009,14 +2006,12 @@ impl Parser {
         self.current_function_returns_view = view_return.is_some();
         let previous_ghosts = std::mem::take(&mut self.ghost_locals);
         let outer_examples = std::mem::take(&mut self.pending_examples);
-        self.function_depth += 1;
         let body = self.parse_function_body();
-        self.function_depth -= 1;
         let examples = std::mem::replace(&mut self.pending_examples, outer_examples);
         self.ghost_locals = previous_ghosts;
         self.current_function_returns_view = previous_view_return;
         let (doc, contracts, mut body) = body?;
-        self.add_example_functions(&name, examples)?;
+        self.add_example_functions(&name, examples);
         let contracts = with_refinements(refined, contracts);
         if body.is_empty() {
             // A body of only a docstring or clauses has no statements.
@@ -3553,20 +3548,7 @@ impl Parser {
     /// Adds a hidden module-level function for each example of function
     /// `name`. Each one asserts its example, so `aura test` can run it and
     /// `aura verify` can check it against the contract.
-    fn add_example_functions(
-        &mut self,
-        name: &str,
-        examples: Vec<(Expr, Span, String)>,
-    ) -> Result<()> {
-        let Some((_, first, _)) = examples.first() else {
-            return Ok(());
-        };
-        if self.function_depth > 0 {
-            return Err(misplaced_example_error(
-                *first,
-                "an `example` belongs on a module-level function or a method, not a local `def`",
-            ));
-        }
+    fn add_example_functions(&mut self, name: &str, examples: Vec<(Expr, Span, String)>) {
         for (condition, span, text) in examples {
             self.example_count += 1;
             let function = example_function(
@@ -3581,7 +3563,6 @@ impl Parser {
             );
             self.generated_items.push(Item::Function(function));
         }
-        Ok(())
     }
 
     /// Parses one clause line whose keyword is the current token.

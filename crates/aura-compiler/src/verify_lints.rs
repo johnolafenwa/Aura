@@ -331,7 +331,7 @@ pub(super) fn vacuous_lints(
 
 /// The written `requires` clauses of `decl` the unused-requires lint asks
 /// about, when the lint is on for it.
-pub(super) fn requires_to_try<'d>(decl: &'d FunctionDecl) -> Vec<&'d ContractClause> {
+pub(super) fn requires_to_try(decl: &FunctionDecl) -> Vec<&ContractClause> {
     if !lint_on(decl, LintKind::UnusedRequires)
         || decl.proof.as_ref().is_some_and(|m| m.is_trusted())
     {
