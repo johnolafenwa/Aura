@@ -4950,6 +4950,57 @@ Plan approved 2026-10-29 (all defaults; the release after this phase is
 
 - None currently.
 
+## Named IANA Time Zones (complete)
+
+- Target: Work Item 3 (`time-zones` on branch `gemini/time-zones`) adding named IANA time zones (`tz` module) with explicit DST disambiguation, cross-platform database support, and zero binary size overhead for unimported programs.
+- Done: Added design checkpoint 57, ADR-0192, `jiff` 1.1 runtime backend (`tz_host.rs` + `tz_host_tests.rs`), `std/tz.au`, `builtin_modules.rs` / `builtin_sources.rs` wiring, compiler unit tests, check/run fixtures, `examples/time/time_zones.au`, MIR + direct CLI tests (`stdlib_time_zones.rs`), LSP completion tests, and manual documentation (`docs/manual/tz.md`). [Work note](2026-12-02-time-zones.md)
+- Verified: Runtime `tz` (9/9) and `host_builtin` (32/32), compiler `tz_` and fixture suites, `stdlib_time_zones` (MIR + direct), `check:format`, `check:clippy`, `check:audit`, `check:hygiene`, `check:doc-examples` (1,231/1,231), LSP (190/190), `check-aura-libraries.py`, `check:native-binaries`, zero `jiff`/`tz_host` symbols in `hello_world` and `timestamps.au`, `tz_host.rs` coverage 98.71% lines / 100.00% funcs / 96.33% regions.
+
+## Extended file operations (complete)
+
+- Target: Work Item 4 (`file-ops`) adding richer `fs` metadata, cross-platform permissions, symlink-safe recursive directory operations, one-shot `fs.truncate`, memory-mapped file handles (`fs.Mmap` and `fs.MmapMut`), and task-cooperative filesystem watching (`fs.Watcher`) on branch `gemini/file-ops`.
+- Done: Added Checkpoint 58, ADR 0193, `crates/aura-runtime/src/fs_host.rs` and `fs_host_tests.rs`, `crates/aura-compiler/std/fs.au`, `examples/io/file_operations.au`, compiler fixtures, `crates/aura/tests/stdlib_file_ops.rs`, LSP completion test, and manual updates (`docs/manual/filesystem.md`, `api-index.md`, `current-limits.md`, `CHANGELOG.md`). [Work note](2026-12-02-file-ops.md)
+- Verification: `fs_host` 11/11 (97.51% line coverage), `host_builtin` 32/32, `builtin_modules`/`builtin_sources` 54/54, fixtures, `stdlib_file_ops` (MIR + direct native), `check:native-binaries` (`hello_world` +1.9%, `tls` +0.8% with `class_drop`/`memmap2`/`notify` absent), `check:clippy`, `check:format`, `check:audit`, `check:hygiene`, `check:doc-examples`, `docs:build`, and LSP 190/190 tests passed.
+- Follow-up: Four deferred items touching shared compiler/runtime-value internals (`fs.File.seek`/`tell`/`truncate`, `fs.read_dir` entry error propagation, zero-copy `Span[uint8]` over `Mmap`, and automatic drop cleanup on unclosed `Mmap`/`MmapMut`/`Watcher`) plus refreshing `docs/public/llms-full.txt` on the integration branch.
+
+## Image formats: GIF, WebP, and BMP (complete)
+
+- Target: add GIF reading with animated GIF frames, static lossy VP8 and
+  lossless VP8L WebP reading, and uncompressed BMP reading and writing to the
+  built-in `image` module with pure Rust decoders and bounded pixel and frame
+  caps. Details are in `work/2026-12-02-image-formats.md`.
+- Done: added `architecture_docs/59-image-formats-design-checkpoint.md` and
+  `architecture_docs/decisions/0194-image-gif-webp-bmp.md`; added pure Rust
+  `gif` and `image-webp` dependencies and `crates/aura-runtime/src/bmp_codec.rs`;
+  extended `image.Format`, `image.Frame`, `decode_gif_frames`,
+  `decode_gif_frames_up_to`, `read_gif_frames`, `encode_bmp`, `info`, `decode`,
+  `decode_up_to`, `read`, `encode`, `write`, `write_as`, and `format_of`;
+  added runtime, compiler, fixture, CLI, and LSP tests, `examples/io/image_formats.au`,
+  and manual updates.
+- Verified: `aura-runtime` image and host_builtin tests, `aura-compiler`
+  `builtin_modules` and fixture tests, `stdlib_image_formats` on MIR and direct
+  backends, LSP tests, `check:format`, `check:clippy`, `check:audit`,
+  `check:hygiene`, `check:doc-examples`, `test:docs-site`, `docs:build`,
+  `check:native-binaries`, and release binary library and dead-strip checks all
+  pass. Coverage is 99.01% lines on `bmp_codec.rs`, 98.34% lines on
+  `image_codec.rs`, 100% of new and modified lines on `image_host.rs`, and
+  99.89% lines on `builtin_modules.rs`.
+- Remaining: none for this scope. GIF and WebP encoding, animated WebP, and
+  16-bit, RLE, and OS/2 BMP variants remain unsupported by design.
+
+## Builtin `sqlite` Module (Completed)
+
+- Target and scope: add bundled SQLite support via the builtin `sqlite` module across `aura-runtime`, `aura-compiler`, the CLI, the language server, examples, and the manual.
+- Material work completed: added `rusqlite` (`0.43.0`, `bundled`, MIT) in `aura-runtime`, implemented `sqlite_host.rs` and `std/sqlite.au` (`Connection`, `Statement`, `Transaction`, `Row`, `Value`, `Error`, positional and named parameter binding, scoped `with` auto-rollback, and typed SQLite error codes), added unit/fixture/CLI/LSP tests, added `examples/sqlite/tasks_db.au`, and documented the module in `docs/manual/sqlite.md`, ADR-0190, and `architecture_docs/55-sqlite-design-checkpoint.md`.
+- Verification: `aura-runtime` sqlite (8/8) and `host_builtin` (32/32) tests, `aura-compiler` `builtin_modules` + `builtin_sources` (55/55), `sema` (597/597), fixtures (`check-pass`, `check-fail`, `run-pass`), `aura` `stdlib_sqlite` MIR and direct backend tests (2/2), `x86_64-unknown-linux-musl` check, LSP suite (190/190), `check:format`, `check:clippy`, `check:audit`, `check:doc-examples` (1,231/1,231), `check:native-binaries`, `check-aura-libraries.py`, `test:docs-site`, `docs:build`, and `check:hygiene` all pass.
+- Remaining work and blockers: none.
+
+## Archives (`zip` and `tar`) (complete)
+
+- Target: Add pure-Rust streaming `zip` and `tar` (including `.tar.gz`) standard-library modules with extraction security rules, streaming byte and entry limits, docs, examples, and tests on branch `gemini/archives`.
+- Done: Added checkpoint `architecture_docs/56-archives-design-checkpoint.md`, ADR `architecture_docs/decisions/0191-archives-zip-and-tar.md`, runtime host builtins in `crates/aura-runtime/src/archive_host.rs`, stdlib modules `crates/aura-compiler/std/zip.au` and `crates/aura-compiler/std/tar.au`, example `examples/archives/pack_and_extract.au`, manual page `docs/manual/archives.md`, and runtime, compiler, fixture, CLI, and LSP tests. Details are in `work/2026-12-02-archives.md`.
+- Verification: Passed runtime archive and host-builtin tests (38/38), CLI integration tests on MIR and direct native backends (2/2), clippy, rustfmt, cargo audit, doc-examples (1,232/1,232), repo hygiene, LSP tests (190/190), native binary checks (`hello_world` 1,211,432 bytes with zero `zip`/`tar`/`archive_host` symbols), dynamic library check, and coverage (`archive_host.rs` 97.17% lines / 98.65% functions; `builtin_modules.rs` 99.35% lines).
+- Remaining: None on branch.
 
 ## HTML API Docs And Package Formatting
 

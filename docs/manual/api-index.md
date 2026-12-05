@@ -351,23 +351,28 @@ variants.
 
 | API | Signature | Behavior |
 | --- | --- | --- |
-| `image.read` | `read(file_path: str) -> Result[Image, image.Error]` | Decodes a PNG, JPEG, or PPM file. The format comes from the file's first bytes. |
-| `image.decode` | `decode(data: list[uint8]) -> Result[Image, image.Error]` | Decodes an image of at most 268,435,456 pixels. |
+| `image.read` | `read(file_path: str) -> Result[Image, image.Error]` | Decodes a PNG, JPEG, PPM, GIF, WebP, or BMP file. The format comes from the file's first bytes. |
+| `image.decode` | `decode(data: list[uint8]) -> Result[Image, image.Error]` | Decodes an image of at most 268,435,456 pixels. For a GIF, decodes the first composited frame. |
 | `image.decode_up_to` | `decode_up_to(data: list[uint8], max_pixels: int64) -> Result[Image, image.Error]` | Returns `image.Error.TooLarge` before decoding when the header names more than `max_pixels` pixels. |
+| `image.decode_gif_frames` | `decode_gif_frames(data: list[uint8]) -> Result[list[image.Frame], image.Error]` | Decodes and composites all frames of an animated GIF, up to 268,435,456 total pixels and 1,024 frames. |
+| `image.decode_gif_frames_up_to` | `decode_gif_frames_up_to(data: list[uint8], max_pixels: int64, max_frames: int64 = 1024) -> Result[list[image.Frame], image.Error]` | Decodes animated GIF frames with caller-supplied total pixel and frame caps. |
+| `image.read_gif_frames` | `read_gif_frames(file_path: str) -> Result[list[image.Frame], image.Error]` | Reads and decodes all composited frames of a GIF file. |
 | `image.info` | `info(data: list[uint8]) -> Result[image.Info, image.Error]` | The format, width, height, and channel count from the header. |
-| `image.write` | `write(file_path: str, picture: Image) -> Result[None, image.Error]` | Writes the format the extension names: `png`; `jpg` or `jpeg`; `ppm`, `pgm`, or `pnm`. |
-| `image.write_as` | `write_as(file_path: str, picture: Image, format: Format) -> Result[None, image.Error]` | Writes `format` whatever the name. |
-| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes at PNG level 6 or JPEG quality 90. |
+| `image.write` | `write(file_path: str, picture: Image) -> Result[None, image.Error]` | Writes the format the extension names: `png`; `jpg` or `jpeg`; `ppm`, `pgm`, or `pnm`; `bmp`. |
+| `image.write_as` | `write_as(file_path: str, picture: Image, format: Format) -> Result[None, image.Error]` | Writes `format` whatever the name. `Format.Gif` and `Format.Webp` return `image.Error.Unsupported`. |
+| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes at PNG level 6, JPEG quality 90, PPM, or BMP. `Format.Gif` and `Format.Webp` return `image.Error.Unsupported`. |
 | `image.encode_png` | `encode_png(picture: Image, level: int64 = 6) -> Result[list[uint8], image.Error]` | A PNG file at `level` 0 to 9. A level out of range traps with `AU4001`. |
 | `image.encode_jpeg` | `encode_jpeg(picture: Image, quality: int64 = 90) -> Result[list[uint8], image.Error]` | A JPEG file at `quality` 1 to 100. An image with alpha is `image.Error.Unsupported`. |
 | `image.encode_ppm` | `encode_ppm(picture: Image) -> Result[list[uint8], image.Error]` | A binary PGM or PPM file. An image with alpha is `image.Error.Unsupported`. |
-| `image.format_of` | `format_of(file_path: str) -> Format \| None` | The format an extension names, in any letter case. |
+| `image.encode_bmp` | `encode_bmp(picture: Image) -> Result[list[uint8], image.Error]` | A 24-bit BGR BMP for 1 or 3 channels, or a 32-bit BGRA BMP for 2 or 4 channels. |
+| `image.format_of` | `format_of(file_path: str) -> Format \| None` | The format an extension names (`png`, `jpg`, `jpeg`, `ppm`, `pgm`, `pnm`, `gif`, `webp`, `bmp`), in any letter case. |
 
 `image.Image` has the public fields `width`, `height`, `channels`, and
 `pixels: list[uint8]`. Its members are `Image.new`, `Image.filled`, `get`,
 `set`, `has_alpha`, `to_gray`, `to_gray_alpha`, `to_rgb`, `to_rgba`,
 `resize`, `resize_with`, `crop`, `flip_horizontal`, `flip_vertical`,
 `to_array`, `to_planes`, `Image.from_array`, and `Image.from_planes`.
+`image.Frame` has the public fields `image: Image` and `delay_ms: int64`.
 
 ## Regex
 
@@ -446,6 +451,26 @@ zone, RFC 3339 text, the pattern directives, and limits.
 | `DateTime.is_before` | `is_before(self, other) -> bool`, `is_after(self, other) -> bool`, `same_instant(self, other) -> bool` | Compare instants, whatever their offsets. |
 | `DateTime.to_rfc3339` | `to_rfc3339(self) -> str` | RFC 3339 text. `print` and f-strings show the same text. |
 | `DateTime.format` | `format(self, pattern: str) -> Result[str, time.Error]` | Text laid out by `%` directives. |
+
+## Time Zones
+
+[Time Zones Module](/manual/tz) covers named IANA time zones, daylight saving
+time disambiguation, zone abbreviations, RFC 9557 strings, and zoned parsing.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `tz.get` | `get(name: str) -> Result[tz.TimeZone, tz.Error]` | Looks up an IANA time zone by name. Returns `tz.Error.UnknownZone` if not found. |
+| `tz.local` | `local() -> Result[tz.TimeZone, tz.Error]` | Returns the system local IANA time zone. |
+| `tz.utc` | `utc() -> tz.TimeZone` | Returns the UTC time zone. |
+| `tz.available` | `available() -> list[str]` | Returns a sorted list of available IANA zone names. |
+| `TimeZone.name` | `name(self) -> str` | Canonical IANA zone name. |
+| `TimeZone.to_local` | `to_local(self, instant: time.DateTime) -> tz.ZonedDateTime` | Converts `instant` into this zone. |
+| `TimeZone.resolve` | `resolve(self, year: int64, month: int64, day: int64, hour: int64 = 0, minute: int64 = 0, second: int64 = 0, nanosecond: int64 = 0, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Resolves local civil fields in this zone using `Strict`, `Earlier`, `Later`, or `Compatible` disambiguation. |
+| `TimeZone.offset_minutes` | `offset_minutes(self, instant: time.DateTime) -> int64`, `offset_seconds(self, instant: time.DateTime) -> int64` | Offset east of UTC at `instant`. |
+| `TimeZone.abbreviation` | `abbreviation(self, instant: time.DateTime) -> str`, `is_dst(self, instant: time.DateTime) -> bool` | Zone abbreviation and daylight saving status at `instant`. |
+| `TimeZone.format` | `format(self, instant: time.DateTime, pattern: str) -> Result[str, tz.Error]` | Formats `instant` in this zone using all `time.format` directives plus `%Z`. |
+| `TimeZone.parse` | `parse(self, text: str, pattern: str, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Parses local date and time text and resolves it in this zone. |
+| `ZonedDateTime` | `datetime()`, `zone()`, `year()`, `month()`, `day()`, `date()`, `hour()`, `minute()`, `second()`, `nanosecond()`, `weekday()`, `day_of_year()`, `unix()`, `unix_ms()`, `offset_minutes()`, `offset_seconds()`, `abbreviation()`, `is_dst()`, `in_zone(other)`, `format(pattern)`, `to_rfc3339()`, `to_iso_string()` | Zoned instant accessors, zone conversion, and RFC 3339 or RFC 9557 formatting. |
 
 ## Collections
 
@@ -616,6 +641,20 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `fs.File.flush` | `flush() -> Result[None, io.Error]` | Flushes pending writes. |
 | `fs.File.sync` | `sync() -> Result[None, io.Error]` | Flushes pending writes and waits until they reach storage (`fsync`). |
 | `fs.File.close` | `close() -> None` | Closes the handle. |
+| `fs.truncate` | `truncate(path: str, size: int64) -> Result[None, io.Error]` | Resizes an existing file to `size` bytes. |
+| `fs.metadata` | `metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata, following symlinks. |
+| `fs.symlink_metadata` | `symlink_metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata without following symlinks. |
+| `fs.permissions` | `permissions(path: str) -> Result[fs.Permissions, io.Error]` | Reads permissions for `path`. |
+| `fs.set_permissions` | `set_permissions(path: str, perms: fs.Permissions) -> Result[None, io.Error]` | Updates permissions for `path`. |
+| `fs.create_dir_all` | `create_dir_all(path: str) -> Result[None, io.Error]` | Creates a directory and any missing parents. |
+| `fs.remove_dir` | `remove_dir(path: str) -> Result[None, io.Error]` | Removes one empty directory. |
+| `fs.remove_dir_all` | `remove_dir_all(path: str) -> Result[None, io.Error]` | Removes a directory tree without following symlinks. |
+| `fs.copy_file` | `copy_file(source: str, target: str) -> Result[int64, io.Error]` | Copies one file and returns its byte count. |
+| `fs.copy_dir` | `copy_dir(source: str, target: str, follow_symlinks: bool = false) -> Result[None, io.Error]` | Recursively copies a directory tree. |
+| `fs.walk` | `walk(root: str, follow_symlinks: bool = false, max_depth: int64 = -1) -> Result[list[fs.WalkEntry], io.Error]` | Walks descendants in sorted pre-order. |
+| `fs.mmap_read` | `mmap_read(path: str) -> Result[fs.Mmap, io.Error]` | Opens a read-only memory-mapped file handle. |
+| `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Opens a read-write memory-mapped file handle. |
+| `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Watches a path for filesystem events. |
 
 ## Control-Plane Modules
 
@@ -855,6 +894,12 @@ Each builtin enum and its variants, with payload fields.
 | `process.Error` | `NoCommand`, `TimedOut`, `Cancelled`, `Io(error: own io.Error)`, `Spawn(message: own str)`, `Other(message: own str)` |
 | `process.SupervisorEvent` | `Exited(name: own str, status: own process.ExitStatus, restart_count: own int32)`, `Restarted(name: own str, status: own process.ExitStatus, restart_count: own int32)`, `Failed(name: own str, error: own process.Error, restart_count: own int32)` |
 | `process.SupervisorWait` | `Event(event: own process.SupervisorEvent)`, `TimedOut`, `Cancelled` |
+| `sqlite.Value` | `Null`, `Int(int64)`, `Float(float64)`, `Text(str)`, `Blob(list[uint8])` |
+| `sqlite.Error` | `Sqlite(code: int64, extended_code: int64, message: str)`, `Constraint(code: int64, extended_code: int64, message: str)`, `Busy(code: int64, extended_code: int64, message: str)`, `TypeMismatch(column: str, expected: str, found: str)`, `InvalidArgument(message: str)`, `Closed` |
+
+## SQLite
+
+`sqlite.open`, `sqlite.open_read_only`, `sqlite.open_memory`, `sqlite.version`, `sqlite.error_code`, `sqlite.extended_error_code`, and `sqlite.error_message` provide bundled SQLite access through `sqlite.Connection`, `sqlite.Statement`, `sqlite.Transaction`, and `sqlite.Row`. [SQLite Module](/manual/sqlite)
 
 Design records: [ADR-0019](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0019-duration-conversion-and-timer-policy.md)
 for Duration conversion,
@@ -862,3 +907,41 @@ for Duration conversion,
 for task stack sizes, and
 [ADR-0033](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0033-structural-transfer-and-task-results.md)
 for Transfer, task results, and Queue payloads.
+
+## Archives (`zip` And `tar`)
+
+[Archive Modules](/manual/archives) documents streaming archive readers,
+writers, extraction options, security rules, and error variants.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `zip.open` | `open(path: str) -> Result[zip.Reader, zip.Error]` | Opens a file-backed zip archive without loading entry payloads into memory. |
+| `zip.open_bytes` | `open_bytes(data: list[uint8]) -> Result[zip.Reader, zip.Error]` | Opens a zip archive from bytes. |
+| `zip.create` | `create(path: str) -> Result[zip.Writer, zip.Error]` | Creates a streaming zip writer at `path`. |
+| `zip.Reader.entries` / `list` | `entries(self) -> Result[list[zip.EntryInfo], zip.Error]` | Returns central-directory entry metadata. |
+| `zip.Reader.read_entry` | `read_entry(self, name: str, max_bytes: int64 = 67108864) -> Result[list[uint8], zip.Error]` | Reads entry bytes up to `max_bytes`. |
+| `zip.Reader.read_entry_string` | `read_entry_string(self, name: str, max_bytes: int64 = 67108864) -> Result[str, zip.Error]` | Reads entry as strict UTF-8 up to `max_bytes`. |
+| `zip.Reader.open_entry` | `open_entry(self, name: str) -> Result[zip.EntryReader, zip.Error]` | Opens a streaming chunk reader for entry `name`. |
+| `zip.Reader.extract_all` | `extract_all(self, target_dir: str, options: zip.ExtractOptions \| None = None) -> Result[zip.ExtractReport, zip.Error]` | Extracts all entries under path, link, entry-count, and byte limits. |
+| `zip.EntryReader.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, zip.Error]` | Reads up to `max_bytes` decompressed bytes, or `None` at EOF. |
+| `zip.EntryReader.read_all` | `read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], zip.Error]` | Reads remaining entry bytes up to `max_bytes`. |
+| `zip.Writer.add_bytes` | `add_bytes(mut self, name: str, data: list[uint8], method: zip.Method \| None = None) -> Result[None, zip.Error]` | Adds a byte slice entry, defaulting to `zip.Method.Deflate`. |
+| `zip.Writer.add_file` | `add_file(mut self, archive_name: str, source_path: str, method: zip.Method \| None = None) -> Result[None, zip.Error]` | Streams a file on disk into the archive, defaulting to `zip.Method.Deflate`. |
+| `zip.Writer.add_dir` | `add_dir(mut self, name: str) -> Result[None, zip.Error]` | Adds a directory entry. |
+| `zip.Writer.finish` | `finish(mut self) -> Result[None, zip.Error]` | Writes the central directory, flushes, and closes the writer. |
+| `tar.open` | `open(path: str) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar file for streaming reads. |
+| `tar.open_gz` | `open_gz(path: str) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar file for streaming reads. |
+| `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar archive from bytes. |
+| `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar archive from bytes. |
+| `tar.create` | `create(path: str) -> Result[tar.Writer, tar.Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[tar.Writer, tar.Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
+| `tar.Reader.next_entry` | `next_entry(mut self) -> Result[tar.Entry \| None, tar.Error]` | Advances to the next streaming entry or `None` at EOF. |
+| `tar.Reader.entries` / `list` | `entries(mut self) -> Result[list[tar.EntryInfo], tar.Error]` | Lists metadata for all remaining entries. |
+| `tar.Reader.extract_all` | `extract_all(mut self, target_dir: str, options: tar.ExtractOptions \| None = None) -> Result[tar.ExtractReport, tar.Error]` | Extracts remaining entries under path, link, entry-count, and byte limits. |
+| `tar.Entry.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, tar.Error]` | Reads up to `max_bytes` bytes of the current entry, or `None` at EOF. |
+| `tar.Entry.read_all` | `read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], tar.Error]` | Reads remaining entry bytes up to `max_bytes`. |
+| `tar.Entry.read_string` | `read_string(mut self, max_bytes: int64 = 67108864) -> Result[str, tar.Error]` | Reads remaining entry bytes as strict UTF-8 up to `max_bytes`. |
+| `tar.Writer.add_bytes` | `add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, tar.Error]` | Writes a byte entry. |
+| `tar.Writer.add_file` | `add_file(mut self, archive_name: str, source_path: str) -> Result[None, tar.Error]` | Streams a file on disk into the archive. |
+| `tar.Writer.add_dir` | `add_dir(mut self, name: str) -> Result[None, tar.Error]` | Adds a directory entry. |
+| `tar.Writer.finish` | `finish(mut self) -> Result[None, tar.Error]` | Writes the tar trailer, finishes gzip when enabled, and closes the writer. |

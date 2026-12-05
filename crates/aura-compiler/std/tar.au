@@ -1,0 +1,307 @@
+# The Aura-source part of the builtin `tar` module. The compiler checks
+# this file as module `tar` and merges its public items with the host
+# functions that `builtin_modules.rs` declares.
+import tar
+
+
+public enum Error:
+    """Why a tar archive operation failed."""
+    Io(message: str)
+    InvalidArchive(message: str)
+    NotFound(name: str)
+    UnsafePath(path: str)
+    UnsafeLink(path: str, target: str)
+    TooLarge(limit_bytes: int64)
+    TooManyEntries(limit_entries: int64)
+    Unsupported(message: str)
+    Closed
+
+
+public class EntryInfo:
+    """Summary metadata for one tar entry."""
+    public path: str
+    public size: int64
+    public is_dir: bool
+    public is_symlink: bool
+    public link_target: str
+
+
+public class ExtractOptions:
+    """Limits and link rules for `Reader.extract_all`."""
+    public max_total_bytes: int64 = 268435456
+    public max_entries: int64 = 10000
+    public max_entry_bytes: int64 = 67108864
+    public allow_symlinks: bool = false
+
+
+public class ExtractReport:
+    """Counts of entries and bytes written by `Reader.extract_all`."""
+    public entries: int64
+    public files: int64
+    public dirs: int64
+    public symlinks: int64
+    public bytes_written: int64
+
+
+def __error(status: int64, limit: int64, message: own str, detail: own str) -> Error:
+    if status == 1:
+        return Error.Io(message=message)
+    if status == 2:
+        return Error.InvalidArchive(message=message)
+    if status == 3:
+        return Error.NotFound(name=message)
+    if status == 4:
+        return Error.UnsafePath(path=message)
+    if status == 5:
+        return Error.UnsafeLink(path=message, target=detail)
+    if status == 6:
+        return Error.TooLarge(limit_bytes=limit)
+    if status == 7:
+        return Error.TooManyEntries(limit_entries=limit)
+    if status == 8:
+        return Error.Unsupported(message=message)
+    return Error.Closed
+
+
+public class Entry:
+    """The current streaming entry from a tar archive."""
+    public path: str
+    public size: int64
+    public is_dir: bool
+    public is_symlink: bool
+    public link_target: str
+    handle: int64
+
+    public def read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] | None, Error]:
+        """Reads up to `max_bytes` bytes from this entry, or `None` at EOF."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, has_chunk, bytes, limit, message) = tar.__aura_entry_read_chunk(self.handle, max_bytes)
+        if status != 0:
+            return Result.Err(__error(status, limit, message, ""))
+        if not has_chunk:
+            return Result.Ok(None)
+        return Result.Ok(bytes)
+
+    public def read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]:
+        """Reads all remaining bytes of this entry up to `max_bytes`."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, bytes, limit, message) = tar.__aura_entry_read_all(self.handle, max_bytes)
+        if status != 0:
+            return Result.Err(__error(status, limit, message, ""))
+        return Result.Ok(bytes)
+
+    public def read_string(mut self, max_bytes: int64 = 67108864) -> Result[str, Error]:
+        """Reads all remaining bytes of this entry as strict UTF-8 text."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, text, limit, message) = tar.__aura_entry_read_string(self.handle, max_bytes)
+        if status != 0:
+            return Result.Err(__error(status, limit, message, ""))
+        return Result.Ok(text)
+
+    public def close(mut self) -> None:
+        """Releases this entry handle."""
+        if self.handle != 0:
+            tar.__aura_entry_close(self.handle)
+            self.handle = 0
+
+    def __drop__(mut self):
+        self.close()
+
+
+public class Reader:
+    """A sequential streaming reader for a tar or gzip-compressed tar archive."""
+    handle: int64
+
+    public def next_entry(mut self) -> Result[Entry | None, Error]:
+        """Advances to the next entry in the archive, or returns `None` at EOF."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, found, entry_handle, entry_path, size, flags, link_target, message) = tar.__aura_next_entry(self.handle)
+        if status != 0:
+            return Result.Err(__error(status, 0, message, ""))
+        if not found:
+            return Result.Ok(None)
+        return Result.Ok(
+            Entry(
+                path=entry_path,
+                size=size,
+                is_dir=(flags % 2) != 0,
+                is_symlink=((flags // 2) % 2) != 0,
+                link_target=link_target,
+                handle=entry_handle,
+            )
+        )
+
+    public def entries(mut self) -> Result[list[EntryInfo], Error]:
+        """Consumes the remaining archive entries and returns their metadata."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, paths, targets, meta, message) = tar.__aura_entries(self.handle)
+        if status != 0:
+            return Result.Err(__error(status, 0, message, ""))
+        mut out = list[EntryInfo]()
+        mut index = 0
+        while index < paths.len():
+            base = index * 2
+            size = meta[base]
+            flags = meta[base + 1]
+            out.append(
+                EntryInfo(
+                    path=paths[index].clone(),
+                    size=size,
+                    is_dir=(flags % 2) != 0,
+                    is_symlink=((flags // 2) % 2) != 0,
+                    link_target=targets[index].clone(),
+                )
+            )
+            index += 1
+        return Result.Ok(out)
+
+    public def list(mut self) -> Result[list[EntryInfo], Error]:
+        """Alias for `entries()`."""
+        return self.entries()
+
+    public def extract_all(mut self, target_dir: str, options: ExtractOptions | None = None) -> Result[ExtractReport, Error]:
+        """Extracts remaining entries into `target_dir` under path, link, and size limits."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        mut max_total = 268435456
+        mut max_entries = 10000
+        mut max_entry = 67108864
+        mut allow_symlinks = false
+        if options is not None:
+            max_total = options.max_total_bytes
+            max_entries = options.max_entries
+            max_entry = options.max_entry_bytes
+            allow_symlinks = options.allow_symlinks
+        (status, counts, limit, message, detail) = tar.__aura_extract_all(
+            self.handle,
+            target_dir,
+            max_total,
+            max_entries,
+            max_entry,
+            allow_symlinks,
+        )
+        if status != 0:
+            return Result.Err(__error(status, limit, message, detail))
+        return Result.Ok(
+            ExtractReport(
+                entries=counts[0],
+                files=counts[1],
+                dirs=counts[2],
+                symlinks=counts[3],
+                bytes_written=counts[4],
+            )
+        )
+
+    public def close(mut self) -> None:
+        """Closes this tar reader and releases its OS handle."""
+        if self.handle != 0:
+            tar.__aura_close_reader(self.handle)
+            self.handle = 0
+
+    def __drop__(mut self):
+        self.close()
+
+
+public class Writer:
+    """A streaming writer for creating a tar or gzip-compressed tar archive."""
+    handle: int64
+
+    public def add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, Error]:
+        """Writes `data` as entry `name`."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, limit, message, detail) = tar.__aura_writer_add_bytes(self.handle, name, data)
+        if status != 0:
+            return Result.Err(__error(status, limit, message, detail))
+        return Result.Ok(None)
+
+    public def add_file(mut self, archive_name: str, source_path: str) -> Result[None, Error]:
+        """Streams file `source_path` into the archive as `archive_name`."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, limit, message, detail) = tar.__aura_writer_add_file(self.handle, archive_name, source_path)
+        if status != 0:
+            return Result.Err(__error(status, limit, message, detail))
+        return Result.Ok(None)
+
+    public def add_dir(mut self, name: str) -> Result[None, Error]:
+        """Adds a directory entry named `name`."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, limit, message, detail) = tar.__aura_writer_add_dir(self.handle, name)
+        if status != 0:
+            return Result.Err(__error(status, limit, message, detail))
+        return Result.Ok(None)
+
+    public def finish(mut self) -> Result[None, Error]:
+        """Writes the tar trailer, finishes gzip when enabled, and closes the writer."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        handle = self.handle
+        self.handle = 0
+        (status, limit, message, detail) = tar.__aura_writer_finish(handle)
+        if status != 0:
+            return Result.Err(__error(status, limit, message, detail))
+        return Result.Ok(None)
+
+    public def close(mut self) -> None:
+        """Closes the writer and releases its OS handle."""
+        if self.handle != 0:
+            tar.__aura_writer_close(self.handle)
+            self.handle = 0
+
+    def __drop__(mut self):
+        self.close()
+
+
+public def open(path: str) -> Result[Reader, Error]:
+    """Opens an uncompressed tar archive file for streaming reads."""
+    (status, handle, message, detail) = tar.__aura_open(path, false)
+    if status != 0:
+        return Result.Err(__error(status, handle, message, detail))
+    return Result.Ok(Reader(handle=handle))
+
+
+public def open_gz(path: str) -> Result[Reader, Error]:
+    """Opens a gzip-compressed tar archive file for streaming reads."""
+    (status, handle, message, detail) = tar.__aura_open(path, true)
+    if status != 0:
+        return Result.Err(__error(status, handle, message, detail))
+    return Result.Ok(Reader(handle=handle))
+
+
+public def open_bytes(data: list[uint8]) -> Result[Reader, Error]:
+    """Opens an uncompressed tar archive from an in-memory byte buffer."""
+    (status, handle, message, detail) = tar.__aura_open_bytes(data, false)
+    if status != 0:
+        return Result.Err(__error(status, handle, message, detail))
+    return Result.Ok(Reader(handle=handle))
+
+
+public def open_gz_bytes(data: list[uint8]) -> Result[Reader, Error]:
+    """Opens a gzip-compressed tar archive from an in-memory byte buffer."""
+    (status, handle, message, detail) = tar.__aura_open_bytes(data, true)
+    if status != 0:
+        return Result.Err(__error(status, handle, message, detail))
+    return Result.Ok(Reader(handle=handle))
+
+
+public def create(path: str) -> Result[Writer, Error]:
+    """Creates a streaming uncompressed tar archive writer at `path`."""
+    (status, handle, message, detail) = tar.__aura_create(path, false, 0)
+    if status != 0:
+        return Result.Err(__error(status, handle, message, detail))
+    return Result.Ok(Writer(handle=handle))
+
+
+public def create_gz(path: str, level: int64 = 6) -> Result[Writer, Error]:
+    """Creates a streaming gzip-compressed tar archive writer at `path`."""
+    (status, handle, message, detail) = tar.__aura_create(path, true, level)
+    if status != 0:
+        return Result.Err(__error(status, handle, message, detail))
+    return Result.Ok(Writer(handle=handle))

@@ -1,0 +1,6 @@
+error[AU3003]: method `set` requires a mutable receiver
+ --> crates/aura-compiler/tests/fixtures/check-fail/fs_mmap_mut_immutable_set.au:7:15
+  |
+7 |     return rw.set(0, 1)
+  |               ^
+  = help: declare the receiver place with `mut` before calling a mutating method

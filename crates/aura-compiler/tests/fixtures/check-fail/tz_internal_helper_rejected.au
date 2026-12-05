@@ -1,0 +1,5 @@
+import tz
+
+
+def main():
+    _ = tz.__aura_lookup("UTC")

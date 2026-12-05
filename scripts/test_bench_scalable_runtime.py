@@ -1159,8 +1159,11 @@ class ValidationAndExecutionTests(unittest.TestCase):
                 "sleep 0.01\n"
                 'printf "DONE sleepers 10000\\n"\n',
             )
+            # The fixture finishes about 10 ms after READY. Collecting its exit
+            # on a contended hosted macOS runner has taken over 100 ms, so the
+            # required window sits far above any scheduling delay.
             with self.assertRaisesRegex(bench.BenchmarkError, "completed too early"):
-                bench.run_sleepers(binary, stable_seconds=0.1)
+                bench.run_sleepers(binary, stable_seconds=30.0)
 
     def test_idle_waits_for_exact_natural_completion(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

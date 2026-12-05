@@ -224,6 +224,92 @@ pub fn evaluate_image_builtin(name: &str, data: &Value, numbers: &[i64]) -> Resu
                 limit as usize,
             )))
         }
+        // (status, width, height, channels, delays, frames, message)
+        "image::__aura_decode_gif_frames" => {
+            expect_numbers(name, numbers, 2)?;
+            let limit = numbers[0];
+            if !(1..=image_codec::MAX_PIXEL_LIMIT).contains(&limit) {
+                return Err(image_error(
+                    name,
+                    format!(
+                        "requires a pixel limit from 1 to {}, found `{limit}`",
+                        image_codec::MAX_PIXEL_LIMIT
+                    ),
+                ));
+            }
+            let max_frames = numbers[1];
+            if !(1..=image_codec::MAX_GIF_FRAMES).contains(&max_frames) {
+                return Err(image_error(
+                    name,
+                    format!(
+                        "requires a frame limit from 1 to {}, found `{max_frames}`",
+                        image_codec::MAX_GIF_FRAMES
+                    ),
+                ));
+            }
+            let (status, width, height, channels, delays, frames, message) =
+                match image_codec::decode_gif_frames(
+                    &bytes_of(data, name)?,
+                    limit as usize,
+                    max_frames as usize,
+                ) {
+                    Ok(anim) => {
+                        let mut delays = Vec::with_capacity(anim.frames.len());
+                        let mut frames = Vec::with_capacity(anim.frames.len());
+                        for frame in anim.frames {
+                            delays.push(frame.delay_ms);
+                            frames.push(bytes_value(frame.data));
+                        }
+                        (
+                            0,
+                            anim.width as i64,
+                            anim.height as i64,
+                            anim.channels as i64,
+                            delays,
+                            frames,
+                            String::new(),
+                        )
+                    }
+                    Err(error) => {
+                        let (code, limit, message) = failure(&error);
+                        (code, limit, 0, 0, Vec::new(), Vec::new(), message)
+                    }
+                };
+            let delays_value = Value::Vec(VecValue {
+                element_type: SharedType::named("int64"),
+                elements: if delays.is_empty() {
+                    ListElements::new()
+                } else {
+                    ListElements::Int64(delays.into())
+                },
+                str_view: Default::default(),
+            });
+            let frames_value = Value::Vec(VecValue {
+                element_type: SharedType::from(bytes_type()),
+                elements: ListElements::Values(frames.into()),
+                str_view: Default::default(),
+            });
+            Ok(tuple(
+                vec![
+                    int64_type(),
+                    int64_type(),
+                    int64_type(),
+                    int64_type(),
+                    Type::Named("list".to_string(), vec![int64_type()]),
+                    Type::Named("list".to_string(), vec![bytes_type()]),
+                    Type::named("str"),
+                ],
+                vec![
+                    int(status),
+                    int(width),
+                    int(height),
+                    int(channels),
+                    delays_value,
+                    frames_value,
+                    Value::string(message),
+                ],
+            ))
+        }
         // (status, bytes, message)
         "image::__aura_encode" => {
             expect_numbers(name, numbers, 5)?;
@@ -253,6 +339,13 @@ pub fn evaluate_image_builtin(name: &str, data: &Value, numbers: &[i64]) -> Resu
                     image_codec::encode_jpeg(width, height, channels, &pixels, option as u8)
                 }
                 Some(Format::Pnm) => image_codec::encode_pnm(width, height, channels, &pixels),
+                Some(Format::Gif) => Err(ImageError::Unsupported(
+                    "GIF encoding is not supported: use PNG, JPEG, PPM, or BMP".to_string(),
+                )),
+                Some(Format::Webp) => Err(ImageError::Unsupported(
+                    "WebP encoding is not supported: use PNG, JPEG, PPM, or BMP".to_string(),
+                )),
+                Some(Format::Bmp) => image_codec::encode_bmp(width, height, channels, &pixels),
                 None => {
                     return Err(image_error(
                         name,
@@ -500,6 +593,7 @@ image_host_functions! {
     host_image_flip "image::__aura_flip";
     host_image_to_array "image::__aura_to_array";
     host_image_from_array "image::__aura_from_array";
+    host_image_decode_gif_frames "image::__aura_decode_gif_frames";
 }
 
 #[cfg(test)]

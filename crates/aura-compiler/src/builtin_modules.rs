@@ -1184,6 +1184,218 @@ fn fs_namespace() -> ModuleNamespace {
         functions.insert(function.decl.name.clone(), function);
     }
 
+    let text = || type_ref("str", Vec::new());
+    let int64 = || type_ref("int64", Vec::new());
+    let uint8 = || type_ref("uint8", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let duration = || type_ref("Duration", Vec::new());
+    let list_of = |item: TypeRef| type_ref("list", vec![item]);
+    let tuple = |elements: Vec<TypeRef>| TypeRef::tuple(elements, false, builtin_span());
+    let io_result = |ok: TypeRef| type_ref("Result", vec![ok, io_error_type_ref()]);
+    let metadata_tuple = tuple(vec![
+        int64(),
+        int64(),
+        boolean(),
+        int64(),
+        boolean(),
+        int64(),
+        boolean(),
+        int64(),
+        boolean(),
+        int64(),
+    ]);
+    let walk_tuple = tuple(vec![
+        list_of(text()),
+        list_of(text()),
+        list_of(int64()),
+        list_of(int64()),
+        list_of(boolean()),
+    ]);
+    let watcher_event_tuple = tuple(vec![boolean(), int64(), list_of(text())]);
+    for function in [
+        function_info(
+            "fs",
+            "__aura_truncate",
+            vec![value_param("path", text()), value_param("size", int64())],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_metadata",
+            vec![
+                value_param("path", text()),
+                value_param("follow_symlinks", boolean()),
+            ],
+            io_result(metadata_tuple),
+        ),
+        function_info(
+            "fs",
+            "__aura_permissions",
+            vec![value_param("path", text())],
+            io_result(tuple(vec![boolean(), int64()])),
+        ),
+        function_info(
+            "fs",
+            "__aura_set_permissions",
+            vec![
+                value_param("path", text()),
+                value_param("readonly", boolean()),
+                value_param("has_mode", boolean()),
+                value_param("mode", int64()),
+            ],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_create_dir_all",
+            vec![value_param("path", text())],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_remove_dir",
+            vec![value_param("path", text())],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_remove_dir_all",
+            vec![value_param("path", text())],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_copy_file",
+            vec![value_param("source", text()), value_param("target", text())],
+            io_result(int64()),
+        ),
+        function_info(
+            "fs",
+            "__aura_copy_dir",
+            vec![
+                value_param("source", text()),
+                value_param("target", text()),
+                value_param("follow_symlinks", boolean()),
+            ],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_walk",
+            vec![
+                value_param("root", text()),
+                value_param("follow_symlinks", boolean()),
+                value_param("max_depth", int64()),
+            ],
+            io_result(walk_tuple),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_open",
+            vec![
+                value_param("path", text()),
+                value_param("writable", boolean()),
+            ],
+            io_result(int64()),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_len",
+            vec![value_param("handle", int64())],
+            int64(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_get",
+            vec![
+                value_param("handle", int64()),
+                value_param("index", int64()),
+            ],
+            uint8(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_read_slice",
+            vec![
+                value_param("handle", int64()),
+                value_param("start", int64()),
+                value_param("end", int64()),
+            ],
+            result_bytes.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_to_bytes",
+            vec![value_param("handle", int64())],
+            result_bytes,
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_set",
+            vec![
+                value_param("handle", int64()),
+                value_param("index", int64()),
+                value_param("value", uint8()),
+            ],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_write_slice",
+            vec![
+                value_param("handle", int64()),
+                value_param("offset", int64()),
+                value_param("bytes", bytes_type_ref()),
+            ],
+            result_none.clone(),
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_flush",
+            vec![value_param("handle", int64())],
+            result_none,
+        ),
+        function_info(
+            "fs",
+            "__aura_mmap_close",
+            vec![value_param("handle", int64())],
+            type_ref("None", Vec::new()),
+        ),
+        function_info(
+            "fs",
+            "__aura_watch",
+            vec![
+                value_param("path", text()),
+                value_param("recursive", boolean()),
+            ],
+            io_result(int64()),
+        ),
+        function_info(
+            "fs",
+            "__aura_watcher_next",
+            vec![
+                value_param("handle", int64()),
+                value_param("has_timeout", boolean()),
+                value_param("timeout", duration()),
+            ],
+            io_result(watcher_event_tuple.clone()),
+        ),
+        function_info(
+            "fs",
+            "__aura_watcher_try_next",
+            vec![value_param("handle", int64())],
+            io_result(watcher_event_tuple),
+        ),
+        function_info(
+            "fs",
+            "__aura_watcher_close",
+            vec![value_param("handle", int64())],
+            type_ref("None", Vec::new()),
+        ),
+    ] {
+        functions.insert(function.decl.name.clone(), function);
+    }
+
     ModuleNamespace {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
@@ -1876,6 +2088,20 @@ fn image_namespace() -> ModuleNamespace {
                 &["planes"],
                 tuple(vec![int64(), int64(), int64(), bytes_vec_type_ref()]),
             ),
+            function(
+                "__aura_decode_gif_frames",
+                ("data", bytes_vec_type_ref()),
+                &["max_pixels", "max_frames"],
+                tuple(vec![
+                    int64(),
+                    int64(),
+                    int64(),
+                    int64(),
+                    type_ref("list", vec![int64()]),
+                    type_ref("list", vec![bytes_vec_type_ref()]),
+                    text(),
+                ]),
+            ),
         ],
     )
 }
@@ -2450,6 +2676,148 @@ fn time_namespace() -> ModuleNamespace {
             function_info("time", "__aura_parsed_offset", Vec::new(), int64()),
         ],
     )
+}
+
+fn tz_disambiguation_enum_info() -> EnumInfo {
+    let variants = ["Strict", "Earlier", "Later", "Compatible"];
+    EnumInfo {
+        module_name: "tz".to_string(),
+        decl: EnumDecl {
+            public: true,
+            name: "Disambiguation".to_string(),
+            type_params: Vec::new(),
+            type_param_bounds: BTreeMap::new(),
+            variants: variants
+                .iter()
+                .map(|name| EnumVariantDecl {
+                    name: (*name).to_string(),
+                    payloads: Vec::new(),
+                    named_payloads: false,
+                    span: builtin_span(),
+                })
+                .collect(),
+            span: builtin_span(),
+            doc: None,
+        },
+        type_param_bounds: BTreeMap::new(),
+        variants: variants
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_string(),
+                    EnumVariantInfo {
+                        payloads: Vec::new(),
+                        named_payloads: false,
+                        span: builtin_span(),
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
+fn tz_namespace() -> ModuleNamespace {
+    let int64 = || type_ref("int64", Vec::new());
+    let text = || type_ref("str", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let str_list = || type_ref("list", vec![text()]);
+    let tuple = |elements: Vec<TypeRef>| TypeRef::tuple(elements, false, builtin_span());
+    let resolved_tuple = || tuple(vec![int64(), int64(), int64(), int64(), boolean(), text()]);
+    let mut namespace = function_only_namespace(
+        "tz",
+        vec![
+            function_info(
+                "tz",
+                "__aura_lookup",
+                vec![value_param("name", text())],
+                int64(),
+            ),
+            function_info(
+                "tz",
+                "__aura_local",
+                vec![value_param("kind", int64())],
+                int64(),
+            ),
+            function_info(
+                "tz",
+                "__aura_name",
+                vec![value_param("zone_id", int64())],
+                text(),
+            ),
+            function_info(
+                "tz",
+                "__aura_available",
+                vec![value_param("kind", int64())],
+                str_list(),
+            ),
+            function_info(
+                "tz",
+                "__aura_offset_info",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("seconds", int64()),
+                    value_param("nanos", int64()),
+                ],
+                tuple(vec![int64(), boolean(), text()]),
+            ),
+            function_info(
+                "tz",
+                "__aura_resolve",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("year", int64()),
+                    value_param("month", int64()),
+                    value_param("day", int64()),
+                    value_param("hour", int64()),
+                    value_param("minute", int64()),
+                    value_param("second", int64()),
+                    value_param("nanosecond", int64()),
+                    value_param("mode", int64()),
+                ],
+                resolved_tuple(),
+            ),
+            function_info(
+                "tz",
+                "__aura_format",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("seconds", int64()),
+                    value_param("nanos", int64()),
+                    value_param("pattern", text()),
+                ],
+                tuple(vec![boolean(), text()]),
+            ),
+            function_info(
+                "tz",
+                "__aura_iso_string",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("seconds", int64()),
+                    value_param("nanos", int64()),
+                ],
+                text(),
+            ),
+            function_info(
+                "tz",
+                "__aura_parse",
+                vec![
+                    value_param("zone_id", int64()),
+                    value_param("text", text()),
+                    value_param("pattern", text()),
+                    value_param("mode", int64()),
+                ],
+                resolved_tuple(),
+            ),
+        ],
+    );
+    let disambiguation = tz_disambiguation_enum_info();
+    namespace
+        .enums
+        .insert("Disambiguation".to_string(), disambiguation.clone());
+    namespace
+        .all_enums
+        .insert("Disambiguation".to_string(), disambiguation);
+    namespace
 }
 
 fn control_namespace() -> ModuleNamespace {
@@ -3628,6 +3996,560 @@ fn numbers_namespace() -> ModuleNamespace {
     )
 }
 
+fn zip_namespace() -> ModuleNamespace {
+    let int64 = || type_ref("int64", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let text = || type_ref("str", Vec::new());
+    let none = || type_ref("None", Vec::new());
+    let bytes = || type_ref("list", vec![type_ref("uint8", Vec::new())]);
+    let str_list = || type_ref("list", vec![text()]);
+    let int_list = || type_ref("list", vec![int64()]);
+    let tuple = |items: Vec<TypeRef>| TypeRef::tuple(items, false, builtin_span());
+    let status_handle = || tuple(vec![int64(), int64(), text(), text()]);
+    let status_bytes = || tuple(vec![int64(), bytes(), int64(), text()]);
+    let status_str = || tuple(vec![int64(), text(), int64(), text()]);
+    let status_chunk = || tuple(vec![int64(), boolean(), bytes(), int64(), text()]);
+    let status_extract = || tuple(vec![int64(), int_list(), int64(), text(), text()]);
+    let entries_ret = || tuple(vec![int64(), str_list(), int_list(), text()]);
+
+    function_only_namespace(
+        "zip",
+        vec![
+            function_info(
+                "zip",
+                "__aura_open",
+                vec![borrow_param("path", text())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_open_bytes",
+                vec![borrow_param("data", bytes())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_entries",
+                vec![value_param("handle", int64())],
+                entries_ret(),
+            ),
+            function_info(
+                "zip",
+                "__aura_read_entry",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("name", text()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_bytes(),
+            ),
+            function_info(
+                "zip",
+                "__aura_read_entry_string",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("name", text()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_str(),
+            ),
+            function_info(
+                "zip",
+                "__aura_open_entry",
+                vec![value_param("handle", int64()), borrow_param("name", text())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_entry_read_chunk",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_chunk(),
+            ),
+            function_info(
+                "zip",
+                "__aura_entry_read_all",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_bytes(),
+            ),
+            function_info(
+                "zip",
+                "__aura_entry_close",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+            function_info(
+                "zip",
+                "__aura_extract_all",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("target_dir", text()),
+                    value_param("max_total_bytes", int64()),
+                    value_param("max_entries", int64()),
+                    value_param("max_entry_bytes", int64()),
+                    value_param("allow_symlinks", boolean()),
+                ],
+                status_extract(),
+            ),
+            function_info(
+                "zip",
+                "__aura_close_reader",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+            function_info(
+                "zip",
+                "__aura_create",
+                vec![borrow_param("path", text())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_add_bytes",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("name", text()),
+                    borrow_param("data", bytes()),
+                    value_param("method", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_add_file",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("archive_name", text()),
+                    borrow_param("source_path", text()),
+                    value_param("method", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_add_dir",
+                vec![value_param("handle", int64()), borrow_param("name", text())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_finish",
+                vec![value_param("handle", int64())],
+                status_handle(),
+            ),
+            function_info(
+                "zip",
+                "__aura_writer_close",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+        ],
+    )
+}
+
+fn tar_namespace() -> ModuleNamespace {
+    let int64 = || type_ref("int64", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let text = || type_ref("str", Vec::new());
+    let none = || type_ref("None", Vec::new());
+    let bytes = || type_ref("list", vec![type_ref("uint8", Vec::new())]);
+    let str_list = || type_ref("list", vec![text()]);
+    let int_list = || type_ref("list", vec![int64()]);
+    let tuple = |items: Vec<TypeRef>| TypeRef::tuple(items, false, builtin_span());
+    let status_handle = || tuple(vec![int64(), int64(), text(), text()]);
+    let status_bytes = || tuple(vec![int64(), bytes(), int64(), text()]);
+    let status_str = || tuple(vec![int64(), text(), int64(), text()]);
+    let status_chunk = || tuple(vec![int64(), boolean(), bytes(), int64(), text()]);
+    let status_extract = || tuple(vec![int64(), int_list(), int64(), text(), text()]);
+    let next_ret = || {
+        tuple(vec![
+            int64(),
+            boolean(),
+            int64(),
+            text(),
+            int64(),
+            int64(),
+            text(),
+            text(),
+        ])
+    };
+    let entries_ret = || tuple(vec![int64(), str_list(), str_list(), int_list(), text()]);
+
+    function_only_namespace(
+        "tar",
+        vec![
+            function_info(
+                "tar",
+                "__aura_open",
+                vec![borrow_param("path", text()), value_param("gzip", boolean())],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_open_bytes",
+                vec![
+                    borrow_param("data", bytes()),
+                    value_param("gzip", boolean()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_next_entry",
+                vec![value_param("handle", int64())],
+                next_ret(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entries",
+                vec![value_param("handle", int64())],
+                entries_ret(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entry_read_chunk",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_chunk(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entry_read_all",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_bytes(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entry_read_string",
+                vec![
+                    value_param("handle", int64()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_str(),
+            ),
+            function_info(
+                "tar",
+                "__aura_entry_close",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+            function_info(
+                "tar",
+                "__aura_extract_all",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("target_dir", text()),
+                    value_param("max_total_bytes", int64()),
+                    value_param("max_entries", int64()),
+                    value_param("max_entry_bytes", int64()),
+                    value_param("allow_symlinks", boolean()),
+                ],
+                status_extract(),
+            ),
+            function_info(
+                "tar",
+                "__aura_close_reader",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+            function_info(
+                "tar",
+                "__aura_create",
+                vec![
+                    borrow_param("path", text()),
+                    value_param("gzip", boolean()),
+                    value_param("level", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_add_bytes",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("name", text()),
+                    borrow_param("data", bytes()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_add_file",
+                vec![
+                    value_param("handle", int64()),
+                    borrow_param("archive_name", text()),
+                    borrow_param("source_path", text()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_add_dir",
+                vec![value_param("handle", int64()), borrow_param("name", text())],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_finish",
+                vec![value_param("handle", int64())],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_writer_close",
+                vec![value_param("handle", int64())],
+                none(),
+            ),
+        ],
+    )
+}
+
+fn sqlite_namespace() -> ModuleNamespace {
+    let int64 = || type_ref("int64", Vec::new());
+    let float64 = || type_ref("float64", Vec::new());
+    let text = || type_ref("str", Vec::new());
+    let boolean = || type_ref("bool", Vec::new());
+    let unit = || type_ref("None", Vec::new());
+    let duration = || type_ref("Duration", Vec::new());
+    let int_list = || type_ref("list", vec![int64()]);
+    let float_list = || type_ref("list", vec![float64()]);
+    let string_list = || type_ref("list", vec![text()]);
+    let blob_list = || type_ref("list", vec![bytes_type_ref()]);
+    let tuple = |elements: Vec<TypeRef>| TypeRef::tuple(elements, false, builtin_span());
+    let unit_ret = || tuple(vec![int64(), int64(), int64(), text()]);
+    let int_ret = || tuple(vec![int64(), int64(), int64(), int64(), text()]);
+    let names_ret = || tuple(vec![int64(), int64(), int64(), string_list(), text()]);
+    let rows_ret = || {
+        tuple(vec![
+            int64(),
+            int64(),
+            int64(),
+            text(),
+            int64(),
+            int_list(),
+            int_list(),
+            float_list(),
+            string_list(),
+            blob_list(),
+        ])
+    };
+    let packed_params = || {
+        vec![
+            borrow_param("tags", int_list()),
+            borrow_param("ints", int_list()),
+            borrow_param("floats", float_list()),
+            borrow_param("texts", string_list()),
+            borrow_param("blobs", blob_list()),
+        ]
+    };
+    let named_packed_params = || {
+        let mut params = vec![borrow_param("names", string_list())];
+        params.extend(packed_params());
+        params
+    };
+    let fn_def =
+        |name: &str, params: Vec<Param>, ret: TypeRef| function_info("sqlite", name, params, ret);
+    let with_prefix = |mut prefix: Vec<Param>, rest: Vec<Param>| {
+        prefix.extend(rest);
+        prefix
+    };
+    function_only_namespace(
+        "sqlite",
+        vec![
+            fn_def("__aura_version", vec![value_param("kind", int64())], text()),
+            fn_def(
+                "__aura_open",
+                vec![borrow_param("path", text()), value_param("mode", int64())],
+                int_ret(),
+            ),
+            fn_def("__aura_close", vec![value_param("conn", int64())], unit()),
+            fn_def(
+                "__aura_is_closed",
+                vec![value_param("conn", int64())],
+                boolean(),
+            ),
+            fn_def(
+                "__aura_busy_timeout",
+                vec![
+                    value_param("conn", int64()),
+                    value_param("timeout", duration()),
+                ],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_last_insert_rowid",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_changes",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_in_transaction",
+                vec![value_param("conn", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_execute",
+                with_prefix(
+                    vec![
+                        value_param("conn", int64()),
+                        value_param("tx", int64()),
+                        borrow_param("sql", text()),
+                    ],
+                    packed_params(),
+                ),
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_execute_named",
+                with_prefix(
+                    vec![
+                        value_param("conn", int64()),
+                        value_param("tx", int64()),
+                        borrow_param("sql", text()),
+                    ],
+                    named_packed_params(),
+                ),
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_execute_batch",
+                vec![
+                    value_param("conn", int64()),
+                    value_param("tx", int64()),
+                    borrow_param("sql", text()),
+                ],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_prepare",
+                vec![
+                    value_param("conn", int64()),
+                    value_param("tx", int64()),
+                    borrow_param("sql", text()),
+                ],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_close",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                unit(),
+            ),
+            fn_def(
+                "__aura_stmt_column_count",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_column_names",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                names_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_parameter_count",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_bind",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    packed_params(),
+                ),
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_bind_named",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    named_packed_params(),
+                ),
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_reset",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_step",
+                vec![value_param("conn", int64()), value_param("stmt", int64())],
+                rows_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_execute",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    packed_params(),
+                ),
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_execute_named",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    named_packed_params(),
+                ),
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_query",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    packed_params(),
+                ),
+                rows_ret(),
+            ),
+            fn_def(
+                "__aura_stmt_query_named",
+                with_prefix(
+                    vec![value_param("conn", int64()), value_param("stmt", int64())],
+                    named_packed_params(),
+                ),
+                rows_ret(),
+            ),
+            fn_def(
+                "__aura_tx_begin",
+                vec![value_param("conn", int64()), value_param("mode", int64())],
+                int_ret(),
+            ),
+            fn_def(
+                "__aura_tx_commit",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_tx_rollback",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                unit_ret(),
+            ),
+            fn_def(
+                "__aura_tx_finish_drop",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                unit(),
+            ),
+            fn_def(
+                "__aura_tx_is_active",
+                vec![value_param("conn", int64()), value_param("tx", int64())],
+                boolean(),
+            ),
+        ],
+    )
+}
+
 fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
     if let Some(namespace) = data_formats::namespace(name) {
         return Some(namespace);
@@ -3664,6 +4586,10 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "collections" => Some(collections_namespace()),
         "toml" => Some(serialization_namespace(name)),
         "log" | "metrics" | "trace" => Some(telemetry_namespace(name)),
+        "tz" => Some(tz_namespace()),
+        "sqlite" => Some(sqlite_namespace()),
+        "zip" => Some(zip_namespace()),
+        "tar" => Some(tar_namespace()),
         _ => None,
     }
 }
@@ -3690,6 +4616,10 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "numbers",
     "collections",
     "sync",
+    "tz",
+    "sqlite",
+    "zip",
+    "tar",
     "yaml",
     "xml",
 ];
@@ -3772,6 +4702,14 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
     ] {
         metadata.insert(internal.qualified_name.clone(), internal);
     }
+    for function in fs_namespace()
+        .functions
+        .into_values()
+        .filter(|function| function.decl.name.starts_with("__aura_"))
+    {
+        let entry = HostBuiltinMetadata::from_function_info(&function);
+        metadata.insert(entry.qualified_name.clone(), entry);
+    }
     metadata
 }
 
@@ -3838,6 +4776,10 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "log"
             | "metrics"
             | "trace"
+            | "tz"
+            | "sqlite"
+            | "zip"
+            | "tar"
             | "yaml"
             | "xml"
     )
@@ -3887,6 +4829,10 @@ pub(crate) fn builtin_registry_for_imports(
         "numbers",
         "collections",
         "sync",
+        "tz",
+        "sqlite",
+        "zip",
+        "tar",
         "yaml",
         "xml",
     ]

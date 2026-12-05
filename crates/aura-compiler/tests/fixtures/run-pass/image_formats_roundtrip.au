@@ -1,0 +1,65 @@
+import image
+
+
+def run() -> Result[None, image.Error]:
+    # BMP 24-bit RGB and 32-bit RGBA round-trip.
+    mut rgb = image.Image.new(3, 2, 3)
+    rgb.set(0, 0, 0, 255)
+    rgb.set(2, 1, 2, 128)
+    bmp_rgb = try image.encode_bmp(rgb)
+    info_rgb = try image.info(bmp_rgb)
+    decoded_rgb = try image.decode(bmp_rgb)
+    print(f"bmp_rgb {info_rgb.format == image.Format.Bmp} {info_rgb.width}x{info_rgb.height}x{info_rgb.channels} {decoded_rgb.pixels == rgb.pixels}")
+
+    mut rgba = image.Image.filled(2, 2, 4, 200)
+    rgba.set(1, 1, 3, 64)
+    bmp_rgba = try image.encode(rgba, image.Format.Bmp)
+    info_rgba = try image.info(bmp_rgba)
+    decoded_rgba = try image.decode(bmp_rgba)
+    print(f"bmp_rgba {info_rgba.channels} {decoded_rgba.get(1, 1, 3)} {decoded_rgba.pixels == rgba.pixels}")
+
+    # 2x2 2-frame animated GIF (100ms, 200ms).
+    gif_data: list[uint8] = [
+        71, 73, 70, 56, 57, 97, 2, 0, 2, 0, 129, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0,
+        33, 255, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46, 48, 3, 1, 0, 0, 0, 33, 249, 4, 0,
+        10, 0, 0, 0, 44, 0, 0, 0, 0, 2, 0, 2, 0, 0, 8, 7, 0, 1, 4, 0, 0, 32, 32, 0, 33, 249, 4,
+        1, 20, 0, 1, 0, 44, 0, 0, 0, 0, 2, 0, 2, 0, 129, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        8, 6, 0, 1, 8, 4, 16, 16, 0, 59,
+    ]
+    gif_info = try image.info(gif_data)
+    gif_first = try image.decode(gif_data)
+    frames = try image.decode_gif_frames(gif_data)
+    print(f"gif {gif_info.format == image.Format.Gif} {gif_info.width}x{gif_info.height}x{gif_info.channels} frames={frames.len()} delays={frames[0].delay_ms},{frames[1].delay_ms} first_eq={gif_first.pixels == frames[0].image.pixels}")
+
+    # 2x2 lossless VP8L RGB WebP.
+    webp_lossless: list[uint8] = [
+        82, 73, 70, 70, 44, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 31, 0, 0, 0, 47, 1, 64, 0,
+        0, 31, 32, 16, 72, 218, 31, 122, 141, 249, 23, 16, 20, 249, 63, 218, 252, 7, 95, 36,
+        224, 7, 8, 17, 253, 15, 1, 0,
+    ]
+    webp_info = try image.info(webp_lossless)
+    webp_pic = try image.decode(webp_lossless)
+    print(f"webp {webp_info.format == image.Format.Webp} {webp_pic.width}x{webp_pic.height}x{webp_pic.channels} p0={webp_pic.get(0, 0, 0)},{webp_pic.get(1, 0, 1)},{webp_pic.get(0, 1, 2)}")
+
+    # Format extensions and unsupported write formats.
+    print(f"ext {image.format_of('a.GIF') == image.Format.Gif} {image.format_of('b.WebP') == image.Format.Webp} {image.format_of('c.BMP') == image.Format.Bmp}")
+    match image.encode(rgb, image.Format.Gif):
+        case Result.Err(image.Error.Unsupported(_)):
+            print("gif_encode_unsupported")
+        case _:
+            print("unexpected")
+    match image.encode(rgb, image.Format.Webp):
+        case Result.Err(image.Error.Unsupported(_)):
+            print("webp_encode_unsupported")
+        case _:
+            print("unexpected")
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    match run():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1

@@ -1,0 +1,7 @@
+import fs
+import io
+
+
+def bad(path: str) -> Result[None, io.Error]:
+    rw = try fs.mmap_write(path)
+    return rw.set(0, 1)
