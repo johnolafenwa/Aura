@@ -72,7 +72,8 @@ impl Report {
     /// Whether the run passes: no check failed, every function that must
     /// verify did, and no check has an outcome `deny` names.
     pub fn passes(&self, deny: Deny) -> bool {
-        self.failed() == 0
+        self.lint_errors() == 0
+            && self.failed() == 0
             && self.disputes.is_empty()
             && self.unverified().next().is_none()
             && !(deny.not_modeled && self.not_modeled() > 0)
@@ -173,12 +174,23 @@ pub(super) fn function_reports(
     functions
 }
 
+impl FunctionReport {
+    /// Whether this entry holds the checks of a function's `example`
+    /// clauses rather than a function: it is not counted by status.
+    pub fn is_example(&self) -> bool {
+        self.name.ends_with(EXAMPLE_SUFFIX)
+    }
+}
+
+/// How the report names the checks of a function's examples.
+const EXAMPLE_SUFFIX: &str = " (example)";
+
 impl Report {
     /// How many functions have `status`.
     pub fn count_status(&self, status: FunctionStatus) -> usize {
         self.function_reports
             .iter()
-            .filter(|function| function.status == status)
+            .filter(|function| function.status == status && !function.is_example())
             .count()
     }
 }
@@ -194,6 +206,9 @@ pub(super) fn reported_name(name: &str) -> (String, bool) {
             let original = crate::diag::generator_copy_original(&public[at..])?;
             Some(format!("{}{original}", &public[..at]))
         });
+    if let Some((owner, _)) = crate::ast::example_owner(&public) {
+        return (format!("{owner}{EXAMPLE_SUFFIX}"), false);
+    }
     match original {
         Some(original) => (original, true),
         None if public == MODULE_BODY_FUNCTION => (MODULE_BODY.to_string(), false),

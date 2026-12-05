@@ -253,19 +253,29 @@ line of totals. Its options are:
   the share of functions that are proved.
 - `--explain <id>` prints one check: its counterexample, the branches a
   failing run takes, and what most likely fixes it.
+- `--strict` makes each spec lint an error, and `--no-lints` runs none.
 - `--format json` prints the report as JSON (schema version 2): one entry
   for each check with its stable id, kind, function, line, column, status
   (`proved`, `failed`, `unknown`, or `unsupported`), typed counterexample,
   path and fix, followed by the diagnostics in the same form as
   `aura check --format json`.
 
-Seven diagnostic codes belong to the verifier. `AU5101` means a check can
+Eight diagnostic codes report on checks. `AU5101` means a check can
 fail, or the verifier is missing a fact it needs. `AU5102` means the solver
 gave up. `AU5103` means no solver could be started. `AU5104` means the check
 depends on something the verifier does not model, and names that step and
 its line. `AU5120` means a function's `requires` clauses can never hold
 together. `AU5122` means a function marked `@verified` has a check
-that is not proved, and `AU5150` marks a `todo` stub.
+that is not proved, and `AU5150` marks a `todo` stub. `AU5174` means an
+`example` clause contradicts the contract.
+
+The verifier also warns about contracts that say too little: a public
+function with no contract (`AU5170`), an `ensures` that reads only inputs
+(`AU5171`), an `ensures` that holds whatever the body does (`AU5172`), and a
+`requires` that no check needs (`AU5173`). `@allow("unused-requires")` above
+a function turns one of these lints off for it. `aura spec` runs the
+contract checks, the examples and the lints without the bodies, so a file of
+`todo` stubs can be checked before any body is written.
 [Appendix E](/book/appendix-05-common-diagnostics#proofs) shows each one
 and what to do about it.
 

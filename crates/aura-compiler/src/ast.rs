@@ -398,6 +398,39 @@ pub struct FunctionDecl {
     /// convention. Every other build compiles it as an ordinary function.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export: Option<String>,
+    /// The spec-quality lints `@allow("...")` turns off for this function
+    /// (ADR-0231), by name: see [`SPEC_LINT_NAMES`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allowed_lints: Vec<String>,
+}
+
+/// The spec-quality lints a function can turn off with `@allow("name")`
+/// (ADR-0231), in the order of their codes AU5170 to AU5173.
+pub const SPEC_LINT_NAMES: [&str; 4] = [
+    "missing-contract",
+    "ensures-ignores-result",
+    "vacuous-ensures",
+    "unused-requires",
+];
+
+/// The contextual keyword of an `example` clause (ADR-0232).
+pub const EXAMPLE_KEYWORD: &str = "example";
+
+/// Prefix of the hidden module-level function an `example` clause becomes:
+/// `__aura_example_<n>_<function>`, which asserts the example. `aura test`
+/// runs it and `aura verify` checks it against the contract.
+pub const EXAMPLE_FUNCTION_PREFIX: &str = "__aura_example_";
+
+/// Prefix of the message of the `assert` an example function makes. The
+/// verifier reads it to check the example against the contract.
+pub const EXAMPLE_MESSAGE_PREFIX: &str = "`example`: ";
+
+/// The function an example function's name `name` belongs to, and the
+/// example's number within it, counted from 1.
+pub fn example_owner(name: &str) -> Option<(&str, usize)> {
+    let rest = name.strip_prefix(EXAMPLE_FUNCTION_PREFIX)?;
+    let (number, owner) = rest.split_once('_')?;
+    Some((owner, number.parse().ok()?))
 }
 
 /// Suffix on the unspellable method name of a computed property's setter.

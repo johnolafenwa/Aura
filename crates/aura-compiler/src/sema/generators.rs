@@ -230,6 +230,7 @@ fn rewrite(function: &mut FunctionDecl) -> Result<FunctionDecl> {
         contracts: Vec::new(),
         spec: false,
         lemma: false,
+        allowed_lints: Vec::new(),
         export: None,
     };
 

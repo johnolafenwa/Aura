@@ -33,6 +33,9 @@ mod frame;
 mod guard;
 #[path = "verify_integers.rs"]
 mod integers;
+#[path = "verify_lints.rs"]
+mod lints;
+pub use lints::{Lint, LintKind, SpecLints};
 #[path = "verify_raw_memory.rs"]
 mod raw_memory;
 #[path = "verify_recovery.rs"]
@@ -92,6 +95,9 @@ pub enum ObligationKind {
     /// A `todo` stub: the body is not written yet, and a run that reaches
     /// it stops.
     Todo,
+    /// An `example` clause agrees with its function's contract: some
+    /// result the contract allows gives the example (ADR-0232).
+    Example,
 }
 
 impl ObligationKind {
@@ -110,6 +116,7 @@ impl ObligationKind {
             Self::Satisfiable => "satisfiable contract",
             Self::Body => "function body",
             Self::Todo => "todo",
+            Self::Example => "example",
         }
     }
 
@@ -127,6 +134,7 @@ impl ObligationKind {
                 | Self::Decreases
                 | Self::ClassInvariant
                 | Self::Satisfiable
+                | Self::Example
         )
     }
 }
@@ -267,6 +275,9 @@ pub enum Fix {
     SplitOrNarrow,
     /// A `todo` stub: write the body.
     WriteBody,
+    /// An `example` no result the contract allows can give: fix the
+    /// example or the contract.
+    FixExample,
 }
 
 impl Fix {
@@ -282,6 +293,7 @@ impl Fix {
             Fix::NotModeled => "not-modeled",
             Fix::SplitOrNarrow => "split-or-narrow",
             Fix::WriteBody => "write-body",
+            Fix::FixExample => "fix-example",
         }
     }
 
@@ -297,6 +309,7 @@ impl Fix {
             Fix::NotModeled => "restate the code with steps the verifier models, or keep the runtime check (or mark the function `@trusted`)".to_string(),
             Fix::SplitOrNarrow => "add an `assert` that splits the case, a `requires` that narrows it, or raise `--timeout`".to_string(),
             Fix::WriteBody => "write the body of the `todo` stub".to_string(),
+            Fix::FixExample => "fix the example, or the `ensures` that rules it out".to_string(),
         }
     }
 }
@@ -312,6 +325,7 @@ fn fix_for(exec: &exec::Exec<'_>, obligation: &exec::Obligation, status: &Status
     }
     match obligation.kind {
         ObligationKind::Satisfiable => return Fix::FixContract,
+        ObligationKind::Example => return Fix::FixExample,
         ObligationKind::LoopInvariant | ObligationKind::Decreases => return Fix::AddLoopInvariant,
         _ => {}
     }
@@ -375,6 +389,10 @@ pub struct Report {
     pub engine_proved: usize,
     /// Every function the report covers and its status, in source order.
     pub function_reports: Vec<FunctionReport>,
+    /// The spec-quality lints the contracts raised (ADR-0231), in source
+    /// order, and how they report.
+    pub lints: Vec<Lint>,
+    pub spec_lints: SpecLints,
 }
 
 /// A check the first solver proved and the second solver of a cross-check
@@ -449,6 +467,14 @@ impl Report {
         self.proved() == self.obligations.len()
     }
 
+    /// How many lints are errors: all of them at level `strict`.
+    pub fn lint_errors(&self) -> usize {
+        match self.spec_lints {
+            SpecLints::Error => self.lints.len(),
+            _ => 0,
+        }
+    }
+
     /// A diagnostic for every obligation that was not proved, in source
     /// order.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
@@ -487,6 +513,18 @@ impl Report {
                     )
                     .with_note("a run that reaches it stops; callers are verified against the contract alone")
                     .with_help("write the body, then `aura verify` proves it against the contract"),
+                    Status::Failed { .. } if obligation.kind == ObligationKind::Example => {
+                        Diagnostic::coded_at(
+                            "AU5174",
+                            obligation.span,
+                            format!("{what} contradicts the contract"),
+                        )
+                        .with_note(format!(
+                            "in `{}`: no result the `ensures` allows gives this example, so the example or the contract is wrong",
+                            obligation.function
+                        ))
+                        .with_help("fix the example, or the `ensures` that rules it out")
+                    }
                     Status::Failed { .. } if obligation.kind == ObligationKind::Satisfiable => {
                         Diagnostic::coded_at(
                             "AU5120",
@@ -533,6 +571,7 @@ impl Report {
                 Some(diagnostic)
             })
             .chain(self.unverified().map(MustVerify::diagnostic))
+            .chain(self.lints.iter().map(|lint| lint.diagnostic(self.spec_lints)))
             .collect()
     }
 }
@@ -563,6 +602,15 @@ pub struct Options {
     /// solver. The default is `AURA_PROOF_ENGINE` (`on`, `off` or
     /// `check`), or on.
     pub engine: EngineMode,
+    /// How the spec-quality lints report, or `Off` (ADR-0231).
+    pub spec_lints: SpecLints,
+    /// Whether the lints that ask the solver run: an `ensures` that holds
+    /// with the body erased, and a `requires` no check needs.
+    pub solver_lints: bool,
+    /// Check contracts without bodies (`aura spec`, ADR-0233): each
+    /// contract can hold, each example agrees with it, and the lints that
+    /// read no body.
+    pub spec_only: bool,
 }
 
 /// How the built-in proof engine (the `aura-proof` crate) takes part.
@@ -609,6 +657,9 @@ impl Default for Options {
             cross_check: false,
             cross_solver: None,
             engine: EngineMode::from_env(),
+            spec_lints: SpecLints::default(),
+            solver_lints: true,
+            spec_only: false,
         }
     }
 }
@@ -1545,6 +1596,15 @@ fn generator_frame_function(function: &MirFunction) -> bool {
 
 /// Whether `function` is one the report covers: a function of the entry
 /// module that is not a `spec def`.
+/// The time limit of each query a spec-quality lint asks, in milliseconds.
+/// A lint is only raised on a proof, so a query that runs out says nothing.
+const LINT_TIMEOUT_MS: u64 = 2_000;
+
+/// Whether MIR function `name` is the hidden function of an `example`.
+fn is_example_function(name: &str) -> bool {
+    crate::ast::example_owner(&crate::mir::public_function_name(name)).is_some()
+}
+
 fn verified_function(program: &Program, cx: &VerifyContext<'_>, function: &MirFunction) -> bool {
     if cx.owner_module(function) != program.module_name {
         return false;
@@ -1673,8 +1733,12 @@ pub fn verify_module(
     };
     let mut report = Report {
         solver: format!("{} ({version})", command.program.display()),
+        spec_lints: options.spec_lints,
         ..Report::default()
     };
+    // The functions the lints that ask the solver look at, with the names
+    // the report shows for them.
+    let mut lint_targets: Vec<(&MirFunction, String)> = Vec::new();
     let mut merged: BTreeMap<(String, (usize, usize), ObligationKind, String), ObligationReport> =
         BTreeMap::new();
     let mut proved_sites = BTreeSet::new();
@@ -1742,7 +1806,7 @@ pub fn verify_module(
             .entry_decl(&function.name)
             .and_then(|decl| decl.proof.as_ref());
         if is_primary && !is_copy {
-            report.functions += 1;
+            report.functions += usize::from(!is_example_function(&function.name));
             function_spans
                 .entry(public.clone())
                 .or_insert(function.span);
@@ -1750,6 +1814,15 @@ pub fn verify_module(
                 markers
                     .entry(public.clone())
                     .or_insert_with(|| marker.clone());
+            }
+            if options.spec_lints != SpecLints::Off && !is_example_function(&function.name) {
+                if let Some(decl) = cx.entry_decl(&function.name) {
+                    let inherits = lints::inherits_contract(&cx, &function.name);
+                    report
+                        .lints
+                        .extend(lints::declaration_lints(decl, &public, inherits));
+                    lint_targets.push((function, public.clone()));
+                }
             }
         }
         // A trusted body is not proved: callers rely on its contract, which
@@ -1803,7 +1876,11 @@ pub fn verify_module(
                 );
                 exec.erasing = erasing;
             }
-            exec.run(entry);
+            // `aura spec` checks the contract, not the body. An example's
+            // body is the example itself.
+            if !options.spec_only || is_example_function(&function.name) {
+                exec.run(entry);
+            }
         }
         if let Some(reason) = exec.unsupported.clone() {
             if cx.has_erased_contracts()
@@ -2032,6 +2109,85 @@ pub fn verify_module(
     report.must_verify = workflow::must_verify(&verified, &function_spans, &report);
     report.function_reports = workflow::function_reports(&report, &function_spans, &markers);
     report.unchecked_modules = workflow::unchecked_modules(program, module);
+    if options.spec_lints != SpecLints::Off && options.solver_lints {
+        let lint_ms = options.timeout_ms.min(LINT_TIMEOUT_MS);
+        let start = || smt::Solver::start(&command, lint_ms);
+        let mut lint_solver: Option<smt::Solver> = None;
+        let mut ask = |exec: &exec::Exec<'_>| -> std::result::Result<Vec<Status>, Diagnostic> {
+            let key = cache_key(&version, options, exec);
+            let key = format!("lint-{key}");
+            if let Some(statuses) = proof_cache
+                .as_ref()
+                .and_then(|cache| cache.read(&key, exec.obligations.len()))
+            {
+                return Ok(statuses);
+            }
+            let lane = Lane::new(&mut lint_solver, &start);
+            let solved = solve(lane, None, None, None, exec, trace, options.engine)
+                .map_err(|message| Diagnostic::coded("AU5103", message))?;
+            if let Some(cache) = &proof_cache {
+                if !solved.statuses.contains(&Status::Unknown) {
+                    cache.write(&key, &solved.statuses);
+                }
+            }
+            Ok(solved.statuses)
+        };
+        for (function, public) in &lint_targets {
+            let Some(decl) = cx.entry_decl(&function.name) else {
+                continue;
+            };
+            if raw_effects.contains(function.name.as_str()) {
+                continue;
+            }
+            // Under a contract no call can meet, every `ensures` holds.
+            let impossible = report.obligations.iter().any(|obligation| {
+                &obligation.function == public
+                    && obligation.kind == ObligationKind::Satisfiable
+                    && matches!(obligation.status, Status::Failed { .. })
+            });
+            if !impossible && lints::lint_on(decl, LintKind::VacuousEnsures) {
+                let mut exec = exec::Exec::new(&cx, function);
+                let asked = exec.erased_body_ensures(decl);
+                if !asked.is_empty() {
+                    let statuses = ask(&exec)?;
+                    report
+                        .lints
+                        .extend(lints::vacuous_lints(public, &asked, &statuses));
+                }
+            }
+            let proved = report
+                .function_reports
+                .iter()
+                .any(|f| &f.name == public && f.status == FunctionStatus::Proved);
+            if options.spec_only || !proved {
+                continue;
+            }
+            for clause in lints::requires_to_try(decl) {
+                let mut exec = exec::Exec::new(&cx, function);
+                exec.skipped_requires = Some((clause.span, clause.condition.span));
+                let entry = exec.entry_state();
+                exec.assume_entry_requires(&entry);
+                exec.assume_entry_invariant(&entry);
+                exec.assume_entry_parameters(&entry);
+                exec.run(entry);
+                if exec.unsupported.is_some() {
+                    continue;
+                }
+                let statuses = ask(&exec)?;
+                report.lints.extend(lints::unused_requires_lint(
+                    public, clause, &exec, &statuses,
+                ));
+            }
+        }
+    }
+    // A generator's body and a decorated function's wrapper can raise the
+    // same lint at the same place.
+    report.lints.sort_by(|a, b| {
+        (a.span.line, a.span.column, a.kind).cmp(&(b.span.line, b.span.column, b.kind))
+    });
+    report
+        .lints
+        .dedup_by(|a, b| a.span == b.span && a.kind == b.kind);
     // A lemma or erased contract obligation that is not proved may have let the
     // verifier assume what no run checks, so no access counts as proved.
     if !erased_open {
@@ -2498,6 +2654,19 @@ fn shared_facts(exec: &exec::Exec<'_>, from: usize, to: usize) -> String {
 /// Asks a second solver, on `lane`, about every check of `exec` that
 /// `statuses` has proved, and says which ones it refutes. One of the two
 /// solvers is wrong about such a check, so it becomes undecided.
+/// The status of an example whose query, that the contract rules the
+/// example out, has status `ruled_out`.
+fn example_status(ruled_out: Status) -> Status {
+    match ruled_out {
+        Status::Proved => Status::Failed {
+            counterexample: Vec::new(),
+            path: Vec::new(),
+        },
+        Status::Failed { .. } => Status::Proved,
+        other => other,
+    }
+}
+
 fn cross_check(
     mut lane: Lane<'_>,
     exec: &exec::Exec<'_>,
@@ -2522,7 +2691,9 @@ fn cross_check(
         let exec::Goal::Holds(goal) = &obligation.goal else {
             continue;
         };
-        if *status != Status::Proved {
+        // An example's proof is that its query has a model, which a
+        // second solver cannot refute.
+        if *status != Status::Proved || obligation.kind == ObligationKind::Example {
             continue;
         }
         if obligation.facts > asserted {
@@ -2835,6 +3006,14 @@ fn solve(
             ));
         }
     }
+    // An example's query asks whether the contract rules the example out:
+    // proving that is the failure, and inputs that break it show the
+    // example can hold.
+    for (obligation, status) in exec.obligations.iter().zip(&mut statuses) {
+        if obligation.kind == ObligationKind::Example {
+            *status = example_status(std::mem::replace(status, Status::Unknown));
+        }
+    }
     solver.close();
     if let Some(rough) = rough {
         rough.close();
@@ -2917,3 +3096,7 @@ mod tests_constructs;
 /// The builtin enum a checked list read returns: `Found(element)` or
 /// `Missing`.
 pub(crate) const LOOKUP: &str = "Lookup";
+
+#[cfg(test)]
+#[path = "verify_lints_tests.rs"]
+mod tests_lints;
