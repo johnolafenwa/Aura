@@ -131,8 +131,8 @@ at each one. Steps marked *planned* do not exist yet.
 2. **Check the contract alone.** The verifier proves the contract can hold
    (`AU5120` today), checks `example` clauses against it (*planned*) and flags
    a contract that says nothing about the result (*planned*).
-3. **Write the body.** The build proves it against the contract (*planned*;
-   `aura verify` today). A failure comes back with the input that breaks it.
+3. **Write the body.** The build proves it against the contract (ADR-0224).
+   A failure comes back with the input that breaks it.
 4. **Harden the spec.** `aura verify --mutate` breaks the body on purpose; a
    broken body that still verifies shows where the contract is too weak
    (*planned*).
@@ -163,7 +163,7 @@ def clamp(x: int64, lo: int64, hi: int64) -> int64 where lo <= result <= hi:
 
 ## Verification Levels
 
-A package sets its level in `Aura.toml` (*planned*):
+A package sets its level in `Aura.toml` (implemented by ADR-0224):
 
 | Level | The build fails when |
 | --- | --- |

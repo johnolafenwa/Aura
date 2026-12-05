@@ -1,4 +1,5 @@
 def validate(value: bool, message: str):
+    requires value
     assert value, message
 
 def setup():

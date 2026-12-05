@@ -1,3 +1,2 @@
 def rate_limit_step(start: int64, used: int64, now: int64, limit: int64, period: int64) -> list[int64]:
-    assert false, "implement this function in solution.au"
-    return []
+    todo

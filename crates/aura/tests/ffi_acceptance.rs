@@ -122,8 +122,10 @@ fn assert_success(output: &Output, context: &str) {
 }
 
 fn run_mir(source: &Path) -> Output {
+    // These programs check foreign contracts and traps at run time.
     Command::new(aura_bin())
         .arg("run")
+        .arg("--no-verify")
         .arg("--backend")
         .arg("mir")
         .arg(source)
@@ -134,6 +136,7 @@ fn run_mir(source: &Path) -> Output {
 fn build_direct(source: &Path, binary: &Path) -> Output {
     Command::new(aura_bin())
         .arg("build")
+        .arg("--no-verify")
         .arg("--backend")
         .arg("direct")
         .arg("-o")
@@ -245,7 +248,7 @@ fn run_raylib_example(name: &str, directory: &Path, settings: &[(&str, &str)]) -
         .join("examples/packages/raylib/src")
         .join(format!("{name}.au"));
     let mir = Command::new(aura_bin())
-        .args(["run", "--backend", "mir"])
+        .args(["run", "--no-verify", "--backend", "mir"])
         .arg(&source)
         .current_dir(directory)
         .envs(settings.iter().copied())
@@ -2482,7 +2485,7 @@ fn native_stats(
     use aura_compiler::runtime_value::representation_stats::RepresentationStats;
 
     let output = Command::new(aura_bin())
-        .args(["run", "--backend", "direct"])
+        .args(["run", "--no-verify", "--backend", "direct"])
         .arg(source)
         .env("AURA_RUNTIME_STATS", "1")
         .output()
@@ -2802,7 +2805,7 @@ fn glfw_reports_errors_and_opens_a_window_with_backend_parity() {
         false => &[],
     };
     let mir = Command::new(aura_bin())
-        .args(["run", "--backend", "mir"])
+        .args(["run", "--no-verify", "--backend", "mir"])
         .arg(&source)
         .envs(window.iter().copied())
         .output()
@@ -3161,6 +3164,7 @@ def main() -> int32:
         let build = Command::new(aura_bin())
             .args([
                 "build",
+                "--no-verify",
                 "--backend",
                 "direct",
                 "--remove-proved-checks",

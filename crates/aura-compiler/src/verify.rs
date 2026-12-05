@@ -33,6 +33,9 @@ mod frame;
 mod guard;
 #[path = "verify_integers.rs"]
 mod integers;
+#[path = "verify_level.rs"]
+mod level;
+pub use level::{stopped, Level, Setting};
 #[path = "verify_raw_memory.rs"]
 mod raw_memory;
 #[path = "verify_recovery.rs"]
@@ -375,6 +378,9 @@ pub struct Report {
     pub engine_proved: usize,
     /// Every function the report covers and its status, in source order.
     pub function_reports: Vec<FunctionReport>,
+    /// With [`Options::engine_without_solver`], no solver was found: only
+    /// the built-in engine answered, and every other check is undecided.
+    pub solver_missing: bool,
 }
 
 /// A check the first solver proved and the second solver of a cross-check
@@ -563,6 +569,17 @@ pub struct Options {
     /// solver. The default is `AURA_PROOF_ENGINE` (`on`, `off` or
     /// `check`), or on.
     pub engine: EngineMode,
+    /// Solve only the checks the program wrote (contract clauses, `assert`,
+    /// class invariants), as a build at level `contracts` does. The others
+    /// are left out of the report.
+    pub written_only: bool,
+    /// When no solver is found, prove what the built-in engine can and
+    /// leave the rest undecided, rather than stop with `AU5103`.
+    pub engine_without_solver: bool,
+    /// Also keep an undecided answer in the proof cache. Z3's resource
+    /// limit makes it repeatable, so a build does not wait for the same
+    /// limit on every run. `aura verify` solves such a check again.
+    pub cache_undecided: bool,
 }
 
 /// How the built-in proof engine (the `aura-proof` crate) takes part.
@@ -609,6 +626,9 @@ impl Default for Options {
             cross_check: false,
             cross_solver: None,
             engine: EngineMode::from_env(),
+            written_only: false,
+            engine_without_solver: false,
+            cache_undecided: false,
         }
     }
 }
@@ -1659,20 +1679,29 @@ pub fn verify_module(
     if let Some(diagnostic) = reached_assembly(program, module) {
         return Err(diagnostic);
     }
-    let command = smt::SolverCommand::find(options.solver.as_deref())
-        .map_err(|message| Diagnostic::coded("AU5103", message))?;
+    let command = match smt::SolverCommand::find(options.solver.as_deref()) {
+        Ok(command) => Some(command),
+        Err(_) if options.engine_without_solver && options.engine != EngineMode::Off => None,
+        Err(message) => return Err(Diagnostic::coded("AU5103", message)),
+    };
     let cx = VerifyContext::new(program, module);
-    let version = command.version();
-    let second = match options.cross_check {
-        true => Some(
+    let version = command
+        .as_ref()
+        .map_or_else(|| NO_SOLVER.to_string(), smt::SolverCommand::version);
+    let second = match (options.cross_check, &command) {
+        (true, Some(command)) => Some(
             command
                 .second(options.cross_solver.as_deref())
                 .map_err(|message| Diagnostic::coded("AU5103", message))?,
         ),
-        false => None,
+        _ => None,
     };
     let mut report = Report {
-        solver: format!("{} ({version})", command.program.display()),
+        solver: match &command {
+            Some(command) => format!("{} ({version})", command.program.display()),
+            None => NO_SOLVER.to_string(),
+        },
+        solver_missing: command.is_none(),
         ..Report::default()
     };
     let mut merged: BTreeMap<(String, (usize, usize), ObligationKind, String), ObligationReport> =
@@ -1805,6 +1834,15 @@ pub fn verify_module(
             }
             exec.run(entry);
         }
+        // A build at level `contracts` stops only on a written check, so
+        // the implicit ones are not solved.
+        if options.written_only {
+            exec.obligations
+                .retain(|obligation| obligation.kind.is_written());
+            if exec.unsupported.is_some() || exec.obligations.is_empty() {
+                continue;
+            }
+        }
         if let Some(reason) = exec.unsupported.clone() {
             if cx.has_erased_contracts()
                 || (!is_primary && cx.decl(&function.name).is_some_and(|decl| decl.lemma))
@@ -1852,24 +1890,33 @@ pub fn verify_module(
                 statuses
             }
             None => {
-                let start = || smt::Solver::start(&command, options.timeout_ms);
-                let rough_start =
-                    || smt::Solver::start(&command, options.timeout_ms.min(ROUGH_TIMEOUT_MS));
-                let main_lane = Lane::new(&mut solver, &start);
-                let rough = if exec.rounded.is_empty() {
-                    None
-                } else {
-                    Some(Lane::new(&mut rough_solver, &rough_start))
+                let start = || match &command {
+                    Some(command) => smt::Solver::start(command, options.timeout_ms),
+                    None => Err(NO_SOLVER.to_string()),
                 };
-                let sample_start =
-                    || smt::Solver::start(&command, options.timeout_ms.min(SAMPLE_TIMEOUT_MS));
-                let sample = if exec.rounded.is_empty() {
-                    None
-                } else {
-                    Some(Lane::new(&mut sample_solver, &sample_start))
+                let rough_start = || match &command {
+                    Some(command) => {
+                        smt::Solver::start(command, options.timeout_ms.min(ROUGH_TIMEOUT_MS))
+                    }
+                    None => Err(NO_SOLVER.to_string()),
                 };
+                let sample_start = || match &command {
+                    Some(command) => {
+                        smt::Solver::start(command, options.timeout_ms.min(SAMPLE_TIMEOUT_MS))
+                    }
+                    None => Err(NO_SOLVER.to_string()),
+                };
+                let main_lane = match command {
+                    Some(_) => Lane::new(&mut solver, &start),
+                    None => Lane::absent(&mut solver, &start),
+                };
+                let floats = !exec.rounded.is_empty() && command.is_some();
+                let rough = floats.then(|| Lane::new(&mut rough_solver, &rough_start));
+                let sample = floats.then(|| Lane::new(&mut sample_solver, &sample_start));
                 // Only Z3 takes a new limit between queries.
-                let retry = (command.kind == smt::SolverKind::Z3
+                let retry = (command
+                    .as_ref()
+                    .is_some_and(|command| command.kind == smt::SolverKind::Z3)
                     && options.timeout_ms > QUICK_TIMEOUT_MS)
                     .then_some(Retry {
                         quick_ms: QUICK_TIMEOUT_MS,
@@ -1892,7 +1939,9 @@ pub fn verify_module(
                 // An answer the solver gave up on depends on the machine's
                 // speed, so it is solved again next time.
                 if let Some((proof_cache, key)) = &cache {
-                    if !statuses.contains(&Status::Unknown) {
+                    if (options.cache_undecided && command.is_some())
+                        || !statuses.contains(&Status::Unknown)
+                    {
                         proof_cache.write(key, &statuses);
                     }
                 }
@@ -1992,7 +2041,9 @@ pub fn verify_module(
         if engine_disputed_keys.contains(key) {
             report.disputes.push(Dispute {
                 obligation: index,
-                second: command.program.display().to_string(),
+                second: command.as_ref().map_or(String::new(), |command| {
+                    command.program.display().to_string()
+                }),
                 engine: true,
             });
         } else if disputed_keys.contains(key) {
@@ -2064,6 +2115,9 @@ fn trusted_body_erases<'a>(
     exec.obligations.iter().any(|obligation| obligation.erased)
 }
 
+/// What a report names as its solver when none was found.
+const NO_SOLVER: &str = "no solver found; built-in engine only";
+
 /// The proof cache key of a function's queries: everything the solver
 /// sees, the solver's version, and the time limit.
 fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String {
@@ -2076,6 +2130,11 @@ fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String 
     part("aura-verify-cache-4");
     part(&smt::RLIMIT_PER_MS.to_string());
     part(version);
+    // A run that keeps undecided answers keeps them apart from one that
+    // asks again.
+    if options.cache_undecided {
+        part("undecided-kept");
+    }
     // The built-in engine can prove a check the solver gives up on, so
     // its answers are kept apart from the solver's own.
     part(match options.engine {
@@ -2232,6 +2291,9 @@ struct Lane<'a> {
     slot: &'a mut Option<smt::Solver>,
     start: &'a dyn Fn() -> std::result::Result<smt::Solver, String>,
     base: String,
+    /// No solver was found: every question is answered `unknown`, so only
+    /// the built-in engine proves anything.
+    absent: bool,
 }
 
 impl<'a> Lane<'a> {
@@ -2243,6 +2305,18 @@ impl<'a> Lane<'a> {
             slot,
             start,
             base: String::new(),
+            absent: false,
+        }
+    }
+
+    /// A lane with no solver behind it.
+    fn absent(
+        slot: &'a mut Option<smt::Solver>,
+        start: &'a dyn Fn() -> std::result::Result<smt::Solver, String>,
+    ) -> Self {
+        Self {
+            absent: true,
+            ..Self::new(slot, start)
         }
     }
 
@@ -2262,6 +2336,9 @@ impl<'a> Lane<'a> {
     /// Sends `text` at the function's scope. A solver found dead here, after
     /// its last answer, is replaced by a fresh one.
     fn send(&mut self, text: &str) -> std::result::Result<(), String> {
+        if self.absent {
+            return Ok(());
+        }
         self.base.push_str(text);
         self.base.push('\n');
         if let Some(solver) = self.slot.as_mut() {
@@ -2281,6 +2358,9 @@ impl<'a> Lane<'a> {
         query: &str,
         exec: Option<Asked<'_, '_>>,
     ) -> std::result::Result<Status, String> {
+        if self.absent {
+            return Ok(Status::Unknown);
+        }
         let mut retried = false;
         let status = loop {
             let solver = self.solver()?;

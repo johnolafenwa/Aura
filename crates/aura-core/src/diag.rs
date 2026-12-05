@@ -435,6 +435,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "invalid proof status marker",
     },
     DiagnosticCodeInfo {
+        code: "AU2151",
+        band: "names/types",
+        title: "invalid verify section in Aura.toml",
+    },
+    DiagnosticCodeInfo {
         code: "AU2160",
         band: "names/types",
         title: "refinement not allowed here",
@@ -703,6 +708,26 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU5150",
         band: "verify",
         title: "todo stub",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5151",
+        band: "verify",
+        title: "verification stopped the build",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5152",
+        band: "verify",
+        title: "no solver: built-in engine only",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5153",
+        band: "verify",
+        title: "verification skipped",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5154",
+        band: "verify",
+        title: "program not verified",
     },
 ];
 

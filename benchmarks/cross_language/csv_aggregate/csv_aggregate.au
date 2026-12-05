@@ -63,6 +63,7 @@ def negative_quantity(entry: (str, int64)) -> int64:
     return -entry[1]
 
 
+@trusted("benchmark result checks run at run time; the verifier does not prove them")
 def main():
     n = to_int(sys.args()[0])
     mut rng = Rng(state=17)
