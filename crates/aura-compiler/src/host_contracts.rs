@@ -230,6 +230,9 @@ pub(crate) fn attach(namespace: &mut ModuleNamespace) {
         if let Some(contract) = contracts.get(&function.decl.name) {
             function.decl.contracts = contract.contracts.clone();
             function.decl.proof = contract.proof.clone();
+            // A frame of the checking wrapper names the declaration's line
+            // in the contract file, the path its diagnostics use.
+            function.decl.span = contract.span;
         }
     }
 }

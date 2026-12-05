@@ -2,4 +2,4 @@ error[AU4009]: `requires` clause failed: `lo < hi`
  --> <std>/contracts/random.au:11:14
   = note: left = 9
   = note: right = 2
-  = note: Aura call chain (innermost first): random::secure_int at 1:1 -> main at 3:1
+  = note: Aura call chain (innermost first): random::secure_int at 10:1 -> main at 3:1

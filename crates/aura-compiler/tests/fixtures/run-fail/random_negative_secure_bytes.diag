@@ -2,4 +2,4 @@ error[AU4009]: `requires` clause failed: `n >= 0`
  --> <std>/contracts/random.au:17:14
   = note: left = -1
   = note: right = 0
-  = note: Aura call chain (innermost first): random::secure_bytes at 1:1 -> main at 3:1
+  = note: Aura call chain (innermost first): random::secure_bytes at 16:1 -> main at 3:1
