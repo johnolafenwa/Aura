@@ -2,11 +2,13 @@ import control
 import time
 
 
+@trusted("benchmark result checks run at run time; the verifier does not prove them")
 def checked(value: int64) -> int64:
     assert value >= 0, "negative input"
     return value
 
 
+@trusted("benchmark result checks run at run time; the verifier does not prove them")
 def main() -> None:
     passes: int64 = 10000000
     failures: int64 = 100000

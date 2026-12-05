@@ -461,7 +461,7 @@ fn a_freestanding_object_computes_what_the_hosted_program_prints() {
     };
     let workspace = Workspace::new();
     workspace.write("kernel.au", PROGRAM);
-    let hosted = workspace.aura(&["run", "kernel.au"]);
+    let hosted = workspace.aura(&["run", "--no-verify", "kernel.au"]);
     assert!(hosted.status.success(), "{}", stderr(&hosted));
     let build = workspace.aura(&["build", "--freestanding", "-o", "kernel.o", "kernel.au"]);
     assert!(build.status.success(), "{}", stderr(&build));
@@ -487,7 +487,7 @@ fn tuples_and_enums_of_words_compute_what_the_hosted_program_prints() {
 fn values_match_the_hosted_run(compiler: &str, source: &str, expected: &str) {
     let workspace = Workspace::new();
     workspace.write("values.au", source);
-    let hosted = workspace.aura(&["run", "values.au"]);
+    let hosted = workspace.aura(&["run", "--no-verify", "values.au"]);
     assert!(hosted.status.success(), "{}", stderr(&hosted));
     assert_eq!(stdout(&hosted), expected);
     let build = workspace.aura(&["build", "--freestanding", "-o", "values.o", "values.au"]);
@@ -689,7 +689,7 @@ int main(void) {
 fn blocks_are_all_freed(compiler: &str, source: &str, entry: &str, expected: &str) {
     let workspace = Workspace::new();
     workspace.write("blocks.au", source);
-    let hosted = workspace.aura(&["run", "blocks.au"]);
+    let hosted = workspace.aura(&["run", "--no-verify", "blocks.au"]);
     assert!(hosted.status.success(), "{}", stderr(&hosted));
     assert_eq!(stdout(&hosted), expected);
     let build = workspace.aura(&["build", "--freestanding", "-o", "blocks.o", "blocks.au"]);

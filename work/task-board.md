@@ -1,6 +1,16 @@
 # Task Board
 
-Last updated: 2026-12-02
+Last updated: 2026-12-05
+
+## Verification in every build (in progress)
+
+- Target: phase 2 core of the proof-driven plan. `aura build`, `run` and
+  `test` verify first; `[verify] level`; `--no-verify`; bundled solver
+  lookup; engine-only fallback. Gates 0.19.
+- Done: ADR-0224, ADR-0225, gate, levels, docs, repository sweep.
+  [Work note](2026-12-05-verification-in-every-build.md)
+- Remaining: CI; Array and tensor shape checks become library checks in the
+  library-contracts work, which three CLI tests wait on.
 
 ## Proof-driven charter (complete)
 

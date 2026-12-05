@@ -1,3 +1,2 @@
 def matrix_product(left: list[int64], right: list[int64]) -> list[int64]:
-    assert false, "implement this function in solution.au"
-    return []
+    todo

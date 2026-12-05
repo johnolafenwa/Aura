@@ -15,7 +15,12 @@ aura verify bank.au
 nothing is added to the compiler or to built programs. Install one with your
 package manager (`brew install z3`, `apt install z3`, or
 `pip install z3-solver`), or with `scripts/install-z3.sh` from the Aura
-repository, which installs the version Aura's own tests use.
+repository, which installs the version Aura's own tests use. Aura looks for
+the solver in a `solver` folder next to the `aura` executable first, then on
+`PATH`.
+
+`aura build`, `aura run` and `aura test` also verify the program before
+they build or run it. See [Verification in Every Build](#verification-in-every-build).
 
 ## What It Proves
 
@@ -282,6 +287,10 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5122` | A function marked `@verified` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
 | `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `--engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver) and [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `AU5150` | The function is a `todo` stub. See [Stubs](#stubs). |
+| `AU5151` | A build, run or test stopped because a function fails the package's level. See [Verification in Every Build](#verification-in-every-build). |
+| `AU5152` | A build found no solver; only the built-in proof engine proved checks. |
+| `AU5153` | Verification was skipped by `--no-verify` or `[verify] level = "off"`. |
+| `AU5154` | A program with inline assembly was built without verification. |
 
 A failure is reported only when the program can reach it. In this function
 the verifier does not model `split`, so it cannot tell that the result has
@@ -431,6 +440,77 @@ def main():
 runtime-checked until the body is written. A `todo` can also end one branch
 of a body. A function marked `@verified` that holds a `todo` fails.
 
+## Verification in Every Build
+
+`aura build`, `aura run` and `aura test` verify the program first. A
+function whose written contract or `assert` is not proved stops the
+command before anything is built or run:
+
+```text
+error[AU5101]: cannot prove `ensures` clause `result > 5`
+ --> bad.au:3:13
+  |
+3 |     ensures result > 5
+  |             ^
+  = note: in `wrong` (ensures check)
+  = note: counterexample: x = 1
+error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+ --> bad.au:1:1
+  |
+1 | def wrong(x: int64) -> int64:
+  | ^
+  = note: function: `wrong` (failed)
+  = note: `aura verify --report` lists each open check; prove it, mark the function `@trusted("reason")`, or pass `--no-verify` for one command
+```
+
+The step uses the [proof cache](#proof-cache), so a function that has not
+changed is not solved again. The command verifies the entry file and each
+module of the same package it imports. `aura test` verifies the package
+modules each test file imports, but not the test file's own functions: a
+test's `assert`s are what the test run checks.
+
+**Levels.** A package sets how much must be proved in `Aura.toml`:
+
+```toml
+[verify]
+level = "contracts"
+```
+
+| Level | The command stops when |
+| --- | --- |
+| `contracts` | a function is failed: a written check is not proved. Written checks are `assert`, `requires` at a call, `ensures`, loop `invariant`, `decreases` and class invariants. This is the default, also for a file outside a package. |
+| `strict` | a function is failed or runtime-checked: every check must be proved, including overflow, division, index and key checks. |
+| `off` | never. Each command prints `AU5153` to say verification was skipped. |
+
+At `contracts` only the written checks are solved, so a function without
+any sends no query to the solver. See [Function Statuses](#function-statuses)
+for what makes a function failed or runtime-checked.
+
+**Skipping once.** `--no-verify` skips the step for one command and prints
+`AU5153`. Use it to run a program that is meant to trap, such as a test of a
+runtime check:
+
+```bash
+aura run --no-verify traps.au
+```
+
+**Without a solver.** When no solver is found, the
+[built-in proof engine](#the-built-in-proof-engine) answers alone. A check it
+cannot prove stays a runtime check, and the command prints `AU5152` once and
+goes on.
+
+**Assembly.** The verifier cannot follow inline assembly. At `contracts`, a
+program that holds some builds with `AU5154` and keeps its runtime checks.
+At `strict` it stops with `AU4035`.
+
+A build keeps an answer the solver gave up on in the cache too, under its
+own key, so a program that stops does not wait for the same time limit on
+every run. `aura verify` asks such a check again.
+
+`--format json` writes one JSON document to standard error, so the warnings
+above appear only in human output. A stopped command writes its open checks
+and `AU5151` as that document.
+
 ## Verifying a Package
 
 With one file, `aura verify` proves the functions of that file. It reads
@@ -477,8 +557,8 @@ proved. `--deny` makes those outcomes fail a package run too:
 | `--deny undecided` | the solver could not decide a check |
 | `--deny all` | any check is not proved |
 
-`aura test --verify` verifies the package in the current directory before
-it runs the tests. A failed check fails the command, and no test runs. See
+`aura test --verify` runs this full package verification, every check of
+every module, before it runs the tests. A failed check fails the command, and no test runs. See
 [Testing](/manual/cli-and-tooling#testing).
 
 ### Functions That Must Verify
@@ -518,7 +598,7 @@ not calls, so they change nothing at run time.
 
 | Option | Meaning |
 | --- | --- |
-| `--solver <path>` | The solver to run. The default is `AURA_SMT_SOLVER` when it is set, else `z3`, else `cvc5`, found on `PATH`. |
+| `--solver <path>` | The solver to run. The default is `AURA_SMT_SOLVER` when it is set, else `z3`, else `cvc5`, found first in the `solver` folder next to the `aura` executable and then on `PATH`. |
 | `--timeout <ms>` | The time limit for each check. The default is 10000. |
 | `--function <name>` | Verify only the functions whose name contains `name`. |
 | `--deny <class>` | Make a package run fail on checks that are `not-modeled`, `undecided`, or `all` of both. See [Verifying a Package](#verifying-a-package). |
