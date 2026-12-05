@@ -7,6 +7,18 @@ in this file.
 
 ## Unreleased
 
+- Standard library functions carry contracts that `aura verify` uses at
+  each call: `random.secure_int` and `secure_bytes`, `numbers` signs,
+  comparisons, `pow` and `factorial`, collection lengths, integer `simd`
+  lanes, and the prelude's `Ord` and integer `From` methods. A library
+  `requires` a call does not prove, and an `Array` or `tensor` bounds or
+  shape rule, leaves the caller runtime-checked rather than failed.
+  `aura verify --std <module|all>` proves a std module against its own
+  contracts. A bad `secure_int` range or negative `secure_bytes` count now
+  traps with `AU4009`, not `AU4003`. See
+  [Library Contracts](docs/manual/library-contracts.md), ADR-0238 and
+  ADR-0239.
+
 - Added `aura bench` for native release benchmarks, with adaptive sampling,
   JSON output, and named baselines with a regression threshold.
 - The HTTP client supports HTTP and HTTPS proxies, opt-in cookie jars,

@@ -1768,6 +1768,8 @@ maintained surface by area and states how it may change.
   indexes, and key lookups cannot fail. It also covers the proof report,
   what the verifier models, and `aura build --remove-proved-checks`.
 - [Spec Mutation Testing](/manual/spec-mutation) finds function body edits that still verify.
+- [Library Contracts](/manual/library-contracts): the contracts of standard
+  library functions, and how to add one.
 - [Functions](/manual/functions): signatures, the bare, `own`, and `mut`
   parameter modes, default and named arguments, `main`, owned returns, and
   call binding.
@@ -4531,7 +4533,7 @@ aura check app.au
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
 | `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
 | `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
-| `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--explain ID] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. See [Verification](/manual/verification). |
+| `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--explain ID] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [--std MODULE] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. `--std` verifies a standard library module. See [Verification](/manual/verification). |
 | `aura verify --mutate [options] [paths...]` | Change one part of a function body at a time and report which edits still verify. See [Spec Mutation Testing](/manual/spec-mutation). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
@@ -10858,8 +10860,10 @@ These inputs are validated before the worker runs:
 **Random numbers.** The random module returns plain values, not a
 `random.Error` enum.
 
-- `AU4003` reports an empty or reversed `next_int`/`secure_int` interval and a
-  negative `secure_bytes` count.
+- `AU4003` reports an empty or reversed `next_int` interval.
+- `AU4009` reports an empty or reversed `secure_int` interval and a negative
+  `secure_bytes` count, since those break the functions'
+  [library contracts](/manual/library-contracts).
 - `AU4005` reports a `secure_bytes` count above the fixed per-request ceiling
   of `2147483647`, before any allocation or entropy request. It also reports a
   secure operating-system entropy failure and an allocation failure.
@@ -21888,6 +21892,146 @@ These forms are unavailable:
 
 Design record: [ADR-0025, newline continuation and delimited layout](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0025-newline-continuation-and-delimited-layout.md).
 
+## Source: docs/manual/library-contracts.md
+
+# Library Contracts
+
+A standard library function can carry a contract like any other function.
+`aura verify` proves the `requires` at each call and assumes the `ensures`
+of the result, so a program learns what a library call returns. This page
+lists the library contracts and shows how to add one.
+
+## What Callers Get
+
+A call into the library uses the callee's contract:
+
+```aura
+import random
+
+def roll() -> int64:
+    ensures 1 <= result and result <= 6
+    return random.secure_int(1, 7)
+
+def main():
+    print(roll())
+```
+
+`random.secure_int` promises `lo <= result and result < hi`, so the
+`ensures` of `roll` is proved.
+
+A `requires` of a library function that a call cannot be shown to meet
+leaves the caller [runtime-checked](/manual/verification#function-statuses),
+not failed. The library checks it when the call runs, as a list checks its
+index. A call the solver shows breaks it, such as `random.secure_int(5, 5)`,
+is reported with a counterexample like any other check. The bounds and
+shape checks of `Array` and `tensor` members count the same way.
+
+## The Contracts Today
+
+| Module | Function | Contract |
+| --- | --- | --- |
+| `random` | `secure_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
+| `random` | `secure_bytes(n)` | `requires n >= 0`; `ensures result.len() == n` |
+| `numbers` | `BigInt.sign`, `Decimal.sign` | `ensures -1 <= result and result <= 1` |
+| `numbers` | `BigInt.compare`, `Decimal.compare` | `ensures -1 <= result and result <= 1` |
+| `numbers` | `BigInt.bit_length` | `ensures result >= 0` |
+| `numbers` | `BigInt.pow`, `Decimal.pow` | `requires exponent >= 0` |
+| `numbers` | `factorial(value)` | `requires value >= 0` |
+| `collections` | `len` of `Deque`, `Heap`, `SortedMap`, `SortedSet` | `ensures result >= 0` |
+| `simd` | `min` and `max` of `I64x2`, `I64x4` | each lane is at most, or at least, both inputs' lanes |
+| `simd` | `abs` of `I64x2`, `I64x4` | every lane is at least 0 |
+| `simd` | `to_list` of every lane type | `len(result)` is the lane count |
+| prelude | `Ord` methods of the numbers and `str` | `ensures result == (self < rhs)`, and the same for `<=`, `>`, `>=` |
+| prelude | `From` between integer types | `ensures result == value as T` |
+
+Other library calls, such as those of `json`, `io`, `regex`, and `time`,
+have no contract yet: the verifier knows nothing about their results.
+
+## Two Kinds of Library Function
+
+- **Aura source.** A module with an Aura part keeps it in
+  `crates/aura-compiler/std/<module>.au`. Its functions carry contracts in
+  the usual way, and `aura verify --std <module>` proves them against
+  their bodies.
+- **Host functions.** A function the runtime provides has a signature but
+  no Aura body. Its contract goes in
+  `crates/aura-compiler/std/contracts/<module>.au`. The verifier trusts it,
+  and every call checks each clause where it enters and leaves the
+  runtime.
+
+## Adding a Contract to Aura Source
+
+1. Write the `requires` and `ensures` lines at the top of the function, as
+   [Contracts](/manual/contracts) describes.
+2. Rebuild the compiler: the library source is part of the binary.
+3. Run `aura verify --std <module> --report`. It exits 1 when a function of
+   the module is failed, and prints that function's open checks.
+4. If the body cannot be proved, because it reads a counter the verifier
+   cannot relate to the data, mark the function
+   `@trusted("why the contract holds")`. Its clauses are then checked on
+   entry and return.
+5. Add a test that a caller relies on the contract. The tests of the
+   verifier live in `crates/aura-compiler/src/verify_library_tests.rs`.
+
+```aura fragment
+    public def len(self) -> int64:
+        """The number of values in the queue."""
+        ensures result >= 0
+        if self.store.len() > 0:
+            return collections.__aura_len(self.store[0])
+        return self.left.len() + self.right.len()
+```
+
+## Adding a Contract to a Host Function
+
+A contract file holds one declaration for each host function it covers.
+A declaration repeats the function's signature exactly, carries
+`@trusted("reason")`, and has only `requires` and `ensures` lines. The
+file imports its own module.
+
+```aura fragment
+# crates/aura-compiler/std/contracts/random.au
+import random
+
+@trusted("the runtime draws from the operating system's secure source")
+def secure_int(lo: int64, hi: int64) -> int64:
+    requires lo < hi
+    ensures lo <= result and result < hi
+```
+
+1. Find the signature in `crates/aura-compiler/src/builtin_modules.rs`, or
+   with `aura doc`. Parameter names and types must match it.
+2. Write the declaration in `std/contracts/<module>.au`. For a new file, add
+   it to `SOURCES` in `crates/aura-compiler/src/host_contracts.rs`.
+3. State only what the runtime guarantees for every input. A wrong
+   `ensures` makes proofs of callers wrong until the run-time check
+   catches it.
+4. Keep clauses to what [the verifier models](/manual/verification#what-it-models):
+   integer arithmetic, comparisons, `len(x)` or `x.len()`, and fields.
+   A call of another function in a clause is modeled only for a `spec def`.
+5. Run `cargo test -p aura-compiler --lib host_contracts`, which checks
+   every contract file, and add a caller test as above.
+
+A host function with a contract is called through a small Aura body that
+checks the clauses, so it costs one extra call. Avoid contracts on host
+functions inside hot loops unless they are cheap to check.
+
+A broken host contract stops the program with `AU4009` and names the
+clause in the contract file, as in
+`` `requires` clause failed: `lo < hi` `` at
+`<std>/contracts/random.au:11:14`.
+
+## Limits
+
+- A clause can call only a `spec def`. A contract cannot say
+  `index < self.len()` through an ordinary method, so the bounds of
+  `Deque.at` and similar members stay run-time checks.
+- `aura verify --std` covers modules with an Aura part. A host-only module
+  has no body to prove.
+
+Design record: [ADR-0238](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0238-library-contracts.md),
+[ADR-0239](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0239-library-requires-status.md).
+
 ## Source: docs/manual/math.md
 
 # Math Module
@@ -27817,7 +27961,8 @@ The secure functions share no generator state. Each call makes its own OS reques
 | `AU3003` | A state-consuming method called through an immutable generator place. |
 | `AU3007` | Direct or transitive use of a clone-producing operation on a value that contains, or may contain, `random.Rng` state. Also an unsafe generic specialization, a concrete clone requirement that cannot be proved, or a trait implementation that strengthens its declared contract. |
 | `AU3008` | `random.Rng` at a task-result or Queue-payload boundary. |
-| `AU4003` | `lo >= hi` in either integer function, or a negative `secure_bytes` count. |
+| `AU4003` | `lo >= hi` in `Rng.next_int`. |
+| `AU4009` | `lo >= hi` in `secure_int`, or a negative `secure_bytes` count: the `requires` of their [library contract](/manual/library-contracts) fails. |
 | `AU4005` | A byte count above the fixed secure-random request ceiling of `2147483647`, a failure to get secure operating-system entropy, or a failure to allocate or fill the requested secure byte list. |
 
 The over-limit `AU4005` comes before any allocation or entropy request. The public return types are plain values, so these runtime conditions are diagnostics, not `Result` or `random.Error` values.
@@ -28203,8 +28348,8 @@ module's source, and the call chain names your function:
 
 ```text
 error[AU4002]: integer value `9223372036854775808` does not fit in `int64`
- --> <std>/simd.au:570:72
-  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 569:5 -> main at 4:1
+ --> <std>/simd.au:593:72
+  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 592:5 -> main at 4:1
 ```
 
 How much faster the lanes are depends on the target CPU:
@@ -32712,9 +32857,9 @@ trusted body, or fails its function.
 | Status | Meaning | At run time |
 | --- | --- | --- |
 | proved | Every check and contract clause of the function is proved. | Proved checks can be removed with `--remove-proved-checks`. |
-| runtime-checked | An implicit check (overflow, division, list index, `dict` key) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). | Those checks stop a run that breaks them. |
+| runtime-checked | An implicit check (overflow, division, list index, `dict` key) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, or an `Array` or `tensor` bounds or shape rule, that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). | Those checks stop a run that breaks them. |
 | trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
-| failed | A written check is not proved: an `ensures`, `requires` at a call, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
+| failed | A written check is not proved: an `ensures`, `requires` at a call of your own code, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
 
 `aura verify --report` prints a table of the statuses before the summary,
 with the proved share of each function's checks, then the proved share of
@@ -33011,6 +33156,7 @@ not calls, so they change nothing at run time.
 | `--timeout <ms>` | The time limit for each check. The default is 10000. |
 | `--function <name>` | Verify only the functions whose name contains `name`. |
 | `--deny <class>` | Make a package run fail on checks that are `not-modeled`, `undecided`, or `all` of both. See [Verifying a Package](#verifying-a-package). |
+| `--std <module\|all>` | Verify a standard library module with an Aura part against its own contracts, in place of paths. It exits 1 when a function of the module is failed. See [Library Contracts](/manual/library-contracts). |
 | `--report` | Print each function's [status](#function-statuses), the ids of the open checks, and the proved share before the summary. |
 | `--explain <id>` | Print what is known of one check: its status, counterexample, the path a failing run takes, and a fix. See [Explaining a Check](#explaining-a-check). |
 | `--cross-check` | Ask a second solver about every check the first one proves. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
@@ -33414,7 +33560,7 @@ relies on it.
 | `sync` values, `Queue` items, atomics, and `mem` reads | Unknown each time they are read, since another task or a device may change them. Inside a held lock, the guarded value keeps what is known about it. |
 | The elements of `Array` `transpose`, `matmul`, `dot`, comparisons, and elementwise functions, and slices along later axes | The result's shape only. A quantifier over `Array` elements in a contract, such as `forall(i in range(n), a[i] >= 0)`, is checked at run time only: state each element, or use a `list`. |
 | `tensor` values, and tensor operations such as `permute`, `slice`, `cat`, `where`, and `softmax` | The numbers are not modeled. Shapes are: `matmul`, elementwise operators with broadcasting, `reshape`, `transpose`, reductions along an axis, and `item` check their shape rules and give the result's shape. Device and dtype mismatches stay runtime failures. |
-| Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result. |
+| Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result, unless the function has a [library contract](/manual/library-contracts). Calls of `random.secure_int`, `random.secure_bytes`, and functions of `numbers`, `collections`, `simd`, and the prelude get their `ensures`. |
 | Recursive spec functions | Unfolded eight levels deep. A check that needs more is reported as `AU5104`. |
 
 A `requires` clause that no input can meet, such as
@@ -47106,8 +47252,8 @@ def main():
 $ aura run src/main.au
 45
 error[AU4002]: integer value `9223372036854775808` does not fit in `int64`
- --> <std>/simd.au:570:30
-  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 569:5 -> total at 3:1 -> main at 12:1
+ --> <std>/simd.au:593:30
+  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 592:5 -> total at 3:1 -> main at 12:1
 ```
 
 The second call puts the largest `int64` in lane 0 and then adds 1 to that

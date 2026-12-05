@@ -86,8 +86,12 @@ pub(super) fn prune_unreachable_functions(module: &MirModule) -> MirModule {
 fn is_builtin_wrapper(function: &MirFunction) -> bool {
     // A `Display` wrapper is a root: the renderer reaches it by its name's
     // prefix, not through a call.
+    // A host function with a contract (ADR-0238) keeps a body that checks
+    // it, but like any wrapper it is only generated when something calls it.
     crate::mir::display_wrapper_type_name(&function.name).is_none()
-        && crate::mir::is_builtin_wrapper(function)
+        && (crate::mir::is_builtin_wrapper(function)
+            || (crate::builtin_modules::is_builtin_root_module(&function.module_name)
+                && crate::host_contracts::has_contract(&function.name)))
 }
 
 /// The callee name of each named runtime op in `function`, such as

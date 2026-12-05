@@ -4081,6 +4081,9 @@ fn assertion_failures(module: &MirModule) -> Vec<(&MirFunction, &BasicBlock)> {
     module
         .functions
         .iter()
+        // A host function with a library contract checks it in its wrapper
+        // (ADR-0238); only the program's own checks count here.
+        .filter(|function| !crate::host_contracts::has_contract(&function.name))
         .flat_map(|function| {
             function.blocks.iter().filter_map(move |block| {
                 matches!(block.terminator, Terminator::AssertFail { .. })
@@ -11062,6 +11065,8 @@ fn mir_functions_preserve_defining_paths_with_source_only_fallback_remaining_abs
         source_only
             .functions
             .iter()
+            // A contracted host wrapper names its contract file (ADR-0238).
+            .filter(|function| !crate::host_contracts::has_contract(&function.name))
             .all(|function| function.source_path.is_none()),
         "source-only lowering should leave frame paths for the runtime caller to supply"
     );

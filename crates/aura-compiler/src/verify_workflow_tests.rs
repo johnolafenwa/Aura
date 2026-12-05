@@ -55,6 +55,7 @@ fn report_of(statuses: &[Status]) -> Report {
                 status: status.clone(),
                 fix: Fix::None,
                 id: String::new(),
+                library: false,
             })
             .collect(),
         ..Report::default()

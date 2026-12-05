@@ -79,155 +79,199 @@ impl[T, E] ResultMethods[T, E] for Result[T, E]:
 
 impl Ord[int8] for int8:
     def lt(self, rhs: int8) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: int8) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: int8) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: int8) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[int16] for int16:
     def lt(self, rhs: int16) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: int16) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: int16) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: int16) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[int32] for int32:
     def lt(self, rhs: int32) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: int32) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: int32) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: int32) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[int64] for int64:
     def lt(self, rhs: int64) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: int64) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: int64) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: int64) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[uint8] for uint8:
     def lt(self, rhs: uint8) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: uint8) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: uint8) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: uint8) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[uint16] for uint16:
     def lt(self, rhs: uint16) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: uint16) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: uint16) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: uint16) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[uint32] for uint32:
     def lt(self, rhs: uint32) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: uint32) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: uint32) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: uint32) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[uint64] for uint64:
     def lt(self, rhs: uint64) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: uint64) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: uint64) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: uint64) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[float32] for float32:
     def lt(self, rhs: float32) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: float32) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: float32) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: float32) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[float64] for float64:
     def lt(self, rhs: float64) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: float64) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: float64) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: float64) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
 impl Ord[str] for str:
     def lt(self, rhs: str) -> bool:
+        ensures result == (self < rhs)
         return self < rhs
 
     def le(self, rhs: str) -> bool:
+        ensures result == (self <= rhs)
         return self <= rhs
 
     def gt(self, rhs: str) -> bool:
+        ensures result == (self > rhs)
         return self > rhs
 
     def ge(self, rhs: str) -> bool:
+        ensures result == (self >= rhs)
         return self >= rhs
 
 
@@ -288,91 +332,109 @@ impl Add[str, str] for str:
 
 impl From[int8] for int16:
     def from(value: own int8) -> int16:
+        ensures result == value as int16
         return value as int16
 
 
 impl From[int8] for int32:
     def from(value: own int8) -> int32:
+        ensures result == value as int32
         return value as int32
 
 
 impl From[int8] for int64:
     def from(value: own int8) -> int64:
+        ensures result == value as int64
         return value as int64
 
 
 impl From[int16] for int32:
     def from(value: own int16) -> int32:
+        ensures result == value as int32
         return value as int32
 
 
 impl From[int16] for int64:
     def from(value: own int16) -> int64:
+        ensures result == value as int64
         return value as int64
 
 
 impl From[int32] for int64:
     def from(value: own int32) -> int64:
+        ensures result == value as int64
         return value as int64
 
 
 impl From[uint8] for uint16:
     def from(value: own uint8) -> uint16:
+        ensures result == value as uint16
         return value as uint16
 
 
 impl From[uint8] for uint32:
     def from(value: own uint8) -> uint32:
+        ensures result == value as uint32
         return value as uint32
 
 
 impl From[uint8] for uint64:
     def from(value: own uint8) -> uint64:
+        ensures result == value as uint64
         return value as uint64
 
 
 impl From[uint16] for uint32:
     def from(value: own uint16) -> uint32:
+        ensures result == value as uint32
         return value as uint32
 
 
 impl From[uint16] for uint64:
     def from(value: own uint16) -> uint64:
+        ensures result == value as uint64
         return value as uint64
 
 
 impl From[uint32] for uint64:
     def from(value: own uint32) -> uint64:
+        ensures result == value as uint64
         return value as uint64
 
 
 impl From[uint8] for int16:
     def from(value: own uint8) -> int16:
+        ensures result == value as int16
         return value as int16
 
 
 impl From[uint8] for int32:
     def from(value: own uint8) -> int32:
+        ensures result == value as int32
         return value as int32
 
 
 impl From[uint8] for int64:
     def from(value: own uint8) -> int64:
+        ensures result == value as int64
         return value as int64
 
 
 impl From[uint16] for int32:
     def from(value: own uint16) -> int32:
+        ensures result == value as int32
         return value as int32
 
 
 impl From[uint16] for int64:
     def from(value: own uint16) -> int64:
+        ensures result == value as int64
         return value as int64
 
 
 impl From[uint32] for int64:
     def from(value: own uint32) -> int64:
+        ensures result == value as int64
         return value as int64
 
 
