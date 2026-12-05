@@ -640,6 +640,11 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `fs.File.write_bytes` | `write_bytes(bytes: list[uint8]) -> Result[None, io.Error]` | Writes all of the bytes. |
 | `fs.File.flush` | `flush() -> Result[None, io.Error]` | Flushes pending writes. |
 | `fs.File.sync` | `sync() -> Result[None, io.Error]` | Flushes pending writes and waits until they reach storage (`fsync`). |
+| `fs.File.seek` | `seek(offset: int64) -> Result[int64, io.Error]` | Moves to `offset` bytes from the start; returns the new position. |
+| `fs.File.seek_relative` | `seek_relative(offset: int64) -> Result[int64, io.Error]` | Moves by `offset` bytes from the current position; returns the new position. |
+| `fs.File.seek_from_end` | `seek_from_end(offset: int64) -> Result[int64, io.Error]` | Moves to `offset` bytes from the end; returns the new position. |
+| `fs.File.tell` | `tell() -> Result[int64, io.Error]` | The current position, in bytes from the start. |
+| `fs.File.truncate` | `truncate(size: int64) -> Result[None, io.Error]` | Sets the file length to `size` bytes; the position does not move. |
 | `fs.File.close` | `close() -> None` | Closes the handle. |
 | `fs.truncate` | `truncate(path: str, size: int64) -> Result[None, io.Error]` | Resizes an existing file to `size` bytes. |
 | `fs.metadata` | `metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata, following symlinks. |

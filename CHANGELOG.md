@@ -19,6 +19,14 @@ in this file.
   stream records, with optional header-based dictionaries and typed errors.
 - Added YAML documents and streams, XML pull readers and trees, and typed
   TOML values to the standard library.
+- `fs.File` gains `seek`, `seek_relative`, `seek_from_end`, `tell` and
+  `truncate`. Positions count what the program has read and written: buffered
+  writes land before a move, and bytes read ahead for `read_line` do not
+  count. See [Filesystem](docs/manual/filesystem.md).
+- An `fs.Mmap`, `fs.MmapMut` or `fs.Watcher` the program drops without
+  calling `close()` is now unmapped or stopped when its last owner goes out
+  of scope. Programs that import `fs` without building these handles carry
+  no drop-hook code for them.
 - `aura build --lib -o <file>` builds a program as a C library: a shared
   library (`.so`, `.dylib`, `.dll`) or a static one (`.a`, `.lib`), with a
   generated C header. Its `export "C"` functions may take and return `str`

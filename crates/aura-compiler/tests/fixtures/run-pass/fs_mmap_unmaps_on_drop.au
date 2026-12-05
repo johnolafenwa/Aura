@@ -1,0 +1,44 @@
+# An `fs.Mmap` the program never closes is unmapped when its owner goes
+# away. Linux lists live mappings in /proc/self/maps; elsewhere the check
+# reads as passing.
+import fs
+import io
+
+
+def mapped(path: str) -> bool:
+    match fs.read_to_string("/proc/self/maps"):
+        case Result.Ok(maps):
+            return maps.contains(path)
+        case Result.Err(_):
+            return true
+
+
+def unmapped(path: str) -> bool:
+    match fs.read_to_string("/proc/self/maps"):
+        case Result.Ok(maps):
+            return not maps.contains(path)
+        case Result.Err(_):
+            return true
+
+
+def peek(path: str) -> Result[uint8, io.Error]:
+    view = try fs.mmap_read(path.clone())
+    print(mapped(path))
+    return Result.Ok(view.get(0))
+
+
+def main() -> int32:
+    path = "/tmp/aura-mmap-unmaps-on-drop.bin"
+    match fs.write_bytes(path.clone(), [7, 8, 9]):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)
+    match peek(path.clone()):
+        case Result.Ok(byte):
+            print(byte)
+        case Result.Err(error):
+            print(error)
+    print(unmapped(path.clone()))
+    _ = fs.remove_file(path)
+    return 0

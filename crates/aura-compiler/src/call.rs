@@ -451,6 +451,10 @@ const FILE_WRITE_BYTES_PARAMS: [BuiltinParam; 1] =
     [builtin_param!(required, "bytes", ReceiverKind::Borrow)];
 const MAX_BYTES_PARAMS: [BuiltinParam; 1] =
     [builtin_param!(required, "max_bytes", ReceiverKind::Borrow)];
+const FILE_SEEK_PARAMS: [BuiltinParam; 1] =
+    [builtin_param!(required, "offset", ReceiverKind::Borrow)];
+const FILE_TRUNCATE_PARAMS: [BuiltinParam; 1] =
+    [builtin_param!(required, "size", ReceiverKind::Borrow)];
 const MAX_LINES_PARAMS: [BuiltinParam; 1] =
     [builtin_param!(required, "max_lines", ReceiverKind::Borrow)];
 const VALUE_TIMEOUT_PARAMS: [BuiltinParam; 2] = [
@@ -1392,6 +1396,11 @@ pub enum BuiltinMember {
     FileWriteBytes,
     FileFlush,
     FileSync,
+    FileSeek,
+    FileSeekRelative,
+    FileSeekFromEnd,
+    FileTell,
+    FileTruncate,
     FileClose,
     TcpListenerAccept,
     TcpListenerLocalAddr,
@@ -1786,6 +1795,11 @@ impl BuiltinMember {
             ("fs.File", "write_all") => Some(Self::FileWriteAll),
             ("fs.File", "write_bytes") => Some(Self::FileWriteBytes),
             ("fs.File", "flush") => Some(Self::FileFlush),
+            ("fs.File", "seek") => Some(Self::FileSeek),
+            ("fs.File", "seek_relative") => Some(Self::FileSeekRelative),
+            ("fs.File", "seek_from_end") => Some(Self::FileSeekFromEnd),
+            ("fs.File", "tell") => Some(Self::FileTell),
+            ("fs.File", "truncate") => Some(Self::FileTruncate),
             ("fs.File", "sync") => Some(Self::FileSync),
             ("fs.File", "close") => Some(Self::FileClose),
             ("net.TcpListener", "accept") => Some(Self::TcpListenerAccept),
@@ -2043,6 +2057,11 @@ impl BuiltinMember {
             Self::FileWriteAll => "write_all",
             Self::FileWriteBytes => "write_bytes",
             Self::FileFlush => "flush",
+            Self::FileSeek => "seek",
+            Self::FileSeekRelative => "seek_relative",
+            Self::FileSeekFromEnd => "seek_from_end",
+            Self::FileTell => "tell",
+            Self::FileTruncate => "truncate",
             Self::FileSync => "sync",
             Self::FileClose => "close",
             Self::TcpListenerAccept => "accept",
@@ -2328,6 +2347,11 @@ impl BuiltinMember {
             Self::FileWriteAll => "write_all(text: str) -> Result[None, io.Error]",
             Self::FileWriteBytes => "write_bytes(bytes: list[uint8]) -> Result[None, io.Error]",
             Self::FileFlush => "flush() -> Result[None, io.Error]",
+            Self::FileSeek => "seek(offset: int64) -> Result[int64, io.Error]",
+            Self::FileSeekRelative => "seek_relative(offset: int64) -> Result[int64, io.Error]",
+            Self::FileSeekFromEnd => "seek_from_end(offset: int64) -> Result[int64, io.Error]",
+            Self::FileTell => "tell() -> Result[int64, io.Error]",
+            Self::FileTruncate => "truncate(size: int64) -> Result[None, io.Error]",
             Self::FileSync => "sync() -> Result[None, io.Error]",
             Self::FileClose => "close() -> None",
             Self::TcpListenerAccept => "accept(timeout: Duration = ...) -> Result[net.TcpStream, io.Error]",
@@ -2819,6 +2843,11 @@ impl BuiltinMember {
             Self::FileWriteAll => "Writes all of `text` to the file, returning an `io.Error` on failure.",
             Self::FileWriteBytes => "Writes all of `bytes` to the file, returning an `io.Error` on failure.",
             Self::FileFlush => "Flushes pending file writes to the operating system.",
+            Self::FileSeek => "Moves the file position to `offset` bytes from the start of the file and returns the new position.",
+            Self::FileSeekRelative => "Moves the file position by `offset` bytes from the current position and returns the new position.",
+            Self::FileSeekFromEnd => "Moves the file position to `offset` bytes from the end of the file (usually zero or negative) and returns the new position.",
+            Self::FileTell => "Returns the current file position in bytes from the start of the file.",
+            Self::FileTruncate => "Sets the file length to `size` bytes, cutting it short or extending it with zero bytes; the file position does not move.",
             Self::FileSync => "Flushes pending writes and waits until the file's data and metadata reach storage (fsync).",
             Self::FileClose => "Closes the file handle so the resource can no longer be used.",
             Self::TcpListenerAccept => "Accepts the next incoming TCP connection, optionally timing out.",
@@ -3001,6 +3030,7 @@ impl BuiltinMember {
             | Self::FileReadLine
             | Self::FileFlush
             | Self::FileSync
+            | Self::FileTell
             | Self::FileClose
             | Self::TcpListenerLocalAddr
             | Self::TcpListenerClose
@@ -3253,6 +3283,12 @@ impl BuiltinMember {
             Self::FileReadChunk => {
                 BuiltinCallShape::fixed(&MAX_BYTES_PARAMS, CallConvention::PositionalOrNamed)
             }
+            Self::FileSeek | Self::FileSeekRelative | Self::FileSeekFromEnd => {
+                BuiltinCallShape::fixed(&FILE_SEEK_PARAMS, CallConvention::PositionalOrNamed)
+            }
+            Self::FileTruncate => {
+                BuiltinCallShape::fixed(&FILE_TRUNCATE_PARAMS, CallConvention::PositionalOrNamed)
+            }
             Self::FileReadLines => {
                 BuiltinCallShape::fixed(&MAX_LINES_PARAMS, CallConvention::PositionalOrNamed)
             }
@@ -3404,6 +3440,10 @@ impl BuiltinMember {
                 | Self::FileWriteBytes
                 | Self::FileFlush
                 | Self::FileSync
+                | Self::FileSeek
+                | Self::FileSeekRelative
+                | Self::FileSeekFromEnd
+                | Self::FileTruncate
                 | Self::FileClose
                 | Self::TcpListenerClose
                 | Self::TcpStreamWriteAll
