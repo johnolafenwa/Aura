@@ -7970,6 +7970,7 @@ fn function_decl(name: &str) -> FunctionDecl {
         contracts: Vec::new(),
         spec: false,
         lemma: false,
+        allowed_lints: Vec::new(),
         export: None,
     }
 }

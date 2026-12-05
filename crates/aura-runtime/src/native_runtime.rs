@@ -4810,6 +4810,14 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
         params: &[borrowed("values"), borrowed("planes")],
     },
     DynamicHostAbi {
+        name: "image::__aura_decode_gif_frames",
+        params: &[
+            borrowed("data"),
+            borrowed("max_pixels"),
+            borrowed("max_frames"),
+        ],
+    },
+    DynamicHostAbi {
         name: "regex::__aura_is_match",
         params: &[borrowed("pattern"), borrowed("text")],
     },
@@ -22096,6 +22104,7 @@ host_builtin_entries! {
     borrowed "image::__aura_flip" => aura_host_image_flip(|args| direct_image("image::__aura_flip", args));
     borrowed "image::__aura_to_array" => aura_host_image_to_array(|args| direct_image("image::__aura_to_array", args));
     borrowed "image::__aura_from_array" => aura_host_image_from_array(|args| direct_image("image::__aura_from_array", args));
+    borrowed "image::__aura_decode_gif_frames" => aura_host_image_decode_gif_frames(|args| direct_image("image::__aura_decode_gif_frames", args));
     owned "numbers::__aura_big_add_words" => aura_host_numbers_big_add_words(crate::numbers_host::host_big_add_words);
     owned "numbers::__aura_small_pow_mod" => aura_host_numbers_small_pow_mod(crate::numbers_host::host_small_pow_mod);
     owned "numbers::__aura_big_binary" => aura_host_numbers_big_binary(crate::numbers_host::host_big_binary);
@@ -22237,6 +22246,100 @@ host_builtin_entries! {
     borrowed "iter::__aura_generator_resume" => aura_host_iter_generator_resume(|args| direct_generator_handle("iter::__aura_generator_resume", args));
     borrowed "iter::__aura_generator_take" => aura_host_iter_generator_take(|args| direct_generator_handle("iter::__aura_generator_take", args));
     borrowed "iter::__aura_generator_close" => aura_host_iter_generator_close(|args| direct_generator_handle("iter::__aura_generator_close", args));
+    owned "tz::__aura_lookup" => aura_host_tz_lookup(crate::tz_host::host_tz_lookup);
+    owned "tz::__aura_local" => aura_host_tz_local(crate::tz_host::host_tz_local);
+    owned "tz::__aura_name" => aura_host_tz_name(crate::tz_host::host_tz_name);
+    owned "tz::__aura_available" => aura_host_tz_available(crate::tz_host::host_tz_available);
+    owned "tz::__aura_offset_info" => aura_host_tz_offset_info(crate::tz_host::host_tz_offset_info);
+    owned "tz::__aura_resolve" => aura_host_tz_resolve(crate::tz_host::host_tz_resolve);
+    owned "tz::__aura_format" => aura_host_tz_format(crate::tz_host::host_tz_format);
+    owned "tz::__aura_iso_string" => aura_host_tz_iso_string(crate::tz_host::host_tz_iso_string);
+    owned "tz::__aura_parse" => aura_host_tz_parse(crate::tz_host::host_tz_parse);
+    owned "fs::__aura_truncate" => aura_host_fs_truncate(crate::fs_host::host_fs_truncate);
+    owned "fs::__aura_metadata" => aura_host_fs_metadata(crate::fs_host::host_fs_metadata);
+    owned "fs::__aura_permissions" => aura_host_fs_permissions(crate::fs_host::host_fs_permissions);
+    owned "fs::__aura_set_permissions" => aura_host_fs_set_permissions(crate::fs_host::host_fs_set_permissions);
+    owned "fs::__aura_create_dir_all" => aura_host_fs_create_dir_all(crate::fs_host::host_fs_create_dir_all);
+    owned "fs::__aura_remove_dir" => aura_host_fs_remove_dir(crate::fs_host::host_fs_remove_dir);
+    owned "fs::__aura_remove_dir_all" => aura_host_fs_remove_dir_all(crate::fs_host::host_fs_remove_dir_all);
+    owned "fs::__aura_copy_file" => aura_host_fs_copy_file(crate::fs_host::host_fs_copy_file);
+    owned "fs::__aura_copy_dir" => aura_host_fs_copy_dir(crate::fs_host::host_fs_copy_dir);
+    owned "fs::__aura_walk" => aura_host_fs_walk(crate::fs_host::host_fs_walk);
+    owned "fs::__aura_mmap_open" => aura_host_fs_mmap_open(crate::fs_host::host_fs_mmap_open);
+    owned "fs::__aura_mmap_len" => aura_host_fs_mmap_len(crate::fs_host::host_fs_mmap_len);
+    owned "fs::__aura_mmap_get" => aura_host_fs_mmap_get(crate::fs_host::host_fs_mmap_get);
+    owned "fs::__aura_mmap_read_slice" => aura_host_fs_mmap_read_slice(crate::fs_host::host_fs_mmap_read_slice);
+    owned "fs::__aura_mmap_to_bytes" => aura_host_fs_mmap_to_bytes(crate::fs_host::host_fs_mmap_to_bytes);
+    owned "fs::__aura_mmap_set" => aura_host_fs_mmap_set(crate::fs_host::host_fs_mmap_set);
+    owned "fs::__aura_mmap_write_slice" => aura_host_fs_mmap_write_slice(crate::fs_host::host_fs_mmap_write_slice);
+    owned "fs::__aura_mmap_flush" => aura_host_fs_mmap_flush(crate::fs_host::host_fs_mmap_flush);
+    owned "fs::__aura_mmap_close" => aura_host_fs_mmap_close(crate::fs_host::host_fs_mmap_close);
+    owned "fs::__aura_watch" => aura_host_fs_watch(crate::fs_host::host_fs_watch);
+    owned "fs::__aura_watcher_next" => aura_host_fs_watcher_next(crate::fs_host::host_fs_watcher_next);
+    owned "fs::__aura_watcher_try_next" => aura_host_fs_watcher_try_next(crate::fs_host::host_fs_watcher_try_next);
+    owned "fs::__aura_watcher_close" => aura_host_fs_watcher_close(crate::fs_host::host_fs_watcher_close);
+    owned "sqlite::__aura_version" => aura_host_sqlite_version(crate::sqlite_host::host_sqlite_version);
+    owned "sqlite::__aura_open" => aura_host_sqlite_open(crate::sqlite_host::host_sqlite_open);
+    owned "sqlite::__aura_close" => aura_host_sqlite_close(crate::sqlite_host::host_sqlite_close);
+    owned "sqlite::__aura_is_closed" => aura_host_sqlite_is_closed(crate::sqlite_host::host_sqlite_is_closed);
+    owned "sqlite::__aura_busy_timeout" => aura_host_sqlite_busy_timeout(crate::sqlite_host::host_sqlite_busy_timeout);
+    owned "sqlite::__aura_last_insert_rowid" => aura_host_sqlite_last_insert_rowid(crate::sqlite_host::host_sqlite_last_insert_rowid);
+    owned "sqlite::__aura_changes" => aura_host_sqlite_changes(crate::sqlite_host::host_sqlite_changes);
+    owned "sqlite::__aura_in_transaction" => aura_host_sqlite_in_transaction(crate::sqlite_host::host_sqlite_in_transaction);
+    owned "sqlite::__aura_execute" => aura_host_sqlite_execute(crate::sqlite_host::host_sqlite_execute);
+    owned "sqlite::__aura_execute_named" => aura_host_sqlite_execute_named(crate::sqlite_host::host_sqlite_execute_named);
+    owned "sqlite::__aura_execute_batch" => aura_host_sqlite_execute_batch(crate::sqlite_host::host_sqlite_execute_batch);
+    owned "sqlite::__aura_prepare" => aura_host_sqlite_prepare(crate::sqlite_host::host_sqlite_prepare);
+    owned "sqlite::__aura_stmt_close" => aura_host_sqlite_stmt_close(crate::sqlite_host::host_sqlite_stmt_close);
+    owned "sqlite::__aura_stmt_column_count" => aura_host_sqlite_stmt_column_count(crate::sqlite_host::host_sqlite_stmt_column_count);
+    owned "sqlite::__aura_stmt_column_names" => aura_host_sqlite_stmt_column_names(crate::sqlite_host::host_sqlite_stmt_column_names);
+    owned "sqlite::__aura_stmt_parameter_count" => aura_host_sqlite_stmt_parameter_count(crate::sqlite_host::host_sqlite_stmt_parameter_count);
+    owned "sqlite::__aura_stmt_bind" => aura_host_sqlite_stmt_bind(crate::sqlite_host::host_sqlite_stmt_bind);
+    owned "sqlite::__aura_stmt_bind_named" => aura_host_sqlite_stmt_bind_named(crate::sqlite_host::host_sqlite_stmt_bind_named);
+    owned "sqlite::__aura_stmt_reset" => aura_host_sqlite_stmt_reset(crate::sqlite_host::host_sqlite_stmt_reset);
+    owned "sqlite::__aura_stmt_step" => aura_host_sqlite_stmt_step(crate::sqlite_host::host_sqlite_stmt_step);
+    owned "sqlite::__aura_stmt_execute" => aura_host_sqlite_stmt_execute(crate::sqlite_host::host_sqlite_stmt_execute);
+    owned "sqlite::__aura_stmt_execute_named" => aura_host_sqlite_stmt_execute_named(crate::sqlite_host::host_sqlite_stmt_execute_named);
+    owned "sqlite::__aura_stmt_query" => aura_host_sqlite_stmt_query(crate::sqlite_host::host_sqlite_stmt_query);
+    owned "sqlite::__aura_stmt_query_named" => aura_host_sqlite_stmt_query_named(crate::sqlite_host::host_sqlite_stmt_query_named);
+    owned "sqlite::__aura_tx_begin" => aura_host_sqlite_tx_begin(crate::sqlite_host::host_sqlite_tx_begin);
+    owned "sqlite::__aura_tx_commit" => aura_host_sqlite_tx_commit(crate::sqlite_host::host_sqlite_tx_commit);
+    owned "sqlite::__aura_tx_rollback" => aura_host_sqlite_tx_rollback(crate::sqlite_host::host_sqlite_tx_rollback);
+    owned "sqlite::__aura_tx_finish_drop" => aura_host_sqlite_tx_finish_drop(crate::sqlite_host::host_sqlite_tx_finish_drop);
+    owned "sqlite::__aura_tx_is_active" => aura_host_sqlite_tx_is_active(crate::sqlite_host::host_sqlite_tx_is_active);
+    owned "zip::__aura_open" => aura_host_zip_open(crate::archive_host::host_zip_open);
+    owned "zip::__aura_open_bytes" => aura_host_zip_open_bytes(crate::archive_host::host_zip_open_bytes);
+    owned "zip::__aura_entries" => aura_host_zip_entries(crate::archive_host::host_zip_entries);
+    owned "zip::__aura_read_entry" => aura_host_zip_read_entry(crate::archive_host::host_zip_read_entry);
+    owned "zip::__aura_read_entry_string" => aura_host_zip_read_entry_string(crate::archive_host::host_zip_read_entry_string);
+    owned "zip::__aura_open_entry" => aura_host_zip_open_entry(crate::archive_host::host_zip_open_entry);
+    owned "zip::__aura_entry_read_chunk" => aura_host_zip_entry_read_chunk(crate::archive_host::host_zip_entry_read_chunk);
+    owned "zip::__aura_entry_read_all" => aura_host_zip_entry_read_all(crate::archive_host::host_zip_entry_read_all);
+    owned "zip::__aura_entry_close" => aura_host_zip_entry_close(crate::archive_host::host_zip_entry_close);
+    owned "zip::__aura_extract_all" => aura_host_zip_extract_all(crate::archive_host::host_zip_extract_all);
+    owned "zip::__aura_close_reader" => aura_host_zip_close_reader(crate::archive_host::host_zip_close_reader);
+    owned "zip::__aura_create" => aura_host_zip_create(crate::archive_host::host_zip_create);
+    owned "zip::__aura_writer_add_bytes" => aura_host_zip_writer_add_bytes(crate::archive_host::host_zip_writer_add_bytes);
+    owned "zip::__aura_writer_add_file" => aura_host_zip_writer_add_file(crate::archive_host::host_zip_writer_add_file);
+    owned "zip::__aura_writer_add_dir" => aura_host_zip_writer_add_dir(crate::archive_host::host_zip_writer_add_dir);
+    owned "zip::__aura_writer_finish" => aura_host_zip_writer_finish(crate::archive_host::host_zip_writer_finish);
+    owned "zip::__aura_writer_close" => aura_host_zip_writer_close(crate::archive_host::host_zip_writer_close);
+    owned "tar::__aura_open" => aura_host_tar_open(crate::archive_host::host_tar_open);
+    owned "tar::__aura_open_bytes" => aura_host_tar_open_bytes(crate::archive_host::host_tar_open_bytes);
+    owned "tar::__aura_next_entry" => aura_host_tar_next_entry(crate::archive_host::host_tar_next_entry);
+    owned "tar::__aura_entries" => aura_host_tar_entries(crate::archive_host::host_tar_entries);
+    owned "tar::__aura_entry_read_chunk" => aura_host_tar_entry_read_chunk(crate::archive_host::host_tar_entry_read_chunk);
+    owned "tar::__aura_entry_read_all" => aura_host_tar_entry_read_all(crate::archive_host::host_tar_entry_read_all);
+    owned "tar::__aura_entry_read_string" => aura_host_tar_entry_read_string(crate::archive_host::host_tar_entry_read_string);
+    owned "tar::__aura_entry_close" => aura_host_tar_entry_close(crate::archive_host::host_tar_entry_close);
+    owned "tar::__aura_extract_all" => aura_host_tar_extract_all(crate::archive_host::host_tar_extract_all);
+    owned "tar::__aura_close_reader" => aura_host_tar_close_reader(crate::archive_host::host_tar_close_reader);
+    owned "tar::__aura_create" => aura_host_tar_create(crate::archive_host::host_tar_create);
+    owned "tar::__aura_writer_add_bytes" => aura_host_tar_writer_add_bytes(crate::archive_host::host_tar_writer_add_bytes);
+    owned "tar::__aura_writer_add_file" => aura_host_tar_writer_add_file(crate::archive_host::host_tar_writer_add_file);
+    owned "tar::__aura_writer_add_dir" => aura_host_tar_writer_add_dir(crate::archive_host::host_tar_writer_add_dir);
+    owned "tar::__aura_writer_finish" => aura_host_tar_writer_finish(crate::archive_host::host_tar_writer_finish);
+    owned "tar::__aura_writer_close" => aura_host_tar_writer_close(crate::archive_host::host_tar_writer_close);
 
     owned "yaml::load" => aura_host_yaml_load(crate::format_imports::yaml_load);
     owned "yaml::load_all" => aura_host_yaml_load_all(crate::format_imports::yaml_load_all);
@@ -24514,9 +24617,10 @@ pub extern "C-unwind" fn aura_direct_fs_read_dir(path: *mut OpaqueValue) -> *mut
             Value::String(path) => match run_blocking_io(
                 move || {
                     let mut names = std::fs::read_dir(path)?
-                        .filter_map(|entry| entry.ok())
-                        .map(|entry| entry.file_name().to_string_lossy().to_string())
-                        .collect::<Vec<_>>();
+                        .map(|entry| {
+                            entry.map(|entry| entry.file_name().to_string_lossy().to_string())
+                        })
+                        .collect::<std::io::Result<Vec<_>>>()?;
                     names.sort();
                     Ok(names)
                 },

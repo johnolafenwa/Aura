@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{FunctionReport, FunctionStatus, Report};
+use super::{FunctionReport, FunctionStatus, Report, SpecLints};
 use crate::diag::{Diagnostic, Result, Span};
 
 /// How much a build proves before it runs or writes a program.
@@ -40,6 +40,22 @@ impl Level {
     /// others cannot stop it, so they are not solved.
     pub fn written_only(self) -> bool {
         self == Self::Contracts
+    }
+
+    /// How the spec lints (ADR-0231) report in a build at this level. At
+    /// `contracts` they are left to `aura verify`, so a run does not print
+    /// warnings on every start; at `strict` each one stops the build.
+    pub fn spec_lints(self) -> SpecLints {
+        match self {
+            Self::Off | Self::Contracts => SpecLints::Off,
+            Self::Strict => SpecLints::Error,
+        }
+    }
+
+    /// Whether `report` stops a build at this level: a function fails it,
+    /// or a spec lint is an error.
+    pub fn stops_report(self, report: &Report) -> bool {
+        !self.stopping(report).is_empty() || report.lint_errors() > 0
     }
 
     /// Whether `function` stops a build at this level.
@@ -143,7 +159,18 @@ fn level_error(path: &Path, message: &str) -> Diagnostic {
 /// The diagnostic that stops a build: each function that fails `level`,
 /// with the checks that are not proved. `report` holds each check's own
 /// diagnostic.
-pub fn stopped(level: Level, functions: &[&FunctionReport]) -> Diagnostic {
+pub fn stopped(level: Level, functions: &[&FunctionReport], lints: usize) -> Diagnostic {
+    if functions.is_empty() {
+        let noun = if lints == 1 { "lint" } else { "lints" };
+        return Diagnostic::coded(
+            "AU5151",
+            format!(
+                "verification stopped the build: {lints} spec {noun} at level `{}`",
+                level.name()
+            ),
+        )
+        .with_note("each lint has its own diagnostic; fix the contract, or allow the lint with `@allow(\"...\")`");
+    }
     let span = functions
         .first()
         .map_or(Span::new(1, 1), |function| function.span);

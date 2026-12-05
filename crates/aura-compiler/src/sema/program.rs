@@ -337,6 +337,7 @@ fn callable_contract_decl(alias: &crate::ast::TypeAliasDecl) -> Result<FunctionD
         contracts: alias.contracts.clone(),
         spec: false,
         lemma: false,
+        allowed_lints: Vec::new(),
         export: None,
     })
 }
@@ -1792,6 +1793,7 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
                     contracts: extern_decl.contracts.clone(),
                     spec: false,
                     lemma: false,
+                    allowed_lints: Vec::new(),
                     export: None,
                 }),
                 signature: FunctionSignature {

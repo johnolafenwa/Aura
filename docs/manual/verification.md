@@ -291,6 +291,8 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5152` | A build found no solver; only the built-in proof engine proved checks. |
 | `AU5153` | Verification was skipped by `--no-verify` or `[verify] level = "off"`. |
 | `AU5154` | A program with inline assembly was built without verification. |
+| `AU5170` to `AU5173` | A spec lint: the contract says too little. See [Spec Lints](#spec-lints). |
+| `AU5174` | An example contradicts the contract. See [Examples](#examples). |
 
 A failure is reported only when the program can reach it. In this function
 the verifier does not model `split`, so it cannot tell that the result has
@@ -479,12 +481,15 @@ level = "contracts"
 | Level | The command stops when |
 | --- | --- |
 | `contracts` | a function is failed: a written check is not proved. Written checks are `assert`, `requires` at a call, `ensures`, loop `invariant`, `decreases` and class invariants. This is the default, also for a file outside a package. |
-| `strict` | a function is failed or runtime-checked: every check must be proved, including overflow, division, index and key checks. |
+| `strict` | a function is failed or runtime-checked: every check must be proved, including overflow, division, index and key checks. A [spec lint](#spec-lints) is an error too. |
 | `off` | never. Each command prints `AU5153` to say verification was skipped. |
 
 At `contracts` only the written checks are solved, so a function without
 any sends no query to the solver. See [Function Statuses](#function-statuses)
 for what makes a function failed or runtime-checked.
+
+Spec lints do not run at `contracts`. At `strict` the build runs the lints
+that need no solver; `aura verify` runs them all.
 
 **Skipping once.** `--no-verify` skips the step for one command and prints
 `AU5153`. Use it to run a program that is meant to trap, such as a test of a
@@ -510,6 +515,95 @@ every run. `aura verify` asks such a check again.
 `--format json` writes one JSON document to standard error, so the warnings
 above appear only in human output. A stopped command writes its open checks
 and `AU5151` as that document.
+### Examples
+
+An `example` line sits with the `requires` and `ensures` of a function and
+states one concrete call and its result:
+
+```aura
+def clamp(x: int64, low: int64, high: int64) -> int64:
+    requires low <= high
+    ensures low <= result and result <= high
+    ensures (low <= x and x <= high) == (result == x)
+    example clamp(5, 0, 10) == 5
+    example clamp(-3, 0, 10) == 0
+    if x < low:
+        return low
+    if x > high:
+        return high
+    return x
+
+def main():
+    print(clamp(12, 0, 10))
+```
+
+The condition is any `bool` expression. Each example is checked twice:
+
+- `aura verify` checks it against the contracts it calls, not the body. Each
+  call must meet its callee's `requires`, and the `ensures` must allow the
+  stated result. `example clamp(12, 0, 10) == 11` reports `AU5174`, since no
+  result the `ensures` allows is 11.
+- `aura test` runs it as a test case named `file::example clamp (line 5)`.
+  With no paths, `aura test` also runs the examples of the modules under
+  `src/`.
+
+An example belongs on a module-level function or a method. One in a loop or
+a trait method reports `AU2157`.
+
+### Spec Lints
+
+A contract that says too little is easy to prove and proves little.
+`aura verify` flags four kinds of weak contract in the functions it proves:
+
+| Code | Name | Raised when |
+| --- | --- | --- |
+| `AU5170` | `missing-contract` | A public function has no `requires` or `ensures`, and implements no trait method that has one. `main`, `test_` functions and names that start with `__` are exempt. |
+| `AU5171` | `ensures-ignores-result` | An `ensures` reads only inputs: not `result`, not a `mut` parameter, and not `self` in a method that may change it. |
+| `AU5172` | `vacuous-ensures` | An `ensures` holds whatever the body does: it follows from the `requires` and the types alone. |
+| `AU5173` | `unused-requires` | The function is proved, and every check stays proved with this `requires` left out. |
+
+```text
+warning[AU5172]: `ensures result >= 0 or result < 0` holds whatever the body of `double` does
+```
+
+Lints are warnings and do not fail the run. `aura verify --strict` makes
+each one an error, and `--no-lints` runs none. A lint is raised only on a
+proof, so a query that runs out of time raises none.
+
+`@allow` above a function turns lints off for that function. Use it when a
+`requires` states a domain callers must respect even though the body does
+not need it:
+
+```aura
+@allow("unused-requires")
+def deposit(balance: int64, amount: int64) -> int64:
+    requires amount > 0
+    requires 0 <= balance and balance < 1000000
+    requires amount < 1000000
+    ensures result == balance + amount
+    return balance + amount
+```
+
+A lint name `@allow` does not know, or an `@allow` with no names, reports
+`AU2156`.
+
+### Checking Contracts Before Bodies
+
+`aura spec` checks the contracts of a file or package without the bodies,
+so contracts can be checked while the bodies are still `todo` stubs:
+
+```text
+$ aura spec ranges.au
+spec ranges.au: 2 functions, 2 with a `todo` body; 3 of 3 examples agree with their contracts
+contracts that can never hold: 0; examples the contract rules out: 0; lints: 0
+```
+
+It checks that each function's entry contract can hold, that each example
+meets the `requires` it calls and agrees with the `ensures`, and runs the
+spec lints except `unused-requires`, which needs a body. It fails on a
+contract that can never hold, an example the contract rules out, or a lint
+with `--strict`. It takes the `--solver`, `--strict`, `--no-lints` and
+`--format json` options of `aura verify`.
 
 ## Verifying a Package
 

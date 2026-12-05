@@ -1,0 +1,6 @@
+error[AU2001]: item `__aura_lookup` is private in module `tz`
+ --> crates/aura-compiler/tests/fixtures/check-fail/tz_internal_helper_rejected.au:5:12
+  |
+5 |     _ = tz.__aura_lookup("UTC")
+  |            ^
+  = help: mark `__aura_lookup` as `public` in `tz` to call it from another module

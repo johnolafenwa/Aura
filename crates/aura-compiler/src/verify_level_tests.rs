@@ -98,14 +98,14 @@ fn the_stopping_diagnostic_names_each_function() {
     let failed = function(FunctionStatus::Failed);
     let mut other = function(FunctionStatus::RuntimeChecked);
     other.name = "g".to_string();
-    let one = stopped(Level::Contracts, &[&failed]);
+    let one = stopped(Level::Contracts, &[&failed], 0);
     assert_eq!(one.code, "AU5151");
     assert!(
         one.message.contains("1 function has a written contract"),
         "{}",
         one.message
     );
-    let two = stopped(Level::Strict, &[&failed, &other]);
+    let two = stopped(Level::Strict, &[&failed, &other], 0);
     assert!(
         two.message.contains("2 functions have a check"),
         "{}",
@@ -117,6 +117,16 @@ fn the_stopping_diagnostic_names_each_function() {
         "{notes}"
     );
     assert!(notes.contains("--no-verify"), "{notes}");
+    let lints = stopped(Level::Strict, &[], 2);
+    assert_eq!(lints.code, "AU5151");
+    assert!(
+        lints.message.contains("2 spec lints at level `strict`"),
+        "{}",
+        lints.message
+    );
+    assert_eq!(Level::Contracts.spec_lints(), SpecLints::Off);
+    assert_eq!(Level::Strict.spec_lints(), SpecLints::Error);
+    assert_eq!(Level::Off.spec_lints(), SpecLints::Off);
 }
 
 #[test]

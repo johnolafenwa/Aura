@@ -198,6 +198,7 @@ programme:
 | Charter | 0220 | 70 | none |
 | Phase 1 | 0221 to 0227 | 71 | AU5150 to AU5169, AU2150 to AU2159 |
 | Phase 3 | 0228 to 0239 | 72 to 75 | AU5170 to AU5189, AU2160 to AU2164 |
+| Phase 4: lints, examples, `aura spec` (checkpoint 72) | 0231 to 0234 | 72 | AU5170 to AU5179, AU2156 to AU2159, AU2163, AU2164 |
 | Later Claude phases | 0240 to 0244 | 76 to 77 | none yet |
 | Codex: spec mutation testing and the agent evaluation suite | 0245 to 0249 | 78 to 79 | AU5190 to AU5199, AU2165 to AU2169 |
 

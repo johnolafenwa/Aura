@@ -455,6 +455,16 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "bad axis in a tensor shape type",
     },
     DiagnosticCodeInfo {
+        code: "AU2156",
+        band: "names/types",
+        title: "invalid `@allow` line",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2157",
+        band: "names/types",
+        title: "misplaced `example` clause",
+    },
+    DiagnosticCodeInfo {
         code: "AU2999",
         band: "names/types",
         title: "general compile-time rejection",
@@ -728,6 +738,31 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU5154",
         band: "verify",
         title: "program not verified",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5170",
+        band: "verify",
+        title: "public function without a contract",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5171",
+        band: "verify",
+        title: "ensures says nothing about the result",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5172",
+        band: "verify",
+        title: "ensures holds with the body erased",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5173",
+        band: "verify",
+        title: "requires that no check needs",
+    },
+    DiagnosticCodeInfo {
+        code: "AU5174",
+        band: "verify",
+        title: "example contradicts the contract",
     },
 ];
 
@@ -1092,7 +1127,8 @@ impl Span {
 }
 
 impl DiagnosticSeverity {
-    fn json_name(self) -> &'static str {
+    /// The word a rendered diagnostic starts with: `error`, `warning`, ...
+    pub fn json_name(self) -> &'static str {
         match self {
             Self::Error => "error",
             Self::Warning => "warning",
@@ -1308,6 +1344,11 @@ impl Diagnostic {
         self
     }
 
+    pub fn with_severity(mut self, severity: DiagnosticSeverity) -> Self {
+        self.severity = severity;
+        self
+    }
+
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help.push(help.into());
         self
@@ -1467,9 +1508,10 @@ impl Diagnostic {
             }
             _ => (path, source),
         };
+        let kind = self.severity.json_name();
         let mut rendered = match self.span {
-            Some(span) => render_annotated(path, source, span, &self.code, &self.message),
-            None => format!("error[{}]: {}\n --> {}", self.code, self.message, path),
+            Some(span) => render_annotated(path, source, span, kind, &self.code, &self.message),
+            None => format!("{kind}[{}]: {}\n --> {}", self.code, self.message, path),
         };
         for secondary in &self.secondary_spans {
             rendered.push_str(&format!(
@@ -1642,11 +1684,18 @@ fn display_source_path(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-fn render_annotated(path: &str, source: &str, span: Span, code: &str, message: &str) -> String {
+fn render_annotated(
+    path: &str,
+    source: &str,
+    span: Span,
+    kind: &str,
+    code: &str,
+    message: &str,
+) -> String {
     let span = span.written();
     let location = format!("{}:{}:{}", path, span.line, span.column);
     let Some(line_text) = source.lines().nth(span.line.saturating_sub(1)) else {
-        return format!("error[{}]: {}\n --> {}", code, message, location);
+        return format!("{kind}[{}]: {}\n --> {}", code, message, location);
     };
 
     let line_number = span.line.to_string();
@@ -1655,7 +1704,7 @@ fn render_annotated(path: &str, source: &str, span: Span, code: &str, message: &
     let caret_padding = " ".repeat(safe_column.saturating_sub(1));
 
     format!(
-        "error[{code}]: {message}\n --> {location}\n{blank:>width$} |\n{line_number:>width$} | {line_text}\n{blank:>width$} | {caret_padding}^",
+        "{kind}[{code}]: {message}\n --> {location}\n{blank:>width$} |\n{line_number:>width$} | {line_text}\n{blank:>width$} | {caret_padding}^",
         blank = "",
         width = gutter_width,
     )

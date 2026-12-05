@@ -102,6 +102,11 @@ fn main() {
         "test" => handle_test_command(args.collect()),
         "bench" => process::exit(bench_command::run(args.collect())),
         "verify" => handle_verify_command(args.collect()),
+        "spec" => {
+            let mut spec_args = vec![SPEC_ONLY_FLAG.to_string()];
+            spec_args.extend(args);
+            handle_verify_command(spec_args)
+        }
         "deps" => {
             let remaining = args.collect::<Vec<_>>();
             handle_deps_command(remaining);
@@ -1199,15 +1204,31 @@ fn handle_test_command(args: Vec<String>) {
         }
         package.totals()
     });
+    // With no inputs, the package's own modules run their `example`
+    // clauses too (ADR-0232).
+    let example_sources = if inputs.is_empty() && Path::new("src").is_dir() {
+        collect_aura_source_paths(&[PathBuf::from("src")]).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let inputs = if inputs.is_empty() {
         vec![PathBuf::from("tests")]
     } else {
         inputs
     };
-    let paths = collect_aura_source_paths(&inputs).unwrap_or_else(|error| {
-        eprintln!("{error}");
-        process::exit(1);
+    let mut paths = collect_aura_source_paths(&inputs).unwrap_or_else(|error| {
+        if example_sources.is_empty() {
+            eprintln!("{error}");
+            process::exit(1);
+        }
+        Vec::new()
     });
+    let test_paths = paths.len();
+    let extra: Vec<PathBuf> = example_sources
+        .into_iter()
+        .filter(|path| has_example_clause(path) && !paths.contains(path))
+        .collect();
+    paths.extend(extra);
     if paths.is_empty() {
         eprintln!("no Aura test files found");
         process::exit(1);
@@ -1250,7 +1271,8 @@ fn handle_test_command(args: Vec<String>) {
     let mut coverage = coverage_options
         .enabled
         .then(aura_compiler::mir_coverage::Coverage::default);
-    for path in paths {
+    for (index, path) in paths.into_iter().enumerate() {
+        let examples_only = index >= test_paths;
         let source = fs::read_to_string(&path).unwrap_or_else(|error| {
             eprintln!("failed to read `{}`: {error}", path.display());
             process::exit(1);
@@ -1292,7 +1314,16 @@ fn handle_test_command(args: Vec<String>) {
                 continue;
             }
         };
-        let discovery = match discover_test_cases(&path, checked.clone(), &syntax, timeout_ms) {
+        let discovery = if examples_only {
+            Ok(TestDiscovery {
+                cases: Vec::new(),
+                outputs: Vec::new(),
+                declared_tests: true,
+            })
+        } else {
+            discover_test_cases(&path, checked.clone(), &syntax, timeout_ms)
+        };
+        let discovery = match discovery {
             Ok(discovery) => discovery,
             Err(failure) => {
                 let registration_name = failure.name.clone();
@@ -1308,7 +1339,9 @@ fn handle_test_command(args: Vec<String>) {
         let declared_tests = discovery.declared_tests;
         let cases = discovery.cases;
         discovery_outputs.extend(discovery.outputs);
-        let cases = if !declared_tests {
+        let examples = example_cases(&rendered, &syntax);
+        // A module whose only cases are its examples is not run whole.
+        let mut cases = if !declared_tests && examples.is_empty() {
             vec![DiscoveredTestCase {
                 name: rendered.clone(),
                 entry: None,
@@ -1316,6 +1349,7 @@ fn handle_test_command(args: Vec<String>) {
         } else {
             cases
         };
+        cases.extend(examples);
         for case in cases {
             if !test_name_matches_filter(&case.name, filter.as_deref()) {
                 continue;
@@ -1530,6 +1564,37 @@ fn discover_test_hooks(syntax: &aura_compiler::ast::Module) -> Result<TestHooks,
         *slot = Some(function.name.clone());
     }
     Ok(hooks)
+}
+
+/// Whether the module at `path` may hold an `example` clause: a cheap
+/// look at its text before the module is compiled for `aura test`.
+fn has_example_clause(path: &Path) -> bool {
+    fs::read_to_string(path).is_ok_and(|source| {
+        source.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix(aura_compiler::ast::EXAMPLE_KEYWORD)
+                .is_some_and(|rest| rest.starts_with(' '))
+        })
+    })
+}
+
+/// A test case for each `example` clause of the module: each runs the
+/// hidden function that asserts the example (ADR-0232).
+fn example_cases(rendered: &str, syntax: &aura_compiler::ast::Module) -> Vec<DiscoveredTestCase> {
+    syntax
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            aura_compiler::ast::Item::Function(function) => {
+                let (owner, _) = aura_compiler::ast::example_owner(&function.name)?;
+                Some(DiscoveredTestCase {
+                    name: format!("{rendered}::example {owner} (line {})", function.span.line),
+                    entry: Some(function.name.clone()),
+                })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn discover_test_cases(
@@ -4856,6 +4921,9 @@ fn handle_verify_command(args: Vec<String>) {
         ..aura_compiler::verify::Options::default()
     };
     let mut deny = aura_compiler::verify::Deny::default();
+    let spec_only = args.first().is_some_and(|arg| arg == SPEC_ONLY_FLAG);
+    let args: Vec<String> = args.into_iter().skip(usize::from(spec_only)).collect();
+    options.spec_only = spec_only;
     let mut per_function = false;
     let mut explain: Option<String> = None;
     let mut rest = Vec::new();
@@ -4902,6 +4970,14 @@ fn handle_verify_command(args: Vec<String>) {
                 options.cache_dir = None;
                 index += 1;
             }
+            "--strict" => {
+                options.spec_lints = aura_compiler::verify::SpecLints::Error;
+                index += 1;
+            }
+            "--no-lints" => {
+                options.spec_lints = aura_compiler::verify::SpecLints::Off;
+                index += 1;
+            }
             "--cross-check" => {
                 options.cross_check = true;
                 index += 1;
@@ -4946,7 +5022,11 @@ fn handle_verify_command(args: Vec<String>) {
             explain_or_exit(diagnostic_format, id, found);
             return;
         }
-        write_package_verification(diagnostic_format, &package, per_function);
+        if spec_only {
+            write_package_spec(diagnostic_format, &package);
+        } else {
+            write_package_verification(diagnostic_format, &package, per_function);
+        }
         if !package.passes(deny) {
             process::exit(1);
         }
@@ -4985,6 +5065,13 @@ fn handle_verify_command(args: Vec<String>) {
             if per_function {
                 write_stdout(&function_status_table(&report));
             }
+            if spec_only {
+                write_stdout(&spec_summary(&input.path, &input.source, &report));
+                if !report.passes(deny) {
+                    process::exit(1);
+                }
+                return;
+            }
             write_stdout(&verify_summary(&input.path, &report));
             // The bodies of imported modules are verified only in a run
             // of their own.
@@ -5000,9 +5087,123 @@ fn handle_verify_command(args: Vec<String>) {
             write_stdout(&format!("{}\n", verify_report_json(&input.path, &report)));
         }
     }
-    if !report.is_proved() {
+    let passes = if spec_only {
+        report.passes(deny)
+    } else {
+        report.is_proved() && report.lint_errors() == 0
+    };
+    if !passes {
         process::exit(1);
     }
+}
+
+/// The first argument `aura spec` hands the verify command: check
+/// contracts without bodies (ADR-0233).
+const SPEC_ONLY_FLAG: &str = "--spec-only";
+
+/// `aura spec`'s summary of one file: its contracts and examples, the
+/// functions whose body is still a `todo` stub, and its lints.
+fn spec_summary(path: &str, source: &str, report: &aura_compiler::verify::Report) -> String {
+    use aura_compiler::verify::{ObligationKind, Status};
+    let count = |kind: ObligationKind, proved: bool| {
+        report
+            .obligations
+            .iter()
+            .filter(|obligation| {
+                obligation.kind == kind && (obligation.status == Status::Proved) == proved
+            })
+            .count()
+    };
+    let examples = count(ObligationKind::Example, true) + count(ObligationKind::Example, false);
+    let contradicted = report
+        .obligations
+        .iter()
+        .filter(|obligation| {
+            obligation.kind == ObligationKind::Example
+                && matches!(obligation.status, Status::Failed { .. })
+        })
+        .count();
+    let impossible = count(ObligationKind::Satisfiable, false);
+    let todos = todo_stub_count(path, source);
+    let mut summary = format!(
+        "spec {path}: {} functions, {todos} with a `todo` body; {} of {examples} examples agree with their contracts
+",
+        report.functions,
+        examples - contradicted,
+    );
+    let lints = report.lints.len();
+    summary.push_str(&format!(
+        "contracts that can never hold: {impossible}; examples the contract rules out: {contradicted}; lints: {lints}{}
+",
+        if report.lint_errors() > 0 { " (errors)" } else { "" }
+    ));
+    let open = report
+        .obligations
+        .iter()
+        .filter(|obligation| matches!(obligation.status, Status::Unknown | Status::Unsupported(_)));
+    let open = open.count();
+    if open > 0 {
+        summary.push_str(&format!(
+            "not decided: {open}; `aura spec` passes without them, and `aura verify` reports each
+"
+        ));
+    }
+    summary
+}
+
+/// How many functions of the module at `path` have a `todo` stub as the
+/// first statement of their body.
+fn todo_stub_count(path: &str, source: &str) -> usize {
+    use aura_compiler::ast::{Item, Stmt};
+    let Ok(module) = aura_compiler::parse_path_with_source(Path::new(path), source) else {
+        return 0;
+    };
+    let is_stub = |body: &[Stmt]| matches!(body.first(), Some(Stmt::Assert(assert)) if assert.todo);
+    module
+        .items
+        .iter()
+        .map(|item| match item {
+            Item::Function(function) => usize::from(is_stub(&function.body)),
+            Item::Class(class) => class
+                .methods
+                .iter()
+                .filter(|method| is_stub(&method.body))
+                .count(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// `aura spec` over several files: each file's diagnostics and summary.
+fn write_package_spec(format: DiagnosticFormat, package: &aura_compiler::verify::PackageReport) {
+    if format == DiagnosticFormat::Json {
+        write_package_verification(format, package, false);
+        return;
+    }
+    let mut lints = 0;
+    for file in &package.files {
+        let path = normalized_test_display_path(&file.path);
+        match &file.result {
+            Ok(report) => {
+                for diagnostic in &report.diagnostics() {
+                    eprintln!("{}", render_error(&path, &file.source, diagnostic));
+                }
+                lints += report.lints.len();
+                write_stdout(&spec_summary(&path, &file.source, report));
+            }
+            Err(error) => {
+                eprintln!("{}", render_error(&path, &file.source, error));
+                write_stdout(&format!("not checked {path}: {}\n", error.message));
+            }
+        }
+    }
+    let totals = package.totals();
+    write_stdout(&format!(
+        "spec checked {} files: {} functions; {} failed; lints: {lints}\n",
+        totals.files - totals.errors,
+        totals.functions,
+        totals.failed,
+    ));
 }
 
 /// The summary of one verified file: its counts, and the open checks by
@@ -5020,6 +5221,17 @@ fn verify_summary(path: &str, report: &aura_compiler::verify::Report) -> String 
         report.solver
     );
     summary.push_str(&format!("functions: {}\n", status_counts(report)));
+    if !report.lints.is_empty() {
+        let kind = if report.lint_errors() > 0 {
+            "errors"
+        } else {
+            "warnings"
+        };
+        summary.push_str(&format!(
+            "spec lints: {} ({kind}); `@allow(\"name\")` turns one off for a function\n",
+            report.lints.len()
+        ));
+    }
     if !report.is_proved() {
         let todos = match report.todos() {
             0 => String::new(),
@@ -5114,7 +5326,11 @@ fn function_status_table(report: &aura_compiler::verify::Report) -> String {
         "proved share: {}\n",
         proved_share(
             report.count_status(FunctionStatus::Proved),
-            report.function_reports.len()
+            report
+                .function_reports
+                .iter()
+                .filter(|function| !function.is_example())
+                .count()
         )
     ));
     table
@@ -5389,6 +5605,21 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
             report.count_status(aura_compiler::verify::FunctionStatus::ALL[index])
         })),
         "unchecked_modules": report.unchecked_modules,
+        "lints": report
+            .lints
+            .iter()
+            .map(|lint| {
+                serde_json::json!({
+                    "code": lint.kind.code(),
+                    "name": lint.kind.name(),
+                    "function": lint.function,
+                    "line": lint.span.line,
+                    "column": lint.span.column,
+                    "message": lint.message,
+                    "error": report.lint_errors() > 0,
+                })
+            })
+            .collect::<Vec<_>>(),
         "diagnostics": report
             .diagnostics()
             .iter()
@@ -7037,7 +7268,8 @@ fn usage_text() -> &'static str {
        or: aura doc --html <dir> [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [--coverage [--coverage-lcov <path>] [--coverage-html <dir>]] [path ...]\n\
        or: aura bench [--cfg name[=value]] [-k <substring>] [--json] [--save <name>] [--compare <name>] [--fail-threshold <percent>] [path ...]\n\
-       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--report] [--cross-check] [--cross-solver <path>] [--engine on|off|check] [--no-cache] [--format human|json] [path ...]\n\
+       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--report] [--cross-check] [--cross-solver <path>] [--engine on|off|check] [--strict | --no-lints] [--no-cache] [--format human|json] [path ...]\n\
+       or: aura spec [--strict | --no-lints] [--solver <path>] [--format human|json] [path ...]\n\
        or: aura deps update [--offline] [package]\n\
        or: aura upgrade\n\
        or: aura help\n\

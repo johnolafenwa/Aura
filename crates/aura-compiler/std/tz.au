@@ -1,0 +1,300 @@
+# The Aura-source part of the builtin `tz` module. The compiler checks
+# this file as module `tz` and merges its public items with the host
+# functions that `builtin_modules.rs` declares. Named time zones live in
+# their own module so programs importing only `time` link zero bytes of
+# the IANA time zone database.
+from time import DateTime, from_unix, now
+import tz
+
+
+public enum Error:
+    """Why a time zone lookup, resolution, format, or parse failed."""
+    UnknownZone(name: str)
+    Ambiguous(message: str)
+    Skipped(message: str)
+    Invalid(message: str)
+
+
+def disambiguation_code(mode: tz.Disambiguation) -> int64:
+    match mode:
+        case tz.Disambiguation.Strict:
+            return 0
+        case tz.Disambiguation.Earlier:
+            return 1
+        case tz.Disambiguation.Later:
+            return 2
+        case tz.Disambiguation.Compatible:
+            return 3
+
+
+def build_datetime(seconds: int64, nanos: int64, offset_seconds: int64) -> DateTime:
+    offset_minutes = offset_seconds // 60
+    match from_unix(seconds, nanos):
+        case Result.Ok(utc_dt):
+            match utc_dt.to_offset(offset_minutes):
+                case Result.Ok(dt):
+                    return dt
+                case Result.Err(_):
+                    return utc_dt
+        case Result.Err(_):
+            return now()
+
+
+def finish_resolved(
+    zone: TimeZone,
+    raw: own (int64, int64, int64, int64, bool, str),
+) -> Result[ZonedDateTime, Error]:
+    (status, seconds, nanos, offset_seconds, is_dst, text) = raw
+    if status == 0:
+        return Result.Ok(
+            ZonedDateTime(
+                dt=build_datetime(seconds, nanos, offset_seconds),
+                tz_zone=zone,
+                utc_offset_seconds=offset_seconds,
+                abbr=text,
+                dst=is_dst,
+            )
+        )
+    if status == 1:
+        return Result.Err(Error.Ambiguous(message=text))
+    if status == 2:
+        return Result.Err(Error.Skipped(message=text))
+    return Result.Err(Error.Invalid(message=text))
+
+
+public copy class TimeZone:
+    """A named IANA time zone. Build one with `tz.get`, `tz.local`, or
+    `tz.utc`."""
+    number: int64
+
+    public def name(self) -> str:
+        """The canonical IANA time zone name, such as `Europe/London` or
+        `UTC`."""
+        return tz.__aura_name(self.number)
+
+    public def to_local(self, instant: DateTime) -> ZonedDateTime:
+        """Converts `instant` to local date and time in this zone."""
+        (offset_seconds, is_dst, abbr) = tz.__aura_offset_info(
+            self.number, instant.unix(), instant.nanosecond()
+        )
+        return ZonedDateTime(
+            dt=build_datetime(instant.unix(), instant.nanosecond(), offset_seconds),
+            tz_zone=self,
+            utc_offset_seconds=offset_seconds,
+            abbr=abbr,
+            dst=is_dst,
+        )
+
+    public def resolve(
+        self,
+        year: int64,
+        month: int64,
+        day: int64,
+        hour: int64 = 0,
+        minute: int64 = 0,
+        second: int64 = 0,
+        nanosecond: int64 = 0,
+        disambiguation: tz.Disambiguation = tz.Disambiguation.Strict,
+    ) -> Result[ZonedDateTime, Error]:
+        """Resolves local calendar fields in this zone to a `ZonedDateTime`
+        using `disambiguation` around daylight saving time transitions."""
+        raw = tz.__aura_resolve(
+            self.number,
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            nanosecond,
+            disambiguation_code(disambiguation),
+        )
+        return finish_resolved(self, raw)
+
+    public def offset_minutes(self, instant: DateTime) -> int64:
+        """Whole minutes east of UTC at `instant`, rounded down."""
+        return self.offset_seconds(instant) // 60
+
+    public def offset_seconds(self, instant: DateTime) -> int64:
+        """Exact seconds east of UTC at `instant`."""
+        (offset_seconds, is_dst, abbr) = tz.__aura_offset_info(
+            self.number, instant.unix(), instant.nanosecond()
+        )
+        return offset_seconds
+
+    public def abbreviation(self, instant: DateTime) -> str:
+        """The zone abbreviation at `instant`, such as `GMT`, `BST`, `EST`,
+        or `EDT`."""
+        (offset_seconds, is_dst, abbr) = tz.__aura_offset_info(
+            self.number, instant.unix(), instant.nanosecond()
+        )
+        return abbr
+
+    public def is_dst(self, instant: DateTime) -> bool:
+        """Whether daylight saving time is active at `instant`."""
+        (offset_seconds, dst, abbr) = tz.__aura_offset_info(
+            self.number, instant.unix(), instant.nanosecond()
+        )
+        return dst
+
+    public def format(self, instant: DateTime, pattern: str) -> Result[str, Error]:
+        """Formats `instant` in this zone using all `time.format` directives
+        plus `%Z` for the zone abbreviation."""
+        (ok, text) = tz.__aura_format(
+            self.number, instant.unix(), instant.nanosecond(), pattern
+        )
+        if not ok:
+            return Result.Err(Error.Invalid(message=text))
+        return Result.Ok(text)
+
+    public def parse(
+        self,
+        text: str,
+        pattern: str,
+        disambiguation: tz.Disambiguation = tz.Disambiguation.Strict,
+    ) -> Result[ZonedDateTime, Error]:
+        """Parses local date and time from `text` using `pattern` and
+        resolves it in this zone with `disambiguation`."""
+        raw = tz.__aura_parse(
+            self.number, text, pattern, disambiguation_code(disambiguation)
+        )
+        return finish_resolved(self, raw)
+
+
+impl Display for TimeZone:
+    def display(self) -> str:
+        return self.name()
+
+
+public class ZonedDateTime:
+    """An instant paired with a named IANA `TimeZone`, its UTC offset,
+    abbreviation, and daylight saving status."""
+    dt: DateTime
+    tz_zone: TimeZone
+    utc_offset_seconds: int64
+    abbr: str
+    dst: bool
+
+    public def datetime(self) -> DateTime:
+        """The underlying `DateTime` read at this zone's offset."""
+        return self.dt
+
+    public def zone(self) -> TimeZone:
+        """The named `TimeZone`."""
+        return self.tz_zone
+
+    public def year(self) -> int64:
+        """The local calendar year."""
+        return self.dt.year()
+
+    public def month(self) -> int64:
+        """The local month, from 1 to 12."""
+        return self.dt.month()
+
+    public def day(self) -> int64:
+        """The local day of the month, from 1 to 31."""
+        return self.dt.day()
+
+    public def date(self) -> (int64, int64, int64):
+        """The local year, month, and day together."""
+        return self.dt.date()
+
+    public def hour(self) -> int64:
+        """The local hour, from 0 to 23."""
+        return self.dt.hour()
+
+    public def minute(self) -> int64:
+        """The local minute, from 0 to 59."""
+        return self.dt.minute()
+
+    public def second(self) -> int64:
+        """The local second, from 0 to 59."""
+        return self.dt.second()
+
+    public def nanosecond(self) -> int64:
+        """Nanoseconds past the whole second, from 0 to 999,999,999."""
+        return self.dt.nanosecond()
+
+    public def weekday(self) -> int64:
+        """The local day of the week, from 1 for Monday to 7 for Sunday."""
+        return self.dt.weekday()
+
+    public def day_of_year(self) -> int64:
+        """The local day of the year, from 1 to 366."""
+        return self.dt.day_of_year()
+
+    public def unix(self) -> int64:
+        """Whole seconds since 1970-01-01T00:00:00Z, rounded down."""
+        return self.dt.unix()
+
+    public def unix_ms(self) -> int64:
+        """Whole milliseconds since 1970-01-01T00:00:00Z, rounded down."""
+        return self.dt.unix_ms()
+
+    public def offset_minutes(self) -> int64:
+        """Whole minutes east of UTC at this instant, rounded down."""
+        return self.utc_offset_seconds // 60
+
+    public def offset_seconds(self) -> int64:
+        """Exact seconds east of UTC at this instant."""
+        return self.utc_offset_seconds
+
+    public def abbreviation(self) -> str:
+        """The zone abbreviation at this instant."""
+        return self.abbr.clone()
+
+    public def is_dst(self) -> bool:
+        """Whether daylight saving time is active at this instant."""
+        return self.dst
+
+    public def in_zone(self, other: TimeZone) -> ZonedDateTime:
+        """The same instant read in `other`."""
+        return other.to_local(self.dt)
+
+    public def format(self, pattern: str) -> Result[str, Error]:
+        """Formats this zoned instant as `pattern` directs, including `%Z`
+        for the zone abbreviation."""
+        return self.tz_zone.format(self.dt, pattern)
+
+    public def to_rfc3339(self) -> str:
+        """RFC 3339 text for this instant at its zone offset."""
+        return self.dt.to_rfc3339()
+
+    public def to_iso_string(self) -> str:
+        """RFC 9557 text with explicit numeric offset and bracketed IANA
+        zone name, such as `2026-07-01T12:00:00+01:00[Europe/London]`."""
+        return tz.__aura_iso_string(
+            self.tz_zone.number, self.dt.unix(), self.dt.nanosecond()
+        )
+
+
+impl Display for ZonedDateTime:
+    def display(self) -> str:
+        return self.to_iso_string()
+
+
+public def get(name: str) -> Result[TimeZone, Error]:
+    """Looks up an IANA time zone by name, such as `Europe/London`,
+    `America/New_York`, `Asia/Tokyo`, or `UTC`."""
+    handle = tz.__aura_lookup(name)
+    if handle < 0:
+        return Result.Err(Error.UnknownZone(name=name.clone()))
+    return Result.Ok(TimeZone(number=handle))
+
+
+public def local() -> Result[TimeZone, Error]:
+    """Returns the system's local IANA time zone."""
+    handle = tz.__aura_local(0)
+    if handle < 0:
+        return Result.Err(Error.UnknownZone(name="local"))
+    return Result.Ok(TimeZone(number=handle))
+
+
+public def utc() -> TimeZone:
+    """Returns the UTC time zone."""
+    return TimeZone(number=0)
+
+
+public def available() -> list[str]:
+    """Returns a sorted list of available IANA time zone names."""
+    return tz.__aura_available(0)

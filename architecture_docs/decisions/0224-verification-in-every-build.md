@@ -55,6 +55,12 @@ command, says how to see more (`aura verify --report`), and names the two
 ways out: prove the check, or mark the function `@trusted("reason")`.
 `--no-verify` skips the step for one command and prints `AU5153`.
 
+**Spec lints.** The contract lints of ADR-0231 do not run at level
+`contracts`. At `strict` they run as errors and stop the command like an
+open check. The build runs only the lints that need no solver
+(`Options::solver_lints` is off), so a lint never adds a solver start to a
+build; `aura verify` runs them all.
+
 **No solver.** When no solver is found (ADR-0225), the built-in engine
 answers alone (`Options::engine_without_solver`). A check it cannot prove
 stays a runtime check, the command prints `AU5152` once and goes on.

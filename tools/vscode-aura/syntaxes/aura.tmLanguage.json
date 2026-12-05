@@ -730,7 +730,7 @@
         },
         {
           "name": "keyword.control.contract.aura",
-          "match": "^\\s*(requires|ensures|invariant|decreases)(?=\\s+[^\\s=:,.)\\]])"
+          "match": "^\\s*(requires|ensures|invariant|decreases|example)(?=\\s+[^\\s=:,.)\\]])"
         },
         {
           "name": "keyword.control.flow.yield.aura",

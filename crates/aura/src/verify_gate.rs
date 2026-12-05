@@ -94,6 +94,10 @@ pub(super) fn verify_or_exit(
         written_only: setting.level.written_only(),
         engine_without_solver: true,
         cache_undecided: true,
+        spec_lints: setting.level.spec_lints(),
+        // The lints that ask the solver cost a query per clause; a build
+        // leaves them to `aura verify`.
+        solver_lints: false,
         ..Options::default()
     };
     let mut stopped: Vec<(String, String, Report)> = Vec::new();
@@ -183,7 +187,7 @@ pub(super) fn verify_or_exit(
         passed.checks += report.obligations.len();
         passed.proved += report.proved();
         passed.cached += report.cached;
-        if !report.solver_missing && !setting.level.stopping(&report).is_empty() {
+        if !report.solver_missing && setting.level.stops_report(&report) {
             stopped.push((display, source, report));
         }
     }
@@ -191,15 +195,17 @@ pub(super) fn verify_or_exit(
         return Some(passed);
     }
     let mut functions = Vec::new();
+    let mut lints = 0;
     let mut diagnostics = Vec::new();
     for (display, source, report) in &stopped {
         for diagnostic in report.diagnostics() {
             diagnostics.push((display.as_str(), source.as_str(), diagnostic));
         }
         functions.extend(setting.level.stopping(report));
+        lints += report.lint_errors();
     }
     let (first_path, first_source, _) = &stopped[0];
-    let summary = aura_compiler::verify::stopped(setting.level, &functions);
+    let summary = aura_compiler::verify::stopped(setting.level, &functions, lints);
     match format {
         DiagnosticFormat::Human => {
             for (path, source, diagnostic) in &diagnostics {

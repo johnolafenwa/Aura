@@ -1,0 +1,25 @@
+# Contracts with `example` lines. `aura verify` checks each example against
+# the contracts it calls, and `aura test` runs it.
+
+public def clamp(x: int64, low: int64, high: int64) -> int64:
+    requires low <= high
+    ensures low <= result and result <= high
+    ensures (low <= x and x <= high) == (result == x)
+    example clamp(5, 0, 10) == 5
+    example clamp(-3, 0, 10) == 0
+    example clamp(12, 0, 10) == 10
+    if x < low:
+        return low
+    if x > high:
+        return high
+    return x
+
+public def midpoint(low: int64, high: int64) -> int64:
+    requires 0 <= low and low <= high
+    ensures low <= result and result <= high
+    example midpoint(2, 8) <= 8
+    return low + (high - low) // 2
+
+def main():
+    print(clamp(12, 0, 10))
+    print(midpoint(2, 8))
