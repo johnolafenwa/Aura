@@ -291,6 +291,7 @@ fn function_info(
             contracts: Vec::new(),
             spec: false,
             lemma: false,
+            allowed_lints: Vec::new(),
             export: None,
         },
         signature: FunctionSignature {
@@ -345,6 +346,7 @@ fn generic_function_info(
             contracts: Vec::new(),
             spec: false,
             lemma: false,
+            allowed_lints: Vec::new(),
             export: None,
         },
         signature: FunctionSignature {

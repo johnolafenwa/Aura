@@ -1,6 +1,18 @@
 # Task Board
 
-Last updated: 2026-12-02
+Last updated: 2026-12-05
+
+## Spec quality: lints, examples, `aura spec` (in review)
+
+- Target: phase 4 of the proof-driven plan, minus mutation testing
+  (checkpoint 78) and `aura test --contracts`.
+- Done: spec lints AU5170 to AU5173 with `@allow`, `example` clauses checked
+  by the verifier (AU5174) and run by `aura test`, `aura spec`.
+  Checkpoint 72, ADR-0231 to ADR-0233.
+  [Work note](2026-12-05-spec-quality.md)
+- Mutation scores: examples 68.09%, fixtures 52.85%, stdlib none yet (no
+  contracts). [Scores](2026-12-05-mutation-scores.md)
+- Follow-up: the build reads the level from `Aura.toml`.
 
 ## Proof-driven charter (complete)
 

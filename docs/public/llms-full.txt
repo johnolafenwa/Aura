@@ -10038,6 +10038,8 @@ String and format-specification diagnostics are described under
 | `AU2097` | hardware operation | The selected target does not provide this mem operation. | Choose an operation provided on this target. |
 | `AU2098` | program cannot be built as a C library | `aura build --lib` found no `export "C" def`, found top-level statements, found two exports with one name, found an export named like one of the library's own functions (`<name>_init`, `<name>_shutdown`, `<name>_last_error`, `<name>_free`) or beginning with `aura_`, or was given a `--name` that is not a C identifier. | Export at least one function, move top-level statements into a function, and rename the clashing export or pass another `--name`. See [C Libraries](/manual/c-libraries). |
 | `AU2150` | invalid proof status marker | `@trusted` without a reason, with an empty reason, or with anything but one string literal; `@verified` with arguments; both markers, or one twice, on a function; a marker on a `spec def`; `@trusted` on a `lemma def`. | Write `@verified` or `@trusted("why the body is not proved")` once above the function. See [Function Statuses](/manual/verification#function-statuses). |
+| `AU2156` | invalid `@allow` line | `@allow` with no lint names, with an argument that is not a string literal, or naming a lint that does not exist. | Write `@allow("missing-contract")`, `"ensures-ignores-result"`, `"vacuous-ensures"` or `"unused-requires"`. |
+| `AU2157` | misplaced `example` clause | An `example` in a loop body or a trait method. | Write the example at the top of a module-level function or method body. |
 | `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
 | `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
 | `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
@@ -10490,6 +10492,11 @@ commands never report them. See [Verification](/manual/verification).
 | `AU5122` | function marked @verified has unproved checks | A function marked `@verified` has a check that failed, is not modeled, or is undecided. The note counts them, and each has its own diagnostic. | Fix or restate each open check, or mark the function `@trusted("reason")` instead. See [Functions That Must Verify](/manual/verification#functions-that-must-verify). |
 | `AU5123` | solvers disagree | With `aura verify --cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `aura verify --engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong. The check counts as undecided, and a package run fails. | Report the check and the solver versions. Until the disagreement is resolved, treat the check as not proved. See [Cross-Checking With a Second Solver](/manual/verification#cross-checking-with-a-second-solver). |
 | `AU5150` | todo stub | The function's body is a `todo` stub, or one of its paths ends in one. Callers are verified against its contract, and a run that reaches the stub stops with `AU4001`. The function is runtime-checked. | Write the body. See [Stubs](/manual/verification#stubs). |
+| `AU5170` | public function without a contract | A public function has no `requires` or `ensures` and inherits none from a trait. A warning, or an error with `aura verify --strict`. | Write the contract, or `@allow("missing-contract")`. See [Spec Lints](/manual/verification#spec-lints). |
+| `AU5171` | ensures says nothing about the result | An `ensures` reads only inputs, not `result` or anything the function may change. | Name `result` or a `mut` parameter, or move the fact to a `requires`. |
+| `AU5172` | ensures holds with the body erased | An `ensures` follows from the `requires` and the types alone. | State what the body computes. |
+| `AU5173` | requires that no check needs | Every check of a proved function stays proved without this `requires`. | Drop it, or keep a domain restriction with `@allow("unused-requires")`. |
+| `AU5174` | example contradicts the contract | No result the `ensures` allows gives the `example`. | Fix the example, or the `ensures` that rules it out. See [Examples](/manual/verification#examples). |
 
 ## Diagnostic Structure
 
@@ -32672,6 +32679,8 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5122` | A function marked `@verified` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
 | `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `--engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver) and [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `AU5150` | The function is a `todo` stub. See [Stubs](#stubs). |
+| `AU5170` to `AU5173` | A spec lint: the contract says too little. See [Spec Lints](#spec-lints). |
+| `AU5174` | An example contradicts the contract. See [Examples](#examples). |
 
 A failure is reported only when the program can reach it. In this function
 the verifier does not model `split`, so it cannot tell that the result has
@@ -32820,6 +32829,96 @@ def main():
 `aura verify` reports `AU5150` at the stub, and the function is
 runtime-checked until the body is written. A `todo` can also end one branch
 of a body. A function marked `@verified` that holds a `todo` fails.
+
+### Examples
+
+An `example` line sits with the `requires` and `ensures` of a function and
+states one concrete call and its result:
+
+```aura
+def clamp(x: int64, low: int64, high: int64) -> int64:
+    requires low <= high
+    ensures low <= result and result <= high
+    ensures (low <= x and x <= high) == (result == x)
+    example clamp(5, 0, 10) == 5
+    example clamp(-3, 0, 10) == 0
+    if x < low:
+        return low
+    if x > high:
+        return high
+    return x
+
+def main():
+    print(clamp(12, 0, 10))
+```
+
+The condition is any `bool` expression. Each example is checked twice:
+
+- `aura verify` checks it against the contracts it calls, not the body. Each
+  call must meet its callee's `requires`, and the `ensures` must allow the
+  stated result. `example clamp(12, 0, 10) == 11` reports `AU5174`, since no
+  result the `ensures` allows is 11.
+- `aura test` runs it as a test case named `file::example clamp (line 5)`.
+  With no paths, `aura test` also runs the examples of the modules under
+  `src/`.
+
+An example belongs on a module-level function or a method. One in a loop or
+a trait method reports `AU2157`.
+
+### Spec Lints
+
+A contract that says too little is easy to prove and proves little.
+`aura verify` flags four kinds of weak contract in the functions it proves:
+
+| Code | Name | Raised when |
+| --- | --- | --- |
+| `AU5170` | `missing-contract` | A public function has no `requires` or `ensures`, and implements no trait method that has one. `main`, `test_` functions and names that start with `__` are exempt. |
+| `AU5171` | `ensures-ignores-result` | An `ensures` reads only inputs: not `result`, not a `mut` parameter, and not `self` in a method that may change it. |
+| `AU5172` | `vacuous-ensures` | An `ensures` holds whatever the body does: it follows from the `requires` and the types alone. |
+| `AU5173` | `unused-requires` | The function is proved, and every check stays proved with this `requires` left out. |
+
+```text
+warning[AU5172]: `ensures result >= 0 or result < 0` holds whatever the body of `double` does
+```
+
+Lints are warnings and do not fail the run. `aura verify --strict` makes
+each one an error, and `--no-lints` runs none. A lint is raised only on a
+proof, so a query that runs out of time raises none.
+
+`@allow` above a function turns lints off for that function. Use it when a
+`requires` states a domain callers must respect even though the body does
+not need it:
+
+```aura
+@allow("unused-requires")
+def deposit(balance: int64, amount: int64) -> int64:
+    requires amount > 0
+    requires 0 <= balance and balance < 1000000
+    requires amount < 1000000
+    ensures result == balance + amount
+    return balance + amount
+```
+
+A lint name `@allow` does not know, or an `@allow` with no names, reports
+`AU2156`.
+
+### Checking Contracts Before Bodies
+
+`aura spec` checks the contracts of a file or package without the bodies,
+so contracts can be checked while the bodies are still `todo` stubs:
+
+```text
+$ aura spec ranges.au
+spec ranges.au: 2 functions, 2 with a `todo` body; 3 of 3 examples agree with their contracts
+contracts that can never hold: 0; examples the contract rules out: 0; lints: 0
+```
+
+It checks that each function's entry contract can hold, that each example
+meets the `requires` it calls and agrees with the `ensures`, and runs the
+spec lints except `unused-requires`, which needs a body. It fails on a
+contract that can never hold, an example the contract rules out, or a lint
+with `--strict`. It takes the `--solver`, `--strict`, `--no-lints` and
+`--format json` options of `aura verify`.
 
 ## Verifying a Package
 
@@ -76377,19 +76476,29 @@ line of totals. Its options are:
   the share of functions that are proved.
 - `--explain <id>` prints one check: its counterexample, the branches a
   failing run takes, and what most likely fixes it.
+- `--strict` makes each spec lint an error, and `--no-lints` runs none.
 - `--format json` prints the report as JSON (schema version 2): one entry
   for each check with its stable id, kind, function, line, column, status
   (`proved`, `failed`, `unknown`, or `unsupported`), typed counterexample,
   path and fix, followed by the diagnostics in the same form as
   `aura check --format json`.
 
-Seven diagnostic codes belong to the verifier. `AU5101` means a check can
+Eight diagnostic codes report on checks. `AU5101` means a check can
 fail, or the verifier is missing a fact it needs. `AU5102` means the solver
 gave up. `AU5103` means no solver could be started. `AU5104` means the check
 depends on something the verifier does not model, and names that step and
 its line. `AU5120` means a function's `requires` clauses can never hold
 together. `AU5122` means a function marked `@verified` has a check
-that is not proved, and `AU5150` marks a `todo` stub.
+that is not proved, and `AU5150` marks a `todo` stub. `AU5174` means an
+`example` clause contradicts the contract.
+
+The verifier also warns about contracts that say too little: a public
+function with no contract (`AU5170`), an `ensures` that reads only inputs
+(`AU5171`), an `ensures` that holds whatever the body does (`AU5172`), and a
+`requires` that no check needs (`AU5173`). `@allow("unused-requires")` above
+a function turns one of these lints off for it. `aura spec` runs the
+contract checks, the examples and the lints without the bodies, so a file of
+`todo` stubs can be checked before any body is written.
 [Appendix E](/book/appendix-05-common-diagnostics#proofs) shows each one
 and what to do about it.
 

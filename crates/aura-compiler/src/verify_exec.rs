@@ -521,7 +521,7 @@ pub(super) struct Exec<'a> {
     /// The entry value of each scalar parameter, for counterexamples.
     pub(super) inputs: Vec<(String, String)>,
     pub(super) counter: usize,
-    local_types: BTreeMap<String, Type>,
+    pub(super) local_types: BTreeMap<String, Type>,
     /// The source position of the statement being executed.
     pub(super) span: Span,
     /// Check failure blocks whose paths the current iteration assumes away.
@@ -619,6 +619,10 @@ pub(super) struct Exec<'a> {
     /// Lists that loops being run grow one element a pass, with what each
     /// pass appended: see `grown_elements`.
     pub(super) growing: Vec<super::collections::Growing>,
+    /// For the unused-requires lint: the clause and condition spans of a
+    /// `requires` the run leaves out, neither assumed on entry nor taken
+    /// from its run-time check.
+    pub(super) skipped_requires: Option<(Span, Span)>,
 }
 
 pub(super) const MAX_DEPTH: usize = 3;
@@ -685,6 +689,7 @@ impl<'a> Exec<'a> {
             closures: Default::default(),
             shapes: Default::default(),
             growing: Vec::new(),
+            skipped_requires: None,
         }
     }
 
@@ -2652,6 +2657,12 @@ impl<'a> Exec<'a> {
                 else_label,
             } => {
                 let (pass, fail) = (target(self, then_label), target(self, else_label));
+                if self.skips_check(fail) {
+                    return vec![(pass, state)];
+                }
+                if let Some(next) = self.example_branch(&mut state, condition, fail, pass) {
+                    return next;
+                }
                 if let Some(next) = self.clause_branch(&state, fail, pass) {
                     return next;
                 }
@@ -2747,6 +2758,18 @@ impl<'a> Exec<'a> {
                     AssertKind::Invariant => Some(ObligationKind::LoopInvariant),
                     AssertKind::Decreases => Some(ObligationKind::Decreases),
                 };
+                if example_text(*kind, message.as_ref()).is_some() {
+                    // Reached only when the example's value is not a
+                    // modeled `bool`: see `example_branch`.
+                    self.oblige(
+                        ObligationKind::Example,
+                        *span,
+                        check_message(*kind, message.as_ref()),
+                        &state.pc,
+                        Goal::Unsupported("the example is not a modeled `bool`".into()),
+                    );
+                    return Vec::new();
+                }
                 if is_todo(*kind, message.as_ref()) {
                     // A `todo` stub ends every path through it. The check
                     // stays in the program, and nothing past it is proved.
@@ -2790,6 +2813,57 @@ impl<'a> Exec<'a> {
                 Vec::new()
             }
         }
+    }
+
+    /// Whether block `fail` is the failure of the `requires` this run
+    /// leaves out: the walk then goes on as if the check were not there.
+    fn skips_check(&self, fail: usize) -> bool {
+        let Some((clause, condition)) = self.skipped_requires else {
+            return false;
+        };
+        matches!(
+            &self.function.blocks[fail].terminator,
+            Terminator::AssertFail { kind: AssertKind::Requires, span, .. }
+                if *span == clause || *span == condition
+        )
+    }
+
+    /// The branch of an `example` clause's check into its failure block
+    /// `fail`. The run's check is the example itself, which `aura test`
+    /// makes. What the verifier asks is whether the contracts of the calls
+    /// it makes allow it: a query that the contracts rule it out, which
+    /// the solver must fail to prove (see `example_status`). The walk goes
+    /// on with the example's value known.
+    fn example_branch(
+        &mut self,
+        state: &mut State,
+        condition: &Operand,
+        fail: usize,
+        pass: usize,
+    ) -> Option<Vec<(usize, State)>> {
+        let Terminator::AssertFail {
+            message,
+            span,
+            kind,
+            ..
+        } = &self.function.blocks[fail].terminator
+        else {
+            return None;
+        };
+        let text = example_text(*kind, message.as_ref())?.to_string();
+        let Val::Bool(holds) = self.operand(state, condition, None) else {
+            return None;
+        };
+        self.oblige(
+            ObligationKind::Example,
+            *span,
+            format!("example `{text}`"),
+            &state.pc,
+            Goal::Holds(not(&holds)),
+        );
+        let mut state = state.clone();
+        state.pc = and(&state.pc, &holds);
+        Some(vec![(pass, state)])
     }
 
     fn instruction(&mut self, state: &mut State, instruction: &Instruction) {
@@ -6714,6 +6788,17 @@ pub(crate) const CHECK_FAILURE_SITE: usize = usize::MAX;
 /// written, or the `assert` and its message.
 /// Whether a failure block is a `todo` stub's: the `assert False` a
 /// `todo` line lowers to.
+/// The text of the `example` clause whose check fails into a block with
+/// this terminator's `kind` and `message` (ADR-0232).
+pub(super) fn example_text(kind: AssertKind, message: Option<&Operand>) -> Option<&str> {
+    match message {
+        Some(Operand::String(text)) if kind == AssertKind::Assert => {
+            text.strip_prefix(crate::ast::EXAMPLE_MESSAGE_PREFIX)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn is_todo(kind: AssertKind, message: Option<&Operand>) -> bool {
     kind == AssertKind::Assert
         && matches!(message, Some(Operand::String(text)) if text == crate::ast::TODO_MESSAGE)

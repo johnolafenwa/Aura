@@ -80,6 +80,61 @@ fn with_refinements(
     requires.into_iter().chain(written).chain(ensures).collect()
 }
 
+/// An `example` clause where none may stand.
+fn misplaced_example_error(span: Span, message: &str) -> Diagnostic {
+    Diagnostic::coded_at("AU2157", span, message)
+}
+
+/// The hidden function an `example` clause becomes: it binds the
+/// example's value and asserts it, with a message the verifier reads.
+fn example_function(name: String, condition: Expr, span: Span, text: String) -> FunctionDecl {
+    const HOLDS: &str = "__aura_example_holds";
+    let holds = Stmt::Assign(crate::ast::AssignStmt {
+        member_span: None,
+        mutable: false,
+        target: crate::ast::AssignTarget::Name(HOLDS.to_string()),
+        annotation: Some(TypeRef::named("bool", Vec::new(), false, span)),
+        op: None,
+        value: condition,
+        span,
+    });
+    let check = Stmt::Assert(AssertStmt {
+        condition: Expr {
+            kind: ExprKind::Name(HOLDS.to_string()),
+            span,
+        },
+        message: Some(Expr {
+            kind: ExprKind::String(format!("{}{text}", crate::ast::EXAMPLE_MESSAGE_PREFIX)),
+            span,
+        }),
+        span,
+        clause: None,
+        todo: false,
+    });
+    FunctionDecl {
+        public: false,
+        name,
+        type_params: Vec::new(),
+        type_param_bounds: std::collections::BTreeMap::new(),
+        receiver: None,
+        params: Vec::new(),
+        return_type: TypeRef::named("None", Vec::new(), false, span),
+        view_return: None,
+        body: vec![holds, check],
+        span,
+        property: None,
+        decorators: Vec::new(),
+        proof: None,
+        machine: None,
+        doc: None,
+        contracts: Vec::new(),
+        spec: false,
+        lemma: false,
+        allowed_lints: Vec::new(),
+        export: None,
+    }
+}
+
 /// The hidden method that checks a class's `invariant` clauses on entry.
 /// It is public with its class, so construction in another module can
 /// call it.
@@ -107,6 +162,7 @@ fn class_invariant_method(
         contracts: invariants,
         spec: false,
         lemma: false,
+        allowed_lints: Vec::new(),
         export: None,
     }
 }
@@ -546,6 +602,11 @@ struct Parser {
     /// The `ghost` locals of the function being parsed. Reads of one in a
     /// ghost value, an `assert`, or a loop clause name it `ghost <name>`.
     ghost_locals: std::collections::BTreeSet<String>,
+    /// The `example` clauses of the function being parsed, each with its
+    /// span and text (ADR-0232).
+    pending_examples: Vec<(Expr, Span, String)>,
+    /// How many example functions the module has so far.
+    example_count: usize,
 }
 
 impl Parser {
@@ -575,6 +636,8 @@ impl Parser {
             shapes: Vec::new(),
             signature_params: Vec::new(),
             ghost_locals: Default::default(),
+            pending_examples: Vec::new(),
+            example_count: 0,
         }
     }
 
@@ -1942,10 +2005,13 @@ impl Parser {
         let previous_view_return = self.current_function_returns_view;
         self.current_function_returns_view = view_return.is_some();
         let previous_ghosts = std::mem::take(&mut self.ghost_locals);
+        let outer_examples = std::mem::take(&mut self.pending_examples);
         let body = self.parse_function_body();
+        let examples = std::mem::replace(&mut self.pending_examples, outer_examples);
         self.ghost_locals = previous_ghosts;
         self.current_function_returns_view = previous_view_return;
         let (doc, contracts, mut body) = body?;
+        self.add_example_functions(&name, examples);
         let contracts = with_refinements(refined, contracts);
         if body.is_empty() {
             // A body of only a docstring or clauses has no statements.
@@ -1977,6 +2043,7 @@ impl Parser {
             contracts,
             spec: false,
             lemma: false,
+            allowed_lints: Vec::new(),
             export: None,
         })
     }
@@ -2241,6 +2308,7 @@ impl Parser {
             contracts,
             spec: false,
             lemma: false,
+            allowed_lints: Vec::new(),
             export: None,
         })
     }
@@ -3388,7 +3456,16 @@ impl Parser {
     fn parse_trait_method_body(
         &mut self,
     ) -> Result<(Option<DocString>, Vec<ContractClause>, Vec<Stmt>)> {
-        let body = self.parse_function_body()?;
+        let outer_examples = std::mem::take(&mut self.pending_examples);
+        let body = self.parse_function_body();
+        let examples = std::mem::replace(&mut self.pending_examples, outer_examples);
+        if let Some((_, span, _)) = examples.first() {
+            return Err(misplaced_example_error(
+                *span,
+                "a trait method has no body to run an `example` against; write it on an implementation",
+            ));
+        }
+        let body = body?;
         if let Some(clause) = body
             .1
             .iter()
@@ -3408,6 +3485,16 @@ impl Parser {
         let mut clauses = Vec::new();
         loop {
             self.skip_newlines();
+            if self.at_example_clause() {
+                if context != ClauseContext::Function {
+                    return Err(misplaced_example_error(
+                        self.current_span(),
+                        "an `example` clause belongs at the top of a function body, with its `requires` and `ensures`",
+                    ));
+                }
+                self.parse_example_clause()?;
+                continue;
+            }
             let Some(kind) = self.at_contract_clause() else {
                 break;
             };
@@ -3428,6 +3515,54 @@ impl Parser {
             clauses.push(self.parse_contract_clause(kind)?);
         }
         Ok(clauses)
+    }
+
+    /// Whether the current token starts an `example` clause.
+    fn at_example_clause(&self) -> bool {
+        matches!(self.current_kind(), TokenKind::Identifier(word) if word == crate::ast::EXAMPLE_KEYWORD)
+            && self.at_contextual_statement_keyword(crate::ast::EXAMPLE_KEYWORD)
+    }
+
+    /// `example condition`: a `bool` expression that calls the function
+    /// on concrete arguments (ADR-0232). It is kept until the function's
+    /// name is known, then becomes a hidden function of its own.
+    fn parse_example_clause(&mut self) -> Result<()> {
+        let span = self.bump().span;
+        let condition = self.parse_expr()?;
+        let end_line = self
+            .tokens
+            .get(self.index.saturating_sub(1))
+            .map_or(span.line, |token| token.span.line);
+        self.expect_statement_terminator()?;
+        let text = self.clause_text(ContractKind::Requires, span.line, end_line);
+        let text = text
+            .trim()
+            .strip_prefix(crate::ast::EXAMPLE_KEYWORD)
+            .map(str::trim)
+            .unwrap_or(text.trim())
+            .to_string();
+        self.pending_examples.push((condition, span, text));
+        Ok(())
+    }
+
+    /// Adds a hidden module-level function for each example of function
+    /// `name`. Each one asserts its example, so `aura test` can run it and
+    /// `aura verify` can check it against the contract.
+    fn add_example_functions(&mut self, name: &str, examples: Vec<(Expr, Span, String)>) {
+        for (condition, span, text) in examples {
+            self.example_count += 1;
+            let function = example_function(
+                format!(
+                    "{}{}_{name}",
+                    crate::ast::EXAMPLE_FUNCTION_PREFIX,
+                    self.example_count
+                ),
+                condition,
+                span,
+                text,
+            );
+            self.generated_items.push(Item::Function(function));
+        }
     }
 
     /// Parses one clause line whose keyword is the current token.
