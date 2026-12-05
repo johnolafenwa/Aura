@@ -6426,7 +6426,7 @@ impl OpenFile {
             }
             other => other,
         };
-        let position = self.file.seek(target)?;
+        let position = self.file.seek(target).map_err(normalize_negative_seek)?;
         self.read.reset();
         Ok(position)
     }
@@ -22615,3 +22615,17 @@ mod tests;
 #[cfg(test)]
 #[path = "runtime_value_deep_tests.rs"]
 mod deep_tests;
+
+/// Unix reports a seek before the start of a file as `EINVAL`, which Rust
+/// maps to `InvalidInput`. Windows reports `ERROR_NEGATIVE_SEEK` (131), which
+/// Rust leaves as `Other`; give programs the same error on every platform.
+fn normalize_negative_seek(error: io::Error) -> io::Error {
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(131) {
+        return io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file seek moves before the start of the file",
+        );
+    }
+    error
+}
