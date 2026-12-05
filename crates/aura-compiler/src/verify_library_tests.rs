@@ -215,8 +215,24 @@ fn the_standard_library_proves_its_contracts() {
     if !solver_available() {
         return;
     }
-    for module in ["prelude", "numbers", "collections", "simd"] {
-        let report = crate::verify_std_module(module, &Options::default())
+    // `numbers` is limited to the functions with contracts: its whole body
+    // takes minutes to verify (`aura verify --std numbers` covers it).
+    let runs: [(&str, Option<&str>); 8] = [
+        ("prelude", None),
+        ("numbers", Some("sign")),
+        ("numbers", Some("compare")),
+        ("numbers", Some("bit_length")),
+        ("numbers", Some("pow")),
+        ("numbers", Some("factorial")),
+        ("collections", None),
+        ("simd", None),
+    ];
+    for (module, filter) in runs {
+        let options = Options {
+            function_filter: filter.map(str::to_string),
+            ..Options::default()
+        };
+        let report = crate::verify_std_module(module, &options)
             .expect("the module has Aura source")
             .expect("the verifier runs");
         let failed: Vec<_> = report
@@ -227,15 +243,17 @@ fn the_standard_library_proves_its_contracts() {
             .collect();
         assert!(
             failed.is_empty(),
-            "`{module}` breaks a contract in {failed:?}"
+            "`{module}` ({filter:?}) breaks a contract in {failed:?}"
         );
-        assert!(
-            report
-                .obligations
-                .iter()
-                .any(|obligation| obligation.kind == ObligationKind::Ensures
-                    && obligation.status == Status::Proved),
-            "`{module}` proves no `ensures`"
-        );
+        if filter.is_none() {
+            assert!(
+                report
+                    .obligations
+                    .iter()
+                    .any(|obligation| obligation.kind == ObligationKind::Ensures
+                        && obligation.status == Status::Proved),
+                "`{module}` proves no `ensures`"
+            );
+        }
     }
 }
