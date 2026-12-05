@@ -27847,8 +27847,8 @@ module's source, and the call chain names your function:
 
 ```text
 error[AU4002]: integer value `9223372036854775808` does not fit in `int64`
- --> <std>/simd.au:570:72
-  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 569:5 -> main at 4:1
+ --> <std>/simd.au:593:72
+  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 592:5 -> main at 4:1
 ```
 
 How much faster the lanes are depends on the target CPU:
@@ -46323,8 +46323,8 @@ def main():
 $ aura run src/main.au
 45
 error[AU4002]: integer value `9223372036854775808` does not fit in `int64`
- --> <std>/simd.au:570:30
-  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 569:5 -> total at 3:1 -> main at 12:1
+ --> <std>/simd.au:593:30
+  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 592:5 -> total at 3:1 -> main at 12:1
 ```
 
 The second call puts the largest `int64` in lane 0 and then adds 1 to that
