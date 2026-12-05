@@ -1338,6 +1338,12 @@ fn builtin_member_io_network_and_process_metadata_is_stable() {
         ("fs.File", "write_all", BuiltinMember::FileWriteAll),
         ("fs.File", "write_bytes", BuiltinMember::FileWriteBytes),
         ("fs.File", "flush", BuiltinMember::FileFlush),
+        ("fs.File", "sync", BuiltinMember::FileSync),
+        ("fs.File", "seek", BuiltinMember::FileSeek),
+        ("fs.File", "seek_relative", BuiltinMember::FileSeekRelative),
+        ("fs.File", "seek_from_end", BuiltinMember::FileSeekFromEnd),
+        ("fs.File", "tell", BuiltinMember::FileTell),
+        ("fs.File", "truncate", BuiltinMember::FileTruncate),
         ("fs.File", "close", BuiltinMember::FileClose),
         (
             "net.TcpListener",

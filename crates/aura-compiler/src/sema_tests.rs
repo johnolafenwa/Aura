@@ -34837,3 +34837,76 @@ def main():
     .expect_err("a loan closure cannot become a def value");
     assert_eq!(diagnostic.code, "AU3010", "{}", diagnostic.message);
 }
+
+#[test]
+fn file_seek_tell_and_truncate_check_their_arguments_and_receivers() {
+    crate::check_source(
+        r#"import fs
+import io
+
+def reposition(path: str) -> Result[int64, io.Error]:
+    mut file = try fs.create(path)
+    start: int64 = try file.seek(0)
+    ahead: int64 = try file.seek_relative(offset=4)
+    end: int64 = try file.seek_from_end(-2)
+    here: int64 = try file.tell()
+    try file.truncate(size=8)
+    return Result.Ok(start + ahead + end + here)
+"#,
+    )
+    .expect("seek, tell and truncate should type check on a mutable file");
+
+    let cases = [
+        (
+            "    mut file = try fs.open(\"data\")\n    _ = try file.seek(\"0\")\n",
+            "AU2999",
+            "`seek` expects `int64`, found `str`",
+        ),
+        (
+            "    mut file = try fs.open(\"data\")\n    _ = try file.seek_relative(1.5)\n",
+            "AU2999",
+            "`seek_relative` expects `int64`, found `float64`",
+        ),
+        (
+            "    mut file = try fs.open(\"data\")\n    _ = try file.seek_from_end()\n",
+            "AU2004",
+            "",
+        ),
+        (
+            "    mut file = try fs.open(\"data\")\n    try file.truncate(\"1\")\n",
+            "AU2999",
+            "`truncate` expects `int64`, found `str`",
+        ),
+        (
+            "    mut file = try fs.open(\"data\")\n    _ = try file.tell(1)\n",
+            "AU2004",
+            "`tell` expects 0 arguments, found 1",
+        ),
+        (
+            "    file = try fs.open(\"data\")\n    _ = try file.seek(0)\n",
+            "AU3003",
+            "method `seek` requires a mutable receiver",
+        ),
+        (
+            "    file = try fs.create(\"data\")\n    try file.truncate(0)\n",
+            "AU3003",
+            "method `truncate` requires a mutable receiver",
+        ),
+    ];
+    for (statements, code, message) in cases {
+        let source = format!(
+            "import fs\nimport io\n\ndef run() -> Result[None, io.Error]:\n{statements}    return Result.Ok(None)\n"
+        );
+        let error = crate::check_source(&source).expect_err("the call should be rejected");
+        assert_eq!(error.code, code, "{statements}: {}", error.message);
+        assert!(
+            error.message.contains(message),
+            "{statements}: {}",
+            error.message
+        );
+    }
+    crate::check_source(
+        "import fs\nimport io\n\ndef run() -> Result[int64, io.Error]:\n    file = try fs.open(\"data\")\n    return file.tell()\n",
+    )
+    .expect("tell needs no mutable receiver");
+}

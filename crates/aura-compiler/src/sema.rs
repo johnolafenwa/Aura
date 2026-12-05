@@ -16367,6 +16367,46 @@ impl<'a> FunctionChecker<'a> {
                                         vec![Type::Unit, crate::builtin_modules::io_error_type()],
                                     ))
                                 }
+                                BuiltinMember::FileSeek
+                                | BuiltinMember::FileSeekRelative
+                                | BuiltinMember::FileSeekFromEnd
+                                | BuiltinMember::FileTruncate => {
+                                    let name = builtin_member.name();
+                                    let (parameter, ok) =
+                                        if builtin_member == BuiltinMember::FileTruncate {
+                                            ("`truncate` requires a `size` argument", Type::Unit)
+                                        } else {
+                                            (
+                                                "seek methods require an `offset` argument",
+                                                Type::named("int64"),
+                                            )
+                                        };
+                                    let offset_arg =
+                                        self.bound_argument(&ordered_args, 0, span, parameter)?;
+                                    self.check_builtin_argument_type(
+                                        offset_arg,
+                                        &Type::named("int64"),
+                                        locals,
+                                        name,
+                                    )?;
+                                    self.apply_builtin_argument_passing(
+                                        builtin_member,
+                                        0,
+                                        offset_arg,
+                                        locals,
+                                    )?;
+                                    Ok(Type::Named(
+                                        "Result".to_string(),
+                                        vec![ok, crate::builtin_modules::io_error_type()],
+                                    ))
+                                }
+                                BuiltinMember::FileTell => Ok(Type::Named(
+                                    "Result".to_string(),
+                                    vec![
+                                        Type::named("int64"),
+                                        crate::builtin_modules::io_error_type(),
+                                    ],
+                                )),
                                 BuiltinMember::FileClose => Ok(Type::Unit),
                                 _ => unreachable!("unexpected file builtin member"),
                             };

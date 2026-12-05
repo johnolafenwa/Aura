@@ -13572,6 +13572,24 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "file-sync-type" => {
                 super::aura_direct_file_sync(bool_value(true));
             }
+            "file-seek-type" => {
+                super::aura_direct_file_seek(bool_value(true), int_value(0));
+            }
+            "file-seek-offset-type" => {
+                super::aura_direct_file_seek_relative(bool_value(true), bool_value(true));
+            }
+            "file-seek-from-end-type" => {
+                super::aura_direct_file_seek_from_end(bool_value(true), int_value(0));
+            }
+            "file-tell-type" => {
+                super::aura_direct_file_tell(bool_value(true));
+            }
+            "file-truncate-type" => {
+                super::aura_direct_file_truncate(bool_value(true), int_value(0));
+            }
+            "file-truncate-size-type" => {
+                super::aura_direct_file_truncate(bool_value(true), bool_value(true));
+            }
             "file-close-type" => {
                 super::aura_direct_file_close(bool_value(true));
             }
@@ -15099,6 +15117,15 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         ),
         ("file-flush-type", "expected `fs.File`, found `bool`"),
         ("file-sync-type", "expected `fs.File`, found `bool`"),
+        ("file-seek-type", "expected `fs.File`, found `bool`"),
+        ("file-seek-offset-type", "seek_relative(...)"),
+        (
+            "file-seek-from-end-type",
+            "expected `fs.File`, found `bool`",
+        ),
+        ("file-tell-type", "expected `fs.File`, found `bool`"),
+        ("file-truncate-type", "expected `fs.File`, found `bool`"),
+        ("file-truncate-size-type", "truncate(...)"),
         ("file-close-type", "expected `fs.File`, found `bool`"),
         ("contains-arg", "`contains` requires a `str` argument"),
         ("contains-receiver", "expected `str`, found `bool`"),
@@ -37429,4 +37456,123 @@ fn typed_toml_hosts_round_trip_through_the_native_entries() {
     let text = expect_result_ok_string(direct_host_builtin_call("toml::dumps", &[table]));
     unsafe { release_value(table) };
     assert_eq!(text.trim(), "date = 2026-12-03");
+}
+
+#[test]
+fn file_seek_tell_and_truncate_track_the_program_position() {
+    fn open_file(ptr: *mut OpaqueValue) -> *mut OpaqueValue {
+        match expect_variant_ptr(ptr, "Result", "Ok").as_slice() {
+            [Value::File(file)] => boxed_value(Value::File(file.clone())),
+            other => panic!("expected fs.File, found {other:?}"),
+        }
+    }
+    #[track_caller]
+    fn invalid_input(ptr: *mut OpaqueValue) {
+        // `expect_variant_value` panics on any other variant.
+        assert!(
+            expect_variant_value(expect_result_err_payload(ptr), "io.Error", "InvalidInput")
+                .is_empty()
+        );
+    }
+
+    let root = std::env::temp_dir().join(format!(
+        "aura-native-fs-seek-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time should be after unix epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).expect("temp fs root should be created");
+    let path = root.join("seek.txt");
+    let path = path
+        .to_str()
+        .expect("temp path should be valid UTF-8")
+        .to_string();
+    std::fs::write(&path, "first\nsecond\nthird\n").expect("seek fixture should be written");
+
+    // A line read fills the read-ahead buffer; tell and seek count from
+    // where the program is, not from how far the buffer read.
+    let reader = open_file(super::aura_direct_fs_open(string_value(&path)));
+    unsafe { release_value(super::aura_direct_file_read_line(reader)) };
+    assert_eq!(
+        expect_result_ok_int(super::aura_direct_file_tell(reader)),
+        6
+    );
+    assert_eq!(
+        expect_result_ok_int(super::aura_direct_file_seek_relative(reader, int_value(1))),
+        7
+    );
+    assert_eq!(
+        expect_result_ok_string(super::aura_direct_file_read_all(reader)),
+        "econd\nthird\n"
+    );
+    assert_eq!(
+        expect_result_ok_int(super::aura_direct_file_seek_from_end(reader, int_value(-6))),
+        13
+    );
+    assert_eq!(
+        expect_result_ok_string(super::aura_direct_file_read_all(reader)),
+        "third\n"
+    );
+    assert_eq!(
+        expect_result_ok_int(super::aura_direct_file_seek(reader, int_value(0))),
+        0
+    );
+    assert_eq!(
+        expect_result_ok_string(super::aura_direct_file_read_all(reader)),
+        "first\nsecond\nthird\n"
+    );
+    invalid_input(super::aura_direct_file_seek(reader, int_value(-1)));
+    invalid_input(super::aura_direct_file_seek_relative(
+        reader,
+        int_value(i64::MIN),
+    ));
+    expect_unit(super::aura_direct_file_close(reader));
+    expect_result_err_payload(super::aura_direct_file_tell(reader));
+    unsafe { release_value(reader) };
+
+    // Buffered writes land before a seek, and a later write overwrites.
+    let writer = open_file(super::aura_direct_fs_create(string_value(&path)));
+    expect_result_ok_unit(super::aura_direct_file_write_all(
+        writer,
+        string_value("abcdef"),
+    ));
+    assert_eq!(
+        expect_result_ok_int(super::aura_direct_file_tell(writer)),
+        6
+    );
+    assert_eq!(
+        expect_result_ok_int(super::aura_direct_file_seek(writer, int_value(2))),
+        2
+    );
+    expect_result_ok_unit(super::aura_direct_file_write_all(
+        writer,
+        string_value("XY"),
+    ));
+    // Truncation keeps the position, so the file grows back with zeros
+    // when the program writes past the new end.
+    expect_result_ok_unit(super::aura_direct_file_truncate(writer, int_value(3)));
+    assert_eq!(
+        expect_result_ok_int(super::aura_direct_file_tell(writer)),
+        4
+    );
+    invalid_input(super::aura_direct_file_truncate(writer, int_value(-1)));
+    expect_result_ok_unit(super::aura_direct_file_write_all(writer, string_value("!")));
+    expect_unit(super::aura_direct_file_close(writer));
+    unsafe { release_value(writer) };
+    assert_eq!(
+        std::fs::read(&path).expect("seek fixture should be read back"),
+        b"abX\0!"
+    );
+
+    // Truncating a file opened for reading drops bytes read ahead past the
+    // new end; the host refuses the resize of a read-only handle.
+    std::fs::write(&path, "0123456789").expect("seek fixture should be rewritten");
+    let reader = open_file(super::aura_direct_fs_open(string_value(&path)));
+    unsafe { release_value(super::aura_direct_file_read_chunk(reader, int_value(2))) };
+    expect_result_err_payload(super::aura_direct_file_truncate(reader, int_value(4)));
+    expect_unit(super::aura_direct_file_close(reader));
+    unsafe { release_value(reader) };
+    let _ = std::fs::remove_dir_all(&root);
 }

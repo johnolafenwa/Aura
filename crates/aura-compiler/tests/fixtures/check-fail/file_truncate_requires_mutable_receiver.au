@@ -1,0 +1,7 @@
+import fs
+import io
+
+def shrink(path: str) -> Result[None, io.Error]:
+    file = try fs.create(path)
+    try file.truncate(0)
+    return Result.Ok(None)
