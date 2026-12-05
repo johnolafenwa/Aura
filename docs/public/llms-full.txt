@@ -21437,7 +21437,6 @@ shape checks of `Array` and `tensor` members count the same way.
 | `numbers` | `BigInt.pow`, `Decimal.pow` | `requires exponent >= 0` |
 | `numbers` | `factorial(value)` | `requires value >= 0` |
 | `collections` | `len` of `Deque`, `Heap`, `SortedMap`, `SortedSet` | `ensures result >= 0` |
-| `simd` | `splat` of `I64x2`, `I64x4` | every lane equals `value` |
 | `simd` | `min` and `max` of `I64x2`, `I64x4` | each lane is at most, or at least, both inputs' lanes |
 | `simd` | `abs` of `I64x2`, `I64x4` | every lane is at least 0 |
 | `simd` | `to_list` of every lane type | `len(result)` is the lane count |
