@@ -1,0 +1,140 @@
+import fs
+import path
+import sys
+import tar
+import zip
+
+def pick_work_root() -> str:
+    override = sys.env("AURA_ARCHIVES_WORK_DIR")
+    if override is not None:
+        return override
+    tmpdir = sys.env("TMPDIR")
+    if tmpdir is not None:
+        return path.join(tmpdir, f"aura-archives-{sys.unix_time_ms()}")
+    temp = sys.env("TEMP")
+    if temp is not None:
+        return path.join(temp, f"aura-archives-{sys.unix_time_ms()}")
+    match sys.current_dir():
+        case Result.Ok(cwd):
+            return path.join(cwd, f"aura-archives-{sys.unix_time_ms()}")
+        case Result.Err(_):
+            return f"aura-archives-{sys.unix_time_ms()}"
+
+def run_zip(work_dir: str, source_file: str) -> Result[None, zip.Error]:
+    archive_path = path.join(work_dir, "bundle.zip")
+    mut writer = try zip.create(archive_path)
+    try writer.add_dir("docs")
+    try writer.add_bytes("docs/readme.txt", b"hello from zip\n", method=zip.Method.Deflate)
+    try writer.add_file("docs/source.txt", source_file, method=zip.Method.Stored)
+    try writer.finish()
+
+    reader = try zip.open(archive_path)
+    entries = try reader.list()
+    print(f"zip entries={entries.len()}")
+
+    mut stream = try reader.open_entry("docs/readme.txt")
+    mut streamed = 0
+    while true:
+        chunk = try stream.read_chunk(5)
+        if chunk is None:
+            break
+        streamed += chunk.len()
+    print(f"zip streamed={streamed}")
+
+    out_dir = path.join(work_dir, "zip_out")
+    options = zip.ExtractOptions(
+        max_total_bytes=1048576,
+        max_entries=100,
+        max_entry_bytes=262144,
+        allow_symlinks=false,
+    )
+    report = try reader.extract_all(out_dir, options=options)
+    print(f"zip extracted files={report.files} dirs={report.dirs} bytes={report.bytes_written}")
+    return Result.Ok(None)
+
+def run_tar(work_dir: str, source_file: str) -> Result[None, tar.Error]:
+    archive_path = path.join(work_dir, "bundle.tar.gz")
+    mut writer = try tar.create_gz(archive_path, level=6)
+    try writer.add_dir("notes")
+    try writer.add_bytes("notes/hello.txt", b"hello from tar.gz\n")
+    try writer.add_file("notes/source.txt", source_file)
+    try writer.finish()
+
+    mut reader = try tar.open_gz(archive_path)
+    mut count = 0
+    mut total_streamed = 0
+    while true:
+        maybe = try reader.next_entry()
+        if maybe is None:
+            break
+        mut entry = maybe
+        count += 1
+        if not entry.is_dir:
+            while true:
+                chunk = try entry.read_chunk(6)
+                if chunk is None:
+                    break
+                total_streamed += chunk.len()
+    print(f"tar entries={count} streamed={total_streamed}")
+
+    mut extractor = try tar.open_gz(archive_path)
+    out_dir = path.join(work_dir, "tar_out")
+    options = tar.ExtractOptions(
+        max_total_bytes=1048576,
+        max_entries=100,
+        max_entry_bytes=262144,
+        allow_symlinks=false,
+    )
+    report = try extractor.extract_all(out_dir, options=options)
+    print(f"tar extracted files={report.files} dirs={report.dirs} bytes={report.bytes_written}")
+    return Result.Ok(None)
+
+def main() -> int32:
+    work_dir = pick_work_root()
+    if not fs.exists(work_dir):
+        match fs.create_dir(work_dir):
+            case Result.Ok(_):
+                pass
+            case Result.Err(error):
+                print(error)
+                return 1
+
+    source_file = path.join(work_dir, "input.txt")
+    match fs.write_string(source_file, "streamed file payload\n"):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)
+            return 1
+
+    match run_zip(work_dir, source_file):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)
+            return 1
+
+    match run_tar(work_dir, source_file):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)
+            return 1
+
+    zip_extracted = path.join(path.join(path.join(work_dir, "zip_out"), "docs"), "source.txt")
+    tar_extracted = path.join(path.join(path.join(work_dir, "tar_out"), "notes"), "source.txt")
+    match fs.read_to_string(zip_extracted):
+        case Result.Ok(text):
+            zip_ok = text.trim() == "streamed file payload"
+            print(f"zip_file_ok={zip_ok}")
+        case Result.Err(error):
+            print(error)
+            return 1
+    match fs.read_to_string(tar_extracted):
+        case Result.Ok(text):
+            tar_ok = text.trim() == "streamed file payload"
+            print(f"tar_file_ok={tar_ok}")
+        case Result.Err(error):
+            print(error)
+            return 1
+    return 0

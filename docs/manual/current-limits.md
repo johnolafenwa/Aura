@@ -255,7 +255,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Size Limits
 
-- Filesystem one-shot reads and `fs.File` whole-file reads are capped at 256 MiB of remaining content. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. A file handle has no seek.
+- Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. `fs.File` has no `seek`, `tell`, or handle-level `truncate` method; one-shot `fs.truncate(path, size)` resizes by path. Zero-copy `Span[uint8]` views over `fs.Mmap` and automatic drop cleanup on unclosed `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` handles outside `with` or `close()` are not implemented.
 - Process-pipe and captured-output reads are capped at 64 MiB. So are TCP, Unix, and TLS whole and bounded reads.
 - TLS certificate, private-key, and CA-file loading uses the same independent 64 MiB ceiling.
 - A bounded byte count of zero is invalid.
@@ -292,13 +292,15 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 - Duration is a signed i128 nanosecond language value, but host timer ranges are narrower.
 - Negative values, out-of-range host conversions, and overflowing deadline calculations are invalid input, not unlimited waits. The exact error classification is fixed by the Duration design record.
+- Named IANA time zones live in the separate `tz` module so programs importing only `time` link no zone database. `time.DateTime` stores offsets in whole minutes, so historical sub-minute Local Mean Time offsets are preserved by `offset_seconds()` and `to_iso_string()` while `offset_minutes()` and `datetime()` round down to whole minutes.
 
 ### Images
 
 - The `image` module holds 8-bit samples only. A 16-bit PNG or PPM is narrowed as it is read.
-- It reads and writes PNG, JPEG, and the Netpbm family. GIF, BMP, WebP, TIFF, and AVIF are not provided.
-- Metadata, including EXIF orientation and colour profiles, is neither returned nor written.
-- An image is decoded and encoded whole in memory. `image.decode` refuses more than 268,435,456 pixels, and `image.decode_up_to` accepts a limit up to 536,870,911.
+- It reads PNG, JPEG, Netpbm, GIF including animated GIF frames, static lossy VP8 and lossless VP8L WebP, and common uncompressed BMP with 1-, 4-, and 8-bit palettes, 24-bit BGR, and 32-bit BGRX or BGRA. It writes PNG, JPEG, Netpbm, and BMP.
+- GIF encoding, WebP encoding, animated WebP decoding, 16-bit, RLE, and OS/2 BMP variants, TIFF, and AVIF are not provided.
+- Metadata, including EXIF orientation, GIF loop counts, and colour profiles, is neither returned nor written.
+- An image is decoded and encoded whole in memory. `image.decode` refuses more than 268,435,456 pixels, and `image.decode_up_to` accepts a limit up to 536,870,911. `image.decode_gif_frames` caps cumulative decoded pixels across all frames at 268,435,456 and frame counts at 1,024. `image.decode_gif_frames_up_to` accepts up to 65,536 frames.
 
 ### JSON
 
@@ -349,7 +351,6 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Metrics are process-global counters within one running program.
 - Log and trace APIs emit structured stderr records. They do not include exporters or scoped spans.
 - Package support has local path and git dependencies, but no registry publish or install flow.
-- `fs.read_dir` silently skips an individual directory entry that fails after the directory itself was opened.
 
 ## Tooling
 
@@ -393,3 +394,18 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - [ADR-0032: Guarded lightweight-task stacks](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0032-guarded-lightweight-task-stacks.md)
 - [ADR-0033: Structural Transfer and task-result consumption](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0033-structural-transfer-and-task-results.md)
 - [ADR-0038: Place-based loans and views](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0038-place-based-loans-and-views.md)
+- [ADR-0190: SQLite module](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0190-sqlite-module.md)
+- [ADR-0191: Pure-Rust streaming `zip` and `tar` archive modules](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0191-archives-zip-and-tar.md)
+
+### SQLite
+
+- The `sqlite` module embeds SQLite statically and does not implement nested savepoints, user-defined SQL functions, collations, virtual tables, loadable extensions, incremental BLOB I/O, or connection pools.
+- Foreign key checks follow SQLite's default and require `PRAGMA foreign_keys = ON` per connection.
+- Text and blob column reads are capped at Aura's 64 MiB string and byte limits. [SQLite Module](/manual/sqlite)
+
+### Archives
+
+- `zip` supports `Method.Stored` and `Method.Deflate` only. Encrypted archives and other compression codecs return `zip.Error.Unsupported`.
+- `zip` and `tar` writers target filesystem paths and do not modify existing archives in place.
+- `extract_all` defaults to `max_total_bytes = 268435456` (256 MiB), `max_entries = 10000`, `max_entry_bytes = 67108864` (64 MiB), and `allow_symlinks = false`.
+- POSIX ownership, setuid or setgid bits, ACLs, extended attributes, and GNU sparse tar files are not implemented.

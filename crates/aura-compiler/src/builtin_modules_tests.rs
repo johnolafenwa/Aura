@@ -253,6 +253,7 @@ fn host_builtin_metadata_covers_module_functions_and_associated_string_codecs() 
         "image::__aura_flip",
         "image::__aura_to_array",
         "image::__aura_from_array",
+        "image::__aura_decode_gif_frames",
         "regex::__aura_compile",
         "regex::__aura_pattern",
         "regex::__aura_escape",
@@ -1096,11 +1097,19 @@ def codecs(picture: image.Image) -> Result[int64, image.Error]:
     png = try image.encode_png(picture, level=9)
     jpeg = try image.encode_jpeg(picture.to_rgb(), quality=80)
     ppm = try image.encode_ppm(picture.to_gray())
-    any = try image.encode(picture, image.Format.Png)
-    found = try image.info(png)
+    bmp = try image.encode_bmp(picture)
+    any = try image.encode(picture, image.Format.Bmp)
+    found = try image.info(bmp)
     again = try image.decode(jpeg)
     bounded = try image.decode_up_to(ppm, 1024)
-    return Result.Ok(found.width + again.height + bounded.channels + any.len())
+    frames = try image.decode_gif_frames(png)
+    capped = try image.decode_gif_frames_up_to(png, 4096, 16)
+    from_disk = try image.read_gif_frames("anim.gif")
+    mut total = found.width + again.height + bounded.channels + any.len()
+    for frame in frames:
+        total += frame.delay_ms + frame.image.width
+    total += capped.len() + from_disk.len()
+    return Result.Ok(total)
 
 def pixels() -> int64:
     mut picture = image.Image.new(4, 3, 4)
@@ -1125,7 +1134,12 @@ def arrays(picture: image.Image) -> image.Image:
 def named(file_path: str) -> bool:
     match image.format_of(file_path):
         case image.Format as format:
-            return format == image.Format.Ppm
+            return (
+                format == image.Format.Ppm
+                or format == image.Format.Gif
+                or format == image.Format.Webp
+                or format == image.Format.Bmp
+            )
         case None:
             return false
 
@@ -1147,6 +1161,11 @@ def reason(failure: image.Error) -> str:
         "import image\n\ndef bad() -> Result[image.Image, image.Error]:\n    return image.decode(\"photo.png\")\n",
     )
     .expect_err("image.decode takes bytes, not a path");
+    assert!(error.message.contains("list[uint8]"), "{}", error.message);
+    let error = crate::check_source(
+        "import image\n\ndef bad() -> Result[list[image.Frame], image.Error]:\n    return image.decode_gif_frames(\"anim.gif\")\n",
+    )
+    .expect_err("image.decode_gif_frames takes bytes, not a path");
     assert!(error.message.contains("list[uint8]"), "{}", error.message);
     let error = crate::check_source(
         "import image\n\ndef bad(picture: image.Image) -> None:\n    picture.set(0, 0, 0, 1)\n",
@@ -2571,4 +2590,466 @@ fn build_configuration_distinguishes_target_profile_and_feature_values() {
     let before = current_build_config();
     let _ = std::panic::catch_unwind(|| with_build_config(base, || panic!("unwind test")));
     assert_eq!(current_build_config(), before);
+}
+
+#[test]
+fn archive_modules_register_host_metadata_and_source_exports() {
+    let zip_host =
+        builtin_module_namespace(&["zip".to_string()]).expect("zip should be a builtin module");
+    assert!(zip_host.functions.contains_key("__aura_open"));
+    assert!(zip_host.functions.contains_key("__aura_extract_all"));
+
+    let tar_host =
+        builtin_module_namespace(&["tar".to_string()]).expect("tar should be a builtin module");
+    assert!(tar_host.functions.contains_key("__aura_open"));
+    assert!(tar_host.functions.contains_key("__aura_next_entry"));
+    assert!(tar_host.functions.contains_key("__aura_extract_all"));
+
+    for host_name in [
+        "zip::__aura_open",
+        "zip::__aura_open_bytes",
+        "zip::__aura_entries",
+        "zip::__aura_read_entry",
+        "zip::__aura_read_entry_string",
+        "zip::__aura_open_entry",
+        "zip::__aura_entry_read_chunk",
+        "zip::__aura_entry_read_all",
+        "zip::__aura_entry_close",
+        "zip::__aura_extract_all",
+        "zip::__aura_close_reader",
+        "zip::__aura_create",
+        "zip::__aura_writer_add_bytes",
+        "zip::__aura_writer_add_file",
+        "zip::__aura_writer_add_dir",
+        "zip::__aura_writer_finish",
+        "zip::__aura_writer_close",
+        "tar::__aura_open",
+        "tar::__aura_open_bytes",
+        "tar::__aura_next_entry",
+        "tar::__aura_entries",
+        "tar::__aura_entry_read_chunk",
+        "tar::__aura_entry_read_all",
+        "tar::__aura_entry_read_string",
+        "tar::__aura_entry_close",
+        "tar::__aura_extract_all",
+        "tar::__aura_close_reader",
+        "tar::__aura_create",
+        "tar::__aura_writer_add_bytes",
+        "tar::__aura_writer_add_file",
+        "tar::__aura_writer_add_dir",
+        "tar::__aura_writer_finish",
+        "tar::__aura_writer_close",
+    ] {
+        assert!(
+            host_builtin_metadata(host_name).is_some(),
+            "missing host builtin metadata for `{host_name}`"
+        );
+    }
+
+    let zip_public = crate::builtin_sources::importable_builtin_namespace(&["zip".to_string()])
+        .expect("zip should be importable");
+    for name in ["open", "open_bytes", "create"] {
+        assert!(
+            zip_public.functions.contains_key(name),
+            "missing `zip.{name}`"
+        );
+    }
+    for name in [
+        "Reader",
+        "EntryReader",
+        "Writer",
+        "EntryInfo",
+        "ExtractOptions",
+        "ExtractReport",
+    ] {
+        assert!(
+            zip_public.classes.contains_key(name),
+            "missing `zip.{name}`"
+        );
+    }
+    for name in ["Error", "Method"] {
+        assert!(zip_public.enums.contains_key(name), "missing `zip.{name}`");
+    }
+    assert!(
+        !zip_public.functions.contains_key("__aura_open"),
+        "internal zip host helpers must stay hidden"
+    );
+
+    let tar_public = crate::builtin_sources::importable_builtin_namespace(&["tar".to_string()])
+        .expect("tar should be importable");
+    for name in [
+        "open",
+        "open_gz",
+        "open_bytes",
+        "open_gz_bytes",
+        "create",
+        "create_gz",
+    ] {
+        assert!(
+            tar_public.functions.contains_key(name),
+            "missing `tar.{name}`"
+        );
+    }
+    for name in [
+        "Reader",
+        "Entry",
+        "Writer",
+        "EntryInfo",
+        "ExtractOptions",
+        "ExtractReport",
+    ] {
+        assert!(
+            tar_public.classes.contains_key(name),
+            "missing `tar.{name}`"
+        );
+    }
+    assert!(
+        tar_public.enums.contains_key("Error"),
+        "missing `tar.Error`"
+    );
+    assert!(
+        !tar_public.functions.contains_key("__aura_open"),
+        "internal tar host helpers must stay hidden"
+    );
+}
+
+#[test]
+fn sqlite_namespace_exports_types_and_hides_internal_host_helpers() {
+    let host = builtin_module_namespace(&["sqlite".to_string()])
+        .expect("sqlite should be a builtin module");
+    assert!(host.functions.contains_key("__aura_open"));
+    assert!(host_builtin_metadata("sqlite::__aura_open").is_some());
+    assert!(host_builtin_metadata("sqlite::__aura_tx_begin").is_some());
+
+    let merged = crate::builtin_sources::importable_builtin_namespace(&["sqlite".to_string()])
+        .expect("sqlite should be importable");
+    for name in [
+        "open",
+        "open_read_only",
+        "open_memory",
+        "version",
+        "error_code",
+        "extended_error_code",
+        "error_message",
+    ] {
+        assert!(
+            merged.functions.contains_key(name),
+            "missing public function `sqlite.{name}`"
+        );
+    }
+    for name in ["Connection", "Statement", "Transaction", "Row"] {
+        assert!(
+            merged.classes.contains_key(name),
+            "missing public class `sqlite.{name}`"
+        );
+    }
+    for name in ["Value", "Error"] {
+        assert!(
+            merged.enums.contains_key(name),
+            "missing public enum `sqlite.{name}`"
+        );
+    }
+    assert!(
+        merged
+            .functions
+            .keys()
+            .all(|name| !name.starts_with("__aura_")),
+        "internal `__aura_*` helpers must stay hidden from user imports"
+    );
+}
+
+#[test]
+fn archive_internal_host_helpers_are_rejected_in_user_code() {
+    let source = include_str!("../tests/fixtures/check-fail/archives_zip_internal_hidden.au");
+    let error = crate::check_source(source).expect_err("hidden host helper should fail checking");
+    assert_eq!(error.code, "AU2001");
+    assert!(
+        error
+            .message
+            .contains("item `__aura_open` is private in module `zip`"),
+        "unexpected diagnostic: {}",
+        error.message
+    );
+}
+
+#[test]
+fn fs_source_part_exposes_extended_api_and_hides_internal_helpers() {
+    let path = vec!["fs".to_string()];
+    assert!(crate::builtin_sources::has_source_part(&path));
+    let merged = crate::builtin_sources::importable_builtin_namespace(&path)
+        .expect("fs should be importable");
+    for name in [
+        "exists",
+        "read_to_string",
+        "read_bytes",
+        "write_string",
+        "write_bytes",
+        "append_string",
+        "append_bytes",
+        "create_dir",
+        "read_dir",
+        "remove_file",
+        "rename",
+        "open",
+        "create",
+        "append",
+        "truncate",
+        "metadata",
+        "symlink_metadata",
+        "permissions",
+        "set_permissions",
+        "create_dir_all",
+        "remove_dir",
+        "remove_dir_all",
+        "copy_file",
+        "copy_dir",
+        "walk",
+        "mmap_read",
+        "mmap_write",
+        "watch",
+    ] {
+        assert!(merged.functions.contains_key(name), "missing `fs.{name}`");
+    }
+    for name in [
+        "File",
+        "Metadata",
+        "Permissions",
+        "WalkEntry",
+        "Mmap",
+        "MmapMut",
+        "Watcher",
+        "WatchEvent",
+    ] {
+        assert!(merged.classes.contains_key(name), "missing `fs.{name}`");
+    }
+    for name in ["FileKind", "WatchEventKind"] {
+        assert!(merged.enums.contains_key(name), "missing `fs.{name}`");
+    }
+    for internal in [
+        "__aura_truncate",
+        "__aura_metadata",
+        "__aura_permissions",
+        "__aura_set_permissions",
+        "__aura_create_dir_all",
+        "__aura_remove_dir",
+        "__aura_remove_dir_all",
+        "__aura_copy_file",
+        "__aura_copy_dir",
+        "__aura_walk",
+        "__aura_mmap_open",
+        "__aura_mmap_len",
+        "__aura_mmap_get",
+        "__aura_mmap_read_slice",
+        "__aura_mmap_to_bytes",
+        "__aura_mmap_set",
+        "__aura_mmap_write_slice",
+        "__aura_mmap_flush",
+        "__aura_mmap_close",
+        "__aura_watch",
+        "__aura_watcher_next",
+        "__aura_watcher_try_next",
+        "__aura_watcher_close",
+    ] {
+        assert!(
+            !merged.functions.contains_key(internal),
+            "internal `fs.{internal}` must stay private"
+        );
+        assert!(
+            merged.all_functions.contains_key(internal),
+            "missing internal `fs.{internal}` in all_functions"
+        );
+    }
+
+    // Check-fail regressions mirrored as lib tests.
+    let err_private =
+        crate::check_source("import fs\n\ndef main():\n    _ = fs.__aura_truncate(\"a\", 0)\n")
+            .expect_err("internal fs helper should be rejected");
+    assert_eq!(err_private.code, "AU2001");
+
+    let err_immut = crate::check_source(
+        "import fs\nimport io\n\ndef bad(path: str) -> Result[None, io.Error]:\n    rw = try fs.mmap_write(path)\n    return rw.set(0, 1)\n",
+    )
+    .expect_err("immutable MmapMut.set should be rejected");
+    assert_eq!(err_immut.code, "AU3003");
+}
+
+#[test]
+fn tz_module_exposes_public_api_hides_host_helpers_and_stays_isolated_from_time() {
+    let tz_path = ["tz".to_string()];
+    assert!(super::is_builtin_root_module("tz"));
+    assert!(crate::builtin_sources::has_source_part(&tz_path));
+
+    let host = builtin_module_namespace(&tz_path).expect("tz should be a builtin module");
+    for name in [
+        "__aura_lookup",
+        "__aura_local",
+        "__aura_name",
+        "__aura_available",
+        "__aura_offset_info",
+        "__aura_resolve",
+        "__aura_format",
+        "__aura_iso_string",
+        "__aura_parse",
+    ] {
+        assert!(
+            host.functions.contains_key(name),
+            "missing host `tz.{name}`"
+        );
+        let qualified = format!("tz::{name}");
+        assert!(
+            host_builtin_metadata(&qualified).is_some(),
+            "missing host metadata for `{qualified}`"
+        );
+    }
+
+    let merged = crate::builtin_sources::importable_builtin_namespace(&tz_path)
+        .expect("tz should be importable");
+    for name in ["get", "local", "utc", "available"] {
+        assert!(merged.functions.contains_key(name), "missing `tz.{name}`");
+    }
+    assert!(
+        !merged.functions.contains_key("__aura_lookup"),
+        "internal tz host helpers must stay private"
+    );
+    assert!(
+        merged.all_functions.contains_key("__aura_lookup"),
+        "internal tz host helpers stay in all_functions for lowering"
+    );
+    let tz_class = merged
+        .classes
+        .get("TimeZone")
+        .expect("missing `tz.TimeZone`");
+    assert!(tz_class.decl.copy, "`tz.TimeZone` should be a copy class");
+    assert!(merged.classes.contains_key("ZonedDateTime"));
+    let disambiguation = merged
+        .enums
+        .get("Disambiguation")
+        .expect("missing `tz.Disambiguation`");
+    assert_eq!(
+        disambiguation
+            .variants
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["Compatible", "Earlier", "Later", "Strict"]
+    );
+    let error_enum = merged.enums.get("Error").expect("missing `tz.Error`");
+    assert_eq!(
+        error_enum
+            .variants
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["Ambiguous", "Invalid", "Skipped", "UnknownZone"]
+    );
+
+    let parts = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let time_only = crate::builtin_sources::builtin_registry(&parts(&["time"]));
+    assert!(time_only["time"].classes.contains_key("DateTime"));
+    assert!(
+        !time_only["tz"].classes.contains_key("TimeZone"),
+        "importing `time` alone must not merge `tz` source"
+    );
+
+    let tz_only = crate::builtin_sources::builtin_registry(&parts(&["tz"]));
+    assert!(tz_only["tz"].classes.contains_key("TimeZone"));
+    assert!(
+        tz_only["time"].classes.contains_key("DateTime"),
+        "importing `tz` must make `time.DateTime` available for lowering"
+    );
+}
+
+#[test]
+fn tz_internal_helper_and_invalid_calls_fail_type_checking() {
+    let internal =
+        crate::check_source("import tz\n\ndef main():\n    _ = tz.__aura_lookup(\"UTC\")\n")
+            .expect_err("internal tz host helper should not be importable");
+    assert_eq!(internal.code, "AU2001");
+    assert!(internal
+        .message
+        .contains("item `__aura_lookup` is private in module `tz`"));
+
+    let wrong_arg = crate::check_source("import tz\n\ndef main():\n    _ = tz.get(123)\n")
+        .expect_err("tz.get should reject non-str argument");
+    assert!(!wrong_arg.code.is_empty());
+}
+
+#[test]
+fn sqlite_rejects_invalid_argument_types_and_runs_error_paths() {
+    let err = crate::check_source("import sqlite\ndef main():\n    _ = sqlite.open(123)\n")
+        .expect_err("sqlite.open(123) must fail type checking");
+    assert!(
+        err.message.contains("str") && err.message.contains("int64"),
+        "unexpected diagnostic: {}",
+        err.message
+    );
+
+    let output = crate::run_source(
+        r#"import sqlite
+
+def probe() -> Result[None, sqlite.Error]:
+    with db = try sqlite.open_memory():
+        try db.execute_batch("CREATE TABLE t (a INTEGER, b REAL, c TEXT, d BLOB);")
+        _ = try db.execute(
+            "INSERT INTO t (a, b, c, d) VALUES (?, ?, ?, ?)",
+            [sqlite.Value.Int(7), sqlite.Value.Float(2.5), sqlite.Value.Text("hi"), sqlite.Value.Blob(b"ab")],
+        )
+        row_opt = try db.query_row("SELECT a, b, c, d FROM t", [])
+        match own row_opt:
+            case sqlite.Row as row:
+                print(row.len())
+                print(row.column_name(0))
+                print(row.column_name(9))
+                print(row.column_index("c"))
+                print(row.column_index("missing"))
+                print(try row.is_null(0))
+                print(try row.is_null_by_name("d"))
+                print(try row.get_int_by_name("a"))
+                print(try row.get_float_by_name("b"))
+                print(try row.get_str_by_name("c"))
+                bytes_val = try row.get_bytes_by_name("d")
+                print(bytes_val.len())
+                _ = try row.as_tuple4()
+                match row.get_str(0):
+                    case Result.Err(sqlite.Error.TypeMismatch(col, expected, found)):
+                        print(f"mismatch:{col}:{expected}:{found}")
+                    case _:
+                        print("unexpected")
+                match row.get(9):
+                    case Result.Err(sqlite.Error.InvalidArgument(_)):
+                        print("oob")
+                    case _:
+                        print("unexpected")
+                match row.as_tuple2():
+                    case Result.Err(sqlite.Error.InvalidArgument(_)):
+                        print("arity")
+                    case _:
+                        print("unexpected")
+            case None:
+                print("none")
+        with tx = try db.transaction():
+            _ = try tx.execute("INSERT INTO t (a, b, c, d) VALUES (?, ?, ?, ?)", [sqlite.Value.Int(8), sqlite.Value.Null, sqlite.Value.Null, sqlite.Value.Null])
+            try tx.rollback()
+        rows = try db.query("SELECT a FROM t", [])
+        print(rows.len())
+    return Result.Ok(None)
+
+def main():
+    match probe():
+        case Result.Ok(_):
+            print("ok")
+        case Result.Err(e):
+            print(f"err:{e}")
+"#,
+    )
+    .expect("sqlite probe should run");
+    assert_eq!(
+        output.stdout,
+        "4\na\nNone\n2\nNone\nfalse\nfalse\n7\n2.5\nhi\n2\nmismatch:a:Text:Int\noob\narity\n1\nok\n"
+    );
 }

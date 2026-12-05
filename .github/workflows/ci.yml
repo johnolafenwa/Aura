@@ -150,6 +150,12 @@ jobs:
         os: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
+    env:
+      # As in the verify job: without Rust debug info the debug runtime
+      # archive that every native test links is under half the size, and
+      # the arm64 runner stays well inside its time limit.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
 
     steps:
       - name: Checkout

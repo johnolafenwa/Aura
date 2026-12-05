@@ -1822,12 +1822,18 @@ maintained surface by area and states how it may change.
   SHA-256, and HMAC-SHA256.
 - [Gzip Module](/manual/gzip): gzip compression and bounded decompression of
   byte lists, with typed errors.
-- [Image Module](/manual/image): PNG, JPEG, and PPM pictures as pixel
-  lists, with resizing, channel conversion, and `Array` forms for tensors.
+- [Archive Modules](/manual/archives): streaming `.zip`, `.tar`, and `.tar.gz`
+  readers and writers, with path, link, entry-count, and size limits on
+  extraction.
+- [Image Module](/manual/image): PNG, JPEG, PPM, GIF, WebP, and BMP pictures
+  as pixel lists, animated GIF frames, resizing, channel conversion, and
+  `Array` forms for tensors.
 - [Regex Module](/manual/regex): compiled regular expressions with
   linear-time search, groups, replacement, and splitting.
 - [Time Module](/manual/time): the clocks, `DateTime` with fixed offsets,
   Duration arithmetic, RFC 3339, and pattern formatting and parsing.
+- [Time Zones Module](/manual/tz): named IANA time zones, daylight saving time
+  disambiguation, zone abbreviations, RFC 9557 formatting, and zoned parsing.
 - [HTTP Module](/manual/http): the HTTP client, with streamed bodies,
   server-sent events, redirects, kept connections, and decompression.
 - [JSON Module](/manual/json): recursive JSON values, typed parse errors,
@@ -1854,6 +1860,8 @@ maintained surface by area and states how it may change.
   processes, process groups, supervisors, and restart policy.
 - [Control-Plane Modules](/manual/control-plane): system and path helpers,
   JSON and TOML compatibility APIs, telemetry, and `control.retry`.
+- [SQLite Module](/manual/sqlite): bundled SQLite databases, parameterized
+  prepared statements, typed row reads, and scoped transactions.
 - [Packages](/manual/packages): manifests, package roots, import resolution,
   lockfiles, and editor analysis behavior.
 - [CLI And Tooling](/manual/cli-and-tooling): `aura` commands, diagnostics,
@@ -2251,23 +2259,28 @@ variants.
 
 | API | Signature | Behavior |
 | --- | --- | --- |
-| `image.read` | `read(file_path: str) -> Result[Image, image.Error]` | Decodes a PNG, JPEG, or PPM file. The format comes from the file's first bytes. |
-| `image.decode` | `decode(data: list[uint8]) -> Result[Image, image.Error]` | Decodes an image of at most 268,435,456 pixels. |
+| `image.read` | `read(file_path: str) -> Result[Image, image.Error]` | Decodes a PNG, JPEG, PPM, GIF, WebP, or BMP file. The format comes from the file's first bytes. |
+| `image.decode` | `decode(data: list[uint8]) -> Result[Image, image.Error]` | Decodes an image of at most 268,435,456 pixels. For a GIF, decodes the first composited frame. |
 | `image.decode_up_to` | `decode_up_to(data: list[uint8], max_pixels: int64) -> Result[Image, image.Error]` | Returns `image.Error.TooLarge` before decoding when the header names more than `max_pixels` pixels. |
+| `image.decode_gif_frames` | `decode_gif_frames(data: list[uint8]) -> Result[list[image.Frame], image.Error]` | Decodes and composites all frames of an animated GIF, up to 268,435,456 total pixels and 1,024 frames. |
+| `image.decode_gif_frames_up_to` | `decode_gif_frames_up_to(data: list[uint8], max_pixels: int64, max_frames: int64 = 1024) -> Result[list[image.Frame], image.Error]` | Decodes animated GIF frames with caller-supplied total pixel and frame caps. |
+| `image.read_gif_frames` | `read_gif_frames(file_path: str) -> Result[list[image.Frame], image.Error]` | Reads and decodes all composited frames of a GIF file. |
 | `image.info` | `info(data: list[uint8]) -> Result[image.Info, image.Error]` | The format, width, height, and channel count from the header. |
-| `image.write` | `write(file_path: str, picture: Image) -> Result[None, image.Error]` | Writes the format the extension names: `png`; `jpg` or `jpeg`; `ppm`, `pgm`, or `pnm`. |
-| `image.write_as` | `write_as(file_path: str, picture: Image, format: Format) -> Result[None, image.Error]` | Writes `format` whatever the name. |
-| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes at PNG level 6 or JPEG quality 90. |
+| `image.write` | `write(file_path: str, picture: Image) -> Result[None, image.Error]` | Writes the format the extension names: `png`; `jpg` or `jpeg`; `ppm`, `pgm`, or `pnm`; `bmp`. |
+| `image.write_as` | `write_as(file_path: str, picture: Image, format: Format) -> Result[None, image.Error]` | Writes `format` whatever the name. `Format.Gif` and `Format.Webp` return `image.Error.Unsupported`. |
+| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes at PNG level 6, JPEG quality 90, PPM, or BMP. `Format.Gif` and `Format.Webp` return `image.Error.Unsupported`. |
 | `image.encode_png` | `encode_png(picture: Image, level: int64 = 6) -> Result[list[uint8], image.Error]` | A PNG file at `level` 0 to 9. A level out of range traps with `AU4001`. |
 | `image.encode_jpeg` | `encode_jpeg(picture: Image, quality: int64 = 90) -> Result[list[uint8], image.Error]` | A JPEG file at `quality` 1 to 100. An image with alpha is `image.Error.Unsupported`. |
 | `image.encode_ppm` | `encode_ppm(picture: Image) -> Result[list[uint8], image.Error]` | A binary PGM or PPM file. An image with alpha is `image.Error.Unsupported`. |
-| `image.format_of` | `format_of(file_path: str) -> Format \| None` | The format an extension names, in any letter case. |
+| `image.encode_bmp` | `encode_bmp(picture: Image) -> Result[list[uint8], image.Error]` | A 24-bit BGR BMP for 1 or 3 channels, or a 32-bit BGRA BMP for 2 or 4 channels. |
+| `image.format_of` | `format_of(file_path: str) -> Format \| None` | The format an extension names (`png`, `jpg`, `jpeg`, `ppm`, `pgm`, `pnm`, `gif`, `webp`, `bmp`), in any letter case. |
 
 `image.Image` has the public fields `width`, `height`, `channels`, and
 `pixels: list[uint8]`. Its members are `Image.new`, `Image.filled`, `get`,
 `set`, `has_alpha`, `to_gray`, `to_gray_alpha`, `to_rgb`, `to_rgba`,
 `resize`, `resize_with`, `crop`, `flip_horizontal`, `flip_vertical`,
 `to_array`, `to_planes`, `Image.from_array`, and `Image.from_planes`.
+`image.Frame` has the public fields `image: Image` and `delay_ms: int64`.
 
 ## Regex
 
@@ -2345,6 +2358,26 @@ zone, RFC 3339 text, the pattern directives, and limits.
 | `DateTime.is_before` | `is_before(self, other) -> bool`, `is_after(self, other) -> bool`, `same_instant(self, other) -> bool` | Compare instants, whatever their offsets. |
 | `DateTime.to_rfc3339` | `to_rfc3339(self) -> str` | RFC 3339 text. `print` and f-strings show the same text. |
 | `DateTime.format` | `format(self, pattern: str) -> Result[str, time.Error]` | Text laid out by `%` directives. |
+
+## Time Zones
+
+[Time Zones Module](/manual/tz) covers named IANA time zones, daylight saving
+time disambiguation, zone abbreviations, RFC 9557 strings, and zoned parsing.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `tz.get` | `get(name: str) -> Result[tz.TimeZone, tz.Error]` | Looks up an IANA time zone by name. Returns `tz.Error.UnknownZone` if not found. |
+| `tz.local` | `local() -> Result[tz.TimeZone, tz.Error]` | Returns the system local IANA time zone. |
+| `tz.utc` | `utc() -> tz.TimeZone` | Returns the UTC time zone. |
+| `tz.available` | `available() -> list[str]` | Returns a sorted list of available IANA zone names. |
+| `TimeZone.name` | `name(self) -> str` | Canonical IANA zone name. |
+| `TimeZone.to_local` | `to_local(self, instant: time.DateTime) -> tz.ZonedDateTime` | Converts `instant` into this zone. |
+| `TimeZone.resolve` | `resolve(self, year: int64, month: int64, day: int64, hour: int64 = 0, minute: int64 = 0, second: int64 = 0, nanosecond: int64 = 0, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Resolves local civil fields in this zone using `Strict`, `Earlier`, `Later`, or `Compatible` disambiguation. |
+| `TimeZone.offset_minutes` | `offset_minutes(self, instant: time.DateTime) -> int64`, `offset_seconds(self, instant: time.DateTime) -> int64` | Offset east of UTC at `instant`. |
+| `TimeZone.abbreviation` | `abbreviation(self, instant: time.DateTime) -> str`, `is_dst(self, instant: time.DateTime) -> bool` | Zone abbreviation and daylight saving status at `instant`. |
+| `TimeZone.format` | `format(self, instant: time.DateTime, pattern: str) -> Result[str, tz.Error]` | Formats `instant` in this zone using all `time.format` directives plus `%Z`. |
+| `TimeZone.parse` | `parse(self, text: str, pattern: str, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Parses local date and time text and resolves it in this zone. |
+| `ZonedDateTime` | `datetime()`, `zone()`, `year()`, `month()`, `day()`, `date()`, `hour()`, `minute()`, `second()`, `nanosecond()`, `weekday()`, `day_of_year()`, `unix()`, `unix_ms()`, `offset_minutes()`, `offset_seconds()`, `abbreviation()`, `is_dst()`, `in_zone(other)`, `format(pattern)`, `to_rfc3339()`, `to_iso_string()` | Zoned instant accessors, zone conversion, and RFC 3339 or RFC 9557 formatting. |
 
 ## Collections
 
@@ -2515,6 +2548,20 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `fs.File.flush` | `flush() -> Result[None, io.Error]` | Flushes pending writes. |
 | `fs.File.sync` | `sync() -> Result[None, io.Error]` | Flushes pending writes and waits until they reach storage (`fsync`). |
 | `fs.File.close` | `close() -> None` | Closes the handle. |
+| `fs.truncate` | `truncate(path: str, size: int64) -> Result[None, io.Error]` | Resizes an existing file to `size` bytes. |
+| `fs.metadata` | `metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata, following symlinks. |
+| `fs.symlink_metadata` | `symlink_metadata(path: str) -> Result[fs.Metadata, io.Error]` | Reads metadata without following symlinks. |
+| `fs.permissions` | `permissions(path: str) -> Result[fs.Permissions, io.Error]` | Reads permissions for `path`. |
+| `fs.set_permissions` | `set_permissions(path: str, perms: fs.Permissions) -> Result[None, io.Error]` | Updates permissions for `path`. |
+| `fs.create_dir_all` | `create_dir_all(path: str) -> Result[None, io.Error]` | Creates a directory and any missing parents. |
+| `fs.remove_dir` | `remove_dir(path: str) -> Result[None, io.Error]` | Removes one empty directory. |
+| `fs.remove_dir_all` | `remove_dir_all(path: str) -> Result[None, io.Error]` | Removes a directory tree without following symlinks. |
+| `fs.copy_file` | `copy_file(source: str, target: str) -> Result[int64, io.Error]` | Copies one file and returns its byte count. |
+| `fs.copy_dir` | `copy_dir(source: str, target: str, follow_symlinks: bool = false) -> Result[None, io.Error]` | Recursively copies a directory tree. |
+| `fs.walk` | `walk(root: str, follow_symlinks: bool = false, max_depth: int64 = -1) -> Result[list[fs.WalkEntry], io.Error]` | Walks descendants in sorted pre-order. |
+| `fs.mmap_read` | `mmap_read(path: str) -> Result[fs.Mmap, io.Error]` | Opens a read-only memory-mapped file handle. |
+| `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Opens a read-write memory-mapped file handle. |
+| `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Watches a path for filesystem events. |
 
 ## Control-Plane Modules
 
@@ -2754,6 +2801,12 @@ Each builtin enum and its variants, with payload fields.
 | `process.Error` | `NoCommand`, `TimedOut`, `Cancelled`, `Io(error: own io.Error)`, `Spawn(message: own str)`, `Other(message: own str)` |
 | `process.SupervisorEvent` | `Exited(name: own str, status: own process.ExitStatus, restart_count: own int32)`, `Restarted(name: own str, status: own process.ExitStatus, restart_count: own int32)`, `Failed(name: own str, error: own process.Error, restart_count: own int32)` |
 | `process.SupervisorWait` | `Event(event: own process.SupervisorEvent)`, `TimedOut`, `Cancelled` |
+| `sqlite.Value` | `Null`, `Int(int64)`, `Float(float64)`, `Text(str)`, `Blob(list[uint8])` |
+| `sqlite.Error` | `Sqlite(code: int64, extended_code: int64, message: str)`, `Constraint(code: int64, extended_code: int64, message: str)`, `Busy(code: int64, extended_code: int64, message: str)`, `TypeMismatch(column: str, expected: str, found: str)`, `InvalidArgument(message: str)`, `Closed` |
+
+## SQLite
+
+`sqlite.open`, `sqlite.open_read_only`, `sqlite.open_memory`, `sqlite.version`, `sqlite.error_code`, `sqlite.extended_error_code`, and `sqlite.error_message` provide bundled SQLite access through `sqlite.Connection`, `sqlite.Statement`, `sqlite.Transaction`, and `sqlite.Row`. [SQLite Module](/manual/sqlite)
 
 Design records: [ADR-0019](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0019-duration-conversion-and-timer-policy.md)
 for Duration conversion,
@@ -2761,6 +2814,291 @@ for Duration conversion,
 for task stack sizes, and
 [ADR-0033](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0033-structural-transfer-and-task-results.md)
 for Transfer, task results, and Queue payloads.
+
+## Archives (`zip` And `tar`)
+
+[Archive Modules](/manual/archives) documents streaming archive readers,
+writers, extraction options, security rules, and error variants.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `zip.open` | `open(path: str) -> Result[zip.Reader, zip.Error]` | Opens a file-backed zip archive without loading entry payloads into memory. |
+| `zip.open_bytes` | `open_bytes(data: list[uint8]) -> Result[zip.Reader, zip.Error]` | Opens a zip archive from bytes. |
+| `zip.create` | `create(path: str) -> Result[zip.Writer, zip.Error]` | Creates a streaming zip writer at `path`. |
+| `zip.Reader.entries` / `list` | `entries(self) -> Result[list[zip.EntryInfo], zip.Error]` | Returns central-directory entry metadata. |
+| `zip.Reader.read_entry` | `read_entry(self, name: str, max_bytes: int64 = 67108864) -> Result[list[uint8], zip.Error]` | Reads entry bytes up to `max_bytes`. |
+| `zip.Reader.read_entry_string` | `read_entry_string(self, name: str, max_bytes: int64 = 67108864) -> Result[str, zip.Error]` | Reads entry as strict UTF-8 up to `max_bytes`. |
+| `zip.Reader.open_entry` | `open_entry(self, name: str) -> Result[zip.EntryReader, zip.Error]` | Opens a streaming chunk reader for entry `name`. |
+| `zip.Reader.extract_all` | `extract_all(self, target_dir: str, options: zip.ExtractOptions \| None = None) -> Result[zip.ExtractReport, zip.Error]` | Extracts all entries under path, link, entry-count, and byte limits. |
+| `zip.EntryReader.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, zip.Error]` | Reads up to `max_bytes` decompressed bytes, or `None` at EOF. |
+| `zip.EntryReader.read_all` | `read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], zip.Error]` | Reads remaining entry bytes up to `max_bytes`. |
+| `zip.Writer.add_bytes` | `add_bytes(mut self, name: str, data: list[uint8], method: zip.Method \| None = None) -> Result[None, zip.Error]` | Adds a byte slice entry, defaulting to `zip.Method.Deflate`. |
+| `zip.Writer.add_file` | `add_file(mut self, archive_name: str, source_path: str, method: zip.Method \| None = None) -> Result[None, zip.Error]` | Streams a file on disk into the archive, defaulting to `zip.Method.Deflate`. |
+| `zip.Writer.add_dir` | `add_dir(mut self, name: str) -> Result[None, zip.Error]` | Adds a directory entry. |
+| `zip.Writer.finish` | `finish(mut self) -> Result[None, zip.Error]` | Writes the central directory, flushes, and closes the writer. |
+| `tar.open` | `open(path: str) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar file for streaming reads. |
+| `tar.open_gz` | `open_gz(path: str) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar file for streaming reads. |
+| `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar archive from bytes. |
+| `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar archive from bytes. |
+| `tar.create` | `create(path: str) -> Result[tar.Writer, tar.Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[tar.Writer, tar.Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
+| `tar.Reader.next_entry` | `next_entry(mut self) -> Result[tar.Entry \| None, tar.Error]` | Advances to the next streaming entry or `None` at EOF. |
+| `tar.Reader.entries` / `list` | `entries(mut self) -> Result[list[tar.EntryInfo], tar.Error]` | Lists metadata for all remaining entries. |
+| `tar.Reader.extract_all` | `extract_all(mut self, target_dir: str, options: tar.ExtractOptions \| None = None) -> Result[tar.ExtractReport, tar.Error]` | Extracts remaining entries under path, link, entry-count, and byte limits. |
+| `tar.Entry.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, tar.Error]` | Reads up to `max_bytes` bytes of the current entry, or `None` at EOF. |
+| `tar.Entry.read_all` | `read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], tar.Error]` | Reads remaining entry bytes up to `max_bytes`. |
+| `tar.Entry.read_string` | `read_string(mut self, max_bytes: int64 = 67108864) -> Result[str, tar.Error]` | Reads remaining entry bytes as strict UTF-8 up to `max_bytes`. |
+| `tar.Writer.add_bytes` | `add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, tar.Error]` | Writes a byte entry. |
+| `tar.Writer.add_file` | `add_file(mut self, archive_name: str, source_path: str) -> Result[None, tar.Error]` | Streams a file on disk into the archive. |
+| `tar.Writer.add_dir` | `add_dir(mut self, name: str) -> Result[None, tar.Error]` | Adds a directory entry. |
+| `tar.Writer.finish` | `finish(mut self) -> Result[None, tar.Error]` | Writes the tar trailer, finishes gzip when enabled, and closes the writer. |
+
+## Source: docs/manual/archives.md
+
+# Archive Modules: `zip` And `tar`
+
+The `zip` and `tar` modules read, inspect, create, and extract `.zip`, `.tar`,
+and `.tar.gz` archives. Both modules stream file-backed archives in bounded
+memory and enforce path, link, entry-count, and decompressed-byte limits during
+extraction.
+
+```aura
+import tar
+import zip
+```
+
+## Example
+
+The program below creates a `.zip` archive and a `.tar.gz` archive, streams
+entries in chunks, and extracts both into temporary directories under explicit
+limits.
+
+<<< ../../examples/archives/pack_and_extract.au{aura}
+
+## `zip` Module
+
+### Opening And Creating Archives
+
+| API | Signature | Result |
+| --- | --- | --- |
+| `zip.open` | `open(path: str) -> Result[Reader, Error]` | Opens a zip file and parses only its central directory. |
+| `zip.open_bytes` | `open_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens a zip archive from an in-memory byte list. |
+| `zip.create` | `create(path: str) -> Result[Writer, Error]` | Creates a streaming zip writer at `path`. |
+
+### `zip.Method`
+
+```text
+public enum Method:
+    Stored
+    Deflate
+    Other(code: int64)
+```
+
+`Method.Stored` writes raw bytes without compression. `Method.Deflate`
+compresses entries with the deflate codec. `Method.Other(code)` reports an
+unsupported compression method found when reading an external archive.
+
+### `zip.EntryInfo`
+
+```text
+public class EntryInfo:
+    public name: str
+    public size: int64
+    public compressed_size: int64
+    public is_dir: bool
+    public is_symlink: bool
+    public method: Method
+```
+
+### `zip.Reader`
+
+| Member | Signature | Result |
+| --- | --- | --- |
+| `entries` | `entries(self) -> Result[list[EntryInfo], Error]` | Central-directory metadata for every entry. |
+| `list` | `list(self) -> Result[list[EntryInfo], Error]` | Alias for `entries()`. |
+| `read_entry` | `read_entry(self, name: str, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]` | Decompressed bytes of `name`, capped at `max_bytes`. |
+| `read_entry_string` | `read_entry_string(self, name: str, max_bytes: int64 = 67108864) -> Result[str, Error]` | Strict UTF-8 text of `name`, capped at `max_bytes`. |
+| `open_entry` | `open_entry(self, name: str) -> Result[EntryReader, Error]` | Streaming reader for entry `name`. |
+| `extract_all` | `extract_all(self, target_dir: str, options: ExtractOptions \| None = None) -> Result[ExtractReport, Error]` | Extracts all entries into `target_dir` under safety limits. |
+| `close` | `close(mut self) -> None` | Closes the reader and releases its file handle. |
+
+Dropping a `zip.Reader` runs its `__drop__` hook and closes the file handle
+automatically. Calling `close` more than once is a no-op.
+
+### `zip.EntryReader`
+
+| Member | Signature | Result |
+| --- | --- | --- |
+| `read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, Error]` | Next chunk of up to `max_bytes` decompressed bytes, or `None` at end of entry. |
+| `read_all` | `read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]` | Remaining decompressed bytes, capped at `max_bytes`. |
+| `close` | `close(mut self) -> None` | Releases the stream handle. |
+
+`EntryReader` verifies the entry's CRC-32 checksum and uncompressed length when
+it reaches end of stream and returns `zip.Error.InvalidArchive` on mismatch.
+
+### `zip.Writer`
+
+| Member | Signature | Result |
+| --- | --- | --- |
+| `add_bytes` | `add_bytes(mut self, name: str, data: list[uint8], method: Method \| None = None) -> Result[None, Error]` | Writes `data` as entry `name`, defaulting to `Method.Deflate`. |
+| `add_file` | `add_file(mut self, archive_name: str, source_path: str, method: Method \| None = None) -> Result[None, Error]` | Streams `source_path` in 64 KiB chunks into `archive_name`, defaulting to `Method.Deflate`. |
+| `add_dir` | `add_dir(mut self, name: str) -> Result[None, Error]` | Adds a directory entry. |
+| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the central directory, flushes the file, and closes the writer. |
+| `close` | `close(mut self) -> None` | Closes the writer without writing a central directory if not finished. |
+
+Always call `finish()` before dropping a writer so the archive ends with a
+valid central directory.
+
+## `tar` Module
+
+### Opening And Creating Archives
+
+| API | Signature | Result |
+| --- | --- | --- |
+| `tar.open` | `open(path: str) -> Result[Reader, Error]` | Opens an uncompressed tar file for sequential streaming reads. |
+| `tar.open_gz` | `open_gz(path: str) -> Result[Reader, Error]` | Opens a gzip-compressed tar file for sequential streaming reads. |
+| `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens an uncompressed tar archive from bytes. |
+| `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens a gzip-compressed tar archive from bytes. |
+| `tar.create` | `create(path: str) -> Result[Writer, Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[Writer, Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
+
+`level` in `tar.create_gz` runs from `0` to `9`. A value outside that range
+traps with `AU4001`.
+
+### `tar.EntryInfo` And `tar.Entry`
+
+```text
+public class EntryInfo:
+    public path: str
+    public size: int64
+    public is_dir: bool
+    public is_symlink: bool
+    public link_target: str
+```
+
+`tar.Entry` exposes the same five public fields plus streaming read methods:
+
+| Member | Signature | Result |
+| --- | --- | --- |
+| `read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, Error]` | Next chunk of up to `max_bytes` bytes, or `None` at end of entry. |
+| `read_all` | `read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]` | Remaining entry bytes, capped at `max_bytes`. |
+| `read_string` | `read_string(mut self, max_bytes: int64 = 67108864) -> Result[str, Error]` | Remaining entry bytes as strict UTF-8 text, capped at `max_bytes`. |
+| `close` | `close(mut self) -> None` | Releases this entry handle. |
+
+### `tar.Reader`
+
+| Member | Signature | Result |
+| --- | --- | --- |
+| `next_entry` | `next_entry(mut self) -> Result[Entry \| None, Error]` | Advances to the next entry, skipping unread bytes of the previous one. |
+| `entries` | `entries(mut self) -> Result[list[EntryInfo], Error]` | Consumes the remaining stream and returns metadata for each entry. |
+| `list` | `list(mut self) -> Result[list[EntryInfo], Error]` | Alias for `entries()`. |
+| `extract_all` | `extract_all(mut self, target_dir: str, options: ExtractOptions \| None = None) -> Result[ExtractReport, Error]` | Extracts remaining entries into `target_dir` under safety limits. |
+| `close` | `close(mut self) -> None` | Closes the reader and releases its file handle. |
+
+Calling `next_entry` invalidates the previous `tar.Entry`. Reading from a
+superseded entry returns `tar.Error.Closed`.
+
+### `tar.Writer`
+
+| Member | Signature | Result |
+| --- | --- | --- |
+| `add_bytes` | `add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, Error]` | Writes `data` as entry `name`. |
+| `add_file` | `add_file(mut self, archive_name: str, source_path: str) -> Result[None, Error]` | Streams `source_path` into `archive_name`. |
+| `add_dir` | `add_dir(mut self, name: str) -> Result[None, Error]` | Adds a directory entry. |
+| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the tar trailer, finishes the gzip footer when compressed, and closes the writer. |
+| `close` | `close(mut self) -> None` | Closes the writer handle. |
+
+## Extraction Safety And Limits
+
+Both `zip.ExtractOptions` and `tar.ExtractOptions` use the same fields and
+defaults:
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `max_total_bytes` | `int64` | `268435456` | Maximum total decompressed bytes written across all entries, 256 MiB. |
+| `max_entries` | `int64` | `10000` | Maximum number of entries extracted. |
+| `max_entry_bytes` | `int64` | `67108864` | Maximum decompressed bytes written for one entry, 64 MiB. |
+| `allow_symlinks` | `bool` | `false` | Whether to allow safe relative symlinks and hardlinks inside `target_dir`. |
+
+Both `zip.ExtractReport` and `tar.ExtractReport` return five `int64` counters:
+`entries`, `files`, `dirs`, `symlinks`, and `bytes_written`.
+
+`extract_all` enforces five rules on every archive:
+
+- **Path containment**: The extractor rejects empty names, NUL bytes, leading
+  `/` or `\`, Windows drive prefixes such as `C:`, UNC prefixes such as
+  `\\server\share`, and any `..` component with `Error.UnsafePath`. Both `/`
+  and `\` act as separators on every platform.
+- **Symlink and hardlink policy**: When `allow_symlinks` is `false`, every
+  symlink or hardlink entry fails with `Error.UnsafeLink`. When
+  `allow_symlinks` is `true`, any link whose target is empty, contains NUL, is
+  absolute, has a Windows drive prefix, or climbs above `target_dir` fails with
+  `Error.UnsafeLink`.
+- **No symlink traversal on disk**: The extractor inspects every ancestor
+  directory component inside `target_dir` without following symlinks and opens
+  output files with `O_NOFOLLOW` on Unix. An existing symlink along the path
+  fails with `Error.UnsafePath`.
+- **Streaming decompression caps**: The extractor counts actual decompressed
+  bytes as each 64 KiB chunk arrives. When an entry exceeds `max_entry_bytes`
+  or cumulative output exceeds `max_total_bytes`, extraction stops immediately,
+  removes the partial file, and returns `Error.TooLarge`. When the entry count
+  would exceed `max_entries`, extraction returns `Error.TooManyEntries`.
+- **Special files**: Device nodes, FIFOs, and other unsupported entry types
+  fail with `Error.Unsupported`.
+
+```aura
+import zip
+
+def inspect_untrusted(data: list[uint8], target: str) -> Result[int64, zip.Error]:
+    reader = try zip.open_bytes(data)
+    opts = zip.ExtractOptions(
+        max_total_bytes=1048576,
+        max_entries=100,
+        max_entry_bytes=262144,
+        allow_symlinks=false,
+    )
+    report = try reader.extract_all(target, options=opts)
+    return Result.Ok(report.bytes_written)
+
+def main():
+    _ = inspect_untrusted
+```
+
+## Error Model
+
+Both `zip.Error` and `tar.Error` define the same variants:
+
+| Variant | Meaning |
+| --- | --- |
+| `Io(message: str)` | Filesystem or stream I/O failure. |
+| `InvalidArchive(message: str)` | Corrupt, truncated, or malformed archive data, checksum mismatch, or invalid UTF-8 text. |
+| `NotFound(name: str)` | Entry `name` does not exist in the archive. |
+| `UnsafePath(path: str)` | Entry path escapes the target directory or hits an existing symlink component. |
+| `UnsafeLink(path: str, target: str)` | Symlink or hardlink is disallowed or points outside the target directory. |
+| `TooLarge(limit_bytes: int64)` | Decompressed entry or total extracted output exceeds the byte cap. |
+| `TooManyEntries(limit_entries: int64)` | Entry count exceeds `max_entries`. |
+| `Unsupported(message: str)` | Unsupported compression method, encrypted entry, or special file entry type. |
+| `Closed` | Operation on a closed, finished, or superseded handle. |
+
+Negative byte or entry limits, chunk sizes outside `1..=67108864`, and gzip
+levels outside `0..=9` are programming errors and trap with `AU4001`.
+
+## Backend Support
+
+The MIR interpreter and the direct native backend share the same runtime
+implementation. Programs that do not import `zip` or `tar` do not link the
+archive runtime or crates.
+
+## Limits
+
+- Encrypted zip archives and zip codecs other than `Stored` and `Deflate` are
+  not implemented and return `Error.Unsupported`.
+- In-place modification of an existing archive is not implemented.
+- Writers write to filesystem paths rather than in-memory byte buffers.
+- POSIX ownership, setuid or setgid bits, ACLs, extended attributes, and GNU
+  sparse tar files are not implemented.
+
+Design record: [ADR-0191: Pure-Rust streaming `zip` and `tar` archive modules](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0191-archives-zip-and-tar.md).
 
 ## Source: docs/manual/assertions.md
 
@@ -9413,7 +9751,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Size Limits
 
-- Filesystem one-shot reads and `fs.File` whole-file reads are capped at 256 MiB of remaining content. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. A file handle has no seek.
+- Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. `fs.File` has no `seek`, `tell`, or handle-level `truncate` method; one-shot `fs.truncate(path, size)` resizes by path. Zero-copy `Span[uint8]` views over `fs.Mmap` and automatic drop cleanup on unclosed `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` handles outside `with` or `close()` are not implemented.
 - Process-pipe and captured-output reads are capped at 64 MiB. So are TCP, Unix, and TLS whole and bounded reads.
 - TLS certificate, private-key, and CA-file loading uses the same independent 64 MiB ceiling.
 - A bounded byte count of zero is invalid.
@@ -9450,13 +9788,15 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 - Duration is a signed i128 nanosecond language value, but host timer ranges are narrower.
 - Negative values, out-of-range host conversions, and overflowing deadline calculations are invalid input, not unlimited waits. The exact error classification is fixed by the Duration design record.
+- Named IANA time zones live in the separate `tz` module so programs importing only `time` link no zone database. `time.DateTime` stores offsets in whole minutes, so historical sub-minute Local Mean Time offsets are preserved by `offset_seconds()` and `to_iso_string()` while `offset_minutes()` and `datetime()` round down to whole minutes.
 
 ### Images
 
 - The `image` module holds 8-bit samples only. A 16-bit PNG or PPM is narrowed as it is read.
-- It reads and writes PNG, JPEG, and the Netpbm family. GIF, BMP, WebP, TIFF, and AVIF are not provided.
-- Metadata, including EXIF orientation and colour profiles, is neither returned nor written.
-- An image is decoded and encoded whole in memory. `image.decode` refuses more than 268,435,456 pixels, and `image.decode_up_to` accepts a limit up to 536,870,911.
+- It reads PNG, JPEG, Netpbm, GIF including animated GIF frames, static lossy VP8 and lossless VP8L WebP, and common uncompressed BMP with 1-, 4-, and 8-bit palettes, 24-bit BGR, and 32-bit BGRX or BGRA. It writes PNG, JPEG, Netpbm, and BMP.
+- GIF encoding, WebP encoding, animated WebP decoding, 16-bit, RLE, and OS/2 BMP variants, TIFF, and AVIF are not provided.
+- Metadata, including EXIF orientation, GIF loop counts, and colour profiles, is neither returned nor written.
+- An image is decoded and encoded whole in memory. `image.decode` refuses more than 268,435,456 pixels, and `image.decode_up_to` accepts a limit up to 536,870,911. `image.decode_gif_frames` caps cumulative decoded pixels across all frames at 268,435,456 and frame counts at 1,024. `image.decode_gif_frames_up_to` accepts up to 65,536 frames.
 
 ### JSON
 
@@ -9507,7 +9847,6 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Metrics are process-global counters within one running program.
 - Log and trace APIs emit structured stderr records. They do not include exporters or scoped spans.
 - Package support has local path and git dependencies, but no registry publish or install flow.
-- `fs.read_dir` silently skips an individual directory entry that fails after the directory itself was opened.
 
 ## Tooling
 
@@ -9551,6 +9890,21 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - [ADR-0032: Guarded lightweight-task stacks](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0032-guarded-lightweight-task-stacks.md)
 - [ADR-0033: Structural Transfer and task-result consumption](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0033-structural-transfer-and-task-results.md)
 - [ADR-0038: Place-based loans and views](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0038-place-based-loans-and-views.md)
+- [ADR-0190: SQLite module](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0190-sqlite-module.md)
+- [ADR-0191: Pure-Rust streaming `zip` and `tar` archive modules](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0191-archives-zip-and-tar.md)
+
+### SQLite
+
+- The `sqlite` module embeds SQLite statically and does not implement nested savepoints, user-defined SQL functions, collations, virtual tables, loadable extensions, incremental BLOB I/O, or connection pools.
+- Foreign key checks follow SQLite's default and require `PRAGMA foreign_keys = ON` per connection.
+- Text and blob column reads are capped at Aura's 64 MiB string and byte limits. [SQLite Module](/manual/sqlite)
+
+### Archives
+
+- `zip` supports `Method.Stored` and `Method.Deflate` only. Encrypted archives and other compression codecs return `zip.Error.Unsupported`.
+- `zip` and `tar` writers target filesystem paths and do not modify existing archives in place.
+- `extract_all` defaults to `max_total_bytes = 268435456` (256 MiB), `max_entries = 10000`, `max_entry_bytes = 67108864` (64 MiB), and `allow_symlinks = false`.
+- POSIX ownership, setuid or setgid bits, ACLs, extended attributes, and GNU sparse tar files are not implemented.
 
 ## Source: docs/manual/diagnostics.md
 
@@ -9686,6 +10040,8 @@ String and format-specification diagnostics are described under
 | `AU2097` | hardware operation | The selected target does not provide this mem operation. | Choose an operation provided on this target. |
 | `AU2098` | program cannot be built as a C library | `aura build --lib` found no `export "C" def`, found top-level statements, found two exports with one name, found an export named like one of the library's own functions (`<name>_init`, `<name>_shutdown`, `<name>_last_error`, `<name>_free`) or beginning with `aura_`, or was given a `--name` that is not a C identifier. | Export at least one function, move top-level statements into a function, and rename the clashing export or pass another `--name`. See [C Libraries](/manual/c-libraries). |
 | `AU2150` | invalid proof status marker | `@trusted` without a reason, with an empty reason, or with anything but one string literal; `@verified` with arguments; both markers, or one twice, on a function; a marker on a `spec def`; `@trusted` on a `lemma def`. | Write `@verified` or `@trusted("why the body is not proved")` once above the function. See [Function Statuses](/manual/verification#function-statuses). |
+| `AU2156` | invalid `@allow` line | `@allow` with no lint names, with an argument that is not a string literal, or naming a lint that does not exist. | Write `@allow("missing-contract")`, `"ensures-ignores-result"`, `"vacuous-ensures"` or `"unused-requires"`. |
+| `AU2157` | misplaced `example` clause | An `example` in a loop body or a trait method. | Write the example at the top of a module-level function or method body. |
 | `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
 | `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
 | `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
@@ -10138,6 +10494,11 @@ commands never report them. See [Verification](/manual/verification).
 | `AU5122` | function marked @verified has unproved checks | A function marked `@verified` has a check that failed, is not modeled, or is undecided. The note counts them, and each has its own diagnostic. | Fix or restate each open check, or mark the function `@trusted("reason")` instead. See [Functions That Must Verify](/manual/verification#functions-that-must-verify). |
 | `AU5123` | solvers disagree | With `aura verify --cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `aura verify --engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong. The check counts as undecided, and a package run fails. | Report the check and the solver versions. Until the disagreement is resolved, treat the check as not proved. See [Cross-Checking With a Second Solver](/manual/verification#cross-checking-with-a-second-solver). |
 | `AU5150` | todo stub | The function's body is a `todo` stub, or one of its paths ends in one. Callers are verified against its contract, and a run that reaches the stub stops with `AU4001`. The function is runtime-checked. | Write the body. See [Stubs](/manual/verification#stubs). |
+| `AU5170` | public function without a contract | A public function has no `requires` or `ensures` and inherits none from a trait. A warning, or an error with `aura verify --strict`. | Write the contract, or `@allow("missing-contract")`. See [Spec Lints](/manual/verification#spec-lints). |
+| `AU5171` | ensures says nothing about the result | An `ensures` reads only inputs, not `result` or anything the function may change. | Name `result` or a `mut` parameter, or move the fact to a `requires`. |
+| `AU5172` | ensures holds with the body erased | An `ensures` follows from the `requires` and the types alone. | State what the body computes. |
+| `AU5173` | requires that no check needs | Every check of a proved function stays proved without this `requires`. | Drop it, or keep a domain restriction with `@allow("unused-requires")`. |
+| `AU5174` | example contradicts the contract | No result the `ensures` allows gives the `example`. | Fix the example, or the `ensures` that rules it out. See [Examples](/manual/verification#examples). |
 
 ## Diagnostic Structure
 
@@ -14808,16 +15169,28 @@ Every filesystem API returns `Result[..., io.Error]`, except `fs.exists(...)`, w
 | `fs.append_string` | `append_string(path: str, text: str) -> Result[None, io.Error]` | Creates or opens `path` and appends `text`. |
 | `fs.append_bytes` | `append_bytes(path: str, bytes: list[uint8]) -> Result[None, io.Error]` | Creates or opens `path` and appends bytes. |
 | `fs.create_dir` | `create_dir(path: str) -> Result[None, io.Error]` | Creates one directory. The parent directories must already exist. |
+| `fs.create_dir_all` | `create_dir_all(path: str) -> Result[None, io.Error]` | Creates `path` and every missing parent directory. Succeeds if `path` already exists as a directory. |
 | `fs.read_dir` | `read_dir(path: str) -> Result[list[str], io.Error]` | Returns the names of the directory's immediate entries, sorted. A name that is not valid UTF-8 is converted lossily. |
 | `fs.remove_file` | `remove_file(path: str) -> Result[None, io.Error]` | Removes a file. |
+| `fs.remove_dir` | `remove_dir(path: str) -> Result[None, io.Error]` | Removes one empty directory. |
+| `fs.remove_dir_all` | `remove_dir_all(path: str) -> Result[None, io.Error]` | Removes a directory tree without following symlinks. |
 | `fs.rename` | `rename(source: str, target: str) -> Result[None, io.Error]` | Renames or moves `source` to `target`. An existing file at `target` is replaced. |
+| `fs.truncate` | `truncate(path: str, size: int64) -> Result[None, io.Error]` | Sets the length of an existing file to `size` bytes. Rejects `size < 0` with `io.Error.InvalidInput`. |
+| `fs.copy_file` | `copy_file(source: str, target: str) -> Result[int64, io.Error]` | Copies one file and returns the copied byte count. Follows a symlink at `source` and replaces an existing file at `target`. |
+| `fs.copy_dir` | `copy_dir(source: str, target: str, follow_symlinks: bool = false) -> Result[None, io.Error]` | Copies directory `source` to `target` recursively. Rejects copying a directory into itself or a descendant with `io.Error.InvalidInput`. |
+| `fs.walk` | `walk(root: str, follow_symlinks: bool = false, max_depth: int64 = -1) -> Result[list[WalkEntry], io.Error]` | Walks descendants of `root` in deterministic sorted pre-order. |
+| `fs.metadata` | `metadata(path: str) -> Result[Metadata, io.Error]` | Reads entry metadata, following symlinks. |
+| `fs.symlink_metadata` | `symlink_metadata(path: str) -> Result[Metadata, io.Error]` | Reads entry metadata without following symlinks. |
+| `fs.permissions` | `permissions(path: str) -> Result[Permissions, io.Error]` | Reads permissions for `path`, following symlinks. |
+| `fs.set_permissions` | `set_permissions(path: str, perms: Permissions) -> Result[None, io.Error]` | Updates permissions for `path`, following symlinks. |
 | `fs.open` | `open(path: str) -> Result[fs.File, io.Error]` | Opens a file for reading. |
 | `fs.create` | `create(path: str) -> Result[fs.File, io.Error]` | Creates or truncates a file for writing. |
 | `fs.append` | `append(path: str) -> Result[fs.File, io.Error]` | Opens a file for appending. Creates it if needed. |
+| `fs.mmap_read` | `mmap_read(path: str) -> Result[fs.Mmap, io.Error]` | Maps an existing file read-only into memory. |
+| `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Maps an existing file read-write into memory. |
+| `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Starts watching `path` for filesystem changes. |
 
-The 256 MiB read cap is part of the API contract. It also applies to `fs.File.read_all()` and `fs.File.read_bytes()`. To process a larger file, or to keep memory flat on any file, open it and read it in pieces with `read_lines`, `read_line`, or `read_chunk` (see [Reading A File In Pieces](#reading-a-file-in-pieces)).
-
-`fs.read_dir` has a known defect. It reports a failure to open the directory. After the directory is open, it silently skips any entry whose metadata or read operation fails. If you need a complete, audited directory listing, check the result with a host helper until the defect is fixed.
+The 256 MiB read cap is part of the API contract. It also applies to `fs.File.read_all()`, `fs.File.read_bytes()`, `fs.Mmap.to_bytes()`, `fs.Mmap.read_slice()`, `fs.MmapMut.to_bytes()`, and `fs.MmapMut.read_slice()`. To process a larger file, or to keep memory flat on any file, open it and read it in pieces with `read_lines`, `read_line`, or `read_chunk` (see [Reading A File In Pieces](#reading-a-file-in-pieces)).
 
 ## fs.File
 
@@ -14960,6 +15333,82 @@ Write the new contents to a temporary file, call `sync()`, and rename it over th
 
 `fs.rename` is atomic when `source` and `target` are on the same filesystem. Across filesystems it fails with an `io.Error`. To make the rename itself survive a power loss, the host must also sync the parent directory. Aura has no directory sync call.
 
+## Metadata And Permissions
+
+`fs.metadata` inspects an entry after following symlinks. `fs.symlink_metadata` inspects the entry itself without following symlinks. Both return an `fs.Metadata` value.
+
+`fs.FileKind` classifies an entry as `File`, `Directory`, `Symlink`, or `Other`.
+
+| Field | Type | Contract |
+| --- | --- | --- |
+| `size` | `int64` | Byte length of the entry. Returns `io.Error.InvalidData` if the host size exceeds `int64`. |
+| `kind` | `fs.FileKind` | Classification of the entry. |
+| `is_file` | `bool` | `true` when `kind` is `FileKind.File`. |
+| `is_dir` | `bool` | `true` when `kind` is `FileKind.Directory`. |
+| `is_symlink` | `bool` | `true` when `kind` is `FileKind.Symlink`. |
+| `readonly` | `bool` | Host read-only flag. |
+| `mode` | `int64 \| None` | Unix POSIX mode bits masked to `0o7777`. Always `None` on Windows. |
+| `modified_unix_ms` | `int64 \| None` | Last modification time in milliseconds from the Unix epoch, or `None` when unavailable. |
+| `accessed_unix_ms` | `int64 \| None` | Last access time in milliseconds from the Unix epoch, or `None` when unavailable. |
+| `created_unix_ms` | `int64 \| None` | Creation time in milliseconds from the Unix epoch, or `None` when unavailable. |
+
+Timestamps before the Unix epoch are negative `int64` values.
+
+`fs.permissions` reads permissions for a path after following symlinks. `fs.set_permissions` updates them. `fs.Permissions` carries `readonly: bool` and `mode: int64 | None`, with constructors `fs.Permissions.from_readonly(readonly: bool)` and `fs.Permissions.from_mode(mode: int64)`.
+
+- **Unix.** `fs.permissions` populates `mode` with the POSIX permission bits masked to `0o7777`. When `perms.mode` is present, `fs.set_permissions` validates `0 <= mode <= 0o7777` and applies those mode bits directly. When `perms.mode` is `None`, it reads the existing permissions and updates only the read-only write bits.
+- **Windows.** POSIX mode bits are not supported on Windows. `fs.permissions` always returns `mode = None` and reads the Windows read-only attribute. When `perms.mode` is present, `fs.set_permissions` still rejects values outside `0..=0o7777` with `io.Error.InvalidInput`, then sets the Windows read-only attribute to `(mode & 0o222) == 0`. When `perms.mode` is `None`, it applies `perms.readonly`.
+
+## Recursive Directory Operations And Walking
+
+`fs.create_dir_all`, `fs.remove_dir`, `fs.remove_dir_all`, `fs.copy_file`, `fs.copy_dir`, and `fs.walk` operate on directory trees with explicit symlink rules.
+
+- **`fs.remove_dir_all`** inspects the root and every child without following symlinks. If the target path or any descendant is a symlink, Aura removes only the symlink and leaves the symlink target untouched.
+- **`fs.copy_dir`** refuses copying a directory onto itself or into any of its own descendants with `io.Error.InvalidInput`. When `follow_symlinks` is `false`, symlinks are recreated at the destination without traversing their targets. When `follow_symlinks` is `true`, symlink targets are copied as regular files or directories, and ancestor directory cycles fail with `io.Error.InvalidInput`.
+- **`fs.walk`** returns descendants of `root` as `list[fs.WalkEntry]` in deterministic pre-order sorted by entry name. Immediate children of `root` have `depth == 1`. Pass `max_depth = -1` for unlimited depth or `max_depth = 0` to validate `root` and return an empty list. Any `max_depth < -1` returns `io.Error.InvalidInput`. When `follow_symlinks` is `false`, symlinks appear with `kind = FileKind.Symlink` and `is_symlink = true` without descent. When `follow_symlinks` is `true`, symlinks to directories are traversed with cycle detection that fails with `io.Error.InvalidInput`.
+
+Each `fs.WalkEntry` carries `path: str`, `name: str`, `depth: int64`, `kind: fs.FileKind`, and `is_symlink: bool`.
+
+## Memory-Mapped Files
+
+`fs.mmap_read` opens a read-only `fs.Mmap` handle. `fs.mmap_write` opens a read-write `fs.MmapMut` handle. Both are non-copy owned resources. Use `with` or call `close()` to unmap the region deterministically.
+
+| API | Signature | Contract |
+| --- | --- | --- |
+| `len` | `len() -> int64` | Mapped byte length, or `0` after `close()`. |
+| `is_empty` | `is_empty() -> bool` | `true` when `len() == 0`. |
+| `get` | `get(index: int64) -> uint8` | Reads one byte. Traps with `AU4005` when closed or `AU4001` when out of bounds. |
+| `read_slice` | `read_slice(start: int64, end: int64) -> Result[list[uint8], io.Error]` | Copies `[start, end)` into a `list[uint8]`. Capped at 256 MiB. |
+| `to_bytes` | `to_bytes() -> Result[list[uint8], io.Error]` | Copies all mapped bytes into a `list[uint8]`. Capped at 256 MiB. |
+| `set` | `set(index: int64, value: uint8) -> Result[None, io.Error]` | Writes one byte on `MmapMut`. Rejects bad indices with `io.Error.InvalidInput`. |
+| `write_slice` | `write_slice(offset: int64, bytes: list[uint8]) -> Result[None, io.Error]` | Writes `bytes` starting at `offset` on `MmapMut`. |
+| `flush` | `flush() -> Result[None, io.Error]` | Flushes modified pages on `MmapMut` to the operating system. |
+| `close` | `close() -> None` | Unmaps the region immediately. Calling `close()` more than once is a no-op. |
+
+Mapping an empty file verifies that the file can be opened and stores an empty state with `len() == 0` without issuing an OS zero-length map call. After `close()`, fallible methods return `io.Error.Closed`.
+
+Operating-system memory mappings share pages with the underlying file. If another process truncates or concurrently mutates the mapped file while the mapping is open, the host can deliver a bus fault or expose external writes. Coordinate external access before mapping a file.
+
+## File Watching
+
+`fs.watch(path, recursive=false)` opens a non-copy `fs.Watcher` handle. Use `with` or call `close()` to stop watching and release the operating-system watcher.
+
+`fs.WatchEventKind` has variants `Create`, `Modify`, `Remove`, `Rename`, and `Other`. Each `fs.WatchEvent` holds `kind: fs.WatchEventKind` and `paths: list[str]`.
+
+| API | Signature | Contract |
+| --- | --- | --- |
+| `next_event` | `next_event(timeout: Duration \| None = None) -> Result[fs.WatchEvent \| None, io.Error]` | Waits for the next event, or returns `None` when `timeout` elapses. Rejects negative timeouts with `io.Error.InvalidInput`. |
+| `try_next_event` | `try_next_event() -> Result[fs.WatchEvent \| None, io.Error]` | Returns the next queued event without waiting, or `None` when the queue is empty. |
+| `close` | `close() -> None` | Stops the watcher and wakes any caller blocked in `next_event`. |
+
+`next_event` offloads waiting to the blocking I/O pool when other Aura tasks are active and checks task cancellation while waiting. A `TaskGroup` can run a watcher alongside worker tasks and cancel the wait cleanly.
+
+## Example: Metadata, Walking, Memory Maps, And Watching
+
+This program truncates a file, toggles permissions, copies and walks a directory tree, edits a file through `MmapMut`, and watches a directory from a `TaskGroup`:
+
+<<< ../../examples/io/file_operations.au{aura}
+
 ## Error Handling
 
 Filesystem errors are `io.Error` values. Match the variants when the program has a different policy for each case:
@@ -14982,13 +15431,13 @@ Paths are `str` values. There is no path literal and no separate path type. Text
 
 ## Typing Rules
 
-The signatures in the one-shot and `fs.File` tables are normative.
+The signatures in the tables on this page are normative.
 
-- Every operation except `fs.exists` returns `Result`. The failure type is `io.Error`.
+- Every operation except `fs.exists`, `Mmap.len`, `Mmap.is_empty`, `Mmap.get`, `MmapMut.len`, `MmapMut.is_empty`, `MmapMut.get`, and `close` returns `Result`. The failure type is `io.Error`.
 - Text reads produce `str`. Binary reads produce `list[uint8]`.
-- `fs.open`, `fs.create`, and `fs.append` produce `fs.File`, a non-copy resource type.
+- `fs.File`, `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` are non-copy resource types.
 
-`fs.File.write_all`, `write_bytes`, `flush`, `sync`, and `close` need a mutable receiver place. `read_all`, `read_bytes`, `read_line`, `read_lines`, and `read_chunk` work through a shared receiver, even though the host file cursor advances.
+`fs.File.write_all`, `write_bytes`, `flush`, `sync`, and `close` need a mutable receiver place. `read_all`, `read_bytes`, `read_line`, `read_lines`, and `read_chunk` work through a shared receiver, even though the host file cursor advances. `MmapMut.set`, `MmapMut.write_slice`, `MmapMut.flush`, `Watcher.next_event`, `Watcher.try_next_event`, and every `close` method also require a mutable receiver place.
 
 The ordinary static rules check a method called on the wrong type, a wrong argument type, and an ignored `Result` where a `try` expression needs one.
 
@@ -14998,9 +15447,10 @@ Each one-shot operation performs the host filesystem action in the table:
 
 - `write_string` and `write_bytes` create or replace a file.
 - The append operations create the file when it is absent and otherwise append to it.
-- `create_dir` creates only one directory.
+- `create_dir` creates only one directory. `create_dir_all` creates missing parents as well.
 - `read_dir` returns the sorted names of immediate entries.
 - `rename` replaces an existing target file in one host operation.
+- `truncate` resizes an existing file in place.
 - `fs.exists` turns any metadata error into `false` by design.
 
 Text is strict UTF-8. Invalid text and reads over 256 MiB return `io.Error.InvalidData`. Byte reads keep the bytes as they are.
@@ -15011,11 +15461,11 @@ A file handle keeps an operating-system cursor. Each read sees and advances the 
 
 Call arguments are evaluated left to right. The filesystem API shares path, text, and byte-list arguments for the duration of the operation and does not keep them. A successful read returns a fresh owned value.
 
-`fs.File` is non-copy. Assigning it or passing it by ownership moves the handle. The checker rejects any later use of the moved binding.
+`fs.File`, `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` are non-copy. Assigning one or passing it by ownership moves the handle. The checker rejects any later use of the moved binding.
 
 `with` owns the bound resource for its lexical scope. It closes the resource exactly once, whether the scope exits normally or by early return, loop transfer, or error propagation. Cleanup runs after the body and does not undo host I/O that already finished.
 
-The shared read methods use interior host state for the file cursor. The write, flush, sync, and close methods mutate, so they need a mutable receiver binding. A binding from a bare `match` is shared, so write `match own` or `match mut` before calling them.
+The shared read methods use interior host state for the file cursor. The mutating methods need a mutable receiver binding. A binding from a bare `match` is shared, so write `match own` or `match mut` before calling them.
 
 ## Diagnostics
 
@@ -15024,14 +15474,14 @@ The shared read methods use interior host state for the file cursor. The write, 
 | `AU2001` | Unknown filesystem member. |
 | `AU2002` | Wrong type. |
 | `AU2004` | Invalid argument binding. |
-| `AU3001` | Use of a file handle after it moved. |
+| `AU3001` | Use of a file, mapping, or watcher handle after it moved. |
 | `AU3002` | Conflicting borrows. |
-| `AU3003` | A mutating file method called through an immutable place. |
+| `AU3003` | A mutating handle method called through an immutable place. |
 | `AU2999` | Any other static rejection. |
 
 Filesystem failures on this page are typed outcomes, not language traps. They return `Result.Err(io.Error)`. Handle these through `Result`: missing files, permission failures, invalid UTF-8, closed handles, and the 256 MiB cap.
 
-A compiler or runtime invariant failure outside that typed boundary uses the general categories in [Diagnostics](/manual/diagnostics). These include `AU4005` for an uncaught resource or I/O trap.
+A compiler or runtime invariant failure outside that typed boundary uses the general categories in [Diagnostics](/manual/diagnostics). These include `AU4001` for an out-of-bounds `Mmap.get` index and `AU4005` for an uncaught resource or I/O trap such as `Mmap.get` on a closed mapping.
 
 ## Backend Support
 
@@ -15041,31 +15491,28 @@ Host filesystem results can differ by operating system and environment. Those di
 
 ## Limits And Implementation-Defined Behavior
 
-Each one-shot read, and each whole-file read on `fs.File`, is capped at 256 MiB of remaining content. One `read_chunk` call returns at most 256 MiB, one `read_lines` call at most 1,048,576 lines, and one line is at most 64 MiB.
+Each one-shot read, each whole-file read on `fs.File`, and each `read_slice` or `to_bytes` read on `fs.Mmap` or `fs.MmapMut` is capped at 256 MiB. One `read_chunk` call returns at most 256 MiB, one `read_lines` call at most 1,048,576 lines, and one line is at most 64 MiB.
 
-Aura 0.18 has none of these:
+These features are not implemented:
 
-- seeking to a position in a file
-- recursive directory operations
+- `fs.File.seek`, `fs.File.tell`, and handle-level `fs.File.truncate`
+- zero-copy `Span[uint8]` views over `fs.Mmap` or `fs.MmapMut`
+- automatic drop cleanup on unclosed `fs.Mmap`, `fs.MmapMut`, and `fs.Watcher` handles outside `with` or `close()`
 - transactional writes
 - a one-call atomic replace helper. Use `sync()` and `fs.rename` as shown above.
 - a directory sync call
-- memory mapping
-- filesystem watchers
-- a permission API
-- a symlink-specific API
 
 The host decides paths, permissions, case sensitivity, separators, and symlink traversal.
 
-After a directory is open, an entry that fails during enumeration is skipped. Only a failure to open the directory is returned. Non-Unicode entry names are converted lossily. Partial writes and other visible side effects can remain after a host failure or task cancellation.
+`fs.read_dir` returns an error if opening the directory or reading any entry fails; it never returns a partial list. Non-Unicode entry names are converted lossily. Partial writes and other visible side effects can remain after a host failure or task cancellation.
 
 ## Status
 
-Aura 0.18 implements the one-shot functions, the `fs.File` methods, typed errors, deterministic cleanup, the strict split between text and bytes, and the limits on this page. The fixed 256 MiB whole-read limit is an accepted design decision.
+Aura implements the one-shot functions, `fs.File` methods, metadata and permission APIs, recursive directory operations, `fs.walk`, `fs.Mmap` and `fs.MmapMut`, `fs.Watcher`, typed errors, deterministic cleanup through `with` and `close()`, and the limits on this page. The fixed 256 MiB whole-read limit is an accepted design decision.
 
-The skipped-entry behavior in `fs.read_dir` is a known defect. Do not rely on it. Aura 0.18 has no seeking, transactional operations, richer metadata, or cross-platform path abstraction API.
+`fs.File.seek`, `fs.File.tell`, handle-level `fs.File.truncate`, zero-copy `Span[uint8]` views over `fs.Mmap`, and automatic drop cleanup on unclosed `Mmap`/`MmapMut`/`Watcher` handles are not implemented yet.
 
-Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md) and [ADR-0073: Streaming reads, gzip, and HMAC](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0073-streaming-reads-gzip-and-hmac.md).
+Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md), [ADR-0073: Streaming reads, gzip, and HMAC](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0073-streaming-reads-gzip-and-hmac.md), and [ADR-0193: Extended file operations](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0193-extended-file-operations.md).
 
 ## Source: docs/manual/freestanding.md
 
@@ -19501,11 +19948,13 @@ caller sets `Accept-Encoding`, the body is returned as sent.
 
 # Image Module
 
-The `image` module reads and writes PNG, JPEG, and PPM pictures. A decoded
-picture is an `image.Image`: a width, a height, a channel count, and its
-samples as a `list[uint8]`. The module also crops, resizes, and converts
-pictures, and hands their samples to an [`Array`](/manual/numeric-arrays)
-for numeric work and [tensors](/manual/tensors).
+The `image` module reads PNG, JPEG, PPM, GIF, WebP, and BMP pictures, and
+writes PNG, JPEG, PPM, and BMP pictures. It also decodes animated GIF frames
+with display delays. A decoded picture is an `image.Image`: a width, a height,
+a channel count, and its samples as a `list[uint8]`. The module also crops,
+resizes, and converts pictures, and hands their samples to an
+[`Array`](/manual/numeric-arrays) for numeric work and
+[tensors](/manual/tensors).
 
 ```aura
 import image
@@ -19640,6 +20089,9 @@ traps with `AU4001`.
 | `image.decode` | `decode(data: list[uint8]) -> Result[Image, image.Error]` | The image in a byte list. |
 | `image.decode_up_to` | `decode_up_to(data: list[uint8], max_pixels: int64) -> Result[Image, image.Error]` | The image, when it has at most `max_pixels` pixels. |
 | `image.info` | `info(data: list[uint8]) -> Result[image.Info, image.Error]` | The format, width, height, and channel count from the header. No pixel is decoded. |
+| `image.decode_gif_frames` | `decode_gif_frames(data: list[uint8]) -> Result[list[image.Frame], image.Error]` | Every composited frame of a GIF with its display delay. |
+| `image.decode_gif_frames_up_to` | `decode_gif_frames_up_to(data: list[uint8], max_pixels: int64, max_frames: int64 = 1024) -> Result[list[image.Frame], image.Error]` | Composited GIF frames within total pixel and frame caps. |
+| `image.read_gif_frames` | `read_gif_frames(file_path: str) -> Result[list[image.Frame], image.Error]` | Every composited frame of a GIF file. |
 
 The format comes from the first bytes of the data, never from a file name.
 `image.Info` has the public fields `format: Format`, `width`, `height`, and
@@ -19652,6 +20104,9 @@ A decoded image has the channels its file has:
 | PNG | Every colour type and bit depth, interlaced or not. A palette expands to colour. A transparency key becomes an alpha channel. A 16-bit sample keeps its high byte. | `1` to `4` |
 | JPEG | Baseline and progressive files at 8 bits. A CMYK file is converted to red, green, blue. | `1` or `3` |
 | PPM | The Netpbm family, text or binary: PBM (`P1`, `P4`), PGM (`P2`, `P5`), and PPM (`P3`, `P6`). A maximum value other than `255` is scaled to it. | `1` or `3` |
+| GIF | GIF87a and GIF89a files. `decode` and `read` return the first frame composited onto the logical screen canvas. | `4` |
+| WebP | Static lossy (VP8) and lossless (VP8L) files, including extended WebP (`VP8X`) with alpha (`ALPH`). Animated WebP returns `image.Error.Unsupported`. | `3` or `4` |
+| BMP | Uncompressed 1-, 4-, and 8-bit palette files, 24-bit BGR, 32-bit BGRX (`BI_RGB` or `BI_BITFIELDS` without alpha), and 32-bit BGRA (`BI_BITFIELDS` or `BI_ALPHABITFIELDS` with an alpha mask), bottom-up or top-down. | `3` or `4` |
 
 A file's header can claim any size, so a few bytes can ask for gigabytes.
 The module reads the size from the header and refuses a larger image with
@@ -19680,27 +20135,63 @@ def load_avatar(file_path: str) -> image.Image | None:
 `max_pixels` must be from `1` to `536870911`. A value outside that range
 traps with `AU4001`.
 
+### Animated GIF
+
+```text
+public class Frame:
+    public image: Image
+    public delay_ms: int64
+```
+
+`decode_gif_frames`, `decode_gif_frames_up_to`, and `read_gif_frames` decode
+every frame of a GIF and composite each frame onto the logical screen canvas.
+Compositing applies sub-frame `left` and `top` offsets, palette transparency,
+and GIF89a disposal methods (`Keep`, `Background`, and `Previous`). Each
+`Frame.image` is 4-channel RGBA of the logical screen size, and `delay_ms` is
+the GIF frame delay converted from centiseconds to milliseconds (`delay * 10`).
+
+`decode_gif_frames_up_to` enforces two bounds before decoding each frame:
+
+- **Cumulative pixel budget**: Total decoded pixels across all frames
+  (`width * height * frame_count`) cannot exceed `max_pixels`. Exceeding the
+  budget returns `image.Error.TooLarge(limit_pixels=max_pixels)`.
+- **Frame cap**: The animation cannot have more than `max_frames` frames
+  (default `1024`, maximum `65536`). Exceeding `max_frames` returns
+  `image.Error.Unsupported`.
+
+A `max_pixels` outside `1` to `536870911` or a `max_frames` outside `1` to
+`65536` traps with `AU4001`.
+
+### Formats Example
+
+<<< ../../examples/io/image_formats.au{aura}
+
 ## Writing
 
 | API | Signature | Result |
 | --- | --- | --- |
 | `image.write` | `write(file_path: str, picture: Image) -> Result[None, image.Error]` | Writes the file in the format its extension names. |
 | `image.write_as` | `write_as(file_path: str, picture: Image, format: Format) -> Result[None, image.Error]` | Writes the file in `format`, whatever its name. |
-| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes, at PNG level `6` or JPEG quality `90`. |
+| `image.encode` | `encode(picture: Image, format: Format) -> Result[list[uint8], image.Error]` | The file's bytes, at PNG level `6`, JPEG quality `90`, PPM, or BMP. |
 | `image.encode_png` | `encode_png(picture: Image, level: int64 = 6) -> Result[list[uint8], image.Error]` | A PNG file. |
 | `image.encode_jpeg` | `encode_jpeg(picture: Image, quality: int64 = 90) -> Result[list[uint8], image.Error]` | A JPEG file. |
 | `image.encode_ppm` | `encode_ppm(picture: Image) -> Result[list[uint8], image.Error]` | A binary PGM file for gray, or a binary PPM file for colour. |
+| `image.encode_bmp` | `encode_bmp(picture: Image) -> Result[list[uint8], image.Error]` | A 24-bit BGR or 32-bit BGRA BMP file. |
 | `image.format_of` | `format_of(file_path: str) -> Format \| None` | The format an extension names. |
 
 `write` replaces a file that exists. Extensions are read in any letter case:
 
-| `Format` | Extensions |
-| --- | --- |
-| `Png` | `png` |
-| `Jpeg` | `jpg`, `jpeg` |
-| `Ppm` | `ppm`, `pgm`, `pnm` |
+| `Format` | Extensions | Writable |
+| --- | --- | --- |
+| `Png` | `png` | Yes |
+| `Jpeg` | `jpg`, `jpeg` | Yes |
+| `Ppm` | `ppm`, `pgm`, `pnm` | Yes |
+| `Bmp` | `bmp` | Yes |
+| `Gif` | `gif` | No |
+| `Webp` | `webp` | No |
 
-A name with any other extension, or none, is `image.Error.Unsupported`.
+A name with an unknown extension, no extension, or a read-only format
+(`Format.Gif` or `Format.Webp`) returns `image.Error.Unsupported`.
 
 **PNG** loses nothing and holds every channel count. `level` runs from `0`
 to `9`: `0` stores the samples uncompressed, `1` is the fastest compression,
@@ -19718,6 +20209,12 @@ of pixels (4:2:0 sampling). A side longer than 65,535 pixels is
 **PPM** is uncompressed and trivial to parse, which makes it useful for
 tests and for tools that read nothing else. An image with alpha is
 `image.Error.Unsupported`.
+
+**BMP** is uncompressed and preserves exact samples for every channel count.
+One-channel gray and 3-channel RGB write bottom-up 24-bit BGR with a 40-byte
+`BITMAPINFOHEADER`. Two-channel gray-alpha and 4-channel RGBA write bottom-up
+32-bit BGRA with a 108-byte `BITMAPV4HEADER` and explicit `BI_BITFIELDS` RGBA
+masks.
 
 A level outside `0` to `9` or a quality outside `1` to `100` is a
 programming error and traps with `AU4001`.
@@ -19817,18 +20314,22 @@ links none of it.
 
 - Samples are 8 bits. A 16-bit PNG or PPM is narrowed when it is read, and
   no format is written at 16 bits.
-- GIF, BMP, WebP, TIFF, and AVIF are not provided.
+- GIF encoding, WebP encoding, animated WebP decoding, TIFF, and AVIF are not
+  provided.
+- BMP decoding excludes 16-bit pixels, RLE4/RLE8/JPEG/PNG compression, and
+  OS/2 header formats, returning `image.Error.Unsupported`.
 - An animated PNG gives its first frame.
 - Metadata is neither returned nor written: EXIF, including the orientation
-  a camera records, colour profiles, gamma, and text chunks. A photograph
-  taken with the camera turned appears turned.
+  a camera records, GIF loop counts, colour profiles, gamma, and text chunks.
+  A photograph taken with the camera turned appears turned.
 - JPEG files that use arithmetic coding, lossless mode, or 12-bit samples
   are `image.Error.Unsupported`.
 - Reading and writing work on a whole image in memory. There is no decoding
   by rows or tiles.
 - There are no drawing operations, such as lines, shapes, or text.
 
-Design record: [ADR-0114: The `image` module](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0114-image-module.md).
+Design record: [ADR-0114: The `image` module](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0114-image-module.md)
+and [ADR-0194: GIF, WebP, and BMP support](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0194-image-gif-webp-bmp.md).
 
 ## Source: docs/manual/io.md
 
@@ -28026,6 +28527,178 @@ the runtime tests observe a failure on code the verifier accepts.
 
 [Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0245-spec-mutation-testing.md)
 
+## Source: docs/manual/sqlite.md
+
+# SQLite Module
+
+The `sqlite` module embeds SQLite in the Aura runtime. A program opens a file-backed or in-memory database, runs parameterized SQL statements, reads typed columns, and groups writes inside scoped transactions without installing a system SQLite library.
+
+```aura
+import sqlite
+```
+
+## Public API
+
+### Module Functions
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `sqlite.open` | `open(path: str) -> Result[sqlite.Connection, sqlite.Error]` | Opens a database file for reading and writing and creates it if missing. |
+| `sqlite.open_read_only` | `open_read_only(path: str) -> Result[sqlite.Connection, sqlite.Error]` | Opens an existing database file in read-only mode. |
+| `sqlite.open_memory` | `open_memory() -> Result[sqlite.Connection, sqlite.Error]` | Opens a private in-memory database. |
+| `sqlite.version` | `version() -> str` | Returns the bundled SQLite library version string. |
+| `sqlite.error_code` | `error_code(error: sqlite.Error) -> int64 \| None` | Returns the primary SQLite numeric error code, or `None` for non-engine errors. |
+| `sqlite.extended_error_code` | `extended_error_code(error: sqlite.Error) -> int64 \| None` | Returns the extended SQLite numeric error code, or `None` for non-engine errors. |
+| `sqlite.error_message` | `error_message(error: sqlite.Error) -> str` | Formats any `sqlite.Error` as a readable string. |
+
+### `Connection` Methods
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `Connection.close` | `close(mut self) -> None` | Closes the connection, finalizes remaining statements, and rolls back any open transaction. |
+| `Connection.is_closed` | `is_closed(self) -> bool` | Reports whether the connection is closed. |
+| `Connection.busy_timeout` | `busy_timeout(self, timeout: Duration) -> Result[None, sqlite.Error]` | Sets how long SQLite waits on a locked database before returning `Error.Busy`. |
+| `Connection.execute` | `execute(self, sql: str, params: list[sqlite.Value]) -> Result[int64, sqlite.Error]` | Runs one SQL statement with positional parameters and returns rows changed. |
+| `Connection.execute_named` | `execute_named(self, sql: str, params: dict[str, sqlite.Value]) -> Result[int64, sqlite.Error]` | Runs one SQL statement with named parameters and returns rows changed. |
+| `Connection.execute_batch` | `execute_batch(self, sql: str) -> Result[None, sqlite.Error]` | Runs one or more semicolon-separated SQL statements without parameters. |
+| `Connection.prepare` | `prepare(self, sql: str) -> Result[sqlite.Statement, sqlite.Error]` | Prepares one SQL statement for reuse or row-by-row streaming. |
+| `Connection.query` | `query(self, sql: str, params: list[sqlite.Value]) -> Result[list[sqlite.Row], sqlite.Error]` | Runs a query with positional parameters and collects all rows. |
+| `Connection.query_named` | `query_named(self, sql: str, params: dict[str, sqlite.Value]) -> Result[list[sqlite.Row], sqlite.Error]` | Runs a query with named parameters and collects all rows. |
+| `Connection.query_row` | `query_row(self, sql: str, params: list[sqlite.Value]) -> Result[sqlite.Row \| None, sqlite.Error]` | Runs a query with positional parameters and returns the first row or `None`. |
+| `Connection.query_row_named` | `query_row_named(self, sql: str, params: dict[str, sqlite.Value]) -> Result[sqlite.Row \| None, sqlite.Error]` | Runs a query with named parameters and returns the first row or `None`. |
+| `Connection.query_dicts` | `query_dicts(self, sql: str, params: list[sqlite.Value]) -> Result[list[dict[str, sqlite.Value]], sqlite.Error]` | Runs a query with positional parameters and returns each row as a dictionary. |
+| `Connection.query_dicts_named` | `query_dicts_named(self, sql: str, params: dict[str, sqlite.Value]) -> Result[list[dict[str, sqlite.Value]], sqlite.Error]` | Runs a query with named parameters and returns each row as a dictionary. |
+| `Connection.transaction` | `transaction(self) -> Result[sqlite.Transaction, sqlite.Error]` | Starts a deferred transaction with `BEGIN DEFERRED`. |
+| `Connection.transaction_immediate` | `transaction_immediate(self) -> Result[sqlite.Transaction, sqlite.Error]` | Starts an immediate write transaction with `BEGIN IMMEDIATE`. |
+| `Connection.last_insert_rowid` | `last_insert_rowid(self) -> Result[int64, sqlite.Error]` | Returns the rowid of the most recent successful `INSERT`. |
+| `Connection.changes` | `changes(self) -> Result[int64, sqlite.Error]` | Returns the number of rows changed by the most recent DML statement. |
+| `Connection.in_transaction` | `in_transaction(self) -> Result[bool, sqlite.Error]` | Reports whether the connection is inside an active transaction. |
+
+### `Statement` Methods
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `Statement.close` | `close(mut self) -> None` | Finalizes the prepared statement immediately. |
+| `Statement.column_count` | `column_count(self) -> Result[int64, sqlite.Error]` | Returns the number of result columns. |
+| `Statement.column_names` | `column_names(self) -> Result[list[str], sqlite.Error]` | Returns the result column names in order. |
+| `Statement.parameter_count` | `parameter_count(self) -> Result[int64, sqlite.Error]` | Returns the number of bind parameters. |
+| `Statement.bind` | `bind(mut self, params: list[sqlite.Value]) -> Result[None, sqlite.Error]` | Resets the statement, clears prior bindings, and binds positional parameters. |
+| `Statement.bind_named` | `bind_named(mut self, params: dict[str, sqlite.Value]) -> Result[None, sqlite.Error]` | Resets the statement, clears prior bindings, and binds named parameters. |
+| `Statement.reset` | `reset(mut self) -> Result[None, sqlite.Error]` | Resets the cursor to the start of the statement. |
+| `Statement.next_row` | `next_row(mut self) -> Result[sqlite.Row \| None, sqlite.Error]` | Steps one row forward and returns `None` after the last row. |
+| `Statement.execute` | `execute(mut self, params: list[sqlite.Value]) -> Result[int64, sqlite.Error]` | Binds positional parameters, runs to completion, and returns rows changed. |
+| `Statement.execute_named` | `execute_named(mut self, params: dict[str, sqlite.Value]) -> Result[int64, sqlite.Error]` | Binds named parameters, runs to completion, and returns rows changed. |
+| `Statement.query` | `query(mut self, params: list[sqlite.Value]) -> Result[list[sqlite.Row], sqlite.Error]` | Binds positional parameters and returns all rows. |
+| `Statement.query_named` | `query_named(mut self, params: dict[str, sqlite.Value]) -> Result[list[sqlite.Row], sqlite.Error]` | Binds named parameters and returns all rows. |
+| `Statement.query_row` | `query_row(mut self, params: list[sqlite.Value]) -> Result[sqlite.Row \| None, sqlite.Error]` | Binds positional parameters and returns the first row or `None`. |
+| `Statement.query_row_named` | `query_row_named(mut self, params: dict[str, sqlite.Value]) -> Result[sqlite.Row \| None, sqlite.Error]` | Binds named parameters and returns the first row or `None`. |
+| `Statement.query_dicts` | `query_dicts(mut self, params: list[sqlite.Value]) -> Result[list[dict[str, sqlite.Value]], sqlite.Error]` | Binds positional parameters and returns rows as dictionaries. |
+| `Statement.query_dicts_named` | `query_dicts_named(mut self, params: dict[str, sqlite.Value]) -> Result[list[dict[str, sqlite.Value]], sqlite.Error]` | Binds named parameters and returns rows as dictionaries. |
+
+### `Transaction` Methods
+
+`Transaction` provides `commit(mut self) -> Result[None, sqlite.Error]`, `rollback(mut self) -> Result[None, sqlite.Error]`, `is_active(self) -> bool`, and `__exit__(mut self) -> None`. It also provides `execute`, `execute_named`, `execute_batch`, `prepare`, `query`, `query_named`, `query_row`, `query_row_named`, `query_dicts`, `query_dicts_named`, `last_insert_rowid`, and `changes` with the same signatures as `Connection`. Calling any method on a committed or rolled-back transaction returns `Error.Closed`.
+
+### `Row` Methods
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `Row.len` | `len(self) -> int64` | Returns the column count. |
+| `Row.column_names` | `column_names(self) -> list[str]` | Returns all column names in order. |
+| `Row.column_name` | `column_name(self, index: int64) -> str \| None` | Returns the name of column `index`, or `None` if out of range. |
+| `Row.column_index` | `column_index(self, name: str) -> int64 \| None` | Returns the index of the first column named `name`, or `None`. |
+| `Row.values` | `values(self) -> list[sqlite.Value]` | Returns all column values in order. |
+| `Row.to_dict` | `to_dict(self) -> dict[str, sqlite.Value]` | Returns a dictionary mapping each column name to its value. |
+| `Row.get`, `Row.get_by_name` | `get(self, index: int64) -> Result[sqlite.Value, sqlite.Error]` | Returns the raw `sqlite.Value` at an index or column name. |
+| `Row.is_null`, `Row.is_null_by_name` | `is_null(self, index: int64) -> Result[bool, sqlite.Error]` | Reports whether the column holds SQL `NULL`. |
+| `Row.get_int`, `Row.get_float`, `Row.get_str`, `Row.get_bytes` | `get_int(self, index: int64) -> Result[int64, sqlite.Error]` | Reads an exact SQLite storage class by index, or returns `Error.TypeMismatch`. |
+| `Row.get_int_opt`, `Row.get_float_opt`, `Row.get_str_opt`, `Row.get_bytes_opt` | `get_int_opt(self, index: int64) -> Result[int64 \| None, sqlite.Error]` | Reads a nullable column by index, mapping SQL `NULL` to `None`. |
+| `Row.get_*_by_name`, `Row.get_*_opt_by_name` | `get_str_by_name(self, name: str) -> Result[str, sqlite.Error]` | Performs the same typed and nullable reads by column name. |
+| `Row.as_tuple2`, `Row.as_tuple3`, `Row.as_tuple4` | `as_tuple2(self) -> Result[(sqlite.Value, sqlite.Value), sqlite.Error]` | Unpacks a two-, three-, or four-column row as a fixed-arity tuple. |
+
+## Example
+
+<<< ../../examples/sqlite/tasks_db.au{aura}
+
+Running this example prints:
+
+```text
+rolled back on constraint code 19
+task 1: design schema (p1, hours=1.5, note_bytes=2, done=1)
+task 2: write tests (p2, hours=none, note_bytes=0, done=0)
+task 3: ship release (p3, hours=2.25, note_bytes=0, done=0)
+tuple: (1, design schema, 1)
+tuple: (2, write tests, 0)
+tuple: (3, ship release, 0)
+done dict: design schema
+```
+
+## Values And Parameter Binding
+
+Always bind dynamic inputs with parameters instead of building SQL strings.
+
+`sqlite.Value` models SQLite's five storage classes:
+
+| Variant | Payload | SQLite Storage Class |
+| --- | --- | --- |
+| `sqlite.Value.Null` | none | `NULL` |
+| `sqlite.Value.Int(v)` | `int64` | `INTEGER` |
+| `sqlite.Value.Float(v)` | `float64` | `REAL` |
+| `sqlite.Value.Text(v)` | `str` | `TEXT` |
+| `sqlite.Value.Blob(v)` | `list[uint8]` | `BLOB` |
+
+- Positional parameters use `?` or `?N` placeholders with `list[sqlite.Value]`. The argument count must match the statement's parameter count.
+- Named parameters use `:name`, `@name`, or `$name` placeholders with `dict[str, sqlite.Value]`. Dictionary keys accept the exact prefixed SQLite name or an unambiguous bare name. Every parameter in the statement must be bound, and unknown names return `Error.InvalidArgument`.
+- Empty strings `""` and empty byte lists `b""` bind and read back as `Value.Text("")` and `Value.Blob(b"")`, not `Value.Null`.
+- Per SQLite semantics, binding an IEEE 754 `NaN` float stores SQL `NULL`.
+- `execute`, `execute_named`, and `prepare` accept one SQL statement and reject trailing statements with `Error.InvalidArgument`. Use `execute_batch` for multi-statement schema scripts.
+
+## Iterating Rows As Tuples Or Dictionaries
+
+Aura tuples have fixed static arity. Choose the iteration form that fits the query:
+
+- Stream rows one at a time with `with stmt = try db.prepare(sql):` and `stmt.next_row()`, then extract typed columns with `get_int`, `get_str`, `get_float_opt`, or `get_bytes_opt`.
+- Collect typed fixed-arity tuples in a `list[(int64, str)]` when you want static column types across a loop.
+- Use `row.as_tuple2()`, `row.as_tuple3()`, or `row.as_tuple4()` to unpack two- to four-column rows into `sqlite.Value` tuples.
+- Use `query_dicts` or `row.to_dict()` to inspect rows as `dict[str, sqlite.Value]`.
+
+`Row` typed getters perform no implicit conversion between SQLite storage classes. Reading an `INTEGER` column with `get_str` or `get_float` returns `Error.TypeMismatch`.
+
+## Transactions And Scoped Cleanup
+
+`Connection`, `Statement`, and `Transaction` are non-Copy handles that release their SQLite resources when closed or dropped.
+
+- Use `with db = try sqlite.open(path):` to close a connection deterministically. Closing a connection finalizes all remaining prepared statements and rolls back any active transaction.
+- Use `with stmt = try db.prepare(sql):` to finalize a statement when a query finishes.
+- Use `with tx = try db.transaction():` or `with tx = try db.transaction_immediate():` to scope a transaction. Call `try tx.commit()` to persist changes, or `try tx.rollback()` to discard them explicitly. Leaving the `with` block without committing rolls the transaction back automatically, including on `try` error propagation and runtime traps.
+
+## Error Model
+
+| Variant | Fields | Meaning |
+| --- | --- | --- |
+| `Error.Constraint` | `code: int64`, `extended_code: int64`, `message: str` | SQLite constraint violation, primary code `19` (`SQLITE_CONSTRAINT`). |
+| `Error.Busy` | `code: int64`, `extended_code: int64`, `message: str` | Database file or table lock contention, primary code `5` (`SQLITE_BUSY`) or `6` (`SQLITE_LOCKED`). |
+| `Error.Sqlite` | `code: int64`, `extended_code: int64`, `message: str` | Any other SQLite engine error, such as syntax error (`1`), read-only write (`8`), or open failure (`14`). |
+| `Error.TypeMismatch` | `column: str`, `expected: str`, `found: str` | A `Row` typed accessor encountered a different SQLite storage class. |
+| `Error.InvalidArgument` | `message: str` | Invalid SQL shape, parameter mismatch, bad column index or name, or negative busy timeout. |
+| `Error.Closed` | none | Operation called on a closed connection, closed statement, or finished transaction. |
+
+`sqlite.Error` implements `Display`. Use `sqlite.error_code(err)` and `sqlite.extended_error_code(err)` to inspect numeric SQLite codes without matching each engine variant separately. Use `sqlite.error_message(err)` to format any `sqlite.Error` as a human-readable message.
+
+## Backend Support
+
+The MIR interpreter and the direct native backend use the same bundled SQLite implementation. Blocking SQLite operations run on Aura's blocking-I/O pool when multiple lightweight tasks are active, and run inline when only one task exists. A program that does not import `sqlite` links no SQLite code.
+
+## Limits
+
+- Nested savepoint transactions are not implemented. Calling `transaction()` while a transaction is active returns a SQLite error.
+- User-defined SQL functions, collations, virtual tables, loadable extensions, online backups, and incremental BLOB streaming are not implemented.
+- Foreign key enforcement follows SQLite's default and is disabled on a new connection until `PRAGMA foreign_keys = ON` runs.
+- Text columns are capped at Aura's 64 MiB string limit, and blob columns are capped at Aura's 64 MiB byte-codec limit.
+- `as_tuple2`, `as_tuple3`, and `as_tuple4` cover rows up to four columns. Wider rows use typed column accessors or `to_dict()`.
+
+Design record: [ADR-0190: SQLite module](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0190-sqlite-module.md).
+
 ## Source: docs/manual/statements.md
 
 # Statements
@@ -30690,8 +31363,8 @@ offset: adding six months to a summer time does not switch to the winter
 offset. Call `to_local` on the result to read it at the offset in force
 then.
 
-Named time zones such as `Europe/Paris` are not provided. A program reads
-other zones with `to_offset`.
+Named IANA time zones, daylight saving time rules, zone abbreviations, and
+local-to-instant disambiguation live in [Time Zones Module](/manual/tz).
 
 ## RFC 3339 Text
 
@@ -30783,7 +31456,8 @@ time zone cannot be read.
 
 ## Limits
 
-- No named time zones and no time zone database. Offsets are fixed.
+- `time` itself handles only fixed offsets and the system offset; use
+  [Time Zones Module](/manual/tz) for named IANA time zones.
 - No date-only or time-of-day-only types, and no calendar durations such as
   months.
 - No leap seconds.
@@ -31711,6 +32385,169 @@ Design records:
 - `architecture_docs/decisions/0026-minimal-tuples.md`: structural tuple types and tuple equality.
 - `architecture_docs/decisions/0033-structural-transfer-and-task-results.md`: Transfer classification and conditional `Task[T]` copies.
 
+## Source: docs/manual/tz.md
+
+# Time Zones Module
+
+The `tz` module provides named IANA time zones, daylight saving time rules,
+zone abbreviations, and explicit disambiguation for local wall-clock times.
+It lives in its own module so programs that import only `time` link no time
+zone database.
+
+```aura
+import tz
+```
+
+## Public API
+
+### Top-Level Functions
+
+| API | Signature | Result |
+| --- | --- | --- |
+| `tz.get` | `get(name: str) -> Result[tz.TimeZone, tz.Error]` | Looks up an IANA time zone by name, such as `"Europe/London"`, `"America/New_York"`, `"Asia/Tokyo"`, or `"UTC"`. |
+| `tz.local` | `local() -> Result[tz.TimeZone, tz.Error]` | Returns the system local IANA time zone. |
+| `tz.utc` | `utc() -> tz.TimeZone` | Returns the UTC time zone. |
+| `tz.available` | `available() -> list[str]` | Returns a sorted list of available IANA time zone names. |
+
+### `tz.TimeZone` Methods
+
+`tz.TimeZone` is a `copy class` that identifies an IANA time zone.
+
+| Method | Signature | Result |
+| --- | --- | --- |
+| `name` | `name(self) -> str` | Canonical IANA zone name. |
+| `to_local` | `to_local(self, instant: time.DateTime) -> tz.ZonedDateTime` | Converts `instant` to local date and time in this zone. |
+| `resolve` | `resolve(self, year: int64, month: int64, day: int64, hour: int64 = 0, minute: int64 = 0, second: int64 = 0, nanosecond: int64 = 0, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Converts local calendar fields in this zone into a `ZonedDateTime`. |
+| `offset_minutes` | `offset_minutes(self, instant: time.DateTime) -> int64` | Whole minutes east of UTC at `instant`, rounded down. |
+| `offset_seconds` | `offset_seconds(self, instant: time.DateTime) -> int64` | Exact seconds east of UTC at `instant`. |
+| `abbreviation` | `abbreviation(self, instant: time.DateTime) -> str` | Zone abbreviation at `instant`, such as `"GMT"`, `"BST"`, `"EST"`, or `"EDT"`. |
+| `is_dst` | `is_dst(self, instant: time.DateTime) -> bool` | Whether daylight saving time is active at `instant`. |
+| `format` | `format(self, instant: time.DateTime, pattern: str) -> Result[str, tz.Error]` | Formats `instant` in this zone using all `time.format` directives plus `%Z`. |
+| `parse` | `parse(self, text: str, pattern: str, disambiguation: tz.Disambiguation = tz.Disambiguation.Strict) -> Result[tz.ZonedDateTime, tz.Error]` | Parses local date and time from `text` and resolves it in this zone. |
+
+### `tz.ZonedDateTime` Methods
+
+`tz.ZonedDateTime` pairs an instant as a `time.DateTime` with its `tz.TimeZone`,
+offset, abbreviation, and daylight saving status.
+
+| Method | Signature | Result |
+| --- | --- | --- |
+| `datetime` | `datetime(self) -> time.DateTime` | Underlying `time.DateTime` read at the zone offset. |
+| `zone` | `zone(self) -> tz.TimeZone` | Named time zone. |
+| `year` `month` `day` | `year(self) -> int64` | Local calendar date fields. `month` runs from 1 to 12 and `day` from 1 to 31. |
+| `date` | `date(self) -> (int64, int64, int64)` | Local year, month, and day together. |
+| `hour` `minute` `second` | `hour(self) -> int64` | Local time of day. |
+| `nanosecond` | `nanosecond(self) -> int64` | Nanoseconds past the whole second, from 0 to 999,999,999. |
+| `weekday` | `weekday(self) -> int64` | Local weekday, from 1 for Monday to 7 for Sunday. |
+| `day_of_year` | `day_of_year(self) -> int64` | Local day of the year, from 1 to 366. |
+| `unix` `unix_ms` | `unix(self) -> int64` | Whole Unix seconds or milliseconds since 1970-01-01T00:00:00Z, rounded down. |
+| `offset_minutes` `offset_seconds` | `offset_seconds(self) -> int64` | Offset east of UTC in minutes or exact seconds. |
+| `abbreviation` | `abbreviation(self) -> str` | Zone abbreviation at this instant. |
+| `is_dst` | `is_dst(self) -> bool` | Whether daylight saving time is active at this instant. |
+| `in_zone` | `in_zone(self, other: tz.TimeZone) -> tz.ZonedDateTime` | Same instant read in `other`. |
+| `format` | `format(self, pattern: str) -> Result[str, tz.Error]` | Formats this zoned instant with `pattern`, including `%Z`. |
+| `to_rfc3339` | `to_rfc3339(self) -> str` | RFC 3339 text for the underlying `DateTime`. |
+| `to_iso_string` | `to_iso_string(self) -> str` | RFC 9557 text with explicit numeric offset and bracketed IANA zone name, such as `2026-07-01T12:00:00+01:00[Europe/London]`. |
+
+Both `tz.TimeZone` and `tz.ZonedDateTime` implement `Display`. `TimeZone`
+formats as its IANA name and `ZonedDateTime` formats with `to_iso_string`.
+
+## Example
+
+<<< ../../examples/time/time_zones.au{aura}
+
+It prints:
+
+```text
+2026-07-01T12:00:00+01:00[Europe/London]
+2026-07-01T07:00:00-04:00[America/New_York]
+2026-07-01T20:00:00+09:00[Asia/Tokyo]
+2026-07-01 12:00 BST (+01:00)
+skipped: 2026-03-29T01:30:00 does not exist in Europe/London
+2026-03-29T00:30:00+00:00[Europe/London] (GMT, dst=false)
+2026-03-29T02:30:00+01:00[Europe/London] (BST, dst=true)
+2026-03-29T02:30:00+01:00[Europe/London] (BST, dst=true)
+ambiguous: 2026-11-01T01:30:00 occurs twice in America/New_York
+2026-11-01T01:30:00-04:00[America/New_York] (EDT, dst=true)
+2026-11-01T01:30:00-05:00[America/New_York] (EST, dst=false)
+2026-11-01T01:30:00-04:00[America/New_York] (EDT, dst=true)
+2026-03-08T03:30:00-04:00[America/New_York] (EDT, dst=true)
+2026-07-01T12:00:00+01:00[Europe/London] (BST, dst=true)
+unknown zone: Mars/Olympus
+true
+true
+```
+
+## Daylight Saving Time Disambiguation
+
+A local civil date and time does not always map to one instant. When clocks
+spring forward, local times in the gap do not exist. When clocks fall back,
+local times in the fold occur twice.
+
+`tz.Disambiguation` tells `resolve` and `parse` how to handle transitions:
+
+| Variant | Fall-back repeated time | Spring-forward skipped time |
+| --- | --- | --- |
+| `Disambiguation.Strict` | Returns `tz.Error.Ambiguous`. | Returns `tz.Error.Skipped`. |
+| `Disambiguation.Earlier` | Picks the earlier instant at the pre-transition offset. | Shifts backward across the gap using the pre-transition offset. |
+| `Disambiguation.Later` | Picks the later instant at the post-transition offset. | Shifts forward across the gap using the post-transition offset. |
+| `Disambiguation.Compatible` | Picks the earlier instant at the pre-transition offset. | Shifts forward across the gap using the post-transition offset. |
+
+Both `resolve` and `parse` default to `Disambiguation.Strict`. `Compatible`
+matches RFC 5545 and TC39 Temporal.
+
+## Formatting And Parsing
+
+`TimeZone.format` and `ZonedDateTime.format` accept every directive documented
+in [Time Module](/manual/time#patterns) plus `%Z` for the zone abbreviation at
+that instant.
+
+`TimeZone.parse` accepts the same directives, including `%Z`:
+
+- Without `%z` or `%:z`, `parse` resolves the parsed civil date and time in the
+  receiver `TimeZone` using `disambiguation`.
+- With `%z` or `%:z`, the offset in the input fixes the exact instant, and the
+  result is read in the receiver `TimeZone`.
+- With `%Z`, `parse` reads an ASCII abbreviation token and returns
+  `tz.Error.Invalid` if it disagrees with the resolved instant's abbreviation.
+
+## Time Zone Database
+
+On Linux and macOS, `tz` reads `$TZDIR` and the system zoneinfo directory
+first so operating system `tzdata` updates take effect without recompiling.
+On Windows and on minimal containers without system zoneinfo, `tz` falls back
+to a bundled IANA database inside the runtime.
+
+`tz.local()` honors the `TZ` environment variable on every platform. When `TZ`
+is unset, it reads `/etc/localtime` and `/etc/timezone` on Unix and queries the
+Windows system time zone with CLDR IANA mapping on Windows.
+
+## Error Model
+
+| Variant | Meaning |
+| --- | --- |
+| `UnknownZone(name: str)` | The IANA zone name is not in the database, or the host local zone has no IANA identifier. |
+| `Ambiguous(message: str)` | A local time occurs twice during a fall-back transition under `Disambiguation.Strict`. |
+| `Skipped(message: str)` | A local time does not exist during a spring-forward gap under `Disambiguation.Strict`. |
+| `Invalid(message: str)` | A calendar field is out of range, text does not match a pattern, a pattern has an unknown directive, `%Z` disagrees with the resolved instant, or the instant leaves years 1 to 9999. |
+
+## Backend Support And Limits
+
+- The MIR interpreter and the direct native backend share one host
+  implementation and produce identical results.
+- Programs that do not import `tz`, including programs that import only `time`,
+  link zero bytes of the time zone database.
+- `time.DateTime` stores offsets in whole minutes. Historical Local Mean Time
+  offsets with non-zero seconds are preserved by `offset_seconds()` and
+  `to_iso_string()`, while `offset_minutes()` and `datetime()` round down to
+  whole minutes.
+- Month and weekday names are English.
+- Calendar durations such as months are not provided. Add a `Duration` to
+  `zdt.datetime()` and call `zdt.zone().to_local(...)` to re-evaluate the zone
+  offset at the new instant.
+
+Design record: [ADR-0192: Named IANA Time Zones](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0192-named-time-zones.md).
+
 ## Source: docs/manual/verification.md
 
 # Verification
@@ -31987,6 +32824,8 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5122` | A function marked `@verified` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
 | `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `--engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver) and [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `AU5150` | The function is a `todo` stub. See [Stubs](#stubs). |
+| `AU5170` to `AU5173` | A spec lint: the contract says too little. See [Spec Lints](#spec-lints). |
+| `AU5174` | An example contradicts the contract. See [Examples](#examples). |
 
 A failure is reported only when the program can reach it. In this function
 the verifier does not model `split`, so it cannot tell that the result has
@@ -32135,6 +32974,96 @@ def main():
 `aura verify` reports `AU5150` at the stub, and the function is
 runtime-checked until the body is written. A `todo` can also end one branch
 of a body. A function marked `@verified` that holds a `todo` fails.
+
+### Examples
+
+An `example` line sits with the `requires` and `ensures` of a function and
+states one concrete call and its result:
+
+```aura
+def clamp(x: int64, low: int64, high: int64) -> int64:
+    requires low <= high
+    ensures low <= result and result <= high
+    ensures (low <= x and x <= high) == (result == x)
+    example clamp(5, 0, 10) == 5
+    example clamp(-3, 0, 10) == 0
+    if x < low:
+        return low
+    if x > high:
+        return high
+    return x
+
+def main():
+    print(clamp(12, 0, 10))
+```
+
+The condition is any `bool` expression. Each example is checked twice:
+
+- `aura verify` checks it against the contracts it calls, not the body. Each
+  call must meet its callee's `requires`, and the `ensures` must allow the
+  stated result. `example clamp(12, 0, 10) == 11` reports `AU5174`, since no
+  result the `ensures` allows is 11.
+- `aura test` runs it as a test case named `file::example clamp (line 5)`.
+  With no paths, `aura test` also runs the examples of the modules under
+  `src/`.
+
+An example belongs on a module-level function or a method. One in a loop or
+a trait method reports `AU2157`.
+
+### Spec Lints
+
+A contract that says too little is easy to prove and proves little.
+`aura verify` flags four kinds of weak contract in the functions it proves:
+
+| Code | Name | Raised when |
+| --- | --- | --- |
+| `AU5170` | `missing-contract` | A public function has no `requires` or `ensures`, and implements no trait method that has one. `main`, `test_` functions and names that start with `__` are exempt. |
+| `AU5171` | `ensures-ignores-result` | An `ensures` reads only inputs: not `result`, not a `mut` parameter, and not `self` in a method that may change it. |
+| `AU5172` | `vacuous-ensures` | An `ensures` holds whatever the body does: it follows from the `requires` and the types alone. |
+| `AU5173` | `unused-requires` | The function is proved, and every check stays proved with this `requires` left out. |
+
+```text
+warning[AU5172]: `ensures result >= 0 or result < 0` holds whatever the body of `double` does
+```
+
+Lints are warnings and do not fail the run. `aura verify --strict` makes
+each one an error, and `--no-lints` runs none. A lint is raised only on a
+proof, so a query that runs out of time raises none.
+
+`@allow` above a function turns lints off for that function. Use it when a
+`requires` states a domain callers must respect even though the body does
+not need it:
+
+```aura
+@allow("unused-requires")
+def deposit(balance: int64, amount: int64) -> int64:
+    requires amount > 0
+    requires 0 <= balance and balance < 1000000
+    requires amount < 1000000
+    ensures result == balance + amount
+    return balance + amount
+```
+
+A lint name `@allow` does not know, or an `@allow` with no names, reports
+`AU2156`.
+
+### Checking Contracts Before Bodies
+
+`aura spec` checks the contracts of a file or package without the bodies,
+so contracts can be checked while the bodies are still `todo` stubs:
+
+```text
+$ aura spec ranges.au
+spec ranges.au: 2 functions, 2 with a `todo` body; 3 of 3 examples agree with their contracts
+contracts that can never hold: 0; examples the contract rules out: 0; lints: 0
+```
+
+It checks that each function's entry contract can hold, that each example
+meets the `requires` it calls and agrees with the `ensures`, and runs the
+spec lints except `unused-requires`, which needs a body. It fails on a
+contract that can never hold, an example the contract rules out, or a lint
+with `--strict`. It takes the `--solver`, `--strict`, `--no-lints` and
+`--format json` options of `aura verify`.
 
 ## Verifying a Package
 
@@ -75693,19 +76622,29 @@ line of totals. Its options are:
   the share of functions that are proved.
 - `--explain <id>` prints one check: its counterexample, the branches a
   failing run takes, and what most likely fixes it.
+- `--strict` makes each spec lint an error, and `--no-lints` runs none.
 - `--format json` prints the report as JSON (schema version 2): one entry
   for each check with its stable id, kind, function, line, column, status
   (`proved`, `failed`, `unknown`, or `unsupported`), typed counterexample,
   path and fix, followed by the diagnostics in the same form as
   `aura check --format json`.
 
-Seven diagnostic codes belong to the verifier. `AU5101` means a check can
+Eight diagnostic codes report on checks. `AU5101` means a check can
 fail, or the verifier is missing a fact it needs. `AU5102` means the solver
 gave up. `AU5103` means no solver could be started. `AU5104` means the check
 depends on something the verifier does not model, and names that step and
 its line. `AU5120` means a function's `requires` clauses can never hold
 together. `AU5122` means a function marked `@verified` has a check
-that is not proved, and `AU5150` marks a `todo` stub.
+that is not proved, and `AU5150` marks a `todo` stub. `AU5174` means an
+`example` clause contradicts the contract.
+
+The verifier also warns about contracts that say too little: a public
+function with no contract (`AU5170`), an `ensures` that reads only inputs
+(`AU5171`), an `ensures` that holds whatever the body does (`AU5172`), and a
+`requires` that no check needs (`AU5173`). `@allow("unused-requires")` above
+a function turns one of these lints off for it. `aura spec` runs the
+contract checks, the examples and the lints without the bodies, so a file of
+`todo` stubs can be checked before any body is written.
 [Appendix E](/book/appendix-05-common-diagnostics#proofs) shows each one
 and what to do about it.
 

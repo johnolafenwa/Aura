@@ -12703,7 +12703,7 @@ fn run_and_direct_backends_run_sign_and_compress_example() {
 
 #[test]
 fn run_and_direct_backends_run_image_thumbnail_example() {
-    let expected = "64x48 channels=3\ntrue\ntrue\n16x12 channels=1\ntrue\ntrue\n[3, 48, 64]\n0.5019608\ntrue\nthe data is not a PNG, JPEG or Netpbm image\nJPEG has no alpha\nmore than 1000 pixels\n";
+    let expected = "64x48 channels=3\ntrue\ntrue\n16x12 channels=1\ntrue\ntrue\n[3, 48, 64]\n0.5019608\ntrue\nthe data is not a PNG, JPEG, Netpbm, GIF, WebP or BMP image\nJPEG has no alpha\nmore than 1000 pixels\n";
     let (_adapted, example) = host_example("examples/io/image_thumbnail.au");
     let output = Command::new(aura_bin())
         .arg("run")
@@ -18141,7 +18141,8 @@ fn verify_marked_functions_report_their_status() {
         .iter()
         .map(|diagnostic| diagnostic["code"].as_str().expect("a code"))
         .collect();
-    assert_eq!(codes, ["AU5104", "AU5104", "AU5122"]);
+    // `double` is public and has no contract: trusted is no exemption.
+    assert_eq!(codes, ["AU5104", "AU5104", "AU5122", "AU5170"]);
 }
 
 #[test]
@@ -18179,6 +18180,83 @@ def main():\n    print(port(\"80\"))\n",
         stderr.contains("`todo`: this body is not written yet"),
         "{stderr}"
     );
+}
+
+#[test]
+fn verify_lints_weak_contracts_and_spec_checks_them_without_bodies() {
+    if !smt_solver_available() {
+        eprintln!("skipping: no SMT solver on PATH");
+        return;
+    }
+    let temp = TempDir::new("aura-verify-lints");
+    let cache = temp.path().join("cache");
+    fs::write(
+        temp.path().join("weak.au"),
+        "public def no_contract(x: int64) -> int64:\n    return x\n\n\
+public def clamp(x: int64, low: int64, high: int64) -> int64:\n    requires low <= high\n    ensures low <= result and result <= high\n    example clamp(5, 0, 10) == 5\n    example clamp(12, 0, 10) == 11\n    if x < low:\n        return low\n    if x > high:\n        return high\n    return x\n",
+    )
+    .expect("write weak.au");
+    let (stdout, stderr, code) = run_aura_verify_in(temp.path(), &cache, &["verify", "weak.au"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("warning[AU5170]: public function `no_contract` has no contract"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("error[AU5174]: example `clamp(12, 0, 10) == 11` contradicts the contract"),
+        "{stderr}"
+    );
+    assert!(stdout.contains("spec lints: 1 (warnings)"), "{stdout}");
+
+    let (stdout, _, code) = run_aura_verify_in(
+        temp.path(),
+        &cache,
+        &["verify", "--strict", "--format", "json", "weak.au"],
+    );
+    assert_eq!(code, Some(1));
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("a JSON report");
+    assert_eq!(report["lints"][0]["code"], "AU5170");
+    assert_eq!(report["lints"][0]["name"], "missing-contract");
+    assert_eq!(report["lints"][0]["error"], true);
+    let (_, stderr, _) =
+        run_aura_verify_in(temp.path(), &cache, &["verify", "--no-lints", "weak.au"]);
+    assert!(!stderr.contains("AU5170"), "{stderr}");
+
+    // The examples run as tests: the second one fails.
+    let (stdout, stderr, code) = run_aura_verify_in(temp.path(), &cache, &["test", "weak.au"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("ok weak.au::example clamp (line 7)"),
+        "{stdout}"
+    );
+    assert!(
+        format!("{stdout}{stderr}").contains("FAILED weak.au::example clamp (line 8)"),
+        "{stdout}{stderr}"
+    );
+    assert!(stdout.contains("1 passed; 1 failed"), "{stdout}");
+
+    fs::write(
+        temp.path().join("stubs.au"),
+        "public def clamp(x: int64, low: int64, high: int64) -> int64:\n    requires low <= high\n    ensures low <= result and result <= high\n    example clamp(5, 0, 10) == 5\n    todo\n\n\
+public def double(x: int64) -> int64:\n    requires 0 <= x and x < 1000\n    ensures result == 2 * x\n    todo\n",
+    )
+    .expect("write stubs.au");
+    let (stdout, stderr, code) = run_aura_verify_in(temp.path(), &cache, &["spec", "stubs.au"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("spec stubs.au: 2 functions, 2 with a `todo` body; 1 of 1 examples agree with their contracts"),
+        "{stdout}"
+    );
+    let (stdout, stderr, code) = run_aura_verify_in(temp.path(), &cache, &["spec", "weak.au"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("examples the contract rules out: 1"),
+        "{stdout}"
+    );
+
+    let (stdout, _, code) = run_aura_verify_in(temp.path(), &cache, &["spec"]);
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains("spec checked 2 files"), "{stdout}");
 }
 
 #[test]

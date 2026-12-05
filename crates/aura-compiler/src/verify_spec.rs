@@ -161,7 +161,7 @@ impl Exec<'_> {
 
     /// Assumes the invariants of each object of a class with invariants
     /// among `values`.
-    fn assume_record_invariants<'v>(
+    pub(super) fn assume_record_invariants<'v>(
         &mut self,
         state: &State,
         values: impl IntoIterator<Item = &'v Val>,
@@ -628,7 +628,10 @@ impl Exec<'_> {
         let mut env: Env = state.env.clone();
         bind_span_views(&mut env);
         for clause in &decl.contracts {
-            if clause.kind == ContractKind::Requires {
+            let skipped = self
+                .skipped_requires
+                .is_some_and(|(span, _)| span == clause.span);
+            if clause.kind == ContractKind::Requires && !skipped {
                 self.assume_clause_in(state, clause, &env, decl_module);
             }
         }
@@ -729,7 +732,7 @@ impl Exec<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn prove_clause_in(
+    pub(super) fn prove_clause_in(
         &mut self,
         state: &State,
         kind: ObligationKind,
@@ -1946,7 +1949,7 @@ impl<'a> Exec<'a> {
 }
 
 /// The names `expr` reads, as its debug form spells them.
-fn free_names(expr: &Expr) -> std::collections::BTreeSet<String> {
+pub(super) fn free_names(expr: &Expr) -> std::collections::BTreeSet<String> {
     let text = format!("{:?}", expr.kind);
     let mut names = std::collections::BTreeSet::new();
     let mut rest = text.as_str();

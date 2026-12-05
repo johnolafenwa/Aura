@@ -1,0 +1,130 @@
+import sqlite
+
+
+def fail_inside_tx(db: sqlite.Connection) -> Result[None, sqlite.Error]:
+    with tx = try db.transaction():
+        try tx.execute(
+            "INSERT INTO notes (slug, score) VALUES (?, ?)",
+            [sqlite.Value.Text("temp"), sqlite.Value.Int(10)],
+        )
+        try tx.execute(
+            "INSERT INTO notes (slug, score) VALUES (?, ?)",
+            [sqlite.Value.Text("first"), sqlite.Value.Int(20)],
+        )
+        try tx.commit()
+    return Result.Ok(None)
+
+
+def run_demo() -> Result[None, sqlite.Error]:
+    with db = try sqlite.open_memory():
+        try db.execute_batch(
+            """
+            CREATE TABLE notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slug TEXT NOT NULL UNIQUE,
+                score INTEGER NOT NULL,
+                ratio REAL,
+                raw BLOB
+            );
+            """
+        )
+
+        with insert = try db.prepare(
+            "INSERT INTO notes (slug, score, ratio, raw) VALUES (?, ?, ?, ?)"
+        ):
+            _ = try insert.execute([
+                sqlite.Value.Text("first"),
+                sqlite.Value.Int(100),
+                sqlite.Value.Float(1.5),
+                sqlite.Value.Blob(b"ok"),
+            ])
+            _ = try insert.execute([
+                sqlite.Value.Text("second"),
+                sqlite.Value.Int(200),
+                sqlite.Value.Null,
+                sqlite.Value.Null,
+            ])
+
+        _ = try db.execute_named(
+            "INSERT INTO notes (slug, score, ratio, raw) VALUES (:slug, @score, $ratio, :raw)",
+            {
+                ":slug": sqlite.Value.Text("third"),
+                "@score": sqlite.Value.Int(300),
+                "$ratio": sqlite.Value.Float(2.25),
+                ":raw": sqlite.Value.Null,
+            },
+        )
+
+        with tx = try db.transaction():
+            _ = try tx.execute_named(
+                "UPDATE notes SET score = :score WHERE slug = :slug",
+                {
+                    "score": sqlite.Value.Int(250),
+                    "slug": sqlite.Value.Text("second"),
+                },
+            )
+            try tx.commit()
+
+        match fail_inside_tx(db):
+            case Result.Ok(_):
+                print("unexpected ok")
+            case Result.Err(sqlite.Error.Constraint(code, _, _)):
+                print(f"constraint:{code}")
+            case Result.Err(other):
+                print(f"other:{other}")
+
+        with stream = try db.prepare("SELECT slug, score, ratio, raw FROM notes ORDER BY id"):
+            mut tuples: list[(str, int64)] = []
+            while true:
+                match own try stream.next_row():
+                    case sqlite.Row as row:
+                        slug = try row.get_str(0)
+                        score = try row.get_int(1)
+                        ratio = try row.get_float_opt(2)
+                        raw = try row.get_bytes_opt(3)
+                        tuples.append((slug.clone(), score))
+                        mut ratio_text = "null"
+                        if ratio is not None:
+                            ratio_text = str(ratio)
+                        mut raw_len = -1
+                        if raw is not None:
+                            raw_len = raw.len()
+                        print(f"row:{slug}:{score}:{ratio_text}:{raw_len}")
+                    case None:
+                        break
+            for (slug, score) in tuples:
+                print(f"tuple:{slug}={score}")
+
+        records = try db.query_dicts("SELECT slug, score FROM notes ORDER BY id", [])
+        for record in records:
+            match record["slug"]:
+                case sqlite.Value.Text(slug):
+                    match record["score"]:
+                        case sqlite.Value.Int(score):
+                            print(f"dict:{slug}={score}")
+                        case _:
+                            pass
+                case _:
+                    pass
+
+        first_opt = try db.query_row("SELECT slug, score FROM notes WHERE slug = ?", [sqlite.Value.Text("first")])
+        match own first_opt:
+            case sqlite.Row as row:
+                (a, b) = try row.as_tuple2()
+                match (a, b):
+                    case (sqlite.Value.Text(slug), sqlite.Value.Int(score)):
+                        print(f"pair:{slug}:{score}")
+                    case _:
+                        pass
+            case None:
+                print("missing")
+
+    return Result.Ok(None)
+
+
+def main():
+    match run_demo():
+        case Result.Ok(_):
+            print("done")
+        case Result.Err(error):
+            print(f"err:{error}")

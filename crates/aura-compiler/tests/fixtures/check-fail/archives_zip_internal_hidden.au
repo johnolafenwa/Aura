@@ -1,0 +1,4 @@
+import zip
+
+def main():
+    _ = zip.__aura_open("hidden.zip")

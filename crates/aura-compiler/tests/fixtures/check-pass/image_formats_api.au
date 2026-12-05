@@ -1,0 +1,22 @@
+import image
+
+
+def check_formats(file_path: str, picture: image.Image) -> Result[int64, image.Error]:
+    bmp = try image.encode_bmp(picture)
+    info = try image.info(bmp)
+    frames = try image.decode_gif_frames_up_to(bmp, 4096, 8)
+    mut count = info.width + frames.len()
+    match image.format_of(file_path):
+        case image.Format as format:
+            match format:
+                case image.Format.Gif:
+                    count += 1
+                case image.Format.Webp:
+                    count += 2
+                case image.Format.Bmp:
+                    count += 3
+                case _:
+                    pass
+        case None:
+            pass
+    return Result.Ok(count)

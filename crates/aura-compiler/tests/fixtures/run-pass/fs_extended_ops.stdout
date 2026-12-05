@@ -1,0 +1,12 @@
+size=4 file=true dir=false sym=false
+neg_truncate=InvalidInput
+perms=true->false
+copy_file=4
+self_copy=InvalidInput
+walk=1:a.txt,1:sub,2:b.txt
+shallow=2
+mmap=4:65:4:4
+empty_mmap=true:0
+try_next=none
+timeout_next=none
+removed=true

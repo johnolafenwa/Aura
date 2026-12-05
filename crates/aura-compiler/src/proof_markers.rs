@@ -1,4 +1,5 @@
-//! `@verified` and `@trusted("reason")` (ADR-0221).
+//! `@verified` and `@trusted("reason")` (ADR-0221), and `@allow("lint")`
+//! for the spec-quality lints (ADR-0231).
 //!
 //! The parser reads decorator lines as ordinary expressions; this pass
 //! takes the two proof status markers out of a function's decorator list
@@ -11,6 +12,61 @@ use crate::diag::{Diagnostic, Result};
 
 /// A marker that is written wrong or in the wrong place.
 const MISUSED: &str = "AU2150";
+
+/// An `@allow` line that names no spec-quality lint (ADR-0231).
+const MISUSED_ALLOW: &str = "AU2156";
+
+/// The spec-quality lints `@allow("name", ...)` turns off, if `decorator`
+/// is an `@allow` line. `None` for any other decorator.
+fn allowed_lints(decorator: &Decorator) -> Option<Result<Vec<String>>> {
+    let span = decorator.span;
+    let args = match &decorator.expr.kind {
+        ExprKind::Name(name) if name == "allow" => {
+            return Some(Err(Diagnostic::coded_at(
+                MISUSED_ALLOW,
+                span,
+                "`@allow` names the lints it turns off: write `@allow(\"unused-requires\")`",
+            )))
+        }
+        ExprKind::Call { callee, args } => match &callee.kind {
+            ExprKind::Name(name) if name == "allow" => args,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let known = crate::ast::SPEC_LINT_NAMES.join("`, `");
+    let mut names = Vec::new();
+    for argument in args {
+        let name = match (&argument.name, &argument.value.kind) {
+            (None, ExprKind::String(name)) => name,
+            _ => {
+                return Some(Err(Diagnostic::coded_at(
+                    MISUSED_ALLOW,
+                    span,
+                    "each argument of `@allow` is the name of a lint, as a string literal",
+                )))
+            }
+        };
+        if !crate::ast::SPEC_LINT_NAMES.contains(&name.as_str()) {
+            return Some(Err(Diagnostic::coded_at(
+                MISUSED_ALLOW,
+                argument.value.span,
+                format!("`@allow` does not know the lint `{name}`"),
+            )
+            .with_help(format!("the lints are `{known}`"))));
+        }
+        names.push(name.clone());
+    }
+    if names.is_empty() {
+        return Some(Err(Diagnostic::coded_at(
+            MISUSED_ALLOW,
+            span,
+            "`@allow` needs at least one lint name",
+        )
+        .with_help(format!("the lints are `{known}`"))));
+    }
+    Some(Ok(names))
+}
 
 /// The marker `decorator` spells, if it spells one. `None` for any other
 /// decorator.
@@ -68,6 +124,10 @@ pub(crate) fn take(function: &mut FunctionDecl, decorators: &mut Vec<Decorator>)
     let mut found: Option<ProofMarker> = None;
     let mut kept = Vec::with_capacity(decorators.len());
     for decorator in std::mem::take(decorators) {
+        if let Some(names) = allowed_lints(&decorator) {
+            function.allowed_lints.extend(names?);
+            continue;
+        }
         match marker(&decorator) {
             None => kept.push(decorator),
             Some(marker) => {

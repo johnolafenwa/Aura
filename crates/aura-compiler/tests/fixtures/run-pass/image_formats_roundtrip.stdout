@@ -1,0 +1,7 @@
+bmp_rgb true 3x2x3 true
+bmp_rgba 4 64 true
+gif true 2x2x4 frames=2 delays=100,200 first_eq=true
+webp true 2x2x3 p0=255,255,255
+ext true true true
+gif_encode_unsupported
+webp_encode_unsupported

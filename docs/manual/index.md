@@ -117,12 +117,18 @@ maintained surface by area and states how it may change.
   SHA-256, and HMAC-SHA256.
 - [Gzip Module](/manual/gzip): gzip compression and bounded decompression of
   byte lists, with typed errors.
-- [Image Module](/manual/image): PNG, JPEG, and PPM pictures as pixel
-  lists, with resizing, channel conversion, and `Array` forms for tensors.
+- [Archive Modules](/manual/archives): streaming `.zip`, `.tar`, and `.tar.gz`
+  readers and writers, with path, link, entry-count, and size limits on
+  extraction.
+- [Image Module](/manual/image): PNG, JPEG, PPM, GIF, WebP, and BMP pictures
+  as pixel lists, animated GIF frames, resizing, channel conversion, and
+  `Array` forms for tensors.
 - [Regex Module](/manual/regex): compiled regular expressions with
   linear-time search, groups, replacement, and splitting.
 - [Time Module](/manual/time): the clocks, `DateTime` with fixed offsets,
   Duration arithmetic, RFC 3339, and pattern formatting and parsing.
+- [Time Zones Module](/manual/tz): named IANA time zones, daylight saving time
+  disambiguation, zone abbreviations, RFC 9557 formatting, and zoned parsing.
 - [HTTP Module](/manual/http): the HTTP client, with streamed bodies,
   server-sent events, redirects, kept connections, and decompression.
 - [JSON Module](/manual/json): recursive JSON values, typed parse errors,
@@ -149,6 +155,8 @@ maintained surface by area and states how it may change.
   processes, process groups, supervisors, and restart policy.
 - [Control-Plane Modules](/manual/control-plane): system and path helpers,
   JSON and TOML compatibility APIs, telemetry, and `control.retry`.
+- [SQLite Module](/manual/sqlite): bundled SQLite databases, parameterized
+  prepared statements, typed row reads, and scoped transactions.
 - [Packages](/manual/packages): manifests, package roots, import resolution,
   lockfiles, and editor analysis behavior.
 - [CLI And Tooling](/manual/cli-and-tooling): `aura` commands, diagnostics,

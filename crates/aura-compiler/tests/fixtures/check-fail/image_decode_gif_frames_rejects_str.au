@@ -1,0 +1,5 @@
+import image
+
+
+def bad() -> Result[list[image.Frame], image.Error]:
+    return image.decode_gif_frames("anim.gif")

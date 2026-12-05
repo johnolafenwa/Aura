@@ -90,9 +90,12 @@ fn decode_failures_come_back_as_status_numbers() {
     assert_eq!(text(&invalid[5]), "the input is empty");
     assert!(byte_list(&invalid[4]).is_empty());
 
-    let unknown =
-        elements(call("image::__aura_decode", bytes(b"GIF89a"), &[100]).expect("returns"));
+    let unknown = elements(call("image::__aura_decode", bytes(b"II*\0"), &[100]).expect("returns"));
     assert_eq!(number(&unknown[0]), 2);
+
+    let trunc_gif =
+        elements(call("image::__aura_decode", bytes(b"GIF89a"), &[100]).expect("returns"));
+    assert_eq!(number(&trunc_gif[0]), 1);
 
     let large = elements(
         call("image::__aura_decode", bytes(b"P5\n20 20\n255\n"), &[399]).expect("returns"),
@@ -101,7 +104,7 @@ fn decode_failures_come_back_as_status_numbers() {
     assert_eq!(number(&large[1]), 399);
     assert_eq!(text(&large[5]), "the image has more than 399 pixels");
 
-    let info = elements(call("image::__aura_info", bytes(b"GIF89a"), &[]).expect("returns"));
+    let info = elements(call("image::__aura_info", bytes(b"II*\0"), &[]).expect("returns"));
     assert_eq!(number(&info[0]), -2);
     assert!(text(&info[4]).contains("not a PNG"));
 
@@ -339,4 +342,109 @@ fn arguments_of_the_wrong_kind_are_refused() {
         failure(&ImageError::Unsupported("x".to_string())),
         (2, 0, "x".to_string())
     );
+}
+
+#[test]
+fn bmp_and_gif_frames_work_through_host_functions() {
+    // BMP encode/info/decode round-trip through host functions (format code 5).
+    let encoded = elements(
+        call("image::__aura_encode", bytes(&PIXELS), &[5, 3, 2, 3, 0]).expect("encodes bmp"),
+    );
+    assert_eq!(number(&encoded[0]), 0);
+    let bmp_bytes = byte_list(&encoded[1]);
+    let info = elements(call("image::__aura_info", bytes(&bmp_bytes), &[]).expect("bmp info"));
+    let found: Vec<i64> = info[..4].iter().map(number).collect();
+    assert_eq!(found, [5, 3, 2, 3]);
+    let decoded =
+        elements(call("image::__aura_decode", bytes(&bmp_bytes), &[1 << 20]).expect("bmp decode"));
+    assert_eq!(number(&decoded[0]), 0);
+    assert_eq!(byte_list(&decoded[4]), PIXELS);
+
+    // GIF (3) and WebP (4) encoding return Unsupported (status 2).
+    for (format, needle) in [(3, "GIF"), (4, "WebP")] {
+        let refused = elements(
+            call(
+                "image::__aura_encode",
+                bytes(&PIXELS),
+                &[format, 3, 2, 3, 0],
+            )
+            .expect("returns"),
+        );
+        assert_eq!(number(&refused[0]), 2);
+        assert!(text(&refused[2]).contains(needle));
+    }
+
+    // Animated GIF frames through image::__aura_decode_gif_frames.
+    let gif_2x2: &[u8] = &[
+        71, 73, 70, 56, 57, 97, 2, 0, 2, 0, 129, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 33,
+        255, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46, 48, 3, 1, 0, 0, 0, 33, 249, 4, 0, 10, 0,
+        0, 0, 44, 0, 0, 0, 0, 2, 0, 2, 0, 0, 8, 7, 0, 1, 4, 0, 0, 32, 32, 0, 33, 249, 4, 1, 20, 0,
+        1, 0, 44, 0, 0, 0, 0, 2, 0, 2, 0, 129, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 0, 1, 8,
+        4, 16, 16, 0, 59,
+    ];
+    let anim = elements(
+        call(
+            "image::__aura_decode_gif_frames",
+            bytes(gif_2x2),
+            &[1024, 16],
+        )
+        .expect("gif frames"),
+    );
+    assert_eq!(number(&anim[0]), 0);
+    assert_eq!(number(&anim[1]), 2);
+    assert_eq!(number(&anim[2]), 2);
+    assert_eq!(number(&anim[3]), 4);
+    assert_eq!(text(&anim[6]), "");
+    // Delays list
+    let Value::Vec(delays_vec) = &anim[4] else {
+        panic!("expected delays list");
+    };
+    let delays: Vec<i64> = (0..delays_vec.elements.len())
+        .map(|i| number(&delays_vec.elements.get(i).unwrap()))
+        .collect();
+    assert_eq!(delays, [100, 200]);
+    // Frames list
+    let Value::Vec(frames_vec) = &anim[5] else {
+        panic!("expected frames list");
+    };
+    assert_eq!(frames_vec.elements.len(), 2);
+    assert_eq!(byte_list(&frames_vec.elements.get(0).unwrap()).len(), 16);
+    assert_eq!(byte_list(&frames_vec.elements.get(1).unwrap()).len(), 16);
+
+    // Pixel limit error returns status 3 with limit in width slot.
+    let too_large = elements(
+        call("image::__aura_decode_gif_frames", bytes(gif_2x2), &[6, 16]).expect("returns"),
+    );
+    assert_eq!(number(&too_large[0]), 3);
+    assert_eq!(number(&too_large[1]), 6);
+
+    // Frame limit error returns status 2.
+    let too_many = elements(
+        call(
+            "image::__aura_decode_gif_frames",
+            bytes(gif_2x2),
+            &[1024, 1],
+        )
+        .expect("returns"),
+    );
+    assert_eq!(number(&too_many[0]), 2);
+    assert!(text(&too_many[6]).contains("more than 1 frames"));
+
+    // Invalid max_pixels or max_frames traps with AU4001.
+    for limit in [0, -1, image_codec::MAX_PIXEL_LIMIT + 1] {
+        assert!(message(call(
+            "image::__aura_decode_gif_frames",
+            bytes(gif_2x2),
+            &[limit, 16]
+        ))
+        .contains("requires a pixel limit from 1 to"));
+    }
+    for frames in [0, -1, image_codec::MAX_GIF_FRAMES + 1] {
+        assert!(message(call(
+            "image::__aura_decode_gif_frames",
+            bytes(gif_2x2),
+            &[1024, frames]
+        ))
+        .contains("requires a frame limit from 1 to"));
+    }
 }
