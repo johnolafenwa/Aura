@@ -21,7 +21,6 @@
 
 use crate::ast::{FunctionDecl, Item, Stmt};
 use crate::sema::{ModuleContext, ModuleNamespace};
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -94,21 +93,30 @@ fn declarations(module: &str, source: &str) -> Vec<FunctionDecl> {
         .collect()
 }
 
-thread_local! {
-    static CHECKED: RefCell<BTreeMap<String, BTreeMap<String, FunctionDecl>>> =
-        const { RefCell::new(BTreeMap::new()) };
-}
+/// Checked contract declarations by module, shared by every thread: a
+/// check costs about as much as checking a small program, and the test
+/// harness and the runtime start many threads.
+static CHECKED: std::sync::Mutex<BTreeMap<String, BTreeMap<String, FunctionDecl>>> =
+    std::sync::Mutex::new(BTreeMap::new());
 
 /// The checked contract declarations of module `name`, by function name.
 pub(crate) fn checked_contracts(name: &str) -> BTreeMap<String, FunctionDecl> {
     let Some(source) = contract_source(name) else {
         return BTreeMap::new();
     };
-    if let Some(found) = CHECKED.with_borrow(|checked| checked.get(name).cloned()) {
+    let cached =
+        |checked: &BTreeMap<String, BTreeMap<String, FunctionDecl>>| checked.get(name).cloned();
+    if let Some(found) = cached(&CHECKED.lock().unwrap_or_else(|poison| poison.into_inner())) {
         return found;
     }
+    // Checked without the lock held: the check builds namespaces, which
+    // attach contracts and so may ask for another module's.
     let found = check(name, source).unwrap_or_else(|message| panic!("{message}"));
-    CHECKED.with_borrow_mut(|checked| checked.insert(name.to_string(), found.clone()));
+    CHECKED
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .entry(name.to_string())
+        .or_insert_with(|| found.clone());
     found
 }
 
