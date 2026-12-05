@@ -1,0 +1,9 @@
+# Contracts of the `collections` host functions under `std/collections.au`
+# (ADR-0238). Each declaration repeats a host function's signature; callers'
+# proofs assume its `ensures`, and each call checks it at run time.
+import collections
+
+
+@trusted("the runtime reports the entry count of its ordered store")
+def __aura_len(storage: collections.__Store) -> int64:
+    ensures result >= 0

@@ -9,7 +9,6 @@
 //! tasks share, which the encoding never keeps facts about.
 
 use super::exec::{and, array_parts, array_shape, conjoin, Exec, Goal, IntTy, State, Store, Val};
-use super::ObligationKind;
 use crate::mir::{CallTarget, MethodDispatch, MirArg};
 use crate::runtime_ops::{FunctionOp, QueueOp, RuntimeOp};
 use crate::sema::Type;
@@ -400,7 +399,7 @@ impl<'a> Exec<'a> {
     /// runs: a mistake stops the program with `AU4007`.
     fn oblige_shape(&mut self, pc: &str, message: &str, goal: Goal) {
         let span = self.span;
-        self.oblige(ObligationKind::Requires, span, message, pc, goal);
+        self.oblige_library(span, message, pc, goal);
     }
 
     fn tensor_member(

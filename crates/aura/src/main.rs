@@ -4801,6 +4801,7 @@ fn handle_verify_command(args: Vec<String>) {
     let mut deny = aura_compiler::verify::Deny::default();
     let mut per_function = false;
     let mut explain: Option<String> = None;
+    let mut std_modules: Vec<String> = Vec::new();
     let mut rest = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -4837,6 +4838,10 @@ fn handle_verify_command(args: Vec<String>) {
                 per_function = true;
                 index += 1;
             }
+            "--std" => {
+                std_modules.push(value());
+                index += 2;
+            }
             "--explain" => {
                 explain = Some(value());
                 index += 2;
@@ -4867,6 +4872,18 @@ fn handle_verify_command(args: Vec<String>) {
                 index += 1;
             }
         }
+    }
+    if !std_modules.is_empty() {
+        if !rest.is_empty() {
+            eprintln!("aura verify --std takes module names, not paths");
+            process::exit(2);
+        }
+        process::exit(verify_std_modules(
+            &std_modules,
+            &options,
+            diagnostic_format,
+            per_function,
+        ));
     }
     let single = match rest.as_slice() {
         [first, ..] if first == "--stdin" => true,
@@ -4946,6 +4963,84 @@ fn handle_verify_command(args: Vec<String>) {
     if !report.is_proved() {
         process::exit(1);
     }
+}
+
+/// `aura verify --std <module>`: proves the Aura-source part of each named
+/// standard library module (`all` names every one) against its own
+/// contracts (ADR-0238). Returns 1 when a function of one has the status
+/// failed, so a contract its body breaks, and 0 otherwise.
+fn verify_std_modules(
+    names: &[String],
+    options: &aura_compiler::verify::Options,
+    diagnostic_format: DiagnosticFormat,
+    per_function: bool,
+) -> i32 {
+    let all = aura_compiler::std_source_modules();
+    let mut modules: Vec<&str> = Vec::new();
+    for name in names {
+        if name == "all" {
+            modules.extend(all.iter().copied());
+        } else if let Some(found) = all.iter().find(|module| *module == name) {
+            modules.push(found);
+        } else {
+            eprintln!(
+                "aura verify --std: `{name}` has no Aura source; modules with one: {}",
+                all.join(", ")
+            );
+            return 2;
+        }
+    }
+    modules.dedup();
+    let mut code = 0;
+    let mut json = Vec::new();
+    for module in modules {
+        let path = format!("std/{module}.au");
+        let source = aura_compiler::std_module_source(module).unwrap_or_default();
+        let report = match aura_compiler::verify_std_module(module, options) {
+            Some(Ok(report)) => report,
+            Some(Err(error)) => {
+                emit_diagnostic(diagnostic_format, &path, source, &error);
+                code = 1;
+                continue;
+            }
+            None => continue,
+        };
+        if report.count_status(aura_compiler::verify::FunctionStatus::Failed) > 0 {
+            code = 1;
+        }
+        match diagnostic_format {
+            DiagnosticFormat::Human => {
+                // Only the checks of a function that breaks its contract:
+                // the other open checks stay as runtime checks.
+                let failed: Vec<&str> = report
+                    .function_reports
+                    .iter()
+                    .filter(|function| {
+                        function.status == aura_compiler::verify::FunctionStatus::Failed
+                    })
+                    .map(|function| function.name.as_str())
+                    .collect();
+                for diagnostic in report.diagnostics() {
+                    let in_failed = report.obligations.iter().any(|obligation| {
+                        Some(obligation.span) == diagnostic.span
+                            && failed.contains(&obligation.function.as_str())
+                    });
+                    if in_failed {
+                        eprintln!("{}", render_error(&path, source, &diagnostic));
+                    }
+                }
+                if per_function {
+                    write_stdout(&function_status_table(&report));
+                }
+                write_stdout(&verify_summary(&path, &report));
+            }
+            DiagnosticFormat::Json => json.push(verify_report_json(&path, &report)),
+        }
+    }
+    if diagnostic_format == DiagnosticFormat::Json {
+        write_stdout(&format!("{}\n", serde_json::Value::Array(json)));
+    }
+    code
 }
 
 /// The summary of one verified file: its counts, and the open checks by
@@ -6980,7 +7075,7 @@ fn usage_text() -> &'static str {
        or: aura doc --html <dir> [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [--coverage [--coverage-lcov <path>] [--coverage-html <dir>]] [path ...]\n\
        or: aura bench [--cfg name[=value]] [-k <substring>] [--json] [--save <name>] [--compare <name>] [--fail-threshold <percent>] [path ...]\n\
-       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--report] [--cross-check] [--cross-solver <path>] [--engine on|off|check] [--no-cache] [--format human|json] [path ...]\n\
+       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--report] [--cross-check] [--cross-solver <path>] [--engine on|off|check] [--no-cache] [--format human|json] [--std <module|all>] [path ...]\n\
        or: aura deps update [--offline] [package]\n\
        or: aura upgrade\n\
        or: aura help\n\

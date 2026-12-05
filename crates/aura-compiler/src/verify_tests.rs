@@ -652,6 +652,7 @@ fn every_kind_and_status_has_a_report() {
                 status,
                 fix: Fix::None,
                 id: String::new(),
+                library: false,
             })
             .collect(),
         ..Report::default()

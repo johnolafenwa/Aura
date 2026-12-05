@@ -51,7 +51,13 @@ impl Exec<'_> {
         bind_span_views(&mut env);
         let display = public_name(callee);
         let checks_invariant = is_invariant_check(callee);
+        let root = |module: &str| module.split('.').next().unwrap_or(module).to_string();
+        let library = decl_module.is_some_and(|module| {
+            crate::builtin_modules::is_builtin_root_module(&root(module))
+                && root(module) != root(&self.function.module_name)
+        });
         for clause in &decl.contracts {
+            self.library_call = library && clause.kind == ContractKind::Requires;
             let kind = match clause.kind {
                 ContractKind::Requires => ObligationKind::Requires,
                 ContractKind::Invariant if checks_invariant => ObligationKind::ClassInvariant,
@@ -64,6 +70,7 @@ impl Exec<'_> {
                 _ => format!("`requires` of `{display}` holds: `{}`", clause.text),
             };
             self.prove_clause_in(state, kind, span, message, clause, &env, decl_module);
+            self.library_call = false;
         }
         if let Some((inv_module, clauses)) = self.guarded_invariant(callee) {
             if let Some((_, receiver)) = pre.first() {
@@ -1058,6 +1065,16 @@ impl Exec<'_> {
                             "shape" => Ok(array_shape(rank, dims)),
                             _ => Err(format!("`Array.{field}` is not modeled in contracts yet")),
                         };
+                    }
+                    // `.len()` of a list, dict or set is its length, as
+                    // `len(...)` is.
+                    if let (
+                        Val::List { len, .. } | Val::Map { len, .. } | Val::Set { len, .. },
+                        "len",
+                        [],
+                    ) = (&receiver, field.as_str(), args.as_slice())
+                    {
+                        return Ok(Val::Int(len.clone(), IntTy::INT64));
                     }
                     if let (Val::List { .. }, "contains", [arg]) =
                         (&receiver, field.as_str(), args.as_slice())

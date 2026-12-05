@@ -152,7 +152,8 @@ pub(super) fn function_reports(
             function.proved += 1;
             continue;
         }
-        let status = if obligation.kind.is_written() || report.disputed_by(index).is_some() {
+        let written = obligation.kind.is_written() && !obligation.library;
+        let status = if written || report.disputed_by(index).is_some() {
             FunctionStatus::Failed
         } else {
             FunctionStatus::RuntimeChecked

@@ -1,0 +1,18 @@
+# Contracts of the `random` functions the runtime provides (ADR-0238).
+#
+# Each declaration names a host function of `random` and repeats its
+# signature. Callers' proofs assume each `ensures`; the program checks
+# each clause where the call enters and leaves the runtime.
+import random
+
+
+@trusted("the runtime draws from the operating system's secure source")
+def secure_int(lo: int64, hi: int64) -> int64:
+    requires lo < hi
+    ensures lo <= result and result < hi
+
+
+@trusted("the runtime fills a new list from the operating system's secure source")
+def secure_bytes(n: int64) -> list[uint8]:
+    requires n >= 0
+    ensures result.len() == n
