@@ -1,3 +1,2 @@
 def ring_offset(head: int64, distance: int64, capacity: int64) -> int64:
-    assert false, "implement this function in solution.au"
-    return 0
+    todo

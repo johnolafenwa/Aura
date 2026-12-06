@@ -31,6 +31,7 @@ def character_count(text: str) -> int64:
     return len(text)
 
 
+@trusted("benchmark result checks run at run time; the verifier does not prove them")
 def report(
     name: str,
     started: int64,

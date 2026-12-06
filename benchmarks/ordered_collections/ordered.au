@@ -2,6 +2,7 @@ from collections import Deque, Heap, SortedMap, SortedSet
 import time
 
 
+@trusted("benchmark result checks run at run time; the verifier does not prove them")
 def main():
     count = 8192
     mut result = 0

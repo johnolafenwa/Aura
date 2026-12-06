@@ -1,3 +1,2 @@
 def checked_product_int32(left: int64, right: int64) -> int64:
-    assert false, "implement this function in solution.au"
-    return 0
+    todo

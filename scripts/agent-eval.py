@@ -198,7 +198,11 @@ def score_aura(work, private, aura, task, vectors, timeout):
     solution = (work / "solution.au").read_text(encoding="utf-8")
     driver = work / "_agent_eval_score.au"
     driver.write_text(aura_program(solution, task, vectors), encoding="utf-8")
-    result = run_process([aura, "run", "--backend", "mir", "--offline", str(driver)], cwd=work, timeout=timeout)
+    # The vectors include inputs outside the solution's `requires` on
+    # purpose, to check that it traps, so the driver skips the build's
+    # verify step. `aura verify` scores the solution's proof separately.
+    command = [aura, "run", "--no-verify", "--backend", "mir", "--offline", str(driver)]
+    result = run_process(command, cwd=work, timeout=timeout)
     if result.status:
         (private / "aura-error.txt").write_text(result.stderr, encoding="utf-8")
     return pass_markers(result.stdout, len(vectors)), result.status == 0 and not result.timed_out

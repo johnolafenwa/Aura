@@ -4514,7 +4514,8 @@ aura check app.au
 | `aura run file.au` | Execute through the MIR runtime, which is the default backend. |
 | `aura run --backend mir\|direct\|auto file.au` | Choose the execution backend explicitly. |
 | `aura run file.au -- args...` | Execute with program arguments available through `sys.args()`. |
-| `aura build -o path file.au` | Build a native binary. |
+| `aura build -o path file.au` | Verify, then build a native binary. |
+| `aura build --no-verify -o path file.au` | Build without verifying first; `aura run` and `aura test` take `--no-verify` too. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
 | `aura build --remove-proved-checks -o path file.au` | Build a native binary without the bounds, overflow, divisor, and `assert` checks `aura verify` proves can never fail. See [Verification](/manual/verification#trust). |
@@ -4624,8 +4625,10 @@ The pool follows these rules:
 cargo run -p aura -- build -o ./target/app app.au
 ```
 
-`aura build` compiles the program to native code with the direct backend and
-links a standalone executable. `--backend auto` and `--backend direct` are
+`aura build` verifies the program at its package's level, then compiles it
+to native code with the direct backend and links a standalone executable. A
+function whose written contract is not proved stops the build with `AU5151`.
+See [Verification in Every Build](/manual/verification#verification-in-every-build). `--backend auto` and `--backend direct` are
 accepted and select the same backend. A file without a `main` function or
 top-level statements fails with `AU2999`, because it has no entry point.
 
@@ -5183,8 +5186,13 @@ A second teardown failure appears as `secondary`, with `stage` plus either
 Assertions run normally in every mode. `aura test` has no option to strip
 assertions.
 
-**Verification.** `aura test --verify` first verifies the package in the
-current directory, as `aura verify` with no path does. It prints the
+**Verification.** Before any test runs, `aura test` verifies the package
+modules the test files import, at the package's level, and stops with
+`AU5151` when a function fails it. A test file's own functions are not
+verified, since their `assert`s are what the run checks. `--no-verify`
+skips this step. `aura test --verify` instead first verifies the whole
+package in the current directory, every check, as `aura verify` with no
+path does. It prints the
 verification report, then runs the tests. When a check failed, the command
 exits with status 1 and runs no test. In JSON mode a passing verification
 adds a `verification` object with the totals to the test document. A
@@ -10045,6 +10053,7 @@ String and format-specification diagnostics are described under
 | `AU2097` | hardware operation | The selected target does not provide this mem operation. | Choose an operation provided on this target. |
 | `AU2098` | program cannot be built as a C library | `aura build --lib` found no `export "C" def`, found top-level statements, found two exports with one name, found an export named like one of the library's own functions (`<name>_init`, `<name>_shutdown`, `<name>_last_error`, `<name>_free`) or beginning with `aura_`, or was given a `--name` that is not a C identifier. | Export at least one function, move top-level statements into a function, and rename the clashing export or pass another `--name`. See [C Libraries](/manual/c-libraries). |
 | `AU2150` | invalid proof status marker | `@trusted` without a reason, with an empty reason, or with anything but one string literal; `@verified` with arguments; both markers, or one twice, on a function; a marker on a `spec def`; `@trusted` on a `lemma def`. | Write `@verified` or `@trusted("why the body is not proved")` once above the function. See [Function Statuses](/manual/verification#function-statuses). |
+| `AU2151` | invalid verify section | The `[verify]` section of `Aura.toml` does not parse, has a key other than `level`, or names a level other than `contracts`, `strict` or `off`. | Write `level = "contracts"`, `"strict"` or `"off"`. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `AU2156` | invalid `@allow` line | `@allow` with no lint names, with an argument that is not a string literal, or naming a lint that does not exist. | Write `@allow("missing-contract")`, `"ensures-ignores-result"`, `"vacuous-ensures"` or `"unused-requires"`. |
 | `AU2157` | misplaced `example` clause | An `example` in a loop body or a trait method. | Write the example at the top of a module-level function or method body. |
 | `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
@@ -10499,6 +10508,10 @@ commands never report them. See [Verification](/manual/verification).
 | `AU5122` | function marked @verified has unproved checks | A function marked `@verified` has a check that failed, is not modeled, or is undecided. The note counts them, and each has its own diagnostic. | Fix or restate each open check, or mark the function `@trusted("reason")` instead. See [Functions That Must Verify](/manual/verification#functions-that-must-verify). |
 | `AU5123` | solvers disagree | With `aura verify --cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `aura verify --engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong. The check counts as undecided, and a package run fails. | Report the check and the solver versions. Until the disagreement is resolved, treat the check as not proved. See [Cross-Checking With a Second Solver](/manual/verification#cross-checking-with-a-second-solver). |
 | `AU5150` | todo stub | The function's body is a `todo` stub, or one of its paths ends in one. Callers are verified against its contract, and a run that reaches the stub stops with `AU4001`. The function is runtime-checked. | Write the body. See [Stubs](/manual/verification#stubs). |
+| `AU5151` | verification stopped the build | `aura build`, `aura run` or `aura test` verified the program first, and a function fails the package's level: at `contracts`, a written contract clause or `assert` is not proved; at `strict`, any check is not proved. Each open check has its own diagnostic above this one. | Prove the check, mark the function `@trusted("reason")`, or pass `--no-verify` for one command. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
+| `AU5152` | no solver found | A build found no SMT solver, so only the built-in proof engine proved checks. The rest stay runtime checks, and the build goes on. | Install Z3, or set `AURA_SMT_SOLVER` to its path. Release archives ship Z3 in the `solver` folder next to `aura`. |
+| `AU5153` | verification skipped | The command was given `--no-verify`, or the package sets `[verify] level = "off"`. The program's checks stay runtime checks. | Drop the flag or the setting to verify again. |
+| `AU5154` | program not verified | The program holds inline assembly, which the verifier cannot follow. At level `contracts` the build goes on, and the checks stay runtime checks. At `strict` the build stops with `AU4035`. | Nothing to fix at `contracts`. At `strict`, set `[verify] level = "contracts"` for the package. |
 | `AU5170` | public function without a contract | A public function has no `requires` or `ensures` and inherits none from a trait. A warning, or an error with `aura verify --strict`. | Write the contract, or `@allow("missing-contract")`. See [Spec Lints](/manual/verification#spec-lints). |
 | `AU5171` | ensures says nothing about the result | An `ensures` reads only inputs, not `result` or anything the function may change. | Name `result` or a `mut` parameter, or move the fact to a `requires`. |
 | `AU5172` | ensures holds with the body erased | An `ensures` follows from the `requires` and the types alone. | State what the body computes. |
@@ -32577,7 +32590,12 @@ aura verify bank.au
 nothing is added to the compiler or to built programs. Install one with your
 package manager (`brew install z3`, `apt install z3`, or
 `pip install z3-solver`), or with `scripts/install-z3.sh` from the Aura
-repository, which installs the version Aura's own tests use.
+repository, which installs the version Aura's own tests use. Aura looks for
+the solver in a `solver` folder next to the `aura` executable first, then on
+`PATH`.
+
+`aura build`, `aura run` and `aura test` also verify the program before
+they build or run it. See [Verification in Every Build](#verification-in-every-build).
 
 ## What It Proves
 
@@ -32834,6 +32852,10 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5122` | A function marked `@verified` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
 | `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `--engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver) and [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `AU5150` | The function is a `todo` stub. See [Stubs](#stubs). |
+| `AU5151` | A build, run or test stopped because a function fails the package's level. See [Verification in Every Build](#verification-in-every-build). |
+| `AU5152` | A build found no solver; only the built-in proof engine proved checks. |
+| `AU5153` | Verification was skipped by `--no-verify` or `[verify] level = "off"`. |
+| `AU5154` | A program with inline assembly was built without verification. |
 | `AU5170` to `AU5173` | A spec lint: the contract says too little. See [Spec Lints](#spec-lints). |
 | `AU5174` | An example contradicts the contract. See [Examples](#examples). |
 
@@ -32985,6 +33007,79 @@ def main():
 runtime-checked until the body is written. A `todo` can also end one branch
 of a body. A function marked `@verified` that holds a `todo` fails.
 
+## Verification in Every Build
+
+`aura build`, `aura run` and `aura test` verify the program first. A
+function whose written contract or `assert` is not proved stops the
+command before anything is built or run:
+
+```text
+error[AU5101]: cannot prove `ensures` clause `result > 5`
+ --> bad.au:3:13
+  |
+3 |     ensures result > 5
+  |             ^
+  = note: in `wrong` (ensures check)
+  = note: counterexample: x = 1
+error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+ --> bad.au:1:1
+  |
+1 | def wrong(x: int64) -> int64:
+  | ^
+  = note: function: `wrong` (failed)
+  = note: `aura verify --report` lists each open check; prove it, mark the function `@trusted("reason")`, or pass `--no-verify` for one command
+```
+
+The step uses the [proof cache](#proof-cache), so a function that has not
+changed is not solved again. The command verifies the entry file and each
+module of the same package it imports. `aura test` verifies the package
+modules each test file imports, but not the test file's own functions: a
+test's `assert`s are what the test run checks.
+
+**Levels.** A package sets how much must be proved in `Aura.toml`:
+
+```toml
+[verify]
+level = "contracts"
+```
+
+| Level | The command stops when |
+| --- | --- |
+| `contracts` | a function is failed: a written check is not proved. Written checks are `assert`, `requires` at a call, `ensures`, loop `invariant`, `decreases` and class invariants. This is the default, also for a file outside a package. |
+| `strict` | a function is failed or runtime-checked: every check must be proved, including overflow, division, index and key checks. A [spec lint](#spec-lints) is an error too. |
+| `off` | never. Each command prints `AU5153` to say verification was skipped. |
+
+At `contracts` only the written checks are solved, so a function without
+any sends no query to the solver. See [Function Statuses](#function-statuses)
+for what makes a function failed or runtime-checked.
+
+Spec lints do not run at `contracts`. At `strict` the build runs the lints
+that need no solver; `aura verify` runs them all.
+
+**Skipping once.** `--no-verify` skips the step for one command and prints
+`AU5153`. Use it to run a program that is meant to trap, such as a test of a
+runtime check:
+
+```bash
+aura run --no-verify traps.au
+```
+
+**Without a solver.** When no solver is found, the
+[built-in proof engine](#the-built-in-proof-engine) answers alone. A check it
+cannot prove stays a runtime check, and the command prints `AU5152` once and
+goes on.
+
+**Assembly.** The verifier cannot follow inline assembly. At `contracts`, a
+program that holds some builds with `AU5154` and keeps its runtime checks.
+At `strict` it stops with `AU4035`.
+
+A build keeps an answer the solver gave up on in the cache too, under its
+own key, so a program that stops does not wait for the same time limit on
+every run. `aura verify` asks such a check again.
+
+`--format json` writes one JSON document to standard error, so the warnings
+above appear only in human output. A stopped command writes its open checks
+and `AU5151` as that document.
 ### Examples
 
 An `example` line sits with the `requires` and `ensures` of a function and
@@ -33121,8 +33216,8 @@ proved. `--deny` makes those outcomes fail a package run too:
 | `--deny undecided` | the solver could not decide a check |
 | `--deny all` | any check is not proved |
 
-`aura test --verify` verifies the package in the current directory before
-it runs the tests. A failed check fails the command, and no test runs. See
+`aura test --verify` runs this full package verification, every check of
+every module, before it runs the tests. A failed check fails the command, and no test runs. See
 [Testing](/manual/cli-and-tooling#testing).
 
 ### Functions That Must Verify
@@ -33162,7 +33257,7 @@ not calls, so they change nothing at run time.
 
 | Option | Meaning |
 | --- | --- |
-| `--solver <path>` | The solver to run. The default is `AURA_SMT_SOLVER` when it is set, else `z3`, else `cvc5`, found on `PATH`. |
+| `--solver <path>` | The solver to run. The default is `AURA_SMT_SOLVER` when it is set, else `z3`, else `cvc5`, found first in the `solver` folder next to the `aura` executable and then on `PATH`. |
 | `--timeout <ms>` | The time limit for each check. The default is 10000. |
 | `--function <name>` | Verify only the functions whose name contains `name`. |
 | `--deny <class>` | Make a package run fail on checks that are `not-modeled`, `undecided`, or `all` of both. See [Verifying a Package](#verifying-a-package). |
@@ -76397,13 +76492,18 @@ they divide the work:
 - `aura check file.au` parses and type-checks without running anything. It is
   the fastest way to find out whether a change compiles, and it prints `ok`
   when it does.
-- `aura run file.au` checks and then runs the program. Arguments after `--`
-  reach the program through `sys.args()`.
+- `aura run file.au` checks, proves the written contracts, and then runs
+  the program. Arguments after `--` reach the program through `sys.args()`.
 - `aura verify file.au` proves that the program's contracts, arithmetic,
   and indexes cannot fail, without running it. It has
   [its own section](#proving-with-aura-verify) below.
 - `aura build -o path file.au` produces a standalone native executable.
   Add `--debug` for a build a debugger can step through.
+- `aura run`, `aura build` and `aura test` prove the program's written
+  contracts and `assert`s first, and stop with `AU5151` when one is not
+  proved. `[verify] level` in `Aura.toml` sets how much must be proved, and
+  `--no-verify` skips the step for one command. The
+  [verification section](#proving-with-aura-verify) says more.
 - `aura new name` creates a project directory with `Aura.toml`,
   `src/main.au`, `tests/smoke.au`, and a `.gitignore`.
 - `aura version` prints the build channel and source commit, which is the
@@ -76558,8 +76658,9 @@ prints a diagnostic, with the inputs that break the check when the solver
 can name them. [Section 11.4](/book/ch11-04-contracts-and-proofs) teaches
 the method; this is the tool.
 
-It needs an SMT solver, a separate program that answers logic questions,
-and it looks for `z3` and then `cvc5` on your `PATH`. Install Z3 with
+It needs an SMT solver, a separate program that answers logic questions.
+It looks for `z3` and then `cvc5` in a `solver` folder next to the `aura`
+executable, where release archives put Z3, and then on your `PATH`. Install Z3 with
 `brew install z3`, `apt install z3`, or `pip install z3-solver`. Nothing is
 added to the compiler or to the programs you build.
 
@@ -76645,6 +76746,23 @@ gave up. `AU5103` means no solver could be started. `AU5104` means the check
 depends on something the verifier does not model, and names that step and
 its line. `AU5120` means a function's `requires` clauses can never hold
 together. `AU5122` means a function marked `@verified` has a check
+that is not proved, and `AU5150` marks a `todo` stub.
+
+`aura run`, `aura build` and `aura test` run the same verifier first. At
+the default level, `contracts`, they solve only the checks you wrote, and a
+function whose written check is not proved stops the command with
+`AU5151`. Set the level for a package in `Aura.toml`:
+
+```toml
+[verify]
+level = "strict"
+```
+
+`strict` asks for every check, the implicit ones included, and `off` turns
+the step off. `--no-verify` skips it for one command, which is how you run a
+program that is meant to trap. When no solver is installed, the built-in
+engine proves what it can, and the rest stay runtime checks with a warning,
+`AU5152`.
 that is not proved, and `AU5150` marks a `todo` stub. `AU5174` means an
 `example` clause contradicts the contract.
 

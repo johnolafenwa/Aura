@@ -1,3 +1,2 @@
 def encode_runs(values: list[int64]) -> list[list[int64]]:
-    assert false, "implement this function in solution.au"
-    return []
+    todo

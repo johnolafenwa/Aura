@@ -57,7 +57,8 @@ fn run(prefix: &str, source: &str, backend: &str) -> Run {
     let path = temp.path.join("main.au");
     fs::write(&path, source).expect("failed to write source");
     let output = Command::new(aura_bin())
-        .args(["run", "--backend", backend])
+        // The programs trap on purpose, which verification would refuse.
+        .args(["run", "--no-verify", "--backend", backend])
         .arg(&path)
         .env("AURA_RUNTIME_STATS", "1")
         .output()

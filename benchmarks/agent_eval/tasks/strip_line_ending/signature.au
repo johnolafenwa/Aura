@@ -1,3 +1,2 @@
 def strip_line_ending(line: str) -> str:
-    assert false, "implement this function in solution.au"
-    return ""
+    todo

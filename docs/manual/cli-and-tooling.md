@@ -25,7 +25,8 @@ aura check app.au
 | `aura run file.au` | Execute through the MIR runtime, which is the default backend. |
 | `aura run --backend mir\|direct\|auto file.au` | Choose the execution backend explicitly. |
 | `aura run file.au -- args...` | Execute with program arguments available through `sys.args()`. |
-| `aura build -o path file.au` | Build a native binary. |
+| `aura build -o path file.au` | Verify, then build a native binary. |
+| `aura build --no-verify -o path file.au` | Build without verifying first; `aura run` and `aura test` take `--no-verify` too. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
 | `aura build --remove-proved-checks -o path file.au` | Build a native binary without the bounds, overflow, divisor, and `assert` checks `aura verify` proves can never fail. See [Verification](/manual/verification#trust). |
@@ -135,8 +136,10 @@ The pool follows these rules:
 cargo run -p aura -- build -o ./target/app app.au
 ```
 
-`aura build` compiles the program to native code with the direct backend and
-links a standalone executable. `--backend auto` and `--backend direct` are
+`aura build` verifies the program at its package's level, then compiles it
+to native code with the direct backend and links a standalone executable. A
+function whose written contract is not proved stops the build with `AU5151`.
+See [Verification in Every Build](/manual/verification#verification-in-every-build). `--backend auto` and `--backend direct` are
 accepted and select the same backend. A file without a `main` function or
 top-level statements fails with `AU2999`, because it has no entry point.
 
@@ -695,8 +698,13 @@ A second teardown failure appears as `secondary`, with `stage` plus either
 Assertions run normally in every mode. `aura test` has no option to strip
 assertions.
 
-**Verification.** `aura test --verify` first verifies the package in the
-current directory, as `aura verify` with no path does. It prints the
+**Verification.** Before any test runs, `aura test` verifies the package
+modules the test files import, at the package's level, and stops with
+`AU5151` when a function fails it. A test file's own functions are not
+verified, since their `assert`s are what the run checks. `--no-verify`
+skips this step. `aura test --verify` instead first verifies the whole
+package in the current directory, every check, as `aura verify` with no
+path does. It prints the
 verification report, then runs the tests. When a check failed, the command
 exits with status 1 and runs no test. In JSON mode a passing verification
 adds a `verification` object with the totals to the test document. A

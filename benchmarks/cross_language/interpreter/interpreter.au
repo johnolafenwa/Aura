@@ -251,6 +251,7 @@ class Parser:
         self.pos += 1
         return self.tokens[self.pos - 1].text.clone()
 
+    @trusted("benchmark result checks run at run time; the verifier does not prove them")
     def expect(mut self, text: str):
         assert self.take() == text, "expected " + text
 

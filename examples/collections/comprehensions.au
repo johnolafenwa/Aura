@@ -1,3 +1,4 @@
+@trusted("the verifier does not model set and dict comprehensions yet; the asserts run")
 def main():
     values = [1, 2, 3, 4]
 
