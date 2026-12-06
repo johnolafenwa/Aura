@@ -203,7 +203,8 @@ The secure functions share no generator state. Each call makes its own OS reques
 | `AU3003` | A state-consuming method called through an immutable generator place. |
 | `AU3007` | Direct or transitive use of a clone-producing operation on a value that contains, or may contain, `random.Rng` state. Also an unsafe generic specialization, a concrete clone requirement that cannot be proved, or a trait implementation that strengthens its declared contract. |
 | `AU3008` | `random.Rng` at a task-result or Queue-payload boundary. |
-| `AU4003` | `lo >= hi` in either integer function, or a negative `secure_bytes` count. |
+| `AU4003` | `lo >= hi` in `Rng.next_int`. |
+| `AU4009` | `lo >= hi` in `secure_int`, or a negative `secure_bytes` count: the `requires` of their [library contract](/manual/library-contracts) fails. |
 | `AU4005` | A byte count above the fixed secure-random request ceiling of `2147483647`, a failure to get secure operating-system entropy, or a failure to allocate or fill the requested secure byte list. |
 
 The over-limit `AU4005` comes before any allocation or entropy request. The public return types are plain values, so these runtime conditions are diagnostics, not `Result` or `random.Error` values.

@@ -1,0 +1,31 @@
+# Contracts of the `numbers` host functions under `std/numbers.au`
+# (ADR-0238). Each declaration repeats a host function's signature; callers'
+# proofs assume its `ensures`, and each call checks it at run time.
+import numbers
+
+
+@trusted("the runtime compares the two integers with num-bigint's `cmp`")
+def __aura_big_compare(
+    left_small: int64,
+    left_digits: list[uint64],
+    right_small: int64,
+    right_digits: list[uint64],
+) -> int64:
+    ensures -1 <= result and result <= 1
+
+
+@trusted("the runtime compares the two decimals by sign, size and digits")
+def __aura_dec_compare(
+    left_small: int64,
+    left_digits: list[uint64],
+    left_exponent: int64,
+    right_small: int64,
+    right_digits: list[uint64],
+    right_exponent: int64,
+) -> int64:
+    ensures -1 <= result and result <= 1
+
+
+@trusted("the runtime counts the bits of the magnitude with num-bigint's `bits`")
+def __aura_big_bits(value_small: int64, value_digits: list[uint64]) -> int64:
+    ensures result >= 0

@@ -146,6 +146,62 @@ def main() -> int32:
 }
 
 #[test]
+fn file_seek_tell_and_truncate_run_through_public_api() {
+    let temp = TempDir::new("aura-io-seek");
+    let entry = temp.path().join("main.au");
+    let file_path = temp.path().join("data.txt");
+    let source = format!(
+        r#"import io
+import fs
+
+def run() -> Result[None, io.Error]:
+    with writer = try fs.create("{path}"):
+        try writer.write_all("header\nbody-one\nbody-two\n")
+        print(try writer.tell())
+        _ = try writer.seek(0)
+        try writer.write_all("HEADER")
+        try writer.truncate(16)
+        print(try writer.tell())
+    with reader = try fs.open("{path}"):
+        match own try reader.read_line():
+            case str as line:
+                print(line)
+            case None:
+                print("empty")
+        print(try reader.tell())
+        print(try reader.seek_relative(5))
+        print(try reader.read_all())
+        print(try reader.seek_from_end(-3))
+        print(try reader.read_all())
+        print(try reader.seek(0))
+        match reader.seek(-1):
+            case Result.Ok(_):
+                print("negative seek moved")
+            case Result.Err(error):
+                print(error)
+    return Result.Ok(None)
+
+def main() -> int32:
+    match own run():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1
+"#,
+        // Forward slashes, since a backslash starts an escape in Aura text.
+        path = file_path.display().to_string().replace('\\', "/")
+    );
+
+    let output = run_path_with_source(&entry, &source)
+        .expect("file seek, tell and truncate should run through public API");
+    assert_eq!(
+        output.stdout,
+        "25\n6\nHEADER\n7\n12\none\n\n13\nne\n\n0\nio.Error.InvalidInput\n"
+    );
+}
+
+#[test]
 fn zero_sized_udp_reads_return_typed_invalid_input_without_waiting() {
     let temp = TempDir::new("aura-udp-zero-read");
     let entry = temp.path().join("main.au");

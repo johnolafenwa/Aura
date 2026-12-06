@@ -23,6 +23,18 @@ in this file.
 - New diagnostics: `AU2151` (invalid `[verify]` section), `AU5151`
   (verification stopped the build), `AU5152` (no solver), `AU5153`
   (verification skipped) and `AU5154` (program not verified).
+- Standard library functions carry contracts that `aura verify` uses at
+  each call: `random.secure_int` and `secure_bytes`, `numbers` signs,
+  comparisons, `pow` and `factorial`, collection lengths, integer `simd`
+  lanes, and the prelude's `Ord` and integer `From` methods. A library
+  `requires` a call does not prove, and an `Array` or `tensor` bounds or
+  shape rule, leaves the caller runtime-checked rather than failed.
+  `aura verify --std <module|all>` proves a std module against its own
+  contracts. A bad `secure_int` range or negative `secure_bytes` count now
+  traps with `AU4009`, not `AU4003`. See
+  [Library Contracts](docs/manual/library-contracts.md), ADR-0238 and
+  ADR-0239.
+
 - Added `aura bench` for native release benchmarks, with adaptive sampling,
   JSON output, and named baselines with a regression threshold.
 - The HTTP client supports HTTP and HTTPS proxies, opt-in cookie jars,
@@ -35,6 +47,14 @@ in this file.
   stream records, with optional header-based dictionaries and typed errors.
 - Added YAML documents and streams, XML pull readers and trees, and typed
   TOML values to the standard library.
+- `fs.File` gains `seek`, `seek_relative`, `seek_from_end`, `tell` and
+  `truncate`. Positions count what the program has read and written: buffered
+  writes land before a move, and bytes read ahead for `read_line` do not
+  count. See [Filesystem](docs/manual/filesystem.md).
+- An `fs.Mmap`, `fs.MmapMut` or `fs.Watcher` the program drops without
+  calling `close()` is now unmapped or stopped when its last owner goes out
+  of scope. Programs that import `fs` without building these handles carry
+  no drop-hook code for them.
 - `aura build --lib -o <file>` builds a program as a C library: a shared
   library (`.so`, `.dylib`, `.dll`) or a static one (`.a`, `.lib`), with a
   generated C header. Its `export "C"` functions may take and return `str`

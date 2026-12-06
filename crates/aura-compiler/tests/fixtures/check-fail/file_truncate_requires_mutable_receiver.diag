@@ -1,0 +1,6 @@
+error[AU3003]: method `truncate` requires a mutable receiver
+ --> crates/aura-compiler/tests/fixtures/check-fail/file_truncate_requires_mutable_receiver.au:6:14
+  |
+6 |     try file.truncate(0)
+  |              ^
+  = help: declare the receiver place with `mut` before calling a mutating method

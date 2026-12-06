@@ -459,6 +459,20 @@ pub(super) struct Obligation {
     /// How many branches the walk had taken when the check was reached:
     /// the ones [`Exec::branches`] holds before this count.
     pub(super) branches: usize,
+    /// A `requires` of a standard library function at a call from code
+    /// outside that module (ADR-0238). Unproved, it stays the library's
+    /// run-time check, as an index check does, so it does not make the
+    /// caller failed.
+    pub(super) library: bool,
+}
+
+impl Obligation {
+    /// Whether the check states something the program wrote, so leaving
+    /// it unproved makes the function failed: a written kind that is not
+    /// a standard library's `requires` at a call from outside it.
+    pub(super) fn is_written(&self) -> bool {
+        self.kind.is_written() && !self.library
+    }
 }
 
 /// A two-way branch the walk took: where it is, the path condition that
@@ -576,6 +590,9 @@ pub(super) struct Exec<'a> {
     /// The module whose scope resolves unqualified names in the clause
     /// currently being evaluated.
     pub(super) spec_module: String,
+    /// Set while the `requires` of a standard library callee are proved
+    /// at a call from outside its module (see [`Obligation::library`]).
+    pub(super) library_call: bool,
     /// Enclosing quantifier binders `(name, sort)` during specification evaluation.
     pub(super) bound_vars: Vec<(String, &'static str)>,
     /// Active `(spec_decl_ptr, rendered_args)` calls to stop direct or
@@ -673,6 +690,7 @@ impl<'a> Exec<'a> {
             position: (0, 0),
             proving: true,
             spec_module: function.module_name.clone(),
+            library_call: false,
             bound_vars: Vec::new(),
             active_specs: Vec::new(),
             spec_limit_hit: None,
@@ -1040,10 +1058,21 @@ impl<'a> Exec<'a> {
                     .is_some_and(|decl| decl.lemma),
             guard: None,
             branches: self.branches.len(),
+            library: self.library_call && kind == ObligationKind::Requires,
         });
         if self.trap_site {
             self.copy_as_site(self.position);
         }
+    }
+
+    /// A precondition of a built-in library member, such as an Array or
+    /// tensor shape check: proved where it can be, and otherwise the
+    /// member's run-time check, like a `requires` of a standard library
+    /// function (ADR-0238).
+    pub(super) fn oblige_library(&mut self, span: Span, message: &str, pc: &str, goal: Goal) {
+        let library_call = std::mem::replace(&mut self.library_call, true);
+        self.oblige(ObligationKind::Requires, span, message, pc, goal);
+        self.library_call = library_call;
     }
 
     // ----- Types and fresh values ------------------------------------------
@@ -3601,6 +3630,7 @@ impl<'a> Exec<'a> {
             erased: false,
             guard: None,
             branches: self.branches.len(),
+            library: false,
         });
     }
 
@@ -3642,6 +3672,7 @@ impl<'a> Exec<'a> {
                 erased: false,
                 guard: None,
                 branches: self.branches.len(),
+                library: false,
             });
         }
         result

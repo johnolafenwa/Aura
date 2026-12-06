@@ -27,6 +27,8 @@ public class Deque[T]:
         self.store = []
 
     public def len(self) -> int64:
+        """The number of values in the queue."""
+        ensures result >= 0
         if self.store.len() > 0:
             return collections.__aura_len(self.store[0])
         return self.left.len() + self.right.len()
@@ -146,6 +148,8 @@ public class Heap[T: Ord[T]]:
         return heap
 
     public def len(self) -> int64:
+        """The number of values in the queue."""
+        ensures result >= 0
         if self.store.len() > 0:
             return collections.__aura_len(self.store[0])
         return self.items.len()
@@ -464,7 +468,10 @@ public class SortedMap[K: Ord[K], V]:
         self.count = 0
         self.store = []
 
+    @trusted("`count` goes up by one for each new key and down by one for each removed key")
     public def len(self) -> int64:
+        """The number of entries in the map."""
+        ensures result >= 0
         if self.store.len() > 0:
             return collections.__aura_len(self.store[0])
         return self.count
@@ -576,6 +583,8 @@ public class SortedSet[T: Ord[T]]:
         self.map = SortedMap[T, None]()
 
     public def len(self) -> int64:
+        """The number of members in the set."""
+        ensures result >= 0
         return self.map.len()
 
     public def add(mut self, key: own T):

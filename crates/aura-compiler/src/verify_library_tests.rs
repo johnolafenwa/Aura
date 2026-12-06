@@ -1,0 +1,259 @@
+//! Contracts of standard library calls (ADR-0238): host contracts that
+//! callers assume, `requires` of the library at a call, and the Aura source
+//! of the library proved against its own contracts.
+
+use super::*;
+
+fn solver_available() -> bool {
+    let found = smt::SolverCommand::find(None).is_ok();
+    assert!(
+        found || std::env::var_os("CI").is_none(),
+        "CI must install an SMT solver for the verifier tests"
+    );
+    if !found {
+        eprintln!("skipping: no SMT solver on PATH");
+    }
+    found
+}
+
+fn verify(source: &str) -> Option<Report> {
+    if !solver_available() {
+        return None;
+    }
+    let program = crate::check_source(source).expect("the program checks");
+    let module = crate::mir::lower_for_verification(&program);
+    Some(verify_module(&program, &module, &Options::default()).expect("the verifier runs"))
+}
+
+/// Each function of the report as `name status proved/checks`.
+fn statuses(report: &Report) -> Vec<String> {
+    report
+        .function_reports
+        .iter()
+        .map(|function| {
+            format!(
+                "{} {} {}/{}",
+                function.name,
+                function.status.name(),
+                function.proved,
+                function.checks
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_host_contract_is_assumed_at_the_call_and_its_requires_proved() {
+    let Some(report) = verify(
+        r#"
+import random
+
+def pick(lo: int64, hi: int64) -> int64:
+    requires lo < hi
+    ensures lo <= result and result < hi
+    return random.secure_int(lo, hi)
+
+def key(n: int64) -> list[uint8]:
+    requires n >= 0
+    ensures result.len() == n
+    return random.secure_bytes(n)
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        statuses(&report),
+        ["pick proved 2/2", "key proved 2/2"],
+        "{:#?}",
+        report.obligations
+    );
+}
+
+#[test]
+fn an_unproved_library_requires_is_runtime_checked_not_failed() {
+    let Some(report) = verify(
+        r#"
+import random
+
+def roll(hi: int64) -> int64:
+    return random.secure_int(1, hi)
+
+def empty() -> int64:
+    return random.secure_int(5, 5)
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        statuses(&report),
+        ["roll runtime-checked 0/1", "empty runtime-checked 0/1"],
+        "{:#?}",
+        report.obligations
+    );
+    let empty = report
+        .obligations
+        .iter()
+        .find(|obligation| obligation.function == "empty")
+        .expect("the call's requires is a check");
+    assert_eq!(empty.kind, ObligationKind::Requires);
+    assert!(empty.library);
+    // The solver still shows the call breaks the library's contract.
+    assert!(matches!(empty.status, Status::Failed { .. }));
+}
+
+#[test]
+fn an_array_shape_check_is_a_library_requires() {
+    let Some(report) = verify(
+        r#"
+def first(values: Array[float64]) -> float64:
+    return values[0]
+"#,
+    ) else {
+        return;
+    };
+    assert!(
+        !statuses(&report)
+            .iter()
+            .any(|status| status.contains("failed")),
+        "{:?} {:#?}",
+        statuses(&report),
+        report.obligations
+    );
+}
+
+#[test]
+fn a_users_own_requires_still_fails_its_caller() {
+    let Some(report) = verify(
+        r#"
+def positive(x: int64) -> int64:
+    requires x > 0
+    return x
+
+def caller(x: int64) -> int64:
+    return positive(x)
+"#,
+    ) else {
+        return;
+    };
+    assert!(
+        statuses(&report).contains(&"caller failed 0/1".to_string()),
+        "{:?}",
+        statuses(&report)
+    );
+}
+
+#[test]
+fn library_ensures_reach_callers_of_numbers_collections_and_simd() {
+    let Some(report) = verify(
+        r#"
+import collections
+import numbers
+import simd
+
+def order(a: numbers.BigInt, b: numbers.BigInt) -> int64:
+    ensures -1 <= result and result <= 1
+    return a.compare(b)
+
+def bits(a: numbers.BigInt) -> int64:
+    ensures result >= 0
+    return a.bit_length()
+
+def size(queue: collections.Deque[int64]) -> int64:
+    ensures result >= 0
+    return queue.len()
+
+def lowest(a: simd.I64x2, b: simd.I64x2) -> int64:
+    ensures result <= a.l0 and result <= b.l0
+    return a.min(b).l0
+
+def lanes(a: simd.F64x4) -> int64:
+    ensures result == 4
+    return len(a.to_list())
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        statuses(&report),
+        [
+            "order proved 2/2",
+            "bits proved 1/1",
+            "size proved 1/1",
+            "lowest proved 1/1",
+            "lanes proved 1/1",
+        ],
+        "{:#?}",
+        report.obligations
+    );
+}
+
+#[test]
+fn a_list_len_method_in_a_clause_is_its_length() {
+    let Some(report) = verify(
+        r#"
+def grow(items: list[int64]) -> list[int64]:
+    ensures result.len() == items.len() + 1
+    mut out = items.copy()
+    out.append(0)
+    return out
+"#,
+    ) else {
+        return;
+    };
+    let ensures = report
+        .obligations
+        .iter()
+        .find(|obligation| obligation.kind == ObligationKind::Ensures)
+        .expect("the clause is a check");
+    assert_eq!(ensures.status, Status::Proved, "{:#?}", report.obligations);
+}
+
+/// The Aura source of each standard library module with contracts keeps
+/// them: no function of it is failed.
+#[test]
+fn the_standard_library_proves_its_contracts() {
+    if !solver_available() {
+        return;
+    }
+    // `numbers` is limited to the functions with contracts: its whole body
+    // takes minutes to verify (`aura verify --std numbers` covers it).
+    let runs: [(&str, Option<&str>); 8] = [
+        ("prelude", None),
+        ("numbers", Some("sign")),
+        ("numbers", Some("compare")),
+        ("numbers", Some("bit_length")),
+        ("numbers", Some("pow")),
+        ("numbers", Some("factorial")),
+        ("collections", None),
+        ("simd", None),
+    ];
+    for (module, filter) in runs {
+        let options = Options {
+            function_filter: filter.map(str::to_string),
+            ..Options::default()
+        };
+        let report = crate::verify_std_module(module, &options)
+            .expect("the module has Aura source")
+            .expect("the verifier runs");
+        let failed: Vec<_> = report
+            .function_reports
+            .iter()
+            .filter(|function| function.status == FunctionStatus::Failed)
+            .map(|function| function.name.clone())
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "`{module}` ({filter:?}) breaks a contract in {failed:?}"
+        );
+        if filter.is_none() {
+            assert!(
+                report
+                    .obligations
+                    .iter()
+                    .any(|obligation| obligation.kind == ObligationKind::Ensures
+                        && obligation.status == Status::Proved),
+                "`{module}` proves no `ensures`"
+            );
+        }
+    }
+}

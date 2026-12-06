@@ -10568,6 +10568,43 @@ impl MirRuntime {
                     Err(error) => Ok(result_err(io_error(error))),
                 }
             }
+            "seek" | "seek_relative" | "seek_from_end" => {
+                let bound = bind_builtin_args(&["offset"], evaluate_named_args(args, env)?)?;
+                let offset = expect_i64_value(&bound[0].value, &format!("{field}(...)"))?;
+                let target = match field {
+                    "seek" => u64::try_from(offset).map(io::SeekFrom::Start).map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "file seek requires an offset of zero or more",
+                        )
+                    }),
+                    "seek_relative" => Ok(io::SeekFrom::Current(offset)),
+                    _ => Ok(io::SeekFrom::End(offset)),
+                };
+                match target.and_then(|target| file.seek(target)) {
+                    Ok(position) => Ok(result_ok(Value::Int(IntegerValue::from_i64(
+                        i64::try_from(position).unwrap_or(i64::MAX),
+                    )))),
+                    Err(error) => Ok(result_err(io_error(error))),
+                }
+            }
+            "tell" => {
+                bind_builtin_args(&[], evaluate_named_args(args, env)?)?;
+                match file.tell() {
+                    Ok(position) => Ok(result_ok(Value::Int(IntegerValue::from_i64(
+                        i64::try_from(position).unwrap_or(i64::MAX),
+                    )))),
+                    Err(error) => Ok(result_err(io_error(error))),
+                }
+            }
+            "truncate" => {
+                let bound = bind_builtin_args(&["size"], evaluate_named_args(args, env)?)?;
+                let size = expect_i64_value(&bound[0].value, "truncate(...)")?;
+                match file.truncate(size) {
+                    Ok(()) => Ok(result_ok(Value::Unit)),
+                    Err(error) => Ok(result_err(io_error(error))),
+                }
+            }
             "close" => {
                 bind_builtin_args(&[], evaluate_named_args(args, env)?)?;
                 file.close();

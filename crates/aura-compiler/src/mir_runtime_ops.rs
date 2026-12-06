@@ -43,8 +43,11 @@ use crate::sema::Type;
 pub(crate) fn is_builtin_wrapper(function: &MirFunction) -> bool {
     // Checked by name: building the module's namespace on every call made
     // each interpreter start and every function-value lookup slow.
+    // A host function with a contract (ADR-0238) is not one: its body
+    // checks the contract around the runtime call, so every call runs it.
     function.source_path.is_none()
         && crate::builtin_modules::is_builtin_root_module(&function.module_name)
+        && !crate::host_contracts::has_contract(&function.name)
 }
 
 /// Rewrites every call that names a resolved runtime operation, every
@@ -583,8 +586,11 @@ pub(super) fn validate_runtime_ops(
                 ))
             }
             (false, None) => {
+                // The body of a host function with a contract calls the
+                // runtime op that has its name (ADR-0238).
                 let resolved = builtin_function_for_name(op.name(), |name| {
                     context.declares_user_function(name)
+                        && !crate::host_contracts::has_contract(name)
                 });
                 if resolved != Some(op.unspecialized()) {
                     return Err(format!(

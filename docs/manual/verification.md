@@ -324,9 +324,9 @@ trusted body, or fails its function.
 | Status | Meaning | At run time |
 | --- | --- | --- |
 | proved | Every check and contract clause of the function is proved. | Proved checks can be removed with `--remove-proved-checks`. |
-| runtime-checked | An implicit check (overflow, division, list index, `dict` key) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). | Those checks stop a run that breaks them. |
+| runtime-checked | An implicit check (overflow, division, list index, `dict` key) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, or an `Array` or `tensor` bounds or shape rule, that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). | Those checks stop a run that breaks them. |
 | trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
-| failed | A written check is not proved: an `ensures`, `requires` at a call, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
+| failed | A written check is not proved: an `ensures`, `requires` at a call of your own code, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
 
 `aura verify --report` prints a table of the statuses before the summary,
 with the proved share of each function's checks, then the proved share of
@@ -696,6 +696,7 @@ not calls, so they change nothing at run time.
 | `--timeout <ms>` | The time limit for each check. The default is 10000. |
 | `--function <name>` | Verify only the functions whose name contains `name`. |
 | `--deny <class>` | Make a package run fail on checks that are `not-modeled`, `undecided`, or `all` of both. See [Verifying a Package](#verifying-a-package). |
+| `--std <module\|all>` | Verify a standard library module with an Aura part against its own contracts, in place of paths. It exits 1 when a function of the module is failed. See [Library Contracts](/manual/library-contracts). |
 | `--report` | Print each function's [status](#function-statuses), the ids of the open checks, and the proved share before the summary. |
 | `--explain <id>` | Print what is known of one check: its status, counterexample, the path a failing run takes, and a fix. See [Explaining a Check](#explaining-a-check). |
 | `--cross-check` | Ask a second solver about every check the first one proves. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
@@ -1099,7 +1100,7 @@ relies on it.
 | `sync` values, `Queue` items, atomics, and `mem` reads | Unknown each time they are read, since another task or a device may change them. Inside a held lock, the guarded value keeps what is known about it. |
 | The elements of `Array` `transpose`, `matmul`, `dot`, comparisons, and elementwise functions, and slices along later axes | The result's shape only. A quantifier over `Array` elements in a contract, such as `forall(i in range(n), a[i] >= 0)`, is checked at run time only: state each element, or use a `list`. |
 | `tensor` values, and tensor operations such as `permute`, `slice`, `cat`, `where`, and `softmax` | The numbers are not modeled. Shapes are: `matmul`, elementwise operators with broadcasting, `reshape`, `transpose`, reductions along an axis, and `item` check their shape rules and give the result's shape. Device and dtype mismatches stay runtime failures. |
-| Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result. |
+| Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result, unless the function has a [library contract](/manual/library-contracts). Calls of `random.secure_int`, `random.secure_bytes`, and functions of `numbers`, `collections`, `simd`, and the prelude get their `ensures`. |
 | Recursive spec functions | Unfolded eight levels deep. A check that needs more is reported as `AU5104`. |
 
 A `requires` clause that no input can meet, such as

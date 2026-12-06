@@ -162,6 +162,7 @@ public class BigInt:
 
     public def sign(self) -> int64:
         """-1, 0, or 1 as this is negative, zero, or positive."""
+        ensures -1 <= result and result <= 1
         if self.is_small():
             if self.small() > 0:
                 return 1
@@ -181,6 +182,7 @@ public class BigInt:
     public def compare(self, rhs: BigInt) -> int64:
         """-1, 0, or 1 as this is less than, equal to, or greater than
         `rhs`."""
+        ensures -1 <= result and result <= 1
         if self.is_small() and rhs.is_small():
             if self.small() < rhs.small():
                 return -1
@@ -196,6 +198,7 @@ public class BigInt:
 
     public def pow(self, exponent: int64) -> BigInt:
         """This raised to `exponent`, which must not be negative."""
+        requires exponent >= 0
         return self.binary_int(6, exponent)
 
     public def pow_mod(self, exponent: BigInt, modulus: BigInt) -> BigInt:
@@ -240,6 +243,7 @@ public class BigInt:
 
     public def bit_length(self) -> int64:
         """The bits the magnitude needs. Zero needs none."""
+        ensures result >= 0
         return numbers.__aura_big_bits(self.small(), self.words())
 
     public def shift_left(self, count: int64) -> BigInt:
@@ -370,6 +374,7 @@ impl Ord[BigInt] for BigInt:
 
 public def factorial(value: int64) -> BigInt:
     """`value!` as a `BigInt`. `value` must not be negative."""
+    requires value >= 0
     return big_of(numbers.__aura_big_unary(1, value, list[uint64]()))
 
 
@@ -606,6 +611,7 @@ public class Decimal:
 
     public def sign(self) -> int64:
         """-1, 0, or 1 as this is negative, zero, or positive."""
+        ensures -1 <= result and result <= 1
         if self.is_small():
             if self.small() > 0:
                 return 1
@@ -637,6 +643,7 @@ public class Decimal:
     public def compare(self, rhs: Decimal) -> int64:
         """-1, 0, or 1 as this is less than, equal to, or greater than
         `rhs`."""
+        ensures -1 <= result and result <= 1
         if self.is_small() and rhs.is_small() and self.power() == rhs.power():
             if self.small() < rhs.small():
                 return -1
@@ -709,6 +716,7 @@ public class Decimal:
     public def pow(self, exponent: int64) -> Decimal:
         """This raised to `exponent`, exactly. `exponent` must not be
         negative."""
+        requires exponent >= 0
         return decimal_of(
             numbers.__aura_dec_binary(
                 4,

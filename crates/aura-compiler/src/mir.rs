@@ -12204,12 +12204,23 @@ fn lower_function_or_initializer(
         // a tiny ordinary MIR wrapper so their first-class thunk follows the
         // same named-call implementation as a direct source call instead of
         // returning the empty body's fallback value.
+        //
+        // A host function with a contract (ADR-0238) checks its `requires`
+        // before the runtime call and its `ensures` of the result after it.
+        // Every call runs this body, so it calls the runtime op itself.
+        let contracted =
+            crate::host_contracts::has_contract(name) && !function.contracts.is_empty();
+        if contracted {
+            lowerer.lower_contract_checks(function, crate::ast::ContractKind::Requires);
+        }
         let result = lowerer.new_typed_temp(return_type.clone());
         let args = params
             .iter()
             .map(|param| MirArg {
                 name: Some(param.name.clone()),
-                value: if param.passing == MirReceiverKind::Value {
+                value: if param.passing == MirReceiverKind::Value
+                    && !(contracted && type_is_copy_in_program(&param.ty, program))
+                {
                     Operand::MovePlace(param.name.clone())
                 } else {
                     Operand::Place(param.name.clone())
@@ -12218,14 +12229,30 @@ fn lower_function_or_initializer(
                     .then(|| param.name.clone()),
             })
             .collect();
+        let callee = match crate::runtime_ops::builtin_function_for_name(name, |_| false) {
+            Some(op) if contracted => CallTarget::Runtime {
+                op,
+                receiver: None,
+                receiver_place: None,
+            },
+            _ => CallTarget::Name(name.to_string()),
+        };
         lowerer.emit(Instruction::Assign {
             target: result.clone(),
             value: Rvalue::Call {
-                callee: CallTarget::Name(name.to_string()),
+                callee,
                 args,
                 type_args: Default::default(),
             },
         });
+        if contracted {
+            lowerer.scoped_names.push(std::collections::HashMap::from([(
+                crate::sema::CONTRACT_RESULT_NAME.to_string(),
+                result.clone(),
+            )]));
+            lowerer.lower_contract_checks(function, crate::ast::ContractKind::Ensures);
+            lowerer.scoped_names.pop();
+        }
         lowerer.terminate(Terminator::Return(Operand::Place(result)));
     } else if let Some(class) = initializer {
         lowerer.initializer_self = true;
@@ -14489,11 +14516,16 @@ impl<'a> Lowerer<'a> {
                 .map(|(local, name)| Instruction::SourceName { local, name }),
         );
 
+        let contracted_host = crate::host_contracts::has_contract(&spec.name);
         let mut function = MirFunction {
             name: spec.name,
             module_name: self.module_name.to_string(),
             source_path: if self.module_name == self.program.module_name {
                 self.program.source_path.clone()
+            } else if contracted_host {
+                // A broken contract of a host function names the line of
+                // its contract file (ADR-0238).
+                crate::host_contracts::contract_path(self.module_name)
             } else if self.module_name == simd::SIMD_MODULE {
                 // A trap inside a lane method is not at a line of the
                 // program, so it names the standard library file.

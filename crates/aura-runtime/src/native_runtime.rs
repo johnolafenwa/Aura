@@ -24965,6 +24965,116 @@ pub extern "C-unwind" fn aura_direct_file_sync(file: *mut OpaqueValue) -> *mut O
     })
 }
 
+/// `file.seek`, `seek_relative` and `seek_from_end`: the shared body.
+fn direct_file_seek(
+    file: *mut OpaqueValue,
+    offset: *mut OpaqueValue,
+    method: &str,
+    target: fn(i64) -> io::Result<io::SeekFrom>,
+) -> *mut OpaqueValue {
+    let offset = expect_i64_value(&unsafe { value_ref(offset) }, method);
+    let moved = match unsafe { value_ref(file) } {
+        Value::File(file) => target(offset).and_then(|target| file.seek(target)),
+        other => runtime_error(format!(
+            "expected `fs.File`, found `{}`",
+            value_type_name(other)
+        )),
+    };
+    match moved {
+        Ok(position) => boxed_value(result_ok(Value::Int(IntegerValue::from_i64(
+            file_position_value(position),
+        )))),
+        Err(error) => boxed_value(result_err(io_error(error))),
+    }
+}
+
+/// A file position as an `int64`. A position past `int64::MAX` cannot be
+/// reached by a seek, which takes an `int64` offset.
+fn file_position_value(position: u64) -> i64 {
+    i64::try_from(position).unwrap_or(i64::MAX)
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_file_seek(
+    file: *mut OpaqueValue,
+    offset: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        direct_file_seek(file, offset, "seek(...)", |offset| {
+            u64::try_from(offset).map(io::SeekFrom::Start).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "file seek requires an offset of zero or more",
+                )
+            })
+        })
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_file_seek_relative(
+    file: *mut OpaqueValue,
+    offset: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        direct_file_seek(file, offset, "seek_relative(...)", |offset| {
+            Ok(io::SeekFrom::Current(offset))
+        })
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_file_seek_from_end(
+    file: *mut OpaqueValue,
+    offset: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        direct_file_seek(file, offset, "seek_from_end(...)", |offset| {
+            Ok(io::SeekFrom::End(offset))
+        })
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_file_tell(file: *mut OpaqueValue) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let position = match unsafe { value_ref(file) } {
+            Value::File(file) => file.tell(),
+            other => runtime_error(format!(
+                "expected `fs.File`, found `{}`",
+                value_type_name(other)
+            )),
+        };
+        match position {
+            Ok(position) => boxed_value(result_ok(Value::Int(IntegerValue::from_i64(
+                file_position_value(position),
+            )))),
+            Err(error) => boxed_value(result_err(io_error(error))),
+        }
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_file_truncate(
+    file: *mut OpaqueValue,
+    size: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let size = expect_i64_value(&unsafe { value_ref(size) }, "truncate(...)");
+        let truncated = match unsafe { value_ref(file) } {
+            Value::File(file) => file.truncate(size),
+            other => runtime_error(format!(
+                "expected `fs.File`, found `{}`",
+                value_type_name(other)
+            )),
+        };
+        match truncated {
+            Ok(()) => boxed_value(result_ok(Value::Unit)),
+            Err(error) => boxed_value(result_err(io_error(error))),
+        }
+    })
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_file_close(file: *mut OpaqueValue) -> *mut OpaqueValue {
     task_runtime_boundary(|| match unsafe { value_ref(file) } {

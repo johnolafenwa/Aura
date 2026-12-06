@@ -1,0 +1,5 @@
+error[AU2999]: `seek` expects `int64`, found `str`
+ --> crates/aura-compiler/tests/fixtures/check-fail/file_seek_text_offset.au:6:23
+  |
+6 |     _ = try file.seek("0")
+  |                       ^

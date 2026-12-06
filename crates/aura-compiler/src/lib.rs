@@ -5,6 +5,7 @@ pub mod c_library;
 pub use build_config::{current_build_config, with_build_config, BuildConfig};
 mod builtin_modules;
 mod builtin_sources;
+mod host_contracts;
 pub(crate) use aura_runtime::bytes_codec;
 pub mod call;
 pub use aura_core::diag;
@@ -469,6 +470,24 @@ pub fn lower_program_to_mir_with_proved_checks(
             Err(error) => Err(error),
         }
     })
+}
+
+/// The builtin modules whose Aura-source part `aura verify --std` proves.
+pub fn std_source_modules() -> Vec<&'static str> {
+    builtin_sources::source_module_names()
+}
+
+/// The Aura source of builtin module `name`, as `std/<name>.au` holds it.
+pub fn std_module_source(name: &str) -> Option<&'static str> {
+    builtin_sources::module_source(name)
+}
+
+/// Proves the Aura-source part of builtin module `name` against its own
+/// contracts (`aura verify --std`, ADR-0238). `None` when the module has no
+/// Aura-source part.
+pub fn verify_std_module(name: &str, options: &verify::Options) -> Option<Result<verify::Report>> {
+    let mut program = builtin_sources::checked_source_program(name)?;
+    Some(const_eval::evaluate(&mut program).and_then(|()| verify_program(&program, options)))
 }
 
 pub fn verify_program(program: &Program, options: &verify::Options) -> Result<verify::Report> {
