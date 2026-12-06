@@ -14603,27 +14603,45 @@ def main() -> int32:
 "#;
 
     let (temp, source_path) = write_temp_source("aura-run-sigkill-flush", source);
-    // The test is about flushing, so the verify step stays out of the
-    // 300 ms window.
     let mut child = Command::new(aura_bin())
         .arg("run")
-        .arg(NO_VERIFY)
         .arg(&source_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("failed to spawn aura run");
 
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The program prints once and then sleeps forever, so the line can only
+    // arrive if the print reached the pipe. Wait for it (a cold compile can
+    // take more than a second on a slow host), then kill the process: a
+    // buffered line would be lost at the kill.
+    let mut stdout = child.stdout.take().expect("aura run stdout is piped");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        let mut buffer = [0_u8; 256];
+        while let Ok(read) = stdout.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            seen.extend_from_slice(&buffer[..read]);
+            if seen.ends_with(b"before\n") || seen.ends_with(b"before\r\n") {
+                let _ = sender.send(());
+            }
+        }
+        seen
+    });
+    let flushed = receiver
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .is_ok();
     child.kill().expect("failed to kill hung aura run");
-    let output = child
-        .wait_with_output()
-        .expect("failed to collect killed aura run output");
+    let _ = child.wait();
+    let seen = reader.join().expect("stdout reader panicked");
     drop(temp);
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("before\n"),
+        flushed,
         "aura run should flush stdout as prints happen, stdout was:\n{}",
-        String::from_utf8_lossy(&output.stdout)
+        String::from_utf8_lossy(&seen)
     );
 }
 
