@@ -345,7 +345,7 @@ fn threads_call_one_library_at_once() {
     .unwrap();
     let library = dir.join(&shared_name("work"));
     assert_success(
-        &build_library(&source, &library, &[]),
+        &build_library(&source, &library, &["--no-verify"]),
         "building the library",
     );
     let main = dir.join("main.c");

@@ -4,6 +4,7 @@ mod freestanding_args;
 mod library_build;
 mod native_link_size;
 mod test_coverage;
+mod verify_gate;
 
 use std::fs;
 use std::io::Write;
@@ -31,6 +32,17 @@ struct Input {
     path: String,
     source: String,
     from_stdin: bool,
+}
+
+impl Input {
+    fn gate_entry(&self) -> verify_gate::Entry<'_> {
+        verify_gate::Entry {
+            path: &self.path,
+            source: &self.source,
+            from_stdin: self.from_stdin,
+            gate_self: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -154,11 +166,13 @@ fn main() {
                 None => (remaining.as_slice(), &[][..]),
             };
             let (diagnostic_format, input_args) = parse_diagnostic_format(input_args.to_vec());
+            let (no_verify, input_args) = verify_gate::take_no_verify(input_args);
             let input_args = apply_target_cpu(input_args);
             let (run_backend, input_args) = parse_run_backend(input_args);
             let input = read_input(&mut input_args.into_iter());
             let _package = (run_backend != RunBackend::Mir)
                 .then(|| build_options::package_scope(Path::new(&input.path), diagnostic_format));
+            verify_gate::verify_or_exit(&input.gate_entry(), diagnostic_format, no_verify);
             let mut json_native_fallback = None;
             if run_backend != RunBackend::Mir {
                 let mut native_progress = Vec::new();
@@ -295,6 +309,7 @@ fn main() {
                 return;
             }
             let (diagnostic_format, remaining) = parse_diagnostic_format(remaining);
+            let (no_verify, remaining) = verify_gate::take_no_verify(remaining);
             let (library, remaining) = library_build::take_library_args(remaining);
             let remove_proved_checks = remaining.iter().any(|arg| arg == "--remove-proved-checks");
             let remaining: Vec<String> = remaining
@@ -330,6 +345,13 @@ fn main() {
                 aura_compiler::hosted_target().map(|target| target.name()),
                 debug,
             );
+            let verified =
+                verify_gate::verify_or_exit(&input.gate_entry(), diagnostic_format, no_verify);
+            if diagnostic_format == DiagnosticFormat::Human {
+                if let Some(line) = verified.as_ref().and_then(verify_gate::summary) {
+                    eprintln!("{line}");
+                }
+            }
             // A debug build keeps every check.
             let result = if remove_proved_checks && !debug {
                 let options = aura_compiler::verify::Options {
@@ -1099,6 +1121,7 @@ fn handle_test_command(args: Vec<String>) {
     let mut filter = None;
     let mut format = TestReportFormat::Human;
     let mut verify = false;
+    let mut no_verify = false;
     let mut coverage_options = test_coverage::Options::default();
     let mut inputs = Vec::new();
     let mut args = args.into_iter();
@@ -1138,6 +1161,8 @@ fn handle_test_command(args: Vec<String>) {
             format = TestReportFormat::Json;
         } else if argument == "--verify" {
             verify = true;
+        } else if argument == verify_gate::NO_VERIFY {
+            no_verify = true;
         } else {
             match coverage_options.consume(&argument, &mut args) {
                 Ok(true) => {}
@@ -1207,6 +1232,38 @@ fn handle_test_command(args: Vec<String>) {
     if paths.is_empty() {
         eprintln!("no Aura test files found");
         process::exit(1);
+    }
+    // Each test program is verified at its package's level before any
+    // test runs (ADR-0224).
+    let gate_format = match format {
+        TestReportFormat::Human => DiagnosticFormat::Human,
+        TestReportFormat::Json => DiagnosticFormat::Json,
+    };
+    if no_verify {
+        verify_gate::verify_or_exit(
+            &verify_gate::Entry {
+                path: "tests",
+                source: "",
+                from_stdin: false,
+                gate_self: false,
+            },
+            gate_format,
+            true,
+        );
+    } else {
+        for path in &paths {
+            let path = path.display().to_string();
+            verify_gate::verify_or_exit(
+                &verify_gate::Entry {
+                    path: &path,
+                    source: "",
+                    from_stdin: false,
+                    gate_self: false,
+                },
+                gate_format,
+                false,
+            );
+        }
     }
 
     let mut records = Vec::new();

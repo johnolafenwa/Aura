@@ -1,0 +1,359 @@
+//! Verification inside `aura build`, `aura run` and `aura test`
+//! (ADR-0224) and the solver lookup it relies on (ADR-0225).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "aura-gate-{prefix}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn write(&self, relative: &str, text: &str) -> PathBuf {
+        let path = self.0.join(relative);
+        fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+        fs::write(&path, text).expect("write file");
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Ran {
+    stdout: String,
+    stderr: String,
+    code: Option<i32>,
+}
+
+/// Runs `aura` in `dir` with its own proof cache.
+fn aura(dir: &Path, args: &[&str]) -> Ran {
+    aura_with(dir, args, &[])
+}
+
+fn aura_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Ran {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_aura"));
+    command
+        .current_dir(dir)
+        .env("AURA_CACHE_DIR", dir.join(".aura-cache"))
+        .args(args);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let output = command.output().expect("run aura");
+    Ran {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code(),
+    }
+}
+
+/// CI installs a solver; a machine without one skips the tests that need
+/// its answers.
+fn have_solver() -> bool {
+    let found = std::env::var_os("AURA_SMT_SOLVER").is_some()
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| {
+                ["z3", "z3.exe", "cvc5", "cvc5.exe"]
+                    .iter()
+                    .any(|name| dir.join(name).is_file())
+            })
+        });
+    assert!(
+        found || std::env::var_os("CI").is_none(),
+        "CI must install an SMT solver"
+    );
+    found
+}
+
+const MANIFEST: &str = "[package]\nname = \"gate\"\nversion = \"0.1.0\"\nedition = \"2026\"\n";
+
+/// An `ensures` that breaks for `x = 1`.
+const BROKEN: &str = "def wrong(x: int64) -> int64:\n    requires x > 0\n    ensures result > 5\n    return x\n\ndef main():\n    print(wrong(6))\n";
+
+/// A proved contract, and an addition that may overflow but that nobody
+/// wrote a check for.
+const PROVED: &str = "def keep(x: int64) -> int64:\n    requires 0 <= x and x < 10\n    ensures result == x\n    return x\n\ndef grow(x: int64) -> int64:\n    return x + 1\n\ndef main():\n    print(keep(3) + grow(1))\n";
+
+#[test]
+fn a_broken_contract_stops_run_and_build_before_anything_runs() {
+    if !have_solver() {
+        return;
+    }
+    let temp = TempDir::new("broken");
+    temp.write("main.au", BROKEN);
+    let run = aura(&temp.0, &["run", "main.au"]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.stderr
+            .contains("error[AU5101]: cannot prove `ensures` clause `result > 5`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("counterexample: x = 1"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("function: `wrong` (failed)"),
+        "{}",
+        run.stderr
+    );
+
+    let build = aura(&temp.0, &["build", "-o", "out", "main.au"]);
+    assert_eq!(build.code, Some(1), "{}", build.stderr);
+    assert!(build.stderr.contains("AU5151"), "{}", build.stderr);
+    assert!(!temp.0.join("out").exists());
+
+    let json = aura(&temp.0, &["run", "--format", "json", "main.au"]);
+    assert_eq!(json.code, Some(1));
+    assert_eq!(json.stderr.lines().count(), 1, "{}", json.stderr);
+    let report: serde_json::Value = serde_json::from_str(&json.stderr).expect("one JSON document");
+    let codes: Vec<&str> = report["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(codes, ["AU5101", "AU5151"]);
+}
+
+#[test]
+fn no_verify_runs_the_program_and_says_so() {
+    let temp = TempDir::new("no-verify");
+    temp.write("main.au", BROKEN);
+    let run = aura(&temp.0, &["run", "--no-verify", "main.au"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stdout, "6\n");
+    assert!(
+        run.stderr
+            .starts_with("warning[AU5153]: verification skipped: `--no-verify` was given"),
+        "{}",
+        run.stderr
+    );
+    // Arguments after `--` belong to the program.
+    let args = aura(&temp.0, &["run", "main.au", "--", "--no-verify"]);
+    assert!(!args.stderr.contains("AU5153"), "{}", args.stderr);
+}
+
+#[test]
+fn contracts_build_passes_with_an_unproved_implicit_check_and_strict_stops() {
+    if !have_solver() {
+        return;
+    }
+    let temp = TempDir::new("levels");
+    temp.write("Aura.toml", MANIFEST);
+    temp.write("src/main.au", PROVED);
+    let build = aura(&temp.0, &["build", "-o", "out", "src/main.au"]);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    assert!(
+        build
+            .stderr
+            .contains("aura: proved 2 of 2 checks at level `contracts`"),
+        "{}",
+        build.stderr
+    );
+    let again = aura(&temp.0, &["build", "-o", "out", "src/main.au"]);
+    assert!(
+        again.stderr.contains("2 functions from the proof cache"),
+        "{}",
+        again.stderr
+    );
+
+    temp.write(
+        "Aura.toml",
+        &format!("{MANIFEST}\n[verify]\nlevel = \"strict\"\n"),
+    );
+    let strict = aura(&temp.0, &["run", "src/main.au"]);
+    assert_eq!(strict.code, Some(1), "{}", strict.stderr);
+    assert!(
+        strict.stderr.contains("at level `strict`"),
+        "{}",
+        strict.stderr
+    );
+    assert!(
+        strict.stderr.contains("`grow` (runtime-checked)"),
+        "{}",
+        strict.stderr
+    );
+
+    temp.write(
+        "Aura.toml",
+        &format!("{MANIFEST}\n[verify]\nlevel = \"off\"\n"),
+    );
+    temp.write("src/main.au", BROKEN);
+    let off = aura(&temp.0, &["run", "src/main.au"]);
+    assert_eq!(off.code, Some(0), "{}", off.stderr);
+    assert!(
+        off.stderr
+            .contains("warning[AU5153]: verification skipped: `[verify] level = \"off\"`"),
+        "{}",
+        off.stderr
+    );
+}
+
+#[test]
+fn a_bad_verify_section_is_au2151() {
+    let temp = TempDir::new("bad-level");
+    temp.write(
+        "Aura.toml",
+        &format!("{MANIFEST}\n[verify]\nlevel = \"loose\"\n"),
+    );
+    temp.write("src/main.au", "def main():\n    print(1)\n");
+    let run = aura(&temp.0, &["run", "src/main.au"]);
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stderr
+            .contains("error[AU2151]: invalid `[verify]` section"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn an_imported_module_of_the_package_is_verified() {
+    if !have_solver() {
+        return;
+    }
+    let temp = TempDir::new("imports");
+    temp.write("Aura.toml", MANIFEST);
+    temp.write(
+        "src/util.au",
+        "public def wrong(x: int64) -> int64:\n    ensures result > x\n    return x\n",
+    );
+    temp.write(
+        "src/main.au",
+        "import util\n\ndef main():\n    print(util.wrong(1))\n",
+    );
+    let run = aura(&temp.0, &["run", "src/main.au"]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("util.au"), "{}", run.stderr);
+    assert!(run.stderr.contains("AU5151"), "{}", run.stderr);
+}
+
+#[test]
+fn aura_test_verifies_imported_modules_but_not_the_tests_own_asserts() {
+    if !have_solver() {
+        return;
+    }
+    let temp = TempDir::new("tests");
+    temp.write("Aura.toml", MANIFEST);
+    temp.write("src/util.au", "public def double(x: int64) -> int64:\n    requires 0 <= x and x < 100\n    ensures result == x * 2\n    return x * 2\n");
+    // `two` has no `ensures`, so neither the call's `requires` nor the
+    // assert is proved; the assert is the test's own oracle.
+    temp.write("tests/util_test.au", "import util\n\ndef two() -> int64:\n    return 2\n\ndef test_double():\n    assert util.double(two()) == 4\n");
+    let passing = aura(&temp.0, &["test"]);
+    assert_eq!(
+        passing.code,
+        Some(0),
+        "{}{}",
+        passing.stdout,
+        passing.stderr
+    );
+    assert!(!passing.stderr.contains("AU5151"), "{}", passing.stderr);
+
+    temp.write("src/util.au", "public def double(x: int64) -> int64:\n    requires 0 <= x and x < 100\n    ensures result == x + x + 1\n    return x * 2\n");
+    let stopped = aura(&temp.0, &["test"]);
+    assert_eq!(
+        stopped.code,
+        Some(1),
+        "{}{}",
+        stopped.stdout,
+        stopped.stderr
+    );
+    assert!(stopped.stderr.contains("AU5151"), "{}", stopped.stderr);
+    // Without verification the broken `ensures` is caught by the run.
+    let skipped = aura(&temp.0, &["test", "--no-verify"]);
+    assert_eq!(
+        skipped.code,
+        Some(1),
+        "{}{}",
+        skipped.stdout,
+        skipped.stderr
+    );
+    assert!(skipped.stderr.contains("AU5153"), "{}", skipped.stderr);
+    assert!(skipped.stderr.contains("AU4009"), "{}", skipped.stderr);
+}
+
+#[test]
+fn without_a_solver_the_build_warns_once_and_goes_on() {
+    let temp = TempDir::new("no-solver");
+    temp.write("main.au", BROKEN);
+    let missing = temp.0.join("missing").join("z3");
+    let run = aura_with(
+        &temp.0,
+        &["run", "main.au"],
+        &[("AURA_SMT_SOLVER", missing.to_str().expect("utf-8 path"))],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stdout, "6\n");
+    assert_eq!(
+        run.stderr.matches("warning[AU5152]").count(),
+        1,
+        "{}",
+        run.stderr
+    );
+    // `aura verify` still needs a solver.
+    let verify = aura_with(
+        &temp.0,
+        &["verify", "main.au"],
+        &[("AURA_SMT_SOLVER", missing.to_str().expect("utf-8 path"))],
+    );
+    assert_eq!(verify.code, Some(1));
+    assert!(verify.stderr.contains("AU5103"), "{}", verify.stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_solver_folder_next_to_aura_comes_before_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new("bundled");
+    let bin = temp.0.join("bin");
+    let solver = bin.join("solver");
+    fs::create_dir_all(&solver).expect("solver folder");
+    let aura_copy = bin.join("aura");
+    if fs::hard_link(env!("CARGO_BIN_EXE_aura"), &aura_copy).is_err() {
+        fs::copy(env!("CARGO_BIN_EXE_aura"), &aura_copy).expect("copy aura");
+    }
+    // A stand-in Z3 that names itself and answers every query `unsat`.
+    let z3 = solver.join("z3");
+    fs::write(
+        &z3,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Z3 version 0.0.1-bundled'; exit 0; fi\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *check-sat*) echo unsat ;;\n    *echo*) echo \"$line\" | sed 's/.*echo \"\\(.*\\)\".*/\\1/' ;;\n  esac\ndone\n",
+    )
+    .expect("write stand-in solver");
+    fs::set_permissions(&z3, fs::Permissions::from_mode(0o755)).expect("chmod");
+    temp.write("main.au", PROVED);
+    let output = Command::new(&aura_copy)
+        .current_dir(&temp.0)
+        .env("AURA_CACHE_DIR", temp.0.join(".aura-cache"))
+        .env_remove("AURA_SMT_SOLVER")
+        .env("PATH", "/usr/bin:/bin")
+        .args(["verify", "main.au"])
+        .output()
+        .expect("run aura");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Z3 version 0.0.1-bundled"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

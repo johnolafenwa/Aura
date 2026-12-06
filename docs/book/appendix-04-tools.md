@@ -15,13 +15,18 @@ they divide the work:
 - `aura check file.au` parses and type-checks without running anything. It is
   the fastest way to find out whether a change compiles, and it prints `ok`
   when it does.
-- `aura run file.au` checks and then runs the program. Arguments after `--`
-  reach the program through `sys.args()`.
+- `aura run file.au` checks, proves the written contracts, and then runs
+  the program. Arguments after `--` reach the program through `sys.args()`.
 - `aura verify file.au` proves that the program's contracts, arithmetic,
   and indexes cannot fail, without running it. It has
   [its own section](#proving-with-aura-verify) below.
 - `aura build -o path file.au` produces a standalone native executable.
   Add `--debug` for a build a debugger can step through.
+- `aura run`, `aura build` and `aura test` prove the program's written
+  contracts and `assert`s first, and stop with `AU5151` when one is not
+  proved. `[verify] level` in `Aura.toml` sets how much must be proved, and
+  `--no-verify` skips the step for one command. The
+  [verification section](#proving-with-aura-verify) says more.
 - `aura new name` creates a project directory with `Aura.toml`,
   `src/main.au`, `tests/smoke.au`, and a `.gitignore`.
 - `aura version` prints the build channel and source commit, which is the
@@ -178,8 +183,9 @@ prints a diagnostic, with the inputs that break the check when the solver
 can name them. [Section 11.4](/book/ch11-04-contracts-and-proofs) teaches
 the method; this is the tool.
 
-It needs an SMT solver, a separate program that answers logic questions,
-and it looks for `z3` and then `cvc5` on your `PATH`. Install Z3 with
+It needs an SMT solver, a separate program that answers logic questions.
+It looks for `z3` and then `cvc5` in a `solver` folder next to the `aura`
+executable, where release archives put Z3, and then on your `PATH`. Install Z3 with
 `brew install z3`, `apt install z3`, or `pip install z3-solver`. Nothing is
 added to the compiler or to the programs you build.
 
@@ -266,6 +272,23 @@ gave up. `AU5103` means no solver could be started. `AU5104` means the check
 depends on something the verifier does not model, and names that step and
 its line. `AU5120` means a function's `requires` clauses can never hold
 together. `AU5122` means a function marked `@verified` has a check
+that is not proved, and `AU5150` marks a `todo` stub.
+
+`aura run`, `aura build` and `aura test` run the same verifier first. At
+the default level, `contracts`, they solve only the checks you wrote, and a
+function whose written check is not proved stops the command with
+`AU5151`. Set the level for a package in `Aura.toml`:
+
+```toml
+[verify]
+level = "strict"
+```
+
+`strict` asks for every check, the implicit ones included, and `off` turns
+the step off. `--no-verify` skips it for one command, which is how you run a
+program that is meant to trap. When no solver is installed, the built-in
+engine proves what it can, and the rest stay runtime checks with a warning,
+`AU5152`.
 that is not proved, and `AU5150` marks a `todo` stub. `AU5174` means an
 `example` clause contradicts the contract.
 

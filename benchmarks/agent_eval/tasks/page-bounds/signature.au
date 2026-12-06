@@ -1,3 +1,2 @@
 def page_bounds(total: int64, page: int64, page_size: int64) -> list[int64]:
-    assert false, "implement this function in solution.au"
-    return []
+    todo

@@ -7,6 +7,22 @@ in this file.
 
 ## Unreleased
 
+- `aura build`, `aura run` and `aura test` verify the program first, through
+  the proof cache. At the default level, `contracts`, a function whose
+  written contract or `assert` is not proved stops the command with
+  `AU5151`. A package picks `contracts`, `strict` (every check) or `off` with
+  `[verify] level` in `Aura.toml`. `--no-verify` skips the step for one
+  command and says so. `aura test` verifies the package modules the tests
+  import, not the test files' own asserts. See
+  [Verification in Every Build](docs/manual/verification.md#verification-in-every-build)
+  and ADR-0224.
+- The verifier looks for Z3 or cvc5 in a `solver` folder next to the `aura`
+  executable before `PATH` (ADR-0225). When a build finds no solver, the
+  built-in proof engine answers alone, the rest stay runtime checks, and the
+  build prints `AU5152`.
+- New diagnostics: `AU2151` (invalid `[verify]` section), `AU5151`
+  (verification stopped the build), `AU5152` (no solver), `AU5153`
+  (verification skipped) and `AU5154` (program not verified).
 - Standard library functions carry contracts that `aura verify` uses at
   each call: `random.secure_int` and `secure_bytes`, `numbers` signs,
   comparisons, `pow` and `factorial`, collection lengths, integer `simd`

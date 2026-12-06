@@ -780,6 +780,21 @@ fn build_and_run_default_source(
     (build, run)
 }
 
+/// Skips verification: a test of what a program does when it runs, such as
+/// a trap a contract would rule out, runs it as written (ADR-0224).
+const NO_VERIFY: &str = "--no-verify";
+
+/// `output` without the warning `--no-verify` prints first.
+fn without_skip_warning(mut output: std::process::Output) -> std::process::Output {
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    if let Some(rest) =
+        text.strip_prefix("warning[AU5153]: verification skipped: `--no-verify` was given\n")
+    {
+        output.stderr = rest.as_bytes().to_vec();
+    }
+    output
+}
+
 fn assert_run_and_direct_source_stdout(prefix: &str, source: &str, expected_stdout: &str) {
     assert_run_and_direct_program_stdout(prefix, source, &[], expected_stdout);
 }
@@ -798,8 +813,9 @@ fn assert_run_and_direct_program_stdout(
             .expect("failed to create module directory");
         fs::write(&module_path, module_source).expect("failed to write module source");
     }
+    // Backend parity, not verification: the program runs as written.
     let run = Command::new(aura_bin())
-        .arg("run")
+        .args(["run", NO_VERIFY])
         .arg(&source_path)
         .output()
         .expect("failed to run aura run");
@@ -812,7 +828,7 @@ fn assert_run_and_direct_program_stdout(
 
     let output_path = temp.path().join("out");
     let build = Command::new(aura_bin())
-        .arg("build")
+        .args(["build", NO_VERIFY])
         .arg("--backend")
         .arg("direct")
         .arg("-o")
@@ -2162,7 +2178,7 @@ fn assert_mir_and_direct_source_stdout_with_timeout_and_workers(
 
     let mut mir = Command::new(aura_bin());
     mir.env("AURA_WORKERS", worker_count.to_string())
-        .args(["run", "--backend", "mir"])
+        .args(["run", NO_VERIFY, "--backend", "mir"])
         .arg(&source_path);
     let mir = command_output_with_timeout(mir, timeout, "forced-MIR fixture");
     assert!(
@@ -2174,7 +2190,7 @@ fn assert_mir_and_direct_source_stdout_with_timeout_and_workers(
 
     let output_path = temp.path().join("out");
     let build = Command::new(aura_bin())
-        .args(["build", "--backend", "direct", "-o"])
+        .args(["build", NO_VERIFY, "--backend", "direct", "-o"])
         .arg(&output_path)
         .arg(&source_path)
         .output()
@@ -2266,7 +2282,7 @@ fn run_aura_source_with_timeout_and_workers(
 ) -> (TempDir, PathBuf, std::process::Child) {
     let (temp, source_path) = write_temp_source(prefix, source);
     let mut command = Command::new(aura_bin());
-    command.arg("run").arg(&source_path);
+    command.args(["run", NO_VERIFY]).arg(&source_path);
     if let Some(worker_count) = worker_count {
         command.env("AURA_WORKERS", worker_count.to_string());
     }
@@ -2299,7 +2315,7 @@ fn build_direct_source_with_timeout_and_workers(
     let (temp, source_path) = write_temp_source(prefix, source);
     let output_path = temp.path().join("out");
     let build = Command::new(aura_bin())
-        .arg("build")
+        .args(["build", NO_VERIFY])
         .arg("--backend")
         .arg("direct")
         .arg("-o")
@@ -6211,7 +6227,7 @@ fn assertion_introspection_json_matches_mir_and_direct_backends() {
         let mut command = Command::new(aura_bin());
         command
             .env("AURA_CACHE_DIR", cache.path())
-            .args(["run", "--format", "json"]);
+            .args(["run", NO_VERIFY, "--format", "json"]);
         if let Some(backend) = backend {
             command.args(["--backend", backend]);
         }
@@ -12614,7 +12630,7 @@ fn csv_streams_records_on_both_backends() {
         ),
     ] {
         let interpreted = Command::new(aura_bin())
-            .args(["run", "--backend", "mir"])
+            .args(["run", NO_VERIFY, "--backend", "mir"])
             .arg(&source)
             .current_dir(fixtures_dir)
             .output()
@@ -12630,7 +12646,7 @@ fn csv_streams_records_on_both_backends() {
 
         let binary = fixtures_dir.join(source.file_stem().expect("source has a stem"));
         let build = Command::new(aura_bin())
-            .args(["build", "--backend", "direct", "-o"])
+            .args(["build", NO_VERIFY, "--backend", "direct", "-o"])
             .arg(&binary)
             .arg(&source)
             .output()
@@ -14595,16 +14611,37 @@ def main() -> int32:
         .spawn()
         .expect("failed to spawn aura run");
 
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The program prints once and then sleeps forever, so the line can only
+    // arrive if the print reached the pipe. Wait for it (a cold compile can
+    // take more than a second on a slow host), then kill the process: a
+    // buffered line would be lost at the kill.
+    let mut stdout = child.stdout.take().expect("aura run stdout is piped");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        let mut buffer = [0_u8; 256];
+        while let Ok(read) = stdout.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            seen.extend_from_slice(&buffer[..read]);
+            if seen.ends_with(b"before\n") || seen.ends_with(b"before\r\n") {
+                let _ = sender.send(());
+            }
+        }
+        seen
+    });
+    let flushed = receiver
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .is_ok();
     child.kill().expect("failed to kill hung aura run");
-    let output = child
-        .wait_with_output()
-        .expect("failed to collect killed aura run output");
+    let _ = child.wait();
+    let seen = reader.join().expect("stdout reader panicked");
     drop(temp);
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("before\n"),
+        flushed,
         "aura run should flush stdout as prints happen, stdout was:\n{}",
-        String::from_utf8_lossy(&output.stdout)
+        String::from_utf8_lossy(&seen)
     );
 }
 
@@ -15322,11 +15359,13 @@ fn check_and_direct_backend_reject_range_iteration_capability_modifiers() {
 
 fn run_and_direct_failure_outputs(prefix: &str, source: &str) -> [std::process::Output; 2] {
     let (temp, source_path) = write_temp_source(prefix, source);
-    let run = Command::new(aura_bin())
-        .arg("run")
-        .arg(&source_path)
-        .output()
-        .expect("failed to run assertion source");
+    let run = without_skip_warning(
+        Command::new(aura_bin())
+            .args(["run", NO_VERIFY])
+            .arg(&source_path)
+            .output()
+            .expect("failed to run assertion source"),
+    );
     assert!(
         !run.status.success(),
         "aura run should fail for assertion source"
@@ -15334,7 +15373,7 @@ fn run_and_direct_failure_outputs(prefix: &str, source: &str) -> [std::process::
 
     let output_path = temp.path().join("out");
     let build = Command::new(aura_bin())
-        .args(["build", "--backend", "direct", "-o"])
+        .args(["build", NO_VERIFY, "--backend", "direct", "-o"])
         .arg(&output_path)
         .arg(&source_path)
         .output()

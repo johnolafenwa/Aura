@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-05
 
+## Verification in every build (in progress)
+
+- Target: phase 2 core of the proof-driven plan. `aura build`, `run` and
+  `test` verify first; `[verify] level`; `--no-verify`; bundled solver
+  lookup; engine-only fallback. Gates 0.19.
+- Done: ADR-0224, ADR-0225, gate, levels, docs, repository sweep.
+  [Work note](2026-12-05-verification-in-every-build.md)
+- Remaining: CI on the PR.
 ## Library contracts (C2)
 
 - Target: library calls get contracts the verifier assumes and the runtime

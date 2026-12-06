@@ -83,6 +83,7 @@ def main():
             print("usage: graph_paths <nodes>")
 
 
+@trusted("benchmark result checks run at run time; the verifier does not prove them")
 def run(n: int64):
     mut rng = Rng(state=23)
     mut edges: list[Edge] = []

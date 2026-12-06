@@ -10,6 +10,21 @@ const RUNTIME_ARCHIVE: &str = if cfg!(windows) {
     "libaura_runtime.a"
 };
 
+/// The fixtures test what programs do when they run, including traps a
+/// contract would rule out, so they run without verification (ADR-0224).
+const NO_VERIFY: &str = "--no-verify";
+
+/// `output` without the warning `--no-verify` prints first.
+fn without_skip_warning(mut output: std::process::Output) -> std::process::Output {
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    if let Some(rest) =
+        text.strip_prefix("warning[AU5153]: verification skipped: `--no-verify` was given\n")
+    {
+        output.stderr = rest.as_bytes().to_vec();
+    }
+    output
+}
+
 fn aura_bin() -> &'static str {
     env!("CARGO_BIN_EXE_aura")
 }
@@ -244,7 +259,7 @@ fn eprint_writes_to_stderr_on_both_backends() {
         let output = Command::new(aura_bin())
             .current_dir(&root)
             .env("AURA_CACHE_DIR", &cache.path)
-            .args(["run", "--backend", backend, fixture])
+            .args(["run", NO_VERIFY, "--backend", backend, fixture])
             .output()
             .unwrap_or_else(|error| panic!("forced {backend} command should start: {error}"));
         assert!(output.status.success(), "{backend} run failed");
@@ -267,7 +282,7 @@ fn a_failing_child_cancels_its_siblings_on_both_backends() {
         let output = Command::new(aura_bin())
             .current_dir(&root)
             .env("AURA_CACHE_DIR", &cache.path)
-            .args(["run", "--backend", backend, fixture])
+            .args(["run", NO_VERIFY, "--backend", backend, fixture])
             .output()
             .unwrap_or_else(|error| panic!("forced {backend} command should start: {error}"));
         assert!(!output.status.success(), "{backend} run should fail");
@@ -301,6 +316,7 @@ fn forced_mir_and_direct_backends_match_every_runtime_fixture() {
         let mut mir = Command::new(&aura);
         mir.current_dir(&root)
             .arg("run")
+            .arg(NO_VERIFY)
             .arg("--backend")
             .arg("mir")
             .arg(relative);
@@ -325,7 +341,7 @@ fn forced_mir_and_direct_backends_match_every_runtime_fixture() {
         build
             .current_dir(&root)
             .env("CARGO", temp.path.join("missing-cargo"))
-            .args(["build", "--backend", "direct", "-o"])
+            .args(["build", NO_VERIFY, "--backend", "direct", "-o"])
             .arg(&output_path)
             .arg(relative);
         let build = command_output_with_timeout(build, Duration::from_secs(30));
@@ -360,10 +376,11 @@ fn forced_mir_and_direct_backends_match_every_runtime_fixture() {
         let mut mir = Command::new(&aura);
         mir.current_dir(&root)
             .arg("run")
+            .arg(NO_VERIFY)
             .arg("--backend")
             .arg("mir")
             .arg(relative);
-        let mir = command_output_with_timeout(mir, Duration::from_secs(10));
+        let mir = without_skip_warning(command_output_with_timeout(mir, Duration::from_secs(10)));
         assert!(
             !mir.status.success(),
             "forced MIR run unexpectedly succeeded for {}",
@@ -394,7 +411,7 @@ fn forced_mir_and_direct_backends_match_every_runtime_fixture() {
         build
             .current_dir(&root)
             .env("CARGO", temp.path.join("missing-cargo"))
-            .args(["build", "--backend", "direct", "-o"])
+            .args(["build", NO_VERIFY, "--backend", "direct", "-o"])
             .arg(&output_path)
             .arg(relative);
         let build = command_output_with_timeout(build, Duration::from_secs(30));

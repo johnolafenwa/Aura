@@ -3,7 +3,8 @@
 //! The verifier writes SMT-LIB 2 text to Z3 or cvc5 on standard input and
 //! reads one answer per query. Nothing is linked into the compiler. The
 //! solver is `AURA_SMT_SOLVER` when it is set, else `z3`, else `cvc5`, found
-//! on `PATH`.
+//! first in the `solver` folder next to the `aura` executable, where release
+//! archives put the pinned Z3, then on `PATH` (ADR-0225).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -34,8 +35,7 @@ impl SolverCommand {
     /// its file name decides whether it is driven as Z3 or as cvc5.
     pub fn find(explicit: Option<&str>) -> Result<Self, String> {
         let from_env = std::env::var(SOLVER_ENV).ok();
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        Self::find_in(explicit, from_env.as_deref(), &path)
+        Self::find_in(explicit, from_env.as_deref(), &search_path())
     }
 
     /// `find` with `AURA_SMT_SOLVER` and `PATH` given.
@@ -65,8 +65,7 @@ impl SolverCommand {
     /// The second solver of a cross-check: `explicit` when given, else the
     /// other one of Z3 and cvc5, found on `PATH`.
     pub fn second(&self, explicit: Option<&str>) -> Result<Self, String> {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        self.second_in(explicit, &path)
+        self.second_in(explicit, &search_path())
     }
 
     /// `second` with `PATH` given.
@@ -100,6 +99,38 @@ impl SolverCommand {
             .and_then(|text| text.lines().next().map(str::trim).map(str::to_string))
             .unwrap_or_else(|| "unknown version".to_string())
     }
+}
+
+/// The folder next to the `aura` executable that release archives ship the
+/// pinned solver in.
+pub const BUNDLED_SOLVER_DIR: &str = "solver";
+
+/// The directories searched for a solver by name: the bundled solver
+/// folder next to the running executable (and next to the file a link to
+/// it points at), then `PATH`.
+fn search_path() -> std::ffi::OsString {
+    let exe = std::env::current_exe().ok();
+    let resolved = exe.as_ref().and_then(|exe| exe.canonicalize().ok());
+    with_bundled(
+        [exe.as_deref(), resolved.as_deref()],
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )
+}
+
+/// `path` with the bundled solver folder beside each of `executables`
+/// that has one put first.
+pub fn with_bundled(executables: [Option<&Path>; 2], path: &std::ffi::OsStr) -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for exe in executables.into_iter().flatten() {
+        let Some(dir) = exe.parent().map(|dir| dir.join(BUNDLED_SOLVER_DIR)) else {
+            continue;
+        };
+        if dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs.extend(std::env::split_paths(path));
+    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
 }
 
 fn kind_of(program: &Path) -> Option<SolverKind> {
