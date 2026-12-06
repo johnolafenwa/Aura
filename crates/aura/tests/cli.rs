@@ -14603,8 +14603,11 @@ def main() -> int32:
 "#;
 
     let (temp, source_path) = write_temp_source("aura-run-sigkill-flush", source);
+    // The test is about flushing, so the verify step stays out of the
+    // 300 ms window.
     let mut child = Command::new(aura_bin())
         .arg("run")
+        .arg(NO_VERIFY)
         .arg(&source_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
