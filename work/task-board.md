@@ -2,6 +2,16 @@
 
 Last updated: 2026-12-05
 
+## Library contracts (C2)
+
+- Target: library calls get contracts the verifier assumes and the runtime
+  checks; contracts for the pure-Aura std modules.
+- Done: ADR-0238, ADR-0239, checkpoint 74, `aura verify --std`, the
+  [Library Contracts](../docs/manual/library-contracts.md) page.
+  [Work note](2026-12-05-library-contracts.md)
+- Follow-up: wave 2 contracts for host modules (Codex, Gemini); clauses that
+  call non-spec methods.
+
 ## Spec quality: lints, examples, `aura spec` (in review)
 
 - Target: phase 4 of the proof-driven plan, minus mutation testing

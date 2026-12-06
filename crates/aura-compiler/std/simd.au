@@ -95,6 +95,7 @@ public copy class F64x2:
 
     public def to_list(self) -> list[float64]:
         """The lanes as a list, `l0` first."""
+        ensures len(result) == 2
         return [self.l0, self.l1]
 
 
@@ -191,6 +192,7 @@ public copy class F64x4:
 
     public def to_list(self) -> list[float64]:
         """The lanes as a list, `l0` first."""
+        ensures len(result) == 4
         return [self.l0, self.l1, self.l2, self.l3]
 
 
@@ -287,6 +289,7 @@ public copy class F32x4:
 
     public def to_list(self) -> list[float32]:
         """The lanes as a list, `l0` first."""
+        ensures len(result) == 4
         return [self.l0, self.l1, self.l2, self.l3]
 
 
@@ -395,6 +398,7 @@ public copy class F32x8:
 
     public def to_list(self) -> list[float32]:
         """The lanes as a list, `l0` first."""
+        ensures len(result) == 8
         return [self.l0, self.l1, self.l2, self.l3, self.l4, self.l5, self.l6, self.l7]
 
 
@@ -458,16 +462,21 @@ public copy class I64x2:
     public def min(self, other: I64x2) -> I64x2:
         """In each lane, `self` where it is less than `other`, else
         `other`."""
+        ensures result.l0 <= self.l0 and result.l0 <= other.l0
+        ensures result.l1 <= self.l1 and result.l1 <= other.l1
         return I64x2(l0=(self.l0 if self.l0 < other.l0 else other.l0), l1=(self.l1 if self.l1 < other.l1 else other.l1))
 
     public def max(self, other: I64x2) -> I64x2:
         """In each lane, `self` where it is greater than `other`, else
         `other`."""
+        ensures result.l0 >= self.l0 and result.l0 >= other.l0
+        ensures result.l1 >= self.l1 and result.l1 >= other.l1
         return I64x2(l0=(self.l0 if self.l0 > other.l0 else other.l0), l1=(self.l1 if self.l1 > other.l1 else other.l1))
 
     public def abs(self) -> I64x2:
         """The absolute value of each lane. The least
         `int64` has none and reports overflow."""
+        ensures result.l0 >= 0 and result.l1 >= 0
         return I64x2(l0=abs(self.l0), l1=abs(self.l1))
 
     public def sum(self) -> int64:
@@ -478,6 +487,7 @@ public copy class I64x2:
 
     public def to_list(self) -> list[int64]:
         """The lanes as a list, `l0` first."""
+        ensures len(result) == 2
         return [self.l0, self.l1]
 
 
@@ -542,16 +552,28 @@ public copy class I64x4:
     public def min(self, other: I64x4) -> I64x4:
         """In each lane, `self` where it is less than `other`, else
         `other`."""
+        ensures result.l0 <= self.l0 and result.l0 <= other.l0
+        ensures result.l1 <= self.l1 and result.l1 <= other.l1
+        ensures result.l2 <= self.l2 and result.l2 <= other.l2
+        ensures result.l3 <= self.l3 and result.l3 <= other.l3
         return I64x4(l0=(self.l0 if self.l0 < other.l0 else other.l0), l1=(self.l1 if self.l1 < other.l1 else other.l1), l2=(self.l2 if self.l2 < other.l2 else other.l2), l3=(self.l3 if self.l3 < other.l3 else other.l3))
 
     public def max(self, other: I64x4) -> I64x4:
         """In each lane, `self` where it is greater than `other`, else
         `other`."""
+        ensures result.l0 >= self.l0 and result.l0 >= other.l0
+        ensures result.l1 >= self.l1 and result.l1 >= other.l1
+        ensures result.l2 >= self.l2 and result.l2 >= other.l2
+        ensures result.l3 >= self.l3 and result.l3 >= other.l3
         return I64x4(l0=(self.l0 if self.l0 > other.l0 else other.l0), l1=(self.l1 if self.l1 > other.l1 else other.l1), l2=(self.l2 if self.l2 > other.l2 else other.l2), l3=(self.l3 if self.l3 > other.l3 else other.l3))
 
     public def abs(self) -> I64x4:
         """The absolute value of each lane. The least
         `int64` has none and reports overflow."""
+        ensures result.l0 >= 0
+        ensures result.l1 >= 0
+        ensures result.l2 >= 0
+        ensures result.l3 >= 0
         return I64x4(l0=abs(self.l0), l1=abs(self.l1), l2=abs(self.l2), l3=abs(self.l3))
 
     public def sum(self) -> int64:
@@ -562,6 +584,7 @@ public copy class I64x4:
 
     public def to_list(self) -> list[int64]:
         """The lanes as a list, `l0` first."""
+        ensures len(result) == 4
         return [self.l0, self.l1, self.l2, self.l3]
 
 

@@ -1,3 +1,5 @@
-error[AU4003]: `random.secure_bytes(n)` requires a non-negative byte count, found `-1`
- --> crates/aura-compiler/tests/fixtures/run-fail/random_negative_secure_bytes.au
-  = note: Aura call chain (innermost first): main at 3:1
+error[AU4009]: `requires` clause failed: `n >= 0`
+ --> <std>/contracts/random.au:17:14
+  = note: left = -1
+  = note: right = 0
+  = note: Aura call chain (innermost first): random::secure_bytes at 16:1 -> main at 3:1

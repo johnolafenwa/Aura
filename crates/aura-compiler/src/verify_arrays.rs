@@ -129,8 +129,7 @@ impl Exec<'_> {
             )),
             None => {
                 let span = self.span;
-                self.oblige(
-                    ObligationKind::Requires,
+                self.oblige_library(
                     span,
                     "the element count of an Array shape fits `int64`",
                     pc,
@@ -193,7 +192,7 @@ impl Exec<'_> {
     /// Proves `goal`, a check an Array member makes before it runs.
     fn oblige_array(&mut self, pc: &str, message: &str, goal: Goal) {
         let span = self.span;
-        self.oblige(ObligationKind::Requires, span, message, pc, goal);
+        self.oblige_library(span, message, pc, goal);
     }
 
     /// The row-major position of the coordinates `terms` in an Array of

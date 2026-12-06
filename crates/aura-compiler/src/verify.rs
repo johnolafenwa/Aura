@@ -243,6 +243,10 @@ pub struct ObligationReport {
     /// message of the check, and its place among the function's checks of
     /// that kind and message do: lines moving above it do not change it.
     pub id: String,
+    /// A `requires` of a standard library function at a call from outside
+    /// its module. Unproved, it is a run-time check of the library, not a
+    /// broken contract of the caller (ADR-0238).
+    pub library: bool,
 }
 
 /// What most likely closes a check that is not proved (ADR-0222). It is a
@@ -1612,6 +1616,11 @@ fn verified_function(program: &Program, cx: &VerifyContext<'_>, function: &MirFu
     if function.name.contains("::__default_") || generator_frame_function(function) {
         return false;
     }
+    // A host function's forwarding body has nothing to prove: its contract
+    // is trusted, and checked where the runtime returns (ADR-0238).
+    if is_host_forwarder(cx, function) {
+        return false;
+    }
     // A class's invariant check runs where the invariant must hold, and
     // each of its callers proves it there.
     if spec::base_name(&function.name)
@@ -1620,6 +1629,15 @@ fn verified_function(program: &Program, cx: &VerifyContext<'_>, function: &MirFu
         return false;
     }
     !cx.decl(&function.name).is_some_and(|decl| decl.spec)
+}
+
+/// Whether `function` is the body lowering gives a function the runtime
+/// provides, which only forwards its arguments to the runtime.
+pub(crate) fn is_host_forwarder(cx: &VerifyContext<'_>, function: &MirFunction) -> bool {
+    crate::builtin_modules::is_builtin_root_module(&function.module_name)
+        && cx
+            .decl(&function.name)
+            .is_some_and(|decl| decl.body.is_empty())
 }
 
 /// Default-argument thunks in the entry module and imported `lemma def`
@@ -1907,6 +1925,7 @@ pub fn verify_module(
                     status: Status::Unsupported(reason),
                     fix: Fix::NotModeled,
                     id: String::new(),
+                    library: false,
                 },
             );
             continue;
@@ -2047,6 +2066,7 @@ pub fn verify_module(
                             status,
                             fix,
                             id: String::new(),
+                            library: obligation.kind.is_written() && !obligation.is_written(),
                         },
                     );
                 }
@@ -3092,6 +3112,10 @@ mod tests_soundness;
 #[cfg(test)]
 #[path = "verify_constructs_tests.rs"]
 mod tests_constructs;
+
+#[cfg(test)]
+#[path = "verify_library_tests.rs"]
+mod tests_library;
 
 /// The builtin enum a checked list read returns: `Found(element)` or
 /// `Missing`.

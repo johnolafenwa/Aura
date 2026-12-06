@@ -32,7 +32,7 @@ const SQLITE_SOURCE: &str = include_str!("../std/sqlite.au");
 const ZIP_SOURCE: &str = include_str!("../std/zip.au");
 const TAR_SOURCE: &str = include_str!("../std/tar.au");
 
-fn module_source(name: &str) -> Option<&'static str> {
+pub(crate) fn module_source(name: &str) -> Option<&'static str> {
     match name {
         "mem" => crate::freestanding_check_target().map(crate::hardware::source),
         "json" => Some(JSON_SOURCE),
@@ -99,7 +99,6 @@ pub(crate) fn swap_checked_sources(cache: &mut BTreeMap<String, ModuleNamespace>
 
 /// The exports of the Aura-source part of builtin module `name`.
 fn source_part(name: &str) -> Option<ModuleNamespace> {
-    let source = module_source(name)?;
     // The mem source varies by architecture. The target triple cannot collide
     // with a builtin module name and is shared by both x86-64 profiles.
     let key = if name == "mem" {
@@ -110,6 +109,63 @@ fn source_part(name: &str) -> Option<ModuleNamespace> {
     if let Some(namespace) = CHECKED.with(|checked| checked.borrow().get(key).cloned()) {
         return Some(namespace);
     }
+    let program = checked_source_program(name)?;
+    let mut namespace = crate::exported_namespace(&[name.to_string()], &program);
+    for class in namespace
+        .classes
+        .values_mut()
+        .chain(namespace.all_classes.values_mut())
+    {
+        if class.module_name == name {
+            class.is_builtin_source = true;
+        }
+    }
+    CHECKED.with(|checked| {
+        checked
+            .borrow_mut()
+            .insert(key.to_string(), namespace.clone())
+    });
+    Some(namespace)
+}
+
+/// The names of the builtin modules with an Aura-source part.
+pub(crate) fn source_module_names() -> Vec<&'static str> {
+    SOURCE_MODULES
+        .iter()
+        .copied()
+        .filter(|name| module_source(name).is_some())
+        .collect()
+}
+
+const SOURCE_MODULES: [&str; 22] = [
+    "collections",
+    "control",
+    "csv",
+    "http",
+    "image",
+    "iter",
+    "json",
+    "numbers",
+    "prelude",
+    "regex",
+    "simd",
+    "sync",
+    "tensor",
+    "time",
+    "toml",
+    "xml",
+    "tz",
+    "fs",
+    "sqlite",
+    "zip",
+    "tar",
+    "mem",
+];
+
+/// The Aura-source part of builtin module `name`, checked as the module
+/// itself, as `aura verify --std` proves it.
+pub(crate) fn checked_source_program(name: &str) -> Option<crate::sema::Program> {
+    let source = module_source(name)?;
     let module = crate::parse_source(source)
         .unwrap_or_else(|error| panic!("builtin `{name}` source should parse: {error:?}"));
     let imported_bindings = crate::builtin_imports_with(&module, false)
@@ -136,6 +192,16 @@ fn source_part(name: &str) -> Option<ModuleNamespace> {
             }
         }
     }
+    // The host functions the source calls have their contracts (ADR-0238).
+    for namespace in module_registry.values_mut() {
+        crate::host_contracts::attach(namespace);
+    }
+    let mut imported_bindings = imported_bindings;
+    for binding in imported_bindings.values_mut() {
+        if let crate::sema::ImportedBinding::Module(namespace) = binding {
+            crate::host_contracts::attach(namespace);
+        }
+    }
     let program = crate::sema::check_with_context(
         module,
         ModuleContext {
@@ -146,22 +212,7 @@ fn source_part(name: &str) -> Option<ModuleNamespace> {
         },
     )
     .unwrap_or_else(|error| panic!("builtin `{name}` source should check: {error:?}"));
-    let mut namespace = crate::exported_namespace(&[name.to_string()], &program);
-    for class in namespace
-        .classes
-        .values_mut()
-        .chain(namespace.all_classes.values_mut())
-    {
-        if class.module_name == name {
-            class.is_builtin_source = true;
-        }
-    }
-    CHECKED.with(|checked| {
-        checked
-            .borrow_mut()
-            .insert(key.to_string(), namespace.clone())
-    });
-    Some(namespace)
+    Some(program)
 }
 
 /// The namespace `import` binds for builtin module `path`: the host part,
@@ -173,6 +224,7 @@ pub(crate) fn importable_builtin_namespace(path: &[String]) -> Option<ModuleName
             merge_with(&mut namespace, part, true);
         }
     }
+    crate::host_contracts::attach(&mut namespace);
     Some(namespace)
 }
 
@@ -186,6 +238,7 @@ pub(crate) fn internal_builtin_namespace(path: &[String]) -> Option<ModuleNamesp
             merge_with(&mut namespace, part, false);
         }
     }
+    crate::host_contracts::attach(&mut namespace);
     Some(namespace)
 }
 
@@ -267,6 +320,9 @@ pub(crate) fn builtin_registry(parts: &BTreeSet<String>) -> BTreeMap<String, Mod
         if let (Some(namespace), Some(part)) = (registry.get_mut("time"), source_part("time")) {
             merge(namespace, part);
         }
+    }
+    for namespace in registry.values_mut() {
+        crate::host_contracts::attach(namespace);
     }
     registry
 }

@@ -950,8 +950,10 @@ These inputs are validated before the worker runs:
 **Random numbers.** The random module returns plain values, not a
 `random.Error` enum.
 
-- `AU4003` reports an empty or reversed `next_int`/`secure_int` interval and a
-  negative `secure_bytes` count.
+- `AU4003` reports an empty or reversed `next_int` interval.
+- `AU4009` reports an empty or reversed `secure_int` interval and a negative
+  `secure_bytes` count, since those break the functions'
+  [library contracts](/manual/library-contracts).
 - `AU4005` reports a `secure_bytes` count above the fixed per-request ceiling
   of `2147483647`, before any allocation or entropy request. It also reports a
   secure operating-system entropy failure and an allocation failure.
