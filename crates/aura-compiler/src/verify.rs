@@ -51,6 +51,8 @@ pub mod smt;
 mod spec;
 #[path = "verify_text.rs"]
 mod text;
+#[path = "verify_totals.rs"]
+mod totals;
 #[path = "verify_workflow.rs"]
 mod workflow;
 pub use workflow::{
@@ -2026,6 +2028,7 @@ pub fn verify_module(
                     &exec,
                     trace,
                     options.engine,
+                    false,
                 )
                 .map_err(|message| Diagnostic::coded("AU5103", message))?;
                 report.engine_proved += solved.engine_proved;
@@ -2187,9 +2190,13 @@ pub fn verify_module(
         let lint_ms = options.timeout_ms.min(LINT_TIMEOUT_MS);
         let start = || smt::Solver::start(command, lint_ms);
         let mut lint_solver: Option<smt::Solver> = None;
-        let mut ask = |exec: &exec::Exec<'_>| -> std::result::Result<Vec<Status>, Diagnostic> {
+        // `until_open` stops at the first check that is not proved, for a
+        // lint that needs every check proved.
+        let mut ask = |exec: &exec::Exec<'_>,
+                       until_open: bool|
+         -> std::result::Result<Vec<Status>, Diagnostic> {
             let key = cache_key(&version, options, exec);
-            let key = format!("lint-{key}");
+            let key = format!("lint-{key}{}", if until_open { "-open" } else { "" });
             if let Some(statuses) = proof_cache
                 .as_ref()
                 .and_then(|cache| cache.read(&key, exec.obligations.len()))
@@ -2197,7 +2204,7 @@ pub fn verify_module(
                 return Ok(statuses);
             }
             let lane = Lane::new(&mut lint_solver, &start);
-            let solved = solve(lane, None, None, None, exec, trace, options.engine)
+            let solved = solve(lane, None, None, None, exec, trace, options.engine, until_open)
                 .map_err(|message| Diagnostic::coded("AU5103", message))?;
             if let Some(cache) = &proof_cache {
                 if !solved.statuses.contains(&Status::Unknown) {
@@ -2223,7 +2230,7 @@ pub fn verify_module(
                 let mut exec = exec::Exec::new(&cx, function);
                 let asked = exec.erased_body_ensures(decl);
                 if !asked.is_empty() {
-                    let statuses = ask(&exec)?;
+                    let statuses = ask(&exec, false)?;
                     report
                         .lints
                         .extend(lints::vacuous_lints(public, &asked, &statuses));
@@ -2247,7 +2254,7 @@ pub fn verify_module(
                 if exec.unsupported.is_some() {
                     continue;
                 }
-                let statuses = ask(&exec)?;
+                let statuses = ask(&exec, true)?;
                 report.lints.extend(lints::unused_requires_lint(
                     public, clause, &exec, &statuses,
                 ));
@@ -2870,6 +2877,7 @@ fn solve(
     exec: &exec::Exec<'_>,
     trace: bool,
     engine_mode: EngineMode,
+    until_open: bool,
 ) -> std::result::Result<Solved, String> {
     // The built-in engine reads the same declarations and facts, and
     // answers each check first.
@@ -2925,7 +2933,21 @@ fn solve(
     // What says what a made-up result is goes only to the checks that read
     // the result.
     let described = exec.described_by();
+    let mut open = false;
     for (number, obligation) in exec.obligations.iter().enumerate() {
+        // Once a check is not proved, a caller that needs all of them
+        // proved learns nothing from the rest.
+        if until_open {
+            open = open
+                || number.checked_sub(1).is_some_and(|last| {
+                    exec.obligations[last].kind != ObligationKind::Satisfiable
+                        && statuses[last] != Status::Proved
+                });
+            if open {
+                statuses.push(Status::Unknown);
+                continue;
+            }
+        }
         // Facts are asserted in the order the walk assumed them, so each
         // check sees only what holds before it.
         if obligation.facts > asserted {

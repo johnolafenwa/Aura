@@ -19,7 +19,7 @@ use crate::runtime_ops::{ListOp, RuntimeOp};
 use crate::sema::Type;
 
 /// The fewest and the most times something happens on a path.
-type Count = (u64, u64);
+pub(super) type Count = (u64, u64);
 
 fn widen(slot: &mut Option<Count>, (low, high): Count) -> bool {
     let merged = match *slot {
@@ -132,7 +132,7 @@ fn leaf_range(store: &Store, low: String, high: String) -> Option<(String, Strin
 }
 
 /// Whether the MIR text `text` names the local `root` or a place in it.
-fn names(text: &str, root: &str) -> bool {
+pub(super) fn names(text: &str, root: &str) -> bool {
     text.contains(&format!("\"{root}\"")) || text.contains(&format!("\"{root}."))
 }
 
@@ -197,7 +197,7 @@ pub(super) struct Pass {
 }
 
 /// The first S-expression of `text`: an atom, or a parenthesized term.
-fn first_term(text: &str) -> Option<&str> {
+pub(super) fn first_term(text: &str) -> Option<&str> {
     let text = text.trim_start();
     if !text.starts_with('(') {
         let end = text
@@ -268,7 +268,7 @@ impl Exec<'_> {
     /// pass (noted in `made`, for its facts). `None` when it reads a
     /// constant another write of the loop stands for: then it is not a
     /// function of the pass.
-    fn pass_term(
+    pub(super) fn pass_term(
         &self,
         term: &str,
         pass: &Pass,
@@ -329,7 +329,7 @@ impl Exec<'_> {
     /// `made`, and states for every pass what the facts of the pass said
     /// of those constants. A constant the encoding made up makes its
     /// function made up too.
-    fn pass_facts(&mut self, pass: &Pass, made: &mut BTreeMap<String, String>) {
+    pub(super) fn pass_facts(&mut self, pass: &Pass, made: &mut BTreeMap<String, String>) {
         let mut stated: BTreeSet<String> = BTreeSet::new();
         let mut facts = Vec::new();
         // A fact can name another constant of the pass, so this repeats
@@ -713,12 +713,17 @@ impl Exec<'_> {
         let Goal::Holds(goal) = &obligation.goal else {
             return found;
         };
-        if self.lazy.range(..obligation.facts).next().is_none() {
+        if self.lazy.range(..obligation.facts).next().is_none() && obligation.late.is_empty() {
             return found;
         }
-        let facts: Vec<Vec<&str>> = self.facts[..obligation.facts]
+        // The facts known at the check, then the lazy facts a loop stated
+        // after its pass ran that hold at the check too (see `late`).
+        let order: Vec<usize> = (0..obligation.facts)
+            .chain(obligation.late.iter().copied())
+            .collect();
+        let facts: Vec<Vec<&str>> = order
             .iter()
-            .map(|fact| symbols(fact))
+            .map(|index| symbols(&self.facts[*index]))
             .collect();
         let guard = obligation.guard.as_deref().unwrap_or("");
         let mut reached: BTreeSet<&str> = symbols(goal)
@@ -729,17 +734,18 @@ impl Exec<'_> {
         let mut used = vec![false; facts.len()];
         loop {
             let mut changed = false;
-            for (index, names) in facts.iter().enumerate() {
-                if used[index] {
+            for (position, names) in facts.iter().enumerate() {
+                if used[position] {
                     continue;
                 }
+                let index = order[position];
                 let lazy = self.lazy.get(&index);
                 let wanted = match lazy {
                     Some(made) => made.iter().any(|name| reached.contains(name.as_str())),
                     None => names.iter().any(|name| reached.contains(name)),
                 };
                 if wanted {
-                    used[index] = true;
+                    used[position] = true;
                     changed = true;
                     reached.extend(names.iter().copied());
                     if lazy.is_some() {
@@ -1050,12 +1056,15 @@ impl Exec<'_> {
                 self.grown_list(body, header, root, (&start, &now), entry, havoc);
             }
             self.reduction(body, header, writes, (counter, &start, &now), entry, havoc);
+            for root in writes {
+                self.watch_total(body, header, root, (&start, &now), entry, havoc);
+            }
         }
     }
 
     /// Whether something other than an instruction that names the local
     /// `root` may write it: a closure that captures it, or a view of it.
-    fn shared(&self, root: &str) -> bool {
+    pub(super) fn shared(&self, root: &str) -> bool {
         self.captured.contains(root)
             || loan_roots(&self.function.blocks)
                 .values()
@@ -1066,7 +1075,7 @@ impl Exec<'_> {
     /// counts in each block: on the way to each block of the loop, and on
     /// the way back to the header. Nothing for the way back when a path
     /// can count without end, inside a loop of its own.
-    fn per_pass(
+    pub(super) fn per_pass(
         &self,
         body: &BTreeSet<usize>,
         header: usize,

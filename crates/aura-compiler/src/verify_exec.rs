@@ -464,6 +464,10 @@ pub(super) struct Obligation {
     /// run-time check, as an index check does, so it does not make the
     /// caller failed.
     pub(super) library: bool,
+    /// Lazy facts stated after the check was reached that hold at it: what
+    /// a loop's earlier passes did, stated once the pass the check is in
+    /// has run (see `totals`).
+    pub(super) late: Vec<usize>,
 }
 
 impl Obligation {
@@ -636,6 +640,9 @@ pub(super) struct Exec<'a> {
     /// Lists that loops being run grow one element a pass, with what each
     /// pass appended: see `grown_elements`.
     pub(super) growing: Vec<super::collections::Growing>,
+    /// Integer locals that loops being run add to once a pass, with what
+    /// each pass added: see `totals`.
+    pub(super) totals: Vec<super::totals::Total>,
     /// For the unused-requires lint: the clause and condition spans of a
     /// `requires` the run leaves out, neither assumed on entry nor taken
     /// from its run-time check.
@@ -707,6 +714,7 @@ impl<'a> Exec<'a> {
             closures: Default::default(),
             shapes: Default::default(),
             growing: Vec::new(),
+            totals: Vec::new(),
             skipped_requires: None,
         }
     }
@@ -1059,6 +1067,7 @@ impl<'a> Exec<'a> {
             guard: None,
             branches: self.branches.len(),
             library: self.library_call && kind == ObligationKind::Requires,
+            late: Vec::new(),
         });
         if self.trap_site {
             self.copy_as_site(self.position);
@@ -2273,6 +2282,7 @@ impl<'a> Exec<'a> {
         // Constants named before the loop keep their values through it.
         let mark = self.counter;
         let watched = self.growing.len();
+        let watched_totals = self.totals.len();
         let checked = !lp.check_fails.is_empty();
         if checked {
             self.loop_checks(cfg, lp, state.clone());
@@ -2354,6 +2364,17 @@ impl<'a> Exec<'a> {
                 counter: growing.counter().to_string(),
             };
             self.grown_elements(growing, pass);
+        }
+        let totals: Vec<_> = self.totals.drain(watched_totals..).collect();
+        for total in totals {
+            let pass = super::collections::Pass {
+                mark,
+                havoc: havoc_end,
+                facts: facts_start,
+                start: total.start().to_string(),
+                counter: total.counter().to_string(),
+            };
+            self.total_facts(total, pass);
         }
         if checked && !backs.is_empty() {
             let back = self.merge(backs);
@@ -3253,6 +3274,11 @@ impl<'a> Exec<'a> {
             Instruction::Assign { target, value } => {
                 let hint = self.place_type(target).as_ref().and_then(IntTy::of);
                 let value = self.rvalue(state, Some(target), value, hint);
+                if self.totals.iter().any(|total| total.root() == target) {
+                    let old = self.read_place(state, target);
+                    let pc = state.pc.clone();
+                    self.note_total(target, &old, &value, &pc);
+                }
                 if let Some(alias) = self.place_contract(target) {
                     let field = target.rsplit('.').next().unwrap_or(target);
                     self.fit_callable(
@@ -3631,6 +3657,7 @@ impl<'a> Exec<'a> {
             guard: None,
             branches: self.branches.len(),
             library: false,
+            late: Vec::new(),
         });
     }
 
@@ -3673,6 +3700,7 @@ impl<'a> Exec<'a> {
                 guard: None,
                 branches: self.branches.len(),
                 library: false,
+                late: Vec::new(),
             });
         }
         result
@@ -7499,7 +7527,7 @@ fn is_constant(
     }
 }
 
-fn collect_instruction_writes(
+pub(super) fn collect_instruction_writes(
     instruction: &Instruction,
     loan_roots: &BTreeMap<String, BTreeSet<String>>,
     root_assigns: bool,
