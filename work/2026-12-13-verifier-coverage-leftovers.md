@@ -31,14 +31,23 @@ contracts. Numbers: ADR 0235 to 0237, checkpoint 73, AU5180 to AU5184.
 - Generator `ensures` (ADR-0236): each `yield` checks the clause on the
   item; a caller that steps the generator a call made assumes it for each
   `Step.Item`. The unused-requires lint skips generator wrappers.
-- Lint runs stop at the first open check (`solve(..., until_open)`), so the
-  totals' quantified facts do not slow `aura verify` down.
+- Lint runs stop at the first open check (`solve(..., until_open)`).
+- Total facts are kept apart (`Exec::second_try`): a check is asked with
+  them first for 500 ms, then without; three failed tries end them for the
+  function. `lazy_reached` and `unmodeled_cause` use symbol indexes instead
+  of rescanning every fact. Before this, the bank_ledger benchmark took
+  195 s to verify (main: 1 s); now about 3 s.
 - ADR-0235, ADR-0236; manual pages `verification.md` and `contracts.md`;
   book chapter 10.4.
 
 ## Verification
 
-- `cargo test -p aura-compiler --lib`: see the PR.
+- `cargo test -p aura-compiler --lib`: all pass except
+  `package_io_helpers_cover_local_error_paths`, which fails only when the
+  cloud runs as root.
+- Sweep of the 114 examples, fixtures and benchmarks that use `sum`,
+  `yield` or `Result` contracts against main: no new failed contract
+  checks; total `aura verify` time 359 s on main, 387 s here.
 - New tests in `verify_leftovers_tests.rs`, each with a refused unsound
   case: unbounded sums fail their overflow check, an overwritten dict value
   is not the old one, a wrong `match` ensures fails, a local function that

@@ -20,16 +20,23 @@ pass the verifier introduces a function `partial(k)`: the total after `k`
 passes, with `partial(start)` the value before the loop and the value
 after the loop `partial(count)`. For the first 16 passes it states the
 recurrence `partial(k + 1) = partial(k) + step(k)` exactly, so a short
-list proves an exact sum. For any number of passes it states bounds: for
-each integer literal `c` the path facts mention, up to 8, if every pass
-adds at least `c` (or at most `c`) then the total is at least (or at most)
-`before + c * count`, and the least and most step of any pass bound it the
-same way. The facts are lazy, so programs that do not read a total pay no
-solver time. `sum` lowers to such a loop and gets the same facts. A loop
-with no bound on the number of passes still proves nothing about
-overflow, so `sum` over an unbounded list fails its overflow check with a
-counterexample. `sum` of a literal list, whose counter has no bound the
-executor tracks, stays not modeled.
+list proves an exact sum. For any number of passes it states bounds: the
+least and the most any pass adds, each the value of some pass, bound the
+total by a product with the count. For each integer literal `c` the path
+facts mention, up to 8, the same bound is also stated with `c` in place of
+the product, over the least and most step, so no fact repeats the step
+term. `sum` lowers to such a loop and gets the same facts. The facts give
+bounds only, so a check of a total that a compiler-written loop keeps, as
+for `sum`, stays not modeled (`AU5104`) when they do not prove it. A loop
+the program writes keeps the failures it had, since its total was never
+tagged as not modeled. `sum` of a literal list, whose counter has no
+bound the executor tracks, stays not modeled.
+
+The facts are quantified, which can keep the solver from writing down a
+counterexample. A check that reaches them is first asked with them under
+a 500 ms limit, then without them as before. A function stops making such
+tries after three that do not prove their check. The facts are lazy, so
+programs that do not read a total pay no solver time.
 
 **Dict values.** A dict whose values are objects or lists keeps them in a
 list store indexed by the key's index: the key itself for an integer key,
