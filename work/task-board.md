@@ -2,6 +2,13 @@
 
 Last updated: 2026-12-05
 
+## Proved Check Differential Tests
+
+- Compare native check removal with checked native and MIR runs.
+- The driver, boundary cases and CI workflows are in review.
+  See the [work note](2026-12-13-proved-check-diff.md) for test results.
+- Follow up on the three weekly platforms and any named discrepancies.
+
 ## Verification in every build (in progress)
 
 - Target: phase 2 core of the proof-driven plan. `aura build`, `run` and

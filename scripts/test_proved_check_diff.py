@@ -1,0 +1,150 @@
+import importlib.util
+import json
+from io import StringIO
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location(
+    "diff", Path(__file__).with_name("proved-check-diff.py"))
+diff = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(diff)
+
+
+def result(out=b"ok\n", status=0, err=b""):
+    return subprocess.CompletedProcess([], status, out, err)
+
+
+def verified(proved=2, status="runtime-checked"):
+    return result(json.dumps({"schema_version": 2, "proved": proved,
+                              "function_statuses": [{"status": status}],
+                              "extra": 42}).encode(), 1)
+
+
+class DifferentialTests(unittest.TestCase):
+    def test_compare_every_observable(self):
+        sample = diff.observe(result(b"hi\r\n", 1, b"error[AU4004]: zero divisor"))
+        self.assertEqual(sample, {"stdout": b"hi\n", "exit": 1, "trap": "AU4004"})
+        for field, change in [("stdout", b"bye"), ("exit", 0), ("trap", "AU4009")]:
+            with self.subTest(field=field):
+                delta = diff.compare(sample, dict(sample, **{field: change}))
+                self.assertEqual(list(delta), [field])
+                self.assertIn(str(change), delta[field])
+
+    def test_stdout_difference_is_bounded_and_located(self):
+        shared = b"x" * 4096
+        delta = diff.compare({"stdout": shared + b"a"}, {"stdout": shared + b"b"})
+        self.assertIn("4096", delta["stdout"])
+        self.assertLess(len(str(delta)), 256)
+
+    def test_verified_fixture_runs_both_builds_and_mir(self):
+        with patch.object(diff, "run", side_effect=[
+                verified(status="future"), result(), result(err=b"aura: 1 checks proved and removed"),
+                result(), result(b"diff"), result()]) as run:
+            row = diff.check("aura", "fixture", Path("ok.au"))
+        calls = [args.args for args in run.call_args_list]
+        self.assertEqual(calls[0][1:4], ("verify", "--format", "json"))
+        self.assertNotIn("--remove-proved-checks", calls[1])
+        self.assertIn("--remove-proved-checks", calls[2])
+        self.assertNotEqual(calls[3], calls[4])
+        self.assertEqual(calls[5][1:4], ("run", "--backend", "mir"))
+        self.assertEqual(row["removed"], 1)
+        self.assertEqual(list(row["diff"]), ["removed"])
+        self.assertEqual(row["status"], "failed")
+
+    def test_mir_trap_is_compared(self):
+        trap = result(b"ok\n", 1, b"error[AU4009]: postcondition")
+        with patch.object(diff, "run", side_effect=[
+                verified(), result(), result(), result(), result(), trap]):
+            row = diff.check("aura", "example", Path("example.au"))
+        self.assertEqual(set(row["diff"]["mir"]), {"exit", "trap"})
+
+    def test_report_gaps_are_explicit(self):
+        for report in (verified(0), verified(status="failed")):
+            with patch.object(diff, "run", return_value=report) as run:
+                self.assertEqual(diff.check("aura", "fixture", Path("f.au"))["status"], "skipped")
+                run.assert_called_once()
+                self.assertEqual(diff.check("aura", "generated", Path("g.au"))["status"], "failed")
+
+    def test_build_and_solver_failures_are_not_skips(self):
+        for responses in ([result(b"garbage", 2)], [verified(), result(b"", 1, b"no linker")]):
+            with patch.object(diff, "run", side_effect=responses):
+                row = diff.check("aura", "fixture", Path("f.au"))
+            self.assertEqual(row["status"], "failed")
+            self.assertIn("error", row)
+
+    def test_corpus_includes_fixtures_and_examples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = list(diff.corpus(Path(tmp), False))
+            for kind, root, glob in [("fixture", diff.FIXTURES, "*.au"),
+                                      ("example", diff.ROOT / "examples", "**/*.au")]:
+                self.assertEqual({p for k, p in files if k == kind}, set(root.glob(glob)))
+            self.assertTrue(any(k == "generated" for k, _ in files))
+
+    def test_non_entry_example_is_reported_as_a_module(self):
+        no_entry = result(b"", 1, b"requires a `main` function or top-level script")
+        with patch.object(diff, "run", side_effect=[verified(0), no_entry]):
+            row = diff.check("aura", "example", Path("math.au"))
+        self.assertEqual(row["status"], "skipped")
+        self.assertEqual(row["reason"], "support module")
+
+    def test_offline_example_environment(self):
+        with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "example",
+                                       "RAYLIB_DEMO_SHOT": "screen.png"}), \
+                patch.object(subprocess, "run") as command:
+            diff.run("aura", "run")
+        env = command.call_args.kwargs["env"]
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+        self.assertNotIn("RAYLIB_DEMO_SHOT", env)
+        self.assertEqual(env["RAYLIB_DEMO_FRAMES"], "2")
+
+    def test_expected_traps_are_observed_even_when_all_agree(self):
+        with patch.object(diff, "run", side_effect=[
+                verified(), result(), result(), result(), result(), result()]):
+            row = diff.check("aura", "generated", Path("trap_zero.au"))
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("AU4004", row["error"])
+
+    def test_intended_trap_is_valid(self):
+        trap = result(b"", 1, b"error[AU4002]: overflow")
+        with patch.object(diff, "run", side_effect=[
+                verified(), result(), result(), trap, trap, trap]):
+            row = diff.check("aura", "generated", Path("trap_overflow.au"))
+        self.assertEqual(row["status"], "passed")
+
+    def test_fixed_sample_is_present_and_includes_generated_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = list(diff.corpus(Path(tmp), True))
+            self.assertTrue(all(path.is_file() for _, path in files))
+            self.assertEqual({kind for kind, _ in files}, {"fixture", "example", "generated"})
+
+    def test_reject_wrong_schema_and_solver_diagnostics(self):
+        for payload in (b'{"schema_version": 1}', b'{"schema_version": 2, "error":"solver"}'):
+            with patch.object(diff, "run", return_value=result(payload, 1)):
+                row = diff.check("aura", "fixture", Path("example.au"))
+            self.assertEqual(row["status"], "failed")
+
+    def test_timeout_has_a_stage(self):
+        with patch.object(diff, "run", side_effect=[
+                verified(), result(), subprocess.TimeoutExpired("build", 10)]):
+            row = diff.check("aura", "fixture", Path("example.au"))
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("build removed", row["error"])
+
+    def test_sample_does_not_silently_shrink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            binary = directory / "aura"
+            binary.touch()
+            report = directory / "report.jsonl"
+            args = ["driver", "--sample", "--aura", str(binary), "--report", str(report)]
+            with patch("sys.argv", args), patch.object(diff, "corpus", return_value=[
+                    ("example", Path("a.au")), ("fixture", Path("b.au"))]), \
+                    patch.object(diff, "check", side_effect=[
+                        {"program": "a", "status": "passed", "removed": 2},
+                        {"program": "b", "status": "skipped", "reason": "no proved checks"}]), \
+                    patch("sys.stdout", StringIO()), patch("sys.stderr", StringIO()):
+                self.assertEqual(diff.main(), 1)
+            self.assertEqual(len(report.read_text().splitlines()), 2)

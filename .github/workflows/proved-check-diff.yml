@@ -1,0 +1,74 @@
+name: Proved check differential tests
+
+on:
+  pull_request:
+  schedule:
+    - cron: '21 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proved-check-diff-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-15","windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 15 || 330 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: 1.95.0
+      - name: Install system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libzstd-dev libxml2-dev libsqlite3-dev
+      - name: Add POSIX commands for fixtures
+        if: runner.os == 'Windows'
+        run: echo 'C:\Program Files\Git\usr\bin' >> "$GITHUB_PATH"
+      - name: Cache LLVM
+        if: runner.os != 'macOS'
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/aura/llvm/22.1.2
+          key: llvm-22.1.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-llvm.sh') }}
+      - run: bash scripts/install-llvm.sh
+      - run: bash scripts/install-z3.sh
+      - name: Install raylib and a virtual display
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        run: |
+          bash scripts/install-raylib.sh
+          echo 'AURA_DIFF_RAYLIB=1' >> "$GITHUB_ENV"
+      - run: cargo build --locked -p aura
+      - name: Stage the runtime once for both builds of each program
+        run: |
+          args="$(cargo rustc --locked -q -p aura-runtime --lib -- --print native-static-libs 2>&1 >/dev/null)"
+          LINK_ARGS_DIR=target/lib/aura NATIVE_STATIC_LIBS="$args" python3 scripts/write-native-link-args.py
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp target/debug/aura_runtime.lib target/lib/aura/
+            home="$(cygpath -u "${CARGO_HOME:-$HOME/.cargo}")"
+            cp "$home"/registry/src/*/windows_x86_64_msvc-*/lib/windows.*.lib target/lib/aura/
+          else
+            cp target/debug/libaura_runtime.a target/lib/aura/
+          fi
+      - run: python3 -m unittest scripts/test_proved_check*.py
+      - name: Compare checked and optimized binaries with MIR
+        run: python3 scripts/proved-check-diff.py ${{ github.event_name == 'pull_request' && '--sample' || '' }}
+      - name: Save comparison report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proved-check-diff-${{ matrix.os }}
+          path: proved-check-diff.jsonl

@@ -1,0 +1,32 @@
+# Differential Tests For Proved Checks
+
+Compare one verified source in three runs. Keep the native checks in one
+build and pass `--remove-proved-checks` in the other. Run the same file on
+MIR. A change to standard output, exit status or trap code fails the gate.
+
+Pull requests exercise a fixed sample. The weekly run records the full
+corpus and any exclusions on each platform. Keep every confirmed discrepancy
+under a named regression until the compiler agrees on all three runs.
+
+## Corpus And Comparison
+
+Use the same top-level `run-pass/*.au` entries as the fixture runner.
+Keep a fixture when its schema 2 report counts a proof and no function
+has failed. A runtime-checked operation can coexist with a removed one.
+Examples also run with zero proved checks. List non-entry modules and
+freestanding targets separately. The Linux weekly job installs raylib and
+a virtual display. Other hosts skip the raylib package without
+`AURA_DIFF_RAYLIB=1`. Windows skips the Unix socket and system SQLite
+binding examples.
+
+Run generated signed and unsigned arithmetic at widths 8, 16, 32, 64, 128
+and the hosted word size. Include the two extrema and their neighbors.
+The overflow and division traps must agree on all paths and retain their
+expected codes. Each invocation starts in a temporary directory and reads
+the repository's Cargo manifest there. Disable live model credentials and
+limit graphical demos to two frames.
+
+Keep each comparison as one line of JSON, flushed immediately for a
+partial artifact on timeout. Compare bytes after normalizing CRLF. Print
+the first different offset and up to 32 bytes on either side. No new
+compiler API is needed.

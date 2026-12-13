@@ -1161,3 +1161,26 @@ At run time, the program checks both clauses around the foreign call and keeps
 those checks under `--remove-proved-checks`. A wrong `ensures` still misleads
 static proofs that rely on it, so keep such a contract to what the C function
 guarantees.
+
+## Comparing Check Removal
+
+Run a fixed sample from the repository root to compare check removal
+with a checked build and the MIR interpreter. Install LLVM and Z3 as
+described in `CONTRIBUTING.md` first.
+
+```bash
+cargo build --locked -p aura -p aura-runtime
+python3 scripts/proved-check-diff.py --sample
+```
+
+Omit `--sample` to scan the run-pass fixtures and examples. Both runs
+include generated programs that exercise integer boundaries. Use
+`--aura PATH` to select another compiler and `--report PATH` to change
+the output file from `proved-check-diff.jsonl`.
+
+Each line contains one JSON object. A difference names the program and the
+run that differs from the checked native build. The comparison uses
+standard output with CRLF converted to LF, exit status and runtime trap
+code. The report lists skipped files separately. A fixture needs at least
+one proved check. A failed function stops the default build, so its file
+cannot enter the comparison.

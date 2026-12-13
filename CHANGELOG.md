@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- Compare two native builds with the MIR interpreter using
+  `python3 scripts/proved-check-diff.py --sample`. The report records
+  changes to standard output, exit status and runtime trap codes.
+
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with
