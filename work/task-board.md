@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-05
 
+## Archive path validation (in review)
+
+- Zip and tar resolve destinations and link targets during extraction.
+  The defaults and resource limits stay unchanged.
+- All 13 focused archive tests passed on Linux. Full checks and platform
+  jobs remain. The existing `serde_json` lockfile entry blocks the audit.
+  [Work note](2026-12-13-archive-path-validation.md)
+
 ## Verification in every build (in progress)
 
 - Target: phase 2 core of the proof-driven plan. `aura build`, `run` and

@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- Fixed path validation in `zip` and `tar` extraction. With links enabled,
+  the extractor resolves in-folder links created during the same call and
+  checks tar hard link sources against the target directory.
+
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with
