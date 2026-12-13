@@ -660,6 +660,7 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `fs.mmap_read` | `mmap_read(path: str) -> Result[fs.Mmap, io.Error]` | Opens a read-only memory-mapped file handle. |
 | `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Opens a read-write memory-mapped file handle. |
 | `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Watches a path for filesystem events. |
+| `fs.watch` with a queue limit | `watch(path: str, recursive: bool = false, capacity: int64 = 65536) -> Result[fs.Watcher, io.Error]` | Sets the queue capacity. [Rescan on `Overflow`](/manual/filesystem#file-watching). |
 
 ## Control-Plane Modules
 

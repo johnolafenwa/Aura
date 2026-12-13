@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-05
 
+## Watcher Overflow (in review)
+
+- `fs.watch` accepts a queue capacity and reports lost events before
+  retained changes. Both read methods let consumers rescan and continue.
+- Focused queue tests and decoder proofs pass. Crate and platform checks
+  remain. The baseline RustSec audit flags `serde_json`.
+  [Work note](2026-12-13-watcher-overflow.md)
+
 ## Verification in every build (in progress)
 
 - Target: phase 2 core of the proof-driven plan. `aura build`, `run` and

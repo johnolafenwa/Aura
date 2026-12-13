@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- `fs.watch` accepts a positive `capacity` that defaults to 65,536 events.
+  Handle `fs.WatchEventKind.Overflow` in exhaustive matches. Rescan the
+  watched directory on overflow. `event.dropped` counts lost queue entries.
+
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with
