@@ -46,6 +46,12 @@ shape checks of `Array` and `tensor` members count the same way.
 | `simd` | `min` and `max` of `I64x2`, `I64x4` | each lane is at most, or at least, both inputs' lanes |
 | `simd` | `abs` of `I64x2`, `I64x4` | every lane is at least 0 |
 | `simd` | `to_list` of every lane type | `len(result)` is the lane count |
+| `fs` | `Permissions.from_readonly`, `Permissions.from_mode` | The first preserves the flag and sets no mode. The second preserves the mode. |
+| `sqlite` | `Row.len`, `Row.column_index` | The length is nonnegative. A present index is in bounds for the column names. |
+| `zip` | `EntryReader.read_all`, `Reader.read_entry`, `Reader.read_entry_string` | An open reader requires `max_bytes >= 0`. |
+| `tar` | `Entry.read_all`, `Entry.read_string` | An open entry requires `max_bytes >= 0`. |
+| `image` | `Image.new`, `Image.filled` | The result has the requested dimensions of at least 1, 1 to 4 channels and `width * height * channels` samples. |
+| `tz` | `TimeZone.offset_seconds`, `TimeZone.offset_minutes` | Seconds from -93599 to 93599, whole minutes from -1560 to 1559, inclusive. |
 | prelude | `Ord` methods of the numbers and `str` | `ensures result == (self < rhs)`, and the same for `<=`, `>`, `>=` |
 | prelude | `From` between integer types | `ensures result == value as T` |
 

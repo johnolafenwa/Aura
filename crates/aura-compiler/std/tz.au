@@ -113,10 +113,12 @@ public copy class TimeZone:
 
     public def offset_minutes(self, instant: DateTime) -> int64:
         """Whole minutes east of UTC at `instant`, rounded down."""
+        ensures -1560 <= result and result <= 1559
         return self.offset_seconds(instant) // 60
 
     public def offset_seconds(self, instant: DateTime) -> int64:
         """Exact seconds east of UTC at `instant`."""
+        ensures -93599 <= result and result <= 93599
         (offset_seconds, is_dst, abbr) = tz.__aura_offset_info(
             self.number, instant.unix(), instant.nanosecond()
         )

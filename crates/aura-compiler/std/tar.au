@@ -85,6 +85,7 @@ public class Entry:
 
     public def read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]:
         """Reads all remaining bytes of this entry up to `max_bytes`."""
+        requires self.handle == 0 or max_bytes >= 0
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, bytes, limit, message) = tar.__aura_entry_read_all(self.handle, max_bytes)
@@ -94,6 +95,7 @@ public class Entry:
 
     public def read_string(mut self, max_bytes: int64 = 67108864) -> Result[str, Error]:
         """Reads all remaining bytes of this entry as strict UTF-8 text."""
+        requires self.handle == 0 or max_bytes >= 0
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, text, limit, message) = tar.__aura_entry_read_string(self.handle, max_bytes)

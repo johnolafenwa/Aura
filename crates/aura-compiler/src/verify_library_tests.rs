@@ -318,38 +318,71 @@ def offset(zone: tz.TimeZone, instant: DateTime) -> int64:
     }
 }
 
+// Bind the internal host namespace as the library's Aura source does.
+// Public imports hide these functions.
+fn data_host_program(module: &str, source: &str) -> crate::sema::Program {
+    let parsed = crate::parse_source(source).unwrap();
+    let mut namespace = crate::builtin_modules::builtin_module_namespace(&[module.to_string()])
+        .expect("host namespace");
+    crate::host_contracts::attach(&mut namespace);
+    let mut registry = crate::builtin_modules::builtin_registry_for_imports(false);
+    registry.insert(module.to_string(), namespace.clone());
+    crate::sema::check_with_context(
+        parsed,
+        crate::sema::ModuleContext {
+            module_name: "<main>".to_string(),
+            imported_bindings: std::collections::BTreeMap::from([(
+                module.to_string(),
+                crate::sema::ImportedBinding::Module(namespace),
+            )]),
+            module_registry: registry,
+            is_entry_module: true,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn archive_host_contracts_bound_the_status_for_library_callers() {
+    if !solver_available() {
+        return;
+    }
+    for module in ["zip", "tar"] {
+        let source = format!(
+            r#"
+import {module}
+
+def status(handle: int64) -> int64:
+    ensures 0 <= result and result <= 9
+    return {module}.__aura_entry_read_all(handle, 64)[0]
+"#
+        );
+        let program = data_host_program(module, &source);
+        let report = crate::verify_program(&program, &Options::default()).unwrap();
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|obligation| obligation.kind == ObligationKind::Ensures
+                    && obligation.status == Status::Proved),
+            "{module}: {:#?}",
+            report.obligations
+        );
+    }
+}
+
 #[test]
 fn data_module_host_preconditions_trap_at_the_boundary() {
-    // Bind the internal host namespace as the library's Aura source does.
-    // Public imports hide these functions.
     for (module, call) in [
         ("fs", r#"__aura_set_permissions("", false, false, 1)"#),
         ("sqlite", r#"__aura_open("", -1)"#),
         ("zip", "__aura_entry_read_all(0, -1)"),
         ("tar", "__aura_entry_read_all(0, -1)"),
         ("image", "__aura_resize(list[uint8](), 1, 1, 1, 1, 1, -1)"),
-        ("tz", "__aura_offset_info(-1, 0, 0)"),
+        ("tz", "__aura_local(-1)"),
     ] {
         let source = format!("import {module}\n\ndef main():\n    _ = {module}.{call}\n");
-        let parsed = crate::parse_source(&source).unwrap();
-        let mut namespace = crate::builtin_modules::builtin_module_namespace(&[module.to_string()])
-            .expect("host namespace");
-        crate::host_contracts::attach(&mut namespace);
-        let mut registry = crate::builtin_modules::builtin_registry_for_imports(false);
-        registry.insert(module.to_string(), namespace.clone());
-        let program = crate::sema::check_with_context(
-            parsed,
-            crate::sema::ModuleContext {
-                module_name: "<main>".to_string(),
-                imported_bindings: std::collections::BTreeMap::from([(
-                    module.to_string(),
-                    crate::sema::ImportedBinding::Module(namespace),
-                )]),
-                module_registry: registry,
-                is_entry_module: true,
-            },
-        )
-        .unwrap();
+        let program = data_host_program(module, &source);
         let error = crate::run_mir(&crate::mir::lower_implicit(&program))
             .expect_err("the host precondition fails");
         assert_eq!(error.code, "AU4009", "{module}: {error:?}");
@@ -358,4 +391,17 @@ fn data_module_host_preconditions_trap_at_the_boundary() {
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn image_contract_example_proves_and_runs() {
+    let source = include_str!("../../../examples/io/image_contracts.au");
+    if let Some(report) = verify(source) {
+        assert!(
+            statuses(&report).contains(&"grayscale_samples proved 1/1".to_string()),
+            "{:?}",
+            statuses(&report)
+        );
+    }
+    assert_eq!(crate::run_source(source).unwrap().stdout.trim(), "12");
 }
