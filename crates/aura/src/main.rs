@@ -1117,6 +1117,15 @@ fn collect_aura_source_paths(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, String>
 }
 
 fn handle_test_command(args: Vec<String>) {
+    #[path = "test_contracts_cmd/mod.rs"]
+    mod test_contracts_cmd;
+    if args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--contracts")
+    {
+        process::exit(test_contracts_cmd::run(args));
+    }
     let mut timeout_ms = 30_000u64;
     let mut filter = None;
     let mut format = TestReportFormat::Human;

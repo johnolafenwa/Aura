@@ -134,3 +134,17 @@ fn package_mode_and_human_output() {
         "{stdout}"
     );
 }
+
+#[test]
+fn checks_functions_with_only_a_loop_contract() {
+    let result = run("invariant", false);
+    assert_eq!(result["functions"][0]["code"], "AU4009");
+}
+
+#[test]
+fn exercises_runtime_checked_arithmetic() {
+    let result = run("runtime", false);
+    let row = &result["functions"][0];
+    assert_eq!(row["status"], "runtime-checked");
+    assert_eq!(row["inputs"]["x"], i64::MAX.to_string());
+}
