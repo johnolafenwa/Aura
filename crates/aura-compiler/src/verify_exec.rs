@@ -334,6 +334,9 @@ pub(super) enum Val {
         len: String,
         keys: String,
         values: Option<String>,
+        /// The values when they are not scalars, such as objects or
+        /// lists: a list store indexed by each key's `key_index`.
+        rows: Option<Store>,
         key: Type,
         value: Type,
     },
@@ -643,6 +646,8 @@ pub(super) struct Exec<'a> {
     /// Integer locals that loops being run add to once a pass, with what
     /// each pass added: see `totals`.
     pub(super) totals: Vec<super::totals::Total>,
+    /// The `str` keys given positions in a `dict`'s value store so far.
+    pub(super) key_terms: Vec<String>,
     /// For the unused-requires lint: the clause and condition spans of a
     /// `requires` the run leaves out, neither assumed on entry nor taken
     /// from its run-time check.
@@ -650,6 +655,9 @@ pub(super) struct Exec<'a> {
 }
 
 pub(super) const MAX_DEPTH: usize = 3;
+
+/// The most `str` keys whose positions are kept apart (see `key_index`).
+const MAX_KEY_TERMS: usize = 32;
 
 impl<'a> Exec<'a> {
     pub(super) fn new(cx: &'a VerifyContext<'a>, function: &'a MirFunction) -> Self {
@@ -715,6 +723,7 @@ impl<'a> Exec<'a> {
             shapes: Default::default(),
             growing: Vec::new(),
             totals: Vec::new(),
+            key_terms: Vec::new(),
             skipped_requires: None,
         }
     }
@@ -1102,6 +1111,37 @@ impl<'a> Exec<'a> {
 
     /// A fresh length and key set of a `dict` or `set` whose keys have
     /// `sort`: an empty one holds no key.
+    /// The position of the key `key`, of SMT sort `sort`, in the list
+    /// store that holds a `dict`'s values when they are not scalars: the
+    /// integer itself, or a function of the string that is one-to-one on
+    /// the strings the function uses as keys. Each new key is stated to
+    /// have its own position unless it equals an earlier key, which keeps
+    /// the facts free of quantifiers, so a wrong claim still gets a
+    /// counterexample. A key a quantifier binds needs no such fact.
+    pub(super) fn key_index(&mut self, sort: &str, key: &str) -> String {
+        if sort == "Int" {
+            return key.to_string();
+        }
+        // The `!0` suffix makes it a symbol every check may reach.
+        let index = "key_index!0";
+        let declaration = format!("(declare-fun {index} ({sort}) Int)");
+        if !self.decls.contains(&declaration) {
+            self.decls.push(declaration);
+        }
+        let at = format!("({index} {key})");
+        if !key.contains("k!q") && !self.key_terms.iter().any(|known| known == key) {
+            if self.key_terms.len() < MAX_KEY_TERMS {
+                for known in self.key_terms.clone() {
+                    self.fact(format!(
+                        "(= (= {key} {known}) (= {at} ({index} {known})))"
+                    ));
+                }
+                self.key_terms.push(key.to_string());
+            }
+        }
+        at
+    }
+
     fn fresh_keys(&mut self, sort: &str, hint: &str) -> (String, String) {
         let len = self.fresh_const("Int", &format!("{hint}_len"));
         self.fact(format!("(and (<= 0 {len}) (<= {len} {}))", i64::MAX));
@@ -1186,10 +1226,15 @@ impl<'a> Exec<'a> {
                 let (len, keys) = self.fresh_keys(sort, hint);
                 let values = element_sort(&args[1])
                     .map(|value| self.fresh_const(&format!("(Array {sort} {value})"), hint));
+                let rows = match values {
+                    Some(_) => None,
+                    None => self.fresh_store(&args[1], &format!("{hint}_rows")),
+                };
                 Val::Map {
                     len,
                     keys,
                     values,
+                    rows,
                     key: args[0].clone(),
                     value: args[1].clone(),
                 }
@@ -1521,10 +1566,15 @@ impl<'a> Exec<'a> {
                         ),
                         _ => None,
                     };
+                    let rows = match values {
+                        Some(_) => None,
+                        None => exec.fresh_store(&value, "rows"),
+                    };
                     let after = Val::Map {
                         len,
                         keys,
                         values,
+                        rows,
                         key,
                         value,
                     };
@@ -2541,16 +2591,27 @@ impl<'a> Exec<'a> {
                 let mut lens = Vec::new();
                 let mut key_sets = Vec::new();
                 let mut stores = Vec::new();
+                let mut row_stores = Vec::new();
                 for each in values {
                     if let Val::Map {
-                        len, keys, values, ..
+                        len,
+                        keys,
+                        values,
+                        rows,
+                        ..
                     } = each
                     {
                         lens.push(len.as_str());
                         key_sets.push(keys.as_str());
                         stores.extend(values.as_deref());
+                        row_stores.extend(rows.as_ref());
                     }
                 }
+                let rows = if row_stores.len() == values.len() {
+                    self.merge_stores(pcs, &row_stores, &format!("{hint}_rows"))
+                } else {
+                    None
+                };
                 let len = self.merge_terms("Int", pcs, &lens, &format!("{hint}_len"));
                 let keys = self.merge_terms(
                     &format!("(Array {sort} Bool)"),
@@ -2573,6 +2634,7 @@ impl<'a> Exec<'a> {
                     len,
                     keys,
                     values: merged,
+                    rows,
                     key: key.clone(),
                     value: value.clone(),
                 }
@@ -3994,6 +4056,10 @@ impl<'a> Exec<'a> {
                 let mut values = value_sort.map(|value_sort| {
                     self.fresh_const(&format!("(Array {sort} {value_sort})"), "values")
                 });
+                let mut rows = match value_sort {
+                    Some(_) => None,
+                    None => self.fresh_store(value_type, "rows"),
+                };
                 for entry in entries {
                     let k = self.operand(state, &entry.key, IntTy::of(key_type));
                     let Some(k) = key_term(&k) else {
@@ -4013,6 +4079,10 @@ impl<'a> Exec<'a> {
                         )),
                         _ => None,
                     };
+                    if let Some(store) = rows.take() {
+                        let index = self.key_index(sort, &k);
+                        rows = self.store_put(&store, &index, &stored);
+                    }
                     let pc = state.pc.clone();
                     len = self.len_after_add(&pc, &len, &keys, &k);
                     keys = self.define(
@@ -4025,6 +4095,7 @@ impl<'a> Exec<'a> {
                     len,
                     keys,
                     values,
+                    rows,
                     key: key_type.clone(),
                     value: value_type.clone(),
                 }
@@ -5680,6 +5751,7 @@ impl<'a> Exec<'a> {
                     len,
                     keys,
                     values,
+                    rows,
                     key,
                     value,
                 }) = receiver
@@ -5752,9 +5824,16 @@ impl<'a> Exec<'a> {
                                 let read = scalar_val(format!("(select {values} {k})"), &value);
                                 self.name_scalars(read, hint)
                             }
-                            None => self.unmodeled("the values of this `dict`", |exec| {
-                                exec.fresh(&value, hint)
-                            }),
+                            None => match &rows {
+                                Some(rows) => {
+                                    let index = self.key_index(sort, &k);
+                                    let read = self.store_select(rows, &value, &index);
+                                    self.name_scalars(read, hint)
+                                }
+                                None => self.unmodeled("the values of this `dict`", |exec| {
+                                    exec.fresh(&value, hint)
+                                }),
+                            },
                         })
                     }
                     DictOp::Get | DictOp::GetStr | DictOp::GetInt64 | DictOp::Remove => {
@@ -5768,9 +5847,16 @@ impl<'a> Exec<'a> {
                                 let read = scalar_val(format!("(select {values} {k})"), &value);
                                 self.name_scalars(read, hint)
                             }
-                            None => self.unmodeled("the values of this `dict`", |exec| {
-                                exec.fresh(&value, hint)
-                            }),
+                            None => match &rows {
+                                Some(rows) => {
+                                    let index = self.key_index(sort, &k);
+                                    let read = self.store_select(rows, &value, &index);
+                                    self.name_scalars(read, hint)
+                                }
+                                None => self.unmodeled("the values of this `dict`", |exec| {
+                                    exec.fresh(&value, hint)
+                                }),
+                            },
                         };
                         let tag = self.define("Int", "lookup", format!("(ite {present} 0 1)"));
                         if dict_op == DictOp::Remove {
@@ -5792,6 +5878,7 @@ impl<'a> Exec<'a> {
                                         len: new_len,
                                         keys: new_keys,
                                         values,
+                                        rows,
                                         key,
                                         value,
                                     },
@@ -5822,6 +5909,13 @@ impl<'a> Exec<'a> {
                             )),
                             _ => None,
                         };
+                        let new_rows = match &rows {
+                            Some(store) => {
+                                let index = self.key_index(sort, &k);
+                                self.put_or_fresh(store, &value, &index, &stored, "rows")
+                            }
+                            None => None,
+                        };
                         if let Some(place) = receiver_place {
                             self.write_place(
                                 state,
@@ -5830,6 +5924,7 @@ impl<'a> Exec<'a> {
                                     len: new_len,
                                     keys: new_keys,
                                     values: new_values,
+                                    rows: new_rows,
                                     key,
                                     value,
                                 },
@@ -5844,14 +5939,26 @@ impl<'a> Exec<'a> {
                         let i = self.bound_name();
                         let at = format!("(select {entries} {i})");
                         let mut holds = vec![format!("(select {keys} {at})")];
-                        let value_store = match (&values, element_sort(&value)) {
-                            (Some(values), Some(value_sort)) => {
+                        let value_store = match (&values, element_sort(&value), &rows) {
+                            (Some(values), Some(value_sort), _) => {
                                 let store = self
                                     .fresh_const(&format!("(Array Int {value_sort})"), "values");
                                 holds.push(format!(
                                     "(= (select {store} {i}) (select {values} {at}))"
                                 ));
                                 Some(Store::Leaf(store, value_sort))
+                            }
+                            // Each entry's value is the one its key holds.
+                            (_, None, Some(rows))
+                                if matches!(dict_op, DictOp::Values | DictOp::Items) =>
+                            {
+                                let index = self.key_index(sort, &at);
+                                let held = self.store_select(rows, &value, &index);
+                                self.fresh_store(&value, "values").and_then(|store| {
+                                    let entry = self.store_select(&store, &value, &i);
+                                    holds.push(structural_eq(&entry, &held)?);
+                                    Some(store)
+                                })
                             }
                             _ => None,
                         };
@@ -5879,6 +5986,7 @@ impl<'a> Exec<'a> {
                                     len: "0".to_string(),
                                     keys: no_keys(sort),
                                     values,
+                                    rows,
                                     key,
                                     value,
                                 },

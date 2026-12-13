@@ -974,6 +974,8 @@ impl Exec<'_> {
                     Val::Map {
                         keys,
                         values,
+                        rows,
+                        key: key_type,
                         value,
                         ..
                     } => {
@@ -983,7 +985,18 @@ impl Exec<'_> {
                         };
                         wd.push(format!("(select {keys} {key})"));
                         let Some(values) = values else {
-                            return Err("values of this type are not modeled yet".into());
+                            let Some(rows) = rows else {
+                                return Err("values of this type are not modeled yet".into());
+                            };
+                            let sort = super::exec::key_sort(&key_type)
+                                .ok_or("a dict key is not a modeled value")?;
+                            let at = self.key_index(sort, &key);
+                            let read = self.store_select(&rows, &value, &at);
+                            return Ok(if key.contains("!q") {
+                                read
+                            } else {
+                                self.name_scalars(read, "value")
+                            });
                         };
                         let read = scalar_val(format!("(select {values} {key})"), &value);
                         // Under a quantifier the key names a bound
