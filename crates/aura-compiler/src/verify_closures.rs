@@ -43,6 +43,14 @@ pub(super) struct Closures<'a> {
     ran: bool,
 }
 
+impl Closures<'_> {
+    /// Whether the executor runs a closure's body for a call in the
+    /// function that makes it, rather than the body on its own.
+    pub(super) fn inline(&self) -> bool {
+        self.returns.is_some()
+    }
+}
+
 /// What the text of a function says about the closures it makes.
 #[derive(Default)]
 pub(super) struct Survey<'a> {
@@ -64,6 +72,53 @@ pub(super) struct Survey<'a> {
 /// Such a function has no contract.
 pub(super) fn is_closure_function(name: &str) -> bool {
     name.contains("::__lambda_") || name.contains("::__bound_")
+}
+
+/// Each local function with a contract that `stmts` define, at any depth
+/// of blocks, with the position of its `def` and its clauses.
+pub(super) fn local_defs<'s>(
+    stmts: &'s [crate::ast::Stmt],
+    found: &mut Vec<(crate::diag::Span, &'s str, &'s [crate::ast::ContractClause])>,
+) {
+    use crate::ast::{ClosureBody, ExprKind, Stmt};
+    for stmt in stmts {
+        match stmt {
+            Stmt::Assign(assign) => {
+                if let ExprKind::Lambda {
+                    body:
+                        ClosureBody::Function {
+                            name,
+                            statements,
+                            contracts,
+                        },
+                    ..
+                } = &assign.value.kind
+                {
+                    if !contracts.is_empty() {
+                        found.push((assign.value.span, name, contracts));
+                    }
+                    local_defs(statements, found);
+                }
+            }
+            Stmt::If(if_stmt) => {
+                for branch in &if_stmt.branches {
+                    local_defs(&branch.body, found);
+                }
+                if let Some(body) = &if_stmt.else_body {
+                    local_defs(body, found);
+                }
+            }
+            Stmt::Match(match_stmt) => {
+                for arm in &match_stmt.arms {
+                    local_defs(&arm.body, found);
+                }
+            }
+            Stmt::For(for_stmt) => local_defs(&for_stmt.body, found),
+            Stmt::While(while_stmt) => local_defs(&while_stmt.body, found),
+            Stmt::With(with_stmt) => local_defs(&with_stmt.body, found),
+            _ => {}
+        }
+    }
 }
 
 fn place_of(operand: &Operand) -> Option<&str> {
@@ -405,6 +460,47 @@ impl<'a> Exec<'a> {
 
     /// Runs the body of the closure function `name` for one call, and
     /// gives its result. `None` when the executor cannot walk the body.
+    /// A call of local function `name`, which states a contract, that the
+    /// executor does not follow into the body: the call proves the
+    /// `requires` on the captured values and the arguments, and the result
+    /// has the `ensures`.
+    pub(super) fn local_contract_call(
+        &mut self,
+        state: &mut State,
+        name: &str,
+        args: &[MirArg],
+        result_type: Option<&Type>,
+        hint: Option<&str>,
+    ) -> Val {
+        let (Some(function), Some(decl)) = (self.cx.function(name), self.cx.local_decl(name))
+        else {
+            return Val::Opaque;
+        };
+        let mut pre = Vec::new();
+        for (param, arg) in function.params.iter().zip(args) {
+            let value = self.followed_operand(state, &arg.value, IntTy::of(&param.ty));
+            pre.push((param.name.clone(), fit(value, &param.ty)));
+        }
+        let span = self.span;
+        self.contract_override = Some(decl);
+        // The local function's own name, in what the checks say.
+        let display = decl.name.clone();
+        self.call_requires(state, &display, &pre, span);
+        self.havoc_writebacks(state, args);
+        let ty = result_type.cloned().unwrap_or_else(|| function.return_type.clone());
+        let result = match ty {
+            Type::Unit => Val::Unit,
+            ty => self.fresh(&ty, hint.unwrap_or("result")),
+        };
+        let ensures = self.call_ensures_terms(&display, &pre, &pre, &result);
+        self.contract_override = None;
+        let pc = state.pc.clone();
+        for fact in ensures {
+            self.assume(&pc, fact);
+        }
+        result
+    }
+
     fn run_closure(
         &mut self,
         state: &mut State,

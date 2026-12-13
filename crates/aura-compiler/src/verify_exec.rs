@@ -2864,6 +2864,11 @@ impl<'a> Exec<'a> {
                 // A function's own `requires` holds on entry, since every
                 // call proves it, and a loop's checks are proved apart.
                 let obligation = match kind {
+                    // A local function's body run for a call proves its
+                    // `requires` there, as a call of a function does.
+                    AssertKind::Requires if self.closures.inline() => {
+                        Some(ObligationKind::Requires)
+                    }
                     AssertKind::Requires => None,
                     AssertKind::Assert | AssertKind::CBitField => Some(ObligationKind::Assert),
                     AssertKind::Ensures => Some(ObligationKind::Ensures),
@@ -4701,7 +4706,16 @@ impl<'a> Exec<'a> {
                     fresh_target(self)
                 }
             }
-            // A local function cannot state what a call of itself returns.
+            // A recursive call of a local function with a contract proves
+            // its `requires` and has its `ensures`.
+            CallTarget::Name(name)
+                if super::closures::is_closure_function(name)
+                    && self.cx.local_decl(name).is_some() =>
+            {
+                self.local_contract_call(state, name, args, target_type.as_ref(), target)
+            }
+            // A local function without one states nothing about a call of
+            // itself.
             CallTarget::Name(name) if super::closures::is_closure_function(name) => {
                 self.unmodeled("a recursive call of a local function", |exec| {
                     exec.havoc_writebacks(state, args);

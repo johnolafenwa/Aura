@@ -724,6 +724,9 @@ pub(crate) struct VerifyContext<'a> {
     frames: std::cell::OnceCell<frame::Frames<'a>>,
     /// The trait implementation methods that assume their class invariant.
     guards: guard::Guards,
+    /// The contract of each local function that states one, as a
+    /// declaration, by its module and the position of its `def`.
+    local_decls: BTreeMap<(String, usize, usize), Box<FunctionDecl>>,
 }
 
 impl<'a> VerifyContext<'a> {
@@ -1186,7 +1189,40 @@ impl<'a> VerifyContext<'a> {
                 }
             }
         }
+        // Each local function with a contract gets a declaration of its
+        // own: the enclosing one's, with the local function's clauses.
+        let mut local_decls = BTreeMap::new();
+        let mut seen_decls = BTreeSet::new();
+        for decl in decls.values() {
+            let at = std::ptr::from_ref(*decl) as usize;
+            let Some(module_name) = decl_modules_by_ptr.get(&at).copied() else {
+                continue;
+            };
+            if !seen_decls.insert(at) {
+                continue;
+            }
+            let mut found = Vec::new();
+            closures::local_defs(&decl.body, &mut found);
+            for (span, name, contracts) in found {
+                let mut local = (*decl).clone();
+                local.name = name.to_string();
+                local.body = Vec::new();
+                local.contracts = contracts.to_vec();
+                local_decls.insert(
+                    (module_name.to_string(), span.line, span.column),
+                    (module_name, Box::new(local)),
+                );
+            }
+        }
+        for (module_name, local) in local_decls.values() {
+            decl_modules_by_ptr.insert(std::ptr::from_ref(local.as_ref()) as usize, *module_name);
+        }
+        let local_decls = local_decls
+            .into_iter()
+            .map(|(key, (_, local))| (key, local))
+            .collect();
         let mut cx = Self {
+            local_decls,
             functions: module
                 .functions
                 .iter()
@@ -1397,6 +1433,20 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// The module where `decl` was written, when recorded.
+    /// The contract of the local function whose body is MIR function
+    /// `name`, when it states one.
+    pub(crate) fn local_decl(&self, name: &str) -> Option<&FunctionDecl> {
+        let function = self.function(name)?;
+        let (_, position) = spec::base_name(name).rsplit_once("::__lambda_")?;
+        let (line, column) = position.split_once('_')?;
+        let key = (
+            function.module_name.clone(),
+            line.parse().ok()?,
+            column.parse().ok()?,
+        );
+        self.local_decls.get(&key).map(Box::as_ref)
+    }
+
     pub(crate) fn decl_module(&self, decl: &FunctionDecl) -> Option<&'a str> {
         self.decl_modules_by_ptr
             .get(&(std::ptr::from_ref(decl) as usize))

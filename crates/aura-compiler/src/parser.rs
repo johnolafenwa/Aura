@@ -4276,10 +4276,29 @@ impl Parser {
         self.expect_newline()?;
         let old_view_return = std::mem::replace(&mut self.current_function_returns_view, false);
         let old_ghosts = std::mem::take(&mut self.ghost_locals);
-        let body = self.parse_block();
+        let outer_examples = std::mem::take(&mut self.pending_examples);
+        let body = self.parse_local_function_body();
+        let examples = std::mem::replace(&mut self.pending_examples, outer_examples);
         self.current_function_returns_view = old_view_return;
         self.ghost_locals = old_ghosts;
-        let statements = body?;
+        let (contracts, statements) = body?;
+        if let Some((_, span, _)) = examples.first() {
+            return Err(misplaced_example_error(
+                *span,
+                "an `example` clause belongs to a module-level function; test a local function through the function that makes it",
+            ));
+        }
+        if let Some(clause) = contracts
+            .iter()
+            .find(|clause| clause.kind == ContractKind::Decreases)
+        {
+            return Err(Diagnostic::coded_at(
+                "AU2048",
+                clause.span,
+                "a local function cannot have a `decreases` clause",
+            )
+            .with_help("move the function to module level to prove its recursion ends"));
+        }
         let signature = TypeRef::function_with_params(
             params
                 .iter()
@@ -4318,10 +4337,32 @@ impl Parser {
                     captures,
                     params,
                     return_type: None,
-                    body: crate::ast::ClosureBody::Function { name, statements },
+                    body: crate::ast::ClosureBody::Function {
+                        name,
+                        statements,
+                        contracts,
+                    },
                 },
             },
         }))
+    }
+
+    /// A local function's body: its `requires` and `ensures` clauses, then
+    /// its statements.
+    fn parse_local_function_body(&mut self) -> Result<(Vec<ContractClause>, Vec<Stmt>)> {
+        self.expect_simple(TokenKind::Indent)?;
+        self.skip_newlines();
+        let contracts = self.parse_contract_clauses(ClauseContext::Function)?;
+        let mut body = Vec::new();
+        while !self.at_simple(&TokenKind::Dedent) && !self.at_eof() {
+            if self.at_simple(&TokenKind::Newline) {
+                self.bump();
+                continue;
+            }
+            body.push(self.parse_stmt()?);
+        }
+        self.expect_simple(TokenKind::Dedent)?;
+        Ok((contracts, body))
     }
 
     fn parse_lambda(&mut self) -> Result<Expr> {
@@ -4379,6 +4420,7 @@ impl Parser {
                     body: crate::ast::ClosureBody::Function {
                         name: "lambda".to_string(),
                         statements,
+                        contracts: Vec::new(),
                     },
                 },
                 span: token.span,

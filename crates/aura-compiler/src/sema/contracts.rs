@@ -151,6 +151,40 @@ impl FunctionChecker<'_> {
         Ok(())
     }
 
+    /// Checks the `requires` and `ensures` clauses of a local function
+    /// against its scope: its parameters and the values it captures.
+    pub(super) fn check_local_contracts(
+        &self,
+        params: &[crate::ast::LambdaParam],
+        contracts: &[ContractClause],
+        locals: &HashMap<String, LocalBinding>,
+        return_type: &Type,
+    ) -> Result<()> {
+        for clause in contracts {
+            let mut scope = locals.clone();
+            if clause.kind == ContractKind::Ensures {
+                if params.iter().any(|param| param.name == RESULT_NAME) {
+                    return Err(Diagnostic::coded_at(
+                        CODE,
+                        clause.span,
+                        "`result` names the return value in an `ensures` clause; rename the parameter `result`",
+                    ));
+                }
+                if !clause.olds.is_empty() {
+                    return Err(Diagnostic::coded_at(
+                        CODE,
+                        clause.span,
+                        "a local function's `ensures` cannot use `old(...)` yet",
+                    )
+                    .with_help("move the function to module level, or copy the value into a parameter"));
+                }
+                scope.insert(RESULT_NAME.to_string(), result_binding(return_type.clone()));
+            }
+            self.check_clause_condition(clause, &mut scope)?;
+        }
+        Ok(())
+    }
+
     /// Checks a function's `decreases` measure and records, for each
     /// parameter in order, the name the measure reads it by.
     fn check_function_measure(
