@@ -762,7 +762,7 @@ impl Exec<'_> {
         self.oblige(kind, span, message, &state.pc, goal);
     }
 
-    fn clause_assumption_in(
+    pub(super) fn clause_assumption_in(
         &mut self,
         clause: &ContractClause,
         env: &Env,

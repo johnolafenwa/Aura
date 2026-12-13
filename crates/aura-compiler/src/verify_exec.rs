@@ -28,7 +28,7 @@ use crate::mir::{
     MirArg, MirFunction, MirReceiverKind, Operand, Rvalue, Terminator,
 };
 use crate::runtime_ops::{
-    ArrayOp, DictOp, FunctionOp, ListOp, RuntimeOp, ScalarOp, SetOp, SpanOp, StrOp, TaskOp,
+    ArrayOp, DictOp, FunctionOp, ListOp, RngOp, RuntimeOp, ScalarOp, SetOp, SpanOp, StrOp, TaskOp,
     ValueOp, ARRAY_COORDINATE_WORDS,
 };
 use crate::sema::Type;
@@ -1258,7 +1258,9 @@ impl<'a> Exec<'a> {
                             (field, value)
                         })
                         .collect();
-                    return Val::Record(name.clone(), fields);
+                    let record = Val::Record(name.clone(), fields);
+                    self.assume_library_invariants(&record);
+                    return record;
                 }
                 if let Some(variants) = self.cx.enum_variants(name, args) {
                     let tag = self.fresh_const("Int", &format!("{hint}_tag"));
@@ -4560,7 +4562,11 @@ impl<'a> Exec<'a> {
                         fresh_target(exec)
                     });
                 }
-                self.havoc_writebacks(state, args);
+                // `Rng.shuffle` writes its list back itself, keeping its
+                // length.
+                if !matches!(op, RuntimeOp::Rng(RngOp::Shuffle)) {
+                    self.havoc_writebacks(state, args);
+                }
                 result.unwrap_or(Val::Unit)
             }
             CallTarget::Name(name)
@@ -6653,6 +6659,7 @@ impl<'a> Exec<'a> {
                 self.text_bytes(&text)
             }
             RuntimeOp::Print(_) => Some(Val::Unit),
+            RuntimeOp::Rng(rng_op) => self.rng_member(state, rng_op, args),
             _ => None,
         }
     }

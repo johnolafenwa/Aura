@@ -39,6 +39,10 @@ pub use level::{stopped, Level, Setting};
 #[path = "verify_lints.rs"]
 mod lints;
 pub use lints::{Lint, LintKind, SpecLints};
+#[path = "verify_members.rs"]
+mod members;
+#[path = "verify_random.rs"]
+mod random;
 #[path = "verify_raw_memory.rs"]
 mod raw_memory;
 #[path = "verify_recovery.rs"]
@@ -3199,6 +3203,10 @@ mod tests_constructs;
 #[cfg(test)]
 #[path = "verify_library_tests.rs"]
 mod tests_library;
+
+#[cfg(test)]
+#[path = "verify_core_library_tests.rs"]
+mod tests_core_library;
 
 /// The builtin enum a checked list read returns: `Found(element)` or
 /// `Missing`.
