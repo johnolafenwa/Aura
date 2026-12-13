@@ -14,3 +14,7 @@ the lens, summary and action requests. It saw no lenses after an edit.
 Review suggested preconditions before keeping them. A number, boolean or
 finite decimal reported for a named parameter can be used directly.
 Other values leave a selected placeholder. No verifier API change is needed.
+
+The saved `step` explanation matched `aura verify --explain AV47822d74045b`
+byte for byte. The VS Code suite passed 90 tests. The debugger session
+requires `lldb-dap` and was skipped on this host.

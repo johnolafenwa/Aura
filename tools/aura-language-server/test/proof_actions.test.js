@@ -2,13 +2,15 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+// Recorded with aura verify --format json. Keep the fields the editor consumes.
 const report = require("./proof_report.json");
 const { proofLenses, provedShare, proofActions } = require("../src/proof_actions");
 
 const uri = "file:///step.au";
 const source = [
   "def step(x: int64) -> int64:", "    ensures result >= 0", "    if x > 10:",
-  "        return 10", "    return x", "def add(x: int64) -> int64:", "    return x + 1"
+  "        return 10", "    return x", "def add(x: int64) -> int64:", "    return x + 1",
+  '@trusted("host clock")', "def now() -> int64:", "    return 0", "", "def main():", "    pass"
 ].join("\r\n");
 function actions(line, data = report, text = source) {
   return proofActions(data, uri, text, { start: { line }, end: { line } });
@@ -58,7 +60,7 @@ test("reject unknown statuses, markers that conflict with trust and unsatisfiabl
   assert.equal(actions(1, report, source.replace("(x: int64)", "")).length, 2);
   assert.equal(actions(1, report, source.replace("def", "class")).length, 1);
   for (const [status, phrase] of [["unsupported", "not modeled"], ["unknown", "undecided"]]) {
-    const result = actions(1, sample({ status, detail: "limit", path: [{ line: 3, taken: true }] }));
+    const result = actions(1, sample({ status, detail: "limit", fix: null, path: [{ line: 3, taken: true }] }));
     assert.match(result.at(-1).command.arguments[0], new RegExp(phrase));
   }
   const duplicate = { ...report, obligations: [report.obligations[0], report.obligations[0]] };

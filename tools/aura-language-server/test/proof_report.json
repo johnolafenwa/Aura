@@ -1,14 +1,102 @@
 {
   "schema_version": 2,
   "function_statuses": [
-    {"name":"step","line":1,"column":1,"status":"failed","checks":1,"proved":0,"marker":null},
-    {"name":"add","line":6,"column":1,"status":"runtime-checked","checks":1,"proved":0,"marker":null},
-    {"name":"now","line":9,"column":1,"status":"trusted","checks":0,"proved":0,"marker":"trusted","reason":"host clock"},
-    {"name":"main","line":12,"column":1,"status":"proved","checks":0,"proved":0,"marker":null}
+    {
+      "checks": 1,
+      "column": 1,
+      "line": 1,
+      "marker": null,
+      "name": "step",
+      "proved": 0,
+      "reason": null,
+      "status": "failed"
+    },
+    {
+      "checks": 1,
+      "column": 1,
+      "line": 6,
+      "marker": null,
+      "name": "add",
+      "proved": 0,
+      "reason": null,
+      "status": "runtime-checked"
+    },
+    {
+      "checks": 0,
+      "column": 1,
+      "line": 9,
+      "marker": "trusted",
+      "name": "now",
+      "proved": 0,
+      "reason": "host clock",
+      "status": "trusted"
+    },
+    {
+      "checks": 0,
+      "column": 1,
+      "line": 12,
+      "marker": null,
+      "name": "main",
+      "proved": 0,
+      "reason": null,
+      "status": "proved"
+    }
   ],
-  "status_counts":{"proved":1,"failed":1,"trusted":1,"runtime_checked":1},
-  "obligations":[
-    {"id":"AV47822d74045b","kind":"ensures","function":"step","line":2,"column":13,"message":"`ensures` clause `result >= 0`","status":"failed","detail":[{"name":"x","type":"int","text":"-1","value":-1}],"path":[{"line":3,"taken":false}],"fix":{"category":"strengthen-requires","hint":"add a `requires` that rules out the counterexample's inputs, or fix the code if those inputs are valid"}},
-    {"id":"AV3d7d1d6e0239","kind":"overflow","function":"add","line":7,"column":12,"message":"integer result in range","status":"failed","detail":[{"name":"x","type":"int","text":"9223372036854775807","value":9223372036854775807}],"path":[],"fix":null}
+  "status_counts": {
+    "failed": 1,
+    "proved": 1,
+    "runtime_checked": 1,
+    "trusted": 1
+  },
+  "obligations": [
+    {
+      "column": 13,
+      "detail": [
+        {
+          "name": "x",
+          "text": "-1",
+          "type": "int",
+          "value": -1
+        }
+      ],
+      "fix": {
+        "category": "strengthen-requires",
+        "hint": "add a `requires` that rules out the counterexample's inputs, or fix the code if those inputs are valid"
+      },
+      "function": "step",
+      "id": "AV47822d74045b",
+      "kind": "ensures",
+      "line": 2,
+      "message": "`ensures` clause `result >= 0`",
+      "path": [
+        {
+          "line": 3,
+          "taken": false
+        }
+      ],
+      "status": "failed"
+    },
+    {
+      "column": 12,
+      "detail": [
+        {
+          "name": "x",
+          "text": "9223372036854775807",
+          "type": "int",
+          "value": 9223372036854775807
+        }
+      ],
+      "fix": {
+        "category": "strengthen-requires",
+        "hint": "add a `requires` that rules out the counterexample's inputs, or fix the code if those inputs are valid"
+      },
+      "function": "add",
+      "id": "AVb83ac218e9af",
+      "kind": "overflow",
+      "line": 7,
+      "message": "integer result in range",
+      "path": [],
+      "status": "failed"
+    }
   ]
 }
