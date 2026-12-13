@@ -1,0 +1,23 @@
+import zstd
+
+def packed(data: list[uint8]) -> list[uint8]:
+    ensures result.len() > 0
+    return zstd.compress(data)
+
+def main():
+    frame = packed(b"hello")
+    match own zstd.decompress(frame, max_bytes=5):
+        case Result.Ok(data):
+            print(data.len())
+        case Result.Err(_):
+            print("unexpected error")
+    match own zstd.decompress(frame, max_bytes=4):
+        case Result.Err(zstd.Error.OutputTooLarge(limit)):
+            print(limit)
+        case _:
+            print("unexpected result")
+    match own zstd.decompress(b"invalid"):
+        case Result.Err(zstd.Error.InvalidData(_)):
+            print("invalid")
+        case _:
+            print("unexpected result")

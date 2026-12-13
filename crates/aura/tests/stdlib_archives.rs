@@ -261,3 +261,25 @@ tar_entry_too_large=5
     );
     assert_eq!(normalize_newlines(&direct_out.stdout), expected);
 }
+
+#[test]
+fn zstd_streams_example_runs_on_mir_and_direct() {
+    let example = repo_root()
+        .join("examples")
+        .join("archives")
+        .join("zstd_streams.au");
+    let mir = TempDir::new("aura-zstd-mir");
+    let direct = TempDir::new("aura-zstd-direct");
+    let binary = build_direct(&direct, "zstd_streams", &example);
+    for output in [
+        run_mir(&example, &mir.path),
+        run_direct(&binary, &direct.path),
+    ] {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(normalize_newlines(&output.stdout), "true\n11\n1\n");
+    }
+}

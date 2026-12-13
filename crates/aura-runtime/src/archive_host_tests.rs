@@ -1463,3 +1463,6 @@ fn archive_host_edge_cases_io_errors_links_pax_and_truncation() {
         0
     );
 }
+
+#[path = "zstd_tests.rs"]
+mod zstd_tests;
