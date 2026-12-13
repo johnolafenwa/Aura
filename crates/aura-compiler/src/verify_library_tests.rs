@@ -257,3 +257,105 @@ fn the_standard_library_proves_its_contracts() {
         }
     }
 }
+
+#[test]
+fn data_module_contracts_reach_callers() {
+    let Some(report) = verify(
+        r#"
+import fs
+import sqlite
+import zip
+import tar
+import image
+import tz
+from time import DateTime
+
+def readonly(flag: bool) -> bool:
+    ensures result == flag
+    return fs.Permissions.from_readonly(flag).readonly
+
+def columns(row: sqlite.Row) -> int64:
+    ensures result >= 0
+    return row.len()
+
+def column(row: sqlite.Row, name: str) -> int64 | None:
+    ensures result is None or result >= 0
+    return row.column_index(name)
+
+def zip_read(stream: mut zip.EntryReader, count: int64):
+    requires count >= 0
+    _ = stream.read_all(count)
+
+def tar_read(entry: mut tar.Entry, count: int64):
+    requires count >= 0
+    _ = entry.read_all(count)
+
+def samples() -> int64:
+    ensures result == 24
+    return image.Image.new(2, 4, 3).pixels.len()
+
+def offset(zone: tz.TimeZone, instant: DateTime) -> int64:
+    ensures -93599 <= result and result <= 93599
+    return zone.offset_seconds(instant)
+"#,
+    ) else {
+        return;
+    };
+    for name in [
+        "readonly", "columns", "column", "zip_read", "tar_read", "samples", "offset",
+    ] {
+        let function = report
+            .function_reports
+            .iter()
+            .find(|function| function.name == name)
+            .expect("caller in report");
+        assert!(
+            function.checks > 0 && function.status == FunctionStatus::Proved,
+            "{name}: {:?} {:#?}",
+            statuses(&report),
+            report.obligations
+        );
+    }
+}
+
+#[test]
+fn data_module_host_preconditions_trap_at_the_boundary() {
+    // Bind the internal host namespace as the library's Aura source does.
+    // Public imports hide these functions.
+    for (module, call) in [
+        ("fs", r#"__aura_set_permissions("", false, false, 1)"#),
+        ("sqlite", r#"__aura_open("", -1)"#),
+        ("zip", "__aura_entry_read_all(0, -1)"),
+        ("tar", "__aura_entry_read_all(0, -1)"),
+        ("image", "__aura_resize(list[uint8](), 1, 1, 1, 1, 1, -1)"),
+        ("tz", "__aura_offset_info(-1, 0, 0)"),
+    ] {
+        let source = format!("import {module}\n\ndef main():\n    _ = {module}.{call}\n");
+        let parsed = crate::parse_source(&source).unwrap();
+        let mut namespace = crate::builtin_modules::builtin_module_namespace(&[module.to_string()])
+            .expect("host namespace");
+        crate::host_contracts::attach(&mut namespace);
+        let mut registry = crate::builtin_modules::builtin_registry_for_imports(false);
+        registry.insert(module.to_string(), namespace.clone());
+        let program = crate::sema::check_with_context(
+            parsed,
+            crate::sema::ModuleContext {
+                module_name: "<main>".to_string(),
+                imported_bindings: std::collections::BTreeMap::from([(
+                    module.to_string(),
+                    crate::sema::ImportedBinding::Module(namespace),
+                )]),
+                module_registry: registry,
+                is_entry_module: true,
+            },
+        )
+        .unwrap();
+        let error = crate::run_mir(&crate::mir::lower_implicit(&program))
+            .expect_err("the host precondition fails");
+        assert_eq!(error.code, "AU4009", "{module}: {error:?}");
+        assert!(
+            error.message.contains("`requires` clause failed"),
+            "{error:?}"
+        );
+    }
+}
