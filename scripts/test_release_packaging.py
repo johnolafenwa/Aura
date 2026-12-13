@@ -371,6 +371,10 @@ class LandingAndInstallerTests(unittest.TestCase):
             binary = archive_root / "bin" / "aura"
             binary.write_text("#!/bin/sh\necho aura-installer-test\n", encoding="utf-8")
             binary.chmod(0o755)
+            solver = archive_root / "bin" / "solver"
+            solver.mkdir()
+            shutil.copy(binary, solver / "z3")
+            (solver / "THIRD-PARTY-NOTICES.txt").write_text("license")
             (archive_root / "lib" / "aura" / "libaura_runtime.a").write_bytes(
                 b"runtime"
             )
@@ -412,6 +416,7 @@ class LandingAndInstallerTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             installed = prefix / "bin" / "aura"
+            self.assertEqual((installed.parent / "solver" / "z3").read_bytes(), binary.read_bytes())
             self.assertTrue(installed.is_file())
             self.assertTrue(os.access(installed, os.X_OK))
             self.assertEqual(
@@ -870,6 +875,38 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("files: release-assets/*", self.workflow)
 
 class ArchiveLayoutTests(unittest.TestCase):
+    def test_every_cli_archive_bundles_the_release_solver(self) -> None:
+        workflow = RELEASE_WORKFLOW.read_text()
+        cli = workflow[workflow.index("  cli:\n"):workflow.index("  target_packs:\n")]
+        install = cli.index('bash scripts/install-z3.sh "$RUNNER_TEMP/aura-release-z3"')
+        for script in (PACKAGE_SCRIPT, WINDOWS_PACKAGE_SCRIPT):
+            self.assertLess(install, cli.index(f"scripts/{script.name}"))
+            self.assertIn('bash scripts/package-z3.sh "$archive_root/bin/solver"', script.read_text())
+        for script in (SMOKE_SCRIPT, WINDOWS_SMOKE_SCRIPT):
+            self.assertIn("smoke-z3.sh", script.read_text())
+
+    @unittest.skipIf(os.name == "nt", "Unix wheel installs use symlinks")
+    def test_package_solver_copies_only_release_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "wheel"
+            source.mkdir()
+            executable = source / "z3"
+            executable.symlink_to("real")
+            (source / "real").write_text("#!/bin/sh\necho 'Z3 version 5.3.3 - 64 bit'\n")
+            (source / "real").chmod(0o755)
+            target = Path(tmp) / "bundle"
+            result = subprocess.run(
+                ["bash", "scripts/package-z3.sh", str(target)],
+                cwd=REPO_ROOT, capture_output=True, text=True,
+                env=dict(os.environ, AURA_RELEASE_Z3=str(source)),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(p.name for p in target.iterdir()),
+                             ["THIRD-PARTY-NOTICES.txt", "z3"])
+            self.assertFalse((target / "z3").is_symlink())
+            self.assertTrue(os.access(target / "z3", os.X_OK))
+            self.assertEqual((target / "z3").read_bytes(), executable.read_bytes())
+
     def test_package_layout_is_stable_and_self_contained(self) -> None:
         script = PACKAGE_SCRIPT.read_text(encoding="utf-8")
         required_contracts = (
@@ -1316,6 +1353,13 @@ class InstalledArchiveSmokeTests(unittest.TestCase):
             archive_root = root / "aura-v0.18.0-preview-aarch64-apple-darwin"
             binary = archive_root / "bin" / "aura"
             binary.parent.mkdir(parents=True)
+            solver = binary.parent / "solver"
+            solver.mkdir()
+            (solver / "THIRD-PARTY-NOTICES.txt").write_text("license")
+            (solver / "z3").write_text(
+                "#!/bin/sh\ntest \"$1\" = --version || exit 1\necho 'Z3 version 5.3.3 - 64 bit'\n"
+            )
+            (solver / "z3").chmod(0o755)
             packaged_basic = archive_root / "examples" / "basic_addition.au"
             packaged_retry = (
                 archive_root / "examples" / "agents" / "retrying_network_worker.au"
@@ -1342,6 +1386,10 @@ class InstalledArchiveSmokeTests(unittest.TestCase):
                       exit 90
                     fi
                     case "${{1:-}}" in
+                      verify)
+                        test -f solver-proof.au
+                        test -z "${{AURA_SMT_SOLVER:-}}"
+                        ;;
                       --version)
                         echo "aura 0.18.0-preview ({commit})"
                         ;;
@@ -1430,7 +1478,8 @@ class InstalledArchiveSmokeTests(unittest.TestCase):
             )
 
             records = log.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len([line for line in records if line.startswith("cwd=")]), 3)
+            self.assertEqual(len([line for line in records if line.startswith("cwd=")]), 4)
+            self.assertIn("args=verify --no-cache --engine off solver-proof.au", records)
             for line in records:
                 if line.startswith("cwd="):
                     cwd = Path(line.removeprefix("cwd=")).resolve()

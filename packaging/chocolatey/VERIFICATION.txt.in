@@ -5,7 +5,8 @@ in verifying that this package's contents are trustworthy.
 The author of Aura publishes this package. The files under tools\aura are the
 contents of the Windows archive of the same Aura release, plus the one-line
 file tools\aura\lib\aura\install-manager, which tells `aura upgrade` that
-Chocolatey owns the installation.
+Chocolatey owns the installation. The empty bin\solver\z3.exe.ignore file
+keeps Chocolatey from installing a global z3 command.
 
 To verify them:
 

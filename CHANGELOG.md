@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
+  for offline verification on Linux, macOS and Windows.
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with

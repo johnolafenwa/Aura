@@ -143,6 +143,16 @@ main() {
   rm -f "$prefix/bin/aura"
   cp "$source_root/bin/aura" "$prefix/bin/aura"
   chmod 755 "$prefix/bin/aura"
+  # Archives before the bundled solver have no solver directory.
+  if test -d "$source_root/bin/solver"; then
+    test ! -L "$prefix/bin/solver" || fail "refusing to install through a solver symlink"
+    mkdir -p "$prefix/bin/solver"
+    for file in z3 THIRD-PARTY-NOTICES.txt; do
+      rm -f "$prefix/bin/solver/$file"
+      cp "$source_root/bin/solver/$file" "$prefix/bin/solver/$file"
+    done
+    chmod 755 "$prefix/bin/solver/z3"
+  fi
   rm -f "$prefix/lib/aura/libaura_runtime.a"
   cp "$source_root/lib/aura/libaura_runtime.a" "$prefix/lib/aura/libaura_runtime.a"
   # Earlier releases shipped the runtime as libaura_compiler.a.

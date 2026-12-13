@@ -47,6 +47,8 @@ done
 install -d "$package_root/DEBIAN" "$package_root/usr/bin" "$package_root/usr/lib/aura" \
   "$package_root/usr/share/aura" "$package_root/usr/share/doc/aura"
 install -m 755 "$source_root/bin/aura" "$package_root/usr/bin/aura"
+install -D -m 755 "$source_root/bin/solver/z3" "$package_root/usr/bin/solver/z3"
+install -m 644 "$source_root/bin/solver/THIRD-PARTY-NOTICES.txt" "$package_root/usr/bin/solver/"
 install -m 644 "$source_root/lib/aura/libaura_runtime.a" "$source_root/lib/aura/native-link-args.json" \
   "$package_root/usr/lib/aura/"
 # Tells `aura upgrade` that apt owns these files.

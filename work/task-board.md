@@ -2,6 +2,12 @@
 
 Last updated: 2026-12-05
 
+## Bundled Z3
+
+- CLI archives carry the CI solver on all five platforms.
+- Local packaging tests pass. The release matrix checks native archives.
+  [Work note](2026-12-13-bundled-z3.md)
+
 ## Verification in every build (in progress)
 
 - Target: phase 2 core of the proof-driven plan. `aura build`, `run` and

@@ -43,6 +43,8 @@ done
 # Tells `aura upgrade` that Chocolatey owns these files.
 printf 'chocolatey\n' > "$stage/tools/aura/lib/aura/install-manager"
 cp "$stage/tools/aura/LICENSE" "$stage/tools/LICENSE.txt"
+# Avoid installing a global z3 command alongside the Aura shim.
+touch "$stage/tools/aura/bin/solver/z3.exe.ignore"
 
 sha256_of() {
   "$python" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"

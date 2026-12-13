@@ -210,6 +210,10 @@ function Install-Aura {
         $share = Join-Path $prefix 'share\aura'
         New-Item -ItemType Directory -Force -Path $bin, $lib, $share | Out-Null
         Copy-Item -LiteralPath (Join-Path $source 'bin\aura.exe') -Destination (Join-Path $bin 'aura.exe') -Force
+        $solver = Join-Path $source 'bin\solver'
+        if (Test-Path -LiteralPath $solver -PathType Container) {
+            Copy-Item -LiteralPath $solver -Destination $bin -Recurse -Force
+        }
         # The runtime and the import libraries it names are replaced as a set.
         Get-ChildItem -LiteralPath $lib -Filter '*.lib' -File | Remove-Item -Force
         foreach ($runtimeItem in Get-ChildItem -LiteralPath $runtime -File) {

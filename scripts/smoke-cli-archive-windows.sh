@@ -65,6 +65,10 @@ if [[ -z "$expected_commit" ]]; then
 fi
 expected_version="aura $release_version ($expected_commit)"
 
+timeout 60 \
+  env CARGO="$missing_cargo" AURA_CACHE_DIR="$work_root/solver-cache" \
+    bash "$repo_root/scripts/smoke-z3.sh" "$packaged"
+
 run_packaged() {
   local seconds="$1"
   shift
