@@ -1822,6 +1822,8 @@ maintained surface by area and states how it may change.
   SHA-256, and HMAC-SHA256.
 - [Gzip Module](/manual/gzip): gzip compression and bounded decompression of
   byte lists, with typed errors.
+- [Zstandard Module](/manual/zstd) covers byte lists, file streams and
+  compressed `.tar.zst` archives.
 - [Archive Modules](/manual/archives): streaming `.zip`, `.tar`, and `.tar.gz`
   readers and writers, with path, link, entry-count, and size limits on
   extraction.
@@ -2250,6 +2252,22 @@ limit, and the error variants.
 | --- | --- | --- |
 | `gzip.compress` | `compress(data: list[uint8], level: int64 = 6) -> list[uint8]` | One gzip member at `level` 0 to 9. A level out of range traps with `AU4001`. |
 | `gzip.decompress` | `decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], gzip.Error]` | Decompresses every member and checks each trailer. Returns `gzip.Error.OutputTooLarge` when the data would pass `max_bytes`, and `gzip.Error.InvalidData` for malformed input. |
+
+## Zstandard
+
+[Zstandard Module](/manual/zstd) covers file streams and output limits.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `zstd.compress` | `compress(data: list[uint8], level: int64 = 3) -> list[uint8]` | Encodes one frame at level 1 to 19. |
+| `zstd.decompress` | `decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], zstd.Error]` | Decodes all frames under one limit. |
+| `zstd.open` | `open(path: str, max_bytes: int64 = 268435456) -> Result[zstd.Reader, zstd.Error]` | Opens a bounded decoder. |
+| `zstd.Reader.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, zstd.Error]` | Returns a chunk or `None` at end of stream. |
+| `zstd.Reader.close` | `close(mut self) -> None` | Releases the file. |
+| `zstd.create` | `create(path: str, level: int64 = 3) -> Result[zstd.Writer, zstd.Error]` | Creates or truncates a file. |
+| `zstd.Writer.write` | `write(mut self, data: list[uint8]) -> Result[None, zstd.Error]` | Adds data to the frame. |
+| `zstd.Writer.finish` | `finish(mut self) -> Result[None, zstd.Error]` | Ends the frame and flushes the file. |
+| `zstd.Writer.close` | `close(mut self) -> None` | Closes without completing the frame. |
 
 ## Image
 
@@ -2846,6 +2864,9 @@ writers, extraction options, security rules, and error variants.
 | `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar archive from bytes. |
 | `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar archive from bytes. |
 | `tar.create` | `create(path: str) -> Result[tar.Writer, tar.Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.open_zst` | `open_zst(path: str, max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar file. |
+| `tar.open_zst_bytes` | `open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar archive from bytes. |
+| `tar.create_zst` | `create_zst(path: str, level: int64 = 3) -> Result[tar.Writer, tar.Error]` | Creates a Zstandard tar writer. |
 | `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[tar.Writer, tar.Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
 | `tar.Reader.next_entry` | `next_entry(mut self) -> Result[tar.Entry \| None, tar.Error]` | Advances to the next streaming entry or `None` at EOF. |
 | `tar.Reader.entries` / `list` | `entries(mut self) -> Result[list[tar.EntryInfo], tar.Error]` | Lists metadata for all remaining entries. |
@@ -2863,7 +2884,7 @@ writers, extraction options, security rules, and error variants.
 # Archive Modules: `zip` And `tar`
 
 The `zip` and `tar` modules read, inspect, create, and extract `.zip`, `.tar`,
-and `.tar.gz` archives. Both modules stream file-backed archives in bounded
+`.tar.gz`, and `.tar.zst` archives. Both modules stream file-backed archives in bounded
 memory and enforce path, link, entry-count, and decompressed-byte limits during
 extraction.
 
@@ -2965,10 +2986,19 @@ valid central directory.
 | `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens an uncompressed tar archive from bytes. |
 | `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens a gzip-compressed tar archive from bytes. |
 | `tar.create` | `create(path: str) -> Result[Writer, Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.open_zst` | `open_zst(path: str, max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar file. |
+| `tar.open_zst_bytes` | `open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar archive from bytes. |
+| `tar.create_zst` | `create_zst(path: str, level: int64 = 3) -> Result[tar.Writer, tar.Error]` | Creates a Zstandard tar writer. |
 | `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[Writer, Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
 
 `level` in `tar.create_gz` runs from `0` to `9`. A value outside that range
 traps with `AU4001`.
+
+The [Zstandard](/manual/zstd) reader counts headers, padding and trailers
+towards `max_bytes`. Extraction limits apply separately to file data.
+Read to the end to check the frame trailer. A malformed frame or excess
+decoded data returns `tar.Error.InvalidArchive`. Choose a nonnegative
+limit and a level from 1 to 19 to meet the `AU4009` argument checks.
 
 ### `tar.EntryInfo` And `tar.Entry`
 
@@ -3010,7 +3040,7 @@ superseded entry returns `tar.Error.Closed`.
 | `add_bytes` | `add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, Error]` | Writes `data` as entry `name`. |
 | `add_file` | `add_file(mut self, archive_name: str, source_path: str) -> Result[None, Error]` | Streams `source_path` into `archive_name`. |
 | `add_dir` | `add_dir(mut self, name: str) -> Result[None, Error]` | Adds a directory entry. |
-| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the tar trailer, finishes the gzip footer when compressed, and closes the writer. |
+| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the tar trailer, finishes compression, and closes the writer. |
 | `close` | `close(mut self) -> None` | Closes the writer handle. |
 
 ## Extraction Safety And Limits
@@ -3275,6 +3305,9 @@ separate `Bytes` type and no implicit conversion between text and bytes.
 A byte string, `b"..."`, is a literal of that type. UTF-8 conversion is a pair
 of `str` methods. Other text encodings, byte search, hexadecimal, base64, and
 SHA-256 live in the built-in `bytes` module.
+
+Use [Zstandard](/manual/zstd) to compress a byte list or read a compressed
+file with a limit on its decoded size.
 
 ## Public API
 
@@ -9911,6 +9944,11 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - The `sqlite` module embeds SQLite statically and does not implement nested savepoints, user-defined SQL functions, collations, virtual tables, loadable extensions, incremental BLOB I/O, or connection pools.
 - Foreign key checks follow SQLite's default and require `PRAGMA foreign_keys = ON` per connection.
 - Text and blob column reads are capped at Aura's 64 MiB string and byte limits. [SQLite Module](/manual/sqlite)
+
+### Zstandard
+
+- [Zstandard](/manual/zstd) decodes at most 256 MiB by default across all frames. The window limit is 128 MiB. Dictionaries and seekable decoding are unsupported.
+- The `.tar.zst` byte limit includes tar headers and padding.
 
 ### Archives
 
@@ -21955,6 +21993,11 @@ shape checks of `Array` and `tensor` members count the same way.
 | --- | --- | --- |
 | `random` | `secure_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
 | `random` | `secure_bytes(n)` | `requires n >= 0`; `ensures result.len() == n` |
+| `zstd` | `compress`, `create` | `requires 1 <= level and level <= 19`. For `compress`, `ensures result.len() > 0` |
+| `zstd` | `decompress` | `requires 0 <= max_bytes and max_bytes <= 2147483647` |
+| `zstd` | `Reader.read_chunk` | `requires 1 <= max_bytes and max_bytes <= 67108864` |
+| `zstd`, `tar` | `zstd.open`, `tar.open_zst`, `tar.open_zst_bytes` | `requires max_bytes >= 0` |
+| `tar` | `create_zst` | `requires 1 <= level and level <= 19` |
 | `numbers` | `BigInt.sign`, `Decimal.sign` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.compare`, `Decimal.compare` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.bit_length` | `ensures result >= 0` |
@@ -33797,6 +33840,85 @@ Anchors and aliases share a stream-wide expansion budget. Recursive aliases
 return an error. The codec also limits nesting to 128 levels, input and output
 to 64 MiB each, and expanded values to 262,144 nodes. Errors include a line
 and column when the parser has a position.
+
+## Source: docs/manual/zstd.md
+
+# Zstandard Module
+
+Use `zstd` to compress byte lists or stream `.zst` files. Set `max_bytes`
+to the largest decoded input your program accepts.
+
+```aura
+import zstd
+
+def main():
+    frame = zstd.compress(b"hello", level=3)
+    match zstd.decompress(frame, max_bytes=5):
+        case Result.Ok(data):
+            print(data == b"hello")
+        case Result.Err(error):
+            print(error)
+```
+
+The program prints `true`. A limit of 4 returns
+`zstd.Error.OutputTooLarge(limit_bytes=4)`.
+
+## Buffers
+
+| Function | Result |
+| --- | --- |
+| `compress(data: list[uint8], level: int64 = 3)` | A fresh byte list holding one complete Zstandard frame. |
+| `decompress(data: list[uint8], max_bytes: int64 = 268435456)` | `Result[list[uint8], Error]` with the concatenated data of all frames. |
+
+Levels range from 1 to 19. Higher levels usually spend more time and
+memory to produce a smaller frame. Even an empty byte list produces
+a nonempty frame. The largest buffer limit is 2147483647 bytes.
+
+## Files
+
+Use `create` to open a file for writing. It replaces any existing contents.
+Call `finish` after the last write and check its result. Dropping or closing
+a writer without finishing can leave an incomplete frame.
+
+Use `open` to read a file. Read until `None` to check the final frame.
+An error can follow chunks that the reader already returned.
+
+| Call | Result |
+| --- | --- |
+| `create(path: str, level: int64 = 3)` | `Result[Writer, Error]` |
+| `Writer.write(mut self, data: list[uint8])` | `Result[None, Error]` |
+| `Writer.finish(mut self)` | `Result[None, Error]` |
+| `open(path: str, max_bytes: int64 = 268435456)` | `Result[Reader, Error]` |
+| `Reader.read_chunk(mut self, max_bytes: int64 = 65536)` | `Result[list[uint8] \| None, Error]` |
+| `Reader.close(mut self)`, `Writer.close(mut self)` | `None`. Closing twice is safe. |
+
+The limit on `open` applies to the entire decoded stream. The limit on
+`read_chunk` applies to one call and ranges from 1 to 67108864 bytes.
+A read can return fewer bytes than requested.
+
+For [tar archives](/manual/archives), use `tar.create_zst`, `tar.open_zst`
+or `tar.open_zst_bytes`. To run the file examples below, set
+`AURA_ARCHIVES_WORK_DIR` to an empty directory. The program writes
+`message.zst` and `messages.tar.zst` there.
+
+<<< ../../examples/archives/zstd_streams.au{aura}
+
+## Limits And Errors
+
+The default decoded limit is 256 MiB. Concatenating frames does not
+reset it. The decoder accepts a window of at most 128 MiB, the amount
+of prior output a frame can refer to. Dictionaries are unsupported.
+
+| Error | Action |
+| --- | --- |
+| `InvalidData(message: str)` | Check for incomplete frames, trailing data, a bad checksum, a dictionary or an oversized window. |
+| `OutputTooLarge(limit_bytes: int64)` | Reject the input or choose a higher limit after checking the expected size. |
+| `Io(message: str)` | Check the file path, permissions and available space. |
+| `Closed` | Open a new handle. |
+
+An invalid level, negative byte limit or out-of-range buffer or chunk
+limit fails the argument contract with `AU4009`. Choose a value in the
+ranges above.
 
 ## Source: docs/book/index.md
 

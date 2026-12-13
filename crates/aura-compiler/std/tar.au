@@ -112,7 +112,7 @@ public class Entry:
 
 
 public class Reader:
-    """A sequential streaming reader for a tar or gzip-compressed tar archive."""
+    """A sequential streaming reader for a plain, gzip or Zstandard tar archive."""
     handle: int64
 
     public def next_entry(mut self) -> Result[Entry | None, Error]:
@@ -208,7 +208,7 @@ public class Reader:
 
 
 public class Writer:
-    """A streaming writer for creating a tar or gzip-compressed tar archive."""
+    """A streaming writer for creating a plain, gzip or Zstandard tar archive."""
     handle: int64
 
     public def add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, Error]:
@@ -239,7 +239,7 @@ public class Writer:
         return Result.Ok(None)
 
     public def finish(mut self) -> Result[None, Error]:
-        """Writes the tar trailer, finishes gzip when enabled, and closes the writer."""
+        """Writes the tar trailer, finishes compression when enabled, and closes the writer."""
         if self.handle == 0:
             return Result.Err(Error.Closed)
         handle = self.handle
@@ -302,6 +302,33 @@ public def create(path: str) -> Result[Writer, Error]:
 public def create_gz(path: str, level: int64 = 6) -> Result[Writer, Error]:
     """Creates a streaming gzip-compressed tar archive writer at `path`."""
     (status, handle, message, detail) = tar.__aura_create(path, true, level)
+    if status != 0:
+        return Result.Err(__error(status, handle, message, detail))
+    return Result.Ok(Writer(handle=handle))
+
+
+public def open_zst(path: str, max_bytes: int64 = 268435456) -> Result[Reader, Error]:
+    """Opens a Zstandard tar file with a limit on the entire decoded archive."""
+    requires max_bytes >= 0
+    (status, handle, message, detail) = tar.__aura_open_zst(path, max_bytes)
+    if status != 0:
+        return Result.Err(__error(status, handle, message, detail))
+    return Result.Ok(Reader(handle=handle))
+
+
+public def open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[Reader, Error]:
+    """Streams a Zstandard tar archive from bytes under a decoded size limit."""
+    requires max_bytes >= 0
+    (status, handle, message, detail) = tar.__aura_open_zst_bytes(data, max_bytes)
+    if status != 0:
+        return Result.Err(__error(status, handle, message, detail))
+    return Result.Ok(Reader(handle=handle))
+
+
+public def create_zst(path: str, level: int64 = 3) -> Result[Writer, Error]:
+    """Creates a streaming Zstandard tar writer."""
+    requires 1 <= level and level <= 19
+    (status, handle, message, detail) = tar.__aura_create_zst(path, level)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
     return Result.Ok(Writer(handle=handle))

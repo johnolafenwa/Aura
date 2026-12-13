@@ -32,6 +32,7 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("numbers", include_str!("../std/contracts/numbers.au")),
     ("random", include_str!("../std/contracts/random.au")),
+    ("zstd", include_str!("../std/contracts/zstd.au")),
 ];
 
 /// The modules that have a contract file.
