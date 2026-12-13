@@ -1138,13 +1138,17 @@ impl<'a> Exec<'a> {
             self.decls.push(declaration);
         }
         let at = format!("({index} {key})");
-        if !key.contains("k!q") && !self.key_terms.iter().any(|known| known == key) {
-            if self.key_terms.len() < MAX_KEY_TERMS {
-                for known in self.key_terms.clone() {
-                    self.fact(format!("(= (= {key} {known}) (= {at} ({index} {known})))"));
-                }
-                self.key_terms.push(key.to_string());
+        // Past the limit a key gets no facts, so its index may equal any
+        // other key's: a write may then reach another value, which only
+        // loses precision.
+        if !key.contains("k!q")
+            && !self.key_terms.iter().any(|known| known == key)
+            && self.key_terms.len() < MAX_KEY_TERMS
+        {
+            for known in self.key_terms.clone() {
+                self.fact(format!("(= (= {key} {known}) (= {at} ({index} {known})))"));
             }
+            self.key_terms.push(key.to_string());
         }
         at
     }

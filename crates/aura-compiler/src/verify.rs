@@ -2930,6 +2930,7 @@ struct Solved {
     engine_proved: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve(
     mut solver: Lane<'_>,
     mut rough: Option<Lane<'_>>,
@@ -3282,6 +3283,10 @@ mod tests_constructs;
 #[cfg(test)]
 #[path = "verify_library_tests.rs"]
 mod tests_library;
+
+#[cfg(test)]
+#[path = "verify_leftovers_tests.rs"]
+mod tests_leftovers;
 
 /// The builtin enum a checked list read returns: `Found(element)` or
 /// `Missing`.
