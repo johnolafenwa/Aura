@@ -1,0 +1,104 @@
+import crypto
+
+
+public enum Error:
+    """Why an encryption or signature operation failed."""
+    KeyLength
+    NonceLength
+    SignatureLength
+    Authentication
+
+
+public def aes256_gcm_encrypt(
+    key: list[uint8],
+    nonce: list[uint8],
+    data: list[uint8],
+    aad: list[uint8],
+) -> Result[list[uint8], Error]:
+    """Encrypts data and appends the tag. Never reuse a nonce with a key."""
+    if key.len() != 32:
+        return Result.Err(Error.KeyLength)
+    if nonce.len() != 12:
+        return Result.Err(Error.NonceLength)
+    return Result.Ok(crypto.__aura_aes256_gcm_encrypt(key, nonce, data, aad))
+
+
+public def aes256_gcm_decrypt(
+    key: list[uint8],
+    nonce: list[uint8],
+    data: list[uint8],
+    aad: list[uint8],
+) -> Result[list[uint8], Error]:
+    """Checks the tag before returning any plaintext."""
+    if key.len() != 32:
+        return Result.Err(Error.KeyLength)
+    if nonce.len() != 12:
+        return Result.Err(Error.NonceLength)
+    (valid, plaintext) = crypto.__aura_aes256_gcm_decrypt(key, nonce, data, aad)
+    if not valid:
+        return Result.Err(Error.Authentication)
+    return Result.Ok(plaintext)
+
+
+public def chacha20_poly1305_encrypt(
+    key: list[uint8],
+    nonce: list[uint8],
+    data: list[uint8],
+    aad: list[uint8],
+) -> Result[list[uint8], Error]:
+    """Encrypts data and appends the tag. Never reuse a nonce with a key."""
+    if key.len() != 32:
+        return Result.Err(Error.KeyLength)
+    if nonce.len() != 12:
+        return Result.Err(Error.NonceLength)
+    return Result.Ok(crypto.__aura_chacha20_poly1305_encrypt(key, nonce, data, aad))
+
+
+public def chacha20_poly1305_decrypt(
+    key: list[uint8],
+    nonce: list[uint8],
+    data: list[uint8],
+    aad: list[uint8],
+) -> Result[list[uint8], Error]:
+    """Checks the tag before returning any plaintext."""
+    if key.len() != 32:
+        return Result.Err(Error.KeyLength)
+    if nonce.len() != 12:
+        return Result.Err(Error.NonceLength)
+    (valid, plaintext) = crypto.__aura_chacha20_poly1305_decrypt(key, nonce, data, aad)
+    if not valid:
+        return Result.Err(Error.Authentication)
+    return Result.Ok(plaintext)
+
+
+public def ed25519_generate() -> list[uint8]:
+    """Generates a secret seed from the operating system."""
+    ensures result.len() == 32
+    return crypto.secure_bytes(32)
+
+
+public def ed25519_public_key(seed: list[uint8]) -> Result[list[uint8], Error]:
+    """Derives a public key from a 32-byte secret seed."""
+    if seed.len() != 32:
+        return Result.Err(Error.KeyLength)
+    return Result.Ok(crypto.__aura_ed25519_public_key(seed))
+
+
+public def ed25519_sign(seed: list[uint8], message: list[uint8]) -> Result[list[uint8], Error]:
+    """Returns a detached Ed25519 signature."""
+    if seed.len() != 32:
+        return Result.Err(Error.KeyLength)
+    return Result.Ok(crypto.__aura_ed25519_sign(seed, message))
+
+
+public def ed25519_verify(
+    key: list[uint8],
+    message: list[uint8],
+    signature: list[uint8],
+) -> Result[bool, Error]:
+    """Checks a detached signature against the public key."""
+    if key.len() != 32:
+        return Result.Err(Error.KeyLength)
+    if signature.len() != 64:
+        return Result.Err(Error.SignatureLength)
+    return Result.Ok(crypto.__aura_ed25519_verify(key, message, signature))

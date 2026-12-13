@@ -37,6 +37,12 @@ shape checks of `Array` and `tensor` members count the same way.
 | --- | --- | --- |
 | `random` | `secure_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
 | `random` | `secure_bytes(n)` | `requires n >= 0`; `ensures result.len() == n` |
+| `crypto` | SHA-2, SHA-3 and their HMACs | `result.len()` is the digest size in bytes, 28, 32, 48 or 64 |
+| `crypto` | `blake3`, `ed25519_generate` | `ensures result.len() == 32` |
+| `crypto` | `secure_bytes(n)` | `requires 0 <= n and n <= 2147483647`, `ensures result.len() == n` |
+| `crypto` | `hkdf_sha256` | `requires 1 <= length and length <= 8160`, `ensures result.len() == length` |
+| `crypto` | `argon2id`, `pbkdf2_sha256` | `requires salt.len() >= 16`, `ensures result.len() == 32`. PBKDF2 also requires 1 through 10000000 iterations. |
+| `crypto` | Internal cipher and signature calls | 32-byte keys, 12-byte cipher nonces, 16-byte tags and 64-byte Ed25519 signatures. Public wrappers return [typed size errors](/manual/crypto#errors). |
 | `numbers` | `BigInt.sign`, `Decimal.sign` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.compare`, `Decimal.compare` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.bit_length` | `ensures result >= 0` |

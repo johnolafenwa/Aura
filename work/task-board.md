@@ -2,6 +2,12 @@
 
 Last updated: 2026-12-05
 
+## Crypto module
+
+- Added byte-list cryptography, host contracts, published vectors and a
+  runnable example. [Work note](2026-12-13-crypto.md)
+- Remaining checks include hosted CI and the shared dependency audit.
+
 ## Verification in every build (in progress)
 
 - Target: phase 2 core of the proof-driven plan. `aura build`, `run` and

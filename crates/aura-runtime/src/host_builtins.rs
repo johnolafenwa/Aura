@@ -7,6 +7,9 @@
 #[path = "host_typed_memory.rs"]
 mod typed_memory;
 
+#[path = "crypto_host.rs"]
+pub(crate) mod crypto_host;
+
 #[path = "test_coverage.rs"]
 pub mod test_coverage;
 
@@ -1474,6 +1477,31 @@ pub fn host_builtin_function(name: &str) -> Option<HostBuiltinFn> {
         "bytes::encode" => host_bytes_encode,
         "bytes::decode" => host_bytes_decode,
         "bytes::constant_time_eq" => host_bytes_constant_time_eq,
+        "crypto::sha224" => crypto_host::sha224,
+        "crypto::sha256" => crypto_host::sha256,
+        "crypto::sha384" => crypto_host::sha384,
+        "crypto::sha512" => crypto_host::sha512,
+        "crypto::sha3_256" => crypto_host::sha3_256,
+        "crypto::sha3_512" => crypto_host::sha3_512,
+        "crypto::hmac_sha224" => crypto_host::hmac_sha224,
+        "crypto::hmac_sha256" => crypto_host::hmac_sha256,
+        "crypto::hmac_sha384" => crypto_host::hmac_sha384,
+        "crypto::hmac_sha512" => crypto_host::hmac_sha512,
+        "crypto::hmac_sha3_256" => crypto_host::hmac_sha3_256,
+        "crypto::hmac_sha3_512" => crypto_host::hmac_sha3_512,
+        "crypto::blake3" => crypto_host::blake3,
+        "crypto::secure_bytes" => crypto_host::secure_bytes,
+        "crypto::constant_time_eq" => host_bytes_constant_time_eq,
+        "crypto::argon2id" => crypto_host::argon2id,
+        "crypto::pbkdf2_sha256" => crypto_host::pbkdf2_sha256,
+        "crypto::hkdf_sha256" => crypto_host::hkdf_sha256,
+        "crypto::__aura_aes256_gcm_encrypt" => crypto_host::aes256_gcm_encrypt,
+        "crypto::__aura_aes256_gcm_decrypt" => crypto_host::aes256_gcm_decrypt,
+        "crypto::__aura_chacha20_poly1305_encrypt" => crypto_host::chacha20_poly1305_encrypt,
+        "crypto::__aura_chacha20_poly1305_decrypt" => crypto_host::chacha20_poly1305_decrypt,
+        "crypto::__aura_ed25519_public_key" => crypto_host::ed25519_public_key,
+        "crypto::__aura_ed25519_sign" => crypto_host::ed25519_sign,
+        "crypto::__aura_ed25519_verify" => crypto_host::ed25519_verify,
         "gzip::compress" => host_gzip_compress,
         "gzip::decompress" => host_gzip_decompress,
         "regex::__aura_compile" => regex_host::host_regex_compile,

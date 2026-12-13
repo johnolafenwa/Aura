@@ -13,7 +13,7 @@ Decryption releases plaintext only on successful authentication.
 
 `ed25519_generate()` returns a fresh 32-byte secret seed.
 `ed25519_public_key` derives its public key. `ed25519_sign` produces
-64-byte signatures and `ed25519_verify` checks them strictly.
+64-byte signatures and `ed25519_verify` checks them.
 
 HKDF-SHA256 accepts input key material, salt, context and output length.
 Argon2id uses version 19, 19 MiB, two passes and one lane. PBKDF2-SHA256
@@ -30,7 +30,7 @@ iteration counts. Resource and entropy failures use AU4005.
 
 ## Scope
 
-Use RustCrypto, ed25519-dalek, BLAKE3 and the runtime entropy source.
+Use RustCrypto, ring for Ed25519, BLAKE3 and the runtime entropy source.
 Keep the byte module unchanged. Omit RSA, X.509, TLS configuration,
 streaming, key storage and automatic nonce management.
 

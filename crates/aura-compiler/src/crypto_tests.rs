@@ -4,6 +4,14 @@ const EXAMPLE: &str = include_str!("../../../examples/crypto/message.au");
 
 #[test]
 fn crypto_example_runs_and_proves_digest_size() {
+    assert_eq!(run_source(EXAMPLE).unwrap().stdout.trim(), "verified");
+    if verify::smt::SolverCommand::find(None).is_err() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI requires an SMT solver"
+        );
+        return;
+    }
     let program = check_source(EXAMPLE).unwrap();
     let report = verify_program(&program, &verify::Options::default()).unwrap();
     let digest = report
@@ -13,7 +21,6 @@ fn crypto_example_runs_and_proves_digest_size() {
         .unwrap();
     assert!(digest.checks > 0);
     assert_eq!(digest.proved, digest.checks);
-    assert_eq!(run_source(EXAMPLE).unwrap().stdout.trim(), "verified");
 }
 
 #[test]

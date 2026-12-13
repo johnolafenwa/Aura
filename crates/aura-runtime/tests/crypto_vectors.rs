@@ -143,3 +143,40 @@ fn entropy_and_equality() {
         );
     }
 }
+
+#[test]
+fn argon2id_production_parameters() {
+    // Independent check against Python cryptography Argon2id with 19456 KiB,
+    // two passes, one lane, a 32-byte result and no secret or associated data.
+    assert_eq!(
+        call("argon2id", vec![b(b"password"), b(b"1234567890abcdef")]),
+        hex("65eeb6d97a29f68d1c93c9e4e20049cacb7a5df8985b1db60c5772d48cc65ac6")
+    );
+}
+
+#[test]
+fn host_rejects_invalid_parameters_even_without_aura_wrappers() {
+    for (name, args) in [
+        ("__aura_ed25519_sign", vec![b(b""), b(b"hello")]),
+        (
+            "__aura_aes256_gcm_encrypt",
+            vec![b(&[0; 31]), b(&[0; 12]), b(b""), b(b"")],
+        ),
+        (
+            "__aura_chacha20_poly1305_decrypt",
+            vec![b(&[0; 32]), b(&[0; 11]), b(b""), b(b"")],
+        ),
+        ("argon2id", vec![b(b"password"), b(b"")]),
+        ("pbkdf2_sha256", vec![b(b"password"), b(&[0; 16]), n(0)]),
+        ("hkdf_sha256", vec![b(b"input"), b(b""), b(b""), n(8161)]),
+        ("secure_bytes", vec![n(-1)]),
+    ] {
+        let host = host_builtin_function(&format!("crypto::{name}")).unwrap();
+        assert_eq!(host(args, None).unwrap_err().code, "AU4001", "{name}");
+    }
+    let random = host_builtin_function("crypto::secure_bytes").unwrap();
+    assert_eq!(
+        random(vec![n(2_147_483_648)], None).unwrap_err().code,
+        "AU4005"
+    );
+}

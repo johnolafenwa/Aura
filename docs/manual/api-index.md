@@ -289,6 +289,19 @@ Every input above uses shared access and stays usable after the call. An
 cannot be represented or allocated traps with `AU4005`. Malformed data returns
 `bytes.Error`.
 
+## Crypto
+
+[Crypto Module](/manual/crypto) lists the byte lengths and errors.
+
+| API | Behavior |
+| --- | --- |
+| `crypto.secure_bytes(n)` | Returns `n` operating system random bytes. |
+| `crypto.sha224`, `sha256`, `sha384`, `sha512`, `sha3_256`, `sha3_512`, `blake3` | Hash a byte list. Prefix a SHA function with `hmac_` to authenticate with a key. |
+| `crypto.constant_time_eq(left, right)` | Compares two byte lists. |
+| `crypto.aes256_gcm_encrypt`, `aes256_gcm_decrypt`, `chacha20_poly1305_encrypt`, `chacha20_poly1305_decrypt` | Authenticate data with a key, nonce and associated data. |
+| `crypto.ed25519_generate`, `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` | Generate a seed, derive a public key, sign and verify. |
+| `crypto.hkdf_sha256`, `argon2id`, `pbkdf2_sha256` | Derive keys or hash passwords. |
+
 ## SIMD
 
 [SIMD Module](/manual/simd) covers the lane classes, exact results, and how
