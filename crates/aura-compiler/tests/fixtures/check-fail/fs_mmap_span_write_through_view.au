@@ -1,0 +1,6 @@
+import fs
+
+
+def bump(map: fs.MmapMut):
+    view bytes = map[0:2]
+    bytes[0] = 1

@@ -242,9 +242,44 @@ Each `fs.WalkEntry` carries `path: str`, `name: str`, `depth: int64`, `kind: fs.
 | `set` | `set(index: int64, value: uint8) -> Result[None, io.Error]` | Writes one byte on `MmapMut`. Rejects bad indices with `io.Error.InvalidInput`. |
 | `write_slice` | `write_slice(offset: int64, bytes: list[uint8]) -> Result[None, io.Error]` | Writes `bytes` starting at `offset` on `MmapMut`. |
 | `flush` | `flush() -> Result[None, io.Error]` | Flushes modified pages on `MmapMut` to the operating system. |
-| `close` | `close() -> None` | Unmaps the region immediately. Calling `close()` more than once is a no-op. |
+| `close` | `close() -> None` | Unmaps the region immediately. Calling `close()` more than once is a no-op. The checker rejects it while a view of the mapping is live. |
 
 Mapping an empty file verifies that the file can be opened and stores an empty state with `len() == 0` without issuing an OS zero-length map call. After `close()`, fallible methods return `io.Error.Closed`.
+
+### Zero-Copy Byte Views
+
+`view part = map[start:end]` lends the mapped bytes of an `fs.Mmap` or `fs.MmapMut` as a `Span[uint8]` without copying them. The view reads the mapped pages in place, so it has no 256 MiB cap and a view of a gigabyte file costs no more memory than the pages the program touches. Every `Span[T]` operation works on it, and the slice rules are the same as for a list: omitted endpoints, negative endpoints, nested views such as `view inner = part[1:]`, and `AU4003` for an invalid range when the view is created. See [Span[T]](/manual/collections#span-t).
+
+A `Span[uint8]` parameter takes a mapping directly: `checksum(map[0:512])` lends that range for the call, and `checksum(map)` lends the whole mapping.
+
+```aura
+import fs
+import io
+
+
+def checksum(part: Span[uint8]) -> int64:
+    mut sum = 0
+    for byte in part:
+        sum = (sum * 31 + (byte as int64)) % 1000000007
+    return sum
+
+
+def run(path: str) -> Result[None, io.Error]:
+    with map = try fs.mmap_read(path):
+        view header = map[0:4]
+        print(header.to_list())
+        print(checksum(map))
+    return Result.Ok(None)
+```
+
+A view holds a shared loan of the mapping, so the checker keeps the mapping open and unchanged while the view is live:
+
+- `close()`, `set`, `write_slice`, `flush`, and moving the handle report `AU3002` until the view's last use.
+- A view of a mapping is always shared. `view mut part = map[a:b]` and passing a mapping to a `mut Span[uint8]` parameter report `AU3004`. Write a `fs.MmapMut` through `set` or `write_slice` once its views end.
+- A function cannot return a view of a mapping (`AU2003`). Take a `Span[uint8]` parameter instead.
+- Creating a view of a closed mapping traps with `AU4005`.
+
+Values copied out of a view, such as `part.to_list()` or `part[1:3]` in value position, are independent `list[uint8]` values. A view's bytes keep the operating-system mapping alive until the view ends, and `close()` after that unmaps the file at once.
 
 Operating-system memory mappings share pages with the underlying file. If another process truncates or concurrently mutates the mapped file while the mapping is open, the host can deliver a bus fault or expose external writes. Coordinate external access before mapping a file.
 
@@ -350,11 +385,11 @@ Host filesystem results can differ by operating system and environment. Those di
 
 ## Limits And Implementation-Defined Behavior
 
-Each one-shot read, each whole-file read on `fs.File`, and each `read_slice` or `to_bytes` read on `fs.Mmap` or `fs.MmapMut` is capped at 256 MiB. One `read_chunk` call returns at most 256 MiB, one `read_lines` call at most 1,048,576 lines, and one line is at most 64 MiB.
+Each one-shot read, each whole-file read on `fs.File`, and each `read_slice` or `to_bytes` read on `fs.Mmap` or `fs.MmapMut` is capped at 256 MiB. A zero-copy view of a mapping has no cap. One `read_chunk` call returns at most 256 MiB, one `read_lines` call at most 1,048,576 lines, and one line is at most 64 MiB.
 
 These features are not implemented:
 
-- zero-copy `Span[uint8]` views over `fs.Mmap` or `fs.MmapMut`
+- mutable `Span[uint8]` views over `fs.MmapMut`
 - transactional writes
 - a one-call atomic replace helper. Use `sync()` and `fs.rename` as shown above.
 - a directory sync call
@@ -365,8 +400,8 @@ The host decides paths, permissions, case sensitivity, separators, and symlink t
 
 ## Status
 
-Aura implements the one-shot functions, `fs.File` methods, metadata and permission APIs, recursive directory operations, `fs.walk`, `fs.Mmap` and `fs.MmapMut`, `fs.Watcher`, typed errors, deterministic cleanup through `with` and `close()`, cleanup of `Mmap`, `MmapMut` and `Watcher` handles the program drops without closing, and the limits on this page. The fixed 256 MiB whole-read limit is an accepted design decision.
+Aura implements the one-shot functions, `fs.File` methods, metadata and permission APIs, recursive directory operations, `fs.walk`, `fs.Mmap` and `fs.MmapMut` with zero-copy `Span[uint8]` views, `fs.Watcher`, typed errors, deterministic cleanup through `with` and `close()`, cleanup of `Mmap`, `MmapMut` and `Watcher` handles the program drops without closing, and the limits on this page. The fixed 256 MiB whole-read limit is an accepted design decision.
 
-Zero-copy `Span[uint8]` views over `fs.Mmap` are not implemented yet.
+Mutable `Span[uint8]` views over `fs.MmapMut` are not implemented. Write through `set` and `write_slice`.
 
-Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md), [ADR-0073: Streaming reads, gzip, and HMAC](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0073-streaming-reads-gzip-and-hmac.md), and [ADR-0193: Extended file operations](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0193-extended-file-operations.md).
+Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md), [ADR-0073: Streaming reads, gzip, and HMAC](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0073-streaming-reads-gzip-and-hmac.md), [ADR-0193: Extended file operations](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0193-extended-file-operations.md), and [ADR-0240: Zero-copy views of mapped files](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0240-zero-copy-mapped-file-views.md).

@@ -1,0 +1,20 @@
+import fs
+import io
+import path
+import sys
+
+
+def run() -> Result[None, io.Error]:
+    file = path.join(try sys.current_dir(), f"aura-fixture-mmap-span-range-{sys.unix_time_ms()}.bin")
+    # An empty file has no OS mapping, so it can be removed while mapped on
+    # every platform.
+    try fs.write_bytes(file.clone(), [])
+    map = try fs.mmap_read(file.clone())
+    try fs.remove_file(file)
+    view bytes = map[0:1]
+    print(len(bytes))
+    return Result.Ok(None)
+
+
+def main():
+    _ = run()

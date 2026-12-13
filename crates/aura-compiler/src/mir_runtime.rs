@@ -4602,7 +4602,36 @@ impl MirRuntime {
                 Ok(None)
             }
             Instruction::EndLoan { loan } => {
+                let source = env.loans.get(loan).map(|active| active.source.clone());
                 env.end_loan(loan)?;
+                // The hidden list a view of a mapped file lends keeps the
+                // mapping alive, and the view was its only use, so it goes
+                // with the view, as in generated code. A `close()` that
+                // follows then unmaps the file (ADR-0240).
+                // The interpreter's reads of the loan copy the list into
+                // hidden temporaries too, such as a loop's, and those go
+                // with it. A program's own names never hold these bytes:
+                // every way out of a span copies them.
+                let mapped = source
+                    .filter(|source| source.starts_with('%') && !source.contains('.'))
+                    .and_then(|source| env.values.get(&source).and_then(external_bytes_address));
+                if let Some(address) = mapped {
+                    let stale = env
+                        .values
+                        .iter()
+                        .filter(|(name, value)| {
+                            name.starts_with('%')
+                                && external_bytes_address(value) == Some(address)
+                                && !env.loans.values().any(|active| {
+                                    crate::mir::mir_place_paths_overlap(&active.source, name)
+                                })
+                        })
+                        .map(|(name, _)| name.clone())
+                        .collect::<Vec<_>>();
+                    for name in stale {
+                        env.values.remove(&name);
+                    }
+                }
                 Ok(None)
             }
             Instruction::ReturnLoan { loan, origin } => {
@@ -13019,6 +13048,21 @@ fn array_coordinates_from_runtime(value: &Value) -> Result<Box<[i64]>> {
 /// The walk keeps its own list, so a value nested as deep as the program
 /// built it, such as a long chain of `indirect` variants, is walked without
 /// recursion.
+/// The address of the bytes `value` reads in place from storage it does
+/// not own, if it is such a list: the hidden base list of a view of a mapped
+/// file, or a copy of it.
+fn external_bytes_address(value: &Value) -> Option<usize> {
+    match value {
+        Value::Vec(vector) => match &vector.elements {
+            aura_runtime::list_elements::ListElements::Uint8(bytes) if bytes.is_external() => {
+                Some(bytes.as_ptr() as usize)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn owns_generator(value: &Value) -> bool {
     use std::borrow::Cow;
     let mut pending: Vec<Cow<'_, Value>> = vec![Cow::Borrowed(value)];
@@ -13047,6 +13091,17 @@ fn owns_generator(value: &Value) -> bool {
                 pending.extend(instance.fields.iter().map(|(_, field)| field));
             }
             Value::Tuple(tuple) => pending.extend(tuple.elements.iter().map(Cow::Borrowed)),
+            // Scalars and plain records hold no generator, so a list that
+            // keeps them unboxed is not walked: a mapped file's bytes can be
+            // gigabytes long.
+            Value::Vec(vec)
+                if !matches!(
+                    vec.elements,
+                    aura_runtime::list_elements::ListElements::Values(_)
+                        | aura_runtime::list_elements::ListElements::Boxes(_)
+                        | aura_runtime::list_elements::ListElements::Typed(_)
+                        | aura_runtime::list_elements::ListElements::Instances(_)
+                ) => {}
             Value::Vec(vec) => pending.extend(vec.elements.iter()),
             Value::EnumVariant(variant) => pending.extend(variant.payloads.iter()),
             Value::Union(union) => pending.push(Cow::Borrowed(&union.payload)),

@@ -7,6 +7,13 @@ in this file.
 
 ## Unreleased
 
+- `view part = map[a:b]` lends the bytes of an `fs.Mmap` or `fs.MmapMut` as a
+  `Span[uint8]` without copying them, with no 256 MiB cap, and a
+  `Span[uint8]` parameter takes `map[a:b]` or `map` directly. The view is a
+  shared loan: `close()` and the writing methods wait for its last use, and
+  `view mut` over a mapping reports `AU3004`. See
+  [Zero-Copy Byte Views](docs/manual/filesystem.md#zero-copy-byte-views) and
+  ADR-0240.
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with

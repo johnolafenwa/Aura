@@ -1,0 +1,118 @@
+# `view part = map[a:b]` lends a mapped file's bytes as a `Span[uint8]`
+# without copying them (ADR-0240).
+import fs
+import io
+import path
+import sys
+
+
+def temp_file(name: str) -> Result[str, io.Error]:
+    mut base = ""
+    match own sys.env("TMPDIR"):
+        case str as dir:
+            if dir != "":
+                base = dir
+        case None:
+            pass
+    if base == "":
+        match own sys.env("TEMP"):
+            case str as dir:
+                if dir != "":
+                    base = dir
+            case None:
+                pass
+    if base == "":
+        base = try sys.current_dir()
+    return Result.Ok(path.join(base, f"aura-fixture-{name}-{sys.unix_time_ms()}-{sys.monotonic_time_ms()}.bin"))
+
+
+def mapped(file: str) -> bool:
+    match fs.read_to_string("/proc/self/maps"):
+        case Result.Ok(maps):
+            return maps.contains(file)
+        case Result.Err(_):
+            return false
+
+
+def total(part: Span[uint8]) -> int64:
+    mut sum = 0
+    for byte in part:
+        sum += byte as int64
+    return sum
+
+
+def first_line(map: fs.Mmap) -> int64:
+    view all = map[:]
+    mut at = 0
+    while at < len(all):
+        if all[at] == 10:
+            return at
+        at += 1
+    return -1
+
+
+class Reader:
+    map: fs.Mmap
+
+    def header(self) -> int64:
+        view head = self.map[0:2]
+        return total(head)
+
+
+def run() -> Result[None, io.Error]:
+    file = try temp_file("mmap-span")
+    try fs.write_bytes(file.clone(), [104, 105, 10, 1, 2, 3, 2, 1])
+    with map = try fs.mmap_read(file.clone()):
+        view bytes = map[3:]
+        print(f"len={len(bytes)} first={bytes[0]} last={bytes[-1]} sum={total(bytes)}")
+        view inner = bytes[1:4]
+        print(f"inner={inner.to_list()} count2={inner.count(2)} index3={inner.index(3)}")
+        print(f"has3={3 in inner} has9={9 in inner} eq={inner == [2, 3, 2]}")
+        print(f"sorted={sorted(bytes)} reversed={reversed(inner)}")
+        mut seen: list[int64] = []
+        for i, byte in enumerate(inner):
+            seen.append(i * 10 + (byte as int64))
+        print(f"seen={seen} copy={bytes[1:3]}")
+        print(f"newline_at={first_line(map)}")
+        # Each view makes and releases its own hidden list.
+        mut views = 0
+        while views < 1000:
+            view again = map[views % 4:]
+            views += len(again) - len(again) + 1
+        print(f"views={views} still={map.len()}")
+    # The views' hidden lists are gone with their views, so closing the
+    # map unmaps the file (checked on Linux, where /proc/self/maps lists
+    # live mappings).
+    print(f"unmapped={not mapped(file)}")
+    mut reader = Reader(map=try fs.mmap_read(file.clone()))
+    print(f"header={reader.header()}")
+    reader.map.close()
+    print(f"closed={not mapped(file)}")
+
+    # A read-write map lends its bytes to shared views too; its own
+    # methods write them once the view has ended.
+    with rw = try fs.mmap_write(file.clone()):
+        view before = rw[0:2]
+        print(f"before={before.to_list()}")
+        try rw.set(0, 72)
+        view after = rw[0:2]
+        print(f"after={after.to_list()}")
+
+    empty = try temp_file("mmap-span-empty")
+    try fs.write_bytes(empty.clone(), [])
+    with none = try fs.mmap_read(empty.clone()):
+        view nothing = none[:]
+        print(f"empty={len(nothing)} sum={total(nothing)}")
+
+    try fs.remove_file(file)
+    try fs.remove_file(empty)
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    match run():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1

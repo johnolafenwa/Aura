@@ -22274,6 +22274,7 @@ host_builtin_entries! {
     owned "fs::__aura_mmap_write_slice" => aura_host_fs_mmap_write_slice(crate::fs_host::host_fs_mmap_write_slice);
     owned "fs::__aura_mmap_flush" => aura_host_fs_mmap_flush(crate::fs_host::host_fs_mmap_flush);
     owned "fs::__aura_mmap_close" => aura_host_fs_mmap_close(crate::fs_host::host_fs_mmap_close);
+    owned "fs::__aura_mmap_view" => aura_host_fs_mmap_view(crate::fs_host::host_fs_mmap_view);
     owned "fs::__aura_watch" => aura_host_fs_watch(crate::fs_host::host_fs_watch);
     owned "fs::__aura_watcher_next" => aura_host_fs_watcher_next(crate::fs_host::host_fs_watcher_next);
     owned "fs::__aura_watcher_try_next" => aura_host_fs_watcher_try_next(crate::fs_host::host_fs_watcher_try_next);

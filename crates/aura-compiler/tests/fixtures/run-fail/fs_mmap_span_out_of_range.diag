@@ -1,0 +1,6 @@
+error[AU4003]: slice end `1` is outside `0..=0`
+ --> crates/aura-compiler/tests/fixtures/run-fail/fs_mmap_span_out_of_range.au:14:23
+   |
+14 |     view bytes = map[0:1]
+   |                       ^
+  = note: Aura call chain (innermost first): run at 7:1 -> main at 19:1

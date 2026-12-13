@@ -1,0 +1,6 @@
+error[AU3004]: a `fs.MmapMut` lends its bytes only to a shared `Span[uint8]`
+ --> crates/aura-compiler/tests/fixtures/check-fail/fs_mmap_span_mutable_argument.au:10:11
+   |
+10 |     clear(owned[0:4])
+   |           ^
+  = help: declare the parameter as `Span[uint8]`; write a `fs.MmapMut` with `set` or `write_slice`

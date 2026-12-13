@@ -1,0 +1,5 @@
+import fs
+
+
+def head(map: fs.Mmap) -> view Span[uint8] from map:
+    return view map[0:4]
