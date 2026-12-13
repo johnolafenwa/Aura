@@ -30,3 +30,35 @@ Keep each comparison as one line of JSON, flushed immediately for a
 partial artifact on timeout. Compare bytes after normalizing CRLF. Print
 the first different offset and up to 32 bytes on either side. No new
 compiler API is needed.
+
+## Missing Union Tag Proof
+
+The finding `missing-union-tag-proof` applies to
+`class_pattern_generic_union.au`. Save this smaller program as `tag.au`:
+
+```aura
+class Box[T]:
+    pass
+
+def take(b: own Box[int64] | Box[str] | None):
+    match own b:
+        case Box():
+            pass
+        case None:
+            pass
+
+take(None)
+```
+
+`aura verify tag.au` proves the one check. The checked binary and
+`aura run --backend mir tag.au` exit 0. The command
+`aura build --remove-proved-checks -o tag tag.au` removes one assertion
+and exits 1:
+
+```text
+error[AU2999]: invalid MIR union payload take from `%t0` in `take` has no active matching tag proof
+```
+
+The full fixture calls the function `owned_label`. Only its exact diagnostic
+on the removal build counts as an expected failure. A different error,
+a skipped fixture or a clean comparison fails until the entry is updated.

@@ -22,3 +22,9 @@ the examples tree so those updates stay out of the checkout. The workspace
 example passed from the copy. Its helper was reported as a support module.
 The raylib game took 175 seconds to verify under concurrent load, so the
 driver gives verification and building ten minutes per command.
+
+The full sweep found `missing-union-tag-proof`. With check removal,
+`class_pattern_generic_union.au` fails to build with AU2999. The exact
+failure is tracked in the driver. See the
+[reproduction](../architecture_docs/81-proved-check-diff-design-checkpoint.md#missing-union-tag-proof).
+Remove the entry when the compiler accepts the program.

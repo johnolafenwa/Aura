@@ -20,6 +20,15 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "crates/aura-compiler/tests/fixtures/run-pass"
 EXE = ".exe" if os.name == "nt" else ""
+# Only these exact diagnostics from the removal build are expected.
+# A skipped fixture, a different error and an unexpected pass all fail.
+EXPECTED_REMOVAL_ERRORS = {
+    "crates/aura-compiler/tests/fixtures/run-pass/class_pattern_generic_union.au": (
+        "missing-union-tag-proof",
+        b"error[AU2999]: invalid MIR union payload take from `%t0` in "
+        b"`owned_label` has no active matching tag proof",
+    ),
+}
 SAMPLE = {
     "fixture": ("refinements_signature.au", "owned_list_string_slices.au",
                 "for_invariants_at_loop_end.au"),
@@ -92,6 +101,7 @@ def check(aura, kind, path, source_root=ROOT):
     row = {"program": path.name if kind == "generated" else
            os.path.relpath(path, source_root).replace(os.sep, "/"), "kind": kind, "status": "failed"}
     program = row["program"]
+    known = EXPECTED_REMOVAL_ERRORS.get(program)
     if program.startswith("examples/freestanding/"):
         return dict(row, status="skipped", reason="needs a freestanding target")
     if program.startswith("examples/packages/raylib/") and not os.getenv("AURA_DIFF_RAYLIB"):
@@ -117,7 +127,7 @@ def check(aura, kind, path, source_root=ROOT):
         elif not row["proved"] and kind != "example":
             reason = "no proved checks"
         if reason:
-            return dict(row, status="failed" if kind == "generated" else "skipped", reason=reason)
+            return dict(row, status="failed" if known or kind == "generated" else "skipped", reason=reason)
         with TemporaryDirectory() as tmp:
             paths = []
             for label, flags in [("checked", []), ("removed", ["--remove-proved-checks"])]:
@@ -126,6 +136,13 @@ def check(aura, kind, path, source_root=ROOT):
                 paths.append(binary)
                 build = run(aura, "build", *flags, "--offline", "-o", binary, path)
                 if build.returncode:
+                    if known and label == "removed" and build.returncode == 1:
+                        finding, diagnostic = known
+                        errors = [line for line in build.stderr.splitlines()
+                                  if line.startswith(b"error")]
+                        if errors == [diagnostic]:
+                            return dict(row, status="expected failure", finding=finding,
+                                        error=f"{stage}: {diagnostic.decode()}")
                     if (kind == "example" and label == "checked" and
                             b"requires a `main` function or top-level script" in build.stderr):
                         return dict(row, status="skipped", reason="support module")
@@ -151,6 +168,8 @@ def check(aura, kind, path, source_root=ROOT):
                 raise ValueError(f"expected trap {expected.get(path.name)}, got {baseline['trap']}")
             if baseline["exit"] < 0:
                 raise ValueError(f"all three runs crashed with {baseline['exit']}")
+            if known:
+                raise ValueError(f"unexpected pass for {known[0]}")
             return dict(row, status="passed", trap=baseline["trap"])
     except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as error:
         return dict(row, error=f"{stage}: {error}")

@@ -171,3 +171,23 @@ class DifferentialTests(unittest.TestCase):
             self.assertIn(app, paths)
             self.assertTrue((root / "examples/packages/workspace/Aura.lock").is_file())
             self.assertTrue((root / "examples/packages/workspace/util/src/math.au").is_file())
+
+    def test_missing_union_tag_proof_only_matches_its_removed_build(self):
+        path = diff.FIXTURES / "class_pattern_generic_union.au"
+        detail = (b"error[AU2999]: invalid MIR union payload take from `%t0` in "
+                  b"`owned_label` has no active matching tag proof")
+        error = result(b"", 1, detail)
+        with patch.object(diff, "run", side_effect=[verified(), result(), error]):
+            row = diff.check("aura", "fixture", path)
+        self.assertEqual(row["status"], "expected failure")
+        self.assertEqual(row["finding"], "missing-union-tag-proof")
+        for source, responses in [
+                (path, [verified(), error]),
+                (path, [verified(0)]),
+                (path, [verified(), result(), result(b"", 2, detail)]),
+                (path, [verified(), result(), result(b"", 1, detail + b"\nerror[AU2999]: extra")]),
+                (path, [verified(), result(), result(b"", 1, b"error[AU2999]: unrelated")]),
+                (path, [verified(), result(), result(), result(), result(), result()]),
+                (path.with_name("other.au"), [verified(), result(), error])]:
+            with patch.object(diff, "run", side_effect=responses):
+                self.assertEqual(diff.check("aura", "fixture", source)["status"], "failed")
