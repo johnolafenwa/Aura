@@ -29,6 +29,8 @@ pub(crate) use exec::CHECK_FAILURE_SITE;
 mod float;
 #[path = "verify_frame.rs"]
 mod frame;
+#[path = "verify_generators.rs"]
+mod generators;
 #[path = "verify_guard.rs"]
 mod guard;
 #[path = "verify_integers.rs"]
@@ -2254,8 +2256,17 @@ pub fn verify_module(
                 return Ok(statuses);
             }
             let lane = Lane::new(&mut lint_solver, &start);
-            let solved = solve(lane, None, None, None, exec, trace, options.engine, until_open)
-                .map_err(|message| Diagnostic::coded("AU5103", message))?;
+            let solved = solve(
+                lane,
+                None,
+                None,
+                None,
+                exec,
+                trace,
+                options.engine,
+                until_open,
+            )
+            .map_err(|message| Diagnostic::coded("AU5103", message))?;
             if let Some(cache) = &proof_cache {
                 if !solved.statuses.contains(&Status::Unknown) {
                     cache.write(&key, &solved.statuses);

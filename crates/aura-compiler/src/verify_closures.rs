@@ -491,7 +491,11 @@ impl<'a> Exec<'a> {
             || captures.len() != values.len()
             || declared != info.signature.params.len()
             || info.decl.params.len() != declared
-            || info.decl.contracts.iter().any(|clause| !clause.olds.is_empty())
+            || info
+                .decl
+                .contracts
+                .iter()
+                .any(|clause| !clause.olds.is_empty())
         {
             return false;
         }
@@ -517,20 +521,27 @@ impl<'a> Exec<'a> {
             });
         }
         let alias_module = info.module_name.clone();
-        let Some(requires) =
-            self.clause_terms(&info.decl.contracts, ContractKind::Requires, &env, &alias_module)
-        else {
+        let Some(requires) = self.clause_terms(
+            &info.decl.contracts,
+            ContractKind::Requires,
+            &env,
+            &alias_module,
+        ) else {
             return false;
         };
         scratch.pc = super::exec::and(&state.pc, &requires);
-        let Some(result) = self.run_closure(&mut scratch, None, name, captures, values.to_vec(), &args)
+        let Some(result) =
+            self.run_closure(&mut scratch, None, name, captures, values.to_vec(), &args)
         else {
             return false;
         };
         env.insert("result".to_string(), result);
-        let Some(ensures) =
-            self.clause_terms(&info.decl.contracts, ContractKind::Ensures, &env, &alias_module)
-        else {
+        let Some(ensures) = self.clause_terms(
+            &info.decl.contracts,
+            ContractKind::Ensures,
+            &env,
+            &alias_module,
+        ) else {
             return false;
         };
         let span = self.span;
@@ -546,7 +557,7 @@ impl<'a> Exec<'a> {
 
     /// The conjunction of the clauses of `kind` in `clauses` over `env`,
     /// read in module `module_name`, with what each needs to be defined.
-    fn clause_terms(
+    pub(super) fn clause_terms(
         &mut self,
         clauses: &[crate::ast::ContractClause],
         kind: ContractKind,
@@ -599,7 +610,9 @@ impl<'a> Exec<'a> {
         let display = decl.name.clone();
         self.call_requires(state, &display, &pre, span);
         self.havoc_writebacks(state, args);
-        let ty = result_type.cloned().unwrap_or_else(|| function.return_type.clone());
+        let ty = result_type
+            .cloned()
+            .unwrap_or_else(|| function.return_type.clone());
         let result = match ty {
             Type::Unit => Val::Unit,
             ty => self.fresh(&ty, hint.unwrap_or("result")),

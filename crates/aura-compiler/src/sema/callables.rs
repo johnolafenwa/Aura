@@ -194,11 +194,9 @@ pub(super) fn default_argument_references_param(
                 }
                 crate::ast::ClosureBody::Function {
                     name, statements, ..
-                } => {
-                    visible.into_iter().find(|candidate| {
-                        candidate != name && super::block_references_name(statements, candidate)
-                    })
-                }
+                } => visible.into_iter().find(|candidate| {
+                    candidate != name && super::block_references_name(statements, candidate)
+                }),
             }
         }
     }

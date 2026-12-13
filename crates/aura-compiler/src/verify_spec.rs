@@ -336,8 +336,12 @@ impl Exec<'_> {
         let mut pre_env: Env = pre.iter().cloned().collect();
         bind_span_views(&mut pre_env);
         let checks_invariant = is_invariant_check(callee);
+        // A generator's `ensures` describes its items, which a caller
+        // assumes as `next` hands each one out.
+        let generator = crate::sema::is_generator_wrapper(decl);
         for clause in &decl.contracts {
             match clause.kind {
+                ContractKind::Ensures if generator => {}
                 ContractKind::Ensures => {
                     let mut env: Env = post.iter().cloned().collect();
                     bind_span_views(&mut env);
@@ -1307,7 +1311,10 @@ impl Exec<'_> {
             }
             (Pattern::Literal(literal), _) => {
                 let expected = match (&literal.kind, value) {
-                    (LiteralPatternKind::Int(number), Val::Int(..)) => lit(number.to_string().parse::<i128>().map_err(|_| "this literal is not modeled in contracts yet")?),
+                    (LiteralPatternKind::Int(number), Val::Int(..)) => lit(number
+                        .to_string()
+                        .parse::<i128>()
+                        .map_err(|_| "this literal is not modeled in contracts yet")?),
                     (LiteralPatternKind::Bool(flag), Val::Bool(_)) => flag.to_string(),
                     (LiteralPatternKind::String(text), Val::Str(_)) => {
                         smt_string(text).ok_or("this literal is not modeled in contracts yet")?
@@ -1325,7 +1332,10 @@ impl Exec<'_> {
                     let mut inner = bound.clone();
                     parts.push(self.pattern_test(alternative, value, &mut inner)?);
                     if inner.len() != bound.len() {
-                        return Err("an alternative that binds a name is not modeled in contracts yet".into());
+                        return Err(
+                            "an alternative that binds a name is not modeled in contracts yet"
+                                .into(),
+                        );
                     }
                 }
                 Ok(format!("(or {})", parts.join(" ")))

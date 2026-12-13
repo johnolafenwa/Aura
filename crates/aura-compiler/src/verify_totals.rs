@@ -111,8 +111,7 @@ impl Exec<'_> {
         else {
             return;
         };
-        if root.contains('.') || self.shared(root) || self.totals.iter().any(|t| t.root == root)
-        {
+        if root.contains('.') || self.shared(root) || self.totals.iter().any(|t| t.root == root) {
             return;
         }
         let views = loan_roots(blocks);

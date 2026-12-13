@@ -410,13 +410,22 @@ pub(super) struct State {
     pub(super) pc: String,
     pub(super) env: BTreeMap<String, Val>,
     loans: BTreeMap<String, Loan>,
+    /// The locals that hold a generator a call of a generator function
+    /// made on this path, with the call's argument values.
+    pub(super) generators: BTreeMap<String, super::generators::Made>,
 }
 
 impl State {
     /// The state of a function entered on the path `pc` with `env`.
     pub(super) fn at(pc: String, env: BTreeMap<String, Val>) -> Self {
         let loans = BTreeMap::new();
-        Self { pc, env, loans }
+        let generators = BTreeMap::new();
+        Self {
+            pc,
+            env,
+            loans,
+            generators,
+        }
     }
 
     /// Whether `local` names a view of another place.
@@ -1132,9 +1141,7 @@ impl<'a> Exec<'a> {
         if !key.contains("k!q") && !self.key_terms.iter().any(|known| known == key) {
             if self.key_terms.len() < MAX_KEY_TERMS {
                 for known in self.key_terms.clone() {
-                    self.fact(format!(
-                        "(= (= {key} {known}) (= {at} ({index} {known})))"
-                    ));
+                    self.fact(format!("(= (= {key} {known}) (= {at} ({index} {known})))"));
                 }
                 self.key_terms.push(key.to_string());
             }
@@ -1904,11 +1911,7 @@ impl<'a> Exec<'a> {
 
     /// The state on entry: each parameter a fresh value of its type.
     pub(super) fn entry_state(&mut self) -> State {
-        let mut state = State {
-            pc: "true".to_string(),
-            env: BTreeMap::new(),
-            loans: BTreeMap::new(),
-        };
+        let mut state = State::at("true".to_string(), BTreeMap::new());
         if self.function.receiver.is_some() {
             if let Some(ty) = self.local_types.get("self").cloned() {
                 let value = self.fresh(&ty, "self");
@@ -2356,6 +2359,10 @@ impl<'a> Exec<'a> {
             } else {
                 self.havoc_root(&mut havoc, root);
             }
+            let blocks = lp.body.iter().map(|&block| &self.function.blocks[block]);
+            if !super::generators::only_stepped(blocks, root) {
+                havoc.generators.remove(root);
+            }
         }
         if self.counter >= first {
             self.origins.push((first, self.counter, Origin::Loop));
@@ -2466,13 +2473,7 @@ impl<'a> Exec<'a> {
     pub(super) fn merge(&mut self, mut states: Vec<State>) -> State {
         states.retain(|state| state.pc != "false");
         match states.len() {
-            0 => {
-                return State {
-                    pc: "false".to_string(),
-                    env: BTreeMap::new(),
-                    loans: BTreeMap::new(),
-                }
-            }
+            0 => return State::at("false".to_string(), BTreeMap::new()),
             1 => return states.pop().expect("one state"),
             _ => {}
         }
@@ -2537,7 +2538,13 @@ impl<'a> Exec<'a> {
                 loans.insert(name, Loan::Unknown(roots));
             }
         }
-        State { pc, env, loans }
+        let generators = super::generators::shared(&states);
+        State {
+            pc,
+            env,
+            loans,
+            generators,
+        }
     }
 
     pub(super) fn merge_terms(
@@ -2986,6 +2993,7 @@ impl<'a> Exec<'a> {
     }
 
     fn instruction(&mut self, state: &mut State, instruction: &Instruction) {
+        self.forget_generators(state, instruction);
         match instruction {
             Instruction::InlineAsm { span, .. } => {
                 self.unsupported = Some(super::assembly_boundary(*span).message);
@@ -3341,8 +3349,11 @@ impl<'a> Exec<'a> {
                 }
             }
             Instruction::Assign { target, value } => {
+                let rvalue = value;
+                let made = self.generator_made(state, rvalue);
                 let hint = self.place_type(target).as_ref().and_then(IntTy::of);
-                let value = self.rvalue(state, Some(target), value, hint);
+                let value = self.rvalue(state, Some(target), rvalue, hint);
+                self.note_generator(state, target, rvalue, made, &value);
                 if self.totals.iter().any(|total| total.root() == target) {
                     let old = self.read_place(state, target);
                     let pc = state.pc.clone();
@@ -6805,6 +6816,11 @@ impl<'a> Exec<'a> {
                 self.text_bytes(&text)
             }
             RuntimeOp::Print(_) => Some(Val::Unit),
+            // A `yield` hands the item to the consumer, which may close the
+            // generator: the result is any `bool`.
+            RuntimeOp::Host(host) if host.name() == super::generators::YIELD => {
+                Some(self.fresh(&Type::Named("bool".to_string(), Vec::new()), "resumed"))
+            }
             _ => None,
         }
     }

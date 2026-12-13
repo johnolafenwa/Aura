@@ -138,6 +138,13 @@ impl FunctionChecker<'_> {
             if clause.kind == ContractKind::Decreases {
                 self.check_function_measure(function, clause)?;
             }
+            // A generator's `ensures` describes each item. The body checks
+            // it at every `yield`, where `result` has the item's type.
+            if clause.kind == ContractKind::Ensures
+                && super::generators::is_generator_wrapper(function)
+            {
+                continue;
+            }
             let mut scope = locals.clone();
             if clause.kind == ContractKind::Ensures {
                 scope.insert(RESULT_NAME.to_string(), result_binding(return_type.clone()));
@@ -176,7 +183,9 @@ impl FunctionChecker<'_> {
                         clause.span,
                         "a local function's `ensures` cannot use `old(...)` yet",
                     )
-                    .with_help("move the function to module level, or copy the value into a parameter"));
+                    .with_help(
+                        "move the function to module level, or copy the value into a parameter",
+                    ));
                 }
                 scope.insert(RESULT_NAME.to_string(), result_binding(return_type.clone()));
             }

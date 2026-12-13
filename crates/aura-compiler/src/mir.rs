@@ -15381,6 +15381,12 @@ impl<'a> Lowerer<'a> {
         if let Some(class) = &guarded {
             self.emit_class_invariant_check("self", class);
         }
+        // A generator's `ensures` describes each item, which its body
+        // checks at every `yield`, not the generator the wrapper returns.
+        if crate::sema::is_generator_wrapper(function) {
+            self.lower_body_with_ensures(&[], &function.body, guarded.as_ref());
+            return;
+        }
         self.lower_body_with_ensures(&function.contracts, &function.body, guarded.as_ref());
     }
 
