@@ -1700,6 +1700,8 @@ impl<'a> Exec<'a> {
             Val::Func(function) if self.cx.decl(function).is_some() => {
                 self.prove_callable_refinement(state, function, alias);
             }
+            Val::Closure(function, values)
+                if self.fit_closure(state, (function, values), alias, what) => {}
             _ => {
                 let span = self.span;
                 let pc = state.pc.clone();

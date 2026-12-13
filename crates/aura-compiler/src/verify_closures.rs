@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::exec::{fit, root_of, Exec, Goal, IntTy, State, Val};
 use super::{ObligationKind, VerifyContext};
+use crate::ast::ContractKind;
 use crate::mir::{
     CallTarget, Instruction, MirArg, MirClosureCapture, MirFunction, MirModule, MirReceiverKind,
     Operand, Rvalue,
@@ -460,6 +461,117 @@ impl<'a> Exec<'a> {
 
     /// Runs the body of the closure function `name` for one call, and
     /// gives its result. `None` when the executor cannot walk the body.
+    /// Proves that the closure value `Closure(name, values)` meets the
+    /// contract of callable alias `alias` where it becomes one: on fresh
+    /// arguments the alias's `requires` allows, the body run on the values
+    /// it captured gives a result the alias's `ensures` holds of. Only a
+    /// closure whose captures are copies it never changes is proved this
+    /// way, since a later call sees them as they are now. Returns whether
+    /// the closure was proved this way; the checks of the body are made
+    /// here.
+    pub(super) fn fit_closure(
+        &mut self,
+        state: &State,
+        (name, values): (&str, &[Val]),
+        alias: &str,
+        what: &str,
+    ) -> bool {
+        let Some(captures) = self.survey().made.get(name).copied() else {
+            return false;
+        };
+        let (Some(function), Some(info)) = (self.cx.function(name), self.cx.alias_contract(alias))
+        else {
+            return false;
+        };
+        let by_copy = captures
+            .iter()
+            .all(|capture| capture.passing == MirReceiverKind::Value && !capture.mutated);
+        let declared = function.params.len().saturating_sub(captures.len());
+        if !by_copy
+            || captures.len() != values.len()
+            || declared != info.signature.params.len()
+            || info.decl.params.len() != declared
+            || info.decl.contracts.iter().any(|clause| !clause.olds.is_empty())
+        {
+            return false;
+        }
+        let mut scratch = state.clone();
+        let mut env = BTreeMap::new();
+        let mut args = Vec::new();
+        for (index, (param, ty)) in info
+            .decl
+            .params
+            .iter()
+            .zip(&info.signature.params)
+            .enumerate()
+        {
+            let value = self.fresh(ty, &param.name);
+            let place = format!("%fit{index}");
+            self.local_types.insert(place.clone(), ty.clone());
+            scratch.env.insert(place.clone(), value.clone());
+            env.insert(param.name.clone(), value);
+            args.push(MirArg {
+                name: None,
+                value: Operand::Place(place),
+                writeback_place: None,
+            });
+        }
+        let alias_module = info.module_name.clone();
+        let Some(requires) =
+            self.clause_terms(&info.decl.contracts, ContractKind::Requires, &env, &alias_module)
+        else {
+            return false;
+        };
+        scratch.pc = super::exec::and(&state.pc, &requires);
+        let Some(result) = self.run_closure(&mut scratch, None, name, captures, values.to_vec(), &args)
+        else {
+            return false;
+        };
+        env.insert("result".to_string(), result);
+        let Some(ensures) =
+            self.clause_terms(&info.decl.contracts, ContractKind::Ensures, &env, &alias_module)
+        else {
+            return false;
+        };
+        let span = self.span;
+        self.oblige(
+            ObligationKind::Requires,
+            span,
+            format!("{what} meets the contract of `{alias}`"),
+            &scratch.pc,
+            Goal::Holds(ensures),
+        );
+        true
+    }
+
+    /// The conjunction of the clauses of `kind` in `clauses` over `env`,
+    /// read in module `module_name`, with what each needs to be defined.
+    fn clause_terms(
+        &mut self,
+        clauses: &[crate::ast::ContractClause],
+        kind: ContractKind,
+        env: &BTreeMap<String, Val>,
+        module_name: &str,
+    ) -> Option<String> {
+        let prev_proving = std::mem::replace(&mut self.proving, false);
+        let prev_module = std::mem::replace(&mut self.spec_module, module_name.to_string());
+        let mut parts = Vec::new();
+        let mut modeled = true;
+        for clause in clauses.iter().filter(|clause| clause.kind == kind) {
+            let mut wd = Vec::new();
+            match self.spec(&clause.condition, env, &mut wd, 0) {
+                Ok(Val::Bool(term)) => {
+                    parts.extend(wd);
+                    parts.push(term);
+                }
+                _ => modeled = false,
+            }
+        }
+        self.proving = prev_proving;
+        self.spec_module = prev_module;
+        modeled.then(|| super::exec::conjoin(&parts))
+    }
+
     /// A call of local function `name`, which states a contract, that the
     /// executor does not follow into the body: the call proves the
     /// `requires` on the captured values and the arguments, and the result
