@@ -1357,7 +1357,7 @@ class InstalledArchiveSmokeTests(unittest.TestCase):
             solver.mkdir()
             (solver / "THIRD-PARTY-NOTICES.txt").write_text("license")
             (solver / "z3").write_text(
-                "#!/bin/sh\ntest \"$1\" = --version || exit 1\necho 'Z3 version 5.3.3 - 64 bit'\n"
+                "#!/bin/sh\ntest \"$1\" = --version || exit 1\necho 'Z3 version 5.3.3 - 64 bit - build hashcode 430d19e697e2ec9bad79ff210d41b4a7a5fcfa3e'\n"
             )
             (solver / "z3").chmod(0o755)
             packaged_basic = archive_root / "examples" / "basic_addition.au"

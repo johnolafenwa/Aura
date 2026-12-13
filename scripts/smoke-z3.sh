@@ -6,7 +6,9 @@ solver="${aura%/*}/solver"
 test -s "$solver/THIRD-PARTY-NOTICES.txt"
 version="$("$solver/z3" --version | tr -d '\r')"
 echo "$version"
-if [[ "$version" != "Z3 version 5.3.3 - 64 bit" ]]; then
+# The macOS wheel appends its source revision.
+expected='^Z3 version 5[.]3[.]3 - 64 bit( - build hashcode [[:xdigit:]]{40})?$'
+if ! [[ "$version" =~ $expected ]]; then
   echo "unexpected bundled Z3 version" >&2
   exit 1
 fi
