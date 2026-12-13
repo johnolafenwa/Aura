@@ -73,3 +73,52 @@ def main():
     .unwrap_err();
     assert_eq!(error.code, "AU4009");
 }
+
+#[test]
+fn crypto_generated_seed_signs_and_verifies() {
+    let output = run_source(
+        r#"
+import crypto
+
+def main():
+    seed = crypto.ed25519_generate()
+    match crypto.ed25519_public_key(seed):
+        case Ok(key):
+            match crypto.ed25519_sign(seed, b"message"):
+                case Ok(signature):
+                    print(signature.len())
+                    match crypto.ed25519_verify(key, b"message", signature):
+                        case Ok(valid):
+                            print(valid)
+                        case Err(_):
+                            print("verification error")
+                case Err(_):
+                    print("signing error")
+        case Err(_):
+            print("key error")
+"#,
+    )
+    .unwrap();
+    assert_eq!(output.stdout.lines().collect::<Vec<_>>(), ["64", "true"]);
+}
+
+#[test]
+fn crypto_password_derivation_accepts_the_default_and_explicit_iterations() {
+    let source = r#"
+import bytes
+import crypto
+
+def derive(password: list[uint8], salt: list[uint8]) -> list[uint8]:
+    requires salt.len() >= 16
+    ensures result.len() == 32
+    return crypto.pbkdf2_sha256(password, salt)
+
+def main():
+    print(bytes.hex_encode(crypto.pbkdf2_sha256(b"password", b"1234567890abcdef", 2)))
+"#;
+    // Python hashlib.pbkdf2_hmac("sha256", b"password", b"1234567890abcdef", 2).
+    assert_eq!(
+        run_source(source).unwrap().stdout.trim(),
+        "21a62c25de011bef1340c0ce3bc20843124c717f4716eb8f41529bf54213333a"
+    );
+}
