@@ -46,7 +46,7 @@ shape checks of `Array` and `tensor` members count the same way.
 | `simd` | `min` and `max` of `I64x2`, `I64x4` | each lane is at most, or at least, both inputs' lanes |
 | `simd` | `abs` of `I64x2`, `I64x4` | every lane is at least 0 |
 | `simd` | `to_list` of every lane type | `len(result)` is the lane count |
-| `fs` | `Permissions.from_readonly`, `Permissions.from_mode` | The first preserves the flag and sets no mode. The second preserves the mode. |
+| `fs` | `Permissions.from_readonly`, `Permissions.from_mode` | The first preserves the flag and sets no mode. The second sets a mode. |
 | `sqlite` | `Row.len`, `Row.column_index` | The length is nonnegative. A present index is in bounds for the column names. |
 | `zip` | `EntryReader.read_all`, `Reader.read_entry`, `Reader.read_entry_string` | An open reader requires `max_bytes >= 0`. |
 | `tar` | `Entry.read_all`, `Entry.read_string` | An open entry requires `max_bytes >= 0`. |

@@ -36,3 +36,15 @@ The verifier needs a way to name an `Ok` payload in a clause before a
 caller can use bounds on the size of a file copy or the dimensions of
 a decoded image. Check conversion of unsigned archive sizes before
 adding any nonnegative size guarantee. No memory mapping code changed.
+
+The native boundary rejects a narrowed payload projection from a returned
+optional field. The mode constructor therefore promises that its mode is
+present. The read-only constructor still preserves the supplied flag.
+A regression test lowers all six library imports and checks native
+boundary validation.
+
+A reduced test reproduced the missing tag proof before this adjustment
+and passed with the presence check. All six original caller and boundary
+cases passed, as did the example and the host file checks. The runtime
+library suite passed all 1,900 tests with temporary files on tmpfs.
+The workspace filesystem had failed the in-memory file-read test.

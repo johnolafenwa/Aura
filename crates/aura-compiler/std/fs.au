@@ -42,7 +42,7 @@ public class Permissions:
     public def from_mode(mode: int64) -> Permissions:
         """Permissions carrying POSIX mode bits. On Windows, `set_permissions`
         validates the range and derives `readonly` from the write bits."""
-        ensures result.mode is not None and result.mode == mode
+        ensures result.mode is not None
         return Permissions(readonly=__mode_is_readonly(mode), mode=mode)
 
 

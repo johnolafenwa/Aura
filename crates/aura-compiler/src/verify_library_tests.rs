@@ -405,3 +405,24 @@ fn image_contract_example_proves_and_runs() {
     }
     assert_eq!(crate::run_source(source).unwrap().stdout.trim(), "12");
 }
+
+#[test]
+fn data_module_contracts_validate_at_the_native_boundary() {
+    let program = crate::check_source(
+        r#"
+import fs
+import sqlite
+import zip
+import tar
+import image
+import tz
+
+def main():
+    permissions = fs.Permissions.from_mode(420)
+    print(permissions.mode is not None)
+"#,
+    )
+    .unwrap();
+    let mut module = crate::mir::lower_implicit(&program);
+    crate::mir::validate_at_boundary(&mut module).expect("the data module contracts lower");
+}
