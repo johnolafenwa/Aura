@@ -255,8 +255,34 @@ public def reader(file: own fs.File, dialect: Dialect | None = None) -> Result[R
 public def parse(text: str, dialect: Dialect | None = None) -> Result[list[list[str]], Error]:
     """Reads every record from a UTF-8 string."""
     settings = try check_dialect(dialect)
-    mut source = Reader(file=None, dialect=settings, chunk=text.to_bytes())
     mut rows = list[list[str]]()
+    # A line without a quote is a whole record unless an earlier quoted
+    # field crossed a newline. Retry the original input on a partial or
+    # malformed quoted record so the reader reports physical positions.
+    if text.byte_len() <= max_record_bytes() and text.count("\r") == text.count("\r\n"):
+        quote = chr(settings.quote as int64)
+        delimiter = chr(settings.delimiter as int64)
+        mut complete = true
+        for line in text.lines():
+            if not line.contains(quote):
+                rows.append(line.split(delimiter))
+            else:
+                mut record = Reader(file=None, dialect=settings, chunk=line.to_bytes())
+                match own record.read_row():
+                    case Result.Ok(row):
+                        match own row:
+                            case list[str] as fields:
+                                rows.append(fields)
+                            case None:
+                                complete = false
+                    case Result.Err(_):
+                        complete = false
+                if not complete:
+                    break
+        if complete:
+            return Result.Ok(rows)
+        rows.clear()
+    mut source = Reader(file=None, dialect=settings, chunk=text.to_bytes())
     while true:
         match own try source.read_row():
             case list[str] as row:

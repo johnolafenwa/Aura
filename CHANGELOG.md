@@ -7,6 +7,11 @@ in this file.
 
 ## Unreleased
 
+- HTTP uploads use the remaining file length when available.
+  Set `http.Client(chunked=true)` to force chunks or `chunked=false` to
+  require a length. The CSV parser splits unquoted lines in bulk.
+  Compare round trips with `python3 benchmarks/csv/compare.py`.
+
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with

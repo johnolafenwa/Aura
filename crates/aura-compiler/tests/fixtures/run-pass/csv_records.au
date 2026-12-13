@@ -21,6 +21,11 @@ def records() -> Result[None, csv.Error]:
     assert custom_row[2] == "d'e"
     roundtrip = try csv.stringify(custom, dialect)
     assert roundtrip == "a;'b;c';'d''e'\r\n"
+    mixed = try csv.parse("α;b;\r\n;c;d\n'quoted;value';e;f\n", dialect)
+    assert mixed.len() == 3
+    assert mixed[0][2] == ""
+    assert mixed[1][0] == ""
+    assert mixed[2][0] == "quoted;value"
     empty = try csv.parse("")
     assert empty.is_empty()
     blank = try csv.parse("\r\n")

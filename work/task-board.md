@@ -5044,3 +5044,10 @@ The reference and seeded-bug adapters check the shared corpus. John and Claude r
 ## Spec Mutation Testing
 
 The mutation command reports edits that survive verification. [Work note](2026-12-02-spec-mutation.md)
+
+## HTTP Uploads And CSV Throughput
+
+- Use a known byte length or stream chunks according to client settings.
+- Scan CSV field spans and compare file round trips with Python.
+- Linux HTTP client tests and benchmark workload test passed.
+  See [verification and follow-up](2026-12-13-http-csv.md).

@@ -69,3 +69,15 @@ coordinates are zero when the operation has no input position.
 | `Io(error)` | The underlying file operation returns an `io.Error`. A `try` expression can also convert a filesystem error to this kind. |
 
 [Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0184-streaming-csv-records.md)
+
+## Measuring Throughput
+
+From the repository root, run `python3 benchmarks/csv/compare.py`.
+Use `--aura path/to/aura` to select the compiler and `--rows 10000`
+to set the number of records.
+
+The script generates one file in a temporary directory. It runs
+`aura bench` and Python's `csv` module on that file. Each iteration
+reads the input, parses all records and writes the result. The script
+checks both outputs against the input and prints the median times.
+Keep the file within the [CSV limits](#errors).

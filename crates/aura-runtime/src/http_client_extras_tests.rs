@@ -297,28 +297,38 @@ fn connect_validates_the_origin_through_cleartext_and_tls_proxies() {
 fn a_file_upload_starts_at_the_current_position_and_does_not_follow_307() {
     let temp = std::env::temp_dir().join(format!("aura-http-upload-file-{}", std::process::id()));
     std::fs::write(&temp, b"skipkeep").unwrap();
-    let file = FileValue::open(temp.to_str().unwrap()).unwrap();
-    assert_eq!(file.read_chunk(4).unwrap().unwrap(), b"skip");
+    for flags in [4, 4 | 16, 4 | 32] {
+        let file = FileValue::open(temp.to_str().unwrap()).unwrap();
+        assert_eq!(file.read_chunk(4).unwrap().unwrap(), b"skip");
 
-    let listener = StdListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(StdDuration::from_secs(5)))
-            .unwrap();
-        let head = read_head_from(&mut stream);
-        assert!(head.contains("Transfer-Encoding: chunked\r\n"), "{head}");
-        let mut chunk = [0; 14];
-        stream.read_exact(&mut chunk).unwrap();
-        assert_eq!(&chunk, b"4\r\nkeep\r\n0\r\n\r\n");
-        stream.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-    });
-    let mut args = send_args("POST", &format!("http://{address}/file"), "", b"", 4);
-    args[4] = Value::File(file);
-    let sent = tuple(ok_payload(host_http_send(args, None).unwrap()));
-    assert_eq!(sent[1], int_value(307));
-    server.join().unwrap();
+        let listener = StdListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(StdDuration::from_secs(5)))
+                .unwrap();
+            let head = read_head_from(&mut stream);
+            let expected = if flags & 16 != 0 {
+                assert!(head.contains("Transfer-Encoding: chunked\r\n"), "{head}");
+                assert!(!head.to_ascii_lowercase().contains("content-length:"));
+                &b"4\r\nkeep\r\n0\r\n\r\n"[..]
+            } else {
+                assert!(head.contains("Content-Length: 4\r\n"), "{head}");
+                assert!(!head.to_ascii_lowercase().contains("transfer-encoding:"));
+                &b"keep"[..]
+            };
+            let mut chunk = vec![0; expected.len()];
+            stream.read_exact(&mut chunk).unwrap();
+            assert_eq!(chunk, expected);
+            stream.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let mut args = send_args("POST", &format!("http://{address}/file"), "", b"", flags);
+        args[4] = Value::File(file);
+        let sent = tuple(ok_payload(host_http_send(args, None).unwrap()));
+        assert_eq!(sent[1], int_value(307));
+        server.join().unwrap();
+    }
     std::fs::remove_file(temp).unwrap();
 }
 
@@ -436,4 +446,38 @@ fn the_cookie_jar_adapter_accepts_the_native_handle_and_interpreter_wrapper() {
     assert!(
         cookies::jar_from_value(&Value::Sync(SyncValue::atom(0)), "http::__aura_send").is_err()
     );
+}
+
+#[test]
+fn upload_framing_uses_byte_lengths_and_honors_client_overrides() {
+    for (text, bytes, flags, expected) in [
+        ("é", &b""[..], 0, &b"\xc3\xa9"[..]),
+        ("", b"raw", 32, b"raw"),
+        ("", b"raw", 16, b"3\r\nraw\r\n0\r\n\r\n"),
+        ("", b"", 16, b"0\r\n\r\n"),
+    ] {
+        let listener = StdListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(StdDuration::from_secs(5)))
+                .unwrap();
+            let head = read_head_from(&mut stream).to_ascii_lowercase();
+            if flags == 16 {
+                assert!(head.contains("transfer-encoding: chunked\r\n"));
+                assert!(!head.contains("content-length:"));
+            } else {
+                assert!(head.contains(&format!("content-length: {}\r\n", expected.len())));
+                assert!(!head.contains("transfer-encoding:"));
+            }
+            let mut body = vec![0; expected.len()];
+            stream.read_exact(&mut body).unwrap();
+            assert_eq!(body, expected);
+            stream.write_all(&ok("sent")).unwrap();
+        });
+        let args = send_args("POST", &format!("http://{address}/"), text, bytes, flags);
+        ok_payload(host_http_send(args, None).unwrap());
+        server.join().unwrap();
+    }
 }

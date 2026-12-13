@@ -747,6 +747,9 @@ access and run the tests again.
 
 ## Benchmarking
 
+To compare [CSV round trips](csv.md#measuring-throughput), run
+`python3 benchmarks/csv/compare.py` with `aura` on your path.
+
 Run `aura bench` to measure functions in a native release build. Declare a
 module-level `bench_*` function in a file dedicated to benchmarks.
 
