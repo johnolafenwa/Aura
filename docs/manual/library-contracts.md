@@ -51,12 +51,11 @@ shape checks of `Array` and `tensor` members count the same way.
 | `csv` | `max_record_bytes()` | `ensures result == 67108864` |
 | `http` | `idle_connections()` | `ensures 0 <= result and result <= 64` |
 | `http` | `Response.ok()` | `ensures result == (self.status >= 200 and self.status < 300)` |
-| `json` | `as_bool(value)` | A null value returns `None`. The runtime checks this fact. The verifier cannot yet prove it in a caller. |
 | `regex` | Host searches behind `count`, `split` and `matches` | A nonnegative count, at least one split piece and an even number of packed offsets. The public methods have no clauses. |
 | `toml` | `is_valid(text)` | `ensures text != "" or result` |
 
-Other library calls, including those of `yaml` and `xml`, have no contract
-yet. The verifier knows nothing about their results.
+Other library calls, including those of `json`, `yaml` and `xml`, have no
+contract yet. The verifier knows nothing about their results.
 
 ## Two Kinds of Library Function
 

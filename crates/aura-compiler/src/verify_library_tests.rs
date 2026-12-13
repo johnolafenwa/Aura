@@ -299,11 +299,6 @@ fn format_calls_still_check_a_broken_trusted_postcondition() {
         ("csv", "return csv.max_record_bytes()", "result < 0"),
         ("http", "return http.idle_connections()", "result < 0"),
         (
-            "json",
-            "return 1 if json.as_bool(json.Value.Null) is None else 0",
-            "result == 0",
-        ),
-        (
             "toml",
             "return 1 if toml.is_valid(\"\") else 0",
             "result == 0",
@@ -371,4 +366,21 @@ def packed_size(pattern: int64, text: str) -> int64:
         "{:#?}",
         report.obligations
     );
+}
+
+// The entry module may have the same name as a builtin without importing
+// it. Its forwarding bodies must still have valid MIR in that namespace.
+#[test]
+fn format_module_names_do_not_require_self_imports() {
+    let dir = std::env::temp_dir().join(format!("aura-format-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for module in ["json", "csv", "http", "regex", "toml", "xml", "yaml"] {
+        let path = dir.join(format!("{module}.au"));
+        let source = "def main():\n    print(42)\n";
+        std::fs::write(&path, source).unwrap();
+        let output = crate::run_path_with_source(&path, source)
+            .unwrap_or_else(|error| panic!("{module}: {error:?}"));
+        assert_eq!(output.stdout, "42\n");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

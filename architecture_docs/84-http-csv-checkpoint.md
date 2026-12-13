@@ -28,6 +28,13 @@ nonempty set of declarations. No empty files or synthetic preconditions
 stand in for the following cases.
 
 - CSV has no host signature to register.
+- JSON needs the host wrapper to preserve the clause's type information.
+  `json.into_array(value: own json.Value) -> list[json.Value] | None`
+  with `ensures result is None or len(result) < 9223372036854775807`
+  raised AU4001 for an empty array. The wrapper called `len` on the
+  union instead of the list. The same clause on an ordinary trusted
+  function runs. The direct runtime calls for `is_valid`, `dumps` and
+  `is_null` must stay direct to preserve MIR lowering and element loans.
 - All YAML calls return `Result`. The checker rejects both a match in a
   clause and `result.is_ok()` with AU2048. Permit and model the pure
   predicate `Result[T, E].is_ok(self) -> bool` in contracts. For example,
@@ -50,9 +57,11 @@ stand in for the following cases.
 An imported JSON variant in a postcondition does not reach a caller.
 The following yields AU5101 at `absent`. Replacing the import with a
 local enum with variants `Null` and `Other(bool)` proves the same claim.
-The host declaration for `json.as_bool` passes the signature check and
-checks the null case at run time. Caller proofs need the verifier to
-carry the imported variant test through a call.
+A trial host clause on `json.as_bool` naming `json.Value.Null` also
+made a user file named `json.au` fail with AU4001. A program that only
+printed 42 assigned an untyped local in the wrapper while looking up
+the variant in the user module. Lower host clauses in their declaring
+namespace before adding a clause that refers to a variant.
 
 ```text
 from json import Value
