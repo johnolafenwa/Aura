@@ -80,7 +80,9 @@ class DifferentialTests(unittest.TestCase):
             files = list(diff.corpus(Path(tmp), False))
             for kind, root, glob in [("fixture", diff.FIXTURES, "*.au"),
                                       ("example", diff.ROOT / "examples", "**/*.au")]:
-                self.assertEqual({p for k, p in files if k == kind}, set(root.glob(glob)))
+                base = Path(tmp) / "examples" if kind == "example" else root
+                self.assertEqual({p.relative_to(base) for k, p in files if k == kind},
+                                 {p.relative_to(root) for p in root.glob(glob)})
             self.assertTrue(any(k == "generated" for k, _ in files))
 
     def test_non_entry_example_is_reported_as_a_module(self):
@@ -148,3 +150,24 @@ class DifferentialTests(unittest.TestCase):
                     patch("sys.stdout", StringIO()), patch("sys.stderr", StringIO()):
                 self.assertEqual(diff.main(), 1)
             self.assertEqual(len(report.read_text().splitlines()), 2)
+
+    def test_large_verification_has_more_time_than_program_execution(self):
+        with patch.object(subprocess, "run") as command:
+            diff.run("aura", "verify", "scene.au")
+            verify_timeout = command.call_args.kwargs["timeout"]
+            diff.run("aura", "build", "scene.au")
+            build_timeout = command.call_args.kwargs["timeout"]
+            diff.run("binary")
+            execution_timeout = command.call_args.kwargs["timeout"]
+        self.assertGreater(verify_timeout, 180)
+        self.assertGreaterEqual(build_timeout, verify_timeout)
+        self.assertLess(execution_timeout, verify_timeout)
+
+    def test_example_verification_cannot_rewrite_repository_locks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [path for kind, path in diff.corpus(root, False) if kind == "example"]
+            app = root / "examples/packages/workspace/app/src/main.au"
+            self.assertIn(app, paths)
+            self.assertTrue((root / "examples/packages/workspace/Aura.lock").is_file())
+            self.assertTrue((root / "examples/packages/workspace/util/src/math.au").is_file())

@@ -29,8 +29,12 @@ SAMPLE = {
 
 
 def corpus(tmp, sample):
+    # Even an offline verify may update Aura.lock. Preserve the relative
+    # paths of workspace members and local dependencies in a private copy.
+    examples = shutil.copytree(ROOT / "examples", tmp / "examples",
+                               ignore=shutil.ignore_patterns(".aura", "target"))
     for kind, folder, pattern in (("fixture", FIXTURES, "*.au"),
-                                  ("example", ROOT / "examples", "**/*.au")):
+                                  ("example", examples, "**/*.au")):
         paths = ([folder / name for name in SAMPLE[kind]] if sample
                  else sorted(folder.glob(pattern)))
         for path in paths:
@@ -48,8 +52,11 @@ def run(*args, cwd=ROOT):
     env.pop("ANTHROPIC_API_KEY", None)
     env.pop("RAYLIB_DEMO_SHOT", None)
     env["RAYLIB_DEMO_FRAMES"] = "2"
+    # A single large floating-point example can take several minutes of
+    # solver time. Keep a shorter watchdog for executing the actual program.
+    timeout = 600 if args[1:2] in (("build",), ("verify",)) else 180
     return subprocess.run(args, cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL,
-                          env=env, timeout=180)
+                          env=env, timeout=timeout)
 
 
 def execute(*args):
@@ -81,9 +88,9 @@ def compare(baseline, other):
     return differences
 
 
-def check(aura, kind, path):
+def check(aura, kind, path, source_root=ROOT):
     row = {"program": path.name if kind == "generated" else
-           os.path.relpath(path, ROOT).replace(os.sep, "/"), "kind": kind, "status": "failed"}
+           os.path.relpath(path, source_root).replace(os.sep, "/"), "kind": kind, "status": "failed"}
     program = row["program"]
     if program.startswith("examples/freestanding/"):
         return dict(row, status="skipped", reason="needs a freestanding target")
@@ -162,7 +169,7 @@ def main():
     removed = 0
     with TemporaryDirectory() as tmp, args.report.open("w", encoding="utf-8") as report:
         for kind, path in corpus(Path(tmp), args.sample):
-            row = check(aura, kind, path)
+            row = check(aura, kind, path, Path(tmp) if kind == "example" else ROOT)
             if args.sample and row["status"] == "skipped":
                 row["status"] = "failed"
             counts[row["status"]] += 1

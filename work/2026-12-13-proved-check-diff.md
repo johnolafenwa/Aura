@@ -15,3 +15,10 @@ size and generated manual tests pass. On Linux, the fixed fixture and
 example selections agree across the three runs. The generated traps
 retain AU4002 and AU4004. Running the whole corpus on each hosted platform
 remains a weekly check.
+
+The local sample passed all 22 comparisons, with 102 checks removed.
+Verifying a package can rewrite its lock file. Verify a private copy of
+the examples tree so those updates stay out of the checkout. The workspace
+example passed from the copy. Its helper was reported as a support module.
+The raylib game took 175 seconds to verify under concurrent load, so the
+driver gives verification and building ten minutes per command.
