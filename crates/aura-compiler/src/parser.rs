@@ -3570,9 +3570,17 @@ impl Parser {
         {
             let span = self.bump().span;
             let condition = self.parse_expr()?;
-            let end_line = self
-                .tokens
-                .get(self.index.saturating_sub(1))
+            // A match expression ends with layout tokens, which sit on the
+            // line after its last arm.
+            let end_line = self.tokens[..self.index]
+                .iter()
+                .rev()
+                .find(|token| {
+                    !matches!(
+                        token.kind,
+                        TokenKind::Newline | TokenKind::Dedent | TokenKind::Indent
+                    )
+                })
                 .map_or(span.line, |token| token.span.line);
             self.expect_statement_terminator()?;
             let text = self.clause_text(kind, span.line, end_line);
@@ -4515,6 +4523,17 @@ impl Parser {
 
     fn parse_conditional(&mut self) -> Result<Expr> {
         let then_expr = self.parse_or()?;
+        // A match expression ends with its arms' layout. An `if` on the
+        // next line starts a statement; it does not continue the match.
+        let ended_layout = matches!(
+            self.tokens
+                .get(self.index.saturating_sub(1))
+                .map(|token| &token.kind),
+            Some(TokenKind::Newline | TokenKind::Dedent)
+        );
+        if ended_layout && matches!(then_expr.kind, ExprKind::Match { .. }) {
+            return Ok(then_expr);
+        }
         let Some(if_token) = self.eat_simple(&TokenKind::KwIf) else {
             return Ok(then_expr);
         };

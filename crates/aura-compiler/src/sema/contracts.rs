@@ -80,6 +80,8 @@ const PURE_METHODS: &[&str] = &[
     "clone",
     "shape",
     "mean",
+    "is_ok",
+    "is_err",
 ];
 
 impl FunctionChecker<'_> {
@@ -669,6 +671,12 @@ impl FunctionChecker<'_> {
             if tensor_shape {
                 continue;
             }
+            // `is_ok()` and `is_err()` read a `Result` through shared access.
+            let result_test = matches!(&ty, Type::Named(name, _) if name == "Result")
+                && matches!(method, "is_ok" | "is_err");
+            if result_test {
+                continue;
+            }
             if !has_builtin_methods(&ty) || !PURE_METHODS.contains(&method) {
                 return Err(impure(
                     receiver,
@@ -973,7 +981,20 @@ fn reject_impure_condition<'e>(
         ExprKind::Lambda { .. } => Err(impure(expr, kind, "a lambda")),
         ExprKind::Specialize { .. } => Err(impure(expr, kind, "an explicit specialization")),
         ExprKind::Try(_) => Err(impure(expr, kind, "`try`, which can return early,")),
-        ExprKind::Match { .. } => Err(impure(expr, kind, "a `match` expression")),
+        // A `match` expression reads its scrutinee and binds payloads,
+        // as a contract over a `Result` or another enum needs.
+        ExprKind::Match {
+            scrutinee, arms, ..
+        } => {
+            check!(scrutinee)?;
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    check!(guard)?;
+                }
+                check!(&arm.value)?;
+            }
+            Ok(())
+        }
     }
 }
 
