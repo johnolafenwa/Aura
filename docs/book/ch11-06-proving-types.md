@@ -431,6 +431,50 @@ A lemma call written as a statement is erased when the program runs, so the
 recursion costs nothing. You won't need lemmas often. When you do, the sign
 is an `AU5102` on a clause you can prove on paper.
 
+Sometimes you want a lemma's fact for one step only, so it doesn't crowd
+every later proof. `assert ... by` does that: the lemma call after `by`
+helps prove this one `assert`, and afterward the verifier knows the
+`assert` and nothing more. When a proof takes several steps, a `calc`
+block writes them as a chain, one relation per line, each with its own
+hint:
+
+```aura
+lemma def product_is_even(n: int64):
+    requires 0 <= n and n <= 1000
+    decreases n
+    ensures n * (n + 1) % 2 == 0
+    if n > 0:
+        product_is_even(n - 1)
+
+def points_after(orders: int64) -> int64:
+    requires 0 <= orders and orders <= 1000
+    ensures result * 2 == orders * (orders + 1)
+    assert orders * (orders + 1) % 2 == 0 by product_is_even(orders)
+    return orders * (orders + 1) // 2
+
+def bonus_points(orders: int64) -> int64:
+    requires 1 <= orders and orders <= 1000
+    ensures result <= 1001000
+    calc:
+        orders * (orders + 1)
+        <= 1000 * (orders + 1)
+        <= 1000 * 1001
+    return orders * (orders + 1)
+
+def main():
+    print(points_after(10))
+    print(bonus_points(10))
+```
+
+<span class="caption">Listing 11-22: A hint for one `assert`, and a chain of steps with `calc`</span>
+
+Both are checked by `aura verify` and erased when the program runs. A step
+that doesn't hold fails on its own line, so a long chain tells you exactly
+where your argument went wrong. The [Contracts](/manual/contracts#proof-steps)
+reference also covers `opaque spec def` and `reveal`, recursive `spec def`
+helpers, and quantifier triggers, and `aura verify --stability` finds the
+proofs that pass only by luck.
+
 ## Reading a report
 
 `aura verify` exits with status 0 only when every check is proved, so it
@@ -614,8 +658,8 @@ describe a function, `invariant` and `decreases` describe a loop, a class
 binds every implementation. `aura verify` proves them, together with the
 arithmetic, indexes, and dictionary reads around them, or shows you an input
 that breaks one. You know how to carry a fact through a loop, how to say
-what a method changed with `old`, when to reach for `spec def`, `ghost`, and
-`lemma def`, and where the verifier's knowledge ends.
+what a method changed with `old`, when to reach for `spec def`, `ghost`,
+`lemma def`, `by`, and `calc`, and where the verifier's knowledge ends.
 
 Along the way both halves did more than catch mistakes. The tests found a
 real bug in `format_cents` and pushed `load_prices` apart into a pure parser

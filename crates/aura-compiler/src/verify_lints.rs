@@ -297,10 +297,16 @@ impl Exec<'_> {
                 &env,
                 decl_module,
             );
-            if self.obligations.len() > position
-                && matches!(self.obligations[position].goal, Goal::Holds(_))
+            // A named `spec def` the clause reads may first add the check
+            // of its measure: the clause's own check is the `ensures` one.
+            let own = self.obligations[position..]
+                .iter()
+                .position(|obligation| obligation.kind == ObligationKind::Ensures)
+                .map(|offset| position + offset);
+            if let Some(own) =
+                own.filter(|own| matches!(self.obligations[*own].goal, Goal::Holds(_)))
             {
-                asked.push((position, clause.clone()));
+                asked.push((own, clause.clone()));
             }
         }
         asked

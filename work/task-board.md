@@ -1,6 +1,18 @@
 # Task Board
 
-Last updated: 2026-12-05
+Last updated: 2026-12-13
+
+## Proof steps and the stability report (C9, in review)
+
+- Target: phase 7 of the proof-driven plan: `calc`, `by`, triggers,
+  `reveal` for opaque specs, recursive specs past the unfolding limit, and
+  the proof stability report.
+- Done: ADR-0241 to ADR-0244, checkpoints 76 and 77, AU5165, the
+  [Proof Steps](../docs/manual/contracts.md#proof-steps) and
+  [Proof Stability](../docs/manual/verification.md#proof-stability)
+  sections, a book section in chapter 11.6.
+  [Work note](2026-12-13-proof-steps.md)
+- Remaining: CI on the PR.
 
 ## Verification in every build (in progress)
 

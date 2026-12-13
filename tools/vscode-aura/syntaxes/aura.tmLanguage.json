@@ -741,6 +741,14 @@
           "match": "\\b(spec|lemma)(?=\\s+def\\b)"
         },
         {
+          "name": "keyword.control.proof.aura",
+          "match": "^\\s*(calc)(?=\\s*:)|^\\s*(reveal)(?=\\s+[A-Za-z_][A-Za-z0-9_.]*\\s*(#.*)?$)"
+        },
+        {
+          "name": "keyword.control.proof.by.aura",
+          "match": "(?<=[\\w)\\]'\"] )by\\b(?=\\s*:\\s*(#.*)?$|\\s+[A-Za-z_(])"
+        },
+        {
           "name": "storage.modifier.ghost.aura",
           "match": "^\\s*\\bghost(?=\\s+(mut\\s+)?[A-Za-z_][A-Za-z0-9_]*\\s*(:|=|\\+=|-=|\\*=))"
         },

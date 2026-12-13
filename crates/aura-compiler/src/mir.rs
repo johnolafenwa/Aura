@@ -868,6 +868,20 @@ pub struct BasicBlock {
 pub const MIR_LOOP_SAFEPOINT_INTERVAL: u64 = 8;
 pub const NATIVE_LOOP_SAFEPOINT_INTERVAL: u64 = 4_096;
 
+/// What a [`Instruction::ProofStep`] does in the verifier.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ProofStep {
+    /// The `by` hints of one check start. What they show serves that check
+    /// alone.
+    Enter { scope: usize },
+    /// The check the hints served ends: `condition`, its value, is all that
+    /// is known after it.
+    Exit { scope: usize, condition: Operand },
+    /// Shows the body of the `opaque spec def` that the qualified name
+    /// `function` names to the proofs on this path.
+    Reveal { function: String },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Instruction {
     InlineAsm {
@@ -887,6 +901,10 @@ pub enum Instruction {
         place: String,
     },
 
+    /// A proof step (ADR-0241, ADR-0242). Only the verifier's lowering
+    /// emits one, in `ghost` code, so no pass after verification and
+    /// neither backend sees it.
+    ProofStep(ProofStep),
     /// A compiler-inserted cooperative scheduling check. Loop lowering places
     /// one on each semantic backedge; runtimes amortize the actual yield with
     /// a per-function fuel counter.
@@ -9737,6 +9755,7 @@ fn validate_loan_instruction(
             )?;
         }
         Instruction::Safepoint
+        | Instruction::ProofStep(_)
         | Instruction::SourceLocation { .. }
         | Instruction::SourceName { .. } => {}
     }
@@ -10636,6 +10655,7 @@ pub(crate) fn instruction_place_mentions<'a>(
 ) {
     match instruction {
         Instruction::Safepoint
+        | Instruction::ProofStep(_)
         | Instruction::SourceLocation { .. }
         | Instruction::SourceName { .. } => {}
         Instruction::InlineAsm {
@@ -12698,6 +12718,8 @@ struct Lowerer<'a> {
     ghost_counters: (usize, usize),
     /// Set while `ghost` code is lowered.
     in_ghost: bool,
+    /// How many `by` hint scopes the verifier's lowering has opened.
+    proof_scopes: usize,
     loop_stack: Vec<LoopLabels>,
     return_redirects: Vec<ReturnRedirect>,
     with_stack: Vec<String>,
@@ -12988,6 +13010,7 @@ impl<'a> Lowerer<'a> {
             block_counter: 0,
             ghost_counters: (GHOST_NUMBERING, GHOST_NUMBERING),
             in_ghost: false,
+            proof_scopes: 0,
             loop_stack: Vec::new(),
             return_redirects: Vec::new(),
             with_stack: Vec::new(),
@@ -15130,6 +15153,14 @@ impl<'a> Lowerer<'a> {
                 self.lower_inline_asm(&stmt.expr)
             }
             Stmt::Expr(expr_stmt) if self.erased_lemma_call(&expr_stmt.expr) => true,
+            Stmt::Assert(assert_stmt)
+                if assert_stmt.by.is_some()
+                    || assert_stmt.proof_only
+                    || !assert_stmt.reveals.is_empty() =>
+            {
+                self.lower_proof_steps(assert_stmt);
+                true
+            }
             Stmt::Assert(assert_stmt) if crate::parser::mentions_ghost(&assert_stmt.condition) => {
                 self.lower_ghost(|this| match &assert_stmt.clause {
                     Some(clause) => {
@@ -15512,6 +15543,9 @@ impl<'a> Lowerer<'a> {
             span: condition.span,
             clause: None,
             todo: false,
+            by: None,
+            proof_only: false,
+            reveals: Vec::new(),
         };
         let assert_kind = match kind {
             crate::ast::ContractKind::Requires => AssertKind::Requires,
@@ -15812,12 +15846,75 @@ impl<'a> Lowerer<'a> {
         self.lower_check(assert_stmt, AssertKind::Assert);
     }
 
-    fn lower_check(&mut self, assert_stmt: &crate::ast::AssertStmt, kind: AssertKind) {
+    /// A check with proof steps (ADR-0241, ADR-0242): `reveal`s, then the
+    /// `by` hints in a scope of their own, then the check, after which
+    /// only its condition is known. Outside verification the steps are
+    /// erased, and so is a check only the verifier performs.
+    fn lower_proof_steps(&mut self, assert_stmt: &crate::ast::AssertStmt) {
+        let erased = assert_stmt.proof_only || !assert_stmt.reveals.is_empty();
+        if !VERIFICATION.with(std::cell::Cell::get) {
+            if !erased {
+                self.lower_assert(assert_stmt);
+            }
+            return;
+        }
+        let ghost = erased || crate::parser::mentions_ghost(&assert_stmt.condition);
+        let scope = assert_stmt.by.as_ref().map(|hints| {
+            let scope = self.proof_scopes;
+            self.proof_scopes += 1;
+            self.lower_ghost(|this| {
+                this.emit(Instruction::ProofStep(ProofStep::Enter { scope }));
+                this.lower_stmts(hints);
+            });
+            scope
+        });
+        if !assert_stmt.reveals.is_empty() {
+            let reveals: Vec<String> = assert_stmt
+                .reveals
+                .iter()
+                .filter_map(|(name, _)| self.revealed_function(name))
+                .collect();
+            self.lower_ghost(|this| {
+                for function in reveals {
+                    this.emit(Instruction::ProofStep(ProofStep::Reveal { function }));
+                }
+            });
+            return;
+        }
+        let mut condition = None;
+        if ghost {
+            self.lower_ghost(|this| {
+                condition = Some(this.lower_check(assert_stmt, AssertKind::Assert))
+            });
+        } else {
+            condition = Some(self.lower_check(assert_stmt, AssertKind::Assert));
+        }
+        if let (Some(scope), Some(condition)) = (scope, condition) {
+            self.lower_ghost(|this| {
+                this.emit(Instruction::ProofStep(ProofStep::Exit { scope, condition }));
+            });
+        }
+    }
+
+    /// The name the verifier knows the function a `reveal` names by:
+    /// `module::name`.
+    fn revealed_function(&self, name: &str) -> Option<String> {
+        let function = match name.rsplit_once('.') {
+            Some((module, field)) => self
+                .module_namespace(module)
+                .and_then(|namespace| namespace.functions.get(field)),
+            None => self.resolve_function_info(name),
+        }?;
+        Some(format!("{}::{}", function.module_name, function.decl.name))
+    }
+
+    fn lower_check(&mut self, assert_stmt: &crate::ast::AssertStmt, kind: AssertKind) -> Operand {
         let (condition, pending_captures) = self
             .lower_introspected_assertion_condition(&assert_stmt.condition)
             .unwrap_or_else(|| (self.lower_expr(&assert_stmt.condition), Vec::new()));
         let failure_block = self.new_block("assert_fail");
         let continuation_block = self.new_block("assert_pass");
+        let checked = condition.clone();
         self.terminate(Terminator::Branch {
             condition,
             then_label: self.label(continuation_block),
@@ -15859,6 +15956,7 @@ impl<'a> Lowerer<'a> {
         });
 
         self.switch_to(continuation_block);
+        checked
     }
 
     /// Lowers the deliberately narrow S3 assertion-introspection surface.

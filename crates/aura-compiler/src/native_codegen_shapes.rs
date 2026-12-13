@@ -246,6 +246,7 @@ pub(super) fn shaped_locals(
                     excluded.insert(root(origin));
                 }
                 Instruction::Safepoint
+                | Instruction::ProofStep(_)
                 | Instruction::SourceLocation { .. }
                 | Instruction::SourceName { .. }
                 | Instruction::Retain { .. }

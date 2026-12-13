@@ -291,6 +291,7 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5152` | A build found no solver; only the built-in proof engine proved checks. |
 | `AU5153` | Verification was skipped by `--no-verify` or `[verify] level = "off"`. |
 | `AU5154` | A program with inline assembly was built without verification. |
+| `AU5165` | A warning with `--stability`: the proof of a check depends on solver luck. See [Proof Stability](#proof-stability). |
 | `AU5170` to `AU5173` | A spec lint: the contract says too little. See [Spec Lints](#spec-lints). |
 | `AU5174` | An example contradicts the contract. See [Examples](#examples). |
 
@@ -701,9 +702,10 @@ not calls, so they change nothing at run time.
 | `--explain <id>` | Print what is known of one check: its status, counterexample, the path a failing run takes, and a fix. See [Explaining a Check](#explaining-a-check). |
 | `--cross-check` | Ask a second solver about every check the first one proves. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
 | `--cross-solver <path>` | The second solver of a cross-check. It turns on `--cross-check`. |
+| `--stability` | Ask the solver again about each proved check with other random seeds and half the time limit, and warn about each proof that does not hold up. See [Proof Stability](#proof-stability). |
 | `--engine on\|off\|check` | Whether the built-in proof engine answers checks before the solver. The default is `on`, or `AURA_PROOF_ENGINE` when it is set. See [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `--no-cache` | Solve every check again, without the proof cache. |
-| `--format json` | Print the report as JSON, `schema_version` 2: one entry for each check, with its stable `id`, kind, function, line, column, message, the `path` a failing run takes (each branch's `line` and whether it was `taken`), its `fix` (`category`, `hint`, and the `callee` for `strengthen-callee-ensures`, or `null` when proved), and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`; the `detail` of a failed check is its counterexample, each input with its `name`, its `text` as the diagnostic prints it, its `type` (`int`, `bool`, `float`, or `other`), and its `value` typed as JSON, with an integer beyond 64 bits as a string), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, `engine_proved` (how many checks the built-in engine proved without the solver), the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
+| `--format json` | Print the report as JSON, `schema_version` 2: one entry for each check, with its stable `id`, kind, function, line, column, message, the `path` a failing run takes (each branch's `line` and whether it was `taken`), its `fix` (`category`, `hint`, and the `callee` for `strengthen-callee-ensures`, or `null` when proved), and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`; the `detail` of a failed check is its counterexample, each input with its `name`, its `text` as the diagnostic prints it, its `type` (`int`, `bool`, `float`, or `other`), and its `value` typed as JSON, with an integer beyond 64 bits as a string), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, `engine_proved` (how many checks the built-in engine proved without the solver), the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, `unstable` (with `--stability`, each unstable proof's check `id` and the `variants` that did not prove it), then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
 
 ### Proof Cache
 
@@ -801,6 +803,32 @@ solver cannot decide in time keeps its proof. A cross-check fails a package
 run on any disagreement, and it asks the second solver even for a function
 the proof cache answers. Without the second solver, the run stops with
 `AU5103` and names the solver it looked for.
+
+### Proof Stability
+
+A proof the solver finds only with luck can break when the solver is
+upgraded, a fact moves, or an unrelated line changes. `--stability` finds
+such proofs. It asks the solver again about each check the solver proved,
+four more times: with random seeds 1, 2 and 3, and with half the time
+limit. A check that any of these does not prove gets warning `AU5165`:
+
+```bash
+aura verify --stability src/geometry.au
+```
+
+```text
+warning[AU5165]: the proof of `ensures` clause `result > 0` depends on solver luck
+  = note: in `poly` (ensures check): proved, but not proved again with half the limit
+  = help: make the proof plain with an `assert ... by`, a `calc` chain, a lemma call, or a quantifier `trigger`
+```
+
+The check stays proved, and the warning does not fail the run. A check the
+built-in proof engine proves is not asked again, since its answer does not
+depend on the solver. The report's summary counts the unstable proofs.
+`--stability` asks Z3 only, about five times as many questions, so use it
+before a release or in a nightly job rather than on every save. See
+[Proof Steps](/manual/contracts#proof-steps) for the hints that make a
+proof plain.
 
 In VS Code, the Aura extension runs `aura verify` each time an Aura file
 opens or is saved. Each check it cannot prove shows as a diagnostic at the
