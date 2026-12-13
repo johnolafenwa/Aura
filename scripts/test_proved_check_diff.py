@@ -191,3 +191,21 @@ class DifferentialTests(unittest.TestCase):
                 (path.with_name("other.au"), [verified(), result(), error])]:
             with patch.object(diff, "run", side_effect=responses):
                 self.assertEqual(diff.check("aura", "fixture", source)["status"], "failed")
+
+    def test_wrong_key_only_matches_one_complete_output(self):
+        path = diff.FIXTURES / "dict_remove_keeps_order_with_gaps.au"
+        expected = path.with_suffix(".stdout").read_bytes().replace(b"\r\n", b"\n")
+        wrong = expected.replace(b"\nk15\n", b"\nk0\n")
+        self.assertNotEqual(expected, wrong)
+        for checked, removed, mir, status in [
+                (result(expected), result(wrong), result(expected), "expected failure"),
+                (result(expected), result(wrong + b"!"), result(expected), "failed"),
+                (result(expected), result(wrong, 1), result(expected), "failed"),
+                (result(expected), result(wrong), result(wrong), "failed"),
+                (result(expected), result(expected), result(expected), "failed")]:
+            with patch.object(diff, "run", side_effect=[
+                    verified(), result(), result(), checked, removed, mir]):
+                row = diff.check("aura", "fixture", path)
+            self.assertEqual(row["status"], status)
+            if status == "expected failure":
+                self.assertEqual(row["finding"], "wrong-key-after-bounds-removal")

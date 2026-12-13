@@ -29,6 +29,11 @@ EXPECTED_REMOVAL_ERRORS = {
         b"`owned_label` has no active matching tag proof",
     ),
 }
+EXPECTED_STDOUT = {
+    "crates/aura-compiler/tests/fixtures/run-pass/dict_remove_keeps_order_with_gaps.au": (
+        "wrong-key-after-bounds-removal", b"\nk15\n", b"\nk0\n",
+    ),
+}
 SAMPLE = {
     "fixture": ("refinements_signature.au", "owned_list_string_slices.au",
                 "for_invariants_at_loop_end.au"),
@@ -101,7 +106,9 @@ def check(aura, kind, path, source_root=ROOT):
     row = {"program": path.name if kind == "generated" else
            os.path.relpath(path, source_root).replace(os.sep, "/"), "kind": kind, "status": "failed"}
     program = row["program"]
-    known = EXPECTED_REMOVAL_ERRORS.get(program)
+    build_failure = EXPECTED_REMOVAL_ERRORS.get(program)
+    output_failure = EXPECTED_STDOUT.get(program)
+    known = build_failure or output_failure
     if program.startswith("examples/freestanding/"):
         return dict(row, status="skipped", reason="needs a freestanding target")
     if program.startswith("examples/packages/raylib/") and not os.getenv("AURA_DIFF_RAYLIB"):
@@ -136,8 +143,8 @@ def check(aura, kind, path, source_root=ROOT):
                 paths.append(binary)
                 build = run(aura, "build", *flags, "--offline", "-o", binary, path)
                 if build.returncode:
-                    if known and label == "removed" and build.returncode == 1:
-                        finding, diagnostic = known
+                    if build_failure and label == "removed" and build.returncode == 1:
+                        finding, diagnostic = build_failure
                         errors = [line for line in build.stderr.splitlines()
                                   if line.startswith(b"error")]
                         if errors == [diagnostic]:
@@ -162,6 +169,13 @@ def check(aura, kind, path, source_root=ROOT):
                 if differences:
                     delta[label] = differences
             if delta:
+                if output_failure:
+                    finding, before, after = output_failure
+                    expected = path.with_suffix(".stdout").read_bytes().replace(b"\r\n", b"\n")
+                    checked = {"stdout": expected, "exit": 0, "trap": None}
+                    if (baseline == mir == checked and expected.count(before) == 1 and
+                            removed == dict(checked, stdout=expected.replace(before, after))):
+                        return dict(row, status="expected failure", finding=finding, diff=delta)
                 return dict(row, diff=delta)
             expected = {"trap_zero.au": "AU4004", "trap_overflow.au": "AU4002"}
             if kind == "generated" and baseline["trap"] != expected.get(path.name):

@@ -62,3 +62,23 @@ error[AU2999]: invalid MIR union payload take from `%t0` in `take` has no active
 The full fixture calls the function `owned_label`. Only its exact diagnostic
 on the removal build counts as an expected failure. A different error,
 a skipped fixture or a clean comparison fails until the entry is updated.
+
+## Wrong Key After Bounds Removal
+
+The finding `wrong-key-after-bounds-removal` applies to
+`dict_remove_keeps_order_with_gaps.au`. The smaller program needs no
+mutation:
+
+```aura
+def main():
+    print({"a": 1, "b": 2}.keys()[1])
+```
+
+The verifier proves the single bounds check. The checked native binary
+and MIR print `b`. Building with `--remove-proved-checks` removes one
+bounds check and the binary prints `a`. All three runs exit 0.
+
+In the full fixture the removed build prints `k0` instead of `k15`.
+The expected failure requires all three exits to be 0, no traps and the
+complete checked and MIR outputs to match the fixture. Only that one
+line may differ in the removed build.

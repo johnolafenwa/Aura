@@ -28,3 +28,9 @@ The full sweep found `missing-union-tag-proof`. With check removal,
 failure is tracked in the driver. See the
 [reproduction](../architecture_docs/81-proved-check-diff-design-checkpoint.md#missing-union-tag-proof).
 Remove the entry when the compiler accepts the program.
+
+The sweep also found `wrong-key-after-bounds-removal` in
+`dict_remove_keeps_order_with_gaps.au`. The driver expects the one
+recorded change to standard output. The
+[small program](../architecture_docs/81-proved-check-diff-design-checkpoint.md#wrong-key-after-bounds-removal)
+shows the discrepancy with two keys and one proved index.
