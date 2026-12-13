@@ -65,9 +65,11 @@ def corpus(tmp, sample):
         yield "generated", path
 
 
-def run(*args, cwd=ROOT):
+def run(*args, cwd=ROOT, single_worker=False):
     # Exercise the streaming agent's local mock even on a configured machine.
     env = os.environ.copy()
+    if single_worker:
+        env["AURA_WORKERS"] = "1"
     env.pop("ANTHROPIC_API_KEY", None)
     env.pop("RAYLIB_DEMO_SHOT", None)
     env["RAYLIB_DEMO_FRAMES"] = "2"
@@ -78,12 +80,12 @@ def run(*args, cwd=ROOT):
                           env=env, timeout=timeout)
 
 
-def execute(*args):
+def execute(*args, single_worker=False):
     # Each run starts with the same files, including the manifest read by
     # the file I/O examples. Keep generated images and databases private.
     with TemporaryDirectory() as tmp:
         shutil.copyfile(ROOT / "Cargo.toml", Path(tmp) / "Cargo.toml")
-        return observe(run(*args, cwd=tmp))
+        return observe(run(*args, cwd=tmp, single_worker=single_worker))
 
 
 def observe(process):
@@ -162,12 +164,15 @@ def check(aura, kind, path, source_root=ROOT):
                 if flags:
                     count = re.search(rb"(\d+) checks proved and removed", build.stderr)
                     row["removed"] = int(count[1]) if count else 0
+            # Only this example prints two tasks' intentionally unspecified
+            # interleaving. Use one cooperative worker and compare every byte.
+            single = program == "examples/concurrency/yield_now.au"
             stage = "checked"
-            baseline = execute(paths[0])
+            baseline = execute(paths[0], single_worker=single)
             stage = "removed"
-            removed = execute(paths[1])
+            removed = execute(paths[1], single_worker=single)
             stage = "mir"
-            mir = execute(aura, "run", "--backend", "mir", "--offline", path)
+            mir = execute(aura, "run", "--backend", "mir", "--offline", path, single_worker=single)
             delta = {}
             for label, observation in [("removed", removed), ("mir", mir)]:
                 differences = compare(baseline, observation)

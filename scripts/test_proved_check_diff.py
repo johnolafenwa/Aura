@@ -218,3 +218,12 @@ class DifferentialTests(unittest.TestCase):
             row = diff.check("aura", "fixture", path)
         self.assertEqual(row["status"], "expected failure")
         self.assertEqual(row["finding"], "missing-tuple-union-tag-proof")
+
+    def test_yield_example_uses_one_worker_only_for_its_three_executions(self):
+        responses = [verified(), result(), result(), result(), result(), result()]
+        with patch.dict("os.environ", {"AURA_WORKERS": "4"}), \
+                patch.object(subprocess, "run", side_effect=responses) as command:
+            path = diff.ROOT / "examples/concurrency/yield_now.au"
+            self.assertEqual(diff.check("aura", "example", path)["status"], "passed")
+        self.assertEqual([call.kwargs["env"]["AURA_WORKERS"] for call in command.call_args_list],
+                         ["4", "4", "4", "1", "1", "1"])

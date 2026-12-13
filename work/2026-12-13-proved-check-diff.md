@@ -40,3 +40,8 @@ shows the discrepancy with two keys and one proved index.
 An owned match on a tuple also fails the removal build with AU2999.
 The driver tracks `missing-tuple-union-tag-proof` separately. See the
 [tuple example](../architecture_docs/81-proved-check-diff-design-checkpoint.md#missing-tuple-union-tag-proof).
+
+The yield example prints two tasks in an unspecified order. With the
+default worker count each run printed a different interleaving. Set
+`AURA_WORKERS=1` for this example's three executions. All five repeated
+comparisons matched without changing the output or sorting lines.
