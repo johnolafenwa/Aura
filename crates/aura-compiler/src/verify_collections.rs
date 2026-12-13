@@ -695,13 +695,11 @@ impl Exec<'_> {
         self.facts.push(fact);
     }
 
-    /// The lazy facts the check `obligation` may depend on, as assertions:
-    /// those whose constants its goal or its path reach through the facts
-    /// known at the check.
-    pub(super) fn lazy_asserts(&self, obligation: &Obligation) -> String {
+    /// The lazy facts at positions `lazy`, as assertions.
+    pub(super) fn lazy_asserts(&self, lazy: &[usize]) -> String {
         let mut text = String::new();
-        for index in self.lazy_reached(obligation) {
-            text.push_str(&format!("(assert {})\n", self.facts[index]));
+        for index in lazy {
+            text.push_str(&format!("(assert {})\n", self.facts[*index]));
         }
         text
     }
@@ -716,47 +714,42 @@ impl Exec<'_> {
         if self.lazy.range(..obligation.facts).next().is_none() && obligation.late.is_empty() {
             return found;
         }
+        let mut index = self.fact_index.borrow_mut();
+        index.extend(&self.facts, &self.lazy);
         // The facts known at the check, then the lazy facts a loop stated
         // after its pass ran that hold at the check too (see `late`).
-        let order: Vec<usize> = (0..obligation.facts)
-            .chain(obligation.late.iter().copied())
-            .collect();
-        let facts: Vec<Vec<&str>> = order
-            .iter()
-            .map(|index| symbols(&self.facts[*index]))
-            .collect();
+        let late: BTreeSet<usize> = obligation.late.iter().copied().collect();
+        let visible = |at: usize| at < obligation.facts || late.contains(&at);
         let guard = obligation.guard.as_deref().unwrap_or("");
-        let mut reached: BTreeSet<&str> = symbols(goal)
+        let mut reached: BTreeSet<String> = BTreeSet::new();
+        let mut queue: Vec<String> = Vec::new();
+        for name in symbols(goal)
             .into_iter()
             .chain(symbols(&obligation.pc))
             .chain(symbols(guard))
-            .collect();
-        let mut used = vec![false; facts.len()];
-        loop {
-            let mut changed = false;
-            for (position, names) in facts.iter().enumerate() {
-                if used[position] {
+        {
+            if reached.insert(name.to_string()) {
+                queue.push(name.to_string());
+            }
+        }
+        let mut used: BTreeSet<usize> = BTreeSet::new();
+        while let Some(name) = queue.pop() {
+            for &at in index.reading(&name) {
+                if !visible(at) || !used.insert(at) {
                     continue;
                 }
-                let index = order[position];
-                let lazy = self.lazy.get(&index);
-                let wanted = match lazy {
-                    Some(made) => made.iter().any(|name| reached.contains(name.as_str())),
-                    None => names.iter().any(|name| reached.contains(name)),
-                };
-                if wanted {
-                    used[position] = true;
-                    changed = true;
-                    reached.extend(names.iter().copied());
-                    if lazy.is_some() {
-                        found.push(index);
+                if self.lazy.contains_key(&at) {
+                    found.push(at);
+                }
+                for other in &index.symbols[at] {
+                    if reached.insert(other.clone()) {
+                        queue.push(other.clone());
                     }
                 }
             }
-            if !changed {
-                return found;
-            }
         }
+        found.sort_unstable();
+        found
     }
 
     // ----- Lists of lists ---------------------------------------------------
@@ -1425,5 +1418,39 @@ impl Exec<'_> {
         );
         havoc.env.insert(kept.clone(), Val::Int(bound, int));
         havoc.env.insert(seen.clone(), Val::Bool(moved));
+    }
+}
+
+/// Which facts each constant brings in, for `Exec::lazy_reached`: a plain
+/// fact by any constant it names, a lazy fact by the constants made for it.
+#[derive(Default)]
+pub(super) struct FactIndex {
+    /// The constants each fact names.
+    symbols: Vec<Vec<String>>,
+    /// The facts each constant brings in.
+    by_name: std::collections::HashMap<String, Vec<usize>>,
+}
+
+impl FactIndex {
+    /// Indexes the facts past the ones already indexed.
+    fn extend(&mut self, facts: &[String], lazy: &BTreeMap<usize, Vec<String>>) {
+        for at in self.symbols.len()..facts.len() {
+            let names: Vec<String> = symbols(&facts[at])
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            let keys: Vec<String> = match lazy.get(&at) {
+                Some(made) => made.clone(),
+                None => names.clone(),
+            };
+            for key in keys {
+                self.by_name.entry(key).or_default().push(at);
+            }
+            self.symbols.push(names);
+        }
+    }
+
+    fn reading(&self, name: &str) -> &[usize] {
+        self.by_name.get(name).map_or(&[], Vec::as_slice)
     }
 }

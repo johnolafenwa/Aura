@@ -633,6 +633,12 @@ pub(super) struct Exec<'a> {
     /// its position, with those constants. A check that reaches none of
     /// them is asked without the fact: see `lazy_asserts`.
     pub(super) lazy: BTreeMap<usize, Vec<String>>,
+    /// Lazy facts a check is first asked without, by position: quantified
+    /// facts, such as a running total's, that can keep the solver from
+    /// writing down a counterexample. See `solve` in `verify.rs`.
+    pub(super) second_try: BTreeSet<usize>,
+    /// Which facts each constant brings in, built as checks ask.
+    pub(super) fact_index: std::cell::RefCell<super::collections::FactIndex>,
     /// Where the assumed term starts in each fact that holds only on some
     /// paths: the path condition before it is not what the fact is about.
     pub(super) guarded: BTreeMap<usize, usize>,
@@ -723,6 +729,8 @@ impl<'a> Exec<'a> {
             origin: None,
             definitions: BTreeMap::new(),
             lazy: BTreeMap::new(),
+            second_try: BTreeSet::new(),
+            fact_index: Default::default(),
             guarded: BTreeMap::new(),
             branch_guards: BTreeMap::new(),
             branches: Vec::new(),
@@ -822,6 +830,17 @@ impl<'a> Exec<'a> {
                 order.push(symbol);
             }
         }
+        // The facts that name each constant.
+        let mut naming: std::collections::HashMap<&str, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (index, names) in facts.iter().enumerate() {
+            for name in names {
+                let list = naming.entry(*name).or_default();
+                if list.last() != Some(&index) {
+                    list.push(index);
+                }
+            }
+        }
         let mut used = vec![false; facts.len()];
         let mut next = 0;
         while next < order.len() {
@@ -830,8 +849,9 @@ impl<'a> Exec<'a> {
             if let Some(step) = self.unmodeled.get(symbol) {
                 return self.unmodeled_steps.get(*step);
             }
-            for (index, names) in facts.iter().enumerate() {
-                if used[index] || !names.contains(&symbol) {
+            for &index in naming.get(symbol).map_or(&[][..], Vec::as_slice) {
+                let names = &facts[index];
+                if used[index] {
                     continue;
                 }
                 // The fact that defines another constant says nothing

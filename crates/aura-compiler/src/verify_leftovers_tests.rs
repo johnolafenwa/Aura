@@ -109,8 +109,10 @@ def main():
 #[test]
 fn a_total_without_bounds_on_its_items_is_not_proved() {
     // Without a bound on the length, the sum can overflow, and a claim
-    // tighter than the items allow fails with a counterexample. Items that
-    // are never negative still give a total that is never negative.
+    // tighter than the items allow is not proved. Items that are never
+    // negative still give a total that is never negative. The facts give
+    // bounds only, so a check of `sum` they do not prove is not modeled,
+    // while a loop the program writes keeps its counterexamples.
     assert_open(
         r#"
 def unbounded(xs: list[int64]) -> int64:
@@ -131,12 +133,20 @@ def doubled(xs: list[int64]) -> int64:
     for x in xs:
         t = t + t
     return t
+
+def written(xs: list[int64]) -> int64:
+    requires forall(x in xs, 0 <= x and x <= 100)
+    mut t = 0
+    for x in xs:
+        t += x
+    return t
 "#,
         &[
-            "5 overflow failed in unbounded",
-            "10 ensures failed in too_tight",
+            "5 overflow unsupported in unbounded",
+            "10 ensures unsupported in too_tight",
             "15 ensures failed in doubled",
             "18 overflow failed in doubled",
+            "25 overflow failed in written",
         ],
     );
 }

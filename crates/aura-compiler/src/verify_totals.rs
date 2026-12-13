@@ -242,19 +242,9 @@ impl Exec<'_> {
                 "(forall (({k} Int)) (=> (and {passes} (< {k} (+ {start} {EXACT_PASSES}))) (= ({sums} (+ {k} 1)) (+ ({sums} {k}) {step}))))"
             ),
         ];
-        let bounds = literals(self.facts.iter().map(String::as_str));
         let count = format!("(- {counter} {start})");
-        for c in bounds {
-            let c = super::exec::lit(c);
-            let reach = format!("(+ {before} (* {c} {count}))");
-            for order in [">=", "<="] {
-                facts.push(format!(
-                    "(=> (forall (({k} Int)) (=> {passes} ({order} {step} {c}))) ({order} {now} {reach}))",
-                ));
-            }
-        }
-        // The least and the greatest value a pass added bound the total
-        // too, when the literals above do not: a product with the count.
+        // The least and the greatest value a pass added, each the value of
+        // some pass, bound the total: a product with the count.
         let (least, most) = (
             self.fresh_const("Int", "least_step"),
             self.fresh_const("Int", "most_step"),
@@ -272,9 +262,22 @@ impl Exec<'_> {
             witness(&most),
             format!("(=> (< {start} {counter}) (and (<= (+ {before} (* {least} {count})) {now}) (<= {now} (+ {before} (* {most} {count})))))"),
         ]);
-        // The total is no longer made up.
-        self.unmodeled.remove(&now);
+        // The same bounds with a literal in place of the product, which a
+        // solver handles better: if every pass adds at least `c`, the total
+        // grew by at least `c` a pass. They follow from the facts above.
+        for c in literals(self.facts.iter().map(String::as_str)) {
+            let c = super::exec::lit(c);
+            let reach = format!("(+ {before} (* {c} {count}))");
+            facts.push(format!("(=> (<= {c} {least}) (<= {reach} {now}))"));
+            facts.push(format!("(=> (<= {most} {c}) (<= {now} {reach}))"));
+        }
+        // A total a compiler-written loop keeps, as for `sum`, stays tagged
+        // as not modeled: the facts can prove a check, but a check they
+        // cannot prove is not a failure, since the facts give bounds only.
+        // The facts are quantified, and a check they do not help is better
+        // off without them: the solver asks for them only on a second try.
         for fact in facts {
+            self.second_try.insert(self.facts.len());
             self.lazy_fact(&[&now, &sums, &least, &most], fact);
         }
         let late: Vec<usize> = (first..self.facts.len())

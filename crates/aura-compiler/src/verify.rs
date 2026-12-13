@@ -2794,20 +2794,27 @@ impl Retry<'_> {
 /// How long a race of solvers waits on one before it looks at the other.
 const RACE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
+/// How many tries with the facts kept apart (see `Exec::second_try`) may
+/// fail before a function stops making them, and the time limit of each.
+const SECOND_TRIES: usize = 3;
+const SECOND_TRY_MS: u64 = 500;
+
 /// The time limit of the first attempt at a check (see [`Retry`]).
 const QUICK_TIMEOUT_MS: u64 = 1_000;
 
 /// The query of the check `obligation`, whose goal is `goal`: a scope with
-/// the facts only this check reads and the goal's negation.
+/// the facts only this check reads, the lazy facts at positions `lazy`,
+/// and the goal's negation.
 fn check_query(
     exec: &exec::Exec<'_>,
     described: &BTreeMap<&str, BTreeSet<usize>>,
     obligation: &exec::Obligation,
     goal: &str,
+    lazy: &[usize],
 ) -> String {
     format!(
         "(push 1)\n{}{}(assert {})\n",
-        exec.lazy_asserts(obligation),
+        exec.lazy_asserts(lazy),
         exec.descriptions(described, obligation, goal),
         exec::and(&obligation.pc, &exec::not(goal))
     )
@@ -2871,7 +2878,16 @@ fn cross_check(
             lane.send(&shared_facts(exec, asserted, obligation.facts))?;
             asserted = obligation.facts;
         }
-        let answer = lane.ask(&check_query(exec, &described, obligation, goal), None)?;
+        let answer = lane.ask(
+            &check_query(
+                exec,
+                &described,
+                obligation,
+                goal,
+                &exec.lazy_reached(obligation),
+            ),
+            None,
+        )?;
         if trace {
             eprintln!(
                 "; {} at {}:{} by the second solver => {answer:?}",
@@ -2996,6 +3012,7 @@ fn solve(
     // the result.
     let described = exec.described_by();
     let mut open = false;
+    let mut second_tries = SECOND_TRIES;
     for (number, obligation) in exec.obligations.iter().enumerate() {
         // Once a check is not proved, a caller that needs all of them
         // proved learns nothing from the rest.
@@ -3071,7 +3088,15 @@ fn solve(
             }
             exec::Goal::Holds(goal) => goal,
         };
-        let query = check_query(exec, &described, obligation, goal);
+        // The lazy facts the check reaches, without those kept for a
+        // second try.
+        let reached = exec.lazy_reached(obligation);
+        let first: Vec<usize> = reached
+            .iter()
+            .copied()
+            .filter(|index| !exec.second_try.contains(index))
+            .collect();
+        let query = check_query(exec, &described, obligation, goal, &first);
         if trace {
             eprintln!(
                 "; {} at {}:{}\n{query}",
@@ -3091,6 +3116,25 @@ fn solve(
                 statuses.push(Status::Proved);
                 continue;
             }
+        }
+        // A check that reaches facts kept apart (see `Exec::second_try`)
+        // is first asked with them, briefly: they may prove it. Otherwise
+        // it is asked without them, where a counterexample is easier to
+        // find. A function whose tries keep failing stops making them.
+        if let (Some(retry), true) = (retry, reached.len() > first.len() && second_tries > 0) {
+            let with = format!(
+                "{}{}",
+                smt::limit_options(smt::SolverKind::Z3, retry.quick_ms.min(SECOND_TRY_MS)),
+                check_query(exec, &described, obligation, goal, &reached)
+            );
+            if solver.ask(&with, None)? == Status::Proved {
+                if trace {
+                    eprintln!("; => Proved with the facts kept apart");
+                }
+                statuses.push(Status::Proved);
+                continue;
+            }
+            second_tries -= 1;
         }
         // A check the weaker problem proves is proved.
         if let Some(rough) = rough.as_mut() {
