@@ -159,7 +159,7 @@ class DifferentialTests(unittest.TestCase):
             build_timeout = command.call_args.kwargs["timeout"]
             diff.run("binary")
             execution_timeout = command.call_args.kwargs["timeout"]
-        self.assertGreater(verify_timeout, 180)
+        self.assertGreaterEqual(verify_timeout, 1200)
         self.assertGreaterEqual(build_timeout, verify_timeout)
         self.assertLess(execution_timeout, verify_timeout)
 

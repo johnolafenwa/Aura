@@ -66,9 +66,9 @@ def run(*args, cwd=ROOT):
     env.pop("ANTHROPIC_API_KEY", None)
     env.pop("RAYLIB_DEMO_SHOT", None)
     env["RAYLIB_DEMO_FRAMES"] = "2"
-    # A single large floating-point example can take several minutes of
-    # solver time. Keep a shorter watchdog for executing the actual program.
-    timeout = 600 if args[1:2] in (("build",), ("verify",)) else 180
+    # The stable sort fixture alone can take nine minutes to compile with
+    # check removal. Keep a shorter watchdog for the program itself.
+    timeout = 1800 if len(args) > 1 and args[1] in ("build", "verify") else 180
     return subprocess.run(args, cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL,
                           env=env, timeout=timeout)
 

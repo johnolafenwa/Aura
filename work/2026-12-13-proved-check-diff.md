@@ -20,8 +20,10 @@ The local sample passed all 22 comparisons, with 102 checks removed.
 Verifying a package can rewrite its lock file. Verify a private copy of
 the examples tree so those updates stay out of the checkout. The workspace
 example passed from the copy. Its helper was reported as a support module.
-The raylib game took 175 seconds to verify under concurrent load, so the
-driver gives verification and building ten minutes per command.
+The raylib game took 175 seconds to verify under concurrent load. The
+stable sort fixture took about nine minutes to build with check removal.
+Verification and building have a 30-minute watchdog per command. The
+pull request job still has a 15-minute limit for the whole sample.
 
 The full sweep found `missing-union-tag-proof`. With check removal,
 `class_pattern_generic_union.au` fails to build with AU2999. The exact
