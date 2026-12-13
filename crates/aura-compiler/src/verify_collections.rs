@@ -1434,8 +1434,8 @@ pub(super) struct FactIndex {
 impl FactIndex {
     /// Indexes the facts past the ones already indexed.
     fn extend(&mut self, facts: &[String], lazy: &BTreeMap<usize, Vec<String>>) {
-        for at in self.symbols.len()..facts.len() {
-            let names: Vec<String> = symbols(&facts[at])
+        for (at, fact) in facts.iter().enumerate().skip(self.symbols.len()) {
+            let names: Vec<String> = symbols(fact)
                 .into_iter()
                 .map(str::to_string)
                 .collect();
