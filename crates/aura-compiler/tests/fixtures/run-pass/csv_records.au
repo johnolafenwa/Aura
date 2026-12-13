@@ -1,5 +1,6 @@
 import csv
 
+@trusted("Runtime assertions compare parsed fields and encoded text that the verifier does not model.")
 def records() -> Result[None, csv.Error]:
     rows = try csv.parse('name,note\r\nZoë,"line 1\r\nline ""2"""\r\n,\n')
     assert rows.len() == 3
@@ -35,6 +36,7 @@ def records() -> Result[None, csv.Error]:
     assert blank_row[0] == ""
     return Result.Ok(None)
 
+@trusted("Runtime assertions check parser error variants and their exact physical coordinates.")
 def syntax_error(text: str, line: int64, column: int64):
     match own csv.parse(text):
         case Result.Err(error):
@@ -47,6 +49,7 @@ def syntax_error(text: str, line: int64, column: int64):
         case Result.Ok(_):
             assert false
 
+@trusted("Runtime assertions check the errors returned for an invalid dialect and an empty record.")
 def main():
     match own records():
         case Result.Ok(_):
