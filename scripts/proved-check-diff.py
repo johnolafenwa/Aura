@@ -23,6 +23,11 @@ EXE = ".exe" if os.name == "nt" else ""
 # Only these exact diagnostics from the removal build are expected.
 # A skipped fixture, a different error and an unexpected pass all fail.
 EXPECTED_REMOVAL_ERRORS = {
+    "crates/aura-compiler/tests/fixtures/run-pass/union_match_owned_tuple_type_arms.au": (
+        "missing-tuple-union-tag-proof",
+        b"error[AU2999]: invalid MIR union payload take from `%t51` in "
+        b"`main` has no active matching tag proof",
+    ),
     "crates/aura-compiler/tests/fixtures/run-pass/class_pattern_generic_union.au": (
         "missing-union-tag-proof",
         b"error[AU2999]: invalid MIR union payload take from `%t0` in "

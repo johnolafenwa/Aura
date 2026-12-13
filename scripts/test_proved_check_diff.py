@@ -209,3 +209,12 @@ class DifferentialTests(unittest.TestCase):
             self.assertEqual(row["status"], status)
             if status == "expected failure":
                 self.assertEqual(row["finding"], "wrong-key-after-bounds-removal")
+
+    def test_owned_tuple_requires_its_own_tag_diagnostic(self):
+        path = diff.FIXTURES / "union_match_owned_tuple_type_arms.au"
+        detail = (b"error[AU2999]: invalid MIR union payload take from `%t51` in "
+                  b"`main` has no active matching tag proof")
+        with patch.object(diff, "run", side_effect=[verified(), result(), result(b"", 1, detail)]):
+            row = diff.check("aura", "fixture", path)
+        self.assertEqual(row["status"], "expected failure")
+        self.assertEqual(row["finding"], "missing-tuple-union-tag-proof")

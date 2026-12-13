@@ -82,3 +82,24 @@ In the full fixture the removed build prints `k0` instead of `k15`.
 The expected failure requires all three exits to be 0, no traps and the
 complete checked and MIR outputs to match the fixture. Only that one
 line may differ in the removed build.
+
+## Missing Tuple Union Tag Proof
+
+The finding `missing-tuple-union-tag-proof` applies to
+`union_match_owned_tuple_type_arms.au`. This form needs a tuple with just
+one union field:
+
+```aura
+def main():
+    pair: (int64, int64 | str) = (1, "a")
+    match own pair:
+        case (_, str as right):
+            pass
+        case _:
+            pass
+```
+
+The verifier proves one check. The checked binary and MIR exit 0. The
+removal build removes one assertion and exits 1 with AU2999. The MIR
+union payload take from `%t9` in `main` has no active matching tag proof.
+In the full fixture the diagnostic names `%t51` in `main`.

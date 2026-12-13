@@ -36,3 +36,7 @@ The sweep also found `wrong-key-after-bounds-removal` in
 recorded change to standard output. The
 [small program](../architecture_docs/81-proved-check-diff-design-checkpoint.md#wrong-key-after-bounds-removal)
 shows the discrepancy with two keys and one proved index.
+
+An owned match on a tuple also fails the removal build with AU2999.
+The driver tracks `missing-tuple-union-tag-proof` separately. See the
+[tuple example](../architecture_docs/81-proved-check-diff-design-checkpoint.md#missing-tuple-union-tag-proof).
