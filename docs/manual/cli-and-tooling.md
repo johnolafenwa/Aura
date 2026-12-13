@@ -853,6 +853,28 @@ npm run check:extension
 npm run test:extension
 ```
 
+### Proof Status In VS Code
+
+Open or save a file to see each function's status above its declaration.
+The status bar shows the share of functions proved in the active file.
+For example, `1/4 proved (25%)` means one of four functions is proved.
+Edit the file to clear the results. Save it to check the new text.
+
+Use **Quick Fix** on a check to open its `aura verify --explain` details
+from the saved report. This includes the path through the function when
+the solver found one. For a failed check you can also:
+
+- Choose **Add requires** to exclude the reported combination of parameter
+  values. For example, `x = -1` suggests `requires x != -1`. Replace
+  `condition` when the inputs do not identify literal parameter values.
+  Keep the input valid and fix the body if callers should be able to pass it.
+- Choose **Mark as trusted** on an unmarked function and replace the
+  selected reason. The verifier then relies on the contract at calls and
+  skips the body. The runtime still checks the contract.
+
+Turn off `aura.verifyOnSave` to disable these results.
+See [Function Statuses](/manual/verification#function-statuses).
+
 ## Documentation Site
 
 Serve the VitePress book with:
