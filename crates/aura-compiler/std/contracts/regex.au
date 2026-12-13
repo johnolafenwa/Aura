@@ -1,0 +1,16 @@
+import regex
+
+
+@trusted("the runtime counts non-overlapping matches")
+def __aura_count(pattern: int64, text: str) -> int64:
+    ensures result >= 0
+
+
+@trusted("the splitter always yields the final piece, even when empty")
+def __aura_split(pattern: int64, text: str) -> list[str]:
+    ensures len(result) >= 1
+
+
+@trusted("each match contributes its start and end offsets")
+def __aura_matches(pattern: int64, text: str) -> list[int64]:
+    ensures len(result) % 2 == 0

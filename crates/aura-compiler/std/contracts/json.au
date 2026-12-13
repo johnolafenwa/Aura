@@ -1,0 +1,6 @@
+import json
+
+
+@trusted("only the Bool variant has a boolean payload")
+def as_bool(value: json.Value) -> bool | None:
+    ensures value != json.Value.Null or result is None

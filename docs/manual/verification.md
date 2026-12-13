@@ -808,6 +808,26 @@ check, with the counterexample, and each line whose checks are all proved
 ends with a `✓ proved` hint. The results show until the file is edited
 again. Set `aura.verifyOnSave` to `false` to turn this off.
 
+## Data Format Contracts
+
+A caller can use the [library contracts](/manual/library-contracts) for
+CSV and HTTP. For example, `http.idle_connections()` returns a count
+between zero and 64, so the subtraction below cannot overflow.
+
+```aura
+import http
+
+def pool_space() -> int64:
+    ensures 0 <= result and result <= 64
+    return 64 - http.idle_connections()
+
+
+def main():
+    print(pool_space())
+```
+
+The count is a snapshot. Another task can change it before the next call.
+
 ## What It Models
 
 The verifier reasons about values exactly, as mathematical integers and

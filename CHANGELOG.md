@@ -7,6 +7,11 @@ in this file.
 
 ## Unreleased
 
+- `csv.max_record_bytes()` exposes the 64 MiB record limit. Callers can
+  prove that limit, the HTTP pool bounds, the meaning of `Response.ok()`
+  and the validity of an empty TOML document. The runtime also checks
+  JSON boolean access and the packed offsets, count and split results of
+  regex searches. See [Library Contracts](docs/manual/library-contracts.md).
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with

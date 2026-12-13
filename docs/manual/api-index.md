@@ -677,6 +677,7 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `path.file_name` | `file_name(path: str) -> str \| None` |
 | `path.extension` | `extension(path: str) -> str \| None` |
 | `path.is_absolute` | `is_absolute(path: str) -> bool` |
+| `csv.max_record_bytes` | `max_record_bytes() -> int64` |
 | `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
 | `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
 | `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |

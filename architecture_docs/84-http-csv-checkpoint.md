@@ -1,0 +1,105 @@
+## Data Format Contracts
+
+Expose facts about format calls only where the runtime guarantees them.
+Check each host fact at the forwarding boundary. Prove Aura methods against
+their bodies. Test callers with the same fact and exercise the opposite
+clause in a trusted caller to check the trap. Keep parser and writer loops
+free of per-byte checks.
+
+### Boundary Choices
+
+- CSV has no host functions. Its raw namespace is empty. The public
+  `max_record_bytes()` function exposes the same limit the reader and
+  writer enforce. Read it once before the field loop and once before the
+  row loop. Keep the parser's byte step free of extra calls.
+- HTTP caps the pool at 64 entries under its lock. `Response.ok()` reports
+  exactly the interval 200 through 299. Do not assume a wider 100 through
+  599 range for arbitrary response values.
+- The regex engine counts non-overlapping matches and emits two offsets
+  per match. Splitting always emits a final piece. The host declarations
+  are private. The caller tests load these declarations with trusted stub
+  bodies. A separate runtime test calls the real search.
+- An empty TOML document parses to an empty table.
+
+### Contracts That Need Compiler Support
+
+The existing contract loader requires a matching host signature and a
+nonempty set of declarations. No empty files or synthetic preconditions
+stand in for the following cases.
+
+- CSV has no host signature to register.
+- All YAML calls return `Result`. The checker rejects both a match in a
+  clause and `result.is_ok()` with AU2048. Permit and model the pure
+  predicate `Result[T, E].is_ok(self) -> bool` in contracts. For example,
+  `yaml.dump_all(values)` can promise `len(values) > 0 or result.is_ok()`.
+  An empty list reaches the encoder's finish step with no document writes.
+- Checking `def __aura_find(element: xml.Element, path: list[str]) -> xml.Element | None`
+  reports AU2001, unknown type `xml.Element`. Call the existing
+  `xml_source_imports(name, imports, &mut registry)` in
+  `host_contracts::check` before checking these declarations. An empty
+  path returns the root. A path of 128 or more names returns `None`.
+  The public `xml.find` in the separately maintained source module also
+  needs these clauses.
+- To pass regex facts to user code, mirror the host clauses on
+  `Regex.count`, `Regex.split` and `Regex.matches` in `std/regex.au`.
+  The matches method unpacks pairs, so it needs its own relation to the
+  number of pairs, not the parity clause for the packed list.
+
+### Verifier Reproductions
+
+An imported JSON variant in a postcondition does not reach a caller.
+The following yields AU5101 at `absent`. Replacing the import with a
+local enum with variants `Null` and `Other(bool)` proves the same claim.
+The host declaration for `json.as_bool` passes the signature check and
+checks the null case at run time. Caller proofs need the verifier to
+carry the imported variant test through a call.
+
+```text
+from json import Value
+
+@trusted("only Bool has a boolean")
+def read(value: Value) -> bool | None:
+    ensures value != Value.Null or result is None
+    todo
+
+def absent() -> bool | None:
+    ensures result is None
+    return read(Value.Null)
+```
+
+The CSV reader used nested patterns of the form
+`case Result.Ok(list[str] as row)`. The ownership assertion the compiler
+inserts for the selected payload reported AU5101 for `Reader.read_row`
+and AU5104 for `Reader.read_byte`. Bind the whole success payload first.
+This keeps the ownership transfer and avoids an assertion about a second
+read of the same payload. The reader still marks end of input and errors
+as final.
+
+```text
+def consume(row: own Result[list[str] | None, str]):
+    match own row:
+        case Result.Ok(list[str] as values):
+            print(values)
+        case _:
+            pass
+```
+
+### Cost
+
+Run `aura bench --json benchmarks/format_contracts/operations.au` with
+the baseline and candidate compilers and the same runtime archive. Three
+alternating Linux x86-64 runs gave these medians of the reported medians.
+The baseline was 2b0e8c7. The candidate included the contracts and the
+writer loop changes. Neither benchmark calls the CSV reader.
+
+| Work per invocation | Baseline | With contracts |
+| --- | ---: | ---: |
+| Compile a pattern and count matches 100 times | 269.6 µs | 376.8 µs |
+| Write one six-field CSV row | 165.1 µs | 104.3 µs |
+
+These are shared-machine measurements. The three regex medians ranged
+from 136.7 to 337.4 µs before and 96.9 to 381.8 µs after. The spread
+precludes a speed claim. There is one check after each search and none
+per candidate match or CSV byte. The writer reads the limit before
+iterating over fields. Do not add wrappers around the byte reader or a
+predicate on each field.

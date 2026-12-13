@@ -2,6 +2,13 @@
 
 Last updated: 2026-12-05
 
+## Data Format Contracts
+
+- Added CSV and HTTP source contracts and host clauses for HTTP, JSON,
+  regex and TOML. [Work note](2026-12-13-format-contracts.md)
+- Follow-up: XML type imports, YAML result predicates and the public regex
+  methods. See [checkpoint 84](../architecture_docs/84-http-csv-checkpoint.md#data-format-contracts).
+
 ## Verification in every build (in progress)
 
 - Target: phase 2 core of the proof-driven plan. `aura build`, `run` and
