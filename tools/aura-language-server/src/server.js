@@ -74,6 +74,8 @@ const validationTimers = new Map();
 // Proof results from `aura verify`, which runs when a document opens or is
 // saved and shows only while the text is the text it verified.
 const verificationState = createVerificationState();
+const { proofLenses, proofActions, provedShare } = require("./proof_actions");
+let refreshLenses = false;
 
 // The compiler checks each document against the unsaved text of the others.
 setSourceOverlayProvider((uri) => openDocumentOverlays(uri, documents.all()));
@@ -109,6 +111,7 @@ setCompilerUnavailableHandler(({ command }) => {
 let workspaceRoots = [];
 
 connection.onInitialize((params) => {
+  refreshLenses = params.capabilities.workspace?.codeLens?.refreshSupport;
   workspaceRoots = extractWorkspaceRoots(params);
   setWorkspaceRoots(workspaceRoots);
   return {
@@ -132,6 +135,7 @@ connection.onInitialize((params) => {
         full: true
       },
       inlayHintProvider: true,
+      codeLensProvider: {},
       codeActionProvider: { codeActionKinds: ["quickfix"] },
       workspaceSymbolProvider: true,
       implementationProvider: true,
@@ -234,10 +238,18 @@ connection.languages.inlayHint.on(async (params) => {
   return hints.concat(verificationHints(report, document.getText(), params.range));
 });
 
+connection.onCodeLens(({ textDocument }) => {
+  const document = documents.get(textDocument.uri);
+  return document ? proofLenses(verificationState.report(document.uri, document.version)) : [];
+});
+
 connection.onCodeAction((params) => {
   const document = documents.get(params.textDocument.uri);
   return document
-    ? codeActions(params.textDocument.uri, document.getText(), params.context.diagnostics)
+    ? codeActions(params.textDocument.uri, document.getText(), params.context.diagnostics).concat(
+        proofActions(verificationState.report(document.uri, document.version),
+          document.uri, document.getText(), params.range)
+      )
     : [];
 });
 
@@ -528,10 +540,14 @@ function verifyDocument(document) {
   void runVerifier(command, filePath, document.getText(), undefined, undefined, { signal }).then(
     (report) => {
       const current = documents.get(document.uri);
-      if (!current || !verificationState.finish(document.uri, run, version, report)) {
+      if (current !== document || current.version !== version || !verificationState.finish(document.uri, run, version, report)) {
         return;
       }
       void validateDocument(current);
+      void connection.sendNotification("aura/proofStatus", {
+        uri: document.uri, version, share: provedShare(report)
+      });
+      if (refreshLenses) void connection.sendRequest("workspace/codeLens/refresh").catch(() => {});
       // A client without inlay hint refresh asks again when it scrolls.
       try {
         void connection.languages.inlayHint.refresh().catch(() => {});
