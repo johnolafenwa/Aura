@@ -7,7 +7,10 @@ const { computeAuraNewlineIndent } = require("./indentation");
 const { registerRunCommands } = require("./commands");
 const { registerDebugger } = require("./debug");
 
+const { registerProofStatus } = require("./proof_status");
+
 let client;
+let subscribeProofStatus;
 
 // `aura.compilerPath` reaches the server as `AURA_LSP_AURA_PATH`, which wins
 // over `aura` on PATH, and `aura.verifyOnSave` as `AURA_LSP_VERIFY`.
@@ -58,11 +61,14 @@ async function restartClient(context) {
     await previous.stop().catch(() => {});
   }
   client = createClient(context);
+  subscribeProofStatus(client);
   await client.start();
 }
 
 async function activate(context) {
+  subscribeProofStatus = registerProofStatus(vscode, context);
   client = createClient(context);
+  subscribeProofStatus(client);
   registerRunCommands(vscode, context);
   registerDebugger(vscode, context);
 
