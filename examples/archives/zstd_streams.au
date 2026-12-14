@@ -22,8 +22,8 @@ def archive(file: str) -> Result[None, tar.Error]:
     try writer.add_bytes("message.txt", b"hello world")
     try writer.finish()
     mut reader = try tar.open_zst(file)
-    entries = try reader.entries()
-    print(entries.len())
+    items = try reader.list()
+    print(items.len())
     return Result.Ok(None)
 
 def main():
