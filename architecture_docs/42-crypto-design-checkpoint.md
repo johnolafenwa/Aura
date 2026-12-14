@@ -30,7 +30,10 @@ iteration counts. Resource and entropy failures use AU4005.
 
 ## Scope
 
-Use RustCrypto, ring for Ed25519, BLAKE3 and the runtime entropy source.
+Use RustCrypto for SHA, HMAC and key derivation, ring for authenticated
+encryption and Ed25519, the BLAKE3 crate and the runtime entropy source.
+Keep interpreter lookup in a sorted table so the linker can discard
+host names along with unused functions.
 Keep the byte module unchanged. Omit RSA, X.509, TLS configuration,
 streaming, key storage and automatic nonce management.
 

@@ -3,14 +3,56 @@
 use super::{host_bytes_arg, host_bytes_value, host_expect_arity, host_int64_arg};
 use crate::diag::{Diagnostic, Result};
 use crate::runtime_value::{TupleValue, Value};
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
 use aura_core::types::Type;
-use chacha20poly1305::ChaCha20Poly1305;
 use hmac::{Hmac, Mac};
+use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
 use sha3::{Sha3_256, Sha3_512};
+
+// Keep the interpreter lookup in one discardable table. A string match
+// can fold fragments of host names into shared read-only data even when
+// a native program has no reference to an interpreter entry.
+pub(super) fn host_function(name: &str) -> Option<super::HostBuiltinFn> {
+    static ENTRIES: &[(&str, super::HostBuiltinFn)] = &[
+        ("__aura_aes256_gcm_decrypt", aes256_gcm_decrypt),
+        ("__aura_aes256_gcm_encrypt", aes256_gcm_encrypt),
+        (
+            "__aura_chacha20_poly1305_decrypt",
+            chacha20_poly1305_decrypt,
+        ),
+        (
+            "__aura_chacha20_poly1305_encrypt",
+            chacha20_poly1305_encrypt,
+        ),
+        ("__aura_ed25519_public_key", ed25519_public_key),
+        ("__aura_ed25519_sign", ed25519_sign),
+        ("__aura_ed25519_verify", ed25519_verify),
+        ("argon2id", argon2id),
+        ("blake3", blake3),
+        ("constant_time_eq", super::host_bytes_constant_time_eq),
+        ("hkdf_sha256", hkdf_sha256),
+        ("hmac_sha224", hmac_sha224),
+        ("hmac_sha256", hmac_sha256),
+        ("hmac_sha384", hmac_sha384),
+        ("hmac_sha3_256", hmac_sha3_256),
+        ("hmac_sha3_512", hmac_sha3_512),
+        ("hmac_sha512", hmac_sha512),
+        ("pbkdf2_sha256", pbkdf2_sha256),
+        ("secure_bytes", secure_bytes),
+        ("sha224", sha224),
+        ("sha256", sha256),
+        ("sha384", sha384),
+        ("sha3_256", sha3_256),
+        ("sha3_512", sha3_512),
+        ("sha512", sha512),
+    ];
+    let member = name.strip_prefix("crypto::")?;
+    let index = ENTRIES
+        .binary_search_by_key(&member, |(key, _)| *key)
+        .ok()?;
+    Some(ENTRIES[index].1)
+}
 
 fn invalid(name: &str) -> Diagnostic {
     Diagnostic::coded("AU4001", format!("invalid parameters for `{name}`"))
@@ -62,66 +104,60 @@ pub(crate) fn secure_bytes(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
 }
 
 macro_rules! authenticated_cipher {
-    ($seal:ident, $open:ident, $algorithm:ty) => {
+    ($seal:ident, $open:ident, $algorithm:ident) => {
         pub(crate) fn $seal(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
             let name = concat!("crypto::__aura_", stringify!($seal));
-            cipher_inputs(name, &args, |key, nonce, payload| {
-                let cipher = <$algorithm>::new_from_slice(key).map_err(|_| invalid(name))?;
-                let ciphertext = cipher.encrypt(nonce, payload).map_err(|_| invalid(name))?;
-                host_bytes_value(ciphertext, name)
-            })
+            cipher(name, &args, &aead::$algorithm, true)
         }
-
         pub(crate) fn $open(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
             let name = concat!("crypto::__aura_", stringify!($open));
-            cipher_inputs(name, &args, |key, nonce, payload| {
-                let cipher = <$algorithm>::new_from_slice(key).map_err(|_| invalid(name))?;
-                let opened = cipher.decrypt(nonce, payload);
-                // An empty plaintext is valid. Preserve the authentication bit
-                // separately and keep failed opens free of plaintext.
-                Ok(Value::Tuple(TupleValue {
-                    element_types: vec![
-                        Type::named("bool"),
-                        Type::Named("list".into(), vec![Type::named("uint8")]),
-                    ],
-                    elements: vec![
-                        Value::Bool(opened.is_ok()),
-                        host_bytes_value(opened.unwrap_or_default(), name)?,
-                    ],
-                }))
-            })
+            cipher(name, &args, &aead::$algorithm, false)
         }
     };
 }
 
-fn cipher_inputs(
+fn cipher(
     name: &str,
     args: &[Value],
-    apply: impl FnOnce(&[u8], &Nonce<aes_gcm::aead::consts::U12>, Payload<'_, '_>) -> Result<Value>,
+    algorithm: &'static aead::Algorithm,
+    seal: bool,
 ) -> Result<Value> {
     host_expect_arity(name, args, 4)?;
     let key = host_bytes_arg(args, 0, name)?;
     let nonce = host_bytes_arg(args, 1, name)?;
-    let msg = host_bytes_arg(args, 2, name)?;
-    let aad = host_bytes_arg(args, 3, name)?;
-    if nonce.len() != 12 {
-        return Err(invalid(name));
+    let key = LessSafeKey::new(UnboundKey::new(algorithm, &key).map_err(|_| invalid(name))?);
+    let nonce = Nonce::try_assume_unique_for_key(&nonce).map_err(|_| invalid(name))?;
+    let mut data = host_bytes_arg(args, 2, name)?.into_owned();
+    let aad = Aad::from(host_bytes_arg(args, 3, name)?);
+    if seal {
+        key.seal_in_place_append_tag(nonce, aad, &mut data)
+            .map_err(|_| invalid(name))?;
+        return host_bytes_value(data, name);
     }
-    apply(
-        &key,
-        Nonce::from_slice(&nonce),
-        Payload {
-            msg: &msg,
-            aad: &aad,
-        },
-    )
+    // Only return authenticated bytes. Keep empty plaintext distinct from
+    // a rejected tag, and discard the entire buffer on failure.
+    let (valid, output) = match key.open_in_place(nonce, aad, &mut data) {
+        Ok(plaintext) => {
+            let len = plaintext.len();
+            data.truncate(len);
+            (true, data)
+        }
+        Err(_) => (false, Vec::new()),
+    };
+    Ok(Value::Tuple(TupleValue {
+        element_types: vec![
+            Type::named("bool"),
+            Type::Named("list".into(), vec![Type::named("uint8")]),
+        ],
+        elements: vec![Value::Bool(valid), host_bytes_value(output, name)?],
+    }))
 }
 
-authenticated_cipher!(aes256_gcm_encrypt, aes256_gcm_decrypt, Aes256Gcm);
+authenticated_cipher!(aes256_gcm_encrypt, aes256_gcm_decrypt, AES_256_GCM);
 authenticated_cipher!(
     chacha20_poly1305_encrypt,
     chacha20_poly1305_decrypt,
-    ChaCha20Poly1305
+    CHACHA20_POLY1305
 );
 
 fn signing_key(args: &[Value], name: &str) -> Result<Ed25519KeyPair> {
