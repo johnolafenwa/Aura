@@ -1,0 +1,7 @@
+@trusted("exercise an invariant without a postcondition")
+def countdown(n: int64):
+    mut i = 1
+    if n == 0:
+        while i > 0:
+            invariant i == 0
+            i -= 1

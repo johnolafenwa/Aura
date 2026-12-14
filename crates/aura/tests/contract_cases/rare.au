@@ -1,0 +1,5 @@
+@trusted("test a sparse input space")
+def rare(x: int64) -> int64:
+    requires x * 7 == 864197523
+    ensures result == x
+    return 0
