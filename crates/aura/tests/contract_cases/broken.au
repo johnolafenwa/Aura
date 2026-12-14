@@ -1,0 +1,4 @@
+@trusted("test the return check")
+def broken(x: int64) -> int64:
+    ensures result == x
+    return 1

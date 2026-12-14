@@ -1,0 +1,9 @@
+@trusted("test the entry check")
+def keep(x: int64) -> int64:
+    requires x >= 0
+    ensures result == x
+    return x
+
+def later(n: int64) -> int64:
+    ensures result >= n
+    todo

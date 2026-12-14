@@ -457,6 +457,42 @@ def main():
 runtime-checked until the body is written. A `todo` can also end one branch
 of a body. A function marked `@verified` that holds a `todo` fails.
 
+## Testing Contracts
+
+Use `aura test --contracts` to try a trusted body or exercise checks that
+remain at run time. Run it on code you can safely call many times. The
+calls have their usual side effects.
+
+```bash
+aura test --contracts --seed 42 --cases 32 examples/tooling/contract_examples.au
+```
+
+For `clamp(x, low, high)`, the runner discards a call if `low > high`.
+A failure inside `clamp`, including a bad call to another function, fails
+the test. The report shows the first failing arguments for each function.
+Repeat the command with the same seed to repeat the search.
+
+With no paths, the command searches `src/`. It verifies the original code
+at the package level before running the calls. It checks trusted and
+runtime-checked functions first. The runner writes a temporary module
+beside the source, so the directory must be writable.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--seed N` | Seed for the input search | `0` |
+| `--cases N` | Maximum accepted calls per function, 1 to 10000 | `100` |
+| `--timeout ms` | Limit per generated call and input solver query | `10000` |
+| `--format json` | Write one report with a `functions` array and failing `inputs` as Aura literals | Human text |
+
+The runner calls top-level functions with integer, Boolean, float, string
+or scalar list parameters. It skips methods, generic functions, proof
+helpers and mutable parameters. It asks Z3 about integer and Boolean
+conditions it can translate. The search tries a model, then boundaries and
+seeded inputs. It tries up to four candidates per requested call and may
+find fewer inputs than requested. The runner
+lists `todo` stubs, unsupported signatures and searches with no accepted
+inputs as skips. Passing a sample gives no proof about the other inputs.
+
 ## Verification in Every Build
 
 `aura build`, `aura run` and `aura test` verify the program first. A
