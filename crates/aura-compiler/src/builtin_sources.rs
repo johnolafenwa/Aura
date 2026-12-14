@@ -54,6 +54,7 @@ pub(crate) fn module_source(name: &str) -> Option<&'static str> {
         "sqlite" => Some(SQLITE_SOURCE),
         "zip" => Some(ZIP_SOURCE),
         "tar" => Some(TAR_SOURCE),
+        "zstd" => Some(include_str!("../std/zstd.au")),
         "xml" => Some(include_str!("../std/xml.au")),
         "toml" => Some(include_str!("../std/toml.au")),
         _ => None,
@@ -133,6 +134,7 @@ pub(crate) fn source_module_names() -> Vec<&'static str> {
     SOURCE_MODULES
         .iter()
         .copied()
+        .chain(["zstd"])
         .filter(|name| module_source(name).is_some())
         .collect()
 }

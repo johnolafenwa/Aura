@@ -2657,11 +2657,7 @@ def main():
     print(unmodeled({(1, 1): 1}, {1.0}, true))
     print(unsupported("ax", {"k": P(x=1)}))
 "#,
-        &[
-            "33 requires unsupported",
-            "34 requires unsupported",
-            "34 requires unsupported",
-        ],
+        &["33 requires unsupported", "34 requires unsupported"],
     );
     // Characters past what SMT strings hold leave a literal unmodeled.
     assert_eq!(

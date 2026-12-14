@@ -113,6 +113,7 @@ export default defineConfig({
             { text: 'Math Module', link: '/manual/math' },
             { text: 'Bytes, Codecs, And SHA-256', link: '/manual/bytes' },
             { text: 'Gzip Module', link: '/manual/gzip' },
+            { text: 'Zstandard Module', link: '/manual/zstd' },
             { text: 'Archive Modules', link: '/manual/archives' },
             { text: 'Image Module', link: '/manual/image' },
             { text: 'Regex Module', link: '/manual/regex' },

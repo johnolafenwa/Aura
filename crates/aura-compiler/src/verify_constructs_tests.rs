@@ -177,7 +177,8 @@ def main():
 }
 
 #[test]
-fn a_comprehension_inside_another_and_sum_stay_not_modeled() {
+fn a_comprehension_inside_another_stays_not_modeled() {
+    // `sum` is modeled (ADR-0235): the bounded total proves.
     assert_open(
         r#"
 def products(n: int64) -> list[int64]:
@@ -194,11 +195,7 @@ def total(xs: list[int64]) -> int64:
 def main():
     print(len(products(3)))
 "#,
-        &[
-            "4 ensures unsupported",
-            "10 ensures unsupported",
-            "11 overflow unsupported",
-        ],
+        &["4 ensures unsupported"],
     );
 }
 
