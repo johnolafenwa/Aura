@@ -130,11 +130,35 @@ intact. When the body finishes, the loop gets `End`. `Generator[T]` implements
 `Iterator[T]`, so everything in the previous section works on it, including
 `for x in mut gen:`.
 
-That pausing has a cost for `aura verify`, the prover from [the traits
-section](/book/ch10-02-traits#contracts-on-trait-methods). A generator's body
-is checked without its own `requires` clauses, and the values it yields carry
-no contract, so a loop over `evens(7)` knows nothing about `x`. When a proof
-matters, build a list in a loop with an `invariant` and iterate over that.
+`aura verify`, the prover from [the traits
+section](/book/ch10-02-traits#contracts-on-trait-methods), can follow a
+generator too. Its body is checked with its `requires` clauses known. An
+`ensures` clause on a generator promises something about every item it
+yields, with `result` naming the item. Each `yield` checks it, and a loop
+over the generator gets it for free:
+
+```aura
+from iter import Generator
+
+
+def evens(limit: int64) -> Generator[int64]:
+    requires 0 <= limit and limit <= 1000
+    ensures result % 2 == 0 and result < limit
+    mut n = 0
+    while n < limit:
+        invariant n % 2 == 0 and n >= 0
+        yield n
+        n += 2
+
+
+def main():
+    for x in evens(7):
+        assert x < 7
+        print(x)
+```
+
+The loop never sees the body, but the `ensures` tells it that each `x` is
+even and below the limit, so the `assert` is proved.
 
 Because nothing runs until it's asked for, a generator can describe a sequence
 that never ends. Let's number some words by zipping an endless counter with a
