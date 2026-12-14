@@ -2,7 +2,9 @@ import bytes
 import fs
 import io
 
-def max_record_bytes() -> int64:
+public def max_record_bytes() -> int64:
+    """The byte limit for one record or the output of stringify."""
+    ensures result == 67108864
     return 67108864
 
 
@@ -115,11 +117,13 @@ public class Reader:
             match self.file:
                 case fs.File as file:
                     match own file.read_chunk(16384):
-                        case Result.Ok(list[uint8] as chunk):
-                            self.chunk = chunk
-                            self.offset = 0
-                        case Result.Ok(None):
-                            return Result.Ok(None)
+                        case Result.Ok(data):
+                            match own data:
+                                case list[uint8] as chunk:
+                                    self.chunk = chunk
+                                    self.offset = 0
+                                case None:
+                                    return Result.Ok(None)
                         case Result.Err(error):
                             return Result.Err(Error(kind=ErrorKind.Io(error=error), line=self.line, column=self.column))
                 case None:
@@ -204,11 +208,10 @@ public class Reader:
         if self.finished:
             return Result.Ok(None)
         match own self.record():
-            case Result.Ok(list[str] as row):
+            case Result.Ok(row):
+                if row is None:
+                    self.finished = true
                 return Result.Ok(row)
-            case Result.Ok(None):
-                self.finished = true
-                return Result.Ok(None)
             case Result.Err(error):
                 self.finished = true
                 return Result.Err(error)
@@ -270,13 +273,14 @@ def format_record(row: list[str], delimiter: str, quote: str) -> Result[str, Err
         return Result.Err(Error(kind=ErrorKind.EmptyRecord, line=0, column=0))
     mut size = row.len() + 1
     mut fields = list[str]()
+    limit = max_record_bytes()
     doubled_quote = quote + quote
     for value in row:
         quoted = value.contains(delimiter) or value.contains(quote) or value.contains("\r") or value.contains("\n")
         size += value.byte_len()
         if quoted:
             size += 2 + value.count(quote)
-        if size > max_record_bytes():
+        if size > limit:
             return Result.Err(Error(kind=ErrorKind.TooLarge, line=0, column=0))
         if quoted:
             fields.append(quote + value.replace(quote, doubled_quote) + quote)
@@ -292,10 +296,11 @@ public def stringify(rows: list[list[str]], dialect: Dialect | None = None) -> R
     quote = chr(settings.quote as int64)
     mut records = list[str]()
     mut size = 0
+    limit = max_record_bytes()
     for row in rows:
         record = try format_record(row, delimiter, quote)
         size += record.byte_len()
-        if size > max_record_bytes():
+        if size > limit:
             return Result.Err(Error(kind=ErrorKind.TooLarge, line=0, column=0))
         records.append(record)
     return Result.Ok("".join(records))
