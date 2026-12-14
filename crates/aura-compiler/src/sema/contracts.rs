@@ -80,6 +80,8 @@ const PURE_METHODS: &[&str] = &[
     "clone",
     "shape",
     "mean",
+    "is_ok",
+    "is_err",
 ];
 
 impl FunctionChecker<'_> {
@@ -136,6 +138,13 @@ impl FunctionChecker<'_> {
             if clause.kind == ContractKind::Decreases {
                 self.check_function_measure(function, clause)?;
             }
+            // A generator's `ensures` describes each item. The body checks
+            // it at every `yield`, where `result` has the item's type.
+            if clause.kind == ContractKind::Ensures
+                && super::generators::is_generator_wrapper(function)
+            {
+                continue;
+            }
             let mut scope = locals.clone();
             if clause.kind == ContractKind::Ensures {
                 scope.insert(RESULT_NAME.to_string(), result_binding(return_type.clone()));
@@ -143,6 +152,42 @@ impl FunctionChecker<'_> {
                     let ty = self.check_old_value(function, old, locals)?;
                     scope.insert(old.name.clone(), result_binding(ty));
                 }
+            }
+            self.check_clause_condition(clause, &mut scope)?;
+        }
+        Ok(())
+    }
+
+    /// Checks the `requires` and `ensures` clauses of a local function
+    /// against its scope: its parameters and the values it captures.
+    pub(super) fn check_local_contracts(
+        &self,
+        params: &[crate::ast::LambdaParam],
+        contracts: &[ContractClause],
+        locals: &HashMap<String, LocalBinding>,
+        return_type: &Type,
+    ) -> Result<()> {
+        for clause in contracts {
+            let mut scope = locals.clone();
+            if clause.kind == ContractKind::Ensures {
+                if params.iter().any(|param| param.name == RESULT_NAME) {
+                    return Err(Diagnostic::coded_at(
+                        CODE,
+                        clause.span,
+                        "`result` names the return value in an `ensures` clause; rename the parameter `result`",
+                    ));
+                }
+                if !clause.olds.is_empty() {
+                    return Err(Diagnostic::coded_at(
+                        CODE,
+                        clause.span,
+                        "a local function's `ensures` cannot use `old(...)` yet",
+                    )
+                    .with_help(
+                        "move the function to module level, or copy the value into a parameter",
+                    ));
+                }
+                scope.insert(RESULT_NAME.to_string(), result_binding(return_type.clone()));
             }
             self.check_clause_condition(clause, &mut scope)?;
         }
@@ -669,6 +714,12 @@ impl FunctionChecker<'_> {
             if tensor_shape {
                 continue;
             }
+            // `is_ok()` and `is_err()` read a `Result` through shared access.
+            let result_test = matches!(&ty, Type::Named(name, _) if name == "Result")
+                && matches!(method, "is_ok" | "is_err");
+            if result_test {
+                continue;
+            }
             if !has_builtin_methods(&ty) || !PURE_METHODS.contains(&method) {
                 return Err(impure(
                     receiver,
@@ -973,7 +1024,20 @@ fn reject_impure_condition<'e>(
         ExprKind::Lambda { .. } => Err(impure(expr, kind, "a lambda")),
         ExprKind::Specialize { .. } => Err(impure(expr, kind, "an explicit specialization")),
         ExprKind::Try(_) => Err(impure(expr, kind, "`try`, which can return early,")),
-        ExprKind::Match { .. } => Err(impure(expr, kind, "a `match` expression")),
+        // A `match` expression reads its scrutinee and binds payloads,
+        // as a contract over a `Result` or another enum needs.
+        ExprKind::Match {
+            scrutinee, arms, ..
+        } => {
+            check!(scrutinee)?;
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    check!(guard)?;
+                }
+                check!(&arm.value)?;
+            }
+            Ok(())
+        }
     }
 }
 

@@ -1,0 +1,7 @@
+import zstd
+
+
+@trusted("a complete Zstandard frame includes a header even for empty input")
+def compress(data: list[uint8], level: int64 = 3) -> list[uint8]:
+    requires 1 <= level and level <= 19
+    ensures result.len() > 0

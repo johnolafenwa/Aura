@@ -1469,6 +1469,9 @@ fn archive_host_edge_cases_io_errors_links_pax_and_truncation_skips_symlink_crea
     );
 }
 
+#[path = "zstd_tests.rs"]
+mod zstd_tests;
+
 fn extract_with_links(dir: &TempDir, format: &str, bytes: &[u8]) -> Vec<Value> {
     let mut args = vec![bs(bytes)];
     if format == "tar" {

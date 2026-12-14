@@ -27,8 +27,9 @@
 
 use super::{Diagnostic, Item, Module, ModuleContext, Result};
 use crate::ast::{
-    Argument, Expr, ExprKind, ExprStmt, FunctionDecl, IfBranch, IfStmt, LambdaCapture, ParamMode,
-    ReturnStmt, Stmt, TypeAliasDecl, TypeRef, TypeRefKind, UnaryOp, YIELD_MARKER,
+    Argument, AssertStmt, AssignStmt, AssignTarget, ContractClause, ContractKind, Expr, ExprKind,
+    ExprStmt, FunctionDecl, IfBranch, IfStmt, LambdaCapture, ParamMode, ReturnStmt, Stmt,
+    TypeAliasDecl, TypeRef, TypeRefKind, UnaryOp, YIELD_MARKER,
 };
 use crate::diag::Span;
 use crate::sema::ImportedBinding;
@@ -167,18 +168,7 @@ pub(super) fn expand(module: &mut Module, context: &mut ModuleContext) -> Result
 /// function (returned).
 fn rewrite(function: &mut FunctionDecl) -> Result<FunctionDecl> {
     let item = generator_item_type(function)?;
-    if let Some(clause) = function
-        .contracts
-        .iter()
-        .find(|clause| clause.kind == crate::ast::ContractKind::Ensures)
-    {
-        return Err(Diagnostic::coded_at(
-            CODE,
-            clause.span,
-            "a generator function cannot have `ensures` clauses",
-        )
-        .with_help("a generator returns before its body runs; state the promise with `assert`"));
-    }
+    let yields = item_clauses(function)?;
     if let Some(param) = function
         .params
         .iter()
@@ -197,7 +187,41 @@ fn rewrite(function: &mut FunctionDecl) -> Result<FunctionDecl> {
     let span = function.span;
     let body_name = format!("{GENERATOR_BODY_PREFIX}{}", function.name);
     let mut body = std::mem::take(&mut function.body);
-    rewrite_yields(&mut body, &item)?;
+    let read: Vec<&crate::ast::Param> = function
+        .params
+        .iter()
+        .filter(|param| {
+            yields
+                .iter()
+                .any(|clause| super::expr_references_name(&clause.condition, &param.name))
+        })
+        .collect();
+    let read_names: Vec<String> = read.iter().map(|param| param.name.clone()).collect();
+    let mut rewriter = Yields {
+        item: &item,
+        clauses: &yields,
+        params: &read_names,
+        count: 0,
+    };
+    rewriter.rewrite(&mut body)?;
+    if !yields.is_empty() {
+        // The clauses read each parameter as the call passed it.
+        let entry = read
+            .iter()
+            .map(|param| {
+                Stmt::Assign(AssignStmt {
+                    member_span: None,
+                    mutable: false,
+                    target: AssignTarget::Name(format!("{ENTRY_PREFIX}{}", param.name)),
+                    annotation: Some(param.ty.clone()),
+                    op: None,
+                    value: name(&param.name, param.span),
+                    span: param.span,
+                })
+            })
+            .collect::<Vec<_>>();
+        body.splice(0..0, entry);
+    }
 
     let mut body_params = function.params.clone();
     for param in &mut body_params {
@@ -504,58 +528,184 @@ fn reject_bare_yields(module: &Module) -> Result<()> {
 }
 
 /// Rewrites each `yield value` in `body` and rejects `return value`.
-fn rewrite_yields(body: &mut [Stmt], item: &TypeRef) -> Result<()> {
-    for stmt in body.iter_mut() {
-        if let Stmt::Return(ReturnStmt {
-            value: Some(value), ..
-        }) = stmt
-        {
+/// Prefix of the copy of a parameter a generator's `ensures` reads.
+const ENTRY_PREFIX: &str = "__aura_entry_";
+
+/// Prefix of the local that holds an item while its `ensures` is checked.
+const ITEM_PREFIX: &str = "__aura_item_";
+
+/// The `ensures` clauses of generator `function`: each states a fact about
+/// every item it yields, with `result` naming the item (ADR-0236).
+fn item_clauses(function: &FunctionDecl) -> Result<Vec<ContractClause>> {
+    let clauses: Vec<ContractClause> = function
+        .contracts
+        .iter()
+        .filter(|clause| clause.kind == ContractKind::Ensures)
+        .cloned()
+        .collect();
+    if let Some(clause) = clauses.iter().find(|clause| !clause.olds.is_empty()) {
+        return Err(Diagnostic::coded_at(
+            CODE,
+            clause.span,
+            "a generator's `ensures` cannot use `old(...)`: it describes each yielded item",
+        )
+        .with_help("state the fact over `result` and the parameters"));
+    }
+    if !clauses.is_empty() {
+        if let Some(param) = function.params.iter().find(|param| param.name == "result") {
             return Err(Diagnostic::coded_at(
                 CODE,
-                value.span,
-                "a generator cannot return a value",
-            )
-            .with_help("`yield` the value, then use a bare `return` to end the generator"));
+                param.span,
+                "`result` names the yielded item in a generator's `ensures`; rename the parameter `result`",
+            ));
         }
-        if let Some(value) = yield_value(stmt) {
-            let value = value.clone();
-            let span = match stmt {
-                Stmt::Expr(ExprStmt { expr, .. }) => expr.span,
-                _ => value.span,
-            };
-            let yielded = call(
-                expr(
-                    ExprKind::Specialize {
-                        expr: Box::new(iter_member("__aura_generator_yield", span)),
-                        type_args: vec![item.clone()],
+    }
+    Ok(clauses)
+}
+
+/// Whether `function` is the packing wrapper the rewrite left for a
+/// generator function: its body only starts the generator, so its
+/// `ensures` clauses describe the items, not the returned value.
+pub(crate) fn is_generator_wrapper(function: &FunctionDecl) -> bool {
+    let [Stmt::Return(ReturnStmt {
+        value: Some(value), ..
+    })] = function.body.as_slice()
+    else {
+        return false;
+    };
+    let ExprKind::Call { callee, .. } = &value.kind else {
+        return false;
+    };
+    let ExprKind::Specialize { expr, .. } = &callee.kind else {
+        return false;
+    };
+    matches!(
+        &expr.kind,
+        ExprKind::Member { object, field }
+            if field == "__aura_generator"
+                && matches!(&object.kind, ExprKind::Name(alias) if alias == ITER_ALIAS)
+    )
+}
+
+/// Rewrites each `yield` of a generator body into a call of the runtime's
+/// yield, after a check of the generator's `ensures` on the item.
+struct Yields<'r> {
+    item: &'r TypeRef,
+    clauses: &'r [ContractClause],
+    /// The parameters the clauses read.
+    params: &'r [String],
+    count: usize,
+}
+
+impl Yields<'_> {
+    fn rewrite(&mut self, body: &mut Vec<Stmt>) -> Result<()> {
+        let mut index = 0;
+        while index < body.len() {
+            let stmt = &mut body[index];
+            if let Stmt::Return(ReturnStmt {
+                value: Some(value), ..
+            }) = stmt
+            {
+                return Err(Diagnostic::coded_at(
+                    CODE,
+                    value.span,
+                    "a generator cannot return a value",
+                )
+                .with_help("`yield` the value, then use a bare `return` to end the generator"));
+            }
+            if let Some(value) = yield_value(stmt) {
+                let value = value.clone();
+                let span = match stmt {
+                    Stmt::Expr(ExprStmt { expr, .. }) => expr.span,
+                    _ => value.span,
+                };
+                let replacement = self.yield_stmts(value, span);
+                let added = replacement.len();
+                body.splice(index..=index, replacement);
+                index += added;
+                continue;
+            }
+            for_each_block_mut(stmt, &mut |block| self.rewrite(block))?;
+            index += 1;
+        }
+        Ok(())
+    }
+
+    /// `if not __aura_generator_yield[T](value): return`, with the item
+    /// first held in a local and checked against each clause.
+    fn yield_stmts(&mut self, value: Expr, span: Span) -> Vec<Stmt> {
+        let mut stmts = Vec::new();
+        let item = if self.clauses.is_empty() {
+            value
+        } else {
+            let local = format!("{ITEM_PREFIX}{}", self.count);
+            self.count += 1;
+            stmts.push(Stmt::Assign(AssignStmt {
+                member_span: None,
+                mutable: false,
+                target: AssignTarget::Name(local.clone()),
+                annotation: Some(self.item.clone()),
+                op: None,
+                value,
+                span,
+            }));
+            for clause in self.clauses {
+                let mut clause = clause.clone();
+                rename_clause_reads(&mut clause.condition, &local, self.params);
+                stmts.push(Stmt::Assert(AssertStmt {
+                    condition: clause.condition.clone(),
+                    message: None,
+                    span,
+                    clause: Some(Box::new(clause)),
+                    todo: false,
+                }));
+            }
+            name(&local, span)
+        };
+        let yielded = call(
+            expr(
+                ExprKind::Specialize {
+                    expr: Box::new(iter_member("__aura_generator_yield", span)),
+                    type_args: vec![self.item.clone()],
+                },
+                span,
+            ),
+            vec![item],
+            span,
+        );
+        stmts.push(Stmt::If(IfStmt {
+            branches: vec![IfBranch {
+                condition: expr(
+                    ExprKind::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(yielded),
                     },
                     span,
                 ),
-                vec![value],
-                span,
-            );
-            *stmt = Stmt::If(IfStmt {
-                branches: vec![IfBranch {
-                    condition: expr(
-                        ExprKind::Unary {
-                            op: UnaryOp::Not,
-                            expr: Box::new(yielded),
-                        },
-                        span,
-                    ),
-                    body: vec![Stmt::Return(ReturnStmt {
-                        value: None,
-                        view: None,
-                        span,
-                    })],
+                body: vec![Stmt::Return(ReturnStmt {
+                    value: None,
+                    view: None,
                     span,
-                }],
-                else_body: None,
+                })],
                 span,
-            });
-            continue;
-        }
-        for_each_block_mut(stmt, &mut |block| rewrite_yields(block, item))?;
+            }],
+            else_body: None,
+            span,
+        }));
+        stmts
     }
-    Ok(())
+}
+
+/// Points the reads of a generator clause at the item local and at the
+/// entry copy of each parameter.
+fn rename_clause_reads(expr: &mut Expr, item: &str, params: &[String]) {
+    if let ExprKind::Name(read) = &mut expr.kind {
+        if read == "result" {
+            *read = item.to_string();
+        } else if params.contains(read) {
+            *read = format!("{ENTRY_PREFIX}{read}");
+        }
+        return;
+    }
+    expr.for_each_child_mut(&mut |child| rename_clause_reads(child, item, params));
 }

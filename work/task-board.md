@@ -1,6 +1,15 @@
 # Task Board
 
-Last updated: 2026-12-05
+Last updated: 2026-12-13
+
+## Verifier coverage leftovers (C7, in review)
+
+- Target: `aura verify` models `sum`, running totals, dict values that are
+  objects or lists, `Result` payload contracts, local function contracts,
+  closures passed as contracted callables, and generator `ensures`.
+- Done: ADR-0235, ADR-0236, manual and book updates, tests.
+  [Work note](2026-12-13-verifier-coverage-leftovers.md)
+- Remaining: CI on the PR. Nested comprehensions stay not modeled.
 
 ## Archive path validation (in review)
 
@@ -26,6 +35,12 @@ Last updated: 2026-12-05
 - Done: ADR-0224, ADR-0225, gate, levels, docs, repository sweep.
   [Work note](2026-12-05-verification-in-every-build.md)
 - Remaining: CI on the PR.
+## Zstandard compression
+
+- The `zstd` module and `.tar.zst` share a bounded decoder. Checkpoint 41
+  and ADR-0197 record the limits and stream behavior.
+- [Work note](2026-12-13-zstd.md) tracks tests, binary size and CI.
+
 ## Library contracts (C2)
 
 - Target: library calls get contracts the verifier assumes and the runtime

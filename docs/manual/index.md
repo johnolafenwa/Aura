@@ -117,6 +117,8 @@ maintained surface by area and states how it may change.
   SHA-256, and HMAC-SHA256.
 - [Gzip Module](/manual/gzip): gzip compression and bounded decompression of
   byte lists, with typed errors.
+- [Zstandard Module](/manual/zstd) covers byte lists, file streams and
+  compressed `.tar.zst` archives.
 - [Archive Modules](/manual/archives): streaming `.zip`, `.tar`, and `.tar.gz`
   readers and writers, with path, link, entry-count, and size limits on
   extraction.

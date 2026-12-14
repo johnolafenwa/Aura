@@ -32,6 +32,7 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("numbers", include_str!("../std/contracts/numbers.au")),
     ("random", include_str!("../std/contracts/random.au")),
+    ("zstd", include_str!("../std/contracts/zstd.au")),
     ("fs", include_str!("../std/contracts/fs.au")),
     ("sqlite", include_str!("../std/contracts/sqlite.au")),
     ("zip", include_str!("../std/contracts/zip.au")),

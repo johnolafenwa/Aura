@@ -1,7 +1,7 @@
 # Archive Modules: `zip` And `tar`
 
 The `zip` and `tar` modules read, inspect, create, and extract `.zip`, `.tar`,
-and `.tar.gz` archives. Both modules stream file-backed archives in bounded
+`.tar.gz`, and `.tar.zst` archives. Both modules stream file-backed archives in bounded
 memory and enforce path, link, entry-count, and decompressed-byte limits during
 extraction.
 
@@ -103,10 +103,19 @@ valid central directory.
 | `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens an uncompressed tar archive from bytes. |
 | `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens a gzip-compressed tar archive from bytes. |
 | `tar.create` | `create(path: str) -> Result[Writer, Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.open_zst` | `open_zst(path: str, max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar file. |
+| `tar.open_zst_bytes` | `open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar archive from bytes. |
+| `tar.create_zst` | `create_zst(path: str, level: int64 = 3) -> Result[tar.Writer, tar.Error]` | Creates a Zstandard tar writer. |
 | `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[Writer, Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
 
 `level` in `tar.create_gz` runs from `0` to `9`. A value outside that range
 traps with `AU4001`.
+
+The [Zstandard](/manual/zstd) reader counts headers, padding and trailers
+towards `max_bytes`. Extraction limits apply separately to file data.
+Read to the end to check the frame trailer. A malformed frame or excess
+decoded data returns `tar.Error.InvalidArchive`. Choose a nonnegative
+limit and a level from 1 to 19 to meet the `AU4009` argument checks.
 
 ### `tar.EntryInfo` And `tar.Entry`
 
@@ -148,7 +157,7 @@ superseded entry returns `tar.Error.Closed`.
 | `add_bytes` | `add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, Error]` | Writes `data` as entry `name`. |
 | `add_file` | `add_file(mut self, archive_name: str, source_path: str) -> Result[None, Error]` | Streams `source_path` into `archive_name`. |
 | `add_dir` | `add_dir(mut self, name: str) -> Result[None, Error]` | Adds a directory entry. |
-| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the tar trailer, finishes the gzip footer when compressed, and closes the writer. |
+| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the tar trailer, finishes compression, and closes the writer. |
 | `close` | `close(mut self) -> None` | Closes the writer handle. |
 
 ## Extraction Safety And Limits

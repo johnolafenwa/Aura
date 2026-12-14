@@ -1,0 +1,4 @@
+import zstd
+
+def main():
+    print(zstd.compress(b"data", level=20))
