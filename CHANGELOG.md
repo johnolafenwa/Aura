@@ -11,6 +11,10 @@ in this file.
   Handle `fs.WatchEventKind.Overflow` in exhaustive matches. Rescan the
   watched directory on overflow. `event.dropped` counts lost queue entries.
 
+- [Library contracts](docs/manual/library-contracts.md) cover permissions,
+  SQLite rows, archive read limits, image constructors and time zone
+  offsets. A negative whole-entry read limit on an open zip or tar
+  handle traps with `AU4009`.
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with

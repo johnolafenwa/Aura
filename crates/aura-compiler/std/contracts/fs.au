@@ -1,0 +1,7 @@
+import fs
+import io
+
+
+@trusted("the permission adapter sends zero in the mode slot when only readonly is present")
+def __aura_set_permissions(path: str, readonly: bool, has_mode: bool, mode: int64) -> Result[None, io.Error]:
+    requires has_mode or mode == 0
