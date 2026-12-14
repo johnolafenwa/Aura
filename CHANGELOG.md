@@ -43,6 +43,9 @@ in this file.
   [Library Contracts](docs/manual/library-contracts.md), ADR-0238 and
   ADR-0239.
 
+- `aura test --contracts` runs generated calls and reports the arguments
+  that break a runtime check. See
+  [Testing Contracts](docs/manual/verification.md#testing-contracts).
 - Added `aura bench` for native release benchmarks, with adaptive sampling,
   JSON output, and named baselines with a regression threshold.
 - The HTTP client supports HTTP and HTTPS proxies, opt-in cookie jars,

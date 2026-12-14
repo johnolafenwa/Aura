@@ -1,0 +1,9 @@
+@trusted("exercise a nested precondition")
+def outer(x: int64) -> int64:
+    ensures result == x
+    return inner(-1)
+
+def inner(x: int64) -> int64:
+    requires x >= 0
+    ensures result == x
+    return x
