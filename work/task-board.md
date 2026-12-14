@@ -18,6 +18,13 @@ Last updated: 2026-12-05
 - Done: ADR-0224, ADR-0225, gate, levels, docs, repository sweep.
   [Work note](2026-12-05-verification-in-every-build.md)
 - Remaining: CI on the PR.
+
+## Editor proof status
+
+- Target and scope: show proof statuses and actions in the language server and VS Code.
+- Done: function lenses, file summary and proof quick fixes.
+- Verification and follow-up: [work note](2026-12-13-editor-proof-status.md).
+
 ## Library contracts (C2)
 
 - Target: library calls get contracts the verifier assumes and the runtime
