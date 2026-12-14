@@ -469,8 +469,6 @@ def main():
              `sum` is not modeled in contracts yet",
             "class invariant holds for each object in `xs` passed to `count`: \
              the verifier does not model what `xs` holds",
-            "class invariant holds for each object in `xs` passed to `count`: \
-             the verifier does not model what `xs` holds",
             "class invariant holds for `xs[..]` passed to `count`: `self.balance >= 0`: \
              it depends on a comprehension or built-in loop at line 89, \
              which the verifier does not model",

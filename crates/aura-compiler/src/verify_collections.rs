@@ -19,7 +19,7 @@ use crate::runtime_ops::{ListOp, RuntimeOp};
 use crate::sema::Type;
 
 /// The fewest and the most times something happens on a path.
-type Count = (u64, u64);
+pub(super) type Count = (u64, u64);
 
 fn widen(slot: &mut Option<Count>, (low, high): Count) -> bool {
     let merged = match *slot {
@@ -132,7 +132,7 @@ fn leaf_range(store: &Store, low: String, high: String) -> Option<(String, Strin
 }
 
 /// Whether the MIR text `text` names the local `root` or a place in it.
-fn names(text: &str, root: &str) -> bool {
+pub(super) fn names(text: &str, root: &str) -> bool {
     text.contains(&format!("\"{root}\"")) || text.contains(&format!("\"{root}."))
 }
 
@@ -197,7 +197,7 @@ pub(super) struct Pass {
 }
 
 /// The first S-expression of `text`: an atom, or a parenthesized term.
-fn first_term(text: &str) -> Option<&str> {
+pub(super) fn first_term(text: &str) -> Option<&str> {
     let text = text.trim_start();
     if !text.starts_with('(') {
         let end = text
@@ -268,7 +268,7 @@ impl Exec<'_> {
     /// pass (noted in `made`, for its facts). `None` when it reads a
     /// constant another write of the loop stands for: then it is not a
     /// function of the pass.
-    fn pass_term(
+    pub(super) fn pass_term(
         &self,
         term: &str,
         pass: &Pass,
@@ -329,7 +329,7 @@ impl Exec<'_> {
     /// `made`, and states for every pass what the facts of the pass said
     /// of those constants. A constant the encoding made up makes its
     /// function made up too.
-    fn pass_facts(&mut self, pass: &Pass, made: &mut BTreeMap<String, String>) {
+    pub(super) fn pass_facts(&mut self, pass: &Pass, made: &mut BTreeMap<String, String>) {
         let mut stated: BTreeSet<String> = BTreeSet::new();
         let mut facts = Vec::new();
         // A fact can name another constant of the pass, so this repeats
@@ -695,13 +695,11 @@ impl Exec<'_> {
         self.facts.push(fact);
     }
 
-    /// The lazy facts the check `obligation` may depend on, as assertions:
-    /// those whose constants its goal or its path reach through the facts
-    /// known at the check.
-    pub(super) fn lazy_asserts(&self, obligation: &Obligation) -> String {
+    /// The lazy facts at positions `lazy`, as assertions.
+    pub(super) fn lazy_asserts(&self, lazy: &[usize]) -> String {
         let mut text = String::new();
-        for index in self.lazy_reached(obligation) {
-            text.push_str(&format!("(assert {})\n", self.facts[index]));
+        for index in lazy {
+            text.push_str(&format!("(assert {})\n", self.facts[*index]));
         }
         text
     }
@@ -713,44 +711,45 @@ impl Exec<'_> {
         let Goal::Holds(goal) = &obligation.goal else {
             return found;
         };
-        if self.lazy.range(..obligation.facts).next().is_none() {
+        if self.lazy.range(..obligation.facts).next().is_none() && obligation.late.is_empty() {
             return found;
         }
-        let facts: Vec<Vec<&str>> = self.facts[..obligation.facts]
-            .iter()
-            .map(|fact| symbols(fact))
-            .collect();
+        let mut index = self.fact_index.borrow_mut();
+        index.extend(&self.facts, &self.lazy);
+        // The facts known at the check, then the lazy facts a loop stated
+        // after its pass ran that hold at the check too (see `late`).
+        let late: BTreeSet<usize> = obligation.late.iter().copied().collect();
+        let visible = |at: usize| at < obligation.facts || late.contains(&at);
         let guard = obligation.guard.as_deref().unwrap_or("");
-        let mut reached: BTreeSet<&str> = symbols(goal)
+        let mut reached: BTreeSet<String> = BTreeSet::new();
+        let mut queue: Vec<String> = Vec::new();
+        for name in symbols(goal)
             .into_iter()
             .chain(symbols(&obligation.pc))
             .chain(symbols(guard))
-            .collect();
-        let mut used = vec![false; facts.len()];
-        loop {
-            let mut changed = false;
-            for (index, names) in facts.iter().enumerate() {
-                if used[index] {
+        {
+            if reached.insert(name.to_string()) {
+                queue.push(name.to_string());
+            }
+        }
+        let mut used: BTreeSet<usize> = BTreeSet::new();
+        while let Some(name) = queue.pop() {
+            for &at in index.reading(&name) {
+                if !visible(at) || !used.insert(at) {
                     continue;
                 }
-                let lazy = self.lazy.get(&index);
-                let wanted = match lazy {
-                    Some(made) => made.iter().any(|name| reached.contains(name.as_str())),
-                    None => names.iter().any(|name| reached.contains(name)),
-                };
-                if wanted {
-                    used[index] = true;
-                    changed = true;
-                    reached.extend(names.iter().copied());
-                    if lazy.is_some() {
-                        found.push(index);
+                if self.lazy.contains_key(&at) {
+                    found.push(at);
+                }
+                for other in &index.symbols[at] {
+                    if reached.insert(other.clone()) {
+                        queue.push(other.clone());
                     }
                 }
             }
-            if !changed {
-                return found;
-            }
         }
+        found.sort_unstable();
+        found
     }
 
     // ----- Lists of lists ---------------------------------------------------
@@ -1050,12 +1049,15 @@ impl Exec<'_> {
                 self.grown_list(body, header, root, (&start, &now), entry, havoc);
             }
             self.reduction(body, header, writes, (counter, &start, &now), entry, havoc);
+            for root in writes {
+                self.watch_total(body, header, root, (&start, &now), entry, havoc);
+            }
         }
     }
 
     /// Whether something other than an instruction that names the local
     /// `root` may write it: a closure that captures it, or a view of it.
-    fn shared(&self, root: &str) -> bool {
+    pub(super) fn shared(&self, root: &str) -> bool {
         self.captured.contains(root)
             || loan_roots(&self.function.blocks)
                 .values()
@@ -1066,7 +1068,7 @@ impl Exec<'_> {
     /// counts in each block: on the way to each block of the loop, and on
     /// the way back to the header. Nothing for the way back when a path
     /// can count without end, inside a loop of its own.
-    fn per_pass(
+    pub(super) fn per_pass(
         &self,
         body: &BTreeSet<usize>,
         header: usize,
@@ -1416,5 +1418,36 @@ impl Exec<'_> {
         );
         havoc.env.insert(kept.clone(), Val::Int(bound, int));
         havoc.env.insert(seen.clone(), Val::Bool(moved));
+    }
+}
+
+/// Which facts each constant brings in, for `Exec::lazy_reached`: a plain
+/// fact by any constant it names, a lazy fact by the constants made for it.
+#[derive(Default)]
+pub(super) struct FactIndex {
+    /// The constants each fact names.
+    symbols: Vec<Vec<String>>,
+    /// The facts each constant brings in.
+    by_name: std::collections::HashMap<String, Vec<usize>>,
+}
+
+impl FactIndex {
+    /// Indexes the facts past the ones already indexed.
+    fn extend(&mut self, facts: &[String], lazy: &BTreeMap<usize, Vec<String>>) {
+        for (at, fact) in facts.iter().enumerate().skip(self.symbols.len()) {
+            let names: Vec<String> = symbols(fact).into_iter().map(str::to_string).collect();
+            let keys: Vec<String> = match lazy.get(&at) {
+                Some(made) => made.clone(),
+                None => names.clone(),
+            };
+            for key in keys {
+                self.by_name.entry(key).or_default().push(at);
+            }
+            self.symbols.push(names);
+        }
+    }
+
+    fn reading(&self, name: &str) -> &[usize] {
+        self.by_name.get(name).map_or(&[], Vec::as_slice)
     }
 }

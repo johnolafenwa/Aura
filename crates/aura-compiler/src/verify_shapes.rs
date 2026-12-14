@@ -77,6 +77,9 @@ impl<'a> Exec<'a> {
             Type::Named(name, args) if name == "list" && args.len() == 1 => {
                 self.holds_objects(&args[0], fuel)
             }
+            Type::Named(name, args) if name == "dict" && args.len() == 2 => {
+                self.holds_objects(&args[1], fuel)
+            }
             Type::Named(name, args) => {
                 if let Some(fields) = self.cx.class_fields(name, args) {
                     return self.has_invariant(name)
@@ -180,6 +183,31 @@ impl<'a> Exec<'a> {
                 walk.guards.push(format!("(and (<= 0 {k}) (< {k} {len}))"));
                 let label = format!("{label}[..]");
                 self.walk_objects(&args[0], &element, &label, None, walk);
+                walk.guards.pop();
+                walk.binders.pop();
+                true
+            }
+            // Each value a `dict` holds at a key it has.
+            (
+                Type::Named(name, args),
+                Val::Map {
+                    keys,
+                    rows: Some(rows),
+                    key,
+                    value,
+                    ..
+                },
+            ) if name == "dict" && args.len() == 2 => {
+                let Some(sort) = super::exec::key_sort(key) else {
+                    return;
+                };
+                let k = self.bound_name();
+                let index = self.key_index(sort, &k);
+                let element = self.store_select(rows, value, &index);
+                walk.binders.push(format!("({k} {sort})"));
+                walk.guards.push(format!("(select {keys} {k})"));
+                let label = format!("{label}[..]");
+                self.walk_objects(&args[1], &element, &label, None, walk);
                 walk.guards.pop();
                 walk.binders.pop();
                 true
