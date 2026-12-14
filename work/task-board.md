@@ -6,9 +6,17 @@ Last updated: 2026-12-05
 
 - Zip and tar resolve destinations and link targets during extraction.
   The defaults and resource limits stay unchanged.
-- All 13 focused archive tests passed on Linux. Full checks and platform
-  jobs remain. The existing `serde_json` lockfile entry blocks the audit.
+- The runtime, compiler, documentation, audit and native binary checks passed.
+  See the PR for the platform results.
   [Work note](2026-12-13-archive-path-validation.md)
+
+## File and Data Contracts
+
+- Target: check host boundaries and prove caller claims for fs, sqlite,
+  zip, tar, image and tz.
+- Added source and host clauses, caller and runtime tests, and the
+  [image example](../examples/io/image_contracts.au).
+- [Verification and remaining checks](2026-12-13-data-contracts.md)
 
 ## Verification in every build (in progress)
 

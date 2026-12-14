@@ -296,6 +296,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Images
 
+- [Library contracts](/manual/library-contracts) describe the dimensions and sample count of images returned by `Image.new` and `Image.filled`. A contract cannot name the image inside the `Result` returned by `image.decode`.
 - The `image` module holds 8-bit samples only. A 16-bit PNG or PPM is narrowed as it is read.
 - It reads PNG, JPEG, Netpbm, GIF including animated GIF frames, static lossy VP8 and lossless VP8L WebP, and common uncompressed BMP with 1-, 4-, and 8-bit palettes, 24-bit BGR, and 32-bit BGRX or BGRA. It writes PNG, JPEG, Netpbm, and BMP.
 - GIF encoding, WebP encoding, animated WebP decoding, 16-bit, RLE, and OS/2 BMP variants, TIFF, and AVIF are not provided.

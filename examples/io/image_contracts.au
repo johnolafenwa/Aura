@@ -1,0 +1,11 @@
+import image
+
+
+def grayscale_samples() -> int64:
+    ensures result == 12
+    picture = image.Image.new(4, 3, 1)
+    return picture.pixels.len()
+
+
+def main():
+    print(grayscale_samples())

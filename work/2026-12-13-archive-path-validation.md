@@ -23,8 +23,8 @@ tests passed on Linux in a focused Rust test harness using the runtime module.
 The binary size script's eight unit tests passed. Windows tests skip only
 symlink creation cases when the operating system denies that privilege.
 
-## Follow-up
-
-Run the full checks and hosted platform jobs. The workspace audit reports
-three advisories for the existing `serde_json` 1.0.149 lockfile entry.
-This change adds no dependencies.
+The full runtime suite passed on tmpfs. All 3,130 compiler tests passed
+across the initial run and serial retries of four timing-sensitive tests.
+Clippy, formatting, documentation examples and release binary checks passed.
+The Linux x86-64 hello-world executable measured 1,224,216 bytes.
+The dependency audit passed after the integration update from PR #400.

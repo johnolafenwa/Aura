@@ -226,6 +226,8 @@ public class Row:
 
     public def len(self) -> int64:
         """The number of columns in this row."""
+        ensures result >= 0
+        ensures result == self.cells.len()
         return self.cells.len()
 
     public def column_names(self) -> list[str]:
@@ -240,8 +242,10 @@ public class Row:
 
     public def column_index(self, name: str) -> int64 | None:
         """The zero-based index of the first column named `name`, or `None`."""
+        ensures result is None or (result >= 0 and result < self.columns.len())
         mut i = 0
         while i < self.columns.len():
+            invariant i >= 0
             if self.columns[i] == name:
                 return i
             i += 1

@@ -108,6 +108,7 @@ public class EntryReader:
 
     public def read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]:
         """Reads all remaining decompressed bytes up to `max_bytes`."""
+        requires self.handle == 0 or max_bytes >= 0
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, bytes, limit, message) = zip.__aura_entry_read_all(self.handle, max_bytes)
@@ -163,6 +164,7 @@ public class Reader:
 
     public def read_entry(self, name: str, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]:
         """Reads the decompressed bytes of entry `name`, bounded by `max_bytes`."""
+        requires self.handle == 0 or max_bytes >= 0
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, bytes, limit, message) = zip.__aura_read_entry(self.handle, name, max_bytes)
@@ -172,6 +174,7 @@ public class Reader:
 
     public def read_entry_string(self, name: str, max_bytes: int64 = 67108864) -> Result[str, Error]:
         """Reads entry `name` as strict UTF-8 text, bounded by `max_bytes`."""
+        requires self.handle == 0 or max_bytes >= 0
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, text, limit, message) = zip.__aura_read_entry_string(self.handle, name, max_bytes)

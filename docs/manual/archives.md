@@ -225,8 +225,11 @@ Both `zip.Error` and `tar.Error` define the same variants:
 | `Unsupported(message: str)` | Unsupported compression method, encrypted entry, or special file entry type. |
 | `Closed` | Operation on a closed, finished, or superseded handle. |
 
-Negative byte or entry limits, chunk sizes outside `1..=67108864`, and gzip
-levels outside `0..=9` are programming errors and trap with `AU4001`.
+For an open reader or entry, pass a nonnegative `max_bytes` to
+`read_all`, `read_string`, `read_entry` and `read_entry_string`. A negative
+value breaks the contract and traps with `AU4009`. Negative extraction
+limits, chunk sizes outside `1..=67108864` and gzip levels outside
+`0..=9` trap with `AU4001`.
 
 ## Backend Support
 

@@ -65,10 +65,19 @@ public class Image:
 
     public def new(width: int64, height: int64, channels: int64) -> Image:
         """A black image, transparent when it has an alpha channel."""
+        ensures result.width == width and result.height == height and result.channels == channels
+        ensures result.width >= 1 and result.height >= 1
+        ensures 1 <= result.channels and result.channels <= 4
+        ensures result.pixels.len() == result.width * result.height * result.channels
         return Image.filled(width, height, channels, 0)
 
+    @trusted("the assertions validate the shape and list repetition writes one sample per channel of each pixel")
     public def filled(width: int64, height: int64, channels: int64, value: uint8) -> Image:
         """An image with every sample set to `value`."""
+        ensures result.width == width and result.height == height and result.channels == channels
+        ensures result.width >= 1 and result.height >= 1
+        ensures 1 <= result.channels and result.channels <= 4
+        ensures result.pixels.len() == result.width * result.height * result.channels
         assert width >= 1 and height >= 1, "an image needs at least one pixel"
         assert channels >= 1 and channels <= 4, "an image has 1 to 4 channels"
         one: list[uint8] = [value]
@@ -79,12 +88,14 @@ public class Image:
             pixels=one * (width * height * channels),
         )
 
+    @trusted("coordinate assertions, checked index arithmetic and the list bounds check guard each sample")
     public def get(self, x: int64, y: int64, channel: int64) -> uint8:
         """The sample of `channel` at column `x`, row `y`."""
         assert x >= 0 and x < self.width and y >= 0 and y < self.height, "the pixel is outside the image"
         assert channel >= 0 and channel < self.channels, "the image has no such channel"
         return self.pixels[(y * self.width + x) * self.channels + channel]
 
+    @trusted("coordinate assertions, checked index arithmetic and the list bounds check guard each sample")
     public def set(mut self, x: int64, y: int64, channel: int64, value: uint8) -> None:
         """Sets the sample of `channel` at column `x`, row `y`."""
         assert x >= 0 and x < self.width and y >= 0 and y < self.height, "the pixel is outside the image"
@@ -201,6 +212,7 @@ public class Frame:
 
 
 def __filter_code(filter: Filter) -> int64:
+    ensures 0 <= result and result <= 2
     match filter:
         case Filter.Nearest:
             return 0

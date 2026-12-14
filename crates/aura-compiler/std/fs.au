@@ -35,11 +35,14 @@ public class Permissions:
 
     public def from_readonly(readonly: bool) -> Permissions:
         """Permissions that toggle only the read-only flag."""
+        ensures result.readonly == readonly
+        ensures result.mode is None
         return Permissions(readonly=readonly, mode=None)
 
     public def from_mode(mode: int64) -> Permissions:
         """Permissions carrying POSIX mode bits. On Windows, `set_permissions`
         validates the range and derives `readonly` from the write bits."""
+        ensures result.mode is not None
         return Permissions(readonly=__mode_is_readonly(mode), mode=mode)
 
 
