@@ -267,39 +267,53 @@ fn stability_report_is_empty_for_a_plain_proof() {
 
 #[test]
 fn stability_report_finds_a_proof_near_the_limit() {
-    // At 4 ms the solver proves this nonlinear `ensures` and at 2 ms it
-    // does not. The limit is a resource count, so this is the same on
-    // every machine, unless the wall-clock backstop stops it first.
+    // Find the smallest limit at which the solver proves this nonlinear
+    // `ensures`. Half of that limit does not prove it, so a stability run
+    // at that limit must report the proof. Where the boundary lies differs
+    // between Z3 builds, so the test searches for it.
     let source = "def poly(x: int64, y: int64) -> int64:\n    requires 1 <= x and x <= 100 and 1 <= y and y <= 100\n    ensures result > 0\n    return x * x * y + y * y * x - x * y\n";
-    let options = Options {
-        stability: true,
-        engine: EngineMode::Off,
-        timeout_ms: 4,
-        ..Options::default()
+    let at = |timeout_ms: u64, stability: bool| {
+        let options = Options {
+            stability,
+            engine: EngineMode::Off,
+            timeout_ms,
+            ..Options::default()
+        };
+        let report = run_with(source, &options);
+        let ensures = report
+            .obligations
+            .iter()
+            .position(|obligation| obligation.message.contains("result > 0"))
+            .unwrap_or_else(|| panic!("{:#?}", report.obligations));
+        let proved = report.obligations[ensures].status == Status::Proved;
+        (report, ensures, proved)
     };
-    let report = run_with(source, &options);
-    let ensures = report
-        .obligations
-        .iter()
-        .position(|obligation| obligation.message.contains("result > 0"))
-        .unwrap_or_else(|| panic!("{:#?}", report.obligations));
-    if report.obligations[ensures].status == Status::Proved {
-        let unstable = report
-            .unstable
-            .iter()
-            .find(|unstable| unstable.obligation == ensures)
-            .expect("the proof is reported unstable");
-        assert!(unstable
-            .variants
-            .iter()
-            .any(|variant| variant == "half the limit"));
-        let diagnostic = report
-            .diagnostics()
-            .into_iter()
-            .find(|diagnostic| diagnostic.code == "AU5165")
-            .expect("an AU5165 warning");
-        assert!(diagnostic.message.contains("solver luck"));
+    let Some(limit) = (2..=64).find(|&timeout_ms| at(timeout_ms, false).2) else {
+        return;
+    };
+    if at(limit / 2, false).2 {
+        return;
     }
+    let (report, ensures, proved) = at(limit, true);
+    if !proved {
+        // The wall-clock backstop stopped it this time.
+        return;
+    }
+    let unstable = report
+        .unstable
+        .iter()
+        .find(|unstable| unstable.obligation == ensures)
+        .unwrap_or_else(|| panic!("not reported unstable at {limit} ms: {:?}", report.unstable));
+    assert!(unstable
+        .variants
+        .iter()
+        .any(|variant| variant == "half the limit"));
+    let diagnostic = report
+        .diagnostics()
+        .into_iter()
+        .find(|diagnostic| diagnostic.code == "AU5165")
+        .expect("an AU5165 warning");
+    assert!(diagnostic.message.contains("solver luck"));
 }
 
 #[test]
