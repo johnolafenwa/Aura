@@ -34,6 +34,12 @@ Last updated: 2026-12-05
 - Follow-up: wave 2 contracts for host modules (Codex, Gemini); clauses that
   call non-spec methods.
 
+## Generated Contract Tests
+
+- Target: exercise contracted functions with generated inputs.
+- Scope: input search, MIR calls, reports, CLI tests and documentation.
+- [Work note](2026-12-13-contract-tests.md)
+
 ## Spec quality: lints, examples, `aura spec` (in review)
 
 - Target: phase 4 of the proof-driven plan, minus mutation testing
