@@ -10,6 +10,10 @@ in this file.
 - Added [crypto](docs/manual/crypto.md) for SHA-2, SHA-3, BLAKE3, HMAC,
   secure random bytes, authenticated encryption, Ed25519, HKDF-SHA256,
   Argon2id and PBKDF2-SHA256.
+- [Library contracts](docs/manual/library-contracts.md) cover permissions,
+  SQLite rows, archive read limits, image constructors and time zone
+  offsets. A negative whole-entry read limit on an open zip or tar
+  handle traps with `AU4009`.
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with

@@ -6,7 +6,15 @@ Last updated: 2026-12-05
 
 - Added byte-list cryptography, host contracts, published vectors and a
   runnable example. [Work note](2026-12-13-crypto.md)
-- Remaining checks include hosted CI and the shared dependency audit.
+- The dependency audit and published vectors passed. Hosted CI is pending.
+
+## File and Data Contracts
+
+- Target: check host boundaries and prove caller claims for fs, sqlite,
+  zip, tar, image and tz.
+- Added source and host clauses, caller and runtime tests, and the
+  [image example](../examples/io/image_contracts.au).
+- [Verification and remaining checks](2026-12-13-data-contracts.md)
 
 ## Verification in every build (in progress)
 

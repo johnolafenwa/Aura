@@ -1,0 +1,13 @@
+import tar
+
+
+@trusted("the archive reader checks the byte limit and returns zero or an archive error code")
+def __aura_entry_read_all(handle: int64, max_bytes: int64) -> (int64, list[uint8], int64, str):
+    requires max_bytes >= 0
+    ensures 0 <= result[0] and result[0] <= 9
+
+
+@trusted("the archive reader checks the byte limit and returns zero or an archive error code")
+def __aura_entry_read_string(handle: int64, max_bytes: int64) -> (int64, str, int64, str):
+    requires max_bytes >= 0
+    ensures 0 <= result[0] and result[0] <= 9
