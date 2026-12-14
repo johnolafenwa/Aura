@@ -171,6 +171,13 @@ ok tests/smoke.au
 changes the per-test limit. Chapter 11 covers testing properly, including
 test functions, setup and teardown, and parameterized cases.
 
+You can also let Aura choose inputs. From the repository root, try
+`aura test --contracts --cases 20 examples/tooling/contract_examples.au`.
+For the `clamp` function, Aura tries values near the integer limits and
+rejects any pair of bounds in the wrong order. The
+[Manual](/manual/verification#testing-contracts) explains how to repeat a
+search.
+
 ## Proving with `aura verify`
 
 A test runs the inputs you wrote down. `aura verify` reasons about all of
