@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-05
 
+## File and Data Contracts
+
+- Target: check host boundaries and prove caller claims for fs, sqlite,
+  zip, tar, image and tz.
+- Added source and host clauses, caller and runtime tests, and the
+  [image example](../examples/io/image_contracts.au).
+- [Verification and remaining checks](2026-12-13-data-contracts.md)
+
 ## Verification in every build (in progress)
 
 - Target: phase 2 core of the proof-driven plan. `aura build`, `run` and

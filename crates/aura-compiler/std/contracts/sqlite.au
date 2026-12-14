@@ -1,0 +1,16 @@
+import sqlite
+
+
+@trusted("the SQLite adapter selects read-write, read-only or in-memory mode")
+def __aura_open(path: str, mode: int64) -> (int64, int64, int64, int64, str):
+    requires 0 <= mode and mode <= 2
+
+
+@trusted("SQLite counts output columns and the adapter supplies zero on error")
+def __aura_stmt_column_count(conn: int64, stmt: int64) -> (int64, int64, int64, int64, str):
+    ensures result[3] >= 0
+
+
+@trusted("SQLite reports the largest parameter index or zero, including zero on error")
+def __aura_stmt_parameter_count(conn: int64, stmt: int64) -> (int64, int64, int64, int64, str):
+    ensures result[3] >= 0
