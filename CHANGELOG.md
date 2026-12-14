@@ -11,6 +11,9 @@ in this file.
   `python3 scripts/proved-check-diff.py --sample`. The report records
   changes to standard output, exit status and runtime trap codes.
 
+- VS Code shows each function's proof status and the share proved in the
+  active file. Quick fixes explain a check, suggest a precondition or add
+  a trust marker with an editable reason.
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with
