@@ -1508,3 +1508,41 @@ test("an explicit freestanding editor target selects its build.arch branch", asy
   });
   assert.deepEqual(definition.result?.range.start, { line: 2, character: lines[2].indexOf("width") });
 });
+
+test("lenses, summary and explanations share one saved report", { skip: process.platform === "win32" }, async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "aura-proof-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const compiler = path.join(temp, "aura");
+  const runs = path.join(temp, "runs");
+  const fixture = require("../../aura-language-server/test/proof_report.json");
+  fs.writeFileSync(compiler, `#!${process.execPath}
+if (process.argv[2] === "verify") {
+  require("node:fs").appendFileSync(${JSON.stringify(runs)}, "v");
+  console.log(${JSON.stringify(JSON.stringify(fixture))});
+}
+`, { mode: 0o755 });
+  const client = startLanguageServer(path.resolve(__dirname, "..", "dist", "server.js"),
+    { AURA_LSP_AURA_PATH: compiler, AURA_LSP_VERIFY: "1" });
+  t.after(() => client.dispose());
+  await client.request("initialize", { processId: null, capabilities: {}, rootUri: null });
+  client.notify("initialized", {});
+  const textDocument = { uri: pathToFileURL(path.join(temp, "step.au")).href };
+  const summary = client.waitForNotification("aura/proofStatus");
+  const text = "def step(x: int64) -> int64:\n    ensures result >= 0\n    if x > 10:\n        return 10\n    return x\n";
+  client.notify("textDocument/didOpen", {
+    textDocument: { ...textDocument, languageId: "aura", version: 1, text }
+  });
+  assert.equal((await summary).params.share, "1/4 proved (25%)");
+  const lenses = () => client.request("textDocument/codeLens", { textDocument });
+  assert.equal((await lenses()).result[0].command.title, "failed");
+  const point = { line: 1, character: 12 };
+  const { result } = await client.request("textDocument/codeAction", {
+    textDocument, context: { diagnostics: [] }, range: { start: point, end: point }
+  });
+  assert.equal(result.at(-1).command.command, "aura.explainCheck");
+  client.notify("textDocument/didChange", {
+    textDocument: { ...textDocument, version: 2 }, contentChanges: [{ text: text + "\n" }]
+  });
+  assert.deepEqual((await lenses()).result, []);
+  assert.equal(fs.readFileSync(runs, "utf8"), "v");
+});
