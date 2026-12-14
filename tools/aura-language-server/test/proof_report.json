@@ -1,0 +1,102 @@
+{
+  "schema_version": 2,
+  "function_statuses": [
+    {
+      "checks": 1,
+      "column": 1,
+      "line": 1,
+      "marker": null,
+      "name": "step",
+      "proved": 0,
+      "reason": null,
+      "status": "failed"
+    },
+    {
+      "checks": 1,
+      "column": 1,
+      "line": 6,
+      "marker": null,
+      "name": "add",
+      "proved": 0,
+      "reason": null,
+      "status": "runtime-checked"
+    },
+    {
+      "checks": 0,
+      "column": 1,
+      "line": 9,
+      "marker": "trusted",
+      "name": "now",
+      "proved": 0,
+      "reason": "host clock",
+      "status": "trusted"
+    },
+    {
+      "checks": 0,
+      "column": 1,
+      "line": 12,
+      "marker": null,
+      "name": "main",
+      "proved": 0,
+      "reason": null,
+      "status": "proved"
+    }
+  ],
+  "status_counts": {
+    "failed": 1,
+    "proved": 1,
+    "runtime_checked": 1,
+    "trusted": 1
+  },
+  "obligations": [
+    {
+      "column": 13,
+      "detail": [
+        {
+          "name": "x",
+          "text": "-1",
+          "type": "int",
+          "value": -1
+        }
+      ],
+      "fix": {
+        "category": "strengthen-requires",
+        "hint": "add a `requires` that rules out the counterexample's inputs, or fix the code if those inputs are valid"
+      },
+      "function": "step",
+      "id": "AV47822d74045b",
+      "kind": "ensures",
+      "line": 2,
+      "message": "`ensures` clause `result >= 0`",
+      "path": [
+        {
+          "line": 3,
+          "taken": false
+        }
+      ],
+      "status": "failed"
+    },
+    {
+      "column": 12,
+      "detail": [
+        {
+          "name": "x",
+          "text": "9223372036854775807",
+          "type": "int",
+          "value": 9223372036854775807
+        }
+      ],
+      "fix": {
+        "category": "strengthen-requires",
+        "hint": "add a `requires` that rules out the counterexample's inputs, or fix the code if those inputs are valid"
+      },
+      "function": "add",
+      "id": "AVb83ac218e9af",
+      "kind": "overflow",
+      "line": 7,
+      "message": "integer result in range",
+      "path": [],
+      "status": "failed"
+    }
+  ]
+}
