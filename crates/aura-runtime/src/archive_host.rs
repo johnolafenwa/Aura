@@ -25,6 +25,9 @@ use crate::list_elements::ListElements;
 use crate::runtime_value::{SharedType, TupleValue, Value, VecValue};
 use aura_core::types::Type;
 
+#[path = "zstd_host.rs"]
+pub(crate) mod zstd_host;
+
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_CHUNK_REQUEST: i64 = 64 * 1024 * 1024;
 const MAX_TAR_METADATA_BYTES: u64 = 1024 * 1024;
@@ -1113,6 +1116,7 @@ impl TarEntryMeta {
 }
 
 struct TarStreamState {
+    validate_trailer: bool,
     reader: Box<dyn Read + Send>,
     current_entry_id: Option<i64>,
     remaining_payload: u64,
@@ -1284,6 +1288,11 @@ impl TarStreamState {
         loop {
             let got_block = read_exact_or_eof(&mut *self.reader, &mut block)?;
             if !got_block || block.iter().all(|&b| b == 0) {
+                // A tar end block can precede the compressed frame trailer.
+                // Validate the checksum and count all remaining padding.
+                if self.validate_trailer {
+                    io::copy(&mut self.reader, &mut io::sink()).map_err(invalid_archive_err)?;
+                }
                 self.eof = true;
                 return Ok(None);
             }
@@ -1532,7 +1541,13 @@ impl Read for TarBoundedPayload<'_> {
     }
 }
 
+// Keep concrete codec code reachable only from the constructor that uses it.
+trait TarEncoder: Write + Send {
+    fn finish_file(self: Box<Self>) -> io::Result<()>;
+}
+
 enum TarWriterSink {
+    Compressed(TarBuilder<Box<dyn TarEncoder>>),
     Plain(TarBuilder<BufWriter<File>>),
     Gzip(Box<TarBuilder<GzEncoder<BufWriter<File>>>>),
 }
@@ -1550,6 +1565,7 @@ impl TarWriterState {
     ) -> std::result::Result<(), ArchiveError> {
         let sink = self.sink.as_mut().ok_or(ArchiveError::Closed)?;
         match sink {
+            TarWriterSink::Compressed(builder) => builder.append_data(header, path, data)?,
             TarWriterSink::Plain(builder) => builder.append_data(header, path, data)?,
             TarWriterSink::Gzip(builder) => builder.append_data(header, path, data)?,
         }
@@ -1600,6 +1616,7 @@ impl TarWriterState {
     fn finish(&mut self) -> std::result::Result<(), ArchiveError> {
         let sink = self.sink.take().ok_or(ArchiveError::Closed)?;
         match sink {
+            TarWriterSink::Compressed(builder) => builder.into_inner()?.finish_file()?,
             TarWriterSink::Plain(builder) => {
                 let mut writer = builder.into_inner()?;
                 writer.flush()?;
@@ -1959,6 +1976,7 @@ pub fn host_tar_open(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
             remaining_payload: 0,
             remaining_padding: 0,
             global_pax: PaxOverrides::default(),
+            validate_trailer: false,
             eof: false,
         };
         let mut tbl = lock_table();
@@ -1986,6 +2004,7 @@ pub fn host_tar_open_bytes(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
         remaining_payload: 0,
         remaining_padding: 0,
         global_pax: PaxOverrides::default(),
+        validate_trailer: false,
         eof: false,
     };
     let mut tbl = lock_table();
@@ -2305,7 +2324,7 @@ pub fn host_tar_writer_close(args: Vec<Value>, _: Option<&[String]>) -> Result<V
     Ok(Value::Unit)
 }
 
-/// Dispatches `zip::__aura_*` and `tar::__aura_*` calls for the MIR interpreter.
+/// Dispatches zip, tar and Zstandard calls for the MIR interpreter.
 pub fn archive_host_function(name: &str) -> Option<ArchiveHostFn> {
     let function: ArchiveHostFn = match name {
         "zip::__aura_open" => host_zip_open,
@@ -2341,6 +2360,17 @@ pub fn archive_host_function(name: &str) -> Option<ArchiveHostFn> {
         "tar::__aura_writer_add_dir" => host_tar_writer_add_dir,
         "tar::__aura_writer_finish" => host_tar_writer_finish,
         "tar::__aura_writer_close" => host_tar_writer_close,
+        "zstd::compress" => zstd_host::compress,
+        "zstd::__aura_decompress" => zstd_host::decompress,
+        "zstd::__aura_open" => zstd_host::open,
+        "zstd::__aura_read_chunk" => zstd_host::read_chunk,
+        "zstd::__aura_create" => zstd_host::create,
+        "zstd::__aura_write" => zstd_host::write,
+        "zstd::__aura_finish" => zstd_host::finish,
+        "zstd::__aura_close" => zstd_host::close,
+        "tar::__aura_open_zst" => zstd_host::tar_open,
+        "tar::__aura_create_zst" => zstd_host::tar_create,
+        "tar::__aura_open_zst_bytes" => zstd_host::tar_open_bytes,
         _ => return None,
     };
     Some(function)

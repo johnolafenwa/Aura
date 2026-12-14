@@ -22354,6 +22354,18 @@ host_builtin_entries! {
 
     owned "toml::parse" => aura_host_toml_parse(crate::format_imports::toml_parse);
     owned "toml::dumps" => aura_host_toml_dumps(crate::format_imports::toml_dumps);
+
+    owned "zstd::compress" => aura_host_zstd_compress(crate::archive_host::zstd_host::compress);
+    owned "zstd::__aura_decompress" => aura_host_zstd_decompress(crate::archive_host::zstd_host::decompress);
+    owned "zstd::__aura_open" => aura_host_zstd_open(crate::archive_host::zstd_host::open);
+    owned "zstd::__aura_read_chunk" => aura_host_zstd_read_chunk(crate::archive_host::zstd_host::read_chunk);
+    owned "zstd::__aura_create" => aura_host_zstd_create(crate::archive_host::zstd_host::create);
+    owned "zstd::__aura_write" => aura_host_zstd_write(crate::archive_host::zstd_host::write);
+    owned "zstd::__aura_finish" => aura_host_zstd_finish(crate::archive_host::zstd_host::finish);
+    owned "zstd::__aura_close" => aura_host_zstd_close(crate::archive_host::zstd_host::close);
+    owned "tar::__aura_open_zst" => aura_host_tar_open_zst(crate::archive_host::zstd_host::tar_open);
+    owned "tar::__aura_create_zst" => aura_host_tar_create_zst(crate::archive_host::zstd_host::tar_create);
+    owned "tar::__aura_open_zst_bytes" => aura_host_tar_open_zst_bytes(crate::archive_host::zstd_host::tar_open_bytes);
 }
 
 /// Moves a generator body's per-call runtime state out of the task's state

@@ -1,0 +1,48 @@
+import path
+import sys
+import tar
+import zstd
+
+def stream(file: str) -> Result[None, zstd.Error]:
+    mut writer = try zstd.create(file, level=5)
+    try writer.write(b"hello")
+    try writer.write(b" world")
+    try writer.finish()
+
+    mut reader = try zstd.open(file, max_bytes=1024)
+    while true:
+        chunk = try reader.read_chunk()
+        if chunk is None:
+            break
+        print(chunk.len())
+    return Result.Ok(None)
+
+def archive(file: str) -> Result[None, tar.Error]:
+    mut writer = try tar.create_zst(file)
+    try writer.add_bytes("message.txt", b"hello world")
+    try writer.finish()
+    mut reader = try tar.open_zst(file)
+    items = try reader.list()
+    print(items.len())
+    return Result.Ok(None)
+
+def main():
+    packed = zstd.compress(b"hello world")
+    match zstd.decompress(packed, max_bytes=1024):
+        case Result.Ok(data):
+            print(data == b"hello world")
+        case Result.Err(error):
+            print(error)
+
+    root = sys.env("AURA_ARCHIVES_WORK_DIR")
+    if root is not None:
+        match stream(path.join(root, "message.zst")):
+            case Result.Ok(_):
+                pass
+            case Result.Err(error):
+                print(error)
+        match archive(path.join(root, "messages.tar.zst")):
+            case Result.Ok(_):
+                pass
+            case Result.Err(error):
+                print(error)
