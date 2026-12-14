@@ -1,0 +1,17 @@
+import tz
+
+
+@trusted("the zone store uses zero-based indices and returns -1 for a missing zone")
+def __aura_lookup(name: str) -> int64:
+    ensures result >= -1
+
+
+@trusted("the local zone is an index into the zone store or -1 on failure")
+def __aura_local(kind: int64) -> int64:
+    requires kind == 0
+    ensures result >= -1
+
+
+@trusted("Jiff offsets range from minus 25:59:59 to plus 25:59:59")
+def __aura_offset_info(zone_id: int64, seconds: int64, nanos: int64) -> (int64, bool, str):
+    ensures -93599 <= result[0] and result[0] <= 93599
