@@ -356,6 +356,22 @@ limit, and the error variants.
 | `gzip.compress` | `compress(data: list[uint8], level: int64 = 6) -> list[uint8]` | One gzip member at `level` 0 to 9. A level out of range traps with `AU4001`. |
 | `gzip.decompress` | `decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], gzip.Error]` | Decompresses every member and checks each trailer. Returns `gzip.Error.OutputTooLarge` when the data would pass `max_bytes`, and `gzip.Error.InvalidData` for malformed input. |
 
+## Zstandard
+
+[Zstandard Module](/manual/zstd) covers file streams and output limits.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `zstd.compress` | `compress(data: list[uint8], level: int64 = 3) -> list[uint8]` | Encodes one frame at level 1 to 19. |
+| `zstd.decompress` | `decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], zstd.Error]` | Decodes all frames under one limit. |
+| `zstd.open` | `open(path: str, max_bytes: int64 = 268435456) -> Result[zstd.Reader, zstd.Error]` | Opens a bounded decoder. |
+| `zstd.Reader.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, zstd.Error]` | Returns a chunk or `None` at end of stream. |
+| `zstd.Reader.close` | `close(mut self) -> None` | Releases the file. |
+| `zstd.create` | `create(path: str, level: int64 = 3) -> Result[zstd.Writer, zstd.Error]` | Creates or truncates a file. |
+| `zstd.Writer.write` | `write(mut self, data: list[uint8]) -> Result[None, zstd.Error]` | Adds data to the frame. |
+| `zstd.Writer.finish` | `finish(mut self) -> Result[None, zstd.Error]` | Ends the frame and flushes the file. |
+| `zstd.Writer.close` | `close(mut self) -> None` | Closes without completing the frame. |
+
 ## Image
 
 [Image Module](/manual/image) covers the pixel layout, what each format
@@ -952,6 +968,9 @@ writers, extraction options, security rules, and error variants.
 | `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar archive from bytes. |
 | `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar archive from bytes. |
 | `tar.create` | `create(path: str) -> Result[tar.Writer, tar.Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.open_zst` | `open_zst(path: str, max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar file. |
+| `tar.open_zst_bytes` | `open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar archive from bytes. |
+| `tar.create_zst` | `create_zst(path: str, level: int64 = 3) -> Result[tar.Writer, tar.Error]` | Creates a Zstandard tar writer. |
 | `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[tar.Writer, tar.Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
 | `tar.Reader.next_entry` | `next_entry(mut self) -> Result[tar.Entry \| None, tar.Error]` | Advances to the next streaming entry or `None` at EOF. |
 | `tar.Reader.entries` / `list` | `entries(mut self) -> Result[list[tar.EntryInfo], tar.Error]` | Lists metadata for all remaining entries. |

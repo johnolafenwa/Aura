@@ -405,6 +405,11 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Foreign key checks follow SQLite's default and require `PRAGMA foreign_keys = ON` per connection.
 - Text and blob column reads are capped at Aura's 64 MiB string and byte limits. [SQLite Module](/manual/sqlite)
 
+### Zstandard
+
+- [Zstandard](/manual/zstd) decodes at most 256 MiB by default across all frames. The window limit is 128 MiB. Dictionaries and seekable decoding are unsupported.
+- The `.tar.zst` byte limit includes tar headers and padding.
+
 ### Archives
 
 - `zip` supports `Method.Stored` and `Method.Deflate` only. Encrypted archives and other compression codecs return `zip.Error.Unsupported`.

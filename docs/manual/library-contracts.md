@@ -37,6 +37,11 @@ shape checks of `Array` and `tensor` members count the same way.
 | --- | --- | --- |
 | `random` | `secure_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
 | `random` | `secure_bytes(n)` | `requires n >= 0`; `ensures result.len() == n` |
+| `zstd` | `compress`, `create` | `requires 1 <= level and level <= 19`. For `compress`, `ensures result.len() > 0` |
+| `zstd` | `decompress` | `requires 0 <= max_bytes and max_bytes <= 2147483647` |
+| `zstd` | `Reader.read_chunk` | `requires 1 <= max_bytes and max_bytes <= 67108864` |
+| `zstd`, `tar` | `zstd.open`, `tar.open_zst`, `tar.open_zst_bytes` | `requires max_bytes >= 0` |
+| `tar` | `create_zst` | `requires 1 <= level and level <= 19` |
 | `crypto` | SHA-2, SHA-3 and their HMACs | `result.len()` is the digest size in bytes, 28, 32, 48 or 64 |
 | `crypto` | `blake3`, `ed25519_generate` | `ensures result.len() == 32` |
 | `crypto` | `secure_bytes(n)` | `requires 0 <= n and n <= 2147483647`, `ensures result.len() == n` |

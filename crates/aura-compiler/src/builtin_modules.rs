@@ -13,6 +13,8 @@ use crate::sema::{
 
 #[path = "builtin_modules_build.rs"]
 mod build;
+#[path = "builtin_modules_zstd.rs"]
+mod zstd;
 
 #[path = "builtin_modules_crypto.rs"]
 mod crypto;
@@ -4190,6 +4192,30 @@ fn tar_namespace() -> ModuleNamespace {
         vec![
             function_info(
                 "tar",
+                "__aura_open_zst",
+                vec![
+                    borrow_param("path", text()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_open_zst_bytes",
+                vec![
+                    borrow_param("data", bytes()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_create_zst",
+                vec![borrow_param("path", text()), value_param("level", int64())],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
                 "__aura_open",
                 vec![borrow_param("path", text()), value_param("gzip", boolean())],
                 status_handle(),
@@ -4596,6 +4622,7 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "sqlite" => Some(sqlite_namespace()),
         "zip" => Some(zip_namespace()),
         "tar" => Some(tar_namespace()),
+        "zstd" => Some(zstd::namespace()),
         _ => None,
     }
 }
@@ -4627,6 +4654,7 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "sqlite",
     "zip",
     "tar",
+    "zstd",
     "yaml",
     "xml",
 ];
@@ -4788,6 +4816,7 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "sqlite"
             | "zip"
             | "tar"
+            | "zstd"
             | "yaml"
             | "xml"
     )
@@ -4842,6 +4871,7 @@ pub(crate) fn builtin_registry_for_imports(
         "sqlite",
         "zip",
         "tar",
+        "zstd",
         "yaml",
         "xml",
     ]

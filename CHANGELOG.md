@@ -23,6 +23,8 @@ in this file.
   import, not the test files' own asserts. See
   [Verification in Every Build](docs/manual/verification.md#verification-in-every-build)
   and ADR-0224.
+- [Zstandard](docs/manual/zstd.md) compresses byte lists and streams files
+  with bounded decoding. The `tar` module reads and writes `.tar.zst`.
 - The verifier looks for Z3 or cvc5 in a `solver` folder next to the `aura`
   executable before `PATH` (ADR-0225). When a build finds no solver, the
   built-in proof engine answers alone, the rest stay runtime checks, and the

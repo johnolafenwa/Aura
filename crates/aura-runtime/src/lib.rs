@@ -79,6 +79,7 @@ pub mod yaml_codec;
 pub mod yaml_host;
 
 pub mod sqlite_host;
+mod zstd_codec;
 
 // On a musl target this crate defines `memcpy` and its relatives, and a
 // static library holds a dependency's symbols only if the dependency is

@@ -24,7 +24,7 @@
 
 - [Aura Language Reference](https://johnolafenwa.github.io/Aura/manual): This Manual is the normative reference for the implemented Aura language and runtime. It covers the complete syntax, name and type rules, ownership, execution, module APIs, diagnostics, limits, and tool contracts, in enough detail to reconstruct the language accurately.
 - [API Index](https://johnolafenwa.github.io/Aura/manual/api-index): This page lists every public builtin constant, function, method, module type, and builtin enum that the manual documents. Each entry gives the exact signature and a one-line summary. The linked manual pages have the examples and full rules.
-- [Archive Modules: `zip` And `tar`](https://johnolafenwa.github.io/Aura/manual/archives): The `zip` and `tar` modules read, inspect, create, and extract `.zip`, `.tar`, and `.tar.gz` archives. Both modules stream file-backed archives in bounded memory and enforce path, link, entry-count, and decompressed-byte limits during extraction.
+- [Archive Modules: `zip` And `tar`](https://johnolafenwa.github.io/Aura/manual/archives): The `zip` and `tar` modules read, inspect, create, and extract `.zip`, `.tar`, `.tar.gz`, and `.tar.zst` archives. Both modules stream file-backed archives in bounded memory and enforce path, link, entry-count, and decompressed-byte limits during extraction.
 - [Assertions](https://johnolafenwa.github.io/Aura/manual/assertions): An assertion states an invariant that must hold for execution to continue. Use assertions for programmer errors and internal consistency. Do not use them for recoverable input or protocol failures. When a caller should be able to handle the outcome, return a typed `Result`.
 - [Bytes, Text Codecs, And SHA-256](https://johnolafenwa.github.io/Aura/manual/bytes): This page covers byte data, UTF-8 conversion, byte search, hexadecimal and base64 codecs, SHA-256 hashing, and HMAC-SHA256 message authentication.
 - [C Libraries](https://johnolafenwa.github.io/Aura/manual/c-libraries): `aura build --lib` builds an Aura program as a C library: a shared library (`.so`, `.dylib`, `.dll`) or a static one (`.a`, `.lib`). C, C++, Python and any other language that calls C functions can then call its `export "C"` functions. The build also writes a C header.
@@ -88,6 +88,7 @@
 - [Verification](https://johnolafenwa.github.io/Aura/manual/verification): `aura verify` proves, before a program runs, that its checks cannot fail. It reads the same [contracts](/manual/contracts) that `aura run` checks at run time, and it also proves that no integer overflows, no divisor is zero, and no list index is out of range. Each check it cannot prove is reported with the inputs that break it.
 - [XML Module](https://johnolafenwa.github.io/Aura/manual/xml): Use `xml.reader` to pull events from an open file. Use `xml.parse` when you want to query a whole document as a tree.
 - [YAML Module](https://johnolafenwa.github.io/Aura/manual/yaml): The `yaml` module reads YAML 1.2 core documents as `json.Value`. Pass a loaded value to `json.decode[T]` to decode a class that implements [`json.Codec`](/manual/json#derived-codecs).
+- [Zstandard Module](https://johnolafenwa.github.io/Aura/manual/zstd): Use `zstd` to compress byte lists or stream `.zst` files. Set `max_bytes` to the largest decoded input your program accepts.
 
 ## The Aura Programming Language
 

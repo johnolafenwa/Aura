@@ -9,6 +9,9 @@ A byte string, `b"..."`, is a literal of that type. UTF-8 conversion is a pair
 of `str` methods. Other text encodings, byte search, hexadecimal, base64, and
 SHA-256 live in the built-in `bytes` module.
 
+Use [Zstandard](/manual/zstd) to compress a byte list or read a compressed
+file with a limit on its decoded size.
+
 ## Public API
 
 | API | Signature | Result |

@@ -1,0 +1,107 @@
+# File streams and bounded decoding for Zstandard frames.
+import zstd
+
+
+public enum Error:
+    """Why a Zstandard operation failed."""
+    Io(message: str)
+    InvalidData(message: str)
+    OutputTooLarge(limit_bytes: int64)
+    Closed
+
+
+def __error(status: int64, limit: int64, message: own str) -> Error:
+    if status == 1:
+        return Error.Io(message=message)
+    if status == 2:
+        return Error.InvalidData(message=message)
+    if status == 6:
+        return Error.OutputTooLarge(limit_bytes=limit)
+    return Error.Closed
+
+
+public def decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], Error]:
+    """Decodes all frames in data under one output limit."""
+    requires 0 <= max_bytes and max_bytes <= 2147483647
+    (status, output, limit, message) = zstd.__aura_decompress(data, max_bytes)
+    if status != 0:
+        return Result.Err(__error(status, limit, message))
+    return Result.Ok(output)
+
+
+public class Reader:
+    """Reads decoded bytes from a file."""
+    handle: int64
+
+    public def read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] | None, Error]:
+        """Returns up to max_bytes bytes, or None after the last complete frame."""
+        requires 1 <= max_bytes and max_bytes <= 67108864
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, found, data, limit, message) = zstd.__aura_read_chunk(self.handle, max_bytes)
+        if status != 0:
+            return Result.Err(__error(status, limit, message))
+        if not found:
+            return Result.Ok(None)
+        return Result.Ok(data)
+
+    public def close(mut self) -> None:
+        """Releases the file without reading the rest of the stream."""
+        if self.handle != 0:
+            zstd.__aura_close(self.handle)
+            self.handle = 0
+
+    def __drop__(mut self):
+        self.close()
+
+
+public class Writer:
+    """Writes one Zstandard frame to a file."""
+    handle: int64
+
+    public def write(mut self, data: list[uint8]) -> Result[None, Error]:
+        """Appends bytes to the frame."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        (status, limit, message, detail) = zstd.__aura_write(self.handle, data)
+        if status != 0:
+            return Result.Err(__error(status, limit, message))
+        return Result.Ok(None)
+
+    public def finish(mut self) -> Result[None, Error]:
+        """Completes the frame, flushes the file and closes the writer."""
+        if self.handle == 0:
+            return Result.Err(Error.Closed)
+        handle = self.handle
+        self.handle = 0
+        (status, limit, message, detail) = zstd.__aura_finish(handle)
+        if status != 0:
+            return Result.Err(__error(status, limit, message))
+        return Result.Ok(None)
+
+    public def close(mut self) -> None:
+        """Releases the file without completing the frame."""
+        if self.handle != 0:
+            zstd.__aura_close(self.handle)
+            self.handle = 0
+
+    def __drop__(mut self):
+        self.close()
+
+
+public def open(path: str, max_bytes: int64 = 268435456) -> Result[Reader, Error]:
+    """Opens a compressed file with a limit on total decoded bytes."""
+    requires max_bytes >= 0
+    (status, handle, message, detail) = zstd.__aura_open(path, max_bytes)
+    if status != 0:
+        return Result.Err(__error(status, handle, message))
+    return Result.Ok(Reader(handle=handle))
+
+
+public def create(path: str, level: int64 = 3) -> Result[Writer, Error]:
+    """Creates or truncates a file for compressed writes."""
+    requires 1 <= level and level <= 19
+    (status, handle, message, detail) = zstd.__aura_create(path, level)
+    if status != 0:
+        return Result.Err(__error(status, handle, message))
+    return Result.Ok(Writer(handle=handle))
