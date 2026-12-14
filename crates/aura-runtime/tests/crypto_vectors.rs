@@ -41,7 +41,7 @@ fn published_hash_and_mac_vectors() {
         ("sha3_256",32,"3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532","4fe8e202c4f058e8dddc23d8c34e467343e23555e24fc2f025d598f558f67205"),
         ("sha3_512",64,"b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0","4efd629d6c71bf86162658f29943b1c308ce27cdfa6db0d9c3ce81763f9cbce5f7ebe9868031db1a8f8eb7b6b95e5c5e3f657a8996c86a2f6527e307f0213196"),
     ] {
-        assert_eq!(call(name,vec![b(b"abc")]),hex(digest));
+        assert_eq!(call(&format!("__aura_{name}"),vec![b(b"abc")]),hex(digest));
         assert_eq!(call(&format!("hmac_{name}"),vec![b(&(0..length).collect::<Vec<_>>()), b(b"Sample message for keylen<blocklen")]),hex(tag));
     }
     // BLAKE3-team/BLAKE3 test_vectors/test_vectors.json, input_len 0.
@@ -149,7 +149,10 @@ fn argon2id_production_parameters() {
     // Independent check against Python cryptography Argon2id with 19456 KiB,
     // two passes, one lane, a 32-byte result and no secret or associated data.
     assert_eq!(
-        call("argon2id", vec![b(b"password"), b(b"1234567890abcdef")]),
+        call(
+            "__aura_argon2id",
+            vec![b(b"password"), b(b"1234567890abcdef")]
+        ),
         hex("65eeb6d97a29f68d1c93c9e4e20049cacb7a5df8985b1db60c5772d48cc65ac6")
     );
 }
@@ -166,7 +169,7 @@ fn host_rejects_invalid_parameters_even_without_aura_wrappers() {
             "__aura_chacha20_poly1305_decrypt",
             vec![b(&[0; 32]), b(&[0; 11]), b(b""), b(b"")],
         ),
-        ("argon2id", vec![b(b"password"), b(b"")]),
+        ("__aura_argon2id", vec![b(b"password"), b(b"")]),
         ("pbkdf2_sha256", vec![b(b"password"), b(&[0; 16]), n(0)]),
         ("hkdf_sha256", vec![b(b"input"), b(b""), b(b""), n(8161)]),
         ("secure_bytes", vec![n(-1)]),

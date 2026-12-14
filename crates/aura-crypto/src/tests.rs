@@ -19,7 +19,10 @@ fn argon2id_rfc9106() {
     .unwrap();
     let output = derive_password(algorithm, &[1; 32], &[2; 16]).unwrap();
     assert_eq!(
-        crate::bytes_codec::hex_encode(&output).unwrap(),
+        output
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
         "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
     );
 }

@@ -68,6 +68,7 @@ name = "aura-compiler"
 version = "0.18.0"
 dependencies = [
  "aura-core",
+ "aura-crypto",
  "aura-format-codecs",
  "aura-proof",
  "aura-runtime",
@@ -91,6 +92,20 @@ version = "0.18.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "aura-crypto"
+version = "0.18.0"
+dependencies = [
+ "argon2",
+ "blake3",
+ "hkdf",
+ "hmac",
+ "pbkdf2",
+ "ring",
+ "sha2",
+ "sha3",
 ]
 
 [[package]]
@@ -122,20 +137,17 @@ version = "0.18.0"
 name = "aura-runtime"
 version = "0.18.0"
 dependencies = [
- "argon2",
  "aura-core",
+ "aura-crypto",
  "aura-format-codecs",
  "aura-mem",
  "base64",
- "blake3",
  "cc",
  "corosensei",
  "flate2",
  "getrandom 0.2.17",
  "gif",
  "hashbrown",
- "hkdf",
- "hmac",
  "httparse",
  "image-webp",
  "jiff",
@@ -150,20 +162,17 @@ dependencies = [
  "num-bigint",
  "num-integer",
  "num-traits",
- "pbkdf2",
  "png",
  "psl",
  "quick-xml",
  "rcgen",
  "regex",
- "ring",
  "rusqlite",
  "rustls",
  "saphyr-parser",
  "serde",
  "serde_json",
  "sha2",
- "sha3",
  "subtle",
  "tar",
  "time",

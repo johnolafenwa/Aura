@@ -22371,8 +22371,8 @@ host_builtin_entries! {
     owned "crypto::sha256" => aura_host_crypto_sha256(host_builtins::crypto_host::sha256);
     owned "crypto::sha384" => aura_host_crypto_sha384(host_builtins::crypto_host::sha384);
     owned "crypto::sha512" => aura_host_crypto_sha512(host_builtins::crypto_host::sha512);
-    owned "crypto::sha3_256" => aura_host_crypto_sha3_256(host_builtins::crypto_host::sha3_256);
-    owned "crypto::sha3_512" => aura_host_crypto_sha3_512(host_builtins::crypto_host::sha3_512);
+    owned "crypto::__aura_sha3_256" => aura_host_crypto_sha3_256(host_builtins::crypto_host::sha3_256);
+    owned "crypto::__aura_sha3_512" => aura_host_crypto_sha3_512(host_builtins::crypto_host::sha3_512);
     owned "crypto::hmac_sha224" => aura_host_crypto_hmac_sha224(host_builtins::crypto_host::hmac_sha224);
     owned "crypto::hmac_sha256" => aura_host_crypto_hmac_sha256(host_builtins::crypto_host::hmac_sha256);
     owned "crypto::hmac_sha384" => aura_host_crypto_hmac_sha384(host_builtins::crypto_host::hmac_sha384);
@@ -22382,7 +22382,7 @@ host_builtin_entries! {
     owned "crypto::blake3" => aura_host_crypto_blake3(host_builtins::crypto_host::blake3);
     owned "crypto::secure_bytes" => aura_host_crypto_secure_bytes(host_builtins::crypto_host::secure_bytes);
     owned "crypto::constant_time_eq" => aura_host_crypto_constant_time_eq(host_builtins::host_bytes_constant_time_eq);
-    owned "crypto::argon2id" => aura_host_crypto_argon2id(host_builtins::crypto_host::argon2id);
+    owned "crypto::__aura_argon2id" => aura_host_crypto_argon2id(host_builtins::crypto_host::argon2id);
     owned "crypto::pbkdf2_sha256" => aura_host_crypto_pbkdf2_sha256(host_builtins::crypto_host::pbkdf2_sha256);
     owned "crypto::hkdf_sha256" => aura_host_crypto_hkdf_sha256(host_builtins::crypto_host::hkdf_sha256);
     owned "crypto::__aura_aes256_gcm_encrypt" => aura_host_crypto_aes256_gcm_encrypt(host_builtins::crypto_host::aes256_gcm_encrypt);

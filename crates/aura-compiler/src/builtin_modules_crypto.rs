@@ -17,7 +17,13 @@ pub(super) fn namespace() -> ModuleNamespace {
     };
     let mut functions = Vec::new();
     for name in [
-        "sha224", "sha256", "sha384", "sha512", "sha3_256", "sha3_512", "blake3",
+        "sha224",
+        "sha256",
+        "sha384",
+        "sha512",
+        "__aura_sha3_256",
+        "__aura_sha3_512",
+        "blake3",
     ] {
         functions.push(function(name, &["message"], bytes()));
     }
@@ -57,7 +63,7 @@ pub(super) fn namespace() -> ModuleNamespace {
             &["key", "message", "signature"],
             boolean(),
         ),
-        function("argon2id", &["password", "salt"], bytes()),
+        function("__aura_argon2id", &["password", "salt"], bytes()),
         function_info(
             "crypto",
             "secure_bytes",

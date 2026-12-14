@@ -32,8 +32,11 @@ iteration counts. Resource and entropy failures use AU4005.
 
 Use RustCrypto for SHA, HMAC and key derivation, ring for authenticated
 encryption and Ed25519, the BLAKE3 crate and the runtime entropy source.
-Keep interpreter lookup in a sorted table so the linker can discard
-host names along with unused functions.
+The standalone runtime keeps algorithm adapters and interpreter lookup
+in the private `aura-crypto` crate so unused constants can be discarded.
+The compiler enables `interpreter-lto` when embedding the runtime.
+SHA-3 and Argon2id have public Aura wrappers with size contracts.
+Their internal names keep the public names out of the native host table.
 Keep the byte module unchanged. Omit RSA, X.509, TLS configuration,
 streaming, key storage and automatic nonce management.
 

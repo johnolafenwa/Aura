@@ -102,3 +102,22 @@ public def ed25519_verify(
     if signature.len() != 64:
         return Result.Err(Error.SignatureLength)
     return Result.Ok(crypto.__aura_ed25519_verify(key, message, signature))
+
+
+public def sha3_256(message: list[uint8]) -> list[uint8]:
+    """Returns the 32-byte SHA3-256 digest."""
+    ensures result.len() == 32
+    return crypto.__aura_sha3_256(message)
+
+
+public def sha3_512(message: list[uint8]) -> list[uint8]:
+    """Returns the 64-byte SHA3-512 digest."""
+    ensures result.len() == 64
+    return crypto.__aura_sha3_512(message)
+
+
+public def argon2id(password: list[uint8], salt: list[uint8]) -> list[uint8]:
+    """Derives 32 bytes using Argon2id with 19 MiB, two passes and one lane."""
+    requires salt.len() >= 16
+    ensures result.len() == 32
+    return crypto.__aura_argon2id(password, salt)

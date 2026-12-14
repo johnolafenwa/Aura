@@ -36,13 +36,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "unbounded_depth"] }
 sha2 = "0.10"
 subtle = "2"
-argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
-blake3 = "1"
-ring = "0.17.14"
-hkdf = "0.12"
-hmac = "0.12"
-pbkdf2 = "0.12"
-sha3 = "0.10"
+aura-crypto = { path = "../aura-crypto" }
 time = "0.3"
 toml = "0.8"
 toml_edit = { version = "0.22", optional = true }
@@ -78,6 +72,7 @@ data-formats-preview = ["dep:quick-xml", "dep:saphyr-parser", "dep:toml_edit"]
 cc = "1"
 
 [dev-dependencies]
+aura-crypto = { path = "../aura-crypto", features = ["interpreter-lto"] }
 aura-format-codecs = { path = "../aura-format-codecs", features = ["interpreter-lto"] }
 quick-xml = "0.42.0"
 rcgen = "0.13"

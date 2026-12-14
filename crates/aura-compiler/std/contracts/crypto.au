@@ -24,12 +24,12 @@ def sha512(message: list[uint8]) -> list[uint8]:
 
 
 @trusted("the hash returns a fixed-size digest")
-def sha3_256(message: list[uint8]) -> list[uint8]:
+def __aura_sha3_256(message: list[uint8]) -> list[uint8]:
     ensures result.len() == 32
 
 
 @trusted("the hash returns a fixed-size digest")
-def sha3_512(message: list[uint8]) -> list[uint8]:
+def __aura_sha3_512(message: list[uint8]) -> list[uint8]:
     ensures result.len() == 64
 
 
@@ -86,7 +86,7 @@ def hkdf_sha256(
 
 
 @trusted("Argon2id fills a 32-byte buffer")
-def argon2id(password: list[uint8], salt: list[uint8]) -> list[uint8]:
+def __aura_argon2id(password: list[uint8], salt: list[uint8]) -> list[uint8]:
     requires salt.len() >= 16
     ensures result.len() == 32
 
