@@ -48,14 +48,43 @@ shape checks of `Array` and `tensor` members count the same way.
 | `simd` | `to_list` of every lane type | `len(result)` is the lane count |
 | prelude | `Ord` methods of the numbers and `str` | `ensures result == (self < rhs)`, and the same for `<=`, `>`, `>=` |
 | prelude | `From` between integer types | `ensures result == value as T` |
+| `random` | `Rng.next_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
+| `random` | `Rng.next_float()` | `ensures 0.0 <= result and result < 1.0` |
+| `random` | `Rng.shuffle(values)` | keeps `len(values)`; the new order is not modeled |
+| `time` | `DateTime` | invariants: Unix seconds of the years 1 to 9999, `nanosecond()` from 0 to 999,999,999, `offset_minutes()` from -1439 to 1439 |
+| `time` | `DateTime.month`, `day`, `hour`, `minute`, `second` | `1..12`, `1..31`, `0..23`, `0..59`, `0..59`, each bound included |
+| `time` | `DateTime.weekday`, `day_of_year` | `1..7`, `1..366` |
+| `time` | `DateTime.year` | `0..10000`: the date at an offset can fall one day outside the years 1 to 9999 |
+| `time` | `DateTime.unix`, `unix_ms` | inside the years 1 to 9999 |
+| `sync` | `Map.len` | `ensures result >= 0` |
 | `csv` | `max_record_bytes()` | `ensures result == 67108864` |
 | `http` | `idle_connections()` | `ensures 0 <= result and result <= 64` |
 | `http` | `Response.ok()` | `ensures result == (self.status >= 200 and self.status < 300)` |
 | `regex` | Host searches behind `count`, `split` and `matches` | A nonnegative count, at least one split piece and an even number of packed offsets. The public methods have no clauses. |
 | `toml` | `is_valid(text)` | `ensures text != "" or result` |
 
-Other library calls, including those of `json`, `yaml` and `xml`, have no
-contract yet. The verifier knows nothing about their results.
+`io` has no contract: its functions return a `Result` with no number the
+verifier could bound. `json`, `yaml`, `xml` and the file modules
+have no contract yet, so the verifier knows nothing about their results.
+
+### Array and Tensor Members
+
+The verifier follows the shape of each `Array` and `tensor` member below.
+Its run-time check is a library precondition, so an unproved one leaves the
+caller runtime-checked.
+
+| Member | Check | Result shape |
+| --- | --- | --- |
+| `permute(axes)` | one axis for each dimension, each named once; a tensor's empty list reverses the axes | the dimensions in the order of `axes` |
+| tensor `slice(dim, start, stop, step)` | `dim` inside the rank, `step >= 1` | axis `dim` holds the elements the clamped bounds select |
+| tensor `expand(shape)` | the tensor's shape broadcasts to `shape` | `shape` |
+| tensor `softmax(dim)`, `log_softmax(dim)` | `dim` inside the rank | unchanged |
+| tensor `min`, `max`, `mean` | the axis, or the whole tensor without `dim`, has an element | the reduced shape |
+| Array `sum`, `min`, `max`, `mean` along an axis | the axis is inside the rank; it has an element, except for `sum` | the shape without that axis |
+
+`permute` and `expand` are followed when their list is a literal of at most
+eight values. The elements of these results, the tensor casts, `argmax`,
+`argmin`, `cat` and `where` are not modeled.
 
 ## Two Kinds of Library Function
 

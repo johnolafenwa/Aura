@@ -380,6 +380,19 @@ impl Exec<'_> {
                 let data = self.unmodeled_items(format!("the elements of `{name}`"), &elem);
                 Some(self.shaped_array(made, data, &elem))
             }
+            ArrayOp::Permute => {
+                let made = self.permuted(&pc, &shape, values.first()?, false)?;
+                let data = self.unmodeled_items("the elements of `permute`".to_string(), &elem);
+                Some(self.shaped_array(made, data, &elem))
+            }
+            ArrayOp::ReduceAxis | ArrayOp::MeanAxis => {
+                let kind = scalar_term(values.first()?)?.to_string();
+                let axis = scalar_term(values.get(1)?)?.to_string();
+                let elem = result_elem?;
+                let made = self.reduced_along(&pc, &shape, &kind, &axis);
+                let data = self.unmodeled_items("the elements of a reduction".to_string(), &elem);
+                Some(self.shaped_array(made, data, &elem))
+            }
             _ => None,
         }
     }

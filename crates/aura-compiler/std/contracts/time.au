@@ -1,0 +1,35 @@
+# Contracts of the `time` host functions under `std/time.au` (ADR-0238,
+# ADR-0202). Each declaration repeats a host function's signature; callers'
+# proofs assume its `ensures`, and each call checks it at run time.
+import time
+
+
+@trusted("the runtime reads the system clock, clamps it to the years 1970 to 9999 and splits it at the second")
+def __aura_now() -> (int64, int64):
+    ensures 0 <= result[0] and result[0] <= 253402300799
+    ensures 0 <= result[1] and result[1] <= 999999999
+
+
+@trusted("the runtime rounds the zone's offset down to minutes and clamps it inside one day")
+def __aura_local_offset_minutes(seconds: int64) -> int64:
+    ensures -1439 <= result and result <= 1439
+
+
+@trusted("the runtime divides the nanoseconds by 10^9, rounding down, and clamps to a quarter of int64")
+def __aura_duration_seconds(amount: Duration) -> int64:
+    ensures -2305843009213693952 <= result and result <= 2305843009213693951
+
+
+@trusted("the runtime takes the Euclidean remainder of the nanoseconds by 10^9")
+def __aura_duration_nanos(amount: Duration) -> int64:
+    ensures 0 <= result and result <= 999999999
+
+
+@trusted("a parse keeps only nanoseconds inside the second, and the thread starts at 0")
+def __aura_parsed_nanos() -> int64:
+    ensures 0 <= result and result <= 999999999
+
+
+@trusted("a parse keeps only offsets inside one day, and the thread starts at 0")
+def __aura_parsed_offset() -> int64:
+    ensures -1439 <= result and result <= 1439
