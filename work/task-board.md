@@ -11,6 +11,13 @@ Last updated: 2026-12-13
   [Work note](2026-12-13-verifier-coverage-leftovers.md)
 - Remaining: CI on the PR. Nested comprehensions stay not modeled.
 
+## Watcher Overflow (in review)
+
+- `fs.watch` accepts a queue capacity and reports lost events before
+  retained changes. Both read methods let consumers rescan and continue.
+- The queue, runtime, compiler, audit and native binary checks passed.
+  [Work note](2026-12-13-watcher-overflow.md)
+
 ## File and Data Contracts
 
 - Target: check host boundaries and prove caller claims for fs, sqlite,
