@@ -33959,7 +33959,7 @@ the output file from `proved-check-diff.jsonl`.
 
 Each line contains one JSON object. A difference names the program and the
 run that differs from the checked native build. The comparison uses
-standard output with CRLF converted to LF, exit status and runtime trap
+each byte of standard output, the exit status and the runtime trap
 code. The report lists skipped files separately. A fixture needs at least
 one proved check. A failed function stops the default build, so its file
 cannot enter the comparison.

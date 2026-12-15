@@ -90,7 +90,7 @@ def execute(*args, single_worker=False):
 
 def observe(process):
     trap = re.search(rb"^error\[(AU4\d{3})\]", process.stderr, re.MULTILINE)
-    return {"stdout": process.stdout.replace(b"\r\n", b"\n"),
+    return {"stdout": process.stdout,
             "exit": process.returncode, "trap": trap[1].decode() if trap else None}
 
 

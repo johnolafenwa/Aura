@@ -22,10 +22,10 @@ Last updated: 2026-12-13
 
 ## Proved Check Differential Tests
 
-- Compare native check removal with checked native and MIR runs.
-- The driver, boundary cases and CI workflows are in review.
-  See the [work note](2026-12-13-proved-check-diff.md) for test results.
-- Follow up on the three weekly platforms and any named discrepancies.
+- Completed the comparison of checked native, check removal and MIR runs.
+  All 22 Linux sample cases pass with 102 checks removed.
+- Review the weekly reports and the three named compiler findings.
+  See the [work note](2026-12-15-proved-check-diff.md).
 
 ## Data Format Contracts
 

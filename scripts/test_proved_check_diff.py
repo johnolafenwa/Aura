@@ -26,12 +26,20 @@ def verified(proved=2, status="runtime-checked"):
 class DifferentialTests(unittest.TestCase):
     def test_compare_every_observable(self):
         sample = diff.observe(result(b"hi\r\n", 1, b"error[AU4004]: zero divisor"))
-        self.assertEqual(sample, {"stdout": b"hi\n", "exit": 1, "trap": "AU4004"})
+        self.assertEqual(sample, {"stdout": b"hi\r\n", "exit": 1, "trap": "AU4004"})
         for field, change in [("stdout", b"bye"), ("exit", 0), ("trap", "AU4009")]:
             with self.subTest(field=field):
                 delta = diff.compare(sample, dict(sample, **{field: change}))
                 self.assertEqual(list(delta), [field])
                 self.assertIn(str(change), delta[field])
+
+    def test_line_ending_change_fails_comparison(self):
+        with patch.object(diff, "run", side_effect=[
+                verified(), result(), result(), result(b"ok\r\n"), result(), result(b"ok\r\n")]):
+            row = diff.check("aura", "fixture", Path("lines.au"))
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(list(row["diff"]), ["removed"])
+        self.assertIn("byte 2", row["diff"]["removed"]["stdout"])
 
     def test_stdout_difference_is_bounded_and_located(self):
         shared = b"x" * 4096

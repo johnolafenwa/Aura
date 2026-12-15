@@ -27,7 +27,7 @@ the repository's Cargo manifest there. Disable live model credentials and
 limit graphical demos to two frames.
 
 Keep each comparison as one line of JSON, flushed immediately for a
-partial artifact on timeout. Compare bytes after normalizing CRLF. Print
+partial artifact on timeout. Compare the raw output bytes. Print
 the first different offset and up to 32 bytes on either side. No new
 compiler API is needed.
 
