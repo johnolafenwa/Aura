@@ -2,6 +2,15 @@
 
 Last updated: 2026-12-13
 
+## Core library contracts (C10, in review)
+
+- Target: contracts for `io`, `time`, `sync`, `random.Rng`, the prelude, and
+  the `Array` and `tensor` members the verifier did not follow.
+- Done: ADR-0202, checkpoint 44, `time` host contracts and `DateTime`
+  invariants, `Rng` members, `sync.Map.len`, tensor and Array member
+  shapes. [Work note](2026-12-13-core-library-contracts.md)
+- Remaining: CI on the PR.
+
 ## Verifier coverage leftovers (C7, in review)
 
 - Target: `aura verify` models `sum`, running totals, dict values that are
