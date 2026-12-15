@@ -659,6 +659,9 @@ impl Yields<'_> {
                     span,
                     clause: Some(Box::new(clause)),
                     todo: false,
+                    by: None,
+                    proof_only: false,
+                    reveals: Vec::new(),
                 }));
             }
             name(&local, span)

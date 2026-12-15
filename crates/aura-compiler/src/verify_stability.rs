@@ -87,7 +87,16 @@ pub(super) fn stability(
                 lane.send(&shared_facts(exec, asserted, obligation.facts))?;
                 asserted = obligation.facts;
             }
-            let answer = lane.ask(&check_query(exec, &described, obligation, goal), None)?;
+            let answer = lane.ask(
+                &check_query(
+                    exec,
+                    &described,
+                    obligation,
+                    goal,
+                    &exec.lazy_reached(obligation),
+                ),
+                None,
+            )?;
             if trace {
                 eprintln!(
                     "; {} at {}:{} with {} => {answer:?}",
@@ -131,7 +140,14 @@ fn asked_checks(exec: &exec::Exec<'_>, statuses: &[Status], engine_mode: EngineM
         if *status != Status::Proved || obligation.kind == ObligationKind::Example {
             continue;
         }
-        let query = check_query(exec, &described, obligation, goal);
+        // The engine sees the same query the run gave it: without the
+        // facts kept for a second try.
+        let first: Vec<usize> = exec
+            .lazy_reached(obligation)
+            .into_iter()
+            .filter(|index| !exec.second_try.contains(index))
+            .collect();
+        let query = check_query(exec, &described, obligation, goal, &first);
         let by_engine = engine.as_mut().is_some_and(|engine| {
             engine.prove(obligation.facts, &query, aura_proof::Budget::default())
                 == aura_proof::Answer::Proved
