@@ -10,9 +10,10 @@ and delimiters.
 
 ## Decision
 
-Scan whole lines in `csv.parse` and split unquoted lines using the native
-string operations. Keep the existing state machine for quoted records and
-streaming input. Preserve the dialect, record size limit and byte positions.
+Use native string operations in `csv.parse` to split lines at quotes and
+scan for delimiters outside quoted fields. Keep the byte reader for
+streaming input, multiline fields, malformed records, bare carriage
+returns and inputs over 64 MiB. Preserve the dialect and byte positions.
 
 Measure a whole read, parse, encode and write with `aura bench`. Run
 Python's csv module on the same input and require both outputs to match

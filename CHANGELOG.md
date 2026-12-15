@@ -9,7 +9,7 @@ in this file.
 
 - HTTP uploads use the remaining file length when available.
   Set `http.Client(chunked=true)` to force chunks or `chunked=false` to
-  require a length. The CSV parser splits unquoted lines in bulk.
+  require a length. The CSV parser scans quotes and delimiters in bulk.
   Compare round trips with `python3 benchmarks/csv/compare.py`.
 
 - `csv.max_record_bytes()` exposes the 64 MiB record limit. Callers can

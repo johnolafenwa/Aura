@@ -5086,7 +5086,7 @@ The mutation command reports edits that survive verification. [Work note](2026-1
 
 ## HTTP Uploads And CSV Throughput
 
-- Use a known byte length or stream chunks according to client settings.
-- Scan CSV field spans and compare file round trips with Python.
-- Linux HTTP client tests and benchmark workload test passed.
-  See [verification and follow-up](2026-12-13-http-csv.md).
+- Complete. HTTP uploads use known lengths and honor framing overrides.
+- CSV scans quoted and unquoted spans in bulk. The 10,000-row round trip
+  took 46% less time on Linux. See [measurements](../architecture_docs/84-http-csv-checkpoint.md).
+- Local checks passed. See [verification and Windows job findings](2026-12-15-http-csv.md).
