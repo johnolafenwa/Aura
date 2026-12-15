@@ -126,7 +126,7 @@ impl Shape {
         )
     }
 
-    fn tensor(self) -> Val {
+    pub(super) fn tensor(self) -> Val {
         Val::Record(TENSOR.to_string(), vec![("node".to_string(), self.node())])
     }
 
@@ -450,14 +450,20 @@ impl<'a> Exec<'a> {
                 Some(self.matmul(pc, &shape, &other).tensor())
             }
             "reshape" => self.reshape(pc, &shape, values.first()?).map(Shape::tensor),
-            "sum" | "min" | "max" | "mean" => self.reduce(pc, &shape, values),
+            "sum" => self.reduce(pc, &shape, values),
+            "min" | "max" | "mean" => {
+                self.oblige_reduced_elements(pc, member, &shape, values);
+                self.reduce(pc, &shape, values)
+            }
             _ if SAME_SHAPE.contains(&member) => Some(shape.tensor()),
             _ if ELEMENTWISE.contains(&member) => match tensor_shape(values.first()?) {
                 Some(other) => Some(self.broadcast(pc, member, &shape, &other).tensor()),
                 // A number is one element of the tensor's dtype.
                 None => Some(shape.tensor()),
             },
-            _ => None,
+            _ => self
+                .more_tensor_member(pc, member, &shape, values)
+                .map(Shape::tensor),
         }
     }
 

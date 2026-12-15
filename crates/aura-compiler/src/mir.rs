@@ -13883,11 +13883,19 @@ impl<'a> Lowerer<'a> {
                 });
                 lowerer.lower_stmts(std::slice::from_ref(&stmt));
             }
-            crate::ast::ClosureBody::Function { name, statements } => {
+            crate::ast::ClosureBody::Function {
+                name,
+                statements,
+                contracts,
+            } => {
                 if !params.iter().any(|param| param.name == *name) {
                     lowerer.recursive_local = Some((name.clone(), info.clone()));
                 }
-                lowerer.lower_stmts(statements);
+                if contracts.is_empty() {
+                    lowerer.lower_stmts(statements);
+                } else {
+                    lowerer.lower_local_contracted_body(contracts, statements);
+                }
             }
         }
         self.generated_functions
@@ -15373,17 +15381,44 @@ impl<'a> Lowerer<'a> {
         if let Some(class) = &guarded {
             self.emit_class_invariant_check("self", class);
         }
-        let has_ensures = function
-            .contracts
+        // A generator's `ensures` describes each item, which its body
+        // checks at every `yield`, not the generator the wrapper returns.
+        if crate::sema::is_generator_wrapper(function) {
+            self.lower_body_with_ensures(&[], &function.body, guarded.as_ref());
+            return;
+        }
+        self.lower_body_with_ensures(&function.contracts, &function.body, guarded.as_ref());
+    }
+
+    /// Lowers a local function's body with its `requires` checked on
+    /// entry and its `ensures` on every path that returns.
+    fn lower_local_contracted_body(
+        &mut self,
+        contracts: &[crate::ast::ContractClause],
+        body: &[Stmt],
+    ) {
+        self.lower_clause_checks(contracts, crate::ast::ContractKind::Requires);
+        self.lower_body_with_ensures(contracts, body, None);
+    }
+
+    /// Lowers `body`, then checks each `ensures` of `contracts`, with
+    /// `result` naming the returned value, and the invariant of `self`
+    /// when `guarded` names its class.
+    fn lower_body_with_ensures(
+        &mut self,
+        contracts: &[crate::ast::ContractClause],
+        body: &[Stmt],
+        guarded: Option<&crate::sema::ClassInfo>,
+    ) {
+        let has_ensures = contracts
             .iter()
             .any(|clause| clause.kind == crate::ast::ContractKind::Ensures);
         if !has_ensures && guarded.is_none() {
-            self.lower_stmts(&function.body);
+            self.lower_stmts(body);
             return;
         }
         // Each `old(expr)` is a copy of `expr` taken after the entry checks.
-        let olds = function
-            .contracts
+        let olds = contracts
             .iter()
             .flat_map(|clause| clause.olds.iter())
             .map(|old| (old.name.clone(), self.lower_old_value(&old.expr)))
@@ -15400,7 +15435,7 @@ impl<'a> Lowerer<'a> {
             return_place: return_place.clone(),
             cleanup_depth: 0,
         });
-        self.lower_stmts(&function.body);
+        self.lower_stmts(body);
         self.return_redirects.pop();
         if !self.current_terminated() {
             if return_type == Type::Unit {
@@ -15419,12 +15454,12 @@ impl<'a> Lowerer<'a> {
             crate::sema::CONTRACT_RESULT_NAME.to_string(),
             return_place.clone(),
         )]));
-        self.lower_contract_checks(function, crate::ast::ContractKind::Ensures);
+        self.lower_clause_checks(contracts, crate::ast::ContractKind::Ensures);
         self.scoped_names.pop();
         if has_olds {
             self.scoped_names.pop();
         }
-        if let Some(class) = &guarded {
+        if let Some(class) = guarded {
             self.emit_class_invariant_check("self", class);
         }
         let value = self.move_place_for_type(return_place, &return_type);

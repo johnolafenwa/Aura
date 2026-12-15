@@ -24,38 +24,55 @@ public copy class DateTime:
     unix_seconds: int64
     subsecond_nanos: int64
     utc_offset_minutes: int64
+    invariant -62135596800 <= self.unix_seconds and self.unix_seconds <= 253402300799
+    invariant 0 <= self.subsecond_nanos and self.subsecond_nanos <= 999999999
+    invariant -1439 <= self.utc_offset_minutes and self.utc_offset_minutes <= 1439
 
     public def unix(self) -> int64:
         """Whole seconds since 1970-01-01T00:00:00Z, rounded down."""
+        ensures -62135596800 <= result and result <= 253402300799
         return self.unix_seconds
 
     public def unix_ms(self) -> int64:
         """Whole milliseconds since 1970-01-01T00:00:00Z, rounded down."""
+        ensures -62135596800000 <= result and result <= 253402300799999
         return self.unix_seconds * 1000 + self.subsecond_nanos // 1000000
 
     public def nanosecond(self) -> int64:
         """The nanoseconds past the whole second, from 0 to 999,999,999."""
+        ensures 0 <= result and result <= 999999999
         return self.subsecond_nanos
 
     public def offset_minutes(self) -> int64:
         """Minutes east of UTC at which the calendar fields are read."""
+        ensures -1439 <= result and result <= 1439
         return self.utc_offset_minutes
 
     def local_seconds(self) -> int64:
+        # A method that is not public does not assume the invariants.
+        requires -62135596800 <= self.unix_seconds and self.unix_seconds <= 253402300799
+        requires -1439 <= self.utc_offset_minutes and self.utc_offset_minutes <= 1439
+        ensures -62135683140 <= result and result <= 253402387139
         return self.unix_seconds + self.utc_offset_minutes * 60
 
     def local_days(self) -> int64:
+        requires -62135596800 <= self.unix_seconds and self.unix_seconds <= 253402300799
+        requires -1439 <= self.utc_offset_minutes and self.utc_offset_minutes <= 1439
+        ensures -719163 <= result and result <= 2932897
         return self.local_seconds() // 86400
 
     public def year(self) -> int64:
+        ensures 0 <= result and result <= 10000
         return civil_year(self.local_days())
 
     public def month(self) -> int64:
         """The month, from 1 to 12."""
+        ensures 1 <= result and result <= 12
         return civil_month(self.local_days())
 
     public def day(self) -> int64:
         """The day of the month, from 1 to 31."""
+        ensures 1 <= result and result <= 31
         return civil_day(self.local_days())
 
     public def date(self) -> (int64, int64, int64):
@@ -64,23 +81,36 @@ public copy class DateTime:
         return (civil_year(days), civil_month(days), civil_day(days))
 
     public def hour(self) -> int64:
+        ensures 0 <= result and result <= 23
         return self.local_seconds() % 86400 // 3600
 
     public def minute(self) -> int64:
+        ensures 0 <= result and result <= 59
         return self.local_seconds() % 3600 // 60
 
     public def second(self) -> int64:
+        ensures 0 <= result and result <= 59
         return self.local_seconds() % 60
 
     public def weekday(self) -> int64:
         """The day of the week, from 1 for Monday to 7 for Sunday."""
+        ensures 1 <= result and result <= 7
         # 1970-01-01 was a Thursday.
         return (self.local_days() + 3) % 7 + 1
 
     public def day_of_year(self) -> int64:
         """The day of the year, from 1 to 366."""
+        ensures 1 <= result and result <= 366
         days = self.local_days()
-        return days - days_from_civil(civil_year(days), 1, 1) + 1
+        era_day = day_of_era(days)
+        year_day = march_day_of_year(era_day, year_of_era(era_day))
+        # A year counted from March puts January and February last, from
+        # day 306; March 1 is day 60 of a calendar year, or 61 in a leap year.
+        if year_day >= 306:
+            return year_day - 305
+        if days_in_month(civil_year(days), 2) == 29:
+            return year_day + 61
+        return year_day + 60
 
     public def to_utc(self) -> DateTime:
         """The same instant read at UTC."""
@@ -113,6 +143,7 @@ public copy class DateTime:
             utc_offset_minutes=time.__aura_local_offset_minutes(self.unix_seconds),
         )
 
+    @trusted("the assert traps by design when the result leaves the years 1 to 9999; past it the invariants hold")
     public def add(self, amount: Duration) -> DateTime:
         """The instant `amount` later, at the same offset. Traps when the
         result leaves the years 1 to 9999."""
@@ -183,10 +214,17 @@ public copy class DateTime:
 
 impl Display for DateTime:
     def display(self) -> str:
-        return self.to_rfc3339()
+        return time.__aura_rfc3339(
+            self.unix_seconds, self.subsecond_nanos, self.utc_offset_minutes
+        )
 
 
 def days_from_civil(year: int64, month: int64, day: int64) -> int64:
+    requires 0 <= year and year <= 10000
+    requires 1 <= month and month <= 12
+    requires 1 <= day and day <= 31
+    ensures -719528 <= result and result <= 2933262
+    ensures year < 1 or year > 9999 or (-719162 <= result and result <= 2932896)
     # Days from 1970-01-01 to a proleptic Gregorian date, for years from 1.
     # A year runs from March, so a leap day is the last day of its year.
     mut shifted_year = year
@@ -207,19 +245,29 @@ def days_from_civil(year: int64, month: int64, day: int64) -> int64:
 # helpers below share their first steps: the day within a 400-year era,
 # the year within the era, and the day within a year that runs from March.
 def day_of_era(days: int64) -> int64:
+    requires -719163 <= days and days <= 2932897
+    ensures 0 <= result and result <= 146096
     shifted = days + 719468
     return shifted - shifted // 146097 * 146097
 
 
 def year_of_era(era_day: int64) -> int64:
+    requires 0 <= era_day and era_day <= 146096
+    ensures 0 <= result and result <= 399
+    ensures result == (era_day - era_day // 1460 + era_day // 36524 - era_day // 146096) // 365
     return (era_day - era_day // 1460 + era_day // 36524 - era_day // 146096) // 365
 
 
 def march_day_of_year(era_day: int64, era_year: int64) -> int64:
+    requires 0 <= era_day and era_day <= 146096
+    requires era_year == (era_day - era_day // 1460 + era_day // 36524 - era_day // 146096) // 365
+    ensures 0 <= result and result <= 365
     return era_day - (365 * era_year + era_year // 4 - era_year // 100)
 
 
 def civil_year(days: int64) -> int64:
+    requires -719163 <= days and days <= 2932897
+    ensures 0 <= result and result <= 10000
     era_day = day_of_era(days)
     era_year = year_of_era(era_day)
     year = era_year + (days + 719468) // 146097 * 400
@@ -230,6 +278,8 @@ def civil_year(days: int64) -> int64:
 
 
 def civil_month(days: int64) -> int64:
+    requires -719163 <= days and days <= 2932897
+    ensures 1 <= result and result <= 12
     era_day = day_of_era(days)
     shifted_month = (5 * march_day_of_year(era_day, year_of_era(era_day)) + 2) // 153
     if shifted_month >= 10:
@@ -238,12 +288,15 @@ def civil_month(days: int64) -> int64:
 
 
 def civil_day(days: int64) -> int64:
+    requires -719163 <= days and days <= 2932897
+    ensures 1 <= result and result <= 31
     era_day = day_of_era(days)
     year_day = march_day_of_year(era_day, year_of_era(era_day))
     return year_day - (153 * ((5 * year_day + 2) // 153) + 2) // 5 + 1
 
 
 def days_in_month(year: int64, month: int64) -> int64:
+    ensures 28 <= result and result <= 31
     if month == 2:
         if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0):
             return 29
@@ -254,6 +307,8 @@ def days_in_month(year: int64, month: int64) -> int64:
 
 
 def checked(seconds: int64, nanos: int64, offset: int64) -> Result[DateTime, Error]:
+    requires 0 <= nanos and nanos <= 999999999
+    requires -1439 <= offset and offset <= 1439
     if seconds < -62135596800 or seconds > 253402300799:
         return Result.Err(Error.Invalid(message="the year is outside 1 to 9999"))
     return Result.Ok(
@@ -290,8 +345,9 @@ public def from_unix(seconds: int64, nanosecond: int64 = 0) -> Result[DateTime, 
 
 public def from_unix_ms(milliseconds: int64) -> Result[DateTime, Error]:
     """The instant `milliseconds` after 1970-01-01T00:00:00Z, read at UTC."""
-    seconds = milliseconds // 1000
-    return checked(seconds, (milliseconds - seconds * 1000) * 1000000, 0)
+    # `%` rounds toward negative infinity, as `//` does, so the remainder is
+    # from 0 to 999 and nothing overflows near the smallest int64.
+    return checked(milliseconds // 1000, milliseconds % 1000 * 1000000, 0)
 
 
 public def utc(
