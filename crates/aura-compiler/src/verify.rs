@@ -41,10 +41,10 @@ pub use level::{stopped, Level, Setting};
 #[path = "verify_lints.rs"]
 mod lints;
 pub use lints::{Lint, LintKind, SpecLints};
-#[path = "verify_proof_steps.rs"]
-mod proof_steps;
 #[path = "verify_members.rs"]
 mod members;
+#[path = "verify_proof_steps.rs"]
+mod proof_steps;
 #[path = "verify_random.rs"]
 mod random;
 #[path = "verify_raw_memory.rs"]
