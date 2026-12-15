@@ -9,6 +9,14 @@ Last updated: 2026-12-05
   See the [work note](2026-12-13-proved-check-diff.md) for test results.
 - Follow up on the three weekly platforms and any named discrepancies.
 
+## Data Format Contracts
+
+- Added CSV and HTTP source contracts and host clauses for HTTP, regex
+  and TOML. [Work note](2026-12-13-format-contracts.md)
+- Follow up on JSON name resolution, XML type imports, YAML result
+  predicates and the public regex methods.
+  See [checkpoint 84](../architecture_docs/84-http-csv-checkpoint.md#data-format-contracts).
+
 ## Verification in every build (in progress)
 
 - Target: phase 2 core of the proof-driven plan. `aura build`, `run` and

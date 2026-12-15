@@ -1,0 +1,6 @@
+import toml
+
+
+@trusted("an empty TOML document parses as an empty table")
+def is_valid(text: str) -> bool:
+    ensures text != "" or result

@@ -1,0 +1,6 @@
+import http
+
+
+@trusted("the pool drops its oldest connection before exceeding 64 entries")
+def __aura_idle_connections() -> int64:
+    ensures 0 <= result and result <= 64

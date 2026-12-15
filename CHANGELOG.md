@@ -11,6 +11,11 @@ in this file.
   `python3 scripts/proved-check-diff.py --sample`. The report records
   changes to standard output, exit status and runtime trap codes.
 
+- `csv.max_record_bytes()` exposes the 64 MiB record limit. Callers can
+  prove that limit, the HTTP pool bounds, the meaning of `Response.ok()`
+  and the validity of an empty TOML document. The runtime also checks
+  the packed offsets, count and split results of regex searches.
+  See [Library Contracts](docs/manual/library-contracts.md).
 - VS Code shows each function's proof status and the share proved in the
   active file. Quick fixes explain a check, suggest a precondition or add
   a trust marker with an editable reason.

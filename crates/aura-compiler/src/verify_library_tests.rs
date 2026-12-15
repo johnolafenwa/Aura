@@ -257,3 +257,130 @@ fn the_standard_library_proves_its_contracts() {
         }
     }
 }
+
+#[test]
+fn format_contracts_reach_their_callers() {
+    let Some(report) = verify(
+        r#"
+import csv
+import http
+import toml
+
+def csv_limit() -> int64:
+    ensures result == 67108864
+    return csv.max_record_bytes()
+
+def pool_size() -> int64:
+    ensures 0 <= result and result <= 64
+    return http.idle_connections()
+
+def success(r: http.Response) -> bool:
+    ensures result == (200 <= r.status and r.status < 300)
+    return r.ok()
+
+def empty_document() -> bool:
+    ensures result
+    return toml.is_valid("")
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(report.functions, 4);
+    assert!(
+        report.proved() >= 4 && report.is_proved(),
+        "{:#?}",
+        report.obligations
+    );
+}
+
+#[test]
+fn format_calls_still_check_a_broken_trusted_postcondition() {
+    for (module, body, bad) in [
+        ("csv", "return csv.max_record_bytes()", "result < 0"),
+        ("http", "return http.idle_connections()", "result < 0"),
+        (
+            "toml",
+            "return 1 if toml.is_valid(\"\") else 0",
+            "result == 0",
+        ),
+        (
+            "regex",
+            r#"match own regex.compile("a"):
+        case Result.Ok(pattern):
+            return pattern.count("aba")
+        case Result.Err(_):
+            return -1"#,
+            "result < 0",
+        ),
+    ] {
+        let source = format!(
+            r#"import {module}
+
+@trusted("exercise an incorrect promise")
+def caller() -> int64:
+    ensures {bad}
+    {body}
+
+def main():
+    print(caller())
+"#
+        );
+        let error = crate::run_source(&source).unwrap_err();
+        assert_eq!(error.code, "AU4009", "{source} {error:?}");
+        assert!(error.message.contains(bad), "{error:?}");
+    }
+}
+
+// Public imports hide the raw regex searches. Exercise callers of the
+// actual declarations, filling the missing host bodies with trusted stubs.
+#[test]
+fn regex_search_contracts_reach_their_callers() {
+    let source = include_str!("../std/contracts/regex.au");
+    let mut lines = source.lines().collect::<Vec<_>>();
+    for item in crate::parse_source(source).unwrap().items.iter().rev() {
+        let crate::ast::Item::Function(function) = item else {
+            panic!("expected a host declaration")
+        };
+        lines.insert(function.contracts.last().unwrap().end_line, "    todo");
+    }
+    lines.push(
+        r#"
+def count(pattern: int64, text: str) -> int64:
+    ensures result >= 0
+    return __aura_count(pattern, text)
+
+def split_size(pattern: int64, text: str) -> int64:
+    ensures result > 0
+    return len(__aura_split(pattern, text))
+
+def packed_size(pattern: int64, text: str) -> int64:
+    ensures result % 2 == 0
+    return len(__aura_matches(pattern, text))
+"#,
+    );
+    let Some(report) = verify(&lines.join("\n")) else {
+        return;
+    };
+    assert!(
+        report.proved() >= 3 && report.is_proved(),
+        "{:#?}",
+        report.obligations
+    );
+}
+
+// The entry module may have the same name as a builtin without importing
+// it. Its forwarding bodies must still have valid MIR in that namespace.
+#[test]
+fn format_module_names_do_not_require_self_imports() {
+    let dir = std::env::temp_dir().join(format!("aura-format-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for module in ["json", "csv", "http", "regex", "toml", "xml", "yaml"] {
+        let path = dir.join(format!("{module}.au"));
+        let source = "def main():\n    print(42)\n";
+        std::fs::write(&path, source).unwrap();
+        let output = crate::run_path_with_source(&path, source)
+            .unwrap_or_else(|error| panic!("{module}: {error:?}"));
+        assert_eq!(output.stdout, "42\n");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
