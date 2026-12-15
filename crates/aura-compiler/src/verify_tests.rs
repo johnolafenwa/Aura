@@ -6846,3 +6846,56 @@ fn class_drop_postcondition_holds_for_every_initialized_owner() {
         "../tests/fixtures/check-pass/class_drop_postcondition.au"
     ));
 }
+
+#[test]
+fn removing_proved_checks_keeps_the_owned_match_tag_tests() {
+    // An owned match tests the tag again after it selects an arm, and the
+    // payload take relies on that test as its proof of the tag. The verifier
+    // proves the recheck, but removing it would leave the take unproved
+    // (missing-union-tag-proof, missing-tuple-union-tag-proof).
+    for source in [
+        r#"
+class Box[T]:
+    pass
+
+def take(b: own Box[int64] | Box[str] | None):
+    match own b:
+        case Box():
+            pass
+        case None:
+            pass
+
+def main():
+    take(None)
+"#,
+        r#"
+def main():
+    pair: (int64, int64 | str) = (1, "a")
+    match own pair:
+        case (_, str as right):
+            print(right)
+        case _:
+            pass
+"#,
+    ] {
+        let program = crate::check_source(source).expect("checks");
+        let (mut module, removed) =
+            crate::mir::lower_with_proved_checks(&program, false, |module| {
+                let options = Options {
+                    prove_sites: true,
+                    ..Options::default()
+                };
+                verify_module(&program, module, &options).map(|report| report.proved_sites)
+            })
+            .expect("verifies");
+        assert_eq!(removed.assertions, 0, "{removed:?}");
+        if let Err(error) = crate::mir::validate_at_boundary(&mut module) {
+            let message = match error {
+                crate::mir::BoundaryError::LoanFlow(message)
+                | crate::mir::BoundaryError::Ownership(message)
+                | crate::mir::BoundaryError::Checks(message) => message,
+            };
+            panic!("the module should validate: {message}");
+        }
+    }
+}

@@ -179,6 +179,7 @@ pub(super) fn entry_key_loops(
         .filter(|&(list, (dict, key))| {
             let key = key.expect("kept loops have a key");
             !rejected.contains(list)
+                && super::entry_loops::reads_in_order(function, list)
                 && assigned.get(list) == Some(&1)
                 && assigned.get(key) == Some(&1)
                 && assigned.get(dict).copied().unwrap_or(0) <= 1

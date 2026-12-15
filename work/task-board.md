@@ -1,6 +1,13 @@
 # Task Board
 
-Last updated: 2026-12-13
+Last updated: 2026-12-15
+
+## Proved-check removal fixes (in review)
+
+- Target: fix the three findings of the proved-check differential tests.
+- Done: dict walks need an in-order index, owned-match tag rechecks stay.
+  [Work note](2026-12-15-proved-check-removal-fixes.md)
+- Remaining: CI on the PR.
 
 ## Core library contracts (C10, in review)
 

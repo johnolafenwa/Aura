@@ -116,6 +116,84 @@ pub(super) fn mentioned_roots(instruction: &Instruction) -> HashSet<&str> {
     roots
 }
 
+/// Whether the one element read of `list` reads its elements in order from
+/// the first, as a `for` loop does: by an index set to `0` in the block that
+/// makes the list, and advanced by one after the read, in the read's block,
+/// with no other assignment. A walk by slot yields the elements in that
+/// order and ignores the index, so a read at any other index, such as one a
+/// proof made unchecked (`list[1]`), must read through the list.
+pub(super) fn reads_in_order(function: &MirFunction, list: &str) -> bool {
+    let mut reads = Vec::new();
+    let mut made_in = None;
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (position, instruction) in block.instructions.iter().enumerate() {
+            let Instruction::Assign { target, value } = instruction else {
+                continue;
+            };
+            match runtime_call(value) {
+                Some((RuntimeOp::Dict(_), _, _)) if target == list => made_in = Some(block_index),
+                Some((
+                    RuntimeOp::List(ListOp::IndexUnchecked | ListOp::IndexScalarUnchecked(_)),
+                    receiver,
+                    args,
+                )) if receiver == list => reads.push((block_index, position, args)),
+                _ => {}
+            }
+        }
+    }
+    let ([(read_block, position, args)], Some(made_in)) = (reads.as_slice(), made_in) else {
+        return false;
+    };
+    let Some(Operand::Place(index)) = args.first().map(|arg| &arg.value) else {
+        return false;
+    };
+    if index.contains('.') {
+        return false;
+    }
+    let assigns = |instruction: &Instruction| {
+        instruction_accesses(instruction)
+            .into_iter()
+            .any(|(place, access)| access == Access::Assign && root(place) == index)
+    };
+    let is_start = |instruction: &Instruction| {
+        matches!(
+            instruction,
+            Instruction::Assign { target, value: Rvalue::Use(Operand::Int(0)) } if target == index
+        )
+    };
+    let is_advance = |instruction: &Instruction| {
+        matches!(
+            instruction,
+            Instruction::Assign {
+                target,
+                value: Rvalue::Binary {
+                    op: crate::ast::BinaryOp::Add,
+                    left: Operand::Place(left),
+                    right: Operand::Int(1),
+                    ..
+                },
+            } if target == index && left == index
+        )
+    };
+    let mut starts = 0;
+    let mut advances = 0;
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (at, instruction) in block.instructions.iter().enumerate() {
+            if !assigns(instruction) {
+                continue;
+            }
+            if is_start(instruction) && block_index == made_in {
+                starts += 1;
+            } else if is_advance(instruction) && block_index == *read_block && at > *position {
+                advances += 1;
+            } else {
+                return false;
+            }
+        }
+    }
+    starts == 1 && advances == 1
+}
+
 /// Whether `argument` names neither `list` nor `element`.
 fn names_neither(argument: &crate::mir::MirArg, list: &str, element: &str) -> bool {
     argument.writeback_place.is_none()
@@ -287,6 +365,7 @@ pub(super) fn entry_loops(
         .filter_map(|(list, part)| {
             let element = *elements.get(list)?;
             (!rejected.contains(list)
+                && reads_in_order(function, list)
                 && assigned.get(list) == Some(&1)
                 && assigned.get(element) == Some(&1))
             .then(|| {
