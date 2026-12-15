@@ -14,6 +14,35 @@ in this file.
   `view mut` over a mapping reports `AU3004`. See
   [Zero-Copy Byte Views](docs/manual/filesystem.md#zero-copy-byte-views) and
   ADR-0240.
+- Proof steps tell `aura verify` how a check follows. `assert cond by hint`
+  proves one `assert` with a lemma call or other hints whose facts stay
+  local to it. A `calc:` block proves a chain of `==`, `<`, `<=`, `>`, `>=`
+  or `!=` steps, each with its own `by` hints, and reports a failing step
+  on its line. `opaque spec def` hides a helper's body until `reveal name`.
+  A recursive `spec def` may state `decreases`; once the measure is proved,
+  it unfolds as deep as a proof needs, so proofs by induction over it work.
+  A quantifier takes `trigger=term` to choose the solver's pattern. All of
+  these are erased when the program runs. See
+  [Proof Steps](docs/manual/contracts.md#proof-steps) and ADR-0241 to
+  ADR-0243.
+- `aura verify --stability` asks the solver again about each proved check
+  with random seeds 1 to 3 and half the time limit, and warns with `AU5165`
+  about a proof that does not hold up. See
+  [Proof Stability](docs/manual/verification.md#proof-stability) and
+  ADR-0244.
+- The core library modules carry contracts (ADR-0202). `time.DateTime`
+  states its ranges as invariants, and its field methods promise theirs, so
+  a caller can prove that `moment.month() - 1` is a valid index of a
+  12-element list. `rng.next_int(lo, hi)` needs `lo < hi` and returns a value
+  in `[lo, hi)`, `rng.next_float()` one in `[0.0, 1.0)`, and `rng.shuffle`
+  keeps the length. `aura verify` follows the shapes of tensor `permute`,
+  `slice`, `expand`, `softmax` and `log_softmax`, and of Array `permute` and
+  the reductions along an axis. See
+  [Library Contracts](docs/manual/library-contracts.md).
+- `aura verify` no longer proves a program that takes `min`, `max` or `mean`
+  of an empty tensor: the call is a check the runtime makes.
+- `time.from_unix_ms` returns `Err` for a count near the smallest `int64`
+  instead of stopping with `AU4002`.
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with

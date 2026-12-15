@@ -740,6 +740,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "program not verified",
     },
     DiagnosticCodeInfo {
+        code: "AU5165",
+        band: "verify",
+        title: "proof depends on solver luck",
+    },
+    DiagnosticCodeInfo {
         code: "AU5170",
         band: "verify",
         title: "public function without a contract",

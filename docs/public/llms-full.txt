@@ -4540,7 +4540,7 @@ aura check app.au
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
 | `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
 | `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
-| `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--explain ID] [--cross-check] [--cross-solver PATH] [--no-cache] [--format json] [--std MODULE] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. `--std` verifies a standard library module. See [Verification](/manual/verification). |
+| `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--explain ID] [--cross-check] [--cross-solver PATH] [--stability] [--no-cache] [--format json] [--std MODULE] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. `--std` verifies a standard library module. See [Verification](/manual/verification). |
 | `aura verify --mutate [options] [paths...]` | Change one part of a function body at a time and report which edits still verify. See [Spec Mutation Testing](/manual/spec-mutation). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
@@ -8542,10 +8542,13 @@ def main():
   optional docstring.
 - It takes no `mut` parameters. It may state `requires` clauses, which say
   where it is defined: they are checked when it runs, and `aura verify`
-  proves them wherever a contract uses it. It takes no other clauses.
+  proves them wherever a contract uses it. It may state a `decreases`
+  measure, described under [Recursive `spec def`](#recursive-spec-def). It
+  takes no other clauses.
 - It may call other `spec def` functions, itself included. `aura verify`
   evaluates recursive calls on concrete arguments and unfolds symbolic calls up
-  to eight levels.
+  to eight levels. A recursive `spec def` with a `decreases` measure has no
+  such limit.
 - Only contract clauses and other `spec def` bodies may call or name a
   module-level one. Using one anywhere else is `AU2048`.
 - `public spec def` exports it for other modules' contracts.
@@ -8796,6 +8799,176 @@ lemma call written as a statement must be pure, since the call does not
 run. Because nothing checks an erased call when the program runs, a lemma
 or a lemma call that the verifier cannot prove keeps
 `aura build --remove-proved-checks` from removing any check.
+
+## Proof Steps
+
+When `aura verify` cannot prove a check on its own, a proof step tells it
+how. Proof steps are checked by `aura verify` and erased when the program
+runs, so they cost nothing at run time.
+
+### `assert ... by`
+
+`assert condition by hint` proves `condition` with the help of `hint`, a
+lemma call or other proof statement. The hint's facts are used for this
+`assert` only. After it, the verifier knows `condition` and nothing else
+the hint proved. Write several hints as a block after `by:`.
+
+```aura
+spec def tri(n: int64) -> int64:
+    return n * (n + 1) // 2
+
+lemma def tri_bounded(n: int64):
+    requires 0 <= n and n <= 1000
+    decreases n
+    ensures 0 <= tri(n) and tri(n) <= 500500
+    if n > 0:
+        tri_bounded(n - 1)
+
+def bounded(n: int64) -> int64:
+    requires 1 <= n and n <= 1000
+    ensures result <= 500500
+    assert tri(n) <= 500500 by tri_bounded(n)
+    assert tri(n - 1) <= tri(n) by:
+        tri_bounded(n - 1)
+        tri_bounded(n)
+    return n * (n + 1) // 2
+
+def main():
+    print(bounded(10))  # 55
+```
+
+An `assert` with `by` is checked only by `aura verify`, so its condition
+may call `spec def` helpers. A hint holds the statements a lemma body
+holds: `assert`, `if`, loops, `ghost` assignments, and lemma calls. It
+cannot change the program's state or `return`.
+
+### `calc`
+
+A `calc` block proves a chain of steps, one per line. The first line is a
+term. Each later line starts with a relation, `==`, `!=`, `<`, `<=`, `>`
+or `>=`, then the next term, and may end with `by` hints for that step.
+`aura verify` proves each step from the line before it, then knows that
+the first term relates to the last one.
+
+```aura
+spec def tri(n: int64) -> int64:
+    return n * (n + 1) // 2
+
+lemma def tri_bounded(n: int64):
+    requires 0 <= n and n <= 1000
+    decreases n
+    ensures 0 <= tri(n) and tri(n) <= 500500
+    if n > 0:
+        tri_bounded(n - 1)
+
+def step(n: int64) -> int64:
+    requires 1 <= n and n <= 1000
+    ensures result <= 500500
+    calc:
+        tri(n)
+        == tri(n - 1) + n
+        <= 499500 + n by tri_bounded(n - 1)
+        <= 500500
+    return n * (n + 1) // 2
+
+def main():
+    print(step(10))  # 55
+```
+
+The chain's relation is the strongest one its steps give: `==` steps keep
+it, and one `<` makes `<=` steps strict. A step that fails names its line,
+as in `calc step 2: 10 < 5`. A chain that mixes `<` with `>`, or `!=`
+with anything but `==`, is `AU2048`.
+
+### `opaque spec def` and `reveal`
+
+An `opaque spec def` hides its body from the verifier. Contracts use it as
+a name with no meaning, so a large definition does not slow every proof
+that mentions it. A `reveal name` statement shows the body to the checks
+after it, in the same function or lemma.
+
+```aura
+opaque spec def big(x: int64) -> bool:
+    return x > 5
+
+lemma def big_above_ten(x: int64):
+    requires x > 10
+    ensures big(x)
+    reveal big
+
+def uses(x: int64):
+    requires x > 10
+    assert big(x) by big_above_ten(x)
+
+def main():
+    uses(20)
+    print("ok")  # ok
+```
+
+The usual pattern states the facts you need about an opaque helper as
+lemmas that `reveal` it, then uses the lemmas everywhere else. `reveal` of
+a name that is not an `opaque spec def` is `AU2048`. A recursive opaque
+helper can be revealed only when it states a `decreases` measure, described
+next. Without one, the `reveal` is reported as not modeled and the body
+stays hidden.
+
+### Recursive `spec def`
+
+A recursive `spec def` that states a `decreases` measure is unfolded as
+deep as a proof needs. `aura verify` first proves that the measure stays
+at least 0 and gets smaller at each recursive call. Until that proof
+holds, the definition proves nothing. A proof by induction then works
+like any lemma:
+
+```aura
+spec def sum_to(n: int64) -> int64:
+    requires 0 <= n and n <= 1000
+    decreases n
+    return 0 if n == 0 else n + sum_to(n - 1)
+
+lemma def sum_formula(n: int64):
+    requires 0 <= n and n <= 1000
+    decreases n
+    ensures sum_to(n) == n * (n + 1) // 2
+    if n > 0:
+        sum_formula(n - 1)
+
+def gauss(n: int64) -> int64:
+    requires 0 <= n and n <= 1000
+    ensures result == sum_to(n)
+    sum_formula(n)
+    return n * (n + 1) // 2
+
+def main():
+    print(gauss(100))  # 5050
+```
+
+The measure applies to direct recursion of a module-level `spec def`
+whose parameters are integers, booleans, strings, floats, lists of these,
+or tuples of these. Mutual recursion and recursive `spec def` methods
+keep the eight-level limit.
+
+### Quantifier Triggers
+
+A quantifier may name a `trigger`, the term the solver watches for to use
+the quantified fact. Without one, the solver picks its own, which can make
+a proof slow or fail. Pass it as a third argument:
+
+```aura
+def first_positive(xs: list[int64]) -> int64:
+    requires len(xs) > 2
+    requires forall(i in range(len(xs)), xs[i] > 0, trigger=xs[i])
+    ensures result > 0
+    return xs[1]
+
+def main():
+    print(first_positive([1, 2, 3]))  # 2
+```
+
+A trigger is a call, an index, or a field read that names every bound
+variable. A tuple, as in `trigger=(xs[i], ys[i])`, gives several terms
+that must all appear. Any other trigger is `AU2048`. A trigger changes
+how the solver searches, never what the quantifier means.
 
 ## Ghost Locals
 
@@ -9081,8 +9254,11 @@ followed by the method or construction that ran the check.
 
 `requires`, `ensures`, `invariant`, and `decreases` are keywords only at
 the start of a clause line, `where` only right after the type of a
-parameter, result, type alias or field, `spec` and `lemma` only before `def`, and
-`ghost` only before a local's assignment. Elsewhere they
+parameter, result, type alias or field, `spec` and `lemma` only before `def`,
+`ghost` only before a local's assignment, `calc` only before `:` at the
+start of a statement, `reveal` only at the start of a statement before a
+name, `by` only after an `assert` condition or a `calc` step, and `trigger`
+only as a quantifier's third argument. Elsewhere they
 are ordinary names, so `requires = 1`, `invariant: int64`, and the call
 `requires(x)` keep their meaning. Write a space before a parenthesis that
 starts a condition: `requires (a or b) and c`. `result`, `old`, `forall`,
@@ -9104,7 +9280,7 @@ These forms report `AU2048`:
 
 | Code | When |
 | --- | --- |
-| `AU2048` | A clause out of place, an impure condition, a misused `old`, `spec def`, or quantifier, or a form listed under Not Available Yet. |
+| `AU2048` | A clause out of place, an impure condition, a misused `old`, `spec def`, or quantifier, a `by` hint that changes state, a `calc` chain whose relations do not combine, a `reveal` of a name that is not an `opaque spec def`, a `trigger` that is not a call, index, or field read naming every bound variable, or a form listed under Not Available Yet. |
 | `AU2002` | A condition that is not `bool`, or a `decreases` measure that is not `int64`. |
 | `AU4009` | A clause was false at run time. |
 
@@ -10577,6 +10753,7 @@ commands never report them. See [Verification](/manual/verification).
 | `AU5152` | no solver found | A build found no SMT solver, so only the built-in proof engine proved checks. The rest stay runtime checks, and the build goes on. | Install Z3, or set `AURA_SMT_SOLVER` to its path. Release archives ship Z3 in the `solver` folder next to `aura`. |
 | `AU5153` | verification skipped | The command was given `--no-verify`, or the package sets `[verify] level = "off"`. The program's checks stay runtime checks. | Drop the flag or the setting to verify again. |
 | `AU5154` | program not verified | The program holds inline assembly, which the verifier cannot follow. At level `contracts` the build goes on, and the checks stay runtime checks. At `strict` the build stops with `AU4035`. | Nothing to fix at `contracts`. At `strict`, set `[verify] level = "contracts"` for the package. |
+| `AU5165` | proof depends on solver luck | A warning from `aura verify --stability`: the solver proved the check, then did not prove it again with another random seed or half the time limit. The check stays proved. | Make the proof plain with an `assert ... by`, a `calc` chain, a lemma call, or a quantifier `trigger`. See [Proof Stability](/manual/verification#proof-stability). |
 | `AU5170` | public function without a contract | A public function has no `requires` or `ensures` and inherits none from a trait. A warning, or an error with `aura verify --strict`. | Write the contract, or `@allow("missing-contract")`. See [Spec Lints](/manual/verification#spec-lints). |
 | `AU5171` | ensures says nothing about the result | An `ensures` reads only inputs, not `result` or anything the function may change. | Name `result` or a `mut` parameter, or move the fact to a `requires`. |
 | `AU5172` | ensures holds with the body erased | An `ensures` follows from the `requires` and the types alone. | State what the body computes. |
@@ -22064,9 +22241,38 @@ shape checks of `Array` and `tensor` members count the same way.
 | `simd` | `to_list` of every lane type | `len(result)` is the lane count |
 | prelude | `Ord` methods of the numbers and `str` | `ensures result == (self < rhs)`, and the same for `<=`, `>`, `>=` |
 | prelude | `From` between integer types | `ensures result == value as T` |
+| `random` | `Rng.next_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
+| `random` | `Rng.next_float()` | `ensures 0.0 <= result and result < 1.0` |
+| `random` | `Rng.shuffle(values)` | keeps `len(values)`; the new order is not modeled |
+| `time` | `DateTime` | invariants: Unix seconds of the years 1 to 9999, `nanosecond()` from 0 to 999,999,999, `offset_minutes()` from -1439 to 1439 |
+| `time` | `DateTime.month`, `day`, `hour`, `minute`, `second` | `1..12`, `1..31`, `0..23`, `0..59`, `0..59`, each bound included |
+| `time` | `DateTime.weekday`, `day_of_year` | `1..7`, `1..366` |
+| `time` | `DateTime.year` | `0..10000`: the date at an offset can fall one day outside the years 1 to 9999 |
+| `time` | `DateTime.unix`, `unix_ms` | inside the years 1 to 9999 |
+| `sync` | `Map.len` | `ensures result >= 0` |
 
-Other library calls, such as those of `json`, `io`, `regex`, and `time`,
-have no contract yet: the verifier knows nothing about their results.
+`io` has no contract: its functions return a `Result` with no number the
+verifier could bound. `json`, `regex` and the other format and file modules
+have no contract yet, so the verifier knows nothing about their results.
+
+### Array and Tensor Members
+
+The verifier follows the shape of each `Array` and `tensor` member below.
+Its run-time check is a library precondition, so an unproved one leaves the
+caller runtime-checked.
+
+| Member | Check | Result shape |
+| --- | --- | --- |
+| `permute(axes)` | one axis for each dimension, each named once; a tensor's empty list reverses the axes | the dimensions in the order of `axes` |
+| tensor `slice(dim, start, stop, step)` | `dim` inside the rank, `step >= 1` | axis `dim` holds the elements the clamped bounds select |
+| tensor `expand(shape)` | the tensor's shape broadcasts to `shape` | `shape` |
+| tensor `softmax(dim)`, `log_softmax(dim)` | `dim` inside the rank | unchanged |
+| tensor `min`, `max`, `mean` | the axis, or the whole tensor without `dim`, has an element | the reduced shape |
+| Array `sum`, `min`, `max`, `mean` along an axis | the axis is inside the rank; it has an element, except for `sum` | the shape without that axis |
+
+`permute` and `expand` are followed when their list is a literal of at most
+eight values. The elements of these results, the tensor casts, `argmax`,
+`argmin`, `cat` and `where` are not modeled.
 
 ## Two Kinds of Library Function
 
@@ -32985,6 +33191,7 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5152` | A build found no solver; only the built-in proof engine proved checks. |
 | `AU5153` | Verification was skipped by `--no-verify` or `[verify] level = "off"`. |
 | `AU5154` | A program with inline assembly was built without verification. |
+| `AU5165` | A warning with `--stability`: the proof of a check depends on solver luck. See [Proof Stability](#proof-stability). |
 | `AU5170` to `AU5173` | A spec lint: the contract says too little. See [Spec Lints](#spec-lints). |
 | `AU5174` | An example contradicts the contract. See [Examples](#examples). |
 
@@ -33395,9 +33602,10 @@ not calls, so they change nothing at run time.
 | `--explain <id>` | Print what is known of one check: its status, counterexample, the path a failing run takes, and a fix. See [Explaining a Check](#explaining-a-check). |
 | `--cross-check` | Ask a second solver about every check the first one proves. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver). |
 | `--cross-solver <path>` | The second solver of a cross-check. It turns on `--cross-check`. |
+| `--stability` | Ask the solver again about each proved check with other random seeds and half the time limit, and warn about each proof that does not hold up. See [Proof Stability](#proof-stability). |
 | `--engine on\|off\|check` | Whether the built-in proof engine answers checks before the solver. The default is `on`, or `AURA_PROOF_ENGINE` when it is set. See [The Built-in Proof Engine](#the-built-in-proof-engine). |
 | `--no-cache` | Solve every check again, without the proof cache. |
-| `--format json` | Print the report as JSON, `schema_version` 2: one entry for each check, with its stable `id`, kind, function, line, column, message, the `path` a failing run takes (each branch's `line` and whether it was `taken`), its `fix` (`category`, `hint`, and the `callee` for `strengthen-callee-ensures`, or `null` when proved), and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`; the `detail` of a failed check is its counterexample, each input with its `name`, its `text` as the diagnostic prints it, its `type` (`int`, `bool`, `float`, or `other`), and its `value` typed as JSON, with an integer beyond 64 bits as a string), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, `engine_proved` (how many checks the built-in engine proved without the solver), the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
+| `--format json` | Print the report as JSON, `schema_version` 2: one entry for each check, with its stable `id`, kind, function, line, column, message, the `path` a failing run takes (each branch's `line` and whether it was `taken`), its `fix` (`category`, `hint`, and the `callee` for `strengthen-callee-ensures`, or `null` when proved), and status (`proved`, `failed`, `unknown`, `unsupported`, which is a check that is not modeled, or `disputed`, which is a check the solvers of a cross-check disagree about, with the second solver as its `detail`), a `todo` stub has status `todo`; the `detail` of a failed check is its counterexample, each input with its `name`, its `text` as the diagnostic prints it, its `type` (`int`, `bool`, `float`, or `other`), and its `value` typed as JSON, with an integer beyond 64 bits as a string), the counts `proved`, `failed`, `not_modeled`, `undecided` and `todo`, `engine_proved` (how many checks the built-in engine proved without the solver), the `must_verify` list of `@verified` functions with their count of `open` checks, `function_statuses` (each function's `name`, `line`, `column`, `status`, `marker` of `verified` or `trusted`, trusted `reason`, `checks` and `proved`), `status_counts` (functions by status), the `unchecked_modules`, `unstable` (with `--stability`, each unstable proof's check `id` and the `variants` that did not prove it), then the diagnostics. A package run prints one document with a `files` list of such reports, each with its `path`, and the `totals`, which also hold `status_counts`. A file that does not compile has an `error` in place of its report. |
 
 ### Proof Cache
 
@@ -33495,6 +33703,32 @@ solver cannot decide in time keeps its proof. A cross-check fails a package
 run on any disagreement, and it asks the second solver even for a function
 the proof cache answers. Without the second solver, the run stops with
 `AU5103` and names the solver it looked for.
+
+### Proof Stability
+
+A proof the solver finds only with luck can break when the solver is
+upgraded, a fact moves, or an unrelated line changes. `--stability` finds
+such proofs. It asks the solver again about each check the solver proved,
+four more times: with random seeds 1, 2 and 3, and with half the time
+limit. A check that any of these does not prove gets warning `AU5165`:
+
+```bash
+aura verify --stability src/geometry.au
+```
+
+```text
+warning[AU5165]: the proof of `ensures` clause `result > 0` depends on solver luck
+  = note: in `poly` (ensures check): proved, but not proved again with half the limit
+  = help: make the proof plain with an `assert ... by`, a `calc` chain, a lemma call, or a quantifier `trigger`
+```
+
+The check stays proved, and the warning does not fail the run. A check the
+built-in proof engine proves is not asked again, since its answer does not
+depend on the solver. The report's summary counts the unstable proofs.
+`--stability` asks Z3 only, about five times as many questions, so use it
+before a release or in a nightly job rather than on every save. See
+[Proof Steps](/manual/contracts#proof-steps) for the hints that make a
+proof plain.
 
 In VS Code, the Aura extension runs `aura verify` each time an Aura file
 opens or is saved. Each check it cannot prove shows as a diagnostic at the
@@ -53736,6 +53970,50 @@ A lemma call written as a statement is erased when the program runs, so the
 recursion costs nothing. You won't need lemmas often. When you do, the sign
 is an `AU5102` on a clause you can prove on paper.
 
+Sometimes you want a lemma's fact for one step only, so it doesn't crowd
+every later proof. `assert ... by` does that: the lemma call after `by`
+helps prove this one `assert`, and afterward the verifier knows the
+`assert` and nothing more. When a proof takes several steps, a `calc`
+block writes them as a chain, one relation per line, each with its own
+hint:
+
+```aura
+lemma def product_is_even(n: int64):
+    requires 0 <= n and n <= 1000
+    decreases n
+    ensures n * (n + 1) % 2 == 0
+    if n > 0:
+        product_is_even(n - 1)
+
+def points_after(orders: int64) -> int64:
+    requires 0 <= orders and orders <= 1000
+    ensures result * 2 == orders * (orders + 1)
+    assert orders * (orders + 1) % 2 == 0 by product_is_even(orders)
+    return orders * (orders + 1) // 2
+
+def bonus_points(orders: int64) -> int64:
+    requires 1 <= orders and orders <= 1000
+    ensures result <= 1001000
+    calc:
+        orders * (orders + 1)
+        <= 1000 * (orders + 1)
+        <= 1000 * 1001
+    return orders * (orders + 1)
+
+def main():
+    print(points_after(10))
+    print(bonus_points(10))
+```
+
+<span class="caption">Listing 11-22: A hint for one `assert`, and a chain of steps with `calc`</span>
+
+Both are checked by `aura verify` and erased when the program runs. A step
+that doesn't hold fails on its own line, so a long chain tells you exactly
+where your argument went wrong. The [Contracts](/manual/contracts#proof-steps)
+reference also covers `opaque spec def` and `reveal`, recursive `spec def`
+helpers, and quantifier triggers, and `aura verify --stability` finds the
+proofs that pass only by luck.
+
 ## Reading a report
 
 `aura verify` exits with status 0 only when every check is proved, so it
@@ -53919,8 +54197,8 @@ describe a function, `invariant` and `decreases` describe a loop, a class
 binds every implementation. `aura verify` proves them, together with the
 arithmetic, indexes, and dictionary reads around them, or shows you an input
 that breaks one. You know how to carry a fact through a loop, how to say
-what a method changed with `old`, when to reach for `spec def`, `ghost`, and
-`lemma def`, and where the verifier's knowledge ends.
+what a method changed with `old`, when to reach for `spec def`, `ghost`,
+`lemma def`, `by`, and `calc`, and where the verifier's knowledge ends.
 
 Along the way both halves did more than catch mistakes. The tests found a
 real bug in `format_cents` and pushed `load_prices` apart into a pure parser

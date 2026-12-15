@@ -2,6 +2,26 @@
 
 Last updated: 2026-12-13
 
+## Proof steps and the stability report (C9, in review)
+
+- Target: phase 7 of the proof-driven plan: `calc`, `by`, triggers,
+  `reveal` for opaque specs, recursive specs past the unfolding limit, and
+  the proof stability report.
+- Done: ADR-0241 to ADR-0244, checkpoints 76 and 77, AU5165, the
+  [Proof Steps](../docs/manual/contracts.md#proof-steps) and
+  [Proof Stability](../docs/manual/verification.md#proof-stability)
+  sections, a book section in chapter 11.6.
+  [Work note](2026-12-13-proof-steps.md)
+
+## Core library contracts (C10, in review)
+
+- Target: contracts for `io`, `time`, `sync`, `random.Rng`, the prelude, and
+  the `Array` and `tensor` members the verifier did not follow.
+- Done: ADR-0202, checkpoint 44, `time` host contracts and `DateTime`
+  invariants, `Rng` members, `sync.Map.len`, tensor and Array member
+  shapes. [Work note](2026-12-13-core-library-contracts.md)
+- Remaining: CI on the PR.
+
 ## Verifier coverage leftovers (C7, in review)
 
 - Target: `aura verify` models `sum`, running totals, dict values that are

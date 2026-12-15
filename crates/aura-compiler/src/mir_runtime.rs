@@ -539,6 +539,7 @@ fn reject_untrusted_extern_calls(module: &MirModule, entry: Option<&str>) -> Res
                         },
                         Instruction::InlineAsm { .. } => Some("asm"),
                         Instruction::Safepoint
+                        | Instruction::ProofStep(_)
                         | Instruction::SourceLocation { .. }
                         | Instruction::ArmDrop { .. }
                         | Instruction::EndOwner { .. }
@@ -594,6 +595,7 @@ fn function_uses_lightweight_tasks(function: &MirFunction) -> bool {
                 Instruction::Assign { value, .. } => rvalue_uses_lightweight_tasks(value),
                 Instruction::InlineAsm { .. } => false,
                 Instruction::Safepoint
+                | Instruction::ProofStep(_)
                 | Instruction::SourceLocation { .. }
                 | Instruction::ArmDrop { .. }
                 | Instruction::EndOwner { .. }
@@ -4491,6 +4493,7 @@ impl MirRuntime {
                 "machine assembly requires freestanding native code",
             )),
             Instruction::SourceLocation { .. } | Instruction::SourceName { .. } => Ok(None),
+            Instruction::ProofStep(_) => Ok(None),
             Instruction::Safepoint => {
                 if self.safepoints_enabled {
                     *safepoint_fuel -= 1;

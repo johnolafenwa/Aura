@@ -594,6 +594,7 @@ impl Substitution<'_> {
                 Instruction::BeginElementLoan { selector, .. }
                 | Instruction::ReborrowElement { selector, .. } => self.operand(selector),
                 Instruction::Safepoint
+                | Instruction::ProofStep(_)
                 | Instruction::SourceLocation { .. }
                 | Instruction::EndOwner { .. }
                 | Instruction::ArmDrop { .. }

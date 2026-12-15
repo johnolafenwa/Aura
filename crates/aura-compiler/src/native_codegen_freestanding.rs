@@ -966,6 +966,7 @@ fn check_function(
                 }
                 Instruction::InlineAsm { .. } => continue,
                 Instruction::Safepoint
+                | Instruction::ProofStep(_)
                 | Instruction::SourceName { .. }
                 | Instruction::Retain { .. }
                 | Instruction::Release { .. } => continue,

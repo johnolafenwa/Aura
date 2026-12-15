@@ -982,3 +982,23 @@ test("grammar highlights class-item syntax in its declaration context", async ()
   assert.ok(scopesAt(tokens, 6, "traced").includes("storage.modifier.attribute.aura"));
   assert.ok(scopesAt(tokens, 7, "__drop__").includes("entity.name.function.aura"));
 });
+
+test("TextMate tokenization scopes proof steps only where they are keywords", async () => {
+  const source = [
+    "    calc:",
+    "        <= 499500 + n by tri_bounded(n - 1)",
+    "    assert big(x) by:",
+    "    reveal big",
+    "    calc = 1",
+    "    reveal = by"
+  ].join("\n");
+  const tokenized = await tokenizeAura(source);
+
+  assert.ok(scopesAt(tokenized, 0, "calc").includes("keyword.control.proof.aura"));
+  assert.ok(scopesAt(tokenized, 1, "by").includes("keyword.control.proof.by.aura"));
+  assert.ok(scopesAt(tokenized, 2, "by").includes("keyword.control.proof.by.aura"));
+  assert.ok(scopesAt(tokenized, 3, "reveal").includes("keyword.control.proof.aura"));
+  assert.equal(scopesAt(tokenized, 4, "calc").includes("keyword.control.proof.aura"), false);
+  assert.equal(scopesAt(tokenized, 5, "reveal").includes("keyword.control.proof.aura"), false);
+  assert.equal(scopesAt(tokenized, 5, "by").includes("keyword.control.proof.by.aura"), false);
+});

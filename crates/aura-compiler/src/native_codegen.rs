@@ -7742,6 +7742,7 @@ impl<'a> FunctionCompiler<'a> {
             Instruction::ArmDrop { place, function } => self.arm_drop_hook(place, function)?,
             Instruction::EndOwner { .. } => {}
             Instruction::SourceName { .. } => {}
+            Instruction::ProofStep(_) => {}
             Instruction::Safepoint => {
                 let Some(fuel_variable) = self.safepoint_fuel else {
                     return Ok(());
@@ -25154,6 +25155,7 @@ fn validate_function_in_reachable(
         for instruction in &block.instructions {
             match instruction {
                 Instruction::Safepoint
+                | Instruction::ProofStep(_)
                 | Instruction::SourceLocation { .. }
                 | Instruction::SourceName { .. }
                 | Instruction::EndOwner { .. }

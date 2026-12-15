@@ -41,6 +41,12 @@ pub use level::{stopped, Level, Setting};
 #[path = "verify_lints.rs"]
 mod lints;
 pub use lints::{Lint, LintKind, SpecLints};
+#[path = "verify_members.rs"]
+mod members;
+#[path = "verify_proof_steps.rs"]
+mod proof_steps;
+#[path = "verify_random.rs"]
+mod random;
 #[path = "verify_raw_memory.rs"]
 mod raw_memory;
 #[path = "verify_recovery.rs"]
@@ -51,6 +57,8 @@ mod shapes;
 pub mod smt;
 #[path = "verify_spec.rs"]
 mod spec;
+#[path = "verify_stability.rs"]
+mod stability;
 #[path = "verify_text.rs"]
 mod text;
 #[path = "verify_totals.rs"]
@@ -407,6 +415,19 @@ pub struct Report {
     /// order, and how they report.
     pub lints: Vec<Lint>,
     pub spec_lints: SpecLints,
+    /// With [`Options::stability`], the checks the solver proved and then
+    /// did not prove when asked again another way (ADR-0244).
+    pub unstable: Vec<Unstable>,
+}
+
+/// A proved check whose proof depends on solver luck: asked again with
+/// another random seed or a smaller limit, the solver did not prove it.
+#[derive(Clone, Debug)]
+pub struct Unstable {
+    /// The check's position in [`Report::obligations`].
+    pub obligation: usize,
+    /// The ways of asking that did not prove it, such as `seed 2`.
+    pub variants: Vec<String>,
 }
 
 /// A check the first solver proved and the second solver of a cross-check
@@ -586,7 +607,26 @@ impl Report {
             })
             .chain(self.unverified().map(MustVerify::diagnostic))
             .chain(self.lints.iter().map(|lint| lint.diagnostic(self.spec_lints)))
+            .chain(self.unstable.iter().map(|unstable| self.unstable_diagnostic(unstable)))
             .collect()
+    }
+
+    /// The warning for a proof that depends on solver luck (`AU5165`).
+    fn unstable_diagnostic(&self, unstable: &Unstable) -> Diagnostic {
+        let obligation = &self.obligations[unstable.obligation];
+        Diagnostic::coded_at(
+            "AU5165",
+            obligation.span,
+            format!("the proof of {} depends on solver luck", obligation.message),
+        )
+        .with_severity(crate::diag::DiagnosticSeverity::Warning)
+        .with_note(format!(
+            "in `{}` ({} check): proved, but not proved again with {}",
+            obligation.function,
+            obligation.kind.name(),
+            unstable.variants.join(", ")
+        ))
+        .with_help("make the proof plain with an `assert ... by`, a `calc` chain, a lemma call, or a quantifier `trigger`")
     }
 }
 
@@ -636,6 +676,10 @@ pub struct Options {
     /// contract can hold, each example agrees with it, and the lints that
     /// read no body.
     pub spec_only: bool,
+    /// Ask the solver again about each check it proved, with other random
+    /// seeds and half the limit, and report the checks whose answer
+    /// changes (`aura verify --stability`, ADR-0244).
+    pub stability: bool,
 }
 
 /// How the built-in proof engine (the `aura-proof` crate) takes part.
@@ -688,6 +732,7 @@ impl Default for Options {
             spec_lints: SpecLints::default(),
             solver_lints: true,
             spec_only: false,
+            stability: false,
         }
     }
 }
@@ -703,6 +748,8 @@ pub(crate) struct VerifyContext<'a> {
     spec_defs: BTreeMap<String, &'a FunctionDecl>,
     decl_modules_by_ptr: BTreeMap<usize, &'a str>,
     spec_return_by_ptr: BTreeMap<usize, &'a Type>,
+    /// The parameter types of each module-level `spec def`.
+    spec_params_by_ptr: BTreeMap<usize, &'a [Type]>,
     class_invariants: BTreeMap<String, (&'a str, Vec<ContractClause>)>,
     module_paths: BTreeSet<String>,
     module_aliases: BTreeMap<(String, String), String>,
@@ -738,6 +785,7 @@ impl<'a> VerifyContext<'a> {
         let mut spec_defs = BTreeMap::new();
         let mut decl_modules_by_ptr = BTreeMap::new();
         let mut spec_return_by_ptr = BTreeMap::new();
+        let mut spec_params_by_ptr = BTreeMap::new();
         let mut callable_contracts = BTreeMap::new();
         let mut class_invariants = BTreeMap::new();
         let mut field_contracts = BTreeMap::new();
@@ -788,6 +836,10 @@ impl<'a> VerifyContext<'a> {
                 spec_return_by_ptr.insert(
                     std::ptr::from_ref(&function.decl) as usize,
                     &function.signature.return_type,
+                );
+                spec_params_by_ptr.insert(
+                    std::ptr::from_ref(&function.decl) as usize,
+                    function.signature.params.as_slice(),
                 );
                 spec_defs.insert(name.clone(), &function.decl);
                 spec_defs.insert(format!("{}::{name}", program.module_name), &function.decl);
@@ -1245,6 +1297,7 @@ impl<'a> VerifyContext<'a> {
             spec_defs,
             decl_modules_by_ptr,
             spec_return_by_ptr,
+            spec_params_by_ptr,
             class_invariants,
             module_paths,
             module_aliases,
@@ -1458,6 +1511,13 @@ impl<'a> VerifyContext<'a> {
     /// The return type of `spec`, when `spec` is a `spec def`.
     pub(crate) fn spec_return_type(&self, spec: &FunctionDecl) -> Option<&'a Type> {
         self.spec_return_by_ptr
+            .get(&(std::ptr::from_ref(spec) as usize))
+            .copied()
+    }
+
+    /// The parameter types of `spec`, when it is a module-level `spec def`.
+    pub(crate) fn spec_param_types(&self, spec: &FunctionDecl) -> Option<&'a [Type]> {
+        self.spec_params_by_ptr
             .get(&(std::ptr::from_ref(spec) as usize))
             .copied()
     }
@@ -1855,6 +1915,8 @@ pub fn verify_module(
     let mut rough_solver: Option<smt::Solver> = None;
     let mut sample_solver: Option<smt::Solver> = None;
     let mut second_solver: Option<smt::Solver> = None;
+    let mut stability_solvers: stability::Slots = Default::default();
+    let mut unstable_keys: BTreeMap<_, BTreeSet<&'static str>> = BTreeMap::new();
     let trace = options.trace;
     let raw_effects = raw_memory::affected_functions(module);
     // The module body is verified like a function. A build that removes
@@ -2109,10 +2171,37 @@ pub fn verify_module(
             }
             None => vec![false; statuses.len()],
         };
+        // The stability report asks only Z3, whose seeds and resource
+        // limit it varies, and only when this function's checks are
+        // reported.
+        let mut lost = vec![Vec::new(); statuses.len()];
+        let stability_solver = command
+            .as_ref()
+            .filter(|command| command.kind == smt::SolverKind::Z3);
+        if let (true, Some(command)) = (
+            options.stability && is_primary && !is_erased_only && !at_calls,
+            stability_solver,
+        ) {
+            lost = stability::stability(
+                &mut stability_solvers,
+                command,
+                options.timeout_ms,
+                &exec,
+                &statuses,
+                options.engine,
+                trace,
+            )
+            .map_err(|message| Diagnostic::coded("AU5103", message))?;
+        }
         let disputed: Vec<(bool, bool)> = disputed.into_iter().zip(engine_disputed).collect();
         // A site is proved only when every path that reaches it is.
         let mut sites: BTreeMap<(usize, usize), bool> = BTreeMap::new();
-        for ((obligation, status), disputed) in exec.obligations.iter().zip(statuses).zip(disputed)
+        for (((obligation, status), disputed), lost) in exec
+            .obligations
+            .iter()
+            .zip(statuses)
+            .zip(disputed)
+            .zip(lost)
         {
             erased_open |= obligation.erased && status != Status::Proved;
             if is_erased_only {
@@ -2143,6 +2232,9 @@ pub fn verify_module(
                 obligation.message.clone(),
             );
             let (by_second, by_engine) = disputed;
+            if !lost.is_empty() {
+                unstable_keys.entry(key.clone()).or_default().extend(lost);
+            }
             if by_second {
                 disputed_keys.insert(key.clone());
             }
@@ -2186,6 +2278,18 @@ pub fn verify_module(
     }
     // A check another path fails stays failed.
     for (index, (key, obligation)) in merged.iter().enumerate() {
+        if obligation.status == Status::Proved {
+            if let Some(variants) = unstable_keys.get(key) {
+                report.unstable.push(Unstable {
+                    obligation: index,
+                    variants: stability::VARIANTS
+                        .iter()
+                        .filter(|variant| variants.contains(variant.name))
+                        .map(|variant| variant.name.to_string())
+                        .collect(),
+                });
+            }
+        }
         if obligation.status != Status::Unknown {
             continue;
         }
@@ -3269,6 +3373,9 @@ mod tests_engine;
 #[path = "verify_outcomes_tests.rs"]
 mod tests_outcomes;
 #[cfg(test)]
+#[path = "verify_proof_steps_tests.rs"]
+mod tests_proof_steps;
+#[cfg(test)]
 #[path = "verify_refinements_tests.rs"]
 mod tests_refinements;
 #[cfg(test)]
@@ -3327,6 +3434,10 @@ mod tests_constructs;
 #[cfg(test)]
 #[path = "verify_library_tests.rs"]
 mod tests_library;
+
+#[cfg(test)]
+#[path = "verify_core_library_tests.rs"]
+mod tests_core_library;
 
 #[cfg(test)]
 #[path = "verify_leftovers_tests.rs"]

@@ -254,6 +254,7 @@ fn rewrite(function: &mut FunctionDecl) -> Result<FunctionDecl> {
         contracts: Vec::new(),
         spec: false,
         lemma: false,
+        opaque: false,
         allowed_lints: Vec::new(),
         export: None,
     };
@@ -658,6 +659,9 @@ impl Yields<'_> {
                     span,
                     clause: Some(Box::new(clause)),
                     todo: false,
+                    by: None,
+                    proof_only: false,
+                    reveals: Vec::new(),
                 }));
             }
             name(&local, span)

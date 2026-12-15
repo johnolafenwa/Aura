@@ -393,6 +393,10 @@ pub struct FunctionDecl {
     /// each call. A call written as a statement is erased at run time.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lemma: bool,
+    /// `opaque spec def`: contracts see only the name, not the body, until
+    /// a `reveal` statement shows it (ADR-0242).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opaque: bool,
     /// `export "C" def`: the ABI string. A freestanding build defines the
     /// function under its own name as a symbol with that calling
     /// convention. Every other build compiles it as an ordinary function.
@@ -634,6 +638,7 @@ impl Expr {
                 for clause in clauses {
                     visit(&mut clause.iterable);
                     clause.filters.iter_mut().for_each(&mut *visit);
+                    clause.triggers.iter_mut().for_each(&mut *visit);
                 }
             }
             ExprKind::Unary { expr, .. }
@@ -1013,6 +1018,20 @@ pub struct AssertStmt {
     /// [`TODO_MESSAGE`], which ends every path through it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub todo: bool,
+    /// The hints after `by` (ADR-0241): statements only the verifier
+    /// reads. What they show serves this check alone; after it, only the
+    /// condition is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<Vec<Stmt>>,
+    /// Whether only the verifier performs this check, as for a `calc`
+    /// chain and each of its steps (ADR-0241). No run evaluates it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub proof_only: bool,
+    /// The `opaque spec def` functions a `reveal` statement shows, with
+    /// where each is named (ADR-0242). A `reveal` is a check of `True`
+    /// that only the verifier reads.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reveals: Vec<(String, Span)>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1375,6 +1394,11 @@ pub struct ComprehensionClause {
     pub iterable: Expr,
     pub filters: Vec<Expr>,
     pub span: Span,
+    /// The terms of `trigger=` on a `forall` or `exists` (ADR-0243): the
+    /// solver uses the quantified fact where it sees all of them. Only the
+    /// verifier reads them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<Expr>,
 }
 
 #[derive(Clone, Debug, Serialize)]
