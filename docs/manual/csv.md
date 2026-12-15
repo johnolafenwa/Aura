@@ -20,6 +20,7 @@ Use `read_row()` for a file without a header.
 | `Reader.read_row` | `read_row(mut self) -> Result[list[str] \| None, csv.Error]` |
 | `Reader.read_header` | `read_header(mut self) -> Result[csv.Header, csv.Error]` |
 | `Reader.read_dict` | `read_dict(mut self, header: csv.Header) -> Result[dict[str, str] \| None, csv.Error]` |
+| `csv.max_record_bytes` | `max_record_bytes() -> int64` |
 | `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
 | `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
 | `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
@@ -49,6 +50,12 @@ An empty input has no records. A blank line is a record with one empty
 field. A delimiter with nothing after it represents a final empty field.
 Plain rows can have different field counts. Header-based reads require a
 field for every name.
+
+## Record Limit
+
+`csv.max_record_bytes()` returns 67,108,864. The reader and writer
+enforce this limit in bytes. `stringify` applies it to the entire output,
+including delimiters, quotes and line endings.
 
 ## Errors
 

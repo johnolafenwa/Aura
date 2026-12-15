@@ -48,9 +48,14 @@ shape checks of `Array` and `tensor` members count the same way.
 | `simd` | `to_list` of every lane type | `len(result)` is the lane count |
 | prelude | `Ord` methods of the numbers and `str` | `ensures result == (self < rhs)`, and the same for `<=`, `>`, `>=` |
 | prelude | `From` between integer types | `ensures result == value as T` |
+| `csv` | `max_record_bytes()` | `ensures result == 67108864` |
+| `http` | `idle_connections()` | `ensures 0 <= result and result <= 64` |
+| `http` | `Response.ok()` | `ensures result == (self.status >= 200 and self.status < 300)` |
+| `regex` | Host searches behind `count`, `split` and `matches` | A nonnegative count, at least one split piece and an even number of packed offsets. The public methods have no clauses. |
+| `toml` | `is_valid(text)` | `ensures text != "" or result` |
 
-Other library calls, such as those of `json`, `io`, `regex`, and `time`,
-have no contract yet: the verifier knows nothing about their results.
+Other library calls, including those of `json`, `yaml` and `xml`, have no
+contract yet. The verifier knows nothing about their results.
 
 ## Two Kinds of Library Function
 
