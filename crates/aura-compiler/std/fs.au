@@ -142,12 +142,14 @@ public enum WatchEventKind:
     Remove
     Rename
     Other
+    Overflow
 
 
 public class WatchEvent:
     """One filesystem event reported by `fs.Watcher`."""
     public kind: WatchEventKind
     public paths: list[str]
+    public dropped: int64 = 0
 
 
 public class Watcher:
@@ -160,18 +162,18 @@ public class Watcher:
             (has_event, kind_code, paths) = try fs.__aura_watcher_next(self.handle, true, timeout)
             if not has_event:
                 return Result.Ok(None)
-            return Result.Ok(WatchEvent(kind=__watch_event_kind(kind_code), paths=paths))
+            return Result.Ok(__watch_event(kind_code, paths))
         (has_event, kind_code, paths) = try fs.__aura_watcher_next(self.handle, false, 0ms)
         if not has_event:
             return Result.Ok(None)
-        return Result.Ok(WatchEvent(kind=__watch_event_kind(kind_code), paths=paths))
+        return Result.Ok(__watch_event(kind_code, paths))
 
     public def try_next_event(mut self) -> Result[WatchEvent | None, io.Error]:
         """Returns the next queued event without waiting, or `None`."""
         (has_event, kind_code, paths) = try fs.__aura_watcher_try_next(self.handle)
         if not has_event:
             return Result.Ok(None)
-        return Result.Ok(WatchEvent(kind=__watch_event_kind(kind_code), paths=paths))
+        return Result.Ok(__watch_event(kind_code, paths))
 
     public def close(mut self) -> None:
         """Stops watching and wakes any waiting caller. Safe to call more than once."""
@@ -191,6 +193,15 @@ def __file_kind(code: int64) -> FileKind:
     if code == 2:
         return FileKind.Symlink
     return FileKind.Other
+
+
+# Negative host codes encode overflow as -1 - dropped. A rescan request
+# from the operating system has no count and uses -1.
+def __watch_event(code: int64, paths: own list[str]) -> WatchEvent:
+    ensures result.dropped >= 0
+    if code < 0:
+        return WatchEvent(kind=WatchEventKind.Overflow, paths=paths, dropped=-1 - code)
+    return WatchEvent(kind=__watch_event_kind(code), paths=paths)
 
 
 def __watch_event_kind(code: int64) -> WatchEventKind:
@@ -323,7 +334,7 @@ public def mmap_write(path: str) -> Result[MmapMut, io.Error]:
     return Result.Ok(MmapMut(handle=handle))
 
 
-public def watch(path: str, recursive: bool = false) -> Result[Watcher, io.Error]:
-    """Starts watching `path` for filesystem changes."""
-    handle = try fs.__aura_watch(path, recursive)
+public def watch(path: str, recursive: bool = false, capacity: int64 = 65536) -> Result[Watcher, io.Error]:
+    """Queues up to `capacity` events. Rescan `path` on `WatchEventKind.Overflow`."""
+    handle = try fs.__aura_watch(path, recursive, capacity)
     return Result.Ok(Watcher(handle=handle))

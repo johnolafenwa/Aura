@@ -11,6 +11,10 @@ in this file.
   the extractor resolves in-folder links created during the same call and
   checks tar hard link sources against the target directory.
 
+- `fs.watch` accepts a positive `capacity` that defaults to 65,536 events.
+  Handle `fs.WatchEventKind.Overflow` in exhaustive matches. Rescan the
+  watched directory on overflow. `event.dropped` counts lost queue entries.
+
 - [Library contracts](docs/manual/library-contracts.md) cover permissions,
   SQLite rows, archive read limits, image constructors and time zone
   offsets. A negative whole-entry read limit on an open zip or tar
