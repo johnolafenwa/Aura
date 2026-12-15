@@ -3,14 +3,11 @@
 set -euo pipefail
 
 destination="${1:?expected the solver directory}"
-source_dir="${AURA_RELEASE_Z3:-}"
-if [[ -z "$source_dir" ]]; then
-  # Standalone packaging and CI use the same installer as release jobs.
-  work_root="$(mktemp -d "${TMPDIR:-/tmp}/aura-package-z3.XXXXXX")"
-  trap 'rm -rf "$work_root"' EXIT
-  GITHUB_PATH='' bash scripts/install-z3.sh "$work_root"
-  source_dir="$work_root/solver"
-fi
+# Remove the wheel before the archive smoke test runs.
+work_root="$(mktemp -d "${TMPDIR:-/tmp}/aura-package-z3.XXXXXX")"
+trap 'rm -rf "$work_root"' EXIT
+GITHUB_PATH="" bash scripts/install-z3.sh "$work_root"
+source_dir="$work_root/solver"
 
 mkdir -p "$destination"
 cp THIRD-PARTY-NOTICES.txt "$destination/"

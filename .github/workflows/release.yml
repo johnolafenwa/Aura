@@ -179,18 +179,19 @@ jobs:
         if: runner.os != 'Windows'
         run: python3 scripts/check-aura-libraries.py target/release/aura
 
-      - name: Install the hash-pinned release solver
-        shell: bash
-        run: |
-          GITHUB_PATH='' bash scripts/install-z3.sh "$RUNNER_TEMP/aura-release-z3"
-          echo "AURA_RELEASE_Z3=$RUNNER_TEMP/aura-release-z3/solver" >> "$GITHUB_ENV"
-
       - name: Package CLI
         if: runner.os != 'Windows'
         shell: bash
         env:
           ARCHIVE_NAME: ${{ matrix.archive }}
         run: scripts/package-cli.sh "$ARCHIVE_NAME"
+
+      - name: Check the libraries the bundled solver loads
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          ARCHIVE_NAME: ${{ matrix.archive }}
+        run: python3 scripts/check-aura-libraries.py "release/$ARCHIVE_NAME/bin/solver/z3"
 
       - name: Smoke test packaged CLI outside the source tree
         if: runner.os != 'Windows'

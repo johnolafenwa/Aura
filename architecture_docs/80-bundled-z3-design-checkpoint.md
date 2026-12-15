@@ -6,9 +6,16 @@ and its notice in `bin/solver`. Windows also needs the Visual C++ runtime
 DLLs. Ship no Python environment. Keep the solver out of target packs,
 which supply link inputs for the target and never run the verifier.
 
-The archive smoke test checks the solver version and proves a contract
-with the proof engine and cache off. This exercises the solver after
-relocation, independently of the machine's normal solver configuration.
+Packaging removes the temporary wheel installation before the archive
+smoke test runs. The test clears the solver override and library search
+paths. It runs both the version check and the proof with an empty `PATH`.
+Strict verification requires every check to be proved with the built-in
+engine and cache off.
+
+On Linux and macOS, the release job checks the copied solver against the
+same system library list as the CLI. Both Linux builds use the system C,
+C++ and GCC runtimes. Both macOS builds load only `/usr/lib/libc++.1.dylib`
+and `/usr/lib/libSystem.B.dylib`.
 
 ## Archive Size
 

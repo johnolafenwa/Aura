@@ -878,9 +878,11 @@ class ArchiveLayoutTests(unittest.TestCase):
     def test_every_cli_archive_bundles_the_release_solver(self) -> None:
         workflow = RELEASE_WORKFLOW.read_text()
         cli = workflow[workflow.index("  cli:\n"):workflow.index("  target_packs:\n")]
-        install = cli.index('bash scripts/install-z3.sh "$RUNNER_TEMP/aura-release-z3"')
+        check = cli.index('python3 scripts/check-aura-libraries.py "release/$ARCHIVE_NAME/bin/solver/z3"')
+        self.assertLess(cli.index("run: scripts/package-cli.sh"), check)
+        self.assertLess(check, cli.index("run: scripts/smoke-cli-archive.sh"))
         for script in (PACKAGE_SCRIPT, WINDOWS_PACKAGE_SCRIPT):
-            self.assertLess(install, cli.index(f"scripts/{script.name}"))
+            self.assertIn(f"scripts/{script.name}", cli)
             self.assertIn('bash scripts/package-z3.sh "$archive_root/bin/solver"', script.read_text())
         for script in (SMOKE_SCRIPT, WINDOWS_SMOKE_SCRIPT):
             self.assertIn("smoke-z3.sh", script.read_text())
@@ -888,19 +890,27 @@ class ArchiveLayoutTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "Unix wheel installs use symlinks")
     def test_package_solver_copies_only_release_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp) / "wheel"
-            source.mkdir()
-            executable = source / "z3"
-            executable.symlink_to("real")
-            (source / "real").write_text("#!/bin/sh\necho 'Z3 version 5.3.3 - 64 bit'\n")
-            (source / "real").chmod(0o755)
-            target = Path(tmp) / "bundle"
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copy(REPO_ROOT / "THIRD-PARTY-NOTICES.txt", root)
+            (scripts / "install-z3.sh").write_text(
+                'echo "$1" >> installs\n'
+                'mkdir "$1/solver"\n'
+                'ln -s "$PWD/real" "$1/solver/z3"\n'
+            )
+            executable = root / "real"
+            executable.write_text("#!/bin/sh\necho 'Z3 version 5.3.3 - 64 bit'\n")
+            executable.chmod(0o755)
+            target = root / "bundle"
             result = subprocess.run(
-                ["bash", "scripts/package-z3.sh", str(target)],
-                cwd=REPO_ROOT, capture_output=True, text=True,
-                env=dict(os.environ, AURA_RELEASE_Z3=str(source)),
+                ["bash", str(REPO_ROOT / "scripts/package-z3.sh"), str(target)],
+                cwd=root, capture_output=True, text=True,
+                env=dict(os.environ, AURA_RELEASE_Z3=str(root / "unverified")),
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            [install] = (root / "installs").read_text().splitlines()
+            self.assertFalse(Path(install).exists())
             self.assertEqual(sorted(p.name for p in target.iterdir()),
                              ["THIRD-PARTY-NOTICES.txt", "z3"])
             self.assertFalse((target / "z3").is_symlink())
@@ -1340,6 +1350,32 @@ class TargetPackTests(unittest.TestCase):
 
 
 class InstalledArchiveSmokeTests(unittest.TestCase):
+    def test_solver_smoke_isolates_version_and_proof(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            solver = root / "solver"
+            solver.mkdir()
+            (solver / "THIRD-PARTY-NOTICES.txt").write_text("license")
+            for program in (solver / "z3", root / "aura"):
+                program.write_text(
+                    "#!/bin/sh\n"
+                    'echo "$*">>calls\n'
+                    'test -z "$PATH$AURA_SMT_SOLVER$AURA_RELEASE_Z3" || exit 1\n'
+                    'test -z "$LD_LIBRARY_PATH$DYLD_LIBRARY_PATH$DYLD_FALLBACK_LIBRARY_PATH" || exit 2\n'
+                    "echo 'Z3 version 5.3.3 - 64 bit'\n"
+                )
+                program.chmod(0o755)
+            result = subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts/smoke-z3.sh"), str(root / "aura")],
+                cwd=root, capture_output=True, text=True,
+                env=dict(os.environ, AURA_SMT_SOLVER="external", AURA_RELEASE_Z3=tmp,
+                         LD_LIBRARY_PATH=tmp, DYLD_LIBRARY_PATH=tmp, DYLD_FALLBACK_LIBRARY_PATH=tmp),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / "calls").read_text().splitlines(), [
+                "--version", "verify --strict --no-cache --engine off solver-proof.au",
+            ])
+
     def test_archive_smoke_uses_copied_sources_without_cargo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="aura-release-test-") as temp:
             root = Path(temp)
@@ -1479,7 +1515,7 @@ class InstalledArchiveSmokeTests(unittest.TestCase):
 
             records = log.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len([line for line in records if line.startswith("cwd=")]), 4)
-            self.assertIn("args=verify --no-cache --engine off solver-proof.au", records)
+            self.assertIn("args=verify --strict --no-cache --engine off solver-proof.au", records)
             for line in records:
                 if line.startswith("cwd="):
                     cwd = Path(line.removeprefix("cwd=")).resolve()

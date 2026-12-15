@@ -20,11 +20,12 @@ Last updated: 2026-12-13
   [Work note](2026-12-13-verifier-coverage-leftovers.md)
 - Remaining: CI on the PR. Nested comprehensions stay not modeled.
 
-## Bundled Z3
+## Bundled Z3 (complete)
 
-- CLI archives carry the CI solver on all five platforms.
-- Local packaging tests pass. The release matrix checks native archives.
-  [Work note](2026-12-13-bundled-z3.md)
+- CLI archives carry the pinned solver on all five platforms.
+- The Linux x86-64 archive proof passes without a host solver. The release
+  matrix checks each native archive.
+  [Packaging](2026-12-13-bundled-z3.md) · [Verification](2026-12-15-bundled-z3.md)
 
 ## Data Format Contracts
 
