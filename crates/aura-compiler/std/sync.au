@@ -163,7 +163,9 @@ public copy class Map[K: Transfer, V: Transfer]:
         with table = Locked[dict[K, V]](cell=self.cell):
             return key in table
 
+    @trusted("the length of the locked `dict`, which is never negative")
     public def len(self) -> int64:
+        ensures result >= 0
         with table = Locked[dict[K, V]](cell=self.cell):
             return table.len()
 

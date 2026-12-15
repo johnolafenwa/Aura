@@ -43,6 +43,10 @@ mod lints;
 pub use lints::{Lint, LintKind, SpecLints};
 #[path = "verify_proof_steps.rs"]
 mod proof_steps;
+#[path = "verify_members.rs"]
+mod members;
+#[path = "verify_random.rs"]
+mod random;
 #[path = "verify_raw_memory.rs"]
 mod raw_memory;
 #[path = "verify_recovery.rs"]
@@ -3430,6 +3434,10 @@ mod tests_constructs;
 #[cfg(test)]
 #[path = "verify_library_tests.rs"]
 mod tests_library;
+
+#[cfg(test)]
+#[path = "verify_core_library_tests.rs"]
+mod tests_core_library;
 
 #[cfg(test)]
 #[path = "verify_leftovers_tests.rs"]
