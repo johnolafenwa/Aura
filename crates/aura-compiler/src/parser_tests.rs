@@ -6108,7 +6108,9 @@ fn local_function_signatures_and_statement_bodies_are_preserved() {
     let ExprKind::Lambda {
         captures: Some(captures),
         params,
-        body: crate::ast::ClosureBody::Function { name, statements },
+        body: crate::ast::ClosureBody::Function {
+            name, statements, ..
+        },
         ..
     } = &binding.value.kind
     else {

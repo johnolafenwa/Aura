@@ -391,6 +391,7 @@ pub(super) fn last_name_reference_span_in_expr(
             crate::ast::ClosureBody::Function {
                 name: own_name,
                 statements,
+                ..
             } => (own_name != name)
                 .then(|| last_name_reference_span_in_block(statements, name))
                 .flatten(),

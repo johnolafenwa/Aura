@@ -251,8 +251,41 @@ def main():
 
 The generator's locals keep their values across a `yield`. A value the
 consumer can also reach, such as an atomic or a queue, is unknown after it,
-as after any other step. A consumer knows nothing about the items it
-receives beyond their type.
+as after any other step.
+
+An `ensures` clause on a generator states a fact about each item it yields,
+with `result` naming the item. Each `yield` checks the clause, and a loop
+over the generator a call made knows it for each item, so the `assert`
+below is proved:
+
+```aura
+from iter import Generator
+
+
+def countdown(n: int64) -> Generator[int64]:
+    requires 0 <= n and n <= 100
+    ensures 0 < result and result <= n
+    mut i = n
+    while i > 0:
+        invariant 0 <= i and i <= n
+        yield i
+        i -= 1
+
+
+def last(n: int64) -> int64:
+    requires 0 <= n and n <= 100
+    mut t = 0
+    for x in countdown(n):
+        assert 0 < x and x <= n
+        t = x
+    return t
+```
+
+The clause reads the parameters as the call passed them, and cannot use
+`old(...)`. A run traps at the first item that breaks it. A loop knows the
+clause only while its local holds the generator a call made: after a
+reassignment on some path, it knows nothing about the items beyond their
+type.
 
 ## Reports
 
@@ -282,7 +315,7 @@ not modeled, and undecided, and the `todo` stubs when there are any.
 | `AU5101` | The check can fail. The counterexample gives parameter values that make it fail, as far as the solver reports them. An enum parameter shows as the name of its variant, as in `variant of light = Off`. |
 | `AU5102` | The solver gave up before deciding. Raise `--timeout`, or add a `requires`, `invariant`, or `assert` that narrows the case. |
 | `AU5103` | No solver could be started. |
-| `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, `sum(xs)`, a nested comprehension, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
+| `AU5104` | The check is not modeled: it reads the result of a step the verifier does not model yet, such as `text.split(",")`, a nested comprehension, a `sum(xs)` its bounds do not settle, or floating-point `**`. The message names the step and its line. There is no counterexample, because the verifier does not know what the step returns. The check is not proved, and it stays a runtime check. |
 | `AU5120` | The `requires` clauses and class invariants a function assumes on entry can never hold together, as in `requires x > 0 and x < 0`. No call can meet them, so every check in the function would pass for nothing, and the function does not count as proved. |
 | `AU5122` | A function marked `@verified` has a check that is not proved. See [Functions That Must Verify](#functions-that-must-verify). |
 | `AU5123` | With `--cross-check`, the first solver proved the check and the second solver found inputs that break it; or with `--engine check`, the built-in proof engine proved it and the solver found such inputs. One of them is wrong, so the check counts as undecided. See [Cross-Checking With a Second Solver](#cross-checking-with-a-second-solver) and [The Built-in Proof Engine](#the-built-in-proof-engine). |
@@ -1116,14 +1149,14 @@ relies on it.
 
 | Feature | What the verifier knows |
 | --- | --- |
-| `sum`, and a comprehension with more than one `for` | Nothing about the result. A comprehension with one `for` is modeled: its length and each element. |
+| A comprehension with more than one `for`, and `sum` of a literal list | Nothing about the result. A comprehension with one `for` is modeled: its length and each element. `sum`, and a loop that adds to a total, give bounds from what each item adds, and the exact total of a list of up to 16 items. |
 | `sorted` and `list.sort` with `key=`, or on `str` and `float` elements | The length and the elements, not their order. Plain `int` lists are known to be in order. |
-| A `dict` whose values are lists or objects | The keys and the length. Not the inner lists, and not the class invariant of a value. |
+| A change to a `dict` value through a borrow, such as `d[k].append(x)` | Nothing about the changed value. Reading, storing, and replacing a value that is a list or an object are modeled, and a value keeps its class invariant. |
 | Bit operations on `int128` and `uint128` | Bounds only. On other widths, `&`, `\|`, `^`, `~`, `<<`, and `>>` are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |
-| Lambdas and local `def` functions that escape, or are called in a loop while they keep state | Each body is verified with its captured values unknown, and a caller learns nothing about the result. One called where it is made is followed into its body with the values it captured. A local `def` cannot have a contract. A [callable alias](/manual/contracts#callable-contracts) can. |
+| Lambdas and local `def` functions that escape, or are called in a loop while they keep state | Each body is verified with its captured values unknown, and a caller learns nothing about the result. One called where it is made is followed into its body with the values it captured. One passed where a [callable alias](/manual/contracts#callable-contracts) with a contract is expected is checked against that contract when it captures only values it never changes. A local `def` with its own [contract](/manual/contracts#local-functions) is called through it. |
 | Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104`. |
-| Generator functions | Yielded values have no contract. The body is verified with the generator's `requires` known. |
+| Generator functions | A `for` loop learns the generator's `ensures` for each item only when the loop's generator comes straight from a call. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
 | `sync` values, `Queue` items, atomics, and `mem` reads | Unknown each time they are read, since another task or a device may change them. Inside a held lock, the guarded value keeps what is known about it. |
 | The elements of `Array` `transpose`, `matmul`, `dot`, comparisons, and elementwise functions, and slices along later axes | The result's shape only. A quantifier over `Array` elements in a contract, such as `forall(i in range(n), a[i] >= 0)`, is checked at run time only: state each element, or use a `list`. |

@@ -72,8 +72,8 @@ def middle(xs: list[int64]) -> int64:
     ys = xs[1:3]
     return ys[0]
 
-def total(xs: list[int64]) -> int64:
-    ensures result >= 0
+def total(xs: list[float64]) -> float64:
+    ensures result >= 0.0
     return sum(xs)
 
 def next(x: int64) -> int64:
@@ -88,21 +88,15 @@ def main():
     };
     assert_eq!(
         open(&report),
-        [
-            format!(
-                "total: {}",
-                not_modeled("a comprehension or built-in loop", 31)
-            ),
-            format!(
-                "total: {}",
-                not_modeled("a comprehension or built-in loop", 31)
-            ),
-        ],
+        [format!(
+            "total: {}",
+            not_modeled("a comprehension or built-in loop", 31)
+        ),],
         "{report:#?}"
     );
     assert_eq!(
         (report.failed(), report.not_modeled(), report.undecided()),
-        (0, 2, 0)
+        (0, 1, 0)
     );
     let diagnostics = report.diagnostics();
     assert!(diagnostics

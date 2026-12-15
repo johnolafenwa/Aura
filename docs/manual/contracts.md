@@ -55,12 +55,51 @@ A condition has type `bool` and must not change program state. It may:
 - call `spec def` functions
 
 A condition may not call a user function, call any method of a user class,
-enum, or type parameter, contain a lambda, `match`, or `try`, or name an
-explicit specialization. Each of these is `AU2048`. A condition that is not
-`bool` is `AU2002`.
+enum, or type parameter, contain a lambda or `try`, or name an explicit
+specialization. Each of these is `AU2048`. A condition that is not `bool` is
+`AU2002`.
+
+A condition may use a `match` expression, and `is_ok()` and `is_err()` on a
+`Result`, to state what a result holds:
+
+```aura
+def parse_pos(x: int64) -> Result[int64, str]:
+    ensures result.is_ok() == (x > 0)
+    ensures match result:
+        case Result.Ok(v): v == x
+        case Result.Err(_): x <= 0
+    if x > 0:
+        return Result.Ok(x)
+    return Result.Err("not positive")
+```
 
 Arithmetic in a condition is checked like any other arithmetic, so an
 overflow in a condition stops the program with its usual diagnostic.
+
+## Local Functions
+
+A local `def` can state `requires` and `ensures` before its body. Its clauses
+may read its parameters and the values it captures. The body is checked
+against them, and each call checks the `requires` and gets the `ensures`:
+
+```aura
+def clamp_all(limit: int64) -> int64:
+    requires 0 < limit and limit < 100
+    ensures 0 <= result and result <= limit
+
+    def clamp(x: int64) -> int64:
+        ensures 0 <= result and result <= limit
+        if x < 0:
+            return 0
+        if x > limit:
+            return limit
+        return x
+
+    return clamp(500)
+```
+
+A local function's `ensures` cannot use `old(...)`, and a local function
+cannot have `example` or `decreases` clauses.
 
 ## `old`
 
@@ -629,9 +668,32 @@ def main():
 Passing `inc` as a `Step` asks `aura verify` to prove that `inc` fits:
 every call `Step` allows meets `inc`'s `requires`, and `inc`'s `ensures`
 gives `Step`'s. A callable contract is for the verifier. The program checks
-it nowhere; each function still checks its own `requires` when it runs. A
-function value that is not a named function, such as a lambda, is reported
-as `AU5104` where it becomes a `Step`.
+it nowhere; each function still checks its own `requires` when it runs.
+
+A lambda or local function made in the same function also fits when its
+body, run on any arguments `Step` allows with the values it captured,
+returns a result that meets `Step`'s `ensures`. It must capture only values
+that it never changes. Any other function value that is not a named
+function is reported as `AU5104` where it becomes a `Step`:
+
+```aura
+type Step = def(n: int64) -> int64:
+    requires 0 <= n and n < 100
+    ensures result > n
+
+def apply_twice(f: Step, x: int64) -> int64:
+    requires 0 <= x and x < 50
+    ensures result > x
+    y = f(x)
+    if y < 100:
+        return f(y)
+    return y
+
+def by_lambda(k: int64) -> int64:
+    requires 1 <= k and k <= 10
+    ensures result > 3
+    return apply_twice(lambda n: n + k, 3)
+```
 
 The same holds where a function value is stored in a field of that type or
 returned as one. Each construction or assignment of the field, and each

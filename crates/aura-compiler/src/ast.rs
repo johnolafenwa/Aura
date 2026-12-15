@@ -1357,7 +1357,13 @@ pub struct LambdaParam {
 #[serde(untagged)]
 pub enum ClosureBody {
     Expression(Box<Expr>),
-    Function { name: String, statements: Vec<Stmt> },
+    Function {
+        name: String,
+        statements: Vec<Stmt>,
+        /// The `requires` and `ensures` clauses at the top of its body.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        contracts: Vec<ContractClause>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
