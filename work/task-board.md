@@ -27,6 +27,13 @@ Last updated: 2026-12-13
   matrix checks each native archive.
   [Packaging](2026-12-13-bundled-z3.md) · [Verification](2026-12-15-bundled-z3.md)
 
+## Proved Check Differential Tests
+
+- Completed the comparison of checked native, check removal and MIR runs.
+  All 22 Linux sample cases pass with 102 checks removed.
+- Review the weekly reports and the three named compiler findings.
+  See the [work note](2026-12-15-proved-check-diff.md).
+
 ## Data Format Contracts
 
 - Added CSV and HTTP source contracts and host clauses for HTTP, regex
