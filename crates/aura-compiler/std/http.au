@@ -35,6 +35,7 @@ public class Response:
 
     public def ok(self) -> bool:
         """Whether the status is from 200 to 299."""
+        ensures result == (self.status >= 200 and self.status < 300)
         return self.status >= 200 and self.status < 300
 
     public def header(self, name: str) -> str | None:
@@ -237,6 +238,7 @@ public def post(url: str, body: str, headers: dict[str, str]) -> Result[Response
 
 public def idle_connections() -> int64:
     """The finished connections kept for reuse."""
+    ensures 0 <= result and result <= 64
     return http.__aura_idle_connections()
 
 

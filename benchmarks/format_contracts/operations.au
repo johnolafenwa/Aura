@@ -1,0 +1,21 @@
+import csv
+import regex
+
+
+def bench_write_fields():
+    rows = [["plain", "quoted,field", "δ", "plain", "plain", "plain"]]
+    match own csv.stringify(rows):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)
+
+
+def bench_matches():
+    match own regex.compile("a"):
+        case Result.Ok(pattern):
+            for i in range(100):
+                if pattern.count("aba") != 2:
+                    print(i)
+        case Result.Err(_):
+            print("pattern failed")
