@@ -40,6 +40,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("tar", include_str!("../std/contracts/tar.au")),
     ("image", include_str!("../std/contracts/image.au")),
     ("tz", include_str!("../std/contracts/tz.au")),
+    ("time", include_str!("../std/contracts/time.au")),
 ];
 
 /// The modules that have a contract file.

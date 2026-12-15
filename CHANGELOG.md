@@ -23,6 +23,20 @@ in this file.
   SQLite rows, archive read limits, image constructors and time zone
   offsets. A negative whole-entry read limit on an open zip or tar
   handle traps with `AU4009`.
+
+- The core library modules carry contracts (ADR-0202). `time.DateTime`
+  states its ranges as invariants, and its field methods promise theirs, so
+  a caller can prove that `moment.month() - 1` is a valid index of a
+  12-element list. `rng.next_int(lo, hi)` needs `lo < hi` and returns a value
+  in `[lo, hi)`, `rng.next_float()` one in `[0.0, 1.0)`, and `rng.shuffle`
+  keeps the length. `aura verify` follows the shapes of tensor `permute`,
+  `slice`, `expand`, `softmax` and `log_softmax`, and of Array `permute` and
+  the reductions along an axis. See
+  [Library Contracts](docs/manual/library-contracts.md).
+- `aura verify` no longer proves a program that takes `min`, `max` or `mean`
+  of an empty tensor: the call is a check the runtime makes.
+- `time.from_unix_ms` returns `Err` for a count near the smallest `int64`
+  instead of stopping with `AU4002`.
 - `aura build`, `aura run` and `aura test` verify the program first, through
   the proof cache. At the default level, `contracts`, a function whose
   written contract or `assert` is not proved stops the command with
