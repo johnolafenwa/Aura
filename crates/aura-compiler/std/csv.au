@@ -255,11 +255,69 @@ public def reader(file: own fs.File, dialect: Dialect | None = None) -> Result[R
     return Result.Ok(Reader(file=file, dialect=settings, chunk=list[uint8]()))
 
 
+def quoted_line(line: str, delimiter: str, quote: str) -> list[str] | None:
+    """Returns None when the record needs the multiline reader."""
+    ensures result is None or len(result) > 0
+    spans = line.split(quote)
+    if spans.len() % 2 == 0:
+        return None
+    mut fields = list[str]()
+    mut pieces = list[str]()
+    for index in range(spans.len()):
+        view span = spans[index]
+        if index % 2 == 1:
+            pieces.append(span.clone())
+            continue
+        last = index == spans.len() - 1
+        # An empty span between closing and opening quotes is an
+        # escaped quote. Join its two neighbors inside the same field.
+        if span == "" and not last:
+            continue
+        if index > 0:
+            fields.append(quote.join(pieces))
+            pieces.clear()
+        if span == "":
+            continue
+        if index > 0 and not span.starts_with(delimiter):
+            return None
+        if not last and not span.ends_with(delimiter):
+            return None
+        # At a quote boundary the empty split piece belongs to the
+        # quoted field. Keep all other empty fields.
+        plain = span.split(delimiter)
+        for part in range(plain.len()):
+            if (part > 0 or index == 0) and (part < plain.len() - 1 or last):
+                fields.append(plain[part].clone())
+    if fields.len() == 0:
+        return None
+    return fields
+
+
 public def parse(text: str, dialect: Dialect | None = None) -> Result[list[list[str]], Error]:
     """Reads every record from a UTF-8 string."""
     settings = try check_dialect(dialect)
-    mut source = Reader(file=None, dialect=settings, chunk=text.to_bytes())
     mut rows = list[list[str]]()
+    # A line without a quote is a whole record unless an earlier quoted
+    # field crossed a newline. Retry the original input on a partial or
+    # malformed quoted record so the reader reports physical positions.
+    if text.byte_len() <= max_record_bytes() and text.count("\r") == text.count("\r\n"):
+        quote = chr(settings.quote as int64)
+        delimiter = chr(settings.delimiter as int64)
+        mut complete = true
+        for line in text.lines():
+            if not line.contains(quote):
+                rows.append(line.split(delimiter))
+            else:
+                match own quoted_line(line, delimiter, quote):
+                    case list[str] as fields:
+                        rows.append(fields)
+                    case None:
+                        complete = false
+                        break
+        if complete:
+            return Result.Ok(rows)
+        rows.clear()
+    mut source = Reader(file=None, dialect=settings, chunk=text.to_bytes())
     while true:
         match own try source.read_row():
             case list[str] as row:

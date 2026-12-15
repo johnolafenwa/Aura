@@ -70,7 +70,7 @@ certificate against the built-in roots, or against the PEM file named by
 `ca_file` when it is not empty.
 
 The client adds `Host`, `User-Agent`, `Accept`, `Accept-Encoding`,
-`Connection`, and `Content-Length`. A header the caller gives replaces
+`Connection`, and the [upload framing](#streaming-an-upload). A header the caller gives replaces
 the one the client would add. A method that is not an HTTP token, a header
 with a line break, and a URL the client cannot parse all fail with
 `io.Error.InvalidInput` before anything is sent.
@@ -91,6 +91,7 @@ that no response arrived.
 | `proxy` | `""` | An explicit `http://` or `https://` proxy URL. |
 | `trust_env` | `true` | Consult proxy environment variables when no explicit proxy is set. |
 | `cookies` | `None` | An in-memory `http.CookieJar` to use for this client. |
+| `chunked` | `None` | Choose framing automatically. Use `true` to force chunks or `false` to require a known size. |
 
 ```aura
 import http
@@ -150,9 +151,16 @@ limits are ignored or evicted. The jar lives in memory.
 
 Use `request_file` to send an open file from its current position or
 `request_stream` to send byte lists from a generator. The client consumes
-the source and sends each piece using HTTP/1.1 chunked transfer coding.
-Provide neither `Content-Length` nor `Transfer-Encoding` for a streamed
-upload. The client returns `io.Error.InvalidInput` if either is supplied.
+the source. For a seekable file it sends `Content-Length` for the remaining
+bytes, including zero at end of file. Keep the file unchanged during the
+upload. Text and byte lists also use their byte length. Generators and
+files without a known size use HTTP/1.1 chunked transfer coding.
+
+For a server that requires a length, use `http.Client(chunked=false)`.
+An unknown size then gives `io.Error.InvalidInput` before connecting.
+Use `http.Client(chunked=true)` to send chunks even for a known size.
+Leave both `Content-Length` and `Transfer-Encoding` out of the headers
+for streamed or forced chunked uploads. The client rejects either one.
 
 A streamed upload can follow a redirect that changes it to a bodyless
 `GET`. It returns redirects that keep the original body to the caller.
@@ -262,7 +270,7 @@ caller sets `Accept-Encoding`, the body is returned as sent.
 - The client speaks HTTP/1.1. It does not speak HTTP/2 or HTTP/3.
 - Proxy authentication, persistent cookies, and browser SameSite rules
   are outside the HTTP client's scope.
-- A buffered request may have one `Host` and one `Content-Length`. The
+- A buffered request with length framing may have one `Host` and one `Content-Length`. The
   length must match the body. The caller cannot set `Transfer-Encoding`.
 - A response may send at most 32 interim (1xx) responses and 64 KiB of
   chunked trailer fields, and a server-sent event at most 64 MiB of data.

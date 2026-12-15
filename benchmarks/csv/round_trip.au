@@ -1,0 +1,18 @@
+import fs
+import csv
+
+def round_trip() -> Result[None, csv.Error]:
+    text = try fs.read_to_string("source.csv")
+    rows = try csv.parse(text)
+    encoded = try csv.stringify(rows)
+    with file = try fs.create("aura.csv"):
+        try file.write_all(encoded)
+    return Result.Ok(None)
+
+
+def bench_csv():
+    match own round_trip():
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)

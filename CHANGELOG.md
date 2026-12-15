@@ -12,6 +12,10 @@ in this file.
 - Compare two native builds with the MIR interpreter using
   `python3 scripts/proved-check-diff.py --sample`. The report records
   changes to standard output, exit status and runtime trap codes.
+- HTTP uploads use the remaining file length when available.
+  Set `http.Client(chunked=true)` to force chunks or `chunked=false` to
+  require a length. The CSV parser scans quotes and delimiters in bulk.
+  Compare round trips with `python3 benchmarks/csv/compare.py`.
 
 - `csv.max_record_bytes()` exposes the 64 MiB record limit. Callers can
   prove that limit, the HTTP pool bounds, the meaning of `Response.ok()`

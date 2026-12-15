@@ -1,3 +1,44 @@
+# HTTP Uploads And CSV Throughput
+
+## Upload Framing
+
+Measure seekable files from the logical cursor and restore it before sending.
+Send a known length in bounded blocks. Keep generators and unseekable files
+chunked. A client setting can require a length or require chunking.
+Test each mode against an in-process listener.
+
+## CSV Scanning
+
+Split unquoted lines on the delimiter. For a quoted line, split on the
+quote first. Split only the spans outside quotes on the delimiter. Join
+pieces separated by a doubled quote with one literal quote. Both scans
+use native string operations.
+
+Retry the whole input with the byte reader if a line has unmatched quotes
+or an invalid field boundary. This preserves multiline fields and physical
+error coordinates. Bare carriage returns and inputs over 64 MiB also use
+the reader. Streaming reads keep bounded chunks.
+
+### Round Trip Measurements
+
+On Linux x86-64, Aura took 46% less time per file with bulk scanning.
+Python's `csv` module remained faster. Each run read, parsed, encoded and
+wrote 10,000 rows totaling 2,134,890 bytes. Every twentieth row contained
+a comma and an escaped quote in one field. Both outputs matched the input
+byte for byte.
+
+| Median per file | Byte reader | Bulk scan |
+| --- | ---: | ---: |
+| Aura | 418.657 ms | 226.588 ms |
+| Python csv in the same run | 54.474 ms | 45.718 ms |
+
+The baseline used `csv.au` from `01d30d73`. Both runs used the same
+debug CLI and runtime, with release benchmark code. Each benchmark
+included its version of the CSV source directly to hold the compiler
+constant. The table shows the median of 15 samples. Machine load varies
+between runs. To measure an installed build, run
+`python3 benchmarks/csv/compare.py --aura path/to/aura`.
+
 ## Data Format Contracts
 
 Expose facts about format calls only where the runtime guarantees them.

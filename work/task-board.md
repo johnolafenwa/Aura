@@ -5090,3 +5090,10 @@ The reference and seeded-bug adapters check the shared corpus. John and Claude r
 ## Spec Mutation Testing
 
 The mutation command reports edits that survive verification. [Work note](2026-12-02-spec-mutation.md)
+
+## HTTP Uploads And CSV Throughput
+
+- Complete. HTTP uploads use known lengths and honor framing overrides.
+- CSV scans quoted and unquoted spans in bulk. The 10,000-row round trip
+  took 46% less time on Linux. See [measurements](../architecture_docs/84-http-csv-checkpoint.md).
+- Local checks passed. See [verification and Windows job findings](2026-12-15-http-csv.md).

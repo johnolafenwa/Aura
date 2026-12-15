@@ -2012,10 +2012,24 @@ pub fn host_http_send(args: Vec<Value>, _program_args: Option<&[String]>) -> Res
         Value::Union(body) => &body.payload,
         body => body,
     };
+    let chunked = flags & 16 != 0;
+    let require_length = flags & 32 != 0;
     let response = match body_value {
-        Value::File(file) => send(RequestBody::Stream(&mut || {
-            file.read_chunk(READ_BLOCK as i64)
-        })),
+        Value::File(file) => {
+            let length = if chunked {
+                Ok(None)
+            } else {
+                upload::remaining_length(file)
+            };
+            length.and_then(|length| match length {
+                Some(size) => send(RequestBody::File(file, size)),
+                None if require_length => Err(upload::unknown_length()),
+                None => send(RequestBody::Stream(&mut || {
+                    file.read_chunk(READ_BLOCK as i64)
+                })),
+            })
+        }
+        Value::Instance(_) if require_length => Err(upload::unknown_length()),
         Value::Instance(instance) => {
             let handle = instance.fields.get("handle");
             let Some(Value::Generator(generator)) = handle.as_deref() else {
@@ -2033,7 +2047,11 @@ pub fn host_http_send(args: Vec<Value>, _program_args: Option<&[String]>) -> Res
             } else {
                 &bytes
             };
-            send(RequestBody::Buffered(body))
+            send(if chunked {
+                RequestBody::Chunked(body)
+            } else {
+                RequestBody::Buffered(body)
+            })
         }
     };
     Ok(io_result(response.map(|body| {

@@ -1,0 +1,15 @@
+from iter import Generator
+import http
+import io
+
+def chunks() -> Generator[list[uint8]]:
+    print("generator polled")
+    yield b"data"
+
+def main():
+    client = http.Client(chunked=false, trust_env=false)
+    match own client.request_stream("POST", "http://127.0.0.1:0/", chunks(), {}):
+        case Result.Err(io.Error.InvalidInput):
+            print("length required")
+        case _:
+            print("unexpected result")
