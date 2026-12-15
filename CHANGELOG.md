@@ -9,6 +9,10 @@ in this file.
 
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
+- Compare two native builds with the MIR interpreter using
+  `python3 scripts/proved-check-diff.py --sample`. The report records
+  changes to standard output, exit status and runtime trap codes.
+
 - `csv.max_record_bytes()` exposes the 64 MiB record limit. Callers can
   prove that limit, the HTTP pool bounds, the meaning of `Response.ok()`
   and the validity of an empty TOML document. The runtime also checks
