@@ -11,6 +11,14 @@ Last updated: 2026-12-13
   [Work note](2026-12-13-verifier-coverage-leftovers.md)
 - Remaining: CI on the PR. Nested comprehensions stay not modeled.
 
+## Archive path validation (in review)
+
+- Zip and tar resolve destinations and link targets during extraction.
+  The defaults and resource limits stay unchanged.
+- The runtime, compiler, documentation, audit and native binary checks passed.
+  See the PR for the platform results.
+  [Work note](2026-12-13-archive-path-validation.md)
+
 ## Watcher Overflow (in review)
 
 - `fs.watch` accepts a queue capacity and reports lost events before

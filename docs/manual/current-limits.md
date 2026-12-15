@@ -415,4 +415,5 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - `zip` supports `Method.Stored` and `Method.Deflate` only. Encrypted archives and other compression codecs return `zip.Error.Unsupported`.
 - `zip` and `tar` writers target filesystem paths and do not modify existing archives in place.
 - `extract_all` defaults to `max_total_bytes = 268435456` (256 MiB), `max_entries = 10000`, `max_entry_bytes = 67108864` (64 MiB), and `allow_symlinks = false`.
+- With links enabled, [archive extraction](/manual/archives) follows up to 40 symlinks per path, all created by the same call inside the target directory.
 - POSIX ownership, setuid or setgid bits, ACLs, extended attributes, and GNU sparse tar files are not implemented.

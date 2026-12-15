@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- Fixed path validation in `zip` and `tar` extraction. With links enabled,
+  the extractor resolves in-folder links created during the same call and
+  checks tar hard link sources against the target directory.
+
 - `fs.watch` accepts a positive `capacity` that defaults to 65,536 events.
   Handle `fs.WatchEventKind.Overflow` in exhaustive matches. Rescan the
   watched directory on overflow. `event.dropped` counts lost queue entries.
