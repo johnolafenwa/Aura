@@ -32207,9 +32207,9 @@ fn contract_clauses_check_as_pure_bool_conditions() {
             "`try`",
         ),
         (
-            "def f(x: int64):\n    requires match x:\n        case 1: true\n        case _: false\n    pass\n",
+            "def f(x: int64):\n    requires match x:\n        case 1: try parse_int64(\"1\") > 0\n        case _: false\n    pass\n",
             "AU2048",
-            "a `match` expression",
+            "`try`",
         ),
         (
             "def f(x: int64):\n    requires x\n    pass\n",
@@ -32687,6 +32687,11 @@ fn generator_functions_check_and_reject_misuse() {
         "{header}def count(n: int64, label: own str) -> Generator[int64]:\n    print(label)\n    for i in range(n):\n        if i > 5:\n            return\n        yield i\n\ndef main():\n    for x in count(3, \"go\"):\n        print(x)\n"
     ))
     .expect("generator functions check");
+    // A generator's `ensures` describes each item, with `result` naming it.
+    crate::check_source(&format!(
+        "{header}def count(n: int64) -> Generator[int64]:\n    requires n >= 0\n    ensures 0 <= result and result < n\n    for i in range(n):\n        yield i\n\ndef main():\n    for x in count(3):\n        print(x)\n"
+    ))
+    .expect("generator ensures check");
     // `yield` alone stays an ordinary name outside generator functions.
     crate::check_source("def f():\n    yield = 3\n    print(yield)\n").expect("yield is a name");
 
@@ -32696,7 +32701,9 @@ fn generator_functions_check_and_reject_misuse() {
         (&format!("{header}def f(xs: mut list[int64]) -> Generator[int64]:\n    yield 1\n"), "AU2049", "cannot be `mut`"),
         (&format!("{header}def f() -> Generator[int64]:\n    yield \"no\"\n"), "AU2002", "the generator yields `int64`, found `str`"),
         (&format!("{header}def f() -> Generator[int64]:\n    yield\n"), "AU2049", "`yield` needs a value"),
-        (&format!("{header}def f() -> Generator[int64]:\n    ensures true\n    yield 1\n"), "AU2049", "cannot have `ensures` clauses"),
+        (&format!("{header}def f(n: int64) -> Generator[int64]:\n    ensures result > old(n)\n    yield 1\n"), "AU2049", "cannot use `old(...)`"),
+        (&format!("{header}def f(result: int64) -> Generator[int64]:\n    ensures result > 0\n    yield 1\n"), "AU2049", "rename the parameter `result`"),
+        (&format!("{header}def f() -> Generator[int64]:\n    ensures result == \"no\"\n    yield 1\n"), "AU2999", "found `int64` and `str`"),
         (&format!("{header}def f(xs: list[int64]) -> Generator[int64]:\n    yield 1\n"), "AU3002", "generator parameter `xs` must be `own`"),
         ("class C:\n    def m(self) -> int64:\n        yield 1\n        return 1\n", "AU2049", "not in a method"),
         ("yield 3\n", "AU2049", "not in top-level statements"),
@@ -34967,4 +34974,62 @@ fn mapped_file_views_are_shared_spans_of_bytes() {
     )
     .expect_err("a mapping supplies only `Span[uint8]`");
     assert_eq!(other.code, "AU2002");
+}
+
+#[test]
+fn local_functions_and_match_expressions_in_contracts_check() {
+    crate::check_source(concat!(
+        "def outer(limit: int64) -> int64:\n",
+        "    requires limit > 0\n",
+        "    def clamp(x: int64) -> int64:\n",
+        "        requires x >= 0\n",
+        "        ensures 0 <= result and result <= limit\n",
+        "        if x > limit:\n",
+        "            return limit\n",
+        "        return x\n",
+        "    return clamp(5)\n",
+        "\n",
+        "def parse(x: int64) -> Result[int64, str]:\n",
+        "    ensures result.is_ok() == (x > 0)\n",
+        "    ensures match result:\n",
+        "        case Result.Ok(v): v == x\n",
+        "        case Result.Err(_): true\n",
+        "    if x > 0:\n",
+        "        return Result.Ok(x)\n",
+        "    return Result.Err(\"no\")\n",
+        "\n",
+        "def main():\n",
+        "    y = match parse(3):\n",
+        "        case Result.Ok(v): v\n",
+        "        case Result.Err(_): 0\n",
+        "    if y > 0:\n",
+        "        print(outer(y))\n",
+    ))
+    .expect("local contracts, match in contracts and a match before an if check");
+
+    for (source, message) in [
+        (
+            "def outer(n: int64) -> int64:\n    def step(x: int64) -> int64:\n        ensures result > old(x)\n        return x + 1\n    return step(n)\n",
+            "cannot use `old(...)`",
+        ),
+        (
+            "def outer(n: int64) -> int64:\n    def step(result: int64) -> int64:\n        ensures result > 0\n        return 1\n    return step(n)\n",
+            "rename the parameter `result`",
+        ),
+        (
+            "def outer(n: int64) -> int64:\n    def step(x: int64) -> int64:\n        example step(1) == 2\n        return x + 1\n    return step(n)\n",
+            "an `example` clause belongs to a module-level function",
+        ),
+        (
+            "def outer(n: int64) -> int64:\n    def step(x: int64) -> int64:\n        decreases x\n        return x + 1\n    return step(n)\n",
+            "cannot have a `decreases` clause",
+        ),
+        (
+            "def outer(n: int64) -> int64:\n    def step(x: int64) -> int64:\n        requires y > 0\n        return x + 1\n    return step(n)\n",
+            "y",
+        ),
+    ] {
+        let diagnostic = crate::check_source(source).expect_err("the local contract is rejected");
+        assert!(diagnostic.message.contains(message), "{source}\n{diagnostic:?}");
+    }
 }

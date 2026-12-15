@@ -29,6 +29,8 @@ pub(crate) use exec::CHECK_FAILURE_SITE;
 mod float;
 #[path = "verify_frame.rs"]
 mod frame;
+#[path = "verify_generators.rs"]
+mod generators;
 #[path = "verify_guard.rs"]
 mod guard;
 #[path = "verify_integers.rs"]
@@ -51,6 +53,8 @@ pub mod smt;
 mod spec;
 #[path = "verify_text.rs"]
 mod text;
+#[path = "verify_totals.rs"]
+mod totals;
 #[path = "verify_workflow.rs"]
 mod workflow;
 pub use workflow::{
@@ -722,6 +726,9 @@ pub(crate) struct VerifyContext<'a> {
     frames: std::cell::OnceCell<frame::Frames<'a>>,
     /// The trait implementation methods that assume their class invariant.
     guards: guard::Guards,
+    /// The contract of each local function that states one, as a
+    /// declaration, by its module and the position of its `def`.
+    local_decls: BTreeMap<(String, usize, usize), Box<FunctionDecl>>,
 }
 
 impl<'a> VerifyContext<'a> {
@@ -1184,7 +1191,40 @@ impl<'a> VerifyContext<'a> {
                 }
             }
         }
+        // Each local function with a contract gets a declaration of its
+        // own: the enclosing one's, with the local function's clauses.
+        let mut local_decls = BTreeMap::new();
+        let mut seen_decls = BTreeSet::new();
+        for decl in decls.values() {
+            let at = std::ptr::from_ref(*decl) as usize;
+            let Some(module_name) = decl_modules_by_ptr.get(&at).copied() else {
+                continue;
+            };
+            if !seen_decls.insert(at) {
+                continue;
+            }
+            let mut found = Vec::new();
+            closures::local_defs(&decl.body, &mut found);
+            for (span, name, contracts) in found {
+                let mut local = (*decl).clone();
+                local.name = name.to_string();
+                local.body = Vec::new();
+                local.contracts = contracts.to_vec();
+                local_decls.insert(
+                    (module_name.to_string(), span.line, span.column),
+                    (module_name, Box::new(local)),
+                );
+            }
+        }
+        for (module_name, local) in local_decls.values() {
+            decl_modules_by_ptr.insert(std::ptr::from_ref(local.as_ref()) as usize, *module_name);
+        }
+        let local_decls = local_decls
+            .into_iter()
+            .map(|(key, (_, local))| (key, local))
+            .collect();
         let mut cx = Self {
+            local_decls,
             functions: module
                 .functions
                 .iter()
@@ -1395,6 +1435,20 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// The module where `decl` was written, when recorded.
+    /// The contract of the local function whose body is MIR function
+    /// `name`, when it states one.
+    pub(crate) fn local_decl(&self, name: &str) -> Option<&FunctionDecl> {
+        let function = self.function(name)?;
+        let (_, position) = spec::base_name(name).rsplit_once("::__lambda_")?;
+        let (line, column) = position.split_once('_')?;
+        let key = (
+            function.module_name.clone(),
+            line.parse().ok()?,
+            column.parse().ok()?,
+        );
+        self.local_decls.get(&key).map(Box::as_ref)
+    }
+
     pub(crate) fn decl_module(&self, decl: &FunctionDecl) -> Option<&'a str> {
         self.decl_modules_by_ptr
             .get(&(std::ptr::from_ref(decl) as usize))
@@ -2026,6 +2080,7 @@ pub fn verify_module(
                     &exec,
                     trace,
                     options.engine,
+                    false,
                 )
                 .map_err(|message| Diagnostic::coded("AU5103", message))?;
                 report.engine_proved += solved.engine_proved;
@@ -2187,9 +2242,13 @@ pub fn verify_module(
         let lint_ms = options.timeout_ms.min(LINT_TIMEOUT_MS);
         let start = || smt::Solver::start(command, lint_ms);
         let mut lint_solver: Option<smt::Solver> = None;
-        let mut ask = |exec: &exec::Exec<'_>| -> std::result::Result<Vec<Status>, Diagnostic> {
+        // `until_open` stops at the first check that is not proved, for a
+        // lint that needs every check proved.
+        let mut ask = |exec: &exec::Exec<'_>,
+                       until_open: bool|
+         -> std::result::Result<Vec<Status>, Diagnostic> {
             let key = cache_key(&version, options, exec);
-            let key = format!("lint-{key}");
+            let key = format!("lint-{key}{}", if until_open { "-open" } else { "" });
             if let Some(statuses) = proof_cache
                 .as_ref()
                 .and_then(|cache| cache.read(&key, exec.obligations.len()))
@@ -2197,8 +2256,17 @@ pub fn verify_module(
                 return Ok(statuses);
             }
             let lane = Lane::new(&mut lint_solver, &start);
-            let solved = solve(lane, None, None, None, exec, trace, options.engine)
-                .map_err(|message| Diagnostic::coded("AU5103", message))?;
+            let solved = solve(
+                lane,
+                None,
+                None,
+                None,
+                exec,
+                trace,
+                options.engine,
+                until_open,
+            )
+            .map_err(|message| Diagnostic::coded("AU5103", message))?;
             if let Some(cache) = &proof_cache {
                 if !solved.statuses.contains(&Status::Unknown) {
                     cache.write(&key, &solved.statuses);
@@ -2223,7 +2291,7 @@ pub fn verify_module(
                 let mut exec = exec::Exec::new(&cx, function);
                 let asked = exec.erased_body_ensures(decl);
                 if !asked.is_empty() {
-                    let statuses = ask(&exec)?;
+                    let statuses = ask(&exec, false)?;
                     report
                         .lints
                         .extend(lints::vacuous_lints(public, &asked, &statuses));
@@ -2247,7 +2315,7 @@ pub fn verify_module(
                 if exec.unsupported.is_some() {
                     continue;
                 }
-                let statuses = ask(&exec)?;
+                let statuses = ask(&exec, true)?;
                 report.lints.extend(lints::unused_requires_lint(
                     public, clause, &exec, &statuses,
                 ));
@@ -2726,20 +2794,27 @@ impl Retry<'_> {
 /// How long a race of solvers waits on one before it looks at the other.
 const RACE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
+/// How many tries with the facts kept apart (see `Exec::second_try`) may
+/// fail before a function stops making them, and the time limit of each.
+const SECOND_TRIES: usize = 3;
+const SECOND_TRY_MS: u64 = 500;
+
 /// The time limit of the first attempt at a check (see [`Retry`]).
 const QUICK_TIMEOUT_MS: u64 = 1_000;
 
 /// The query of the check `obligation`, whose goal is `goal`: a scope with
-/// the facts only this check reads and the goal's negation.
+/// the facts only this check reads, the lazy facts at positions `lazy`,
+/// and the goal's negation.
 fn check_query(
     exec: &exec::Exec<'_>,
     described: &BTreeMap<&str, BTreeSet<usize>>,
     obligation: &exec::Obligation,
     goal: &str,
+    lazy: &[usize],
 ) -> String {
     format!(
         "(push 1)\n{}{}(assert {})\n",
-        exec.lazy_asserts(obligation),
+        exec.lazy_asserts(lazy),
         exec.descriptions(described, obligation, goal),
         exec::and(&obligation.pc, &exec::not(goal))
     )
@@ -2803,7 +2878,16 @@ fn cross_check(
             lane.send(&shared_facts(exec, asserted, obligation.facts))?;
             asserted = obligation.facts;
         }
-        let answer = lane.ask(&check_query(exec, &described, obligation, goal), None)?;
+        let answer = lane.ask(
+            &check_query(
+                exec,
+                &described,
+                obligation,
+                goal,
+                &exec.lazy_reached(obligation),
+            ),
+            None,
+        )?;
         if trace {
             eprintln!(
                 "; {} at {}:{} by the second solver => {answer:?}",
@@ -2862,6 +2946,7 @@ struct Solved {
     engine_proved: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve(
     mut solver: Lane<'_>,
     mut rough: Option<Lane<'_>>,
@@ -2870,6 +2955,7 @@ fn solve(
     exec: &exec::Exec<'_>,
     trace: bool,
     engine_mode: EngineMode,
+    until_open: bool,
 ) -> std::result::Result<Solved, String> {
     // The built-in engine reads the same declarations and facts, and
     // answers each check first.
@@ -2925,7 +3011,22 @@ fn solve(
     // What says what a made-up result is goes only to the checks that read
     // the result.
     let described = exec.described_by();
+    let mut open = false;
+    let mut second_tries = SECOND_TRIES;
     for (number, obligation) in exec.obligations.iter().enumerate() {
+        // Once a check is not proved, a caller that needs all of them
+        // proved learns nothing from the rest.
+        if until_open {
+            open = open
+                || number.checked_sub(1).is_some_and(|last| {
+                    exec.obligations[last].kind != ObligationKind::Satisfiable
+                        && statuses[last] != Status::Proved
+                });
+            if open {
+                statuses.push(Status::Unknown);
+                continue;
+            }
+        }
         // Facts are asserted in the order the walk assumed them, so each
         // check sees only what holds before it.
         if obligation.facts > asserted {
@@ -2987,7 +3088,15 @@ fn solve(
             }
             exec::Goal::Holds(goal) => goal,
         };
-        let query = check_query(exec, &described, obligation, goal);
+        // The lazy facts the check reaches, without those kept for a
+        // second try.
+        let reached = exec.lazy_reached(obligation);
+        let first: Vec<usize> = reached
+            .iter()
+            .copied()
+            .filter(|index| !exec.second_try.contains(index))
+            .collect();
+        let query = check_query(exec, &described, obligation, goal, &first);
         if trace {
             eprintln!(
                 "; {} at {}:{}\n{query}",
@@ -3007,6 +3116,25 @@ fn solve(
                 statuses.push(Status::Proved);
                 continue;
             }
+        }
+        // A check that reaches facts kept apart (see `Exec::second_try`)
+        // is first asked with them, briefly: they may prove it. Otherwise
+        // it is asked without them, where a counterexample is easier to
+        // find. A function whose tries keep failing stops making them.
+        if let (Some(retry), true) = (retry, reached.len() > first.len() && second_tries > 0) {
+            let with = format!(
+                "{}{}",
+                smt::limit_options(smt::SolverKind::Z3, retry.quick_ms.min(SECOND_TRY_MS)),
+                check_query(exec, &described, obligation, goal, &reached)
+            );
+            if solver.ask(&with, None)? == Status::Proved {
+                if trace {
+                    eprintln!("; => Proved with the facts kept apart");
+                }
+                statuses.push(Status::Proved);
+                continue;
+            }
+            second_tries -= 1;
         }
         // A check the weaker problem proves is proved.
         if let Some(rough) = rough.as_mut() {
@@ -3199,6 +3327,10 @@ mod tests_constructs;
 #[cfg(test)]
 #[path = "verify_library_tests.rs"]
 mod tests_library;
+
+#[cfg(test)]
+#[path = "verify_leftovers_tests.rs"]
+mod tests_leftovers;
 
 /// The builtin enum a checked list read returns: `Found(element)` or
 /// `Missing`.

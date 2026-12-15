@@ -25,6 +25,7 @@ mod display;
 pub(crate) mod fixed_arrays;
 mod generators;
 pub(crate) use display::{is_prelude_display, DISPLAY_METHOD, DISPLAY_TRAIT};
+pub(crate) use generators::is_generator_wrapper;
 mod iterator_loops;
 mod prelude;
 mod property_reads;
