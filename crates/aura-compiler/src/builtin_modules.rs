@@ -16,6 +16,9 @@ mod build;
 #[path = "builtin_modules_zstd.rs"]
 mod zstd;
 
+#[path = "builtin_modules_crypto.rs"]
+mod crypto;
+
 #[path = "builtin_modules_data_formats.rs"]
 pub(crate) mod data_formats;
 #[path = "builtin_modules_http_extras.rs"]
@@ -4596,6 +4599,7 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "math" => Some(math_namespace()),
         "mem" => Some(mem_namespace()),
         "bytes" => Some(bytes_namespace()),
+        "crypto" => Some(crypto::namespace()),
         "csv" => Some(function_only_namespace("csv", Vec::new())),
         "gzip" => Some(gzip_namespace()),
         "image" => Some(image_namespace()),
@@ -4630,6 +4634,7 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "math",
     "mem",
     "bytes",
+    "crypto",
     "gzip",
     "image",
     "regex",
@@ -4789,6 +4794,7 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "math"
             | "mem"
             | "bytes"
+            | "crypto"
             | "csv"
             | "gzip"
             | "image"
@@ -4843,6 +4849,7 @@ pub(crate) fn builtin_registry_for_imports(
         "math",
         "mem",
         "bytes",
+        "crypto",
         "csv",
         "gzip",
         "image",

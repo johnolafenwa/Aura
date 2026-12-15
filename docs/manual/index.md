@@ -115,6 +115,8 @@ maintained surface by area and states how it may change.
 - [Bytes, Text Codecs, And SHA-256](/manual/bytes): `list[uint8]`, strict
   UTF-8 conversion, canonical hex and base64, typed data errors, raw
   SHA-256, and HMAC-SHA256.
+- [Crypto Module](/manual/crypto) covers hashes, message authentication,
+  authenticated encryption, Ed25519 signatures and key derivation.
 - [Gzip Module](/manual/gzip): gzip compression and bounded decompression of
   byte lists, with typed errors.
 - [Zstandard Module](/manual/zstd) covers byte lists, file streams and

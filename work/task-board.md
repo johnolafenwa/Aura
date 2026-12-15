@@ -11,6 +11,12 @@ Last updated: 2026-12-13
   [Work note](2026-12-13-verifier-coverage-leftovers.md)
 - Remaining: CI on the PR. Nested comprehensions stay not modeled.
 
+## Crypto module
+
+- Added byte-list cryptography, host contracts, published vectors and a
+  runnable example. [Work note](2026-12-13-crypto.md)
+- The dependency audit and published vectors passed. Hosted CI is pending.
+
 ## Archive path validation (in review)
 
 - Zip and tar resolve destinations and link targets during extraction.

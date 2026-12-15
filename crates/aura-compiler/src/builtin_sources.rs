@@ -47,6 +47,7 @@ pub(crate) fn module_source(name: &str) -> Option<&'static str> {
         "tensor" => Some(TENSOR_SOURCE),
         "sync" => Some(SYNC_SOURCE),
         "control" => Some(CONTROL_SOURCE),
+        "crypto" => Some(include_str!("../std/crypto.au")),
         "image" => Some(IMAGE_SOURCE),
         "numbers" => Some(NUMBERS_SOURCE),
         "tz" => Some(TZ_SOURCE),
@@ -136,6 +137,7 @@ pub(crate) fn source_module_names() -> Vec<&'static str> {
         .copied()
         .chain(["zstd"])
         .filter(|name| module_source(name).is_some())
+        .chain(["crypto"])
         .collect()
 }
 

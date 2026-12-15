@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- Added [crypto](docs/manual/crypto.md) for SHA-2, SHA-3, BLAKE3, HMAC,
+  secure random bytes, authenticated encryption, Ed25519, HKDF-SHA256,
+  Argon2id and PBKDF2-SHA256.
+
 - Fixed path validation in `zip` and `tar` extraction. With links enabled,
   the extractor resolves in-folder links created during the same call and
   checks tar hard link sources against the target directory.

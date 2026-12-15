@@ -31,6 +31,7 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../std/contracts/collections.au"),
     ),
     ("numbers", include_str!("../std/contracts/numbers.au")),
+    ("crypto", include_str!("../std/contracts/crypto.au")),
     ("random", include_str!("../std/contracts/random.au")),
     ("zstd", include_str!("../std/contracts/zstd.au")),
     ("fs", include_str!("../std/contracts/fs.au")),

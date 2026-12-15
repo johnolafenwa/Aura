@@ -36,6 +36,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "unbounded_depth"] }
 sha2 = "0.10"
 subtle = "2"
+aura-crypto = { path = "../aura-crypto" }
 time = "0.3"
 toml = "0.8"
 toml_edit = { version = "0.22", optional = true }
@@ -71,6 +72,7 @@ data-formats-preview = ["dep:quick-xml", "dep:saphyr-parser", "dep:toml_edit"]
 cc = "1"
 
 [dev-dependencies]
+aura-crypto = { path = "../aura-crypto", features = ["interpreter-lto"] }
 aura-format-codecs = { path = "../aura-format-codecs", features = ["interpreter-lto"] }
 quick-xml = "0.42.0"
 rcgen = "0.13"

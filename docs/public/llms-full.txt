@@ -1820,6 +1820,8 @@ maintained surface by area and states how it may change.
 - [Bytes, Text Codecs, And SHA-256](/manual/bytes): `list[uint8]`, strict
   UTF-8 conversion, canonical hex and base64, typed data errors, raw
   SHA-256, and HMAC-SHA256.
+- [Crypto Module](/manual/crypto) covers hashes, message authentication,
+  authenticated encryption, Ed25519 signatures and key derivation.
 - [Gzip Module](/manual/gzip): gzip compression and bounded decompression of
   byte lists, with typed errors.
 - [Zstandard Module](/manual/zstd) covers byte lists, file streams and
@@ -2199,6 +2201,19 @@ Every input above uses shared access and stays usable after the call. An
 `encoding` argument is reserved but not implemented. Expanded output that
 cannot be represented or allocated traps with `AU4005`. Malformed data returns
 `bytes.Error`.
+
+## Crypto
+
+[Crypto Module](/manual/crypto) lists the byte lengths and errors.
+
+| API | Behavior |
+| --- | --- |
+| `crypto.secure_bytes(n)` | Returns `n` operating system random bytes. |
+| `crypto.sha224`, `sha256`, `sha384`, `sha512`, `sha3_256`, `sha3_512`, `blake3` | Hash a byte list. Prefix a SHA function with `hmac_` to authenticate with a key. |
+| `crypto.constant_time_eq(left, right)` | Compares two byte lists. |
+| `crypto.aes256_gcm_encrypt`, `aes256_gcm_decrypt`, `chacha20_poly1305_encrypt`, `chacha20_poly1305_decrypt` | Authenticate data with a key, nonce and associated data. |
+| `crypto.ed25519_generate`, `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` | Generate a seed, derive a public key, sign and verify. |
+| `crypto.hkdf_sha256`, `argon2id`, `pbkdf2_sha256` | Derive keys or hash passwords. |
 
 ## SIMD
 
@@ -3726,14 +3741,16 @@ Whether an allocation within the ceiling succeeds depends on the host. SHA-256
 output is always 32 bytes. Codec output, errors, and offsets do not depend on
 the host.
 
-Aura 0.18 does not provide:
+For password hashing, more digest algorithms and authenticated encryption,
+see [Crypto Module](/manual/crypto).
+
+The bytes module does not provide the following features.
 
 - text encodings other than those listed under [Text Encodings](#text-encodings)
 - decoding that replaces or skips invalid input
 - raw, triple-quoted, or formatted byte strings
 - URL-safe or unpadded base64
 - streaming codecs or incremental hashing
-- password hashing, or a hash other than SHA-256
 - a separate mutable byte buffer type
 - implicit text conversion
 
@@ -9532,6 +9549,120 @@ behavior.
 - `architecture_docs/decisions/0018-fixed-resource-read-limits.md`: the fixed
   HTTP cap summarized here. Accepted.
 
+## Source: docs/manual/crypto.md
+
+# Crypto Module
+
+Use `crypto` to authenticate messages, sign data, derive keys and hash
+passwords. Inputs and outputs are raw byte lists, `list[uint8]`. Use
+[bytes](/manual/bytes) for hexadecimal, base64 and text conversion.
+
+**Never repeat a nonce with the same key.** This example uses a fresh key
+for one message. For a long-lived key, allocate a unique nonce for each
+message, even across restarts and concurrent senders.
+
+<<< ../../examples/crypto/message.au{aura}
+
+## Authenticated Encryption
+
+Pass the key, nonce, data and associated data in that order. Both ciphers
+require a 32-byte key and a 12-byte nonce. Associated data is authenticated
+and stays public. Pass `b""` if you have none.
+
+| Function | Data in | Successful result |
+| --- | --- | --- |
+| `aes256_gcm_encrypt(key, nonce, data, aad)` | Plaintext | AES-256-GCM ciphertext with a 16-byte tag appended |
+| `aes256_gcm_decrypt(key, nonce, data, aad)` | Ciphertext with tag | Plaintext |
+| `chacha20_poly1305_encrypt(key, nonce, data, aad)` | Plaintext | ChaCha20-Poly1305 ciphertext with a 16-byte tag appended |
+| `chacha20_poly1305_decrypt(key, nonce, data, aad)` | Ciphertext with tag | Plaintext |
+
+All four return `Result[list[uint8], crypto.Error]`. Send the nonce
+alongside the ciphertext. The recipient must supply the same associated
+data. Decryption checks the tag before returning any plaintext.
+
+## Ed25519 Signatures
+
+Keep the signing seed secret and distribute only the public key. Verify
+against a public key you trust.
+
+| Function | Result |
+| --- | --- |
+| `ed25519_generate()` | A fresh 32-byte secret seed |
+| `ed25519_public_key(seed)` | A 32-byte public key in `Result[list[uint8], crypto.Error]` |
+| `ed25519_sign(seed, message)` | A detached 64-byte signature in `Result[list[uint8], crypto.Error]` |
+| `ed25519_verify(key, message, signature)` | `Result[bool, crypto.Error]` with the verification outcome |
+
+A signature of the right length that fails verification gives `Ok(false)`.
+
+## Errors
+
+| `crypto.Error` | Cause and action |
+| --- | --- |
+| `KeyLength` | Supply a 32-byte cipher key, seed or public key. |
+| `NonceLength` | Supply a 12-byte nonce. |
+| `SignatureLength` | Supply the complete 64-byte signature. |
+| `Authentication` | The tag is absent or invalid. Reject the message. |
+
+## Digests And Authentication Codes
+
+Hash a message with `crypto.sha3_256(message)`. To authenticate a message
+with a shared secret, use a keyed hash message authentication code such as
+`crypto.hmac_sha3_256(key, message)`. Compare authentication codes with
+`crypto.constant_time_eq(left, right)`. Its running time may reveal lengths.
+
+| Digest function | HMAC function | Bytes |
+| --- | --- | ---: |
+| `sha224` | `hmac_sha224` | 28 |
+| `sha256` | `hmac_sha256` | 32 |
+| `sha384` | `hmac_sha384` | 48 |
+| `sha512` | `hmac_sha512` | 64 |
+| `sha3_256` | `hmac_sha3_256` | 32 |
+| `sha3_512` | `hmac_sha3_512` | 64 |
+| `blake3` | None | 32 |
+
+## Random Bytes And Key Derivation
+
+`crypto.secure_bytes(n)` reads exactly `n` bytes from the operating system.
+The count is an `int64` from 0 through 2147483647. A resource or entropy
+failure traps with `AU4005`. Check the requested size and operating system
+random source before retrying.
+
+Use `crypto.hkdf_sha256(input, salt, info, length)` to derive a key from
+high-entropy input. Use a distinct `info` string of bytes for each purpose.
+The requested `length` is an `int64` from 1 through 8160.
+
+## Passwords
+
+Use Argon2id with a fresh random salt for each password. Keep the salt,
+algorithm, parameters and derived bytes together. To verify a password,
+derive the bytes again and compare them with `crypto.constant_time_eq`.
+
+```aura
+import crypto
+
+def store(password: list[uint8]) -> (list[uint8], list[uint8]):
+    salt = crypto.secure_bytes(16)
+    derived = crypto.argon2id(password, salt)
+    return (salt, derived)
+```
+
+Both functions require at least 16 salt bytes and return 32 raw bytes.
+
+| Function | Parameters |
+| --- | --- |
+| `argon2id(password, salt)` | Version 19, 19 MiB of memory, two passes and one lane |
+| `pbkdf2_sha256(password, salt, iterations=600000)` | PBKDF2-HMAC-SHA256 for interoperability. The `int64` iteration count ranges from 1 through 10000000. Use the default or higher for new records. |
+
+A count, length or salt outside these ranges violates a library contract.
+Validate external parameters before the call to avoid an `AU4009` trap.
+
+## Limits
+
+The module offers no RSA, X.509, TLS configuration, secure key storage or
+guaranteed memory erasure. Each function takes a complete message.
+
+Design record: [ADR-0198](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0198-crypto.md).
+
 ## Source: docs/manual/csv.md
 
 # CSV Module
@@ -9671,6 +9802,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - F-strings use static format specifications. Dynamic width, nested fields, conversion flags, locale formatting, and the `g`, `G`, `n`, `c`, `#`, `0`, and `=` forms are not implemented.
 - `str` has scalar-count `len()`, UTF-8 `byte_len()`, and owned Unicode-scalar slicing. `text[index]` and `char_at(index)` read one character by scalar position, in constant time for ASCII text and by a scan otherwise. A `str` cannot be changed through an index. `chars()` lists its scalars as one-character strings, and `ord()` and `chr()` convert between a one-character string and its scalar value.
 - One concatenated, formatted, or repeated `str` result is limited to 64 MiB. Aura checks each append before it happens and reports `AU4005` without committing an oversized partial result.
+- The hash limits below apply to the `bytes` module. [Crypto](/manual/crypto) also provides SHA-224, SHA-384, SHA-512, SHA3-256, SHA3-512, BLAKE3, HMAC, authenticated encryption, Ed25519 and password hashing.
 - `list[uint8]` is the bytes type, and a byte string `b"..."` is a literal of it. Text conversion is explicit: UTF-8 through `to_bytes` and `from_bytes`, and UTF-16, UTF-32, Latin-1, ASCII, and Windows-1252 through `bytes.encode` and `bytes.decode`. Other text encodings, lossy decoding with a replacement character, triple-quoted and raw byte strings, URL-safe or unpadded base64, streaming codecs, incremental hashes, and hashes other than SHA-256 and HMAC-SHA256 are not implemented.
 
 ### Tuples
@@ -22101,6 +22233,12 @@ shape checks of `Array` and `tensor` members count the same way.
 | `zstd` | `Reader.read_chunk` | `requires 1 <= max_bytes and max_bytes <= 67108864` |
 | `zstd`, `tar` | `zstd.open`, `tar.open_zst`, `tar.open_zst_bytes` | `requires max_bytes >= 0` |
 | `tar` | `create_zst` | `requires 1 <= level and level <= 19` |
+| `crypto` | SHA-2, SHA-3 and their HMACs | `result.len()` is the digest size in bytes, 28, 32, 48 or 64 |
+| `crypto` | `blake3`, `ed25519_generate` | `ensures result.len() == 32` |
+| `crypto` | `secure_bytes(n)` | `requires 0 <= n and n <= 2147483647`, `ensures result.len() == n` |
+| `crypto` | `hkdf_sha256` | `requires 1 <= length and length <= 8160`, `ensures result.len() == length` |
+| `crypto` | `argon2id`, `pbkdf2_sha256` | `requires salt.len() >= 16`, `ensures result.len() == 32`. PBKDF2 also requires 1 through 10000000 iterations. |
+| `crypto` | Internal cipher and signature calls | 32-byte keys, 12-byte cipher nonces, 16-byte tags and 64-byte Ed25519 signatures. Public wrappers return [typed size errors](/manual/crypto#errors). |
 | `numbers` | `BigInt.sign`, `Decimal.sign` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.compare`, `Decimal.compare` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.bit_length` | `ensures result >= 0` |
