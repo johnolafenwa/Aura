@@ -7,6 +7,8 @@ in this file.
 
 ## Unreleased
 
+- CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
+  for offline verification on Linux, macOS and Windows.
 - `csv.max_record_bytes()` exposes the 64 MiB record limit. Callers can
   prove that limit, the HTTP pool bounds, the meaning of `Response.ok()`
   and the validity of an empty TOML document. The runtime also checks

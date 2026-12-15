@@ -22,6 +22,21 @@ the solver in a `solver` folder next to the `aura` executable first, then on
 `aura build`, `aura run` and `aura test` also verify the program before
 they build or run it. See [Verification in Every Build](#verification-in-every-build).
 
+## Bundled Solver
+
+CLI release archives include Z3 5.3.3. Keep the `solver` directory next
+to `aura` when moving an installation. From the unpacked archive root,
+check the version and run a proof with the bundled solver.
+
+```bash
+bin/solver/z3 --version
+bin/aura verify --engine off bank.au
+```
+
+On Windows the solver is `bin\solver\z3.exe`. The license is in
+`solver/THIRD-PARTY-NOTICES.txt`. Use `--solver` or `AURA_SMT_SOLVER` to
+choose another solver. A program you build needs no solver to run.
+
 ## What It Proves
 
 `aura verify` proves each of these checks on every path through each

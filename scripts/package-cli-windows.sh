@@ -50,5 +50,6 @@ cargo_home="$(cygpath -u "$cargo_home")"
   done
 
 cp README.md LICENSE "$archive_root/"
+bash scripts/package-z3.sh "$archive_root/bin/solver"
 cp crates/aura/README.md "$archive_root/AURA_CLI_README.md"
 (cd release && "$python" -m zipfile -c "../$archive_name.zip" "$archive_name")

@@ -198,6 +198,10 @@ if [[ ! "$expected_commit" =~ ^[0-9a-fA-F]{12}$ ]]; then
 fi
 expected_version="aura $release_version ($expected_commit)"
 
+run_and_show "$output_root/solver.stdout" "$output_root/solver.stderr" 60 \
+  env CARGO="$missing_cargo" AURA_CACHE_DIR="$work_root/solver-cache" \
+    bash "$repo_root/scripts/smoke-z3.sh" "$packaged"
+
 run_and_show "$version_stdout" "$version_stderr" 15 \
   env CARGO="$missing_cargo" "$packaged" --version
 if ! grep -Fxq "$expected_version" "$version_stdout"; then
