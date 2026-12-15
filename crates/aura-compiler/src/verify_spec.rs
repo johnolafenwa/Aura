@@ -21,7 +21,7 @@ use super::recovery::tensor_parts;
 use super::ObligationKind;
 use crate::ast::{
     BinaryOp, BindingTarget, CompareOp, ComprehensionOutput, ContractClause, ContractKind, Expr,
-    ExprKind, FunctionDecl, Stmt, UnaryOp,
+    ExprKind, FunctionDecl, LiteralPatternKind, MatchExprArm, Pattern, Stmt, UnaryOp,
 };
 use crate::diag::Span;
 use crate::sema::Type;
@@ -336,8 +336,12 @@ impl Exec<'_> {
         let mut pre_env: Env = pre.iter().cloned().collect();
         bind_span_views(&mut pre_env);
         let checks_invariant = is_invariant_check(callee);
+        // A generator's `ensures` describes its items, which a caller
+        // assumes as `next` hands each one out.
+        let generator = crate::sema::is_generator_wrapper(decl);
         for clause in &decl.contracts {
             match clause.kind {
+                ContractKind::Ensures if generator => {}
                 ContractKind::Ensures => {
                     let mut env: Env = post.iter().cloned().collect();
                     bind_span_views(&mut env);
@@ -762,7 +766,7 @@ impl Exec<'_> {
         self.oblige(kind, span, message, &state.pc, goal);
     }
 
-    fn clause_assumption_in(
+    pub(super) fn clause_assumption_in(
         &mut self,
         clause: &ContractClause,
         env: &Env,
@@ -942,6 +946,9 @@ impl Exec<'_> {
                     _ => Err("a conditional of this type is not modeled yet".into()),
                 }
             }
+            ExprKind::Match {
+                scrutinee, arms, ..
+            } => self.spec_match(scrutinee, arms, env, wd, depth),
             ExprKind::Index { object, index } => {
                 let object = self.spec(object, env, wd, depth)?;
                 match object {
@@ -974,6 +981,8 @@ impl Exec<'_> {
                     Val::Map {
                         keys,
                         values,
+                        rows,
+                        key: key_type,
                         value,
                         ..
                     } => {
@@ -983,7 +992,18 @@ impl Exec<'_> {
                         };
                         wd.push(format!("(select {keys} {key})"));
                         let Some(values) = values else {
-                            return Err("values of this type are not modeled yet".into());
+                            let Some(rows) = rows else {
+                                return Err("values of this type are not modeled yet".into());
+                            };
+                            let sort = super::exec::key_sort(&key_type)
+                                .ok_or("a dict key is not a modeled value")?;
+                            let at = self.key_index(sort, &key);
+                            let read = self.store_select(&rows, &value, &at);
+                            return Ok(if key.contains("!q") {
+                                read
+                            } else {
+                                self.name_scalars(read, "value")
+                            });
                         };
                         let read = scalar_val(format!("(select {values} {key})"), &value);
                         // Under a quantifier the key names a bound
@@ -1078,6 +1098,16 @@ impl Exec<'_> {
                     ) = (&receiver, field.as_str(), args.as_slice())
                     {
                         return Ok(Val::Int(len.clone(), IntTy::INT64));
+                    }
+                    // `is_ok()` and `is_err()` of a `Result` test its
+                    // variant.
+                    if let (Val::Enum(name, tag, _), "is_ok" | "is_err", []) =
+                        (&receiver, field.as_str(), args.as_slice())
+                    {
+                        let variant = if field == "is_ok" { "Ok" } else { "Err" };
+                        if let Some(index) = self.cx.variant_index(name, variant) {
+                            return Ok(Val::Bool(format!("(= {tag} {index})")));
+                        }
                     }
                     if let (Val::List { .. }, "contains", [arg]) =
                         (&receiver, field.as_str(), args.as_slice())
@@ -1189,6 +1219,129 @@ impl Exec<'_> {
             return None;
         }
         self.cx.resolve_module_path(&self.spec_module, &dotted)
+    }
+
+    /// A `match` expression in a contract: each arm is taken where its
+    /// pattern and guard hold and no earlier arm's do, so the value is a
+    /// chain of `ite` terms. A pattern binds the payloads it names.
+    fn spec_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchExprArm],
+        env: &Env,
+        wd: &mut Vec<String>,
+        depth: usize,
+    ) -> Result<Val, String> {
+        let value = self.spec(scrutinee, env, wd, depth)?;
+        let mut taken = Vec::new();
+        let mut earlier: Vec<String> = Vec::new();
+        for arm in arms {
+            let mut bound = env.clone();
+            let mut test = self.pattern_test(&arm.pattern, &value, &mut bound)?;
+            let mut arm_wd = Vec::new();
+            if let Some(guard) = &arm.guard {
+                let Val::Bool(guard) = self.spec(guard, &bound, &mut arm_wd, depth)? else {
+                    return Err("a `match` guard is not a modeled `bool`".into());
+                };
+                test = super::exec::and(&test, &guard);
+            }
+            let result = self.spec(&arm.value, &bound, &mut arm_wd, depth)?;
+            let reached = conjoin(
+                &earlier
+                    .iter()
+                    .map(|test| not(test))
+                    .chain(std::iter::once(test.clone()))
+                    .collect::<Vec<_>>(),
+            );
+            if !arm_wd.is_empty() {
+                wd.push(format!("(=> {reached} {})", conjoin(&arm_wd)));
+            }
+            earlier.push(test.clone());
+            taken.push((test, result, &arm.value));
+        }
+        // The arms cover every value, as the checker requires, so the last
+        // one is taken where no other is.
+        let Some((_, last, _)) = taken.pop() else {
+            return Err("a `match` without arms is not modeled".into());
+        };
+        let mut value = last;
+        while let Some((test, result, expr)) = taken.pop() {
+            value = ite_val(&test, result, value, expr)?;
+        }
+        Ok(value)
+    }
+
+    /// The condition under which `pattern` matches `value`, with the names
+    /// it binds added to `bound`.
+    fn pattern_test(
+        &mut self,
+        pattern: &Pattern,
+        value: &Val,
+        bound: &mut Env,
+    ) -> Result<String, String> {
+        match (pattern, value) {
+            (Pattern::Wildcard(_), _) => Ok("true".into()),
+            (Pattern::Binding(binding), _) => {
+                bound.insert(binding.name.clone(), value.clone());
+                Ok("true".into())
+            }
+            (Pattern::Variant(variant), Val::Enum(name, tag, payloads)) => {
+                let index = self
+                    .cx
+                    .variant_index(name, &variant.variant_name)
+                    .ok_or("this variant is not modeled in contracts yet")?;
+                let items = payloads
+                    .get(index)
+                    .ok_or("this variant is not modeled in contracts yet")?;
+                if items.len() != variant.subpatterns.len() {
+                    return Err("this variant pattern is not modeled in contracts yet".into());
+                }
+                let mut parts = vec![format!("(= {tag} {index})")];
+                for (sub, item) in variant.subpatterns.iter().zip(items) {
+                    parts.push(self.pattern_test(sub, item, bound)?);
+                }
+                Ok(conjoin(&parts))
+            }
+            (Pattern::Tuple(tuple), Val::Tuple(items)) if tuple.elements.len() == items.len() => {
+                let mut parts = Vec::new();
+                for (sub, item) in tuple.elements.iter().zip(items) {
+                    parts.push(self.pattern_test(sub, item, bound)?);
+                }
+                Ok(conjoin(&parts))
+            }
+            (Pattern::Literal(literal), _) => {
+                let expected = match (&literal.kind, value) {
+                    (LiteralPatternKind::Int(number), Val::Int(..)) => lit(number
+                        .to_string()
+                        .parse::<i128>()
+                        .map_err(|_| "this literal is not modeled in contracts yet")?),
+                    (LiteralPatternKind::Bool(flag), Val::Bool(_)) => flag.to_string(),
+                    (LiteralPatternKind::String(text), Val::Str(_)) => {
+                        smt_string(text).ok_or("this literal is not modeled in contracts yet")?
+                    }
+                    _ => return Err("this literal pattern is not modeled in contracts yet".into()),
+                };
+                let (Val::Int(term, _) | Val::Bool(term) | Val::Str(term)) = value else {
+                    return Err("this literal pattern is not modeled in contracts yet".into());
+                };
+                Ok(format!("(= {term} {expected})"))
+            }
+            (Pattern::Or(or), _) => {
+                let mut parts = Vec::new();
+                for alternative in &or.alternatives {
+                    let mut inner = bound.clone();
+                    parts.push(self.pattern_test(alternative, value, &mut inner)?);
+                    if inner.len() != bound.len() {
+                        return Err(
+                            "an alternative that binds a name is not modeled in contracts yet"
+                                .into(),
+                        );
+                    }
+                }
+                Ok(format!("(or {})", parts.join(" ")))
+            }
+            _ => Err("this pattern is not modeled in contracts yet".into()),
+        }
     }
 
     /// Whether `item` is in `collection`: a key of a `dict`, an element of
@@ -2043,5 +2196,30 @@ fn dotted_expr_path(expr: &Expr) -> Option<String> {
         }
         ExprKind::Group(inner) => dotted_expr_path(inner),
         _ => None,
+    }
+}
+
+/// `(ite condition then otherwise)` of two values of one scalar type.
+/// `then_expr` is the expression `then` came from, for an integer type.
+fn ite_val(condition: &str, then: Val, otherwise: Val, then_expr: &Expr) -> Result<Val, String> {
+    match (then, otherwise) {
+        (Val::Int(a, aty), Val::Int(b, bty)) => {
+            let ty = select_int_ty(then_expr, aty, bty);
+            Ok(Val::Int(format!("(ite {condition} {a} {b})"), ty))
+        }
+        (Val::Bool(a), Val::Bool(b)) => Ok(Val::Bool(format!("(ite {condition} {a} {b})"))),
+        (Val::Str(a), Val::Str(b)) => Ok(Val::Str(format!("(ite {condition} {a} {b})"))),
+        (Val::Float(a, aty), Val::Float(b, bty)) => {
+            let float = wider_of(aty, bty);
+            Ok(Val::Float(
+                format!(
+                    "(ite {condition} {} {})",
+                    float.convert(&a, aty),
+                    float.convert(&b, bty)
+                ),
+                float,
+            ))
+        }
+        _ => Err("a `match` of this type is not modeled in contracts yet".into()),
     }
 }

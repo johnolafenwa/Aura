@@ -192,11 +192,11 @@ pub(super) fn default_argument_references_param(
                 crate::ast::ClosureBody::Expression(value) => {
                     default_argument_references_param(value, &visible)
                 }
-                crate::ast::ClosureBody::Function { name, statements } => {
-                    visible.into_iter().find(|candidate| {
-                        candidate != name && super::block_references_name(statements, candidate)
-                    })
-                }
+                crate::ast::ClosureBody::Function {
+                    name, statements, ..
+                } => visible.into_iter().find(|candidate| {
+                    candidate != name && super::block_references_name(statements, candidate)
+                }),
             }
         }
     }
@@ -1068,9 +1068,25 @@ impl<'a> FunctionChecker<'a> {
             crate::ast::ClosureBody::Expression(value) => {
                 self.collect_lambda_capture_uses(locals, value, bound, seen, captures)
             }
-            crate::ast::ClosureBody::Function { name, statements } => {
+            crate::ast::ClosureBody::Function {
+                name,
+                statements,
+                contracts,
+            } => {
                 let mut bound = bound.clone();
                 bound.insert(name.clone());
+                // A contract reads captured values too.
+                let mut clause_bound = bound.clone();
+                clause_bound.insert(super::contracts::RESULT_NAME.to_string());
+                for clause in contracts {
+                    self.collect_lambda_capture_uses(
+                        locals,
+                        &clause.condition,
+                        &clause_bound,
+                        seen,
+                        captures,
+                    );
+                }
                 self.collect_block_capture_uses(locals, statements, bound, seen, captures);
             }
         }
@@ -1980,7 +1996,11 @@ impl<'a> FunctionChecker<'a> {
                 self.consume_value_expr(value, &mut lambda_locals)?;
                 result
             }
-            crate::ast::ClosureBody::Function { name, statements } => {
+            crate::ast::ClosureBody::Function {
+                name,
+                statements,
+                contracts,
+            } => {
                 let Some(result) = expected_return else {
                     return Err(Diagnostic::coded_at(
                         "AU2002",
@@ -2003,6 +2023,7 @@ impl<'a> FunctionChecker<'a> {
                     };
                     lambda_locals.insert(name.clone(), LocalBinding::local_function(self_type));
                 }
+                self.check_local_contracts(params, contracts, &lambda_locals, result)?;
                 let mut body_checker = self.with_module_name(self.module_name);
                 let returns = std::rc::Rc::new(std::cell::RefCell::new(BTreeSet::new()));
                 body_checker.local_return_moves = Some(std::rc::Rc::clone(&returns));
@@ -2045,7 +2066,10 @@ impl<'a> FunctionChecker<'a> {
         } else {
             ClosureCallKind::Repeatable
         };
-        if let crate::ast::ClosureBody::Function { name, statements } = body {
+        if let crate::ast::ClosureBody::Function {
+            name, statements, ..
+        } = body
+        {
             if call_kind != ClosureCallKind::Repeatable
                 && !params.iter().any(|param| param.name == *name)
                 && super::block_references_name(statements, name)

@@ -610,8 +610,8 @@ from tensor import Device, Tensor
 
 def other(a: Tensor[float32]) -> None:
     requires len(a.shape()) == 2
-    p = a.permute([1, 0])
-    assert len(p.shape()) == 2
+    p = a.argmax(0)
+    assert len(p.shape()) == 1
 
 def main():
     other(Tensor[float32].zeros([2, 3], Device.cpu()))
