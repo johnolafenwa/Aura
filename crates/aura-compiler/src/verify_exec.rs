@@ -334,6 +334,9 @@ pub(super) enum Val {
         len: String,
         keys: String,
         values: Option<String>,
+        /// The values when they are not scalars, such as objects or
+        /// lists: a list store indexed by each key's `key_index`.
+        rows: Option<Store>,
         key: Type,
         value: Type,
     },
@@ -407,13 +410,22 @@ pub(super) struct State {
     pub(super) pc: String,
     pub(super) env: BTreeMap<String, Val>,
     loans: BTreeMap<String, Loan>,
+    /// The locals that hold a generator a call of a generator function
+    /// made on this path, with the call's argument values.
+    pub(super) generators: BTreeMap<String, super::generators::Made>,
 }
 
 impl State {
     /// The state of a function entered on the path `pc` with `env`.
     pub(super) fn at(pc: String, env: BTreeMap<String, Val>) -> Self {
         let loans = BTreeMap::new();
-        Self { pc, env, loans }
+        let generators = BTreeMap::new();
+        Self {
+            pc,
+            env,
+            loans,
+            generators,
+        }
     }
 
     /// Whether `local` names a view of another place.
@@ -464,6 +476,10 @@ pub(super) struct Obligation {
     /// run-time check, as an index check does, so it does not make the
     /// caller failed.
     pub(super) library: bool,
+    /// Lazy facts stated after the check was reached that hold at it: what
+    /// a loop's earlier passes did, stated once the pass the check is in
+    /// has run (see `totals`).
+    pub(super) late: Vec<usize>,
 }
 
 impl Obligation {
@@ -617,6 +633,12 @@ pub(super) struct Exec<'a> {
     /// its position, with those constants. A check that reaches none of
     /// them is asked without the fact: see `lazy_asserts`.
     pub(super) lazy: BTreeMap<usize, Vec<String>>,
+    /// Lazy facts a check is first asked without, by position: quantified
+    /// facts, such as a running total's, that can keep the solver from
+    /// writing down a counterexample. See `solve` in `verify.rs`.
+    pub(super) second_try: BTreeSet<usize>,
+    /// Which facts each constant brings in, built as checks ask.
+    pub(super) fact_index: std::cell::RefCell<super::collections::FactIndex>,
     /// Where the assumed term starts in each fact that holds only on some
     /// paths: the path condition before it is not what the fact is about.
     pub(super) guarded: BTreeMap<usize, usize>,
@@ -636,6 +658,11 @@ pub(super) struct Exec<'a> {
     /// Lists that loops being run grow one element a pass, with what each
     /// pass appended: see `grown_elements`.
     pub(super) growing: Vec<super::collections::Growing>,
+    /// Integer locals that loops being run add to once a pass, with what
+    /// each pass added: see `totals`.
+    pub(super) totals: Vec<super::totals::Total>,
+    /// The `str` keys given positions in a `dict`'s value store so far.
+    pub(super) key_terms: Vec<String>,
     /// For the unused-requires lint: the clause and condition spans of a
     /// `requires` the run leaves out, neither assumed on entry nor taken
     /// from its run-time check.
@@ -643,6 +670,9 @@ pub(super) struct Exec<'a> {
 }
 
 pub(super) const MAX_DEPTH: usize = 3;
+
+/// The most `str` keys whose positions are kept apart (see `key_index`).
+const MAX_KEY_TERMS: usize = 32;
 
 impl<'a> Exec<'a> {
     pub(super) fn new(cx: &'a VerifyContext<'a>, function: &'a MirFunction) -> Self {
@@ -699,6 +729,8 @@ impl<'a> Exec<'a> {
             origin: None,
             definitions: BTreeMap::new(),
             lazy: BTreeMap::new(),
+            second_try: BTreeSet::new(),
+            fact_index: Default::default(),
             guarded: BTreeMap::new(),
             branch_guards: BTreeMap::new(),
             branches: Vec::new(),
@@ -707,6 +739,8 @@ impl<'a> Exec<'a> {
             closures: Default::default(),
             shapes: Default::default(),
             growing: Vec::new(),
+            totals: Vec::new(),
+            key_terms: Vec::new(),
             skipped_requires: None,
         }
     }
@@ -796,6 +830,17 @@ impl<'a> Exec<'a> {
                 order.push(symbol);
             }
         }
+        // The facts that name each constant.
+        let mut naming: std::collections::HashMap<&str, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (index, names) in facts.iter().enumerate() {
+            for name in names {
+                let list = naming.entry(*name).or_default();
+                if list.last() != Some(&index) {
+                    list.push(index);
+                }
+            }
+        }
         let mut used = vec![false; facts.len()];
         let mut next = 0;
         while next < order.len() {
@@ -804,8 +849,9 @@ impl<'a> Exec<'a> {
             if let Some(step) = self.unmodeled.get(symbol) {
                 return self.unmodeled_steps.get(*step);
             }
-            for (index, names) in facts.iter().enumerate() {
-                if used[index] || !names.contains(&symbol) {
+            for &index in naming.get(symbol).map_or(&[][..], Vec::as_slice) {
+                let names = &facts[index];
+                if used[index] {
                     continue;
                 }
                 // The fact that defines another constant says nothing
@@ -1059,6 +1105,7 @@ impl<'a> Exec<'a> {
             guard: None,
             branches: self.branches.len(),
             library: self.library_call && kind == ObligationKind::Requires,
+            late: Vec::new(),
         });
         if self.trap_site {
             self.copy_as_site(self.position);
@@ -1093,6 +1140,39 @@ impl<'a> Exec<'a> {
 
     /// A fresh length and key set of a `dict` or `set` whose keys have
     /// `sort`: an empty one holds no key.
+    /// The position of the key `key`, of SMT sort `sort`, in the list
+    /// store that holds a `dict`'s values when they are not scalars: the
+    /// integer itself, or a function of the string that is one-to-one on
+    /// the strings the function uses as keys. Each new key is stated to
+    /// have its own position unless it equals an earlier key, which keeps
+    /// the facts free of quantifiers, so a wrong claim still gets a
+    /// counterexample. A key a quantifier binds needs no such fact.
+    pub(super) fn key_index(&mut self, sort: &str, key: &str) -> String {
+        if sort == "Int" {
+            return key.to_string();
+        }
+        // The `!0` suffix makes it a symbol every check may reach.
+        let index = "key_index!0";
+        let declaration = format!("(declare-fun {index} ({sort}) Int)");
+        if !self.decls.contains(&declaration) {
+            self.decls.push(declaration);
+        }
+        let at = format!("({index} {key})");
+        // Past the limit a key gets no facts, so its index may equal any
+        // other key's: a write may then reach another value, which only
+        // loses precision.
+        if !key.contains("k!q")
+            && !self.key_terms.iter().any(|known| known == key)
+            && self.key_terms.len() < MAX_KEY_TERMS
+        {
+            for known in self.key_terms.clone() {
+                self.fact(format!("(= (= {key} {known}) (= {at} ({index} {known})))"));
+            }
+            self.key_terms.push(key.to_string());
+        }
+        at
+    }
+
     fn fresh_keys(&mut self, sort: &str, hint: &str) -> (String, String) {
         let len = self.fresh_const("Int", &format!("{hint}_len"));
         self.fact(format!("(and (<= 0 {len}) (<= {len} {}))", i64::MAX));
@@ -1177,10 +1257,15 @@ impl<'a> Exec<'a> {
                 let (len, keys) = self.fresh_keys(sort, hint);
                 let values = element_sort(&args[1])
                     .map(|value| self.fresh_const(&format!("(Array {sort} {value})"), hint));
+                let rows = match values {
+                    Some(_) => None,
+                    None => self.fresh_store(&args[1], &format!("{hint}_rows")),
+                };
                 Val::Map {
                     len,
                     keys,
                     values,
+                    rows,
                     key: args[0].clone(),
                     value: args[1].clone(),
                 }
@@ -1514,10 +1599,15 @@ impl<'a> Exec<'a> {
                         ),
                         _ => None,
                     };
+                    let rows = match values {
+                        Some(_) => None,
+                        None => exec.fresh_store(&value, "rows"),
+                    };
                     let after = Val::Map {
                         len,
                         keys,
                         values,
+                        rows,
                         key,
                         value,
                     };
@@ -1643,6 +1733,8 @@ impl<'a> Exec<'a> {
             Val::Func(function) if self.cx.decl(function).is_some() => {
                 self.prove_callable_refinement(state, function, alias);
             }
+            Val::Closure(function, values)
+                if self.fit_closure(state, (function, values), alias, what) => {}
             _ => {
                 let span = self.span;
                 let pc = state.pc.clone();
@@ -1845,11 +1937,7 @@ impl<'a> Exec<'a> {
 
     /// The state on entry: each parameter a fresh value of its type.
     pub(super) fn entry_state(&mut self) -> State {
-        let mut state = State {
-            pc: "true".to_string(),
-            env: BTreeMap::new(),
-            loans: BTreeMap::new(),
-        };
+        let mut state = State::at("true".to_string(), BTreeMap::new());
         if self.function.receiver.is_some() {
             if let Some(ty) = self.local_types.get("self").cloned() {
                 let value = self.fresh(&ty, "self");
@@ -2275,6 +2363,7 @@ impl<'a> Exec<'a> {
         // Constants named before the loop keep their values through it.
         let mark = self.counter;
         let watched = self.growing.len();
+        let watched_totals = self.totals.len();
         let checked = !lp.check_fails.is_empty();
         if checked {
             self.loop_checks(cfg, lp, state.clone());
@@ -2295,6 +2384,10 @@ impl<'a> Exec<'a> {
                 });
             } else {
                 self.havoc_root(&mut havoc, root);
+            }
+            let blocks = lp.body.iter().map(|&block| &self.function.blocks[block]);
+            if !super::generators::only_stepped(blocks, root) {
+                havoc.generators.remove(root);
             }
         }
         if self.counter >= first {
@@ -2357,6 +2450,17 @@ impl<'a> Exec<'a> {
             };
             self.grown_elements(growing, pass);
         }
+        let totals: Vec<_> = self.totals.drain(watched_totals..).collect();
+        for total in totals {
+            let pass = super::collections::Pass {
+                mark,
+                havoc: havoc_end,
+                facts: facts_start,
+                start: total.start().to_string(),
+                counter: total.counter().to_string(),
+            };
+            self.total_facts(total, pass);
+        }
         if checked && !backs.is_empty() {
             let back = self.merge(backs);
             self.loop_checks(cfg, lp, back);
@@ -2395,13 +2499,7 @@ impl<'a> Exec<'a> {
     pub(super) fn merge(&mut self, mut states: Vec<State>) -> State {
         states.retain(|state| state.pc != "false");
         match states.len() {
-            0 => {
-                return State {
-                    pc: "false".to_string(),
-                    env: BTreeMap::new(),
-                    loans: BTreeMap::new(),
-                }
-            }
+            0 => return State::at("false".to_string(), BTreeMap::new()),
             1 => return states.pop().expect("one state"),
             _ => {}
         }
@@ -2466,7 +2564,13 @@ impl<'a> Exec<'a> {
                 loans.insert(name, Loan::Unknown(roots));
             }
         }
-        State { pc, env, loans }
+        let generators = super::generators::shared(&states);
+        State {
+            pc,
+            env,
+            loans,
+            generators,
+        }
     }
 
     pub(super) fn merge_terms(
@@ -2522,16 +2626,27 @@ impl<'a> Exec<'a> {
                 let mut lens = Vec::new();
                 let mut key_sets = Vec::new();
                 let mut stores = Vec::new();
+                let mut row_stores = Vec::new();
                 for each in values {
                     if let Val::Map {
-                        len, keys, values, ..
+                        len,
+                        keys,
+                        values,
+                        rows,
+                        ..
                     } = each
                     {
                         lens.push(len.as_str());
                         key_sets.push(keys.as_str());
                         stores.extend(values.as_deref());
+                        row_stores.extend(rows.as_ref());
                     }
                 }
+                let rows = if row_stores.len() == values.len() {
+                    self.merge_stores(pcs, &row_stores, &format!("{hint}_rows"))
+                } else {
+                    None
+                };
                 let len = self.merge_terms("Int", pcs, &lens, &format!("{hint}_len"));
                 let keys = self.merge_terms(
                     &format!("(Array {sort} Bool)"),
@@ -2554,6 +2669,7 @@ impl<'a> Exec<'a> {
                     len,
                     keys,
                     values: merged,
+                    rows,
                     key: key.clone(),
                     value: value.clone(),
                 }
@@ -2783,6 +2899,11 @@ impl<'a> Exec<'a> {
                 // A function's own `requires` holds on entry, since every
                 // call proves it, and a loop's checks are proved apart.
                 let obligation = match kind {
+                    // A local function's body run for a call proves its
+                    // `requires` there, as a call of a function does.
+                    AssertKind::Requires if self.closures.inline() => {
+                        Some(ObligationKind::Requires)
+                    }
                     AssertKind::Requires => None,
                     AssertKind::Assert | AssertKind::CBitField => Some(ObligationKind::Assert),
                     AssertKind::Ensures => Some(ObligationKind::Ensures),
@@ -2898,6 +3019,7 @@ impl<'a> Exec<'a> {
     }
 
     fn instruction(&mut self, state: &mut State, instruction: &Instruction) {
+        self.forget_generators(state, instruction);
         match instruction {
             Instruction::InlineAsm { span, .. } => {
                 self.unsupported = Some(super::assembly_boundary(*span).message);
@@ -3253,8 +3375,16 @@ impl<'a> Exec<'a> {
                 }
             }
             Instruction::Assign { target, value } => {
+                let rvalue = value;
+                let made = self.generator_made(state, rvalue);
                 let hint = self.place_type(target).as_ref().and_then(IntTy::of);
-                let value = self.rvalue(state, Some(target), value, hint);
+                let value = self.rvalue(state, Some(target), rvalue, hint);
+                self.note_generator(state, target, rvalue, made, &value);
+                if self.totals.iter().any(|total| total.root() == target) {
+                    let old = self.read_place(state, target);
+                    let pc = state.pc.clone();
+                    self.note_total(target, &old, &value, &pc);
+                }
                 if let Some(alias) = self.place_contract(target) {
                     let field = target.rsplit('.').next().unwrap_or(target);
                     self.fit_callable(
@@ -3633,6 +3763,7 @@ impl<'a> Exec<'a> {
             guard: None,
             branches: self.branches.len(),
             library: false,
+            late: Vec::new(),
         });
     }
 
@@ -3675,6 +3806,7 @@ impl<'a> Exec<'a> {
                 guard: None,
                 branches: self.branches.len(),
                 library: false,
+                late: Vec::new(),
             });
         }
         result
@@ -3968,6 +4100,10 @@ impl<'a> Exec<'a> {
                 let mut values = value_sort.map(|value_sort| {
                     self.fresh_const(&format!("(Array {sort} {value_sort})"), "values")
                 });
+                let mut rows = match value_sort {
+                    Some(_) => None,
+                    None => self.fresh_store(value_type, "rows"),
+                };
                 for entry in entries {
                     let k = self.operand(state, &entry.key, IntTy::of(key_type));
                     let Some(k) = key_term(&k) else {
@@ -3987,6 +4123,10 @@ impl<'a> Exec<'a> {
                         )),
                         _ => None,
                     };
+                    if let Some(store) = rows.take() {
+                        let index = self.key_index(sort, &k);
+                        rows = self.store_put(&store, &index, &stored);
+                    }
                     let pc = state.pc.clone();
                     len = self.len_after_add(&pc, &len, &keys, &k);
                     keys = self.define(
@@ -3999,6 +4139,7 @@ impl<'a> Exec<'a> {
                     len,
                     keys,
                     values,
+                    rows,
                     key: key_type.clone(),
                     value: value_type.clone(),
                 }
@@ -4608,7 +4749,16 @@ impl<'a> Exec<'a> {
                     fresh_target(self)
                 }
             }
-            // A local function cannot state what a call of itself returns.
+            // A recursive call of a local function with a contract proves
+            // its `requires` and has its `ensures`.
+            CallTarget::Name(name)
+                if super::closures::is_closure_function(name)
+                    && self.cx.local_decl(name).is_some() =>
+            {
+                self.local_contract_call(state, name, args, target_type.as_ref(), target)
+            }
+            // A local function without one states nothing about a call of
+            // itself.
             CallTarget::Name(name) if super::closures::is_closure_function(name) => {
                 self.unmodeled("a recursive call of a local function", |exec| {
                     exec.havoc_writebacks(state, args);
@@ -5658,6 +5808,7 @@ impl<'a> Exec<'a> {
                     len,
                     keys,
                     values,
+                    rows,
                     key,
                     value,
                 }) = receiver
@@ -5730,9 +5881,16 @@ impl<'a> Exec<'a> {
                                 let read = scalar_val(format!("(select {values} {k})"), &value);
                                 self.name_scalars(read, hint)
                             }
-                            None => self.unmodeled("the values of this `dict`", |exec| {
-                                exec.fresh(&value, hint)
-                            }),
+                            None => match &rows {
+                                Some(rows) => {
+                                    let index = self.key_index(sort, &k);
+                                    let read = self.store_select(rows, &value, &index);
+                                    self.name_scalars(read, hint)
+                                }
+                                None => self.unmodeled("the values of this `dict`", |exec| {
+                                    exec.fresh(&value, hint)
+                                }),
+                            },
                         })
                     }
                     DictOp::Get | DictOp::GetStr | DictOp::GetInt64 | DictOp::Remove => {
@@ -5746,9 +5904,16 @@ impl<'a> Exec<'a> {
                                 let read = scalar_val(format!("(select {values} {k})"), &value);
                                 self.name_scalars(read, hint)
                             }
-                            None => self.unmodeled("the values of this `dict`", |exec| {
-                                exec.fresh(&value, hint)
-                            }),
+                            None => match &rows {
+                                Some(rows) => {
+                                    let index = self.key_index(sort, &k);
+                                    let read = self.store_select(rows, &value, &index);
+                                    self.name_scalars(read, hint)
+                                }
+                                None => self.unmodeled("the values of this `dict`", |exec| {
+                                    exec.fresh(&value, hint)
+                                }),
+                            },
                         };
                         let tag = self.define("Int", "lookup", format!("(ite {present} 0 1)"));
                         if dict_op == DictOp::Remove {
@@ -5770,6 +5935,7 @@ impl<'a> Exec<'a> {
                                         len: new_len,
                                         keys: new_keys,
                                         values,
+                                        rows,
                                         key,
                                         value,
                                     },
@@ -5800,6 +5966,13 @@ impl<'a> Exec<'a> {
                             )),
                             _ => None,
                         };
+                        let new_rows = match &rows {
+                            Some(store) => {
+                                let index = self.key_index(sort, &k);
+                                self.put_or_fresh(store, &value, &index, &stored, "rows")
+                            }
+                            None => None,
+                        };
                         if let Some(place) = receiver_place {
                             self.write_place(
                                 state,
@@ -5808,6 +5981,7 @@ impl<'a> Exec<'a> {
                                     len: new_len,
                                     keys: new_keys,
                                     values: new_values,
+                                    rows: new_rows,
                                     key,
                                     value,
                                 },
@@ -5822,14 +5996,26 @@ impl<'a> Exec<'a> {
                         let i = self.bound_name();
                         let at = format!("(select {entries} {i})");
                         let mut holds = vec![format!("(select {keys} {at})")];
-                        let value_store = match (&values, element_sort(&value)) {
-                            (Some(values), Some(value_sort)) => {
+                        let value_store = match (&values, element_sort(&value), &rows) {
+                            (Some(values), Some(value_sort), _) => {
                                 let store = self
                                     .fresh_const(&format!("(Array Int {value_sort})"), "values");
                                 holds.push(format!(
                                     "(= (select {store} {i}) (select {values} {at}))"
                                 ));
                                 Some(Store::Leaf(store, value_sort))
+                            }
+                            // Each entry's value is the one its key holds.
+                            (_, None, Some(rows))
+                                if matches!(dict_op, DictOp::Values | DictOp::Items) =>
+                            {
+                                let index = self.key_index(sort, &at);
+                                let held = self.store_select(rows, &value, &index);
+                                self.fresh_store(&value, "values").and_then(|store| {
+                                    let entry = self.store_select(&store, &value, &i);
+                                    holds.push(structural_eq(&entry, &held)?);
+                                    Some(store)
+                                })
                             }
                             _ => None,
                         };
@@ -5857,6 +6043,7 @@ impl<'a> Exec<'a> {
                                     len: "0".to_string(),
                                     keys: no_keys(sort),
                                     values,
+                                    rows,
                                     key,
                                     value,
                                 },
@@ -6660,6 +6847,11 @@ impl<'a> Exec<'a> {
             }
             RuntimeOp::Print(_) => Some(Val::Unit),
             RuntimeOp::Rng(rng_op) => self.rng_member(state, rng_op, args),
+            // A `yield` hands the item to the consumer, which may close the
+            // generator: the result is any `bool`.
+            RuntimeOp::Host(host) if host.name() == super::generators::YIELD => {
+                Some(self.fresh(&Type::Named("bool".to_string(), Vec::new()), "resumed"))
+            }
             _ => None,
         }
     }
@@ -7506,7 +7698,7 @@ fn is_constant(
     }
 }
 
-fn collect_instruction_writes(
+pub(super) fn collect_instruction_writes(
     instruction: &Instruction,
     loan_roots: &BTreeMap<String, BTreeSet<String>>,
     root_assigns: bool,
