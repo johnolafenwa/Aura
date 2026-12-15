@@ -365,22 +365,27 @@ impl FunctionChecker<'_> {
                 "a `spec def` method reads `self`; it cannot take `mut self` or `owned self`",
             ));
         }
-        // A `spec def` may state when it is defined.
-        if let Some(clause) = function
-            .contracts
-            .iter()
-            .find(|clause| clause.kind != ContractKind::Requires)
-        {
+        // A `spec def` may state when it is defined, and a measure that
+        // shows its recursion ends (ADR-0242).
+        if let Some(clause) = function.contracts.iter().find(|clause| {
+            !matches!(
+                clause.kind,
+                ContractKind::Requires | ContractKind::Decreases
+            )
+        }) {
             return Err(Diagnostic::coded_at(
                 CODE,
                 clause.span,
                 format!(
-                    "a `spec def` states only `requires`; its body is its result, so it takes no `{}`",
+                    "a `spec def` states only `requires` and `decreases`; its body is its result, so it takes no `{}`",
                     clause.kind.keyword()
                 ),
             ));
         }
         for clause in &function.contracts {
+            if clause.kind == ContractKind::Decreases {
+                self.check_function_measure(function, clause)?;
+            }
             self.check_clause_condition(clause, &mut locals.clone())?;
         }
         let [crate::ast::Stmt::Return(crate::ast::ReturnStmt {
@@ -431,7 +436,7 @@ impl FunctionChecker<'_> {
                 format!("a `lemma def` cannot take `mut` parameter `{}`", param.name),
             ));
         }
-        self.check_lemma_body(&function.body)?;
+        self.check_lemma_body(&function.body, "a `lemma def` body")?;
         self.check_contracts(function, locals, return_type)?;
         self.with_spec(|| {
             self.check_block(&function.body, locals, return_type, 0, true)
@@ -442,8 +447,8 @@ impl FunctionChecker<'_> {
     /// A lemma body holds only what states or proves a fact: `assert`,
     /// `if`, loops, local assignments of pure values, and calls of other
     /// lemmas, each pure.
-    fn check_lemma_body(&self, body: &[Stmt]) -> Result<()> {
-        let pure = |expr: &Expr| self.reject_impure(expr, "a `lemma def` body", &mut Vec::new());
+    fn check_lemma_body(&self, body: &[Stmt], what: &str) -> Result<()> {
+        let pure = |expr: &Expr| self.reject_impure(expr, what, &mut Vec::new());
         for stmt in body {
             match stmt {
                 Stmt::Pass(_) | Stmt::Break(_) | Stmt::Continue(_) => {}
@@ -460,27 +465,122 @@ impl FunctionChecker<'_> {
                 Stmt::If(if_stmt) => {
                     for branch in &if_stmt.branches {
                         pure(&branch.condition)?;
-                        self.check_lemma_body(&branch.body)?;
+                        self.check_lemma_body(&branch.body, what)?;
                     }
                     if let Some(body) = &if_stmt.else_body {
-                        self.check_lemma_body(body)?;
+                        self.check_lemma_body(body, what)?;
                     }
                 }
                 Stmt::While(while_stmt) => {
                     pure(&while_stmt.condition)?;
-                    self.check_lemma_body(&while_stmt.body)?;
+                    self.check_lemma_body(&while_stmt.body, what)?;
                 }
                 Stmt::For(for_stmt) if for_stmt.borrow_mode.is_none() => {
                     pure(&for_stmt.iterable)?;
-                    self.check_lemma_body(&for_stmt.body)?;
+                    self.check_lemma_body(&for_stmt.body, what)?;
                 }
                 Stmt::Expr(expr_stmt) if self.lemma_call(&expr_stmt.expr).is_some() => {}
                 _ => {
                     return Err(Diagnostic::coded_at(
                         CODE,
                         super::statement_span(stmt),
-                        "a `lemma def` body holds only `assert`, `if`, loops, assignments of local names, and lemma calls, each pure",
+                        format!("{what} holds only `assert`, `if`, loops, assignments of local names, and lemma calls, each pure"),
                     ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The hints after `by` (ADR-0241). Nothing in them runs, so they hold
+    /// what a lemma body may hold, and assign only `ghost` locals: a write
+    /// to a local the program reads would be lost.
+    pub(super) fn check_proof_hints(
+        &self,
+        hints: &[Stmt],
+        locals: &HashMap<String, LocalBinding>,
+        return_type: &Type,
+        loop_depth: usize,
+    ) -> Result<()> {
+        reject_hint_effects(hints)?;
+        self.check_lemma_body(hints, "a `by` block")?;
+        self.with_spec(|| {
+            let mut hint_locals = locals.clone();
+            self.check_block(hints, &mut hint_locals, return_type, loop_depth, false)
+                .map(|_| ())
+        })
+    }
+
+    /// The `trigger=` terms of a quantifier (ADR-0243): pure, and each a
+    /// call, an index or a field read that names every bound name, since
+    /// the solver matches the whole term against the terms it sees.
+    pub(super) fn check_triggers(
+        &self,
+        clause: &crate::ast::ComprehensionClause,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        let mut bound = Vec::new();
+        target_names(&clause.target, &mut bound);
+        for trigger in &clause.triggers {
+            self.reject_impure(trigger, "a `trigger` term", &mut Vec::new())?;
+            self.type_of_expr(trigger, &mut locals.clone())?;
+            let shaped = matches!(
+                &trigger.kind,
+                ExprKind::Call { .. } | ExprKind::Index { .. } | ExprKind::Member { .. }
+            );
+            if !shaped {
+                return Err(Diagnostic::coded_at(
+                    CODE,
+                    trigger.span,
+                    "a `trigger` is a call, an index or a field read, such as `f(i)` or `xs[i]`",
+                ));
+            }
+        }
+        for name in &bound {
+            if !clause
+                .triggers
+                .iter()
+                .any(|trigger| mentions_name(trigger, name))
+            {
+                return Err(Diagnostic::coded_at(
+                    CODE,
+                    clause.triggers[0].span,
+                    format!("the `trigger` must name `{name}`, which the quantifier binds"),
+                )
+                .with_help("the solver can use the fact only where it can tell what each bound name stands for"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each function a `reveal` names must be an `opaque spec def`
+    /// (ADR-0242).
+    pub(super) fn check_reveals(&self, reveals: &[(String, crate::diag::Span)]) -> Result<()> {
+        for (name, span) in reveals {
+            let function = match name.rsplit_once('.') {
+                Some((module, field)) => self
+                    .module_namespace(module)
+                    .and_then(|namespace| namespace.functions.get(field)),
+                None => self.resolve_function_info(name),
+            };
+            match function {
+                Some(function) if function.decl.spec && function.decl.opaque => {}
+                Some(_) => {
+                    return Err(Diagnostic::coded_at(
+                        CODE,
+                        *span,
+                        format!(
+                        "`reveal` shows the body of an `opaque spec def`, and `{name}` is not one"
+                    ),
+                    )
+                    .with_help("a `spec def` that is not `opaque` is always shown"))
+                }
+                None => {
+                    return Err(Diagnostic::coded_at(
+                        CODE,
+                        *span,
+                        format!("`reveal` names `{name}`, which is not a function in scope"),
+                    ))
                 }
             }
         }
@@ -623,7 +723,7 @@ impl FunctionChecker<'_> {
 
     /// [`reject_impure_condition`] with visible `spec def` functions and
     /// methods allowed.
-    fn reject_impure<'e>(
+    pub(super) fn reject_impure<'e>(
         &self,
         expr: &'e Expr,
         what: &str,
@@ -1049,4 +1149,75 @@ fn is_place(expr: &Expr) -> bool {
         ExprKind::Group(inner) => is_place(inner),
         _ => false,
     }
+}
+
+/// Rejects a statement in `by` hints that would change what the program
+/// reads or leave the block: nothing in the hints runs.
+fn reject_hint_effects(body: &[Stmt]) -> Result<()> {
+    for stmt in body {
+        match stmt {
+            Stmt::Assign(assign) if !matches!(&assign.target, AssignTarget::Name(name) if crate::parser::is_ghost_name(name)) =>
+            {
+                return Err(Diagnostic::coded_at(
+                    CODE,
+                    assign.span,
+                    "nothing in a `by` block runs: it may assign only `ghost` locals",
+                )
+                .with_help("write `ghost name = value` for a value only the proof reads"));
+            }
+            Stmt::Return(ret) => {
+                return Err(Diagnostic::coded_at(
+                    CODE,
+                    ret.span,
+                    "a `by` block cannot `return`; it only proves its check",
+                ))
+            }
+            Stmt::If(if_stmt) => {
+                for branch in &if_stmt.branches {
+                    reject_hint_effects(&branch.body)?;
+                }
+                if let Some(body) = &if_stmt.else_body {
+                    reject_hint_effects(body)?;
+                }
+            }
+            Stmt::While(while_stmt) => reject_hint_effects(&while_stmt.body)?,
+            Stmt::For(for_stmt) => reject_hint_effects(&for_stmt.body)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The names a quantifier's target binds.
+fn target_names(target: &crate::ast::BindingTarget, names: &mut Vec<String>) {
+    match target {
+        crate::ast::BindingTarget::Name { name, .. }
+        | crate::ast::BindingTarget::Rest { name, .. } => {
+            if name != "_" {
+                names.push(name.clone());
+            }
+        }
+        crate::ast::BindingTarget::Tuple { elements, .. } => {
+            for element in elements {
+                target_names(element, names);
+            }
+        }
+    }
+}
+
+/// Whether `expr` reads the name `name` anywhere.
+fn mentions_name(expr: &Expr, name: &str) -> bool {
+    fn visit(expr: &mut Expr, name: &str, found: &mut bool) {
+        if *found {
+            return;
+        }
+        if matches!(&expr.kind, ExprKind::Name(read) if read == name) {
+            *found = true;
+            return;
+        }
+        expr.for_each_child_mut(&mut |child| visit(child, name, found));
+    }
+    let mut found = false;
+    visit(&mut expr.clone(), name, &mut found);
+    found
 }

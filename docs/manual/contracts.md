@@ -170,10 +170,13 @@ def main():
   optional docstring.
 - It takes no `mut` parameters. It may state `requires` clauses, which say
   where it is defined: they are checked when it runs, and `aura verify`
-  proves them wherever a contract uses it. It takes no other clauses.
+  proves them wherever a contract uses it. It may state a `decreases`
+  measure, described under [Recursive `spec def`](#recursive-spec-def). It
+  takes no other clauses.
 - It may call other `spec def` functions, itself included. `aura verify`
   evaluates recursive calls on concrete arguments and unfolds symbolic calls up
-  to eight levels.
+  to eight levels. A recursive `spec def` with a `decreases` measure has no
+  such limit.
 - Only contract clauses and other `spec def` bodies may call or name a
   module-level one. Using one anywhere else is `AU2048`.
 - `public spec def` exports it for other modules' contracts.
@@ -427,6 +430,176 @@ lemma call written as a statement must be pure, since the call does not
 run. Because nothing checks an erased call when the program runs, a lemma
 or a lemma call that the verifier cannot prove keeps
 `aura build --remove-proved-checks` from removing any check.
+
+## Proof Steps
+
+When `aura verify` cannot prove a check on its own, a proof step tells it
+how. Proof steps are checked by `aura verify` and erased when the program
+runs, so they cost nothing at run time.
+
+### `assert ... by`
+
+`assert condition by hint` proves `condition` with the help of `hint`, a
+lemma call or other proof statement. The hint's facts are used for this
+`assert` only. After it, the verifier knows `condition` and nothing else
+the hint proved. Write several hints as a block after `by:`.
+
+```aura
+spec def tri(n: int64) -> int64:
+    return n * (n + 1) // 2
+
+lemma def tri_bounded(n: int64):
+    requires 0 <= n and n <= 1000
+    decreases n
+    ensures 0 <= tri(n) and tri(n) <= 500500
+    if n > 0:
+        tri_bounded(n - 1)
+
+def bounded(n: int64) -> int64:
+    requires 1 <= n and n <= 1000
+    ensures result <= 500500
+    assert tri(n) <= 500500 by tri_bounded(n)
+    assert tri(n - 1) <= tri(n) by:
+        tri_bounded(n - 1)
+        tri_bounded(n)
+    return n * (n + 1) // 2
+
+def main():
+    print(bounded(10))  # 55
+```
+
+An `assert` with `by` is checked only by `aura verify`, so its condition
+may call `spec def` helpers. A hint holds the statements a lemma body
+holds: `assert`, `if`, loops, `ghost` assignments, and lemma calls. It
+cannot change the program's state or `return`.
+
+### `calc`
+
+A `calc` block proves a chain of steps, one per line. The first line is a
+term. Each later line starts with a relation, `==`, `!=`, `<`, `<=`, `>`
+or `>=`, then the next term, and may end with `by` hints for that step.
+`aura verify` proves each step from the line before it, then knows that
+the first term relates to the last one.
+
+```aura
+spec def tri(n: int64) -> int64:
+    return n * (n + 1) // 2
+
+lemma def tri_bounded(n: int64):
+    requires 0 <= n and n <= 1000
+    decreases n
+    ensures 0 <= tri(n) and tri(n) <= 500500
+    if n > 0:
+        tri_bounded(n - 1)
+
+def step(n: int64) -> int64:
+    requires 1 <= n and n <= 1000
+    ensures result <= 500500
+    calc:
+        tri(n)
+        == tri(n - 1) + n
+        <= 499500 + n by tri_bounded(n - 1)
+        <= 500500
+    return n * (n + 1) // 2
+
+def main():
+    print(step(10))  # 55
+```
+
+The chain's relation is the strongest one its steps give: `==` steps keep
+it, and one `<` makes `<=` steps strict. A step that fails names its line,
+as in `calc step 2: 10 < 5`. A chain that mixes `<` with `>`, or `!=`
+with anything but `==`, is `AU2048`.
+
+### `opaque spec def` and `reveal`
+
+An `opaque spec def` hides its body from the verifier. Contracts use it as
+a name with no meaning, so a large definition does not slow every proof
+that mentions it. A `reveal name` statement shows the body to the checks
+after it, in the same function or lemma.
+
+```aura
+opaque spec def big(x: int64) -> bool:
+    return x > 5
+
+lemma def big_above_ten(x: int64):
+    requires x > 10
+    ensures big(x)
+    reveal big
+
+def uses(x: int64):
+    requires x > 10
+    assert big(x) by big_above_ten(x)
+
+def main():
+    uses(20)
+    print("ok")  # ok
+```
+
+The usual pattern states the facts you need about an opaque helper as
+lemmas that `reveal` it, then uses the lemmas everywhere else. `reveal` of
+a name that is not an `opaque spec def` is `AU2048`. A recursive opaque
+helper can be revealed only when it states a `decreases` measure, described
+next. Without one, the `reveal` is reported as not modeled and the body
+stays hidden.
+
+### Recursive `spec def`
+
+A recursive `spec def` that states a `decreases` measure is unfolded as
+deep as a proof needs. `aura verify` first proves that the measure stays
+at least 0 and gets smaller at each recursive call. Until that proof
+holds, the definition proves nothing. A proof by induction then works
+like any lemma:
+
+```aura
+spec def sum_to(n: int64) -> int64:
+    requires 0 <= n and n <= 1000
+    decreases n
+    return 0 if n == 0 else n + sum_to(n - 1)
+
+lemma def sum_formula(n: int64):
+    requires 0 <= n and n <= 1000
+    decreases n
+    ensures sum_to(n) == n * (n + 1) // 2
+    if n > 0:
+        sum_formula(n - 1)
+
+def gauss(n: int64) -> int64:
+    requires 0 <= n and n <= 1000
+    ensures result == sum_to(n)
+    sum_formula(n)
+    return n * (n + 1) // 2
+
+def main():
+    print(gauss(100))  # 5050
+```
+
+The measure applies to direct recursion of a module-level `spec def`
+whose parameters are integers, booleans, strings, floats, lists of these,
+or tuples of these. Mutual recursion and recursive `spec def` methods
+keep the eight-level limit.
+
+### Quantifier Triggers
+
+A quantifier may name a `trigger`, the term the solver watches for to use
+the quantified fact. Without one, the solver picks its own, which can make
+a proof slow or fail. Pass it as a third argument:
+
+```aura
+def first_positive(xs: list[int64]) -> int64:
+    requires len(xs) > 2
+    requires forall(i in range(len(xs)), xs[i] > 0, trigger=xs[i])
+    ensures result > 0
+    return xs[1]
+
+def main():
+    print(first_positive([1, 2, 3]))  # 2
+```
+
+A trigger is a call, an index, or a field read that names every bound
+variable. A tuple, as in `trigger=(xs[i], ys[i])`, gives several terms
+that must all appear. Any other trigger is `AU2048`. A trigger changes
+how the solver searches, never what the quantifier means.
 
 ## Ghost Locals
 
@@ -719,8 +892,11 @@ followed by the method or construction that ran the check.
 
 `requires`, `ensures`, `invariant`, and `decreases` are keywords only at
 the start of a clause line, `where` only right after the type of a
-parameter, result, type alias or field, `spec` and `lemma` only before `def`, and
-`ghost` only before a local's assignment. Elsewhere they
+parameter, result, type alias or field, `spec` and `lemma` only before `def`,
+`ghost` only before a local's assignment, `calc` only before `:` at the
+start of a statement, `reveal` only at the start of a statement before a
+name, `by` only after an `assert` condition or a `calc` step, and `trigger`
+only as a quantifier's third argument. Elsewhere they
 are ordinary names, so `requires = 1`, `invariant: int64`, and the call
 `requires(x)` keep their meaning. Write a space before a parenthesis that
 starts a condition: `requires (a or b) and c`. `result`, `old`, `forall`,
@@ -742,6 +918,6 @@ These forms report `AU2048`:
 
 | Code | When |
 | --- | --- |
-| `AU2048` | A clause out of place, an impure condition, a misused `old`, `spec def`, or quantifier, or a form listed under Not Available Yet. |
+| `AU2048` | A clause out of place, an impure condition, a misused `old`, `spec def`, or quantifier, a `by` hint that changes state, a `calc` chain whose relations do not combine, a `reveal` of a name that is not an `opaque spec def`, a `trigger` that is not a call, index, or field read naming every bound variable, or a form listed under Not Available Yet. |
 | `AU2002` | A condition that is not `bool`, or a `decreases` measure that is not `int64`. |
 | `AU4009` | A clause was false at run time. |

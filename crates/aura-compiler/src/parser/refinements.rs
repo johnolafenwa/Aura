@@ -87,7 +87,7 @@ impl Parser {
 
     /// The source text from `start` up to, not including, `end`, joined
     /// onto one line.
-    fn source_between(&self, start: Span, end: Span) -> String {
+    pub(super) fn source_between(&self, start: Span, end: Span) -> String {
         let line = |number: usize| {
             self.source_lines
                 .get(number.saturating_sub(1))

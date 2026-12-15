@@ -363,6 +363,7 @@ fn function_decl(name: &str, return_type: &str) -> FunctionDecl {
         contracts: Vec::new(),
         spec: false,
         lemma: false,
+        opaque: false,
         allowed_lints: Vec::new(),
         export: None,
     }
@@ -8813,6 +8814,9 @@ fn lambda_scope_navigation_reaches_assignment_targets_and_assert_operands() {
                 span,
                 clause: None,
                 todo: false,
+                by: None,
+                proof_only: false,
+                reveals: Vec::new(),
             }),
         ),
         (
@@ -8823,6 +8827,9 @@ fn lambda_scope_navigation_reaches_assignment_targets_and_assert_operands() {
                 span,
                 clause: None,
                 todo: false,
+                by: None,
+                proof_only: false,
+                reveals: Vec::new(),
             }),
         ),
     ];

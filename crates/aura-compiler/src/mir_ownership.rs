@@ -552,6 +552,7 @@ pub fn operand_roles(instruction: &Instruction) -> Vec<(&Operand, OperandRole)> 
             roles.extend(inputs.iter().map(|value| (value, OperandRole::Borrow)))
         }
         Instruction::Safepoint
+        | Instruction::ProofStep(_)
         | Instruction::SourceLocation { .. }
         | Instruction::ArmDrop { .. }
         | Instruction::EndOwner { .. }
@@ -1016,6 +1017,7 @@ pub(crate) fn instruction_accesses_with<'a>(
             accesses.extend(outputs.iter().map(|name| (name.as_str(), Access::Assign)))
         }
         Instruction::Safepoint
+        | Instruction::ProofStep(_)
         | Instruction::SourceLocation { .. }
         | Instruction::SourceName { .. }
         | Instruction::Retain { .. }
@@ -2397,6 +2399,7 @@ fn place_operand_mut<'a>(instruction: &'a mut Instruction, name: &str) -> Option
         }
         Instruction::Eval { value } => operands.push(value),
         Instruction::Safepoint
+        | Instruction::ProofStep(_)
         | Instruction::SourceLocation { .. }
         | Instruction::ArmDrop { .. }
         | Instruction::EndOwner { .. }

@@ -7,6 +7,22 @@ in this file.
 
 ## Unreleased
 
+- Proof steps tell `aura verify` how a check follows. `assert cond by hint`
+  proves one `assert` with a lemma call or other hints whose facts stay
+  local to it. A `calc:` block proves a chain of `==`, `<`, `<=`, `>`, `>=`
+  or `!=` steps, each with its own `by` hints, and reports a failing step
+  on its line. `opaque spec def` hides a helper's body until `reveal name`.
+  A recursive `spec def` may state `decreases`; once the measure is proved,
+  it unfolds as deep as a proof needs, so proofs by induction over it work.
+  A quantifier takes `trigger=term` to choose the solver's pattern. All of
+  these are erased when the program runs. See
+  [Proof Steps](docs/manual/contracts.md#proof-steps) and ADR-0241 to
+  ADR-0243.
+- `aura verify --stability` asks the solver again about each proved check
+  with random seeds 1 to 3 and half the time limit, and warns with `AU5165`
+  about a proof that does not hold up. See
+  [Proof Stability](docs/manual/verification.md#proof-stability) and
+  ADR-0244.
 - The core library modules carry contracts (ADR-0202). `time.DateTime`
   states its ranges as invariants, and its field methods promise theirs, so
   a caller can prove that `moment.month() - 1` is a valid index of a

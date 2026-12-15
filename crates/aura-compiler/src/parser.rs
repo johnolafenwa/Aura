@@ -2,6 +2,7 @@ mod conditional;
 pub(crate) use conditional::root_imports;
 pub(crate) const CONDITION_RESULT: &str = "conditional predicate";
 mod module_state;
+mod proof_steps;
 mod property_setters;
 mod refinements;
 mod tensor_shapes;
@@ -110,6 +111,9 @@ fn example_function(name: String, condition: Expr, span: Span, text: String) -> 
         span,
         clause: None,
         todo: false,
+        by: None,
+        proof_only: false,
+        reveals: Vec::new(),
     });
     FunctionDecl {
         public: false,
@@ -130,6 +134,7 @@ fn example_function(name: String, condition: Expr, span: Span, text: String) -> 
         contracts: Vec::new(),
         spec: false,
         lemma: false,
+        opaque: false,
         allowed_lints: Vec::new(),
         export: None,
     }
@@ -162,6 +167,7 @@ fn class_invariant_method(
         contracts: invariants,
         spec: false,
         lemma: false,
+        opaque: false,
         allowed_lints: Vec::new(),
         export: None,
     }
@@ -181,12 +187,23 @@ pub(crate) fn rewrite_quantifiers(expr: &mut Expr) {
         ExprKind::Name(name) if name == "exists" => "any",
         _ => return,
     };
-    let [binding, condition] = args.as_slice() else {
-        return;
+    let (binding, condition, trigger) = match args.as_slice() {
+        [binding, condition] => (binding, condition, None),
+        // `trigger=` names the terms that let the solver use the fact
+        // (ADR-0243); a tuple names several that must all appear.
+        [binding, condition, trigger] if trigger.name.as_deref() == Some("trigger") => {
+            (binding, condition, Some(&trigger.value))
+        }
+        _ => return,
     };
     if binding.name.is_some() || condition.name.is_some() {
         return;
     }
+    let triggers = match trigger.map(|trigger| &trigger.kind) {
+        None => Vec::new(),
+        Some(ExprKind::Tuple(items)) => items.clone(),
+        Some(_) => vec![trigger.expect("matched Some").clone()],
+    };
     let ExprKind::Membership {
         value,
         container,
@@ -207,6 +224,7 @@ pub(crate) fn rewrite_quantifiers(expr: &mut Expr) {
                 iterable: (**container).clone(),
                 filters: Vec::new(),
                 span: binding.value.span,
+                triggers,
             }],
         },
         span: binding.value.span,
@@ -742,6 +760,7 @@ impl Parser {
                 || self.at_keyword_extern()
                 || self.at_keyword_def()
                 || self.at_spec_def_start()
+                || self.at_opaque_spec_def_start()
                 || self.at_lemma_def_start()
                 || self.at_export_def_start()
                 || self.at_keyword_trait()
@@ -866,10 +885,15 @@ impl Parser {
             Ok(Item::Function(self.parse_function(public)?))
         } else if self.at_export_def_start() {
             Ok(Item::Function(self.parse_export_function(public)?))
-        } else if self.at_spec_def_start() {
+        } else if self.at_spec_def_start() || self.at_opaque_spec_def_start() {
+            let opaque = self.at_opaque_spec_def_start();
+            if opaque {
+                self.bump();
+            }
             self.bump();
             let mut function = self.parse_function(public)?;
             function.spec = true;
+            function.opaque = opaque;
             for stmt in &mut function.body {
                 if let Stmt::Return(ReturnStmt {
                     value: Some(value), ..
@@ -2043,6 +2067,7 @@ impl Parser {
             contracts,
             spec: false,
             lemma: false,
+            opaque: false,
             allowed_lints: Vec::new(),
             export: None,
         })
@@ -2308,6 +2333,7 @@ impl Parser {
             contracts,
             spec: false,
             lemma: false,
+            opaque: false,
             allowed_lints: Vec::new(),
             export: None,
         })
@@ -2645,6 +2671,10 @@ impl Parser {
             self.parse_discard_stmt()
         } else if self.at_todo_stmt() {
             self.parse_todo_stmt()
+        } else if self.at_calc_stmt() {
+            self.parse_calc_stmt()
+        } else if self.at_reveal_stmt() {
+            self.parse_reveal_stmt()
         } else if self.at_ghost_stmt() {
             self.parse_ghost_stmt()
         } else if self.is_assignment_stmt() {
@@ -2750,6 +2780,9 @@ impl Parser {
             span,
             clause: None,
             todo: true,
+            by: None,
+            proof_only: false,
+            reveals: Vec::new(),
         }))
     }
 
@@ -2789,8 +2822,11 @@ impl Parser {
         let span = self.expect_keyword(TokenKind::KwAssert)?.span;
         let mut condition = self.parse_non_tuple_expr()?;
         self.rename_ghost_reads(&mut condition);
-        let message = if self.eat_simple(&TokenKind::Comma).is_some() {
-            Some(self.parse_non_tuple_expr()?)
+        let mut by = self.parse_by_hints()?;
+        let message = if by.is_none() && self.eat_simple(&TokenKind::Comma).is_some() {
+            let message = self.parse_non_tuple_expr()?;
+            by = self.parse_by_hints()?;
+            Some(message)
         } else {
             None
         };
@@ -2801,6 +2837,11 @@ impl Parser {
             span,
             clause: None,
             todo: false,
+            // A check with hints is a proof step: only the verifier
+            // performs it, as nothing the hints do runs (ADR-0241).
+            proof_only: by.is_some(),
+            by,
+            reveals: Vec::new(),
         }))
     }
 
@@ -5328,6 +5369,7 @@ impl Parser {
                 iterable,
                 filters,
                 span: for_token.span,
+                triggers: Vec::new(),
             });
         }
 

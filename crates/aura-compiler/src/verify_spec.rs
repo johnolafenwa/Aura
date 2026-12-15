@@ -17,6 +17,7 @@ use super::exec::{
     array_parts, array_shape, bind_span_views, conjoin, key_sort, lit, not, scalar_val, smt_string,
     span_range_names, structural_eq, Exec, FloatTy, Goal, IntTy, State, Val,
 };
+use super::proof_steps::with_pattern;
 use super::recovery::tensor_parts;
 use super::ObligationKind;
 use crate::ast::{
@@ -27,7 +28,7 @@ use crate::diag::Span;
 use crate::sema::Type;
 
 /// How deep symbolic `spec def` calls may unfold inside one clause.
-const MAX_SPEC_DEPTH: usize = 8;
+pub(super) const MAX_SPEC_DEPTH: usize = 8;
 /// How deep concrete `spec def` calls may fold inside one clause.
 const MAX_CONCRETE_SPEC_DEPTH: usize = 24;
 
@@ -1385,6 +1386,12 @@ impl Exec<'_> {
         depth: usize,
     ) -> Result<Val, String> {
         let all_concrete = !values.is_empty() && values.iter().all(is_concrete_val);
+        // An opaque spec hides its body from concrete calls too.
+        if !all_concrete || spec.opaque {
+            if let Some(named) = self.spec_call_by_name(spec, &values, wd, depth)? {
+                return Ok(named);
+            }
+        }
         let limit = if all_concrete {
             MAX_CONCRETE_SPEC_DEPTH
         } else {
@@ -1398,6 +1405,13 @@ impl Exec<'_> {
                 .collect::<Vec<_>>(),
         );
         if depth >= limit || self.active_specs.contains(&call_key) {
+            // A recursive `spec def` with a measure has a name the solver
+            // knows (ADR-0242): past the limit, the call is that name.
+            if self.spec_terminates_by_measure(spec) {
+                if let Some(named) = self.spec_application(spec, &values) {
+                    return Ok(named);
+                }
+            }
             if self.proving {
                 wd.push(self.spec_cutoff(&spec.name, limit));
                 self.spec_limit_hit = Some(limit);
@@ -1427,6 +1441,20 @@ impl Exec<'_> {
                 )),
             };
         }
+        self.unfold_spec(spec, values, call_key, wd, depth)
+            .map(|(result, _)| result)
+    }
+
+    /// The value of `spec`'s body at `values`, with each `requires` it
+    /// states pushed to `wd` and returned as well.
+    pub(super) fn unfold_spec(
+        &mut self,
+        spec: &FunctionDecl,
+        values: Vec<Val>,
+        call_key: (usize, Vec<String>),
+        wd: &mut Vec<String>,
+        depth: usize,
+    ) -> Result<(Val, Vec<String>), String> {
         let names: Vec<String> = spec
             .receiver
             .map(|_| "self".to_string())
@@ -1442,11 +1470,18 @@ impl Exec<'_> {
             self.spec_module = module_name.to_string();
         }
         self.active_specs.push(call_key);
+        let mut requires = Vec::new();
         let result = (|| {
             // Each `requires` must hold where the `spec def` is used.
             for clause in &spec.contracts {
+                if clause.kind != ContractKind::Requires {
+                    continue;
+                }
                 match self.spec(&clause.condition, &env, wd, depth + 1)? {
-                    Val::Bool(term) => wd.push(term),
+                    Val::Bool(term) => {
+                        wd.push(term.clone());
+                        requires.push(term);
+                    }
                     _ => return Err("a `spec def` `requires` is not a modeled `bool`".into()),
                 }
             }
@@ -1468,7 +1503,7 @@ impl Exec<'_> {
         })();
         self.active_specs.pop();
         self.spec_module = prev_module;
-        result
+        result.map(|value| (value, requires))
     }
 
     fn spec_binary(
@@ -1661,12 +1696,19 @@ impl Exec<'_> {
                 return Err("a quantified condition is not a modeled `bool`".into());
             };
             push_quantified_wd(wd, &ks, &hypotheses, &body_wd);
+            let pattern = self.trigger_pattern(clauses, &inner, &ks, depth)?;
             let binders = binders(&ks);
             let hypotheses = conjoin(&hypotheses);
             Ok(Val::Bool(if universal {
-                format!("(forall ({binders}) (=> {hypotheses} {condition}))")
+                with_pattern(format!("(=> {hypotheses} {condition})"), &pattern).map_or_else(
+                    || format!("(forall ({binders}) (=> {hypotheses} {condition}))"),
+                    |body| format!("(forall ({binders}) {body})"),
+                )
             } else {
-                format!("(exists ({binders}) (and {hypotheses} {condition}))")
+                with_pattern(format!("(and {hypotheses} {condition})"), &pattern).map_or_else(
+                    || format!("(exists ({binders}) (and {hypotheses} {condition}))"),
+                    |body| format!("(exists ({binders}) {body})"),
+                )
             }))
         })();
         self.bound_vars.truncate(saved_bound);
