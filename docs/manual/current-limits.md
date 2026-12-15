@@ -61,6 +61,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - F-strings use static format specifications. Dynamic width, nested fields, conversion flags, locale formatting, and the `g`, `G`, `n`, `c`, `#`, `0`, and `=` forms are not implemented.
 - `str` has scalar-count `len()`, UTF-8 `byte_len()`, and owned Unicode-scalar slicing. `text[index]` and `char_at(index)` read one character by scalar position, in constant time for ASCII text and by a scan otherwise. A `str` cannot be changed through an index. `chars()` lists its scalars as one-character strings, and `ord()` and `chr()` convert between a one-character string and its scalar value.
 - One concatenated, formatted, or repeated `str` result is limited to 64 MiB. Aura checks each append before it happens and reports `AU4005` without committing an oversized partial result.
+- The hash limits below apply to the `bytes` module. [Crypto](/manual/crypto) also provides SHA-224, SHA-384, SHA-512, SHA3-256, SHA3-512, BLAKE3, HMAC, authenticated encryption, Ed25519 and password hashing.
 - `list[uint8]` is the bytes type, and a byte string `b"..."` is a literal of it. Text conversion is explicit: UTF-8 through `to_bytes` and `from_bytes`, and UTF-16, UTF-32, Latin-1, ASCII, and Windows-1252 through `bytes.encode` and `bytes.decode`. Other text encodings, lossy decoding with a replacement character, triple-quoted and raw byte strings, URL-safe or unpadded base64, streaming codecs, incremental hashes, and hashes other than SHA-256 and HMAC-SHA256 are not implemented.
 
 ### Tuples
@@ -256,6 +257,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 ### Size Limits
 
 - Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. Zero-copy `Span[uint8]` views over `fs.Mmap` are not implemented.
+- `fs.watch` buffers 65,536 events by default. Set `capacity` to change the limit. [Rescan on `Overflow`](/manual/filesystem#file-watching) to recover after event loss.
 - Process-pipe and captured-output reads are capped at 64 MiB. So are TCP, Unix, and TLS whole and bounded reads.
 - TLS certificate, private-key, and CA-file loading uses the same independent 64 MiB ceiling.
 - A bounded byte count of zero is invalid.
@@ -296,6 +298,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Images
 
+- [Library contracts](/manual/library-contracts) describe the dimensions and sample count of images returned by `Image.new` and `Image.filled`. A contract cannot name the image inside the `Result` returned by `image.decode`.
 - The `image` module holds 8-bit samples only. A 16-bit PNG or PPM is narrowed as it is read.
 - It reads PNG, JPEG, Netpbm, GIF including animated GIF frames, static lossy VP8 and lossless VP8L WebP, and common uncompressed BMP with 1-, 4-, and 8-bit palettes, 24-bit BGR, and 32-bit BGRX or BGRA. It writes PNG, JPEG, Netpbm, and BMP.
 - GIF encoding, WebP encoding, animated WebP decoding, 16-bit, RLE, and OS/2 BMP variants, TIFF, and AVIF are not provided.
@@ -403,9 +406,15 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Foreign key checks follow SQLite's default and require `PRAGMA foreign_keys = ON` per connection.
 - Text and blob column reads are capped at Aura's 64 MiB string and byte limits. [SQLite Module](/manual/sqlite)
 
+### Zstandard
+
+- [Zstandard](/manual/zstd) decodes at most 256 MiB by default across all frames. The window limit is 128 MiB. Dictionaries and seekable decoding are unsupported.
+- The `.tar.zst` byte limit includes tar headers and padding.
+
 ### Archives
 
 - `zip` supports `Method.Stored` and `Method.Deflate` only. Encrypted archives and other compression codecs return `zip.Error.Unsupported`.
 - `zip` and `tar` writers target filesystem paths and do not modify existing archives in place.
 - `extract_all` defaults to `max_total_bytes = 268435456` (256 MiB), `max_entries = 10000`, `max_entry_bytes = 67108864` (64 MiB), and `allow_symlinks = false`.
+- With links enabled, [archive extraction](/manual/archives) follows up to 40 symlinks per path, all created by the same call inside the target directory.
 - POSIX ownership, setuid or setgid bits, ACLs, extended attributes, and GNU sparse tar files are not implemented.

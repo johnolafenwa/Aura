@@ -37,6 +37,17 @@ shape checks of `Array` and `tensor` members count the same way.
 | --- | --- | --- |
 | `random` | `secure_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
 | `random` | `secure_bytes(n)` | `requires n >= 0`; `ensures result.len() == n` |
+| `zstd` | `compress`, `create` | `requires 1 <= level and level <= 19`. For `compress`, `ensures result.len() > 0` |
+| `zstd` | `decompress` | `requires 0 <= max_bytes and max_bytes <= 2147483647` |
+| `zstd` | `Reader.read_chunk` | `requires 1 <= max_bytes and max_bytes <= 67108864` |
+| `zstd`, `tar` | `zstd.open`, `tar.open_zst`, `tar.open_zst_bytes` | `requires max_bytes >= 0` |
+| `tar` | `create_zst` | `requires 1 <= level and level <= 19` |
+| `crypto` | SHA-2, SHA-3 and their HMACs | `result.len()` is the digest size in bytes, 28, 32, 48 or 64 |
+| `crypto` | `blake3`, `ed25519_generate` | `ensures result.len() == 32` |
+| `crypto` | `secure_bytes(n)` | `requires 0 <= n and n <= 2147483647`, `ensures result.len() == n` |
+| `crypto` | `hkdf_sha256` | `requires 1 <= length and length <= 8160`, `ensures result.len() == length` |
+| `crypto` | `argon2id`, `pbkdf2_sha256` | `requires salt.len() >= 16`, `ensures result.len() == 32`. PBKDF2 also requires 1 through 10000000 iterations. |
+| `crypto` | Internal cipher and signature calls | 32-byte keys, 12-byte cipher nonces, 16-byte tags and 64-byte Ed25519 signatures. Public wrappers return [typed size errors](/manual/crypto#errors). |
 | `numbers` | `BigInt.sign`, `Decimal.sign` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.compare`, `Decimal.compare` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.bit_length` | `ensures result >= 0` |
@@ -46,6 +57,12 @@ shape checks of `Array` and `tensor` members count the same way.
 | `simd` | `min` and `max` of `I64x2`, `I64x4` | each lane is at most, or at least, both inputs' lanes |
 | `simd` | `abs` of `I64x2`, `I64x4` | every lane is at least 0 |
 | `simd` | `to_list` of every lane type | `len(result)` is the lane count |
+| `fs` | `Permissions.from_readonly`, `Permissions.from_mode` | The first preserves the flag and sets no mode. The second sets a mode. |
+| `sqlite` | `Row.len`, `Row.column_index` | The length is nonnegative. A present index is in bounds for the column names. |
+| `zip` | `EntryReader.read_all`, `Reader.read_entry`, `Reader.read_entry_string` | An open reader requires `max_bytes >= 0`. |
+| `tar` | `Entry.read_all`, `Entry.read_string` | An open entry requires `max_bytes >= 0`. |
+| `image` | `Image.new`, `Image.filled` | The result has the requested dimensions of at least 1, 1 to 4 channels and `width * height * channels` samples. |
+| `tz` | `TimeZone.offset_seconds`, `TimeZone.offset_minutes` | Seconds from -93599 to 93599, whole minutes from -1560 to 1559, inclusive. |
 | prelude | `Ord` methods of the numbers and `str` | `ensures result == (self < rhs)`, and the same for `<=`, `>`, `>=` |
 | prelude | `From` between integer types | `ensures result == value as T` |
 | `random` | `Rng.next_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |

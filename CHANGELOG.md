@@ -24,6 +24,19 @@ in this file.
 - VS Code shows each function's proof status and the share proved in the
   active file. Quick fixes explain a check, suggest a precondition or add
   a trust marker with an editable reason.
+- Added [crypto](docs/manual/crypto.md) for SHA-2, SHA-3, BLAKE3, HMAC,
+  secure random bytes, authenticated encryption, Ed25519, HKDF-SHA256,
+  Argon2id and PBKDF2-SHA256.
+- Fixed path validation in `zip` and `tar` extraction. With links enabled,
+  the extractor resolves in-folder links created during the same call and
+  checks tar hard link sources against the target directory.
+- `fs.watch` accepts a positive `capacity` that defaults to 65,536 events.
+  Handle `fs.WatchEventKind.Overflow` in exhaustive matches. Rescan the
+  watched directory on overflow. `event.dropped` counts lost queue entries.
+- [Library contracts](docs/manual/library-contracts.md) cover permissions,
+  SQLite rows, archive read limits, image constructors and time zone
+  offsets. A negative whole-entry read limit on an open zip or tar
+  handle traps with `AU4009`.
 - The core library modules carry contracts (ADR-0202). `time.DateTime`
   states its ranges as invariants, and its field methods promise theirs, so
   a caller can prove that `moment.month() - 1` is a valid index of a
@@ -46,6 +59,8 @@ in this file.
   import, not the test files' own asserts. See
   [Verification in Every Build](docs/manual/verification.md#verification-in-every-build)
   and ADR-0224.
+- [Zstandard](docs/manual/zstd.md) compresses byte lists and streams files
+  with bounded decoding. The `tar` module reads and writes `.tar.zst`.
 - The verifier looks for Z3 or cvc5 in a `solver` folder next to the `aura`
   executable before `PATH` (ADR-0225). When a build finds no solver, the
   built-in proof engine answers alone, the rest stay runtime checks, and the

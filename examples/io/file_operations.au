@@ -93,7 +93,7 @@ def run() -> Result[None, io.Error]:
     watch_dir = path.join(root.clone(), "watched")
     try fs.create_dir_all(watch_dir.clone())
     watched_file = path.join(watch_dir.clone(), "note.txt")
-    with watcher = try fs.watch(watch_dir.clone()):
+    with watcher = try fs.watch(watch_dir.clone(), capacity=128):
         with TaskGroup() as group:
             ready = Queue[bool](capacity=1)
             task = group.start(writer_task, watched_file.clone(), ready)
@@ -103,8 +103,12 @@ def run() -> Result[None, io.Error]:
             while attempts < 5 and not saw_event:
                 match try watcher.next_event(timeout=2s):
                     case fs.WatchEvent as ev:
-                        if not ev.paths.is_empty():
-                            saw_event = true
+                        match ev.kind:
+                            case fs.WatchEventKind.Overflow:
+                                entries_now = try fs.read_dir(watch_dir.clone())
+                                saw_event = not entries_now.is_empty()
+                            case _:
+                                saw_event = not ev.paths.is_empty()
                     case None:
                         pass
                 attempts += 1

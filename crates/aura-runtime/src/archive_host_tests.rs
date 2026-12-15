@@ -1,5 +1,6 @@
 use super::*;
 use flate2::write::GzEncoder;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct TempDir {
@@ -395,7 +396,8 @@ fn zip_roundtrip_stored_deflate_add_file_streaming_and_extract() {
 }
 
 #[test]
-fn zip_security_traversal_symlinks_bombs_and_corrupt_crc() {
+fn zip_security_traversal_symlinks_bombs_and_corrupt_crc_skips_symlink_creation_without_windows_privilege(
+) {
     let dir = TempDir::new("zip-security");
 
     // Path traversal variants
@@ -446,17 +448,19 @@ fn zip_security_traversal_symlinks_bombs_and_corrupt_crc() {
     assert_eq!(as_str(&blocked[3]), "dir/link");
     assert_eq!(as_str(&blocked[4]), "target.txt");
 
-    // Allowed internal symlink when allow_symlinks = true
-    let out2 = dir.path_str("sym_allowed");
-    let allowed = as_tuple(
-        call(
-            "zip::__aura_extract_all",
-            vec![i(r), s(&out2), i(4096), i(10), i(4096), b(true)],
-        )
-        .unwrap(),
-    );
-    assert_eq!(as_i64(&allowed[0]), 0);
-    assert_eq!(as_int_list(&allowed[1])[3], 1); // 1 symlink
+    if can_create_links(&dir) {
+        // Allowed internal symlink when allow_symlinks = true
+        let out2 = dir.path_str("sym_allowed");
+        let allowed = as_tuple(
+            call(
+                "zip::__aura_extract_all",
+                vec![i(r), s(&out2), i(4096), i(10), i(4096), b(true)],
+            )
+            .unwrap(),
+        );
+        assert_eq!(as_i64(&allowed[0]), 0);
+        assert_eq!(as_int_list(&allowed[1])[3], 1); // 1 symlink
+    }
     call("zip::__aura_close_reader", vec![i(r)]).unwrap();
 
     // Escaping symlink even with allow_symlinks = true
@@ -744,7 +748,8 @@ fn tar_and_tar_gz_roundtrip_streaming_pax_gnu_and_security() {
 }
 
 #[test]
-fn tar_security_traversal_symlinks_hardlinks_pax_gnu_and_bombs() {
+fn tar_security_traversal_symlinks_hardlinks_pax_gnu_and_bombs_skips_symlink_creation_without_windows_privilege(
+) {
     let dir = TempDir::new("tar-security");
 
     // Path traversal + root dot dir no-op + unsupported FIFO
@@ -802,23 +807,24 @@ fn tar_security_traversal_symlinks_hardlinks_pax_gnu_and_bombs() {
     assert_eq!(as_i64(&blocked[0]), 5); // UnsafeLink
     call("tar::__aura_close_reader", vec![i(r)]).unwrap();
 
-    let r = as_i64(
-        &as_tuple(call("tar::__aura_open_bytes", vec![bs(&links_tar), b(false)]).unwrap())[1],
-    );
-    let out_yes = dir.path_str("links_yes");
-    let allowed = as_tuple(
-        call(
-            "tar::__aura_extract_all",
-            vec![i(r), s(&out_yes), i(4096), i(10), i(4096), b(true)],
-        )
-        .unwrap(),
-    );
-    assert_eq!(as_i64(&allowed[0]), 0);
-    let counts = as_int_list(&allowed[1]);
-    assert_eq!(counts[1], 2); // base + hardlink
-    assert_eq!(counts[3], 1); // symlink
-    call("tar::__aura_close_reader", vec![i(r)]).unwrap();
-
+    if can_create_links(&dir) {
+        let r = as_i64(
+            &as_tuple(call("tar::__aura_open_bytes", vec![bs(&links_tar), b(false)]).unwrap())[1],
+        );
+        let out_yes = dir.path_str("links_yes");
+        let allowed = as_tuple(
+            call(
+                "tar::__aura_extract_all",
+                vec![i(r), s(&out_yes), i(4096), i(10), i(4096), b(true)],
+            )
+            .unwrap(),
+        );
+        assert_eq!(as_i64(&allowed[0]), 0);
+        let counts = as_int_list(&allowed[1]);
+        assert_eq!(counts[1], 2); // base + hardlink
+        assert_eq!(counts[3], 1); // symlink
+        call("tar::__aura_close_reader", vec![i(r)]).unwrap();
+    }
     // Escaping hardlink rejected even with allow_symlinks = true
     let evil_hard = finish_raw_tar(raw_tar_entry("a/h", b'1', "../outside", b""));
     let r = as_i64(
@@ -1073,7 +1079,8 @@ fn archive_host_validates_arguments_and_unknown_dispatch() {
 }
 
 #[test]
-fn archive_host_edge_cases_io_errors_links_pax_and_truncation() {
+fn archive_host_edge_cases_io_errors_links_pax_and_truncation_skips_symlink_creation_without_windows_privilege(
+) {
     let dir = TempDir::new("edge-cases");
 
     // 1. ArchiveError::Io, map_zip_error variants, and zip_method_code
@@ -1167,40 +1174,35 @@ fn archive_host_edge_cases_io_errors_links_pax_and_truncation() {
         validate_extract_path(".", false),
         Err(ArchiveError::UnsafePath(_))
     ));
-    assert!(validate_symlink_target("a/link", 1, "./b//c").is_ok());
     assert!(matches!(
-        prepare_target_root(""),
+        ExtractionRoot::prepare(""),
         Err(ArchiveError::UnsafePath(_))
     ));
     let file_as_target = dir.path.join("not_a_dir");
     fs::write(&file_as_target, b"x").unwrap();
     assert!(matches!(
-        prepare_target_root(file_as_target.to_str().unwrap()),
+        ExtractionRoot::prepare(file_as_target.to_str().unwrap()),
         Err(ArchiveError::Io(_))
     ));
 
     let conflict_root = dir.path.join("conflicts");
-    fs::create_dir_all(&conflict_root).unwrap();
+    let root = ExtractionRoot::prepare(conflict_root.to_str().unwrap()).unwrap();
     fs::write(conflict_root.join("parent_file"), b"x").unwrap();
     assert!(matches!(
-        ensure_safe_parent_dirs(
-            &conflict_root,
+        root.output(
             &["parent_file".to_string(), "child.txt".to_string()],
             "parent_file/child.txt",
         ),
         Err(ArchiveError::Io(_))
     ));
     assert!(matches!(
-        ensure_safe_directory(&conflict_root, &["parent_file".to_string()], "parent_file"),
+        root.directory(&["parent_file".to_string()], "parent_file"),
         Err(ArchiveError::Io(_))
     ));
     fs::create_dir_all(conflict_root.join("existing_dir")).unwrap();
-    assert!(ensure_safe_directory(
-        &conflict_root,
-        &["existing_dir".to_string()],
-        "existing_dir",
-    )
-    .is_ok());
+    assert!(root
+        .directory(&["existing_dir".to_string()], "existing_dir",)
+        .is_ok());
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(
@@ -1209,7 +1211,7 @@ fn archive_host_edge_cases_io_errors_links_pax_and_truncation() {
         )
         .unwrap();
         assert!(matches!(
-            ensure_safe_directory(&conflict_root, &["sym_dir".to_string()], "sym_dir"),
+            root.directory(&["sym_dir".to_string()], "sym_dir"),
             Err(ArchiveError::UnsafePath(_))
         ));
         std::os::unix::fs::symlink(
@@ -1225,38 +1227,39 @@ fn archive_host_edge_cases_io_errors_links_pax_and_truncation() {
 
     // 5. ZIP edge cases: dot dir skip, symlink overwrite when allow_symlinks=true,
     // non-UTF-8 symlink target, add_dir trailing slash, unsupported method in zip header
-    let dot_zip = make_raw_zip(&[
-        ("./", b"", CompressionMethod::Stored, None),
-        ("base.txt", b"hello", CompressionMethod::Stored, None),
-        (
-            "link.txt",
-            b"base.txt",
-            CompressionMethod::Stored,
-            Some(0o120777),
-        ),
-    ]);
-    let r = as_i64(&as_tuple(call("zip::__aura_open_bytes", vec![bs(&dot_zip)]).unwrap())[1]);
-    let zip_out = dir.path.join("zip_overwrite");
-    fs::create_dir_all(&zip_out).unwrap();
-    fs::write(zip_out.join("link.txt"), b"old").unwrap();
-    let res = as_tuple(
-        call(
-            "zip::__aura_extract_all",
-            vec![
-                i(r),
-                s(zip_out.to_str().unwrap()),
-                i(4096),
-                i(10),
-                i(4096),
-                b(true),
-            ],
-        )
-        .unwrap(),
-    );
-    assert_eq!(as_i64(&res[0]), 0);
-    assert_eq!(as_int_list(&res[1])[3], 1);
-    call("zip::__aura_close_reader", vec![i(r)]).unwrap();
-
+    if can_create_links(&dir) {
+        let dot_zip = make_raw_zip(&[
+            ("./", b"", CompressionMethod::Stored, None),
+            ("base.txt", b"hello", CompressionMethod::Stored, None),
+            (
+                "link.txt",
+                b"base.txt",
+                CompressionMethod::Stored,
+                Some(0o120777),
+            ),
+        ]);
+        let r = as_i64(&as_tuple(call("zip::__aura_open_bytes", vec![bs(&dot_zip)]).unwrap())[1]);
+        let zip_out = dir.path.join("zip_overwrite");
+        fs::create_dir_all(&zip_out).unwrap();
+        fs::write(zip_out.join("link.txt"), b"old").unwrap();
+        let res = as_tuple(
+            call(
+                "zip::__aura_extract_all",
+                vec![
+                    i(r),
+                    s(zip_out.to_str().unwrap()),
+                    i(4096),
+                    i(10),
+                    i(4096),
+                    b(true),
+                ],
+            )
+            .unwrap(),
+        );
+        assert_eq!(as_i64(&res[0]), 0);
+        assert_eq!(as_int_list(&res[1])[3], 1);
+        call("zip::__aura_close_reader", vec![i(r)]).unwrap();
+    }
     // Non-UTF-8 symlink target in zip
     let mut bad_utf8_zip = {
         let cursor = Cursor::new(Vec::new());
@@ -1392,29 +1395,31 @@ fn archive_host_edge_cases_io_errors_links_pax_and_truncation() {
     ow_tar.extend_from_slice(&raw_tar_entry("sym.txt", b'2', "base.txt", b""));
     ow_tar.extend_from_slice(&raw_tar_entry("hard.txt", b'1', "base.txt", b""));
     let ow_tar = finish_raw_tar(ow_tar);
-    let out_ow = dir.path.join("tar_ow");
-    fs::create_dir_all(&out_ow).unwrap();
-    fs::write(out_ow.join("sym.txt"), b"old1").unwrap();
-    fs::write(out_ow.join("hard.txt"), b"old2").unwrap();
-    let r =
-        as_i64(&as_tuple(call("tar::__aura_open_bytes", vec![bs(&ow_tar), b(false)]).unwrap())[1]);
-    let res = as_tuple(
-        call(
-            "tar::__aura_extract_all",
-            vec![
-                i(r),
-                s(out_ow.to_str().unwrap()),
-                i(4096),
-                i(10),
-                i(4096),
-                b(true),
-            ],
-        )
-        .unwrap(),
-    );
-    assert_eq!(as_i64(&res[0]), 0);
-    call("tar::__aura_close_reader", vec![i(r)]).unwrap();
-
+    if can_create_links(&dir) {
+        let out_ow = dir.path.join("tar_ow");
+        fs::create_dir_all(&out_ow).unwrap();
+        fs::write(out_ow.join("sym.txt"), b"old1").unwrap();
+        fs::write(out_ow.join("hard.txt"), b"old2").unwrap();
+        let r = as_i64(
+            &as_tuple(call("tar::__aura_open_bytes", vec![bs(&ow_tar), b(false)]).unwrap())[1],
+        );
+        let res = as_tuple(
+            call(
+                "tar::__aura_extract_all",
+                vec![
+                    i(r),
+                    s(out_ow.to_str().unwrap()),
+                    i(4096),
+                    i(10),
+                    i(4096),
+                    b(true),
+                ],
+            )
+            .unwrap(),
+        );
+        assert_eq!(as_i64(&res[0]), 0);
+        call("tar::__aura_close_reader", vec![i(r)]).unwrap();
+    }
     // Truncated tar payload during extract_all
     let mut trunc_extract = raw_tar_entry("big.txt", b'0', "", b"0123456789");
     trunc_extract.truncate(515);
@@ -1462,4 +1467,185 @@ fn archive_host_edge_cases_io_errors_links_pax_and_truncation() {
         as_i64(&as_tuple(call("tar::__aura_writer_finish", vec![i(w)]).unwrap())[0]),
         0
     );
+}
+
+#[path = "zstd_tests.rs"]
+mod zstd_tests;
+
+fn extract_with_links(dir: &TempDir, format: &str, bytes: &[u8]) -> Vec<Value> {
+    let mut args = vec![bs(bytes)];
+    if format == "tar" {
+        args.push(b(false));
+    }
+    let opened = as_tuple(call(&format!("{format}::__aura_open_bytes"), args).unwrap());
+    assert_eq!(as_i64(&opened[0]), 0);
+    let reader = as_i64(&opened[1]);
+    let result = as_tuple(
+        call(
+            &format!("{format}::__aura_extract_all"),
+            vec![
+                i(reader),
+                s(&dir.path_str("out")),
+                i(4096),
+                i(10),
+                i(4096),
+                b(true),
+            ],
+        )
+        .unwrap(),
+    );
+    call(&format!("{format}::__aura_close_reader"), vec![i(reader)]).unwrap();
+    result
+}
+
+fn can_create_links(dir: &TempDir) -> bool {
+    #[cfg(not(windows))]
+    let _ = dir;
+    #[cfg(windows)]
+    {
+        let probe = dir.path.join("probe");
+        match std::os::windows::fs::symlink_file("relative", &probe) {
+            Ok(()) => fs::remove_file(probe).unwrap(),
+            Err(error) if error.raw_os_error() == Some(1314) => return false,
+            Err(error) => panic!("symlink probe failed: {error}"),
+        }
+    }
+    true
+}
+
+#[test]
+fn zip_writes_inside_folder_through_link_skips_without_windows_privilege() {
+    let dir = TempDir::new("zip-directory");
+    if !can_create_links(&dir) {
+        return;
+    }
+    let folder = dir.path.join("out").join("data");
+    fs::create_dir_all(&folder).unwrap();
+    let bytes = make_raw_zip(&[
+        ("alias", b"data", CompressionMethod::Stored, Some(0o120777)),
+        ("alias/file", b"contents", CompressionMethod::Stored, None),
+    ]);
+    let result = extract_with_links(&dir, "zip", &bytes);
+    assert_eq!(as_i64(&result[0]), 0);
+    assert_eq!(fs::read(folder.join("file")).unwrap(), b"contents");
+    assert_eq!(
+        fs::read(dir.path.join("out").join("alias").join("file")).unwrap(),
+        b"contents"
+    );
+}
+
+#[test]
+fn tar_resolves_chain_and_hard_link_skips_without_windows_privilege() {
+    let dir = TempDir::new("tar-chain");
+    if !can_create_links(&dir) {
+        return;
+    }
+    let mut bytes = raw_tar_entry("data", b'0', "", b"one");
+    bytes.extend(raw_tar_entry("sub/link", b'2', "../data", b""));
+    bytes.extend(raw_tar_entry("alias", b'2', "sub/link", b""));
+    bytes.extend(raw_tar_entry("hard", b'1', "alias", b""));
+    bytes.extend(raw_tar_entry("alias", b'0', "", b"two"));
+    let result = extract_with_links(&dir, "tar", &finish_raw_tar(bytes));
+    assert_eq!(as_i64(&result[0]), 0);
+    for name in ["data", "hard", "alias"] {
+        assert_eq!(fs::read(dir.path.join("out").join(name)).unwrap(), b"two");
+    }
+}
+
+#[test]
+fn zip_checks_parent_after_link_resolution_skips_without_windows_privilege() {
+    let dir = TempDir::new("zip-parent");
+    if !can_create_links(&dir) {
+        return;
+    }
+    let bytes = make_raw_zip(&[
+        ("folder", b".", CompressionMethod::Stored, Some(0o120777)),
+        (
+            "alias",
+            b"folder/../data",
+            CompressionMethod::Stored,
+            Some(0o120777),
+        ),
+    ]);
+    let result = extract_with_links(&dir, "zip", &bytes);
+    assert_eq!(as_i64(&result[0]), 5);
+    assert_eq!(as_str(&result[3]), "alias");
+    assert!(!dir.path.join("out").join("alias").is_symlink());
+}
+
+#[test]
+fn tar_checks_existing_targets_skips_without_windows_privilege() {
+    let dir = TempDir::new("tar-existing");
+    if !can_create_links(&dir) {
+        return;
+    }
+    let folder = dir.path.join("out");
+    fs::create_dir(&folder).unwrap();
+    fs::write(dir.path.join("data"), b"old").unwrap();
+    let target = Path::new("..").join("data");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, folder.join("old")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(target, folder.join("old")).unwrap();
+    for kind in [b'1', b'2'] {
+        let data = finish_raw_tar(raw_tar_entry("entry", kind, "old", b""));
+        let result = extract_with_links(&dir, "tar", &data);
+        assert_eq!(as_i64(&result[0]), 5);
+        assert_eq!(as_str(&result[3]), "entry");
+        assert_eq!(as_str(&result[4]), "old");
+        assert!(!folder.join("entry").exists());
+    }
+}
+
+#[test]
+fn tar_rejects_absolute_and_parent_link_targets_without_creating_links() {
+    let dir = TempDir::new("tar-paths");
+    for kind in [b'1', b'2'] {
+        for target in ["../data", "/data", "C:\\data"] {
+            let data = finish_raw_tar(raw_tar_entry("entry", kind, target, b""));
+            let result = extract_with_links(&dir, "tar", &data);
+            assert_eq!(as_i64(&result[0]), 5);
+            assert_eq!(as_str(&result[3]), "entry");
+            assert_eq!(as_str(&result[4]), target);
+        }
+    }
+}
+
+#[test]
+fn tar_checks_link_destination_and_chain_limit_skips_without_windows_privilege() {
+    let dir = TempDir::new("tar-limit");
+    if !can_create_links(&dir) {
+        return;
+    }
+    let mut root = ExtractionRoot::prepare(&dir.path_str("out")).unwrap();
+    let mut previous = "data".to_owned();
+    for n in 0..41 {
+        let name = format!("link{n}");
+        root.symlink(std::slice::from_ref(&name), &name, &previous)
+            .unwrap();
+        previous = name;
+    }
+    assert!(matches!(
+        root.output(&[previous], "link40"),
+        Err(ArchiveError::UnsafePath(path)) if path == "link40"
+    ));
+
+    let mut bytes = raw_tar_entry("folder", b'2', ".", b"");
+    bytes.extend(raw_tar_entry("folder/alias", b'2', "../data", b""));
+    let result = extract_with_links(&dir, "tar", &finish_raw_tar(bytes));
+    assert_eq!(as_i64(&result[0]), 5);
+    assert_eq!(as_str(&result[3]), "folder/alias");
+}
+
+#[test]
+fn tar_rejects_a_link_cycle_skips_without_windows_privilege() {
+    let dir = TempDir::new("tar-cycle");
+    if !can_create_links(&dir) {
+        return;
+    }
+    let mut bytes = raw_tar_entry("first", b'2', "second", b"");
+    bytes.extend(raw_tar_entry("second", b'2', "first", b""));
+    let result = extract_with_links(&dir, "tar", &finish_raw_tar(bytes));
+    assert_eq!(as_i64(&result[0]), 5);
+    assert_eq!(as_str(&result[3]), "second");
 }

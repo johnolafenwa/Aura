@@ -41,6 +41,34 @@ Last updated: 2026-12-13
 - Follow up on JSON name resolution, XML type imports, YAML result
   predicates and the public regex methods.
   See [checkpoint 84](../architecture_docs/84-http-csv-checkpoint.md#data-format-contracts).
+## Crypto module
+
+- Added byte-list cryptography, host contracts, published vectors and a
+  runnable example. [Work note](2026-12-13-crypto.md)
+- The dependency audit and published vectors passed. Hosted CI is pending.
+
+## Archive path validation (in review)
+
+- Zip and tar resolve destinations and link targets during extraction.
+  The defaults and resource limits stay unchanged.
+- The runtime, compiler, documentation, audit and native binary checks passed.
+  See the PR for the platform results.
+  [Work note](2026-12-13-archive-path-validation.md)
+
+## Watcher Overflow (in review)
+
+- `fs.watch` accepts a queue capacity and reports lost events before
+  retained changes. Both read methods let consumers rescan and continue.
+- The queue, runtime, compiler, audit and native binary checks passed.
+  [Work note](2026-12-13-watcher-overflow.md)
+
+## File and Data Contracts
+
+- Target: check host boundaries and prove caller claims for fs, sqlite,
+  zip, tar, image and tz.
+- Added source and host clauses, caller and runtime tests, and the
+  [image example](../examples/io/image_contracts.au).
+- [Verification and remaining checks](2026-12-13-data-contracts.md)
 
 ## Verification in every build (in progress)
 
@@ -56,6 +84,11 @@ Last updated: 2026-12-13
 - Target and scope: show proof statuses and actions in the language server and VS Code.
 - Done: function lenses, file summary and proof quick fixes.
 - Verification and follow-up: [work note](2026-12-13-editor-proof-status.md).
+## Zstandard compression
+
+- The `zstd` module and `.tar.zst` share a bounded decoder. Checkpoint 41
+  and ADR-0197 record the limits and stream behavior.
+- [Work note](2026-12-13-zstd.md) tracks tests, binary size and CI.
 
 ## Library contracts (C2)
 

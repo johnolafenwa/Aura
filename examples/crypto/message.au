@@ -1,0 +1,25 @@
+import crypto
+
+
+def fingerprint(message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 32
+    return crypto.sha3_256(message)
+
+
+def main() -> int32:
+    key = crypto.secure_bytes(32)
+    nonce = crypto.secure_bytes(12)
+    message = b"hello"
+    header = b"message v1"
+    match crypto.chacha20_poly1305_encrypt(key, nonce, message, header):
+        case Ok(sealed):
+            match crypto.chacha20_poly1305_decrypt(key, nonce, sealed, header):
+                case Ok(opened):
+                    if crypto.constant_time_eq(fingerprint(opened), fingerprint(message)):
+                        print("verified")
+                        return 0
+                case Err(_):
+                    return 1
+        case Err(_):
+            return 1
+    return 1

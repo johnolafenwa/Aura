@@ -7,6 +7,9 @@
 #[path = "host_typed_memory.rs"]
 mod typed_memory;
 
+#[path = "crypto_host.rs"]
+pub(crate) mod crypto_host;
+
 #[path = "test_coverage.rs"]
 pub mod test_coverage;
 
@@ -1490,6 +1493,7 @@ pub fn host_builtin_function(name: &str) -> Option<HostBuiltinFn> {
                 .or_else(|| crate::tz_host::tz_host_function(other))
                 .or_else(|| crate::fs_host::fs_host_function(other))
                 .or_else(|| crate::sqlite_host::sqlite_host_function(other))
+                .or_else(|| crypto_host::host_function(other))
                 .or_else(|| crate::archive_host::archive_host_function(other))
                 .or_else(|| crate::format_imports::host_function(other))
         }
