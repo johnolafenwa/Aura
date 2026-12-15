@@ -103,18 +103,19 @@ Lifecycle and safety rules:
 
 ### File Watching
 
-`fs.WatchEventKind` has variants `Create`, `Modify`, `Remove`, `Rename`, and `Other`. `fs.WatchEvent` holds `kind: WatchEventKind` and `paths: list[str]`. `fs.Watcher` is a non-copy owned handle backed by `notify`.
+`fs.WatchEventKind` has variants `Create`, `Modify`, `Remove`, `Rename`, `Other`, and `Overflow`. `fs.WatchEvent` holds `kind: WatchEventKind`, `paths: list[str]`, and `dropped: int64`. `fs.Watcher` is a non-copy owned handle backed by `notify`.
 
 | API | Signature | Contract |
 | --- | --- | --- |
-| `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[Watcher, io.Error]` | Watches `path` for filesystem events. |
+| `fs.watch` | `watch(path: str, recursive: bool = false, capacity: int64 = 65536) -> Result[Watcher, io.Error]` | Watches `path` for filesystem events. A nonpositive capacity returns `io.Error.InvalidInput`. |
 | `Watcher.next_event` | `next_event(mut self, timeout: Duration \| None = None) -> Result[WatchEvent \| None, io.Error]` | Waits for the next event, or returns `None` on timeout. Rejects negative timeout with `io.Error.InvalidInput` and closed watcher with `io.Error.Closed`. |
 | `Watcher.try_next_event` | `try_next_event(mut self) -> Result[WatchEvent \| None, io.Error]` | Returns the next queued event without blocking, or `None` when none is queued. |
 | `Watcher.close` | `close(mut self) -> None` | Stops the OS watcher and wakes any blocked waiter. Idempotent. Compatible with `with`. |
 
 Task cooperation:
 
-- The `notify` callback pushes decoded events (mapping `ModifyKind::Name(_)` to `WatchEventKind.Rename`) into a bounded `VecDeque` guarded by a `Mutex` and `Condvar` (cap 65,536 events).
+- The `notify` callback pushes decoded events (mapping `ModifyKind::Name(_)` to `WatchEventKind.Rename`) into a bounded `VecDeque` guarded by a `Mutex` and `Condvar` (default 65,536 events).
+- A full queue evicts the oldest entry and increments a separate counter. The next read consumes the count as one `Overflow` with empty paths before returning retained events in order. The counter saturates at the maximum `int64`. A backend rescan flag yields `Overflow` with zero for the unknown count. See [ADR-0196](decisions/0196-watcher-overflow.md).
 - `next_event` pops immediately without hitting the blocking pool when an event is already queued.
 - When the queue is empty, `next_event` calls `crate::runtime_value::run_blocking_io` with `current_lightweight_task_cancellation()`. Inside the pool job, it waits on the `Condvar` in bounded 50 ms slices and checks `poll_cancellation` and the `closed` flag on each wake. Cancelling a `TaskGroup` task wakes both the Aura task and the blocking pool worker promptly.
 

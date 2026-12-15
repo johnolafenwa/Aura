@@ -257,6 +257,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 ### Size Limits
 
 - Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. Zero-copy `Span[uint8]` views over `fs.Mmap` are not implemented.
+- `fs.watch` buffers 65,536 events by default. Set `capacity` to change the limit. [Rescan on `Overflow`](/manual/filesystem#file-watching) to recover after event loss.
 - Process-pipe and captured-output reads are capped at 64 MiB. So are TCP, Unix, and TLS whole and bounded reads.
 - TLS certificate, private-key, and CA-file loading uses the same independent 64 MiB ceiling.
 - A bounded byte count of zero is invalid.
@@ -415,4 +416,5 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - `zip` supports `Method.Stored` and `Method.Deflate` only. Encrypted archives and other compression codecs return `zip.Error.Unsupported`.
 - `zip` and `tar` writers target filesystem paths and do not modify existing archives in place.
 - `extract_all` defaults to `max_total_bytes = 268435456` (256 MiB), `max_entries = 10000`, `max_entry_bytes = 67108864` (64 MiB), and `allow_symlinks = false`.
+- With links enabled, [archive extraction](/manual/archives) follows up to 40 symlinks per path, all created by the same call inside the target directory.
 - POSIX ownership, setuid or setgid bits, ACLs, extended attributes, and GNU sparse tar files are not implemented.

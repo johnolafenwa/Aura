@@ -72,7 +72,7 @@ formats with one pattern:
 | `Io(message: str)` | Filesystem or stream I/O failure. |
 | `InvalidArchive(message: str)` | Malformed, truncated, or corrupt archive data, or invalid UTF-8 in `read_entry_string` / `read_string`. |
 | `NotFound(name: str)` | Requested entry does not exist in the archive. |
-| `UnsafePath(path: str)` | Entry path escapes the target folder or hits an existing symlink component. |
+| `UnsafePath(path: str)` | Entry path escapes the target folder or uses a symlink the extractor cannot follow. |
 | `UnsafeLink(path: str, target: str)` | Symlink or hardlink is disallowed or points outside the target folder. |
 | `TooLarge(limit_bytes: int64)` | Entry size or total extracted bytes exceed the configured cap. |
 | `TooManyEntries(limit_entries: int64)` | Entry count exceeds `max_entries`. |
@@ -126,13 +126,12 @@ rules:
 2. **Symlink and hardlink rules**: When `allow_symlinks` is `false` (the
    default), reject every symlink and hardlink entry with `Error.UnsafeLink`.
    When `allow_symlinks` is `true`, reject any link target that is empty,
-   contains NUL, is absolute, has a Windows drive prefix, or lexically escapes
-   the target folder from the link's parent directory.
-3. **No symlink traversal on disk**: Walk every ancestor directory component
-   inside `target_dir` one step at a time with `symlink_metadata`, refusing any
-   existing symlink component with `Error.UnsafePath`. Reject overwriting an
-   existing symlink at the leaf path, and open output files with `O_NOFOLLOW` on
-   Unix.
+   contains NUL, is absolute, has a Windows drive prefix, or resolves outside
+   the target folder.
+3. **Paths on disk.** Resolve each destination and tar hard link source from
+   the canonical root. Follow only symlinks created in the same extraction.
+   Check each parent step after resolving links. Keep `O_NOFOLLOW` for Unix
+   file writes. See [ADR-0195](decisions/0195-archive-path-validation.md).
 4. **Streaming size and entry caps**: Check `report.entries < options.max_entries`
    before each entry (`Error.TooManyEntries`). Count actual decompressed bytes
    on every 64 KiB read before writing to disk. Stop immediately on exceeding

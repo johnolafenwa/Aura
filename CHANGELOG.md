@@ -10,6 +10,15 @@ in this file.
 - Added [crypto](docs/manual/crypto.md) for SHA-2, SHA-3, BLAKE3, HMAC,
   secure random bytes, authenticated encryption, Ed25519, HKDF-SHA256,
   Argon2id and PBKDF2-SHA256.
+
+- Fixed path validation in `zip` and `tar` extraction. With links enabled,
+  the extractor resolves in-folder links created during the same call and
+  checks tar hard link sources against the target directory.
+
+- `fs.watch` accepts a positive `capacity` that defaults to 65,536 events.
+  Handle `fs.WatchEventKind.Overflow` in exhaustive matches. Rescan the
+  watched directory on overflow. `event.dropped` counts lost queue entries.
+
 - [Library contracts](docs/manual/library-contracts.md) cover permissions,
   SQLite rows, archive read limits, image constructors and time zone
   offsets. A negative whole-entry read limit on an open zip or tar

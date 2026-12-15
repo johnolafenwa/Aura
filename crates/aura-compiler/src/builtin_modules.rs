@@ -1374,6 +1374,7 @@ fn fs_namespace() -> ModuleNamespace {
             vec![
                 value_param("path", text()),
                 value_param("recursive", boolean()),
+                value_param("capacity", int64()),
             ],
             io_result(int64()),
         ),
