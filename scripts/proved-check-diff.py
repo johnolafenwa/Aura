@@ -22,23 +22,11 @@ FIXTURES = ROOT / "crates/aura-compiler/tests/fixtures/run-pass"
 EXE = ".exe" if os.name == "nt" else ""
 # Only these exact diagnostics from the removal build are expected.
 # A skipped fixture, a different error and an unexpected pass all fail.
-EXPECTED_REMOVAL_ERRORS = {
-    "crates/aura-compiler/tests/fixtures/run-pass/union_match_owned_tuple_type_arms.au": (
-        "missing-tuple-union-tag-proof",
-        b"error[AU2999]: invalid MIR union payload take from `%t51` in "
-        b"`main` has no active matching tag proof",
-    ),
-    "crates/aura-compiler/tests/fixtures/run-pass/class_pattern_generic_union.au": (
-        "missing-union-tag-proof",
-        b"error[AU2999]: invalid MIR union payload take from `%t0` in "
-        b"`owned_label` has no active matching tag proof",
-    ),
-}
-EXPECTED_STDOUT = {
-    "crates/aura-compiler/tests/fixtures/run-pass/dict_remove_keeps_order_with_gaps.au": (
-        "wrong-key-after-bounds-removal", b"\nk15\n", b"\nk0\n",
-    ),
-}
+# Record a compiler finding here, by program, until it is fixed:
+# program -> (finding, the one error line the removal build prints).
+EXPECTED_REMOVAL_ERRORS = {}
+# program -> (finding, bytes of the checked output, what removal prints instead).
+EXPECTED_STDOUT = {}
 SAMPLE = {
     "fixture": ("refinements_signature.au", "owned_list_string_slices.au",
                 "for_invariants_at_loop_end.au"),

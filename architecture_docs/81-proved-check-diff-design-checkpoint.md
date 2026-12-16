@@ -31,6 +31,11 @@ partial artifact on timeout. Compare the raw output bytes. Print
 the first different offset and up to 32 bytes on either side. No new
 compiler API is needed.
 
+The three findings below are fixed (PR #416, see
+[the work note](../work/2026-12-15-proved-check-removal-fixes.md)), and
+their expected-failure entries are removed. The sections keep the
+reproductions as regression programs.
+
 ## Missing Union Tag Proof
 
 The finding `missing-union-tag-proof` applies to

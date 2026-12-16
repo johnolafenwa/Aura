@@ -1,0 +1,8 @@
+import fs
+
+
+def peek(map: own fs.Mmap) -> uint8:
+    mut owned = map
+    view bytes = owned[0:2]
+    owned.close()
+    return bytes[0]

@@ -1372,6 +1372,12 @@ fn fs_namespace() -> ModuleNamespace {
         ),
         function_info(
             "fs",
+            "__aura_mmap_view",
+            vec![value_param("handle", int64())],
+            list_of(uint8()),
+        ),
+        function_info(
+            "fs",
             "__aura_watch",
             vec![
                 value_param("path", text()),

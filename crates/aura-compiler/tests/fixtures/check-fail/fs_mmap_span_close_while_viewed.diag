@@ -1,0 +1,7 @@
+error[AU3002]: cannot mutate `owned` while shared view `bytes` remains live
+ --> crates/aura-compiler/tests/fixtures/check-fail/fs_mmap_span_close_while_viewed.au:7:11
+  |
+7 |     owned.close()
+  |           ^
+  = related crates/aura-compiler/tests/fixtures/check-fail/fs_mmap_span_close_while_viewed.au:6:5: view `bytes` starts here
+  = related crates/aura-compiler/tests/fixtures/check-fail/fs_mmap_span_close_while_viewed.au:8:12: last use of view `bytes` keeps this loan live

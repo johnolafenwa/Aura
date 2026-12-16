@@ -3043,6 +3043,24 @@ impl<'a> FunctionChecker<'a> {
                     {
                         Type::Named("Span".to_string(), element)
                     }
+                    // A mapped file supplies a shared `Span[uint8]`
+                    // parameter by a call-duration loan of its bytes
+                    // (ADR-0240).
+                    Ok(actual)
+                        if crate::sema::mapped_file_type(&actual)
+                            && super::types::span_element_type(&hinted_expected)
+                                .is_some_and(|element| *element == Type::named("uint8")) =>
+                    {
+                        if *passing == ReceiverKind::BorrowMut {
+                            return Err(Diagnostic::coded_at(
+                                "AU3004",
+                                argument.value.span,
+                                format!("a `{actual}` lends its bytes only to a shared `Span[uint8]`"),
+                            )
+                            .with_help("declare the parameter as `Span[uint8]`; write a `fs.MmapMut` with `set` or `write_slice`"));
+                        }
+                        Type::Named("Span".to_string(), vec![Type::named("uint8")])
+                    }
                     Ok(actual) => actual,
                     Err(error) if has_unresolved_type_params(&hinted_expected) => {
                         match self.type_of_expr(&argument.value, locals) {

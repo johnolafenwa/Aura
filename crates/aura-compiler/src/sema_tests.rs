@@ -34920,6 +34920,64 @@ def reposition(path: str) -> Result[int64, io.Error]:
 }
 
 #[test]
+fn mapped_file_views_are_shared_spans_of_bytes() {
+    assert!(mapped_file_type(&Type::named("fs.Mmap")));
+    assert!(mapped_file_type(&Type::named("fs.MmapMut")));
+    assert!(!mapped_file_type(&Type::named("fs.File")));
+    assert!(!mapped_file_type(&Type::Named(
+        "fs.Mmap".to_string(),
+        vec![Type::named("uint8")]
+    )));
+
+    crate::check_source(
+        "import fs\n\ndef total(part: Span[uint8]) -> int64:\n    return len(part)\n\ndef f(map: fs.Mmap) -> int64:\n    view bytes = map[1:]\n    view inner = bytes[0:1]\n    return total(bytes) + total(inner) + total(map[0:2]) + total(map)\n",
+    )
+    .expect("a shared view and shared span arguments of a mapping check");
+
+    let closed = crate::check_source(
+        "import fs\n\ndef f(map: own fs.Mmap) -> uint8:\n    mut owned = map\n    view bytes = owned[0:2]\n    owned.close()\n    return bytes[0]\n",
+    )
+    .expect_err("a view keeps the mapping open");
+    assert_eq!(closed.code, "AU3002");
+
+    let mutable = crate::check_source(
+        "import fs\n\ndef f(map: own fs.MmapMut):\n    mut owned = map\n    view mut bytes = owned[0:2]\n    bytes[0] = 1\n",
+    )
+    .expect_err("a view of a mapping is shared");
+    assert_eq!(mutable.code, "AU3004");
+    assert_eq!(
+        mutable.message,
+        "a `fs.MmapMut` lends its bytes only to a shared view"
+    );
+
+    let argument = crate::check_source(
+        "import fs\n\ndef clear(part: mut Span[uint8]):\n    part.fill(0)\n\ndef f(map: own fs.MmapMut):\n    mut owned = map\n    clear(owned[0:4])\n",
+    )
+    .expect_err("a mapping is not a mutable span argument");
+    assert_eq!(argument.code, "AU3004");
+    assert_eq!(
+        argument.message,
+        "a `fs.MmapMut` lends its bytes only to a shared `Span[uint8]`"
+    );
+
+    let returned = crate::check_source(
+        "import fs\n\ndef head(map: fs.Mmap) -> view Span[uint8] from map:\n    return view map[0:4]\n",
+    )
+    .expect_err("a function cannot return a view of a mapping");
+    assert_eq!(returned.code, "AU2003");
+    assert!(returned
+        .help
+        .iter()
+        .any(|help| help.contains("take a `Span[uint8]` parameter")));
+
+    let other = crate::check_source(
+        "import fs\n\ndef total(part: Span[int64]) -> int64:\n    return len(part)\n\ndef f(map: fs.Mmap) -> int64:\n    return total(map)\n",
+    )
+    .expect_err("a mapping supplies only `Span[uint8]`");
+    assert_eq!(other.code, "AU2002");
+}
+
+#[test]
 fn local_functions_and_match_expressions_in_contracts_check() {
     crate::check_source(concat!(
         "def outer(limit: int64) -> int64:\n",

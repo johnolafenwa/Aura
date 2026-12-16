@@ -74,7 +74,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 
 - Views have identity only for these places: local, parameter, and receiver roots; existing views; class-field paths; fixed tuple positions; list elements; and dictionary entries. Field and tuple projections inside an element are included.
 - Set elements, arbitrary temporaries, and escaping enum-payload views cannot be loaned. A list range is loaned as a `Span[T]` view.
-- `Span[T]` covers `list[T]` only. There are no spans of `str` or `Array`, and a method cannot return a span of its receiver.
+- `Span[T]` covers `list[T]`, and `Span[uint8]` also covers the bytes of an `fs.Mmap` or `fs.MmapMut`. There are no spans of `str` or `Array`, a view of a mapped file is always shared, and a method cannot return a span of its receiver.
 - A call that returns a `Span[T]` must be bound with `view`. A function with a `Span[T]` parameter or result is not a function value, and a lambda cannot capture a span.
 - A returned view of a list element or dictionary entry holds the whole collection at the call site. The caller cannot read a different element while it is live.
 - Beside a live element view of the same list, `set(index, value)` works only for a Copy element type. For other element types it is refused with `AU3011`, because it would move the old element out through the collection.
@@ -256,7 +256,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Size Limits
 
-- Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`. Zero-copy `Span[uint8]` views over `fs.Mmap` are not implemented.
+- Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`, or viewed without copying through `view part = map[a:b]` over an `fs.Mmap`. Mutable views of an `fs.MmapMut` are not implemented.
 - `fs.watch` buffers 65,536 events by default. Set `capacity` to change the limit. [Rescan on `Overflow`](/manual/filesystem#file-watching) to recover after event loss.
 - Process-pipe and captured-output reads are capped at 64 MiB. So are TCP, Unix, and TLS whole and bounded reads.
 - TLS certificate, private-key, and CA-file loading uses the same independent 64 MiB ceiling.

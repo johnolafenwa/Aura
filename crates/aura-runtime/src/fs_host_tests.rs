@@ -1566,3 +1566,64 @@ fn watcher_overflow_count_saturates_without_wrapping() {
     assert_eq!(read(), Some((i64::MIN, Vec::new())));
     assert_eq!(read(), Some((WATCH_KIND_OTHER, Vec::new())));
 }
+
+#[test]
+fn mmap_view_lends_the_mapped_bytes_and_keeps_the_mapping_alive() {
+    let dir = TempDir::new("mmap-view");
+    let file = dir.child("view.bin");
+    fs::write(&file, b"VIEWED").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let map = as_i64(&unwrap_ok(
+        host_fs_mmap_open(vec![s(&path), b(false)], None).unwrap(),
+    ));
+    let view = host_fs_mmap_view(vec![i(map)], None).unwrap();
+    let mapped = {
+        let entry = lookup_mmap(map).expect("open mapping");
+        let guard = lock_unpoisoned(&entry);
+        guard.as_slice().unwrap().as_ptr()
+    };
+    let Value::Vec(list) = &view else {
+        panic!("a view is a list");
+    };
+    let ListElements::Uint8(bytes) = &list.elements else {
+        panic!("a view keeps bytes");
+    };
+    assert!(bytes.is_external());
+    assert_eq!(
+        bytes.as_ptr(),
+        mapped,
+        "the view reads the mapping in place"
+    );
+    assert_eq!(&***bytes, b"VIEWED");
+
+    // Closing the handle leaves the bytes readable while the view lives.
+    host_fs_mmap_close(vec![i(map)], None).unwrap();
+    assert_eq!(as_i64(&host_fs_mmap_len(vec![i(map)], None).unwrap()), 0);
+    assert_eq!(&***bytes, b"VIEWED");
+    drop(view);
+
+    // A closed handle has no bytes to lend.
+    assert_eq!(
+        host_fs_mmap_view(vec![i(map)], None).unwrap_err().code,
+        "AU4005"
+    );
+    assert_eq!(
+        host_fs_mmap_view(vec![i(0)], None).unwrap_err().code,
+        "AU4005"
+    );
+
+    // An empty file lends an empty list of its own.
+    let empty = dir.child("empty.bin");
+    fs::write(&empty, b"").unwrap();
+    let empty_map = as_i64(&unwrap_ok(
+        host_fs_mmap_open(vec![s(&empty.to_string_lossy()), b(true)], None).unwrap(),
+    ));
+    let Value::Vec(list) = host_fs_mmap_view(vec![i(empty_map)], None).unwrap() else {
+        panic!("a view is a list");
+    };
+    assert_eq!(list.elements.len(), 0);
+    host_fs_mmap_close(vec![i(empty_map)], None).unwrap();
+
+    // Arity is checked.
+    assert!(host_fs_mmap_view(vec![], None).is_err());
+}

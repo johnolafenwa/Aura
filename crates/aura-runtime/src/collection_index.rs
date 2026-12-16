@@ -2092,6 +2092,12 @@ impl SetElements {
 /// and length and none changes them, so each reads the storage through its
 /// own copy of the three words. The handle that brings the count to zero
 /// drops the `Vec`.
+///
+/// A handle may instead read bytes it does not own, such as a mapped file
+/// (see [`ExternalStorage`]). Its count then lives in the owner, which the
+/// last handle releases instead of dropping the `Vec`, and the handle always
+/// counts as shared, so every write copies the bytes first and nothing ever
+/// grows, shrinks, or frees them.
 pub struct SharedVec<T> {
     values: ManuallyDrop<Vec<T>>,
     /// The number of handles that share `values`, or null while this is
@@ -2121,12 +2127,23 @@ impl<T> SharedVec<T> {
         self.holders.load(Ordering::Relaxed).is_null() && self.values.capacity() == 0
     }
 
-    /// Whether another handle shares this storage.
+    /// Whether another handle shares this storage. Storage the handles do
+    /// not own counts as shared even with one handle, so no write lands in
+    /// it.
     #[inline]
     pub fn is_shared(&self) -> bool {
+        let holders = self.holders.load(Ordering::Acquire);
+        if is_external(holders) {
+            return true;
+        }
         // SAFETY: a count lives until its last handle drops.
-        unsafe { self.holders.load(Ordering::Acquire).as_ref() }
-            .is_some_and(|holders| holders.load(Ordering::Acquire) > 1)
+        unsafe { holders.as_ref() }.is_some_and(|holders| holders.load(Ordering::Acquire) > 1)
+    }
+
+    /// Whether this handle reads storage that it does not own.
+    #[inline]
+    pub fn is_external(&self) -> bool {
+        is_external(self.holders.load(Ordering::Relaxed))
     }
 
     /// The storage for writing when no other handle shares it, without a
@@ -2152,6 +2169,11 @@ impl<T> SharedVec<T> {
     /// dropping them.
     unsafe fn release(&mut self) -> Option<Vec<T>> {
         let holders = *self.holders.get_mut();
+        if is_external(holders) {
+            // SAFETY: the owner lives until its last handle releases it.
+            unsafe { release_external(holders) };
+            return None;
+        }
         // SAFETY: the count lives until its last handle drops.
         let last = match unsafe { holders.as_ref() } {
             None => true,
@@ -2167,6 +2189,84 @@ impl<T> SharedVec<T> {
         // SAFETY: no other handle is left to read the storage, and the
         // caller never reads this one's copy again.
         Some(unsafe { ManuallyDrop::take(&mut self.values) })
+    }
+}
+
+/// The owner of bytes that [`SharedVec`] handles read in place without
+/// owning them, such as a mapped file. It starts with the handles' count;
+/// the handle that brings the count to zero calls `release` with the
+/// owner's address, which frees the owner and whatever keeps the bytes
+/// alive. A type that embeds it must be `#[repr(C)]` with this first.
+#[repr(C)]
+pub struct ExternalStorage {
+    holders: AtomicUsize,
+    release: unsafe fn(*mut ExternalStorage),
+}
+
+impl ExternalStorage {
+    /// An owner for one handle, which `release` frees.
+    pub const fn new(release: unsafe fn(*mut ExternalStorage)) -> Self {
+        Self {
+            holders: AtomicUsize::new(1),
+            release,
+        }
+    }
+}
+
+/// The low bit of a handle's count address marks an external owner. Both
+/// kinds of count are word aligned, so the bit is free.
+const EXTERNAL_TAG: usize = 1;
+
+#[inline(always)]
+fn is_external(holders: *mut AtomicUsize) -> bool {
+    holders as usize & EXTERNAL_TAG != 0
+}
+
+#[inline(always)]
+fn untagged(holders: *mut AtomicUsize) -> *mut AtomicUsize {
+    (holders as usize & !EXTERNAL_TAG) as *mut AtomicUsize
+}
+
+/// Gives up one handle's share of an external owner, and releases the
+/// owner when it was the last.
+///
+/// # Safety
+///
+/// `holders` is a tagged external owner that the caller's handle shares.
+#[cold]
+unsafe fn release_external(holders: *mut AtomicUsize) {
+    let owner = untagged(holders).cast::<ExternalStorage>();
+    // SAFETY: the caller's share keeps the owner alive until here.
+    let last = unsafe { &(*owner).holders }.fetch_sub(1, Ordering::AcqRel) == 1;
+    if last {
+        // SAFETY: no handle is left to read the owner or its bytes.
+        unsafe { ((*owner).release)(owner) };
+    }
+}
+
+impl SharedVec<u8> {
+    /// A handle that reads `len` bytes at `bytes` in place. The handles
+    /// made from it share `owner`, and the last one releases it. No handle
+    /// writes, grows, or frees the bytes: a write copies them first.
+    ///
+    /// # Safety
+    ///
+    /// `bytes` is non-null and valid for reads of `len` bytes, which nothing
+    /// writes, until `owner` is released. `owner` is a fresh
+    /// [`ExternalStorage::new`] (or a `#[repr(C)]` type that starts with
+    /// one) whose single count this handle takes.
+    pub unsafe fn external(bytes: *const u8, len: usize, owner: *mut ExternalStorage) -> Self {
+        debug_assert!(!bytes.is_null());
+        debug_assert_eq!(owner as usize & EXTERNAL_TAG, 0);
+        Self {
+            // SAFETY: the `Vec` is only read. Every path that would free or
+            // grow it checks for the external owner first (`release`), or
+            // copies shared storage first (`DerefMut`, `into_vec`), and the
+            // handle always counts as shared.
+            values: ManuallyDrop::new(unsafe { Vec::from_raw_parts(bytes.cast_mut(), len, len) }),
+            holders: AtomicPtr::new((owner as usize | EXTERNAL_TAG) as *mut AtomicUsize),
+            shared: PhantomData,
+        }
     }
 }
 
@@ -2231,8 +2331,9 @@ impl<T> Clone for SharedVec<T> {
                 }
             }
         } else {
-            // SAFETY: this handle keeps the count alive.
-            unsafe { &*holders }.fetch_add(1, Ordering::AcqRel);
+            // SAFETY: this handle keeps the count alive. An external
+            // owner's count is its first field.
+            unsafe { &*untagged(holders) }.fetch_add(1, Ordering::AcqRel);
         }
         Self {
             // SAFETY: the clone reads the same storage through its own

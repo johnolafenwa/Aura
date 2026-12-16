@@ -1,6 +1,13 @@
 # Task Board
 
-Last updated: 2026-12-13
+Last updated: 2026-12-15
+
+## Proved-check removal fixes (in review)
+
+- Target: fix the three findings of the proved-check differential tests.
+- Done: dict walks need an in-order index, owned-match tag rechecks stay.
+  [Work note](2026-12-15-proved-check-removal-fixes.md)
+- Remaining: CI on the PR.
 
 ## Proof steps and the stability report (C9, in review)
 
@@ -5148,3 +5155,7 @@ The mutation command reports edits that survive verification. [Work note](2026-1
 - CSV scans quoted and unquoted spans in bulk. The 10,000-row round trip
   took 46% less time on Linux. See [measurements](../architecture_docs/84-http-csv-checkpoint.md).
 - Local checks passed. See [verification and Windows job findings](2026-12-15-http-csv.md).
+
+## Zero-Copy Views Of Mapped Files
+
+`view part = map[a:b]` lends an `fs.Mmap` or `fs.MmapMut` as a shared `Span[uint8]` without copying. ADR-0240, Checkpoint 75.

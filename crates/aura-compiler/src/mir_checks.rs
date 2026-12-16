@@ -778,6 +778,29 @@ fn only_branch_into(function: &MirFunction, label: &str) -> Option<usize> {
     }
 }
 
+/// Whether `block` ends in a branch on a union tag test, whose `then` edge
+/// MIR validation reads as the proof of that tag.
+fn tests_union_tag(block: &BasicBlock) -> bool {
+    let super::Terminator::Branch {
+        condition: Operand::Place(condition),
+        ..
+    } = &block.terminator
+    else {
+        return false;
+    };
+    block
+        .instructions
+        .iter()
+        .rev()
+        .find_map(|instruction| match instruction {
+            Instruction::Assign { target, value } if target == condition => {
+                Some(matches!(value, Rvalue::UnionTagTest { .. }))
+            }
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 /// The change a proved site makes in `module`.
 enum ProvedChange {
     /// An `IndexInRange` fact to put at a function's block's position.
@@ -831,6 +854,11 @@ fn proved_change(
         let same = source.blocks[source_branch].label == target.blocks[target_branch].label
             && format!("{:?}", source.blocks[source_branch].terminator)
                 == format!("{:?}", target.blocks[target_branch].terminator);
+        // A union tag test's branch is the proof of the tag that a later
+        // payload take relies on, as the owned-match recheck is: keep it.
+        if tests_union_tag(&target.blocks[target_branch]) {
+            return None;
+        }
         return same.then_some(ProvedChange::Branch(function_index, target_branch));
     }
     let instruction = source_block.instructions.get(position)?;

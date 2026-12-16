@@ -244,3 +244,136 @@ fn a_list_without_a_known_element_type_is_made() {
     assert!(entry_loops(&function, |_| None).is_empty());
     assert!(entry_loops(&function, |_| Some(Type::named("Unknown"))).is_empty());
 }
+
+/// The `main` of `source` lowered with its proved checks removed, as
+/// `aura build --remove-proved-checks` lowers it.
+fn proved_main(source: &str) -> MirFunction {
+    let program = crate::check_source(source).expect("the source should check");
+    let (module, removed) = crate::mir::lower_with_proved_checks(&program, false, |module| {
+        let options = crate::verify::Options {
+            prove_sites: true,
+            ..crate::verify::Options::default()
+        };
+        crate::verify::verify_module(&program, module, &options).map(|report| report.proved_sites)
+    })
+    .expect("the source should verify");
+    assert!(
+        removed.bounds >= 1,
+        "the read should be proved: {removed:?}"
+    );
+    module
+        .functions
+        .into_iter()
+        .find(|function| function.name == "main")
+        .expect("main should exist")
+}
+
+#[test]
+fn a_read_at_a_proved_index_is_made() {
+    // The proof makes `keys()[1]` unchecked. A walk by slot would read the
+    // first key, not the second (wrong-key-after-bounds-removal).
+    let function = proved_main(
+        r#"
+def main():
+    print({"a": 1, "b": 2}.keys()[1])
+"#,
+    );
+    assert!(
+        function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| matches!(instruction, Instruction::IndexInRange { .. })),
+        "the read should be proved"
+    );
+    assert_eq!(loops_of(&function), []);
+}
+
+/// The index the one element read of `function` reads at.
+fn loop_index(function: &MirFunction) -> String {
+    function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .find_map(|instruction| match instruction {
+            Instruction::Assign {
+                value:
+                    Rvalue::Call {
+                        callee:
+                            crate::mir::CallTarget::Runtime {
+                                op:
+                                    crate::runtime_ops::RuntimeOp::List(
+                                        crate::runtime_ops::ListOp::IndexUnchecked
+                                        | crate::runtime_ops::ListOp::IndexScalarUnchecked(_),
+                                    ),
+                                ..
+                            },
+                        args,
+                        ..
+                    },
+                ..
+            } => match &args.first()?.value {
+                Operand::Place(index) => Some(index.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the loop reads its list")
+}
+
+/// The `keys` loop after `change`, which is given the loop's index.
+fn keys_after(change: impl FnOnce(&mut MirFunction, &str)) -> Vec<EntryLoop> {
+    let mut function = function("keys");
+    let index = loop_index(&function);
+    change(&mut function, &index);
+    loops_of(&function)
+}
+
+fn is_assign_to(instruction: &Instruction, place: &str) -> bool {
+    matches!(instruction, Instruction::Assign { target, .. } if target == place)
+}
+
+#[test]
+fn a_walk_needs_an_index_that_starts_at_zero_and_steps_by_one() {
+    assert_eq!(keys_after(|_, _| {}).len(), 1);
+    // The loop starts past the first key.
+    let late_start = keys_after(|function, index| {
+        for instruction in function.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
+            if let Instruction::Assign {
+                target,
+                value: Rvalue::Use(operand),
+            } = instruction
+            {
+                if target == index {
+                    *operand = Operand::Int(1);
+                }
+            }
+        }
+    });
+    assert_eq!(late_start, []);
+    // Nothing advances the index, so every read is of the first key.
+    let no_advance = keys_after(|function, index| {
+        for block in &mut function.blocks {
+            block.instructions.retain(|instruction| {
+                !matches!(
+                    instruction,
+                    Instruction::Assign { target, value: Rvalue::Binary { .. } } if target == index
+                )
+            });
+        }
+    });
+    assert_eq!(no_advance, []);
+    // A second assignment may move the index anywhere.
+    let moved = keys_after(|function, index| {
+        let start = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .find(|instruction| is_assign_to(instruction, index))
+            .cloned()
+            .expect("the index starts");
+        let last = function.blocks.len() - 1;
+        function.blocks[last].instructions.push(start);
+    });
+    assert_eq!(moved, []);
+}

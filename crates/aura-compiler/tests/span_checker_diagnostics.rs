@@ -50,7 +50,7 @@ fn slice_views_need_a_list_source() {
     rejects(
         "def main():\n    text = \"abc\"\n    view part = text[0:1]\n    print(1)\n",
         "AU2003",
-        "a slice view needs a `list[T]` or `Span[T]` source, found `str`",
+        "a slice view needs a `list[T]`, `Span[T]`, `fs.Mmap`, or `fs.MmapMut` source, found `str`",
     );
     rejects(
         "def f(text: str) -> view Span[str] from text:\n    return view text[0:1]\ndef main():\n    pass\n",

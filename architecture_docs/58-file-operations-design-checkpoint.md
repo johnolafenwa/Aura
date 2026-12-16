@@ -137,7 +137,7 @@ Four items require edits to compiler-core and `runtime_value.rs` files outside t
 
 2. **`fs.read_dir` skipped-entry defect. Fixed when this work landed on main (2026-12-04).** `fs.read_dir` now returns the first entry error instead of skipping the entry, in both backends.
 
-3. **Zero-copy `Span[uint8]` over `fs.Mmap` and `fs.MmapMut`.**
+3. **Zero-copy `Span[uint8]` over `fs.Mmap` and `fs.MmapMut`. Done for shared views (2026-12-13), ADR-0240 and Checkpoint 75.**
    - `Span[T]` currently covers `list[T]` only in `crates/aura-compiler/src/sema*.rs`, `crates/aura-compiler/src/mir*.rs`, and `crates/aura-compiler/src/native_codegen*.rs`.
    - Extending `Span[uint8]` to borrow mapped memory directly requires teaching `sema` borrow checking to hold a shared borrow on `Mmap` or `MmapMut` while the `Span[uint8]` lives (blocking `close()` and mutating methods) and teaching MIR and native codegen to extract `(ptr, len)` from the mapped backing slice.
    - Owned `fs.Mmap` and `fs.MmapMut` handles with byte and slice methods ship in this change.

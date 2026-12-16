@@ -1,0 +1,10 @@
+import fs
+
+
+def clear(part: mut Span[uint8]):
+    part.fill(0)
+
+
+def wipe(map: own fs.MmapMut):
+    mut owned = map
+    clear(owned[0:4])

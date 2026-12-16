@@ -180,10 +180,15 @@ class DifferentialTests(unittest.TestCase):
             self.assertTrue((root / "examples/packages/workspace/Aura.lock").is_file())
             self.assertTrue((root / "examples/packages/workspace/util/src/math.au").is_file())
 
-    def test_missing_union_tag_proof_only_matches_its_removed_build(self):
+    def test_an_expected_build_error_only_matches_its_removed_build(self):
         path = diff.FIXTURES / "class_pattern_generic_union.au"
         detail = (b"error[AU2999]: invalid MIR union payload take from `%t0` in "
                   b"`owned_label` has no active matching tag proof")
+        program = "crates/aura-compiler/tests/fixtures/run-pass/class_pattern_generic_union.au"
+        known = patch.dict(diff.EXPECTED_REMOVAL_ERRORS,
+                           {program: ("missing-union-tag-proof", detail)})
+        known.start()
+        self.addCleanup(known.stop)
         error = result(b"", 1, detail)
         with patch.object(diff, "run", side_effect=[verified(), result(), error]):
             row = diff.check("aura", "fixture", path)
@@ -200,8 +205,13 @@ class DifferentialTests(unittest.TestCase):
             with patch.object(diff, "run", side_effect=responses):
                 self.assertEqual(diff.check("aura", "fixture", source)["status"], "failed")
 
-    def test_wrong_key_only_matches_one_complete_output(self):
+    def test_an_expected_output_only_matches_one_complete_output(self):
         path = diff.FIXTURES / "dict_remove_keeps_order_with_gaps.au"
+        program = "crates/aura-compiler/tests/fixtures/run-pass/dict_remove_keeps_order_with_gaps.au"
+        known = patch.dict(diff.EXPECTED_STDOUT, {
+            program: ("wrong-key-after-bounds-removal", b"\nk15\n", b"\nk0\n")})
+        known.start()
+        self.addCleanup(known.stop)
         expected = path.with_suffix(".stdout").read_bytes().replace(b"\r\n", b"\n")
         wrong = expected.replace(b"\nk15\n", b"\nk0\n")
         self.assertNotEqual(expected, wrong)
@@ -218,14 +228,23 @@ class DifferentialTests(unittest.TestCase):
             if status == "expected failure":
                 self.assertEqual(row["finding"], "wrong-key-after-bounds-removal")
 
-    def test_owned_tuple_requires_its_own_tag_diagnostic(self):
+    def test_each_expected_build_error_needs_its_own_diagnostic(self):
         path = diff.FIXTURES / "union_match_owned_tuple_type_arms.au"
         detail = (b"error[AU2999]: invalid MIR union payload take from `%t51` in "
                   b"`main` has no active matching tag proof")
+        program = "crates/aura-compiler/tests/fixtures/run-pass/union_match_owned_tuple_type_arms.au"
+        known = patch.dict(diff.EXPECTED_REMOVAL_ERRORS,
+                           {program: ("missing-tuple-union-tag-proof", detail)})
+        known.start()
+        self.addCleanup(known.stop)
         with patch.object(diff, "run", side_effect=[verified(), result(), result(b"", 1, detail)]):
             row = diff.check("aura", "fixture", path)
         self.assertEqual(row["status"], "expected failure")
         self.assertEqual(row["finding"], "missing-tuple-union-tag-proof")
+        other = (b"error[AU2999]: invalid MIR union payload take from `%t0` in "
+                 b"`owned_label` has no active matching tag proof")
+        with patch.object(diff, "run", side_effect=[verified(), result(), result(b"", 1, other)]):
+            self.assertEqual(diff.check("aura", "fixture", path)["status"], "failed")
 
     def test_yield_example_uses_one_worker_only_for_its_three_executions(self):
         responses = [verified(), result(), result(), result(), result(), result()]

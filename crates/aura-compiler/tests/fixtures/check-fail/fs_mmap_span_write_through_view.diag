@@ -1,0 +1,5 @@
+error[AU3003]: cannot assign through immutable place `bytes[..]`
+ --> crates/aura-compiler/tests/fixtures/check-fail/fs_mmap_span_write_through_view.au:6:5
+  |
+6 |     bytes[0] = 1
+  |     ^

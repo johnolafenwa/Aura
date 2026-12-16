@@ -1,0 +1,19 @@
+import fs
+import io
+import path
+import sys
+
+
+def run() -> Result[None, io.Error]:
+    file = path.join(try sys.current_dir(), f"aura-fixture-mmap-span-closed-{sys.unix_time_ms()}.bin")
+    try fs.write_bytes(file.clone(), [1, 2, 3])
+    mut map = try fs.mmap_read(file.clone())
+    map.close()
+    try fs.remove_file(file)
+    view bytes = map[0:1]
+    print(len(bytes))
+    return Result.Ok(None)
+
+
+def main():
+    _ = run()

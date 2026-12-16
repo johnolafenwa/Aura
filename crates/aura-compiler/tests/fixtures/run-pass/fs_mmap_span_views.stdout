@@ -1,0 +1,13 @@
+len=5 first=1 last=1 sum=9
+inner=[2, 3, 2] count2=2 index3=1
+has3=true has9=false eq=true
+sorted=[1, 1, 2, 2, 3] reversed=[2, 3, 2]
+seen=[2, 13, 22] copy=[2, 3]
+newline_at=2
+views=1000 still=8
+unmapped=true
+header=209
+closed=true
+before=[104, 105]
+after=[72, 105]
+empty=0 sum=0

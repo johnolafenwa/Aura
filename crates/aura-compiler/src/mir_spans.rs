@@ -43,6 +43,8 @@ pub(super) const SPAN_EQ_FIELD: &str = "__span_eq";
 pub(super) const SPAN_EXTRACT_FIELD: &str = "__span_extract";
 pub(super) const SPAN_RESTORE_FIELD: &str = "__span_restore";
 pub(super) const SPAN_FILL_FIELD: &str = "__span_fill";
+/// The host builtin that lends a mapped file's bytes as a `list[uint8]`.
+pub(super) const MAPPED_BYTES_BUILTIN: &str = "fs::__aura_mmap_view";
 
 /// The private span members that write the base list.
 pub(crate) fn span_member_mutates_receiver(field: &str) -> bool {
@@ -274,6 +276,7 @@ impl Lowerer<'_> {
             return None;
         };
         let object = self.pin_span_base(object);
+        let object = self.lend_mapped_bytes(object);
         let endpoints = self.lower_span_endpoints(start.as_deref(), end.as_deref());
         let outer = self.span_range_of(&object).map(|(_, range)| range);
         Some((
@@ -287,6 +290,43 @@ impl Lowerer<'_> {
                 colon_span: *colon_span,
             },
         ))
+    }
+
+    /// `view part = map[a:b]` over a `fs.Mmap` or `fs.MmapMut` (ADR-0240):
+    /// the span's base is a hidden `list[uint8]` that reads the mapped
+    /// bytes in place, and the view lends that list. The list keeps the
+    /// mapping alive while it lives, and the checker keeps the map itself
+    /// borrowed while the view lives. Any other base is returned as is.
+    fn lend_mapped_bytes(&mut self, object: Expr) -> Expr {
+        if !self
+            .infer_expr_type(&object)
+            .is_some_and(|ty| crate::sema::mapped_file_type(&ty))
+        {
+            return object;
+        }
+        let place = self
+            .render_place_expr_option(&object)
+            .expect("a checked mapped-file view source is a place");
+        let bytes =
+            self.new_typed_temp(Type::Named("list".to_string(), vec![Type::named("uint8")]));
+        self.mapped_bytes.insert(bytes.clone());
+        self.emit(Instruction::Assign {
+            target: bytes.clone(),
+            value: Self::lock_call(
+                MAPPED_BYTES_BUILTIN,
+                [Operand::Place(format!("{place}.handle"))],
+            ),
+        });
+        Expr {
+            kind: ExprKind::Name(bytes),
+            span: object.span,
+        }
+    }
+
+    /// Whether a view's (rewritten) source is the hidden list of a mapped
+    /// file's bytes.
+    pub(super) fn lends_mapped_bytes(&self, source: &Expr) -> bool {
+        matches!(&grouped_mir_expr(source).kind, ExprKind::Name(name) if self.mapped_bytes.contains(name))
     }
 
     /// `view part = f(items)` where `f` returns `view Span[T] from items`:
@@ -858,10 +898,11 @@ impl Lowerer<'_> {
                 colon_span,
             } => {
                 let base = self.pin_span_base(object);
+                let base = self.lend_mapped_bytes(base);
                 let endpoints = self.lower_span_endpoints(start.as_deref(), end.as_deref());
                 (base, Some((endpoints, *colon_span)))
             }
-            _ => (argument.clone(), None),
+            _ => (self.lend_mapped_bytes(argument.clone()), None),
         };
         let base_expr = &base_expr;
         let outer = self.span_range_of(base_expr).map(|(_, range)| range);
@@ -878,6 +919,12 @@ impl Lowerer<'_> {
             }
         };
         let value = match value {
+            // The hidden list of a mapped file's bytes has no other use, so
+            // the call takes it, and it goes when the call returns rather
+            // than holding the mapping until the caller's own return.
+            Operand::Place(place) if self.mapped_bytes.contains(&place) => {
+                Operand::MovePlace(place)
+            }
             Operand::Place(_) | Operand::MovePlace(_) => value,
             _ => Operand::Place(base.clone()),
         };

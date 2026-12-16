@@ -1342,6 +1342,12 @@ fn span_as_list_type(ty: Type) -> Type {
 }
 
 /// A span has no text form of its own; rendering one names the copy.
+/// Whether `ty` is a memory-mapped file, whose bytes a slice view lends as
+/// a `Span[uint8]` (ADR-0240).
+pub(crate) fn mapped_file_type(ty: &Type) -> bool {
+    matches!(ty, Type::Named(name, args) if args.is_empty() && matches!(name.as_str(), "fs.Mmap" | "fs.MmapMut"))
+}
+
 fn reject_rendered_span(ty: &Type, span: crate::diag::Span) -> Result<()> {
     if types::span_element_type(ty).is_none() {
         return Ok(());
@@ -2151,11 +2157,17 @@ impl<'a> FunctionChecker<'a> {
         let object_ty = self.type_of_expr_without_move_state(object, locals, None)?;
         if vec_element_type(&object_ty).is_none() && types::span_element_type(&object_ty).is_none()
         {
-            return Err(Diagnostic::coded_at(
+            let error = Diagnostic::coded_at(
                 "AU2003",
                 object.span,
                 format!("a returned slice view needs a `list[T]` or `Span[T]` source, found `{object_ty}`"),
-            ));
+            );
+            if mapped_file_type(&object_ty) {
+                return Err(error.with_help(
+                    "a function cannot return a view of a mapped file's bytes; take a `Span[uint8]` parameter, which a caller passes as `map[a:b]`",
+                ));
+            }
+            return Err(error);
         }
         for endpoint in [start, end].into_iter().flatten() {
             self.check_slice_endpoint_type(endpoint, locals)?;
@@ -5436,14 +5448,29 @@ impl<'a> FunctionChecker<'a> {
                     let ty = match range_endpoints {
                         None => ty,
                         Some((_, start, end)) => {
+                            // A mapped file lends its bytes in place
+                            // (ADR-0240). Only a shared view: the bytes of
+                            // a read-only map cannot be written, and a
+                            // read-write map's writes go through its own
+                            // methods.
+                            let mapped = mapped_file_type(&ty);
+                            if mapped && view.mutable {
+                                return Err(Diagnostic::coded_at(
+                                    "AU3004",
+                                    view.span,
+                                    format!("a `{ty}` lends its bytes only to a shared view"),
+                                )
+                                .with_help("use `view part = map[a:b]`; write a `fs.MmapMut` with `set` or `write_slice`"));
+                            }
                             let element = vec_element_type(&ty)
                                 .or_else(|| types::span_element_type(&ty))
                                 .cloned()
+                                .or_else(|| mapped.then(|| Type::named("uint8")))
                                 .ok_or_else(|| {
                                     Diagnostic::coded_at(
                                         "AU2003",
                                         view_source.span,
-                                        format!("a slice view needs a `list[T]` or `Span[T]` source, found `{ty}`"),
+                                        format!("a slice view needs a `list[T]`, `Span[T]`, `fs.Mmap`, or `fs.MmapMut` source, found `{ty}`"),
                                     )
                                     .with_help("slice views cover lists; slicing a `str` or an `Array` in value position makes an owned copy")
                                 })?;
