@@ -1,7 +1,7 @@
 # Archive Modules: `zip` And `tar`
 
 The `zip` and `tar` modules read, inspect, create, and extract `.zip`, `.tar`,
-and `.tar.gz` archives. Both modules stream file-backed archives in bounded
+`.tar.gz`, and `.tar.zst` archives. Both modules stream file-backed archives in bounded
 memory and enforce path, link, entry-count, and decompressed-byte limits during
 extraction.
 
@@ -103,10 +103,19 @@ valid central directory.
 | `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens an uncompressed tar archive from bytes. |
 | `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens a gzip-compressed tar archive from bytes. |
 | `tar.create` | `create(path: str) -> Result[Writer, Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.open_zst` | `open_zst(path: str, max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar file. |
+| `tar.open_zst_bytes` | `open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar archive from bytes. |
+| `tar.create_zst` | `create_zst(path: str, level: int64 = 3) -> Result[tar.Writer, tar.Error]` | Creates a Zstandard tar writer. |
 | `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[Writer, Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
 
 `level` in `tar.create_gz` runs from `0` to `9`. A value outside that range
 traps with `AU4001`.
+
+The [Zstandard](/manual/zstd) reader counts headers, padding and trailers
+towards `max_bytes`. Extraction limits apply separately to file data.
+Read to the end to check the frame trailer. A malformed frame or excess
+decoded data returns `tar.Error.InvalidArchive`. Choose a nonnegative
+limit and a level from 1 to 19 to meet the `AU4009` argument checks.
 
 ### `tar.EntryInfo` And `tar.Entry`
 
@@ -148,7 +157,7 @@ superseded entry returns `tar.Error.Closed`.
 | `add_bytes` | `add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, Error]` | Writes `data` as entry `name`. |
 | `add_file` | `add_file(mut self, archive_name: str, source_path: str) -> Result[None, Error]` | Streams `source_path` into `archive_name`. |
 | `add_dir` | `add_dir(mut self, name: str) -> Result[None, Error]` | Adds a directory entry. |
-| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the tar trailer, finishes the gzip footer when compressed, and closes the writer. |
+| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the tar trailer, finishes compression, and closes the writer. |
 | `close` | `close(mut self) -> None` | Closes the writer handle. |
 
 ## Extraction Safety And Limits
@@ -177,10 +186,12 @@ Both `zip.ExtractReport` and `tar.ExtractReport` return five `int64` counters:
   `allow_symlinks` is `true`, any link whose target is empty, contains NUL, is
   absolute, has a Windows drive prefix, or climbs above `target_dir` fails with
   `Error.UnsafeLink`.
-- **No symlink traversal on disk**: The extractor inspects every ancestor
-  directory component inside `target_dir` without following symlinks and opens
-  output files with `O_NOFOLLOW` on Unix. An existing symlink along the path
-  fails with `Error.UnsafePath`.
+- **Paths on disk.** With links enabled, extraction follows only symlinks
+  created during this call. It checks each destination and tar hard link
+  source inside `target_dir`, following at most 40 links per path. A path
+  through a pre-existing symlink fails with `Error.UnsafePath`. A refused
+  link target returns `Error.UnsafeLink`. Both errors name the archive entry.
+  Use a private directory that other processes cannot change during extraction.
 - **Streaming decompression caps**: The extractor counts actual decompressed
   bytes as each 64 KiB chunk arrives. When an entry exceeds `max_entry_bytes`
   or cumulative output exceeds `max_total_bytes`, extraction stops immediately,
@@ -216,15 +227,18 @@ Both `zip.Error` and `tar.Error` define the same variants:
 | `Io(message: str)` | Filesystem or stream I/O failure. |
 | `InvalidArchive(message: str)` | Corrupt, truncated, or malformed archive data, checksum mismatch, or invalid UTF-8 text. |
 | `NotFound(name: str)` | Entry `name` does not exist in the archive. |
-| `UnsafePath(path: str)` | Entry path escapes the target directory or hits an existing symlink component. |
+| `UnsafePath(path: str)` | Entry path escapes the target directory or uses a symlink that extraction cannot follow. |
 | `UnsafeLink(path: str, target: str)` | Symlink or hardlink is disallowed or points outside the target directory. |
 | `TooLarge(limit_bytes: int64)` | Decompressed entry or total extracted output exceeds the byte cap. |
 | `TooManyEntries(limit_entries: int64)` | Entry count exceeds `max_entries`. |
 | `Unsupported(message: str)` | Unsupported compression method, encrypted entry, or special file entry type. |
 | `Closed` | Operation on a closed, finished, or superseded handle. |
 
-Negative byte or entry limits, chunk sizes outside `1..=67108864`, and gzip
-levels outside `0..=9` are programming errors and trap with `AU4001`.
+For an open reader or entry, pass a nonnegative `max_bytes` to
+`read_all`, `read_string`, `read_entry` and `read_entry_string`. A negative
+value breaks the contract and traps with `AU4009`. Negative extraction
+limits, chunk sizes outside `1..=67108864` and gzip levels outside
+`0..=9` trap with `AU4001`.
 
 ## Backend Support
 

@@ -20,6 +20,7 @@ Use `read_row()` for a file without a header.
 | `Reader.read_row` | `read_row(mut self) -> Result[list[str] \| None, csv.Error]` |
 | `Reader.read_header` | `read_header(mut self) -> Result[csv.Header, csv.Error]` |
 | `Reader.read_dict` | `read_dict(mut self, header: csv.Header) -> Result[dict[str, str] \| None, csv.Error]` |
+| `csv.max_record_bytes` | `max_record_bytes() -> int64` |
 | `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
 | `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
 | `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
@@ -50,6 +51,12 @@ field. A delimiter with nothing after it represents a final empty field.
 Plain rows can have different field counts. Header-based reads require a
 field for every name.
 
+## Record Limit
+
+`csv.max_record_bytes()` returns 67,108,864. The reader and writer
+enforce this limit in bytes. `stringify` applies it to the entire output,
+including delimiters, quotes and line endings.
+
 ## Errors
 
 `csv.Error.line` and `column` count physical lines and UTF-8 byte columns from
@@ -69,3 +76,15 @@ coordinates are zero when the operation has no input position.
 | `Io(error)` | The underlying file operation returns an `io.Error`. A `try` expression can also convert a filesystem error to this kind. |
 
 [Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0184-streaming-csv-records.md)
+
+## Measuring Throughput
+
+From the repository root, run `python3 benchmarks/csv/compare.py`.
+Use `--aura path/to/aura` to select the compiler and `--rows 10000`
+to set the number of records.
+
+The script generates one file in a temporary directory. It runs
+`aura bench` and Python's `csv` module on that file. Each iteration
+reads the input, parses all records and writes the result. The script
+checks both outputs against the input and prints the median times.
+Keep the file within the [CSV limits](#errors).

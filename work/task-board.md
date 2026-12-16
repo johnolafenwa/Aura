@@ -38,6 +38,56 @@ Last updated: 2026-12-15
   [Work note](2026-12-13-verifier-coverage-leftovers.md)
 - Remaining: CI on the PR. Nested comprehensions stay not modeled.
 
+## Bundled Z3 (complete)
+
+- CLI archives carry the pinned solver on all five platforms.
+- The Linux x86-64 archive proof passes without a host solver. The release
+  matrix checks each native archive.
+  [Packaging](2026-12-13-bundled-z3.md) · [Verification](2026-12-15-bundled-z3.md)
+
+## Proved Check Differential Tests
+
+- Completed the comparison of checked native, check removal and MIR runs.
+  All 22 Linux sample cases pass with 102 checks removed.
+- Review the weekly reports and the three named compiler findings.
+  See the [work note](2026-12-15-proved-check-diff.md).
+
+## Data Format Contracts
+
+- Added CSV and HTTP source contracts and host clauses for HTTP, regex
+  and TOML. [Work note](2026-12-13-format-contracts.md)
+- Follow up on JSON name resolution, XML type imports, YAML result
+  predicates and the public regex methods.
+  See [checkpoint 84](../architecture_docs/84-http-csv-checkpoint.md#data-format-contracts).
+## Crypto module
+
+- Added byte-list cryptography, host contracts, published vectors and a
+  runnable example. [Work note](2026-12-13-crypto.md)
+- The dependency audit and published vectors passed. Hosted CI is pending.
+
+## Archive path validation (in review)
+
+- Zip and tar resolve destinations and link targets during extraction.
+  The defaults and resource limits stay unchanged.
+- The runtime, compiler, documentation, audit and native binary checks passed.
+  See the PR for the platform results.
+  [Work note](2026-12-13-archive-path-validation.md)
+
+## Watcher Overflow (in review)
+
+- `fs.watch` accepts a queue capacity and reports lost events before
+  retained changes. Both read methods let consumers rescan and continue.
+- The queue, runtime, compiler, audit and native binary checks passed.
+  [Work note](2026-12-13-watcher-overflow.md)
+
+## File and Data Contracts
+
+- Target: check host boundaries and prove caller claims for fs, sqlite,
+  zip, tar, image and tz.
+- Added source and host clauses, caller and runtime tests, and the
+  [image example](../examples/io/image_contracts.au).
+- [Verification and remaining checks](2026-12-13-data-contracts.md)
+
 ## Verification in every build (in progress)
 
 - Target: phase 2 core of the proof-driven plan. `aura build`, `run` and
@@ -46,6 +96,18 @@ Last updated: 2026-12-15
 - Done: ADR-0224, ADR-0225, gate, levels, docs, repository sweep.
   [Work note](2026-12-05-verification-in-every-build.md)
 - Remaining: CI on the PR.
+
+## Editor proof status
+
+- Target and scope: show proof statuses and actions in the language server and VS Code.
+- Done: function lenses, file summary and proof quick fixes.
+- Verification and follow-up: [work note](2026-12-13-editor-proof-status.md).
+## Zstandard compression
+
+- The `zstd` module and `.tar.zst` share a bounded decoder. Checkpoint 41
+  and ADR-0197 record the limits and stream behavior.
+- [Work note](2026-12-13-zstd.md) tracks tests, binary size and CI.
+
 ## Library contracts (C2)
 
 - Target: library calls get contracts the verifier assumes and the runtime
@@ -55,6 +117,12 @@ Last updated: 2026-12-15
   [Work note](2026-12-05-library-contracts.md)
 - Follow-up: wave 2 contracts for host modules (Codex, Gemini); clauses that
   call non-spec methods.
+
+## Generated Contract Tests
+
+- Target: exercise contracted functions with generated inputs.
+- Scope: input search, MIR calls, reports, CLI tests and documentation.
+- [Work note](2026-12-13-contract-tests.md)
 
 ## Spec quality: lints, examples, `aura spec` (in review)
 
@@ -5080,6 +5148,13 @@ The reference and seeded-bug adapters check the shared corpus. John and Claude r
 ## Spec Mutation Testing
 
 The mutation command reports edits that survive verification. [Work note](2026-12-02-spec-mutation.md)
+
+## HTTP Uploads And CSV Throughput
+
+- Complete. HTTP uploads use known lengths and honor framing overrides.
+- CSV scans quoted and unquoted spans in bulk. The 10,000-row round trip
+  took 46% less time on Linux. See [measurements](../architecture_docs/84-http-csv-checkpoint.md).
+- Local checks passed. See [verification and Windows job findings](2026-12-15-http-csv.md).
 
 ## Zero-Copy Views Of Mapped Files
 

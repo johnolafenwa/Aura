@@ -40,7 +40,7 @@ Every filesystem API returns `Result[..., io.Error]`, except `fs.exists(...)`, w
 | `fs.append` | `append(path: str) -> Result[fs.File, io.Error]` | Opens a file for appending. Creates it if needed. |
 | `fs.mmap_read` | `mmap_read(path: str) -> Result[fs.Mmap, io.Error]` | Maps an existing file read-only into memory. |
 | `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Maps an existing file read-write into memory. |
-| `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Starts watching `path` for filesystem changes. |
+| `fs.watch` | `watch(path: str, recursive: bool = false, capacity: int64 = 65536) -> Result[fs.Watcher, io.Error]` | Starts watching `path` for filesystem changes. |
 
 The 256 MiB read cap is part of the API contract. It also applies to `fs.File.read_all()`, `fs.File.read_bytes()`, `fs.Mmap.to_bytes()`, `fs.Mmap.read_slice()`, `fs.MmapMut.to_bytes()`, and `fs.MmapMut.read_slice()`. To process a larger file, or to keep memory flat on any file, open it and read it in pieces with `read_lines`, `read_line`, or `read_chunk` (see [Reading A File In Pieces](#reading-a-file-in-pieces)).
 
@@ -285,9 +285,41 @@ Operating-system memory mappings share pages with the underlying file. If anothe
 
 ## File Watching
 
-`fs.watch(path, recursive=false)` opens a non-copy `fs.Watcher` handle. Use `with` or call `close()` to stop watching and release the operating-system watcher.
+`fs.watch(path, recursive=false, capacity=65536)` queues up to 65,536 events by default.
+Use a positive `capacity` or the call returns `io.Error.InvalidInput`.
+Use `with` or call `close()` to stop watching.
 
-`fs.WatchEventKind` has variants `Create`, `Modify`, `Remove`, `Rename`, and `Other`. Each `fs.WatchEvent` holds `kind: fs.WatchEventKind` and `paths: list[str]`.
+Rescan the directory when you receive `Overflow`. Keep the watcher open
+during the scan and continue reading afterwards. This program refreshes
+its directory listing after a gap.
+
+```aura fragment
+with watcher = try fs.watch(root.clone(), capacity=1024):
+    while true:
+        match try watcher.next_event():
+            case fs.WatchEvent as event:
+                match event.kind:
+                    case fs.WatchEventKind.Overflow:
+                        print(f"Dropped events: {event.dropped}")
+                        names = try fs.read_dir(root.clone())
+                        print(names)
+                    case _:
+                        print(event.paths)
+            case None:
+                break
+```
+
+For a recursive watch, rescan with `fs.walk`. Changes can arrive during
+the scan. Check each path's current state before updating a mirror.
+
+Each `fs.WatchEvent` holds `kind: fs.WatchEventKind`, `paths: list[str]`,
+and `dropped: int64`. For `Create`, `Modify`, `Remove`, `Rename`, and
+`Other`, `dropped` is zero.
+
+When the queue fills, each new event replaces the oldest entry. The next
+read returns one `Overflow` with empty paths and the number of entries
+lost. Later reads return the retained events in order. If the operating
+system requests a rescan without a count, `Overflow` has `dropped == 0`.
 
 | API | Signature | Contract |
 | --- | --- | --- |

@@ -31,8 +31,19 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../std/contracts/collections.au"),
     ),
     ("numbers", include_str!("../std/contracts/numbers.au")),
+    ("crypto", include_str!("../std/contracts/crypto.au")),
     ("random", include_str!("../std/contracts/random.au")),
+    ("zstd", include_str!("../std/contracts/zstd.au")),
+    ("fs", include_str!("../std/contracts/fs.au")),
+    ("sqlite", include_str!("../std/contracts/sqlite.au")),
+    ("zip", include_str!("../std/contracts/zip.au")),
+    ("tar", include_str!("../std/contracts/tar.au")),
+    ("image", include_str!("../std/contracts/image.au")),
+    ("tz", include_str!("../std/contracts/tz.au")),
     ("time", include_str!("../std/contracts/time.au")),
+    ("http", include_str!("../std/contracts/http.au")),
+    ("regex", include_str!("../std/contracts/regex.au")),
+    ("toml", include_str!("../std/contracts/toml.au")),
 ];
 
 /// The modules that have a contract file.

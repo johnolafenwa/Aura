@@ -58,7 +58,7 @@ def inspect(path: str) -> Result[None, io.Error]:
         try rw.write_slice(0, [65, 66])
         try rw.flush()
 
-    with w = try fs.watch(path.clone(), recursive=true):
+    with w = try fs.watch(path.clone(), recursive=true, capacity=2):
         _ = try w.try_next_event()
         match try w.next_event(timeout=10ms):
             case fs.WatchEvent as ev:
@@ -71,6 +71,8 @@ def inspect(path: str) -> Result[None, io.Error]:
                         pass
                     case fs.WatchEventKind.Rename:
                         pass
+                    case fs.WatchEventKind.Overflow:
+                        _ = ev.dropped
                     case fs.WatchEventKind.Other:
                         pass
                 _ = ev.paths.len()

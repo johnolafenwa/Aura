@@ -1,0 +1,166 @@
+# Contracts for the host functions of crypto. The public Aura wrappers
+# handle bad key, nonce and signature sizes before reaching these entries.
+import crypto
+
+
+@trusted("the hash returns a fixed-size digest")
+def sha224(message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 28
+
+
+@trusted("the hash returns a fixed-size digest")
+def sha256(message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 32
+
+
+@trusted("the hash returns a fixed-size digest")
+def sha384(message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 48
+
+
+@trusted("the hash returns a fixed-size digest")
+def sha512(message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 64
+
+
+@trusted("the hash returns a fixed-size digest")
+def __aura_sha3_256(message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 32
+
+
+@trusted("the hash returns a fixed-size digest")
+def __aura_sha3_512(message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 64
+
+
+@trusted("the hash returns a fixed-size digest")
+def blake3(message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 32
+
+
+@trusted("HMAC returns the full digest of the outer hash")
+def hmac_sha224(key: list[uint8], message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 28
+
+
+@trusted("HMAC returns the full digest of the outer hash")
+def hmac_sha256(key: list[uint8], message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 32
+
+
+@trusted("HMAC returns the full digest of the outer hash")
+def hmac_sha384(key: list[uint8], message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 48
+
+
+@trusted("HMAC returns the full digest of the outer hash")
+def hmac_sha512(key: list[uint8], message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 64
+
+
+@trusted("HMAC returns the full digest of the outer hash")
+def hmac_sha3_256(key: list[uint8], message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 32
+
+
+@trusted("HMAC returns the full digest of the outer hash")
+def hmac_sha3_512(key: list[uint8], message: list[uint8]) -> list[uint8]:
+    ensures result.len() == 64
+
+
+@trusted("the runtime fills the list from the operating system")
+def secure_bytes(n: int64) -> list[uint8]:
+    requires 0 <= n and n <= 2147483647
+    ensures result.len() == n
+
+
+@trusted("HKDF expands up to 255 blocks of 32 bytes")
+def hkdf_sha256(
+    input: list[uint8],
+    salt: list[uint8],
+    info: list[uint8],
+    length: int64,
+) -> list[uint8]:
+    requires 1 <= length and length <= 8160
+    ensures result.len() == length
+
+
+@trusted("Argon2id fills a 32-byte buffer")
+def __aura_argon2id(password: list[uint8], salt: list[uint8]) -> list[uint8]:
+    requires salt.len() >= 16
+    ensures result.len() == 32
+
+
+@trusted("PBKDF2 derives one SHA-256 block")
+def pbkdf2_sha256(
+    password: list[uint8],
+    salt: list[uint8],
+    iterations: int64 = 600000,
+) -> list[uint8]:
+    requires salt.len() >= 16
+    requires 1 <= iterations and iterations <= 10000000
+    ensures result.len() == 32
+
+
+@trusted("the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag")
+def __aura_aes256_gcm_encrypt(
+    key: list[uint8],
+    nonce: list[uint8],
+    data: list[uint8],
+    aad: list[uint8],
+) -> list[uint8]:
+    requires key.len() == 32
+    requires nonce.len() == 12
+    ensures result.len() == data.len() + 16
+
+
+@trusted("the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag")
+def __aura_aes256_gcm_decrypt(
+    key: list[uint8],
+    nonce: list[uint8],
+    data: list[uint8],
+    aad: list[uint8],
+) -> (bool, list[uint8]):
+    requires key.len() == 32
+    requires nonce.len() == 12
+
+
+@trusted("the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag")
+def __aura_chacha20_poly1305_encrypt(
+    key: list[uint8],
+    nonce: list[uint8],
+    data: list[uint8],
+    aad: list[uint8],
+) -> list[uint8]:
+    requires key.len() == 32
+    requires nonce.len() == 12
+    ensures result.len() == data.len() + 16
+
+
+@trusted("the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag")
+def __aura_chacha20_poly1305_decrypt(
+    key: list[uint8],
+    nonce: list[uint8],
+    data: list[uint8],
+    aad: list[uint8],
+) -> (bool, list[uint8]):
+    requires key.len() == 32
+    requires nonce.len() == 12
+
+
+@trusted("Ed25519 derives a 32-byte public key from a seed")
+def __aura_ed25519_public_key(seed: list[uint8]) -> list[uint8]:
+    requires seed.len() == 32
+    ensures result.len() == 32
+
+
+@trusted("Ed25519 encodes a point and a scalar of 32 bytes each")
+def __aura_ed25519_sign(seed: list[uint8], message: list[uint8]) -> list[uint8]:
+    requires seed.len() == 32
+    ensures result.len() == 64
+
+
+@trusted("Ed25519 checks a fixed-size public key and signature")
+def __aura_ed25519_verify(key: list[uint8], message: list[uint8], signature: list[uint8]) -> bool:
+    requires key.len() == 32
+    requires signature.len() == 64

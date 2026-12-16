@@ -289,6 +289,19 @@ Every input above uses shared access and stays usable after the call. An
 cannot be represented or allocated traps with `AU4005`. Malformed data returns
 `bytes.Error`.
 
+## Crypto
+
+[Crypto Module](/manual/crypto) lists the byte lengths and errors.
+
+| API | Behavior |
+| --- | --- |
+| `crypto.secure_bytes(n)` | Returns `n` operating system random bytes. |
+| `crypto.sha224`, `sha256`, `sha384`, `sha512`, `sha3_256`, `sha3_512`, `blake3` | Hash a byte list. Prefix a SHA function with `hmac_` to authenticate with a key. |
+| `crypto.constant_time_eq(left, right)` | Compares two byte lists. |
+| `crypto.aes256_gcm_encrypt`, `aes256_gcm_decrypt`, `chacha20_poly1305_encrypt`, `chacha20_poly1305_decrypt` | Authenticate data with a key, nonce and associated data. |
+| `crypto.ed25519_generate`, `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` | Generate a seed, derive a public key, sign and verify. |
+| `crypto.hkdf_sha256`, `argon2id`, `pbkdf2_sha256` | Derive keys or hash passwords. |
+
 ## SIMD
 
 [SIMD Module](/manual/simd) covers the lane classes, exact results, and how
@@ -342,6 +355,22 @@ limit, and the error variants.
 | --- | --- | --- |
 | `gzip.compress` | `compress(data: list[uint8], level: int64 = 6) -> list[uint8]` | One gzip member at `level` 0 to 9. A level out of range traps with `AU4001`. |
 | `gzip.decompress` | `decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], gzip.Error]` | Decompresses every member and checks each trailer. Returns `gzip.Error.OutputTooLarge` when the data would pass `max_bytes`, and `gzip.Error.InvalidData` for malformed input. |
+
+## Zstandard
+
+[Zstandard Module](/manual/zstd) covers file streams and output limits.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `zstd.compress` | `compress(data: list[uint8], level: int64 = 3) -> list[uint8]` | Encodes one frame at level 1 to 19. |
+| `zstd.decompress` | `decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], zstd.Error]` | Decodes all frames under one limit. |
+| `zstd.open` | `open(path: str, max_bytes: int64 = 268435456) -> Result[zstd.Reader, zstd.Error]` | Opens a bounded decoder. |
+| `zstd.Reader.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, zstd.Error]` | Returns a chunk or `None` at end of stream. |
+| `zstd.Reader.close` | `close(mut self) -> None` | Releases the file. |
+| `zstd.create` | `create(path: str, level: int64 = 3) -> Result[zstd.Writer, zstd.Error]` | Creates or truncates a file. |
+| `zstd.Writer.write` | `write(mut self, data: list[uint8]) -> Result[None, zstd.Error]` | Adds data to the frame. |
+| `zstd.Writer.finish` | `finish(mut self) -> Result[None, zstd.Error]` | Ends the frame and flushes the file. |
+| `zstd.Writer.close` | `close(mut self) -> None` | Closes without completing the frame. |
 
 ## Image
 
@@ -661,6 +690,7 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Opens a read-write memory-mapped file handle. |
 | `fs.Mmap[a:b]` | `view part = map[a:b]` -> `Span[uint8]` | Lends the mapped bytes of an `fs.Mmap` or `fs.MmapMut` as a shared span without copying. A `Span[uint8]` parameter takes `map[a:b]` or `map` directly. |
 | `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Watches a path for filesystem events. |
+| `fs.watch` with a queue limit | `watch(path: str, recursive: bool = false, capacity: int64 = 65536) -> Result[fs.Watcher, io.Error]` | Sets the queue capacity. [Rescan on `Overflow`](/manual/filesystem#file-watching). |
 
 ## Control-Plane Modules
 
@@ -678,6 +708,7 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `path.file_name` | `file_name(path: str) -> str \| None` |
 | `path.extension` | `extension(path: str) -> str \| None` |
 | `path.is_absolute` | `is_absolute(path: str) -> bool` |
+| `csv.max_record_bytes` | `max_record_bytes() -> int64` |
 | `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
 | `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
 | `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
@@ -940,6 +971,9 @@ writers, extraction options, security rules, and error variants.
 | `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar archive from bytes. |
 | `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar archive from bytes. |
 | `tar.create` | `create(path: str) -> Result[tar.Writer, tar.Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.open_zst` | `open_zst(path: str, max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar file. |
+| `tar.open_zst_bytes` | `open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar archive from bytes. |
+| `tar.create_zst` | `create_zst(path: str, level: int64 = 3) -> Result[tar.Writer, tar.Error]` | Creates a Zstandard tar writer. |
 | `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[tar.Writer, tar.Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
 | `tar.Reader.next_entry` | `next_entry(mut self) -> Result[tar.Entry \| None, tar.Error]` | Advances to the next streaming entry or `None` at EOF. |
 | `tar.Reader.entries` / `list` | `entries(mut self) -> Result[list[tar.EntryInfo], tar.Error]` | Lists metadata for all remaining entries. |

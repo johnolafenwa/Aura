@@ -7,6 +7,36 @@ in this file.
 
 ## Unreleased
 
+- CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
+  for offline verification on Linux, macOS and Windows.
+- Compare two native builds with the MIR interpreter using
+  `python3 scripts/proved-check-diff.py --sample`. The report records
+  changes to standard output, exit status and runtime trap codes.
+- HTTP uploads use the remaining file length when available.
+  Set `http.Client(chunked=true)` to force chunks or `chunked=false` to
+  require a length. The CSV parser scans quotes and delimiters in bulk.
+  Compare round trips with `python3 benchmarks/csv/compare.py`.
+- `csv.max_record_bytes()` exposes the 64 MiB record limit. Callers can
+  prove that limit, the HTTP pool bounds, the meaning of `Response.ok()`
+  and the validity of an empty TOML document. The runtime also checks
+  the packed offsets, count and split results of regex searches.
+  See [Library Contracts](docs/manual/library-contracts.md).
+- VS Code shows each function's proof status and the share proved in the
+  active file. Quick fixes explain a check, suggest a precondition or add
+  a trust marker with an editable reason.
+- Added [crypto](docs/manual/crypto.md) for SHA-2, SHA-3, BLAKE3, HMAC,
+  secure random bytes, authenticated encryption, Ed25519, HKDF-SHA256,
+  Argon2id and PBKDF2-SHA256.
+- Fixed path validation in `zip` and `tar` extraction. With links enabled,
+  the extractor resolves in-folder links created during the same call and
+  checks tar hard link sources against the target directory.
+- `fs.watch` accepts a positive `capacity` that defaults to 65,536 events.
+  Handle `fs.WatchEventKind.Overflow` in exhaustive matches. Rescan the
+  watched directory on overflow. `event.dropped` counts lost queue entries.
+- [Library contracts](docs/manual/library-contracts.md) cover permissions,
+  SQLite rows, archive read limits, image constructors and time zone
+  offsets. A negative whole-entry read limit on an open zip or tar
+  handle traps with `AU4009`.
 - `view part = map[a:b]` lends the bytes of an `fs.Mmap` or `fs.MmapMut` as a
   `Span[uint8]` without copying them, with no 256 MiB cap, and a
   `Span[uint8]` parameter takes `map[a:b]` or `map` directly. The view is a
@@ -52,6 +82,8 @@ in this file.
   import, not the test files' own asserts. See
   [Verification in Every Build](docs/manual/verification.md#verification-in-every-build)
   and ADR-0224.
+- [Zstandard](docs/manual/zstd.md) compresses byte lists and streams files
+  with bounded decoding. The `tar` module reads and writes `.tar.zst`.
 - The verifier looks for Z3 or cvc5 in a `solver` folder next to the `aura`
   executable before `PATH` (ADR-0225). When a build finds no solver, the
   built-in proof engine answers alone, the rest stay runtime checks, and the
@@ -71,6 +103,9 @@ in this file.
   [Library Contracts](docs/manual/library-contracts.md), ADR-0238 and
   ADR-0239.
 
+- `aura test --contracts` runs generated calls and reports the arguments
+  that break a runtime check. See
+  [Testing Contracts](docs/manual/verification.md#testing-contracts).
 - Added `aura bench` for native release benchmarks, with adaptive sampling,
   JSON output, and named baselines with a regression threshold.
 - The HTTP client supports HTTP and HTTPS proxies, opt-in cookie jars,

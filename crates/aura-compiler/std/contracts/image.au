@@ -1,0 +1,39 @@
+import image
+
+
+@trusted("channel conversion emits target samples for each input pixel")
+def __aura_convert(pixels: list[uint8], width: int64, height: int64, channels: int64, target: int64) -> list[uint8]:
+    ensures result.len() == width * height * target
+
+
+@trusted("the resizer validates the filter and emits all channels at each target pixel")
+def __aura_resize(
+    pixels: list[uint8],
+    width: int64,
+    height: int64,
+    channels: int64,
+    new_width: int64,
+    new_height: int64,
+    filter: int64,
+) -> list[uint8]:
+    requires 0 <= filter and filter <= 2
+    ensures result.len() == new_width * new_height * channels
+
+
+@trusted("the crop copies complete pixels from the selected rectangle")
+def __aura_crop(
+    pixels: list[uint8],
+    width: int64,
+    height: int64,
+    channels: int64,
+    left: int64,
+    top: int64,
+    crop_width: int64,
+    crop_height: int64,
+) -> list[uint8]:
+    ensures result.len() == crop_width * crop_height * channels
+
+
+@trusted("a flip permutes the input pixels without adding or removing samples")
+def __aura_flip(pixels: list[uint8], width: int64, height: int64, channels: int64, vertical: int64) -> list[uint8]:
+    ensures result.len() == pixels.len()

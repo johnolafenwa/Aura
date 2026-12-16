@@ -15,6 +15,15 @@ EXTENSION_VERSION = "0.18.0"
 
 
 class ReleaseMetadataTests(unittest.TestCase):
+    def test_bundled_solver_notice_matches_the_ci_pin(self) -> None:
+        requirement = (ROOT / "scripts/z3-requirements.txt").read_text()
+        pin = re.search(r"^z3-solver==([0-9.]+)", requirement, re.MULTILINE).group(1)
+        notice = (ROOT / "THIRD-PARTY-NOTICES.txt").read_text()
+        self.assertIn(f"z3-solver {pin}", notice)
+        self.assertIn("Copyright (c) Microsoft Corporation", notice)
+        self.assertIn("Permission is hereby granted, free of charge", notice)
+        self.assertIn("OTHER DEALINGS IN THE SOFTWARE.", " ".join(notice.split()))
+
     def test_product_manifests_and_locks_record_current_versions(self) -> None:
         cargo_manifest = (ROOT / "Cargo.toml").read_text()
         workspace_version = re.search(

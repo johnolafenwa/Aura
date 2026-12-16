@@ -28,7 +28,7 @@ files. It provides:
 - proof results inline: when a file opens or is saved, the extension runs
   `aura verify` and shows each check it cannot prove as a diagnostic, with
   the counterexample, and a `✓ proved` hint at the end of each line whose
-  checks it proves. It needs an SMT solver (`z3` or `cvc5`) on `PATH`;
+  checks it proves. Aura looks for `z3` or `cvc5` in the solver folder or on `PATH`;
   turn it off with **Aura: Verify On Save** (`aura.verifyOnSave`)
 - recovery while you edit incomplete functions, member access, comprehensions,
   slices, and numeric arrays
@@ -44,6 +44,19 @@ files. It provides:
 Enable **Aura: Freestanding** (`aura.freestanding`) in the workspace settings
 to check and navigate kernel or firmware code in the freestanding profile.
 The editor uses hosted checking by default.
+
+## Proof Status
+
+Open or save an Aura file to see **proved**, **runtime-checked**, **trusted**
+or **failed** above each function. The status bar shows the fraction of
+functions proved. Edits hide the previous report.
+
+Choose **Quick Fix** on a check to read its `aura verify --explain` details
+without another solver run. A failed check can suggest a `requires` that
+excludes the reported input. Replace the selected `condition` when the
+report lacks usable parameter values. Check that the contract should rule
+out this input before accepting the change. To trust an unmarked body,
+choose **Mark as trusted** and replace the selected reason.
 
 ## Debugging
 

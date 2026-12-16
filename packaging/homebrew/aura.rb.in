@@ -30,6 +30,7 @@ class Aura < Formula
 
   def install
     bin.install "bin/aura"
+    bin.install "bin/solver"
     # `aura` looks for its runtime in ../lib/aura beside its own directory.
     (lib/"aura").install Dir["lib/aura/*"]
     # Tells `aura upgrade` that Homebrew owns these files.

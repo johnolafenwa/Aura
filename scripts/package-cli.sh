@@ -25,5 +25,6 @@ NATIVE_STATIC_LIBS="$native_static_libs" \
   python3 scripts/write-native-link-args.py
 
 cp README.md LICENSE "$archive_root/"
+bash scripts/package-z3.sh "$archive_root/bin/solver"
 cp crates/aura/README.md "$archive_root/AURA_CLI_README.md"
 tar -czf "$archive_name.tar.gz" -C release "$archive_name"

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use flate2::read::{DeflateDecoder, MultiGzDecoder};
@@ -24,6 +24,9 @@ use crate::integer::IntegerValue;
 use crate::list_elements::ListElements;
 use crate::runtime_value::{SharedType, TupleValue, Value, VecValue};
 use aura_core::types::Type;
+
+#[path = "zstd_host.rs"]
+pub(crate) mod zstd_host;
 
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_CHUNK_REQUEST: i64 = 64 * 1024 * 1024;
@@ -477,116 +480,9 @@ fn validate_extract_path(
     Ok(Some(components))
 }
 
-fn validate_symlink_target(
-    entry_path: &str,
-    parent_depth: usize,
-    target: &str,
-) -> std::result::Result<(), ArchiveError> {
-    if target.is_empty()
-        || target.contains('\0')
-        || target.starts_with('/')
-        || target.starts_with('\\')
-        || has_windows_drive_prefix(target)
-    {
-        return Err(ArchiveError::UnsafeLink {
-            path: entry_path.to_string(),
-            target: target.to_string(),
-        });
-    }
-
-    let mut depth = parent_depth;
-    for part in target.split(['/', '\\']) {
-        if part.is_empty() || part == "." {
-            continue;
-        }
-        if part == ".." {
-            if depth == 0 {
-                return Err(ArchiveError::UnsafeLink {
-                    path: entry_path.to_string(),
-                    target: target.to_string(),
-                });
-            }
-            depth -= 1;
-        } else {
-            depth += 1;
-        }
-    }
-    Ok(())
-}
-
-fn prepare_target_root(target_dir: &str) -> std::result::Result<PathBuf, ArchiveError> {
-    if target_dir.is_empty() || target_dir.contains('\0') {
-        return Err(ArchiveError::UnsafePath(target_dir.to_string()));
-    }
-    let root = PathBuf::from(target_dir);
-    fs::create_dir_all(&root)?;
-    let meta = fs::metadata(&root)?;
-    if !meta.is_dir() {
-        return Err(ArchiveError::Io(format!(
-            "target path `{target_dir}` is not a directory"
-        )));
-    }
-    Ok(root)
-}
-
-/// Ensures every ancestor component inside `root` exists as a real directory
-/// (never traversing a symlink) and returns the full leaf path.
-fn ensure_safe_parent_dirs(
-    root: &Path,
-    components: &[String],
-    raw_entry: &str,
-) -> std::result::Result<PathBuf, ArchiveError> {
-    let mut current = root.to_path_buf();
-    for component in &components[..components.len() - 1] {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(ArchiveError::UnsafePath(raw_entry.to_string()));
-                }
-                if !meta.is_dir() {
-                    return Err(ArchiveError::Io(format!(
-                        "parent component `{}` is not a directory",
-                        current.display()
-                    )));
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&current)?;
-            }
-            Err(err) => return Err(ArchiveError::Io(err.to_string())),
-        }
-    }
-    current.push(&components[components.len() - 1]);
-    Ok(current)
-}
-
-fn ensure_safe_directory(
-    root: &Path,
-    components: &[String],
-    raw_entry: &str,
-) -> std::result::Result<(), ArchiveError> {
-    let dest = ensure_safe_parent_dirs(root, components, raw_entry)?;
-    match fs::symlink_metadata(&dest) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(ArchiveError::UnsafePath(raw_entry.to_string()));
-            }
-            if !meta.is_dir() {
-                return Err(ArchiveError::Io(format!(
-                    "directory destination `{}` already exists as a file",
-                    dest.display()
-                )));
-            }
-            Ok(())
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&dest)?;
-            Ok(())
-        }
-        Err(err) => Err(ArchiveError::Io(err.to_string())),
-    }
-}
+#[path = "archive_paths.rs"]
+mod paths;
+use paths::ExtractionRoot;
 
 fn ensure_leaf_not_symlink(dest: &Path, raw_entry: &str) -> std::result::Result<(), ArchiveError> {
     match fs::symlink_metadata(dest) {
@@ -620,17 +516,6 @@ fn open_output_file_nofollow(
         }
         ArchiveError::Io(err.to_string())
     })
-}
-
-fn create_symlink_on_disk(link_path: &Path, target: &str) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link_path)
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_file(target, link_path)
-    }
 }
 
 fn stream_reader_to_file_bounded<R: Read>(
@@ -934,7 +819,7 @@ impl ZipReaderState {
         target_dir: &str,
         limits: ExtractLimits,
     ) -> std::result::Result<ExtractCounts, ArchiveError> {
-        let root = prepare_target_root(target_dir)?;
+        let mut root = ExtractionRoot::prepare(target_dir)?;
         let mut report = ExtractCounts::default();
         let mut total_written: u64 = 0;
         let entry_count = self.archive.len();
@@ -968,24 +853,18 @@ impl ZipReaderState {
                         target,
                     });
                 }
-                validate_symlink_target(&raw_name, components.len() - 1, &target)?;
-                let dest = ensure_safe_parent_dirs(&root, &components, &raw_name)?;
-                ensure_leaf_not_symlink(&dest, &raw_name)?;
-                if dest.exists() {
-                    fs::remove_file(&dest)?;
-                }
-                create_symlink_on_disk(&dest, &target)?;
+                root.symlink(&components, &raw_name, &target)?;
                 report.symlinks += 1;
                 continue;
             }
 
             if is_dir {
-                ensure_safe_directory(&root, &components, &raw_name)?;
+                root.directory(&components, &raw_name)?;
                 report.dirs += 1;
                 continue;
             }
 
-            let dest = ensure_safe_parent_dirs(&root, &components, &raw_name)?;
+            let dest = root.output(&components, &raw_name)?;
             let written = stream_reader_to_file_bounded(
                 &mut file,
                 &dest,
@@ -1113,6 +992,7 @@ impl TarEntryMeta {
 }
 
 struct TarStreamState {
+    validate_trailer: bool,
     reader: Box<dyn Read + Send>,
     current_entry_id: Option<i64>,
     remaining_payload: u64,
@@ -1284,6 +1164,11 @@ impl TarStreamState {
         loop {
             let got_block = read_exact_or_eof(&mut *self.reader, &mut block)?;
             if !got_block || block.iter().all(|&b| b == 0) {
+                // A tar end block can precede the compressed frame trailer.
+                // Validate the checksum and count all remaining padding.
+                if self.validate_trailer {
+                    io::copy(&mut self.reader, &mut io::sink()).map_err(invalid_archive_err)?;
+                }
                 self.eof = true;
                 return Ok(None);
             }
@@ -1406,7 +1291,7 @@ impl TarStreamState {
         target_dir: &str,
         limits: ExtractLimits,
     ) -> std::result::Result<ExtractCounts, ArchiveError> {
-        let root = prepare_target_root(target_dir)?;
+        let mut root = ExtractionRoot::prepare(target_dir)?;
         let mut report = ExtractCounts::default();
         let mut total_written: u64 = 0;
 
@@ -1428,13 +1313,7 @@ impl TarStreamState {
                         target: meta.link_target,
                     });
                 }
-                validate_symlink_target(&meta.path, components.len() - 1, &meta.link_target)?;
-                let dest = ensure_safe_parent_dirs(&root, &components, &meta.path)?;
-                ensure_leaf_not_symlink(&dest, &meta.path)?;
-                if dest.exists() {
-                    fs::remove_file(&dest)?;
-                }
-                create_symlink_on_disk(&dest, &meta.link_target)?;
+                root.symlink(&components, &meta.path, &meta.link_target)?;
                 report.symlinks += 1;
                 continue;
             }
@@ -1446,32 +1325,13 @@ impl TarStreamState {
                         target: meta.link_target,
                     });
                 }
-                let Some(target_components) = validate_extract_path(&meta.link_target, false)
-                    .map_err(|_| ArchiveError::UnsafeLink {
-                        path: meta.path.clone(),
-                        target: meta.link_target.clone(),
-                    })?
-                else {
-                    return Err(ArchiveError::UnsafeLink {
-                        path: meta.path,
-                        target: meta.link_target,
-                    });
-                };
-                let link_target_path =
-                    ensure_safe_parent_dirs(&root, &target_components, &meta.link_target)?;
-                ensure_leaf_not_symlink(&link_target_path, &meta.link_target)?;
-                let dest = ensure_safe_parent_dirs(&root, &components, &meta.path)?;
-                ensure_leaf_not_symlink(&dest, &meta.path)?;
-                if dest.exists() {
-                    fs::remove_file(&dest)?;
-                }
-                fs::hard_link(&link_target_path, &dest)?;
+                root.hard_link(&components, &meta.path, &meta.link_target)?;
                 report.files += 1;
                 continue;
             }
 
             if meta.is_dir() {
-                ensure_safe_directory(&root, &components, &meta.path)?;
+                root.directory(&components, &meta.path)?;
                 report.dirs += 1;
                 continue;
             }
@@ -1483,7 +1343,7 @@ impl TarStreamState {
                 )));
             }
 
-            let dest = ensure_safe_parent_dirs(&root, &components, &meta.path)?;
+            let dest = root.output(&components, &meta.path)?;
             let expected = self.remaining_payload;
             let mut limited = TarBoundedPayload {
                 reader: &mut *self.reader,
@@ -1532,7 +1392,13 @@ impl Read for TarBoundedPayload<'_> {
     }
 }
 
+// Keep concrete codec code reachable only from the constructor that uses it.
+trait TarEncoder: Write + Send {
+    fn finish_file(self: Box<Self>) -> io::Result<()>;
+}
+
 enum TarWriterSink {
+    Compressed(TarBuilder<Box<dyn TarEncoder>>),
     Plain(TarBuilder<BufWriter<File>>),
     Gzip(Box<TarBuilder<GzEncoder<BufWriter<File>>>>),
 }
@@ -1550,6 +1416,7 @@ impl TarWriterState {
     ) -> std::result::Result<(), ArchiveError> {
         let sink = self.sink.as_mut().ok_or(ArchiveError::Closed)?;
         match sink {
+            TarWriterSink::Compressed(builder) => builder.append_data(header, path, data)?,
             TarWriterSink::Plain(builder) => builder.append_data(header, path, data)?,
             TarWriterSink::Gzip(builder) => builder.append_data(header, path, data)?,
         }
@@ -1600,6 +1467,7 @@ impl TarWriterState {
     fn finish(&mut self) -> std::result::Result<(), ArchiveError> {
         let sink = self.sink.take().ok_or(ArchiveError::Closed)?;
         match sink {
+            TarWriterSink::Compressed(builder) => builder.into_inner()?.finish_file()?,
             TarWriterSink::Plain(builder) => {
                 let mut writer = builder.into_inner()?;
                 writer.flush()?;
@@ -1959,6 +1827,7 @@ pub fn host_tar_open(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
             remaining_payload: 0,
             remaining_padding: 0,
             global_pax: PaxOverrides::default(),
+            validate_trailer: false,
             eof: false,
         };
         let mut tbl = lock_table();
@@ -1986,6 +1855,7 @@ pub fn host_tar_open_bytes(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
         remaining_payload: 0,
         remaining_padding: 0,
         global_pax: PaxOverrides::default(),
+        validate_trailer: false,
         eof: false,
     };
     let mut tbl = lock_table();
@@ -2305,7 +2175,7 @@ pub fn host_tar_writer_close(args: Vec<Value>, _: Option<&[String]>) -> Result<V
     Ok(Value::Unit)
 }
 
-/// Dispatches `zip::__aura_*` and `tar::__aura_*` calls for the MIR interpreter.
+/// Dispatches zip, tar and Zstandard calls for the MIR interpreter.
 pub fn archive_host_function(name: &str) -> Option<ArchiveHostFn> {
     let function: ArchiveHostFn = match name {
         "zip::__aura_open" => host_zip_open,
@@ -2341,6 +2211,17 @@ pub fn archive_host_function(name: &str) -> Option<ArchiveHostFn> {
         "tar::__aura_writer_add_dir" => host_tar_writer_add_dir,
         "tar::__aura_writer_finish" => host_tar_writer_finish,
         "tar::__aura_writer_close" => host_tar_writer_close,
+        "zstd::compress" => zstd_host::compress,
+        "zstd::__aura_decompress" => zstd_host::decompress,
+        "zstd::__aura_open" => zstd_host::open,
+        "zstd::__aura_read_chunk" => zstd_host::read_chunk,
+        "zstd::__aura_create" => zstd_host::create,
+        "zstd::__aura_write" => zstd_host::write,
+        "zstd::__aura_finish" => zstd_host::finish,
+        "zstd::__aura_close" => zstd_host::close,
+        "tar::__aura_open_zst" => zstd_host::tar_open,
+        "tar::__aura_create_zst" => zstd_host::tar_create,
+        "tar::__aura_open_zst_bytes" => zstd_host::tar_open_bytes,
         _ => return None,
     };
     Some(function)

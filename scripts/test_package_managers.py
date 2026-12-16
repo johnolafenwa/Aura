@@ -52,6 +52,10 @@ def write_archive_tree(root: Path, executable: str, runtime: str) -> None:
     (root / "examples" / "agents").mkdir(parents=True)
     (root / "bin" / executable).write_text("#!/bin/sh\necho aura\n", encoding="utf-8")
     (root / "bin" / executable).chmod(0o755)
+    (root / "bin" / "solver").mkdir()
+    solver = "z3.exe" if executable.endswith(".exe") else "z3"
+    shutil.copy(root / "bin" / executable, root / "bin" / "solver" / solver)
+    (root / "bin" / "solver" / "THIRD-PARTY-NOTICES.txt").write_text("license")
     (root / "lib" / "aura" / runtime).write_text("runtime\n", encoding="utf-8")
     (root / "lib" / "aura" / "native-link-args.json").write_text("[]\n", encoding="utf-8")
     (root / "examples" / "basic_addition.au").write_text("def main():\n    print(16)\n")
@@ -95,6 +99,7 @@ class HomebrewFormulaTests(unittest.TestCase):
     def test_formula_installs_the_runtime_beside_the_command(self) -> None:
         for contract in (
             'bin.install "bin/aura"',
+            'bin.install "bin/solver"',
             '(lib/"aura").install Dir["lib/aura/*"]',
             '(lib/"aura/install-manager").write "homebrew\\n"',
             'pkgshare.install "examples"',
@@ -174,6 +179,7 @@ class DebianPackageTests(unittest.TestCase):
             for line in (
                 "-rwxr-xr-x root/root",
                 "./usr/bin/aura\n",
+                "./usr/bin/solver/z3\n",
                 "./usr/lib/aura/libaura_runtime.a\n",
                 "./usr/lib/aura/native-link-args.json\n",
                 "./usr/lib/aura/install-manager\n",
@@ -466,6 +472,7 @@ class ChocolateyPackageTests(unittest.TestCase):
             tools = stage / "tools"
             for file in (
                 "aura/bin/aura.exe",
+                "aura/bin/solver/z3.exe",
                 "aura/lib/aura/aura_runtime.lib",
                 "aura/lib/aura/native-link-args.json",
                 "aura/examples/basic_addition.au",
@@ -479,7 +486,10 @@ class ChocolateyPackageTests(unittest.TestCase):
                 "chocolatey\n",
             )
             # Chocolatey makes a command of every .exe in the package.
-            self.assertEqual([path.name for path in stage.rglob("*.exe")], ["aura.exe"])
+            self.assertTrue((tools / "aura/bin/solver/z3.exe.ignore").is_file())
+            commands = [path.name for path in stage.rglob("*.exe")
+                        if not path.with_suffix(".exe.ignore").exists()]
+            self.assertEqual(commands, ["aura.exe"])
             verification = (tools / "VERIFICATION.txt").read_text(encoding="utf-8")
             self.assertNotIn("@", verification)
             self.assertIn(hashlib.sha256(archive.read_bytes()).hexdigest(), verification)

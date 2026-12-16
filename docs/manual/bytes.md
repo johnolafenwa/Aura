@@ -9,6 +9,9 @@ A byte string, `b"..."`, is a literal of that type. UTF-8 conversion is a pair
 of `str` methods. Other text encodings, byte search, hexadecimal, base64, and
 SHA-256 live in the built-in `bytes` module.
 
+Use [Zstandard](/manual/zstd) to compress a byte list or read a compressed
+file with a limit on its decoded size.
+
 ## Public API
 
 | API | Signature | Result |
@@ -420,14 +423,16 @@ Whether an allocation within the ceiling succeeds depends on the host. SHA-256
 output is always 32 bytes. Codec output, errors, and offsets do not depend on
 the host.
 
-Aura 0.18 does not provide:
+For password hashing, more digest algorithms and authenticated encryption,
+see [Crypto Module](/manual/crypto).
+
+The bytes module does not provide the following features.
 
 - text encodings other than those listed under [Text Encodings](#text-encodings)
 - decoding that replaces or skips invalid input
 - raw, triple-quoted, or formatted byte strings
 - URL-safe or unpadded base64
 - streaming codecs or incremental hashing
-- password hashing, or a hash other than SHA-256
 - a separate mutable byte buffer type
 - implicit text conversion
 

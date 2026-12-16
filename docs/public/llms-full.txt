@@ -1820,8 +1820,12 @@ maintained surface by area and states how it may change.
 - [Bytes, Text Codecs, And SHA-256](/manual/bytes): `list[uint8]`, strict
   UTF-8 conversion, canonical hex and base64, typed data errors, raw
   SHA-256, and HMAC-SHA256.
+- [Crypto Module](/manual/crypto) covers hashes, message authentication,
+  authenticated encryption, Ed25519 signatures and key derivation.
 - [Gzip Module](/manual/gzip): gzip compression and bounded decompression of
   byte lists, with typed errors.
+- [Zstandard Module](/manual/zstd) covers byte lists, file streams and
+  compressed `.tar.zst` archives.
 - [Archive Modules](/manual/archives): streaming `.zip`, `.tar`, and `.tar.gz`
   readers and writers, with path, link, entry-count, and size limits on
   extraction.
@@ -2198,6 +2202,19 @@ Every input above uses shared access and stays usable after the call. An
 cannot be represented or allocated traps with `AU4005`. Malformed data returns
 `bytes.Error`.
 
+## Crypto
+
+[Crypto Module](/manual/crypto) lists the byte lengths and errors.
+
+| API | Behavior |
+| --- | --- |
+| `crypto.secure_bytes(n)` | Returns `n` operating system random bytes. |
+| `crypto.sha224`, `sha256`, `sha384`, `sha512`, `sha3_256`, `sha3_512`, `blake3` | Hash a byte list. Prefix a SHA function with `hmac_` to authenticate with a key. |
+| `crypto.constant_time_eq(left, right)` | Compares two byte lists. |
+| `crypto.aes256_gcm_encrypt`, `aes256_gcm_decrypt`, `chacha20_poly1305_encrypt`, `chacha20_poly1305_decrypt` | Authenticate data with a key, nonce and associated data. |
+| `crypto.ed25519_generate`, `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` | Generate a seed, derive a public key, sign and verify. |
+| `crypto.hkdf_sha256`, `argon2id`, `pbkdf2_sha256` | Derive keys or hash passwords. |
+
 ## SIMD
 
 [SIMD Module](/manual/simd) covers the lane classes, exact results, and how
@@ -2250,6 +2267,22 @@ limit, and the error variants.
 | --- | --- | --- |
 | `gzip.compress` | `compress(data: list[uint8], level: int64 = 6) -> list[uint8]` | One gzip member at `level` 0 to 9. A level out of range traps with `AU4001`. |
 | `gzip.decompress` | `decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], gzip.Error]` | Decompresses every member and checks each trailer. Returns `gzip.Error.OutputTooLarge` when the data would pass `max_bytes`, and `gzip.Error.InvalidData` for malformed input. |
+
+## Zstandard
+
+[Zstandard Module](/manual/zstd) covers file streams and output limits.
+
+| API | Signature | Behavior |
+| --- | --- | --- |
+| `zstd.compress` | `compress(data: list[uint8], level: int64 = 3) -> list[uint8]` | Encodes one frame at level 1 to 19. |
+| `zstd.decompress` | `decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], zstd.Error]` | Decodes all frames under one limit. |
+| `zstd.open` | `open(path: str, max_bytes: int64 = 268435456) -> Result[zstd.Reader, zstd.Error]` | Opens a bounded decoder. |
+| `zstd.Reader.read_chunk` | `read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] \| None, zstd.Error]` | Returns a chunk or `None` at end of stream. |
+| `zstd.Reader.close` | `close(mut self) -> None` | Releases the file. |
+| `zstd.create` | `create(path: str, level: int64 = 3) -> Result[zstd.Writer, zstd.Error]` | Creates or truncates a file. |
+| `zstd.Writer.write` | `write(mut self, data: list[uint8]) -> Result[None, zstd.Error]` | Adds data to the frame. |
+| `zstd.Writer.finish` | `finish(mut self) -> Result[None, zstd.Error]` | Ends the frame and flushes the file. |
+| `zstd.Writer.close` | `close(mut self) -> None` | Closes without completing the frame. |
 
 ## Image
 
@@ -2568,6 +2601,7 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Opens a read-write memory-mapped file handle. |
 | `fs.Mmap[a:b]` | `view part = map[a:b]` -> `Span[uint8]` | Lends the mapped bytes of an `fs.Mmap` or `fs.MmapMut` as a shared span without copying. A `Span[uint8]` parameter takes `map[a:b]` or `map` directly. |
 | `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Watches a path for filesystem events. |
+| `fs.watch` with a queue limit | `watch(path: str, recursive: bool = false, capacity: int64 = 65536) -> Result[fs.Watcher, io.Error]` | Sets the queue capacity. [Rescan on `Overflow`](/manual/filesystem#file-watching). |
 
 ## Control-Plane Modules
 
@@ -2585,6 +2619,7 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `path.file_name` | `file_name(path: str) -> str \| None` |
 | `path.extension` | `extension(path: str) -> str \| None` |
 | `path.is_absolute` | `is_absolute(path: str) -> bool` |
+| `csv.max_record_bytes` | `max_record_bytes() -> int64` |
 | `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
 | `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
 | `csv.reader` | `reader(file: own fs.File, dialect: csv.Dialect \| None = None) -> Result[csv.Reader, csv.Error]` |
@@ -2847,6 +2882,9 @@ writers, extraction options, security rules, and error variants.
 | `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens an uncompressed tar archive from bytes. |
 | `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[tar.Reader, tar.Error]` | Opens a gzip-compressed tar archive from bytes. |
 | `tar.create` | `create(path: str) -> Result[tar.Writer, tar.Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.open_zst` | `open_zst(path: str, max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar file. |
+| `tar.open_zst_bytes` | `open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar archive from bytes. |
+| `tar.create_zst` | `create_zst(path: str, level: int64 = 3) -> Result[tar.Writer, tar.Error]` | Creates a Zstandard tar writer. |
 | `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[tar.Writer, tar.Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
 | `tar.Reader.next_entry` | `next_entry(mut self) -> Result[tar.Entry \| None, tar.Error]` | Advances to the next streaming entry or `None` at EOF. |
 | `tar.Reader.entries` / `list` | `entries(mut self) -> Result[list[tar.EntryInfo], tar.Error]` | Lists metadata for all remaining entries. |
@@ -2864,7 +2902,7 @@ writers, extraction options, security rules, and error variants.
 # Archive Modules: `zip` And `tar`
 
 The `zip` and `tar` modules read, inspect, create, and extract `.zip`, `.tar`,
-and `.tar.gz` archives. Both modules stream file-backed archives in bounded
+`.tar.gz`, and `.tar.zst` archives. Both modules stream file-backed archives in bounded
 memory and enforce path, link, entry-count, and decompressed-byte limits during
 extraction.
 
@@ -2966,10 +3004,19 @@ valid central directory.
 | `tar.open_bytes` | `open_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens an uncompressed tar archive from bytes. |
 | `tar.open_gz_bytes` | `open_gz_bytes(data: list[uint8]) -> Result[Reader, Error]` | Opens a gzip-compressed tar archive from bytes. |
 | `tar.create` | `create(path: str) -> Result[Writer, Error]` | Creates a streaming uncompressed tar writer at `path`. |
+| `tar.open_zst` | `open_zst(path: str, max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar file. |
+| `tar.open_zst_bytes` | `open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[tar.Reader, tar.Error]` | Streams a Zstandard tar archive from bytes. |
+| `tar.create_zst` | `create_zst(path: str, level: int64 = 3) -> Result[tar.Writer, tar.Error]` | Creates a Zstandard tar writer. |
 | `tar.create_gz` | `create_gz(path: str, level: int64 = 6) -> Result[Writer, Error]` | Creates a streaming gzip-compressed tar writer at `path`. |
 
 `level` in `tar.create_gz` runs from `0` to `9`. A value outside that range
 traps with `AU4001`.
+
+The [Zstandard](/manual/zstd) reader counts headers, padding and trailers
+towards `max_bytes`. Extraction limits apply separately to file data.
+Read to the end to check the frame trailer. A malformed frame or excess
+decoded data returns `tar.Error.InvalidArchive`. Choose a nonnegative
+limit and a level from 1 to 19 to meet the `AU4009` argument checks.
 
 ### `tar.EntryInfo` And `tar.Entry`
 
@@ -3011,7 +3058,7 @@ superseded entry returns `tar.Error.Closed`.
 | `add_bytes` | `add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, Error]` | Writes `data` as entry `name`. |
 | `add_file` | `add_file(mut self, archive_name: str, source_path: str) -> Result[None, Error]` | Streams `source_path` into `archive_name`. |
 | `add_dir` | `add_dir(mut self, name: str) -> Result[None, Error]` | Adds a directory entry. |
-| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the tar trailer, finishes the gzip footer when compressed, and closes the writer. |
+| `finish` | `finish(mut self) -> Result[None, Error]` | Writes the tar trailer, finishes compression, and closes the writer. |
 | `close` | `close(mut self) -> None` | Closes the writer handle. |
 
 ## Extraction Safety And Limits
@@ -3040,10 +3087,12 @@ Both `zip.ExtractReport` and `tar.ExtractReport` return five `int64` counters:
   `allow_symlinks` is `true`, any link whose target is empty, contains NUL, is
   absolute, has a Windows drive prefix, or climbs above `target_dir` fails with
   `Error.UnsafeLink`.
-- **No symlink traversal on disk**: The extractor inspects every ancestor
-  directory component inside `target_dir` without following symlinks and opens
-  output files with `O_NOFOLLOW` on Unix. An existing symlink along the path
-  fails with `Error.UnsafePath`.
+- **Paths on disk.** With links enabled, extraction follows only symlinks
+  created during this call. It checks each destination and tar hard link
+  source inside `target_dir`, following at most 40 links per path. A path
+  through a pre-existing symlink fails with `Error.UnsafePath`. A refused
+  link target returns `Error.UnsafeLink`. Both errors name the archive entry.
+  Use a private directory that other processes cannot change during extraction.
 - **Streaming decompression caps**: The extractor counts actual decompressed
   bytes as each 64 KiB chunk arrives. When an entry exceeds `max_entry_bytes`
   or cumulative output exceeds `max_total_bytes`, extraction stops immediately,
@@ -3079,15 +3128,18 @@ Both `zip.Error` and `tar.Error` define the same variants:
 | `Io(message: str)` | Filesystem or stream I/O failure. |
 | `InvalidArchive(message: str)` | Corrupt, truncated, or malformed archive data, checksum mismatch, or invalid UTF-8 text. |
 | `NotFound(name: str)` | Entry `name` does not exist in the archive. |
-| `UnsafePath(path: str)` | Entry path escapes the target directory or hits an existing symlink component. |
+| `UnsafePath(path: str)` | Entry path escapes the target directory or uses a symlink that extraction cannot follow. |
 | `UnsafeLink(path: str, target: str)` | Symlink or hardlink is disallowed or points outside the target directory. |
 | `TooLarge(limit_bytes: int64)` | Decompressed entry or total extracted output exceeds the byte cap. |
 | `TooManyEntries(limit_entries: int64)` | Entry count exceeds `max_entries`. |
 | `Unsupported(message: str)` | Unsupported compression method, encrypted entry, or special file entry type. |
 | `Closed` | Operation on a closed, finished, or superseded handle. |
 
-Negative byte or entry limits, chunk sizes outside `1..=67108864`, and gzip
-levels outside `0..=9` are programming errors and trap with `AU4001`.
+For an open reader or entry, pass a nonnegative `max_bytes` to
+`read_all`, `read_string`, `read_entry` and `read_entry_string`. A negative
+value breaks the contract and traps with `AU4009`. Negative extraction
+limits, chunk sizes outside `1..=67108864` and gzip levels outside
+`0..=9` trap with `AU4001`.
 
 ## Backend Support
 
@@ -3276,6 +3328,9 @@ separate `Bytes` type and no implicit conversion between text and bytes.
 A byte string, `b"..."`, is a literal of that type. UTF-8 conversion is a pair
 of `str` methods. Other text encodings, byte search, hexadecimal, base64, and
 SHA-256 live in the built-in `bytes` module.
+
+Use [Zstandard](/manual/zstd) to compress a byte list or read a compressed
+file with a limit on its decoded size.
 
 ## Public API
 
@@ -3688,14 +3743,16 @@ Whether an allocation within the ceiling succeeds depends on the host. SHA-256
 output is always 32 bytes. Codec output, errors, and offsets do not depend on
 the host.
 
-Aura 0.18 does not provide:
+For password hashing, more digest algorithms and authenticated encryption,
+see [Crypto Module](/manual/crypto).
+
+The bytes module does not provide the following features.
 
 - text encodings other than those listed under [Text Encodings](#text-encodings)
 - decoding that replaces or skips invalid input
 - raw, triple-quoted, or formatted byte strings
 - URL-safe or unpadded base64
 - streaming codecs or incremental hashing
-- password hashing, or a hash other than SHA-256
 - a separate mutable byte buffer type
 - implicit text conversion
 
@@ -4520,6 +4577,7 @@ aura check app.au
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
 | `aura build --remove-proved-checks -o path file.au` | Build a native binary without the bounds, overflow, divisor, and `assert` checks `aura verify` proves can never fail. See [Verification](/manual/verification#trust). |
+| `python3 scripts/proved-check-diff.py --sample` | From the source tree, [compare check removal](/manual/verification#comparing-check-removal) with checked native and MIR runs. |
 | `aura build --lib [--name c_name] [--header path.h] -o path file.au` | Build a shared (`.so`, `.dylib`, `.dll`) or static (`.a`, `.lib`) C library of the program's `export "C"` functions, and write its C header. See [C Libraries](/manual/c-libraries). |
 | `aura build --freestanding [--target name] [--kernel] -o path.o file.au` | Write one relocatable object with no dependency on the Aura runtime or an operating system. See [Freestanding Builds](/manual/freestanding). |
 | `aura check --freestanding [--target name] [--kernel] file.au` | Type-check, then report what a freestanding build cannot compile. |
@@ -4538,9 +4596,12 @@ aura check app.au
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
 | `aura doc --html DIR [paths...]` | [Write a static HTML API site](#html-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
+| `aura test --contracts [--seed N] [--cases N] [--timeout ms] [--format json] [paths...]` | Run calls generated from contracts. See [Testing Contracts](/manual/verification#testing-contracts). |
 | `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
 | `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
 | `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--explain ID] [--cross-check] [--cross-solver PATH] [--stability] [--no-cache] [--format json] [--std MODULE] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. `--std` verifies a standard library module. See [Verification](/manual/verification). |
+| `aura verify --engine off file.au` | Send every proof query to the solver. CLI archives include [Z3](/manual/verification#bundled-solver). |
+| `aura verify --std http --report` | Check the [library contracts](/manual/library-contracts) in the HTTP module. Use `--std csv` for the CSV module. |
 | `aura verify --mutate [options] [paths...]` | Change one part of a function body at a time and report which edits still verify. See [Spec Mutation Testing](/manual/spec-mutation). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
@@ -5236,6 +5297,9 @@ access and run the tests again.
 
 ## Benchmarking
 
+To compare [CSV round trips](csv.md#measuring-throughput), run
+`python3 benchmarks/csv/compare.py` with `aura` on your path.
+
 Run `aura bench` to measure functions in a native release build. Declare a
 module-level `bench_*` function in a file dedicated to benchmarks.
 
@@ -5341,6 +5405,28 @@ npm run test:lsp
 npm run check:extension
 npm run test:extension
 ```
+
+### Proof Status In VS Code
+
+Open or save a file to see each function's status above its declaration.
+The status bar shows the share of functions proved in the active file.
+For example, `1/4 proved (25%)` means one of four functions is proved.
+Edit the file to clear the results. Save it to check the new text.
+
+Use **Quick Fix** on a check to open its `aura verify --explain` details
+from the saved report. This includes the path through the function when
+the solver found one. For a failed check you can also:
+
+- Choose **Add requires** to exclude the reported combination of parameter
+  values. For example, `x = -1` suggests `requires x != -1`. Replace
+  `condition` when the inputs do not identify literal parameter values.
+  Keep the input valid and fix the body if callers should be able to pass it.
+- Choose **Mark as trusted** on an unmarked function and replace the
+  selected reason. The verifier then relies on the contract at calls and
+  skips the body. The runtime still checks the contract.
+
+Turn off `aura.verifyOnSave` to disable these results.
+See [Function Statuses](/manual/verification#function-statuses).
 
 ## Documentation Site
 
@@ -9672,6 +9758,120 @@ behavior.
 - `architecture_docs/decisions/0018-fixed-resource-read-limits.md`: the fixed
   HTTP cap summarized here. Accepted.
 
+## Source: docs/manual/crypto.md
+
+# Crypto Module
+
+Use `crypto` to authenticate messages, sign data, derive keys and hash
+passwords. Inputs and outputs are raw byte lists, `list[uint8]`. Use
+[bytes](/manual/bytes) for hexadecimal, base64 and text conversion.
+
+**Never repeat a nonce with the same key.** This example uses a fresh key
+for one message. For a long-lived key, allocate a unique nonce for each
+message, even across restarts and concurrent senders.
+
+<<< ../../examples/crypto/message.au{aura}
+
+## Authenticated Encryption
+
+Pass the key, nonce, data and associated data in that order. Both ciphers
+require a 32-byte key and a 12-byte nonce. Associated data is authenticated
+and stays public. Pass `b""` if you have none.
+
+| Function | Data in | Successful result |
+| --- | --- | --- |
+| `aes256_gcm_encrypt(key, nonce, data, aad)` | Plaintext | AES-256-GCM ciphertext with a 16-byte tag appended |
+| `aes256_gcm_decrypt(key, nonce, data, aad)` | Ciphertext with tag | Plaintext |
+| `chacha20_poly1305_encrypt(key, nonce, data, aad)` | Plaintext | ChaCha20-Poly1305 ciphertext with a 16-byte tag appended |
+| `chacha20_poly1305_decrypt(key, nonce, data, aad)` | Ciphertext with tag | Plaintext |
+
+All four return `Result[list[uint8], crypto.Error]`. Send the nonce
+alongside the ciphertext. The recipient must supply the same associated
+data. Decryption checks the tag before returning any plaintext.
+
+## Ed25519 Signatures
+
+Keep the signing seed secret and distribute only the public key. Verify
+against a public key you trust.
+
+| Function | Result |
+| --- | --- |
+| `ed25519_generate()` | A fresh 32-byte secret seed |
+| `ed25519_public_key(seed)` | A 32-byte public key in `Result[list[uint8], crypto.Error]` |
+| `ed25519_sign(seed, message)` | A detached 64-byte signature in `Result[list[uint8], crypto.Error]` |
+| `ed25519_verify(key, message, signature)` | `Result[bool, crypto.Error]` with the verification outcome |
+
+A signature of the right length that fails verification gives `Ok(false)`.
+
+## Errors
+
+| `crypto.Error` | Cause and action |
+| --- | --- |
+| `KeyLength` | Supply a 32-byte cipher key, seed or public key. |
+| `NonceLength` | Supply a 12-byte nonce. |
+| `SignatureLength` | Supply the complete 64-byte signature. |
+| `Authentication` | The tag is absent or invalid. Reject the message. |
+
+## Digests And Authentication Codes
+
+Hash a message with `crypto.sha3_256(message)`. To authenticate a message
+with a shared secret, use a keyed hash message authentication code such as
+`crypto.hmac_sha3_256(key, message)`. Compare authentication codes with
+`crypto.constant_time_eq(left, right)`. Its running time may reveal lengths.
+
+| Digest function | HMAC function | Bytes |
+| --- | --- | ---: |
+| `sha224` | `hmac_sha224` | 28 |
+| `sha256` | `hmac_sha256` | 32 |
+| `sha384` | `hmac_sha384` | 48 |
+| `sha512` | `hmac_sha512` | 64 |
+| `sha3_256` | `hmac_sha3_256` | 32 |
+| `sha3_512` | `hmac_sha3_512` | 64 |
+| `blake3` | None | 32 |
+
+## Random Bytes And Key Derivation
+
+`crypto.secure_bytes(n)` reads exactly `n` bytes from the operating system.
+The count is an `int64` from 0 through 2147483647. A resource or entropy
+failure traps with `AU4005`. Check the requested size and operating system
+random source before retrying.
+
+Use `crypto.hkdf_sha256(input, salt, info, length)` to derive a key from
+high-entropy input. Use a distinct `info` string of bytes for each purpose.
+The requested `length` is an `int64` from 1 through 8160.
+
+## Passwords
+
+Use Argon2id with a fresh random salt for each password. Keep the salt,
+algorithm, parameters and derived bytes together. To verify a password,
+derive the bytes again and compare them with `crypto.constant_time_eq`.
+
+```aura
+import crypto
+
+def store(password: list[uint8]) -> (list[uint8], list[uint8]):
+    salt = crypto.secure_bytes(16)
+    derived = crypto.argon2id(password, salt)
+    return (salt, derived)
+```
+
+Both functions require at least 16 salt bytes and return 32 raw bytes.
+
+| Function | Parameters |
+| --- | --- |
+| `argon2id(password, salt)` | Version 19, 19 MiB of memory, two passes and one lane |
+| `pbkdf2_sha256(password, salt, iterations=600000)` | PBKDF2-HMAC-SHA256 for interoperability. The `int64` iteration count ranges from 1 through 10000000. Use the default or higher for new records. |
+
+A count, length or salt outside these ranges violates a library contract.
+Validate external parameters before the call to avoid an `AU4009` trap.
+
+## Limits
+
+The module offers no RSA, X.509, TLS configuration, secure key storage or
+guaranteed memory erasure. Each function takes a complete message.
+
+Design record: [ADR-0198](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0198-crypto.md).
+
 ## Source: docs/manual/csv.md
 
 # CSV Module
@@ -9696,6 +9896,7 @@ Use `read_row()` for a file without a header.
 | `Reader.read_row` | `read_row(mut self) -> Result[list[str] \| None, csv.Error]` |
 | `Reader.read_header` | `read_header(mut self) -> Result[csv.Header, csv.Error]` |
 | `Reader.read_dict` | `read_dict(mut self, header: csv.Header) -> Result[dict[str, str] \| None, csv.Error]` |
+| `csv.max_record_bytes` | `max_record_bytes() -> int64` |
 | `csv.parse` | `parse(text: str, dialect: csv.Dialect \| None = None) -> Result[list[list[str]], csv.Error]` |
 | `csv.stringify` | `stringify(rows: list[list[str]], dialect: csv.Dialect \| None = None) -> Result[str, csv.Error]` |
 | `csv.write_row` | `write_row(file: mut fs.File, row: list[str], dialect: csv.Dialect \| None = None) -> Result[None, csv.Error]` |
@@ -9726,6 +9927,12 @@ field. A delimiter with nothing after it represents a final empty field.
 Plain rows can have different field counts. Header-based reads require a
 field for every name.
 
+## Record Limit
+
+`csv.max_record_bytes()` returns 67,108,864. The reader and writer
+enforce this limit in bytes. `stringify` applies it to the entire output,
+including delimiters, quotes and line endings.
+
 ## Errors
 
 `csv.Error.line` and `column` count physical lines and UTF-8 byte columns from
@@ -9745,6 +9952,18 @@ coordinates are zero when the operation has no input position.
 | `Io(error)` | The underlying file operation returns an `io.Error`. A `try` expression can also convert a filesystem error to this kind. |
 
 [Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0184-streaming-csv-records.md)
+
+## Measuring Throughput
+
+From the repository root, run `python3 benchmarks/csv/compare.py`.
+Use `--aura path/to/aura` to select the compiler and `--rows 10000`
+to set the number of records.
+
+The script generates one file in a temporary directory. It runs
+`aura bench` and Python's `csv` module on that file. Each iteration
+reads the input, parses all records and writes the result. The script
+checks both outputs against the input and prints the median times.
+Keep the file within the [CSV limits](#errors).
 
 ## Source: docs/manual/current-limits.md
 
@@ -9811,6 +10030,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - F-strings use static format specifications. Dynamic width, nested fields, conversion flags, locale formatting, and the `g`, `G`, `n`, `c`, `#`, `0`, and `=` forms are not implemented.
 - `str` has scalar-count `len()`, UTF-8 `byte_len()`, and owned Unicode-scalar slicing. `text[index]` and `char_at(index)` read one character by scalar position, in constant time for ASCII text and by a scan otherwise. A `str` cannot be changed through an index. `chars()` lists its scalars as one-character strings, and `ord()` and `chr()` convert between a one-character string and its scalar value.
 - One concatenated, formatted, or repeated `str` result is limited to 64 MiB. Aura checks each append before it happens and reports `AU4005` without committing an oversized partial result.
+- The hash limits below apply to the `bytes` module. [Crypto](/manual/crypto) also provides SHA-224, SHA-384, SHA-512, SHA3-256, SHA3-512, BLAKE3, HMAC, authenticated encryption, Ed25519 and password hashing.
 - `list[uint8]` is the bytes type, and a byte string `b"..."` is a literal of it. Text conversion is explicit: UTF-8 through `to_bytes` and `from_bytes`, and UTF-16, UTF-32, Latin-1, ASCII, and Windows-1252 through `bytes.encode` and `bytes.decode`. Other text encodings, lossy decoding with a replacement character, triple-quoted and raw byte strings, URL-safe or unpadded base64, streaming codecs, incremental hashes, and hashes other than SHA-256 and HMAC-SHA256 are not implemented.
 
 ### Tuples
@@ -10006,6 +10226,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 ### Size Limits
 
 - Filesystem one-shot reads, `fs.File` whole-file reads, and `fs.Mmap` / `fs.MmapMut` slice and whole-mapping reads are capped at 256 MiB. Larger files are read in pieces with `fs.File.read_lines`, `read_line`, and `read_chunk`, or viewed without copying through `view part = map[a:b]` over an `fs.Mmap`. Mutable views of an `fs.MmapMut` are not implemented.
+- `fs.watch` buffers 65,536 events by default. Set `capacity` to change the limit. [Rescan on `Overflow`](/manual/filesystem#file-watching) to recover after event loss.
 - Process-pipe and captured-output reads are capped at 64 MiB. So are TCP, Unix, and TLS whole and bounded reads.
 - TLS certificate, private-key, and CA-file loading uses the same independent 64 MiB ceiling.
 - A bounded byte count of zero is invalid.
@@ -10046,6 +10267,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Images
 
+- [Library contracts](/manual/library-contracts) describe the dimensions and sample count of images returned by `Image.new` and `Image.filled`. A contract cannot name the image inside the `Result` returned by `image.decode`.
 - The `image` module holds 8-bit samples only. A 16-bit PNG or PPM is narrowed as it is read.
 - It reads PNG, JPEG, Netpbm, GIF including animated GIF frames, static lossy VP8 and lossless VP8L WebP, and common uncompressed BMP with 1-, 4-, and 8-bit palettes, 24-bit BGR, and 32-bit BGRX or BGRA. It writes PNG, JPEG, Netpbm, and BMP.
 - GIF encoding, WebP encoding, animated WebP decoding, 16-bit, RLE, and OS/2 BMP variants, TIFF, and AVIF are not provided.
@@ -10153,11 +10375,17 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Foreign key checks follow SQLite's default and require `PRAGMA foreign_keys = ON` per connection.
 - Text and blob column reads are capped at Aura's 64 MiB string and byte limits. [SQLite Module](/manual/sqlite)
 
+### Zstandard
+
+- [Zstandard](/manual/zstd) decodes at most 256 MiB by default across all frames. The window limit is 128 MiB. Dictionaries and seekable decoding are unsupported.
+- The `.tar.zst` byte limit includes tar headers and padding.
+
 ### Archives
 
 - `zip` supports `Method.Stored` and `Method.Deflate` only. Encrypted archives and other compression codecs return `zip.Error.Unsupported`.
 - `zip` and `tar` writers target filesystem paths and do not modify existing archives in place.
 - `extract_all` defaults to `max_total_bytes = 268435456` (256 MiB), `max_entries = 10000`, `max_entry_bytes = 67108864` (64 MiB), and `allow_symlinks = false`.
+- With links enabled, [archive extraction](/manual/archives) follows up to 40 symlinks per path, all created by the same call inside the target directory.
 - POSIX ownership, setuid or setgid bits, ACLs, extended attributes, and GNU sparse tar files are not implemented.
 
 ## Source: docs/manual/diagnostics.md
@@ -15448,7 +15676,7 @@ Every filesystem API returns `Result[..., io.Error]`, except `fs.exists(...)`, w
 | `fs.append` | `append(path: str) -> Result[fs.File, io.Error]` | Opens a file for appending. Creates it if needed. |
 | `fs.mmap_read` | `mmap_read(path: str) -> Result[fs.Mmap, io.Error]` | Maps an existing file read-only into memory. |
 | `fs.mmap_write` | `mmap_write(path: str) -> Result[fs.MmapMut, io.Error]` | Maps an existing file read-write into memory. |
-| `fs.watch` | `watch(path: str, recursive: bool = false) -> Result[fs.Watcher, io.Error]` | Starts watching `path` for filesystem changes. |
+| `fs.watch` | `watch(path: str, recursive: bool = false, capacity: int64 = 65536) -> Result[fs.Watcher, io.Error]` | Starts watching `path` for filesystem changes. |
 
 The 256 MiB read cap is part of the API contract. It also applies to `fs.File.read_all()`, `fs.File.read_bytes()`, `fs.Mmap.to_bytes()`, `fs.Mmap.read_slice()`, `fs.MmapMut.to_bytes()`, and `fs.MmapMut.read_slice()`. To process a larger file, or to keep memory flat on any file, open it and read it in pieces with `read_lines`, `read_line`, or `read_chunk` (see [Reading A File In Pieces](#reading-a-file-in-pieces)).
 
@@ -15691,9 +15919,41 @@ Operating-system memory mappings share pages with the underlying file. If anothe
 
 ## File Watching
 
-`fs.watch(path, recursive=false)` opens a non-copy `fs.Watcher` handle. Use `with` or call `close()` to stop watching and release the operating-system watcher.
+`fs.watch(path, recursive=false, capacity=65536)` queues up to 65,536 events by default.
+Use a positive `capacity` or the call returns `io.Error.InvalidInput`.
+Use `with` or call `close()` to stop watching.
 
-`fs.WatchEventKind` has variants `Create`, `Modify`, `Remove`, `Rename`, and `Other`. Each `fs.WatchEvent` holds `kind: fs.WatchEventKind` and `paths: list[str]`.
+Rescan the directory when you receive `Overflow`. Keep the watcher open
+during the scan and continue reading afterwards. This program refreshes
+its directory listing after a gap.
+
+```aura fragment
+with watcher = try fs.watch(root.clone(), capacity=1024):
+    while true:
+        match try watcher.next_event():
+            case fs.WatchEvent as event:
+                match event.kind:
+                    case fs.WatchEventKind.Overflow:
+                        print(f"Dropped events: {event.dropped}")
+                        names = try fs.read_dir(root.clone())
+                        print(names)
+                    case _:
+                        print(event.paths)
+            case None:
+                break
+```
+
+For a recursive watch, rescan with `fs.walk`. Changes can arrive during
+the scan. Check each path's current state before updating a mirror.
+
+Each `fs.WatchEvent` holds `kind: fs.WatchEventKind`, `paths: list[str]`,
+and `dropped: int64`. For `Create`, `Modify`, `Remove`, `Rename`, and
+`Other`, `dropped` is zero.
+
+When the queue fills, each new event replaces the oldest entry. The next
+read returns one `Overflow` with empty paths and the number of entries
+lost. Later reads return the retained events in order. If the operating
+system requests a rescan without a count, `Overflow` has `dropped == 0`.
 
 | API | Signature | Contract |
 | --- | --- | --- |
@@ -20040,7 +20300,7 @@ certificate against the built-in roots, or against the PEM file named by
 `ca_file` when it is not empty.
 
 The client adds `Host`, `User-Agent`, `Accept`, `Accept-Encoding`,
-`Connection`, and `Content-Length`. A header the caller gives replaces
+`Connection`, and the [upload framing](#streaming-an-upload). A header the caller gives replaces
 the one the client would add. A method that is not an HTTP token, a header
 with a line break, and a URL the client cannot parse all fail with
 `io.Error.InvalidInput` before anything is sent.
@@ -20061,6 +20321,7 @@ that no response arrived.
 | `proxy` | `""` | An explicit `http://` or `https://` proxy URL. |
 | `trust_env` | `true` | Consult proxy environment variables when no explicit proxy is set. |
 | `cookies` | `None` | An in-memory `http.CookieJar` to use for this client. |
+| `chunked` | `None` | Choose framing automatically. Use `true` to force chunks or `false` to require a known size. |
 
 ```aura
 import http
@@ -20120,9 +20381,16 @@ limits are ignored or evicted. The jar lives in memory.
 
 Use `request_file` to send an open file from its current position or
 `request_stream` to send byte lists from a generator. The client consumes
-the source and sends each piece using HTTP/1.1 chunked transfer coding.
-Provide neither `Content-Length` nor `Transfer-Encoding` for a streamed
-upload. The client returns `io.Error.InvalidInput` if either is supplied.
+the source. For a seekable file it sends `Content-Length` for the remaining
+bytes, including zero at end of file. Keep the file unchanged during the
+upload. Text and byte lists also use their byte length. Generators and
+files without a known size use HTTP/1.1 chunked transfer coding.
+
+For a server that requires a length, use `http.Client(chunked=false)`.
+An unknown size then gives `io.Error.InvalidInput` before connecting.
+Use `http.Client(chunked=true)` to send chunks even for a known size.
+Leave both `Content-Length` and `Transfer-Encoding` out of the headers
+for streamed or forced chunked uploads. The client rejects either one.
 
 A streamed upload can follow a redirect that changes it to a bodyless
 `GET`. It returns redirects that keep the original body to the caller.
@@ -20232,7 +20500,7 @@ caller sets `Accept-Encoding`, the body is returned as sent.
 - The client speaks HTTP/1.1. It does not speak HTTP/2 or HTTP/3.
 - Proxy authentication, persistent cookies, and browser SameSite rules
   are outside the HTTP client's scope.
-- A buffered request may have one `Host` and one `Content-Length`. The
+- A buffered request with length framing may have one `Host` and one `Content-Length`. The
   length must match the body. The caller cannot set `Transfer-Encoding`.
 - A response may send at most 32 interim (1xx) responses and 64 KiB of
   chunked trailer fields, and a server-sent event at most 64 MiB of data.
@@ -22230,6 +22498,17 @@ shape checks of `Array` and `tensor` members count the same way.
 | --- | --- | --- |
 | `random` | `secure_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
 | `random` | `secure_bytes(n)` | `requires n >= 0`; `ensures result.len() == n` |
+| `zstd` | `compress`, `create` | `requires 1 <= level and level <= 19`. For `compress`, `ensures result.len() > 0` |
+| `zstd` | `decompress` | `requires 0 <= max_bytes and max_bytes <= 2147483647` |
+| `zstd` | `Reader.read_chunk` | `requires 1 <= max_bytes and max_bytes <= 67108864` |
+| `zstd`, `tar` | `zstd.open`, `tar.open_zst`, `tar.open_zst_bytes` | `requires max_bytes >= 0` |
+| `tar` | `create_zst` | `requires 1 <= level and level <= 19` |
+| `crypto` | SHA-2, SHA-3 and their HMACs | `result.len()` is the digest size in bytes, 28, 32, 48 or 64 |
+| `crypto` | `blake3`, `ed25519_generate` | `ensures result.len() == 32` |
+| `crypto` | `secure_bytes(n)` | `requires 0 <= n and n <= 2147483647`, `ensures result.len() == n` |
+| `crypto` | `hkdf_sha256` | `requires 1 <= length and length <= 8160`, `ensures result.len() == length` |
+| `crypto` | `argon2id`, `pbkdf2_sha256` | `requires salt.len() >= 16`, `ensures result.len() == 32`. PBKDF2 also requires 1 through 10000000 iterations. |
+| `crypto` | Internal cipher and signature calls | 32-byte keys, 12-byte cipher nonces, 16-byte tags and 64-byte Ed25519 signatures. Public wrappers return [typed size errors](/manual/crypto#errors). |
 | `numbers` | `BigInt.sign`, `Decimal.sign` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.compare`, `Decimal.compare` | `ensures -1 <= result and result <= 1` |
 | `numbers` | `BigInt.bit_length` | `ensures result >= 0` |
@@ -22239,6 +22518,12 @@ shape checks of `Array` and `tensor` members count the same way.
 | `simd` | `min` and `max` of `I64x2`, `I64x4` | each lane is at most, or at least, both inputs' lanes |
 | `simd` | `abs` of `I64x2`, `I64x4` | every lane is at least 0 |
 | `simd` | `to_list` of every lane type | `len(result)` is the lane count |
+| `fs` | `Permissions.from_readonly`, `Permissions.from_mode` | The first preserves the flag and sets no mode. The second sets a mode. |
+| `sqlite` | `Row.len`, `Row.column_index` | The length is nonnegative. A present index is in bounds for the column names. |
+| `zip` | `EntryReader.read_all`, `Reader.read_entry`, `Reader.read_entry_string` | An open reader requires `max_bytes >= 0`. |
+| `tar` | `Entry.read_all`, `Entry.read_string` | An open entry requires `max_bytes >= 0`. |
+| `image` | `Image.new`, `Image.filled` | The result has the requested dimensions of at least 1, 1 to 4 channels and `width * height * channels` samples. |
+| `tz` | `TimeZone.offset_seconds`, `TimeZone.offset_minutes` | Seconds from -93599 to 93599, whole minutes from -1560 to 1559, inclusive. |
 | prelude | `Ord` methods of the numbers and `str` | `ensures result == (self < rhs)`, and the same for `<=`, `>`, `>=` |
 | prelude | `From` between integer types | `ensures result == value as T` |
 | `random` | `Rng.next_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
@@ -22250,9 +22535,14 @@ shape checks of `Array` and `tensor` members count the same way.
 | `time` | `DateTime.year` | `0..10000`: the date at an offset can fall one day outside the years 1 to 9999 |
 | `time` | `DateTime.unix`, `unix_ms` | inside the years 1 to 9999 |
 | `sync` | `Map.len` | `ensures result >= 0` |
+| `csv` | `max_record_bytes()` | `ensures result == 67108864` |
+| `http` | `idle_connections()` | `ensures 0 <= result and result <= 64` |
+| `http` | `Response.ok()` | `ensures result == (self.status >= 200 and self.status < 300)` |
+| `regex` | Host searches behind `count`, `split` and `matches` | A nonnegative count, at least one split piece and an even number of packed offsets. The public methods have no clauses. |
+| `toml` | `is_valid(text)` | `ensures text != "" or result` |
 
 `io` has no contract: its functions return a `Result` with no number the
-verifier could bound. `json`, `regex` and the other format and file modules
+verifier could bound. `json`, `yaml`, `xml` and the file modules
 have no contract yet, so the verifier knows nothing about their results.
 
 ### Array and Tensor Members
@@ -32901,6 +33191,21 @@ the solver in a `solver` folder next to the `aura` executable first, then on
 `aura build`, `aura run` and `aura test` also verify the program before
 they build or run it. See [Verification in Every Build](#verification-in-every-build).
 
+## Bundled Solver
+
+CLI release archives include Z3 5.3.3. Keep the `solver` directory next
+to `aura` when moving an installation. From the unpacked archive root,
+check the version and run a proof with the bundled solver.
+
+```bash
+bin/solver/z3 --version
+bin/aura verify --engine off bank.au
+```
+
+On Windows the solver is `bin\solver\z3.exe`. The license is in
+`solver/THIRD-PARTY-NOTICES.txt`. Use `--solver` or `AURA_SMT_SOLVER` to
+choose another solver. A program you build needs no solver to run.
+
 ## What It Proves
 
 `aura verify` proves each of these checks on every path through each
@@ -33343,6 +33648,42 @@ def main():
 runtime-checked until the body is written. A `todo` can also end one branch
 of a body. A function marked `@verified` that holds a `todo` fails.
 
+## Testing Contracts
+
+Use `aura test --contracts` to try a trusted body or exercise checks that
+remain at run time. Run it on code you can safely call many times. The
+calls have their usual side effects.
+
+```bash
+aura test --contracts --seed 42 --cases 32 examples/tooling/contract_examples.au
+```
+
+For `clamp(x, low, high)`, the runner discards a call if `low > high`.
+A failure inside `clamp`, including a bad call to another function, fails
+the test. The report shows the first failing arguments for each function.
+Repeat the command with the same seed to repeat the search.
+
+With no paths, the command searches `src/`. It verifies the original code
+at the package level before running the calls. It checks trusted and
+runtime-checked functions first. The runner writes a temporary module
+beside the source, so the directory must be writable.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--seed N` | Seed for the input search | `0` |
+| `--cases N` | Maximum accepted calls per function, 1 to 10000 | `100` |
+| `--timeout ms` | Limit per generated call and input solver query | `10000` |
+| `--format json` | Write one report with a `functions` array and failing `inputs` as Aura literals | Human text |
+
+The runner calls top-level functions with integer, Boolean, float, string
+or scalar list parameters. It skips methods, generic functions, proof
+helpers and mutable parameters. It asks Z3 about integer and Boolean
+conditions it can translate. The search tries a model, then boundaries and
+seeded inputs. It tries up to four candidates per requested call and may
+find fewer inputs than requested. The runner
+lists `todo` stubs, unsupported signatures and searches with no accepted
+inputs as skips. Passing a sample gives no proof about the other inputs.
+
 ## Verification in Every Build
 
 `aura build`, `aura run` and `aura test` verify the program first. A
@@ -33736,6 +34077,25 @@ check, with the counterexample, and each line whose checks are all proved
 ends with a `✓ proved` hint. The results show until the file is edited
 again. Set `aura.verifyOnSave` to `false` to turn this off.
 
+## Data Format Contracts
+
+A caller can use the [library contracts](/manual/library-contracts) for
+CSV and HTTP. For example, `http.idle_connections()` returns a count
+between zero and 64, so the subtraction below cannot overflow.
+
+```aura
+import http
+
+def pool_space() -> int64:
+    ensures 0 <= result and result <= 64
+    return 64 - http.idle_connections()
+
+def main():
+    print(pool_space())
+```
+
+The count is a snapshot. Another task can change it before the next call.
+
 ## What It Models
 
 The verifier reasons about values exactly, as mathematical integers and
@@ -34090,6 +34450,29 @@ those checks under `--remove-proved-checks`. A wrong `ensures` still misleads
 static proofs that rely on it, so keep such a contract to what the C function
 guarantees.
 
+## Comparing Check Removal
+
+Run a fixed sample from the repository root to compare check removal
+with a checked build and the MIR interpreter. Install LLVM and Z3 as
+described in `CONTRIBUTING.md` first.
+
+```bash
+cargo build --locked -p aura -p aura-runtime
+python3 scripts/proved-check-diff.py --sample
+```
+
+Omit `--sample` to scan the run-pass fixtures and examples. Both runs
+include generated programs that exercise integer boundaries. Use
+`--aura PATH` to select another compiler and `--report PATH` to change
+the output file from `proved-check-diff.jsonl`.
+
+Each line contains one JSON object. A difference names the program and the
+run that differs from the checked native build. The comparison uses
+each byte of standard output, the exit status and the runtime trap
+code. The report lists skipped files separately. A fixture needs at least
+one proved check. A failed function stops the default build, so its file
+cannot enter the comparison.
+
 ## Source: docs/manual/xml.md
 
 # XML Module
@@ -34160,6 +34543,85 @@ Anchors and aliases share a stream-wide expansion budget. Recursive aliases
 return an error. The codec also limits nesting to 128 levels, input and output
 to 64 MiB each, and expanded values to 262,144 nodes. Errors include a line
 and column when the parser has a position.
+
+## Source: docs/manual/zstd.md
+
+# Zstandard Module
+
+Use `zstd` to compress byte lists or stream `.zst` files. Set `max_bytes`
+to the largest decoded input your program accepts.
+
+```aura
+import zstd
+
+def main():
+    frame = zstd.compress(b"hello", level=3)
+    match zstd.decompress(frame, max_bytes=5):
+        case Result.Ok(data):
+            print(data == b"hello")
+        case Result.Err(error):
+            print(error)
+```
+
+The program prints `true`. A limit of 4 returns
+`zstd.Error.OutputTooLarge(limit_bytes=4)`.
+
+## Buffers
+
+| Function | Result |
+| --- | --- |
+| `compress(data: list[uint8], level: int64 = 3)` | A fresh byte list holding one complete Zstandard frame. |
+| `decompress(data: list[uint8], max_bytes: int64 = 268435456)` | `Result[list[uint8], Error]` with the concatenated data of all frames. |
+
+Levels range from 1 to 19. Higher levels usually spend more time and
+memory to produce a smaller frame. Even an empty byte list produces
+a nonempty frame. The largest buffer limit is 2147483647 bytes.
+
+## Files
+
+Use `create` to open a file for writing. It replaces any existing contents.
+Call `finish` after the last write and check its result. Dropping or closing
+a writer without finishing can leave an incomplete frame.
+
+Use `open` to read a file. Read until `None` to check the final frame.
+An error can follow chunks that the reader already returned.
+
+| Call | Result |
+| --- | --- |
+| `create(path: str, level: int64 = 3)` | `Result[Writer, Error]` |
+| `Writer.write(mut self, data: list[uint8])` | `Result[None, Error]` |
+| `Writer.finish(mut self)` | `Result[None, Error]` |
+| `open(path: str, max_bytes: int64 = 268435456)` | `Result[Reader, Error]` |
+| `Reader.read_chunk(mut self, max_bytes: int64 = 65536)` | `Result[list[uint8] \| None, Error]` |
+| `Reader.close(mut self)`, `Writer.close(mut self)` | `None`. Closing twice is safe. |
+
+The limit on `open` applies to the entire decoded stream. The limit on
+`read_chunk` applies to one call and ranges from 1 to 67108864 bytes.
+A read can return fewer bytes than requested.
+
+For [tar archives](/manual/archives), use `tar.create_zst`, `tar.open_zst`
+or `tar.open_zst_bytes`. To run the file examples below, set
+`AURA_ARCHIVES_WORK_DIR` to an empty directory. The program writes
+`message.zst` and `messages.tar.zst` there.
+
+<<< ../../examples/archives/zstd_streams.au{aura}
+
+## Limits And Errors
+
+The default decoded limit is 256 MiB. Concatenating frames does not
+reset it. The decoder accepts a window of at most 128 MiB, the amount
+of prior output a frame can refer to. Dictionaries are unsupported.
+
+| Error | Action |
+| --- | --- |
+| `InvalidData(message: str)` | Check for incomplete frames, trailing data, a bad checksum, a dictionary or an oversized window. |
+| `OutputTooLarge(limit_bytes: int64)` | Reject the input or choose a higher limit after checking the expected size. |
+| `Io(message: str)` | Check the file path, permissions and available space. |
+| `Closed` | Open a new handle. |
+
+An invalid level, negative byte limit or out-of-range buffer or chunk
+limit fails the argument contract with `AU4009`. Choose a value in the
+ranges above.
 
 ## Source: docs/book/index.md
 
@@ -77074,6 +77536,13 @@ ok tests/smoke.au
 `-k substring` runs only the tests whose names match, and `--timeout-ms`
 changes the per-test limit. Chapter 11 covers testing properly, including
 test functions, setup and teardown, and parameterized cases.
+
+You can also let Aura choose inputs. From the repository root, try
+`aura test --contracts --cases 20 examples/tooling/contract_examples.au`.
+For the `clamp` function, Aura tries values near the integer limits and
+rejects any pair of bounds in the wrong order. The
+[Manual](/manual/verification#testing-contracts) explains how to repeat a
+search.
 
 ## Proving with `aura verify`
 

@@ -22355,6 +22355,44 @@ host_builtin_entries! {
 
     owned "toml::parse" => aura_host_toml_parse(crate::format_imports::toml_parse);
     owned "toml::dumps" => aura_host_toml_dumps(crate::format_imports::toml_dumps);
+
+    owned "zstd::compress" => aura_host_zstd_compress(crate::archive_host::zstd_host::compress);
+    owned "zstd::__aura_decompress" => aura_host_zstd_decompress(crate::archive_host::zstd_host::decompress);
+    owned "zstd::__aura_open" => aura_host_zstd_open(crate::archive_host::zstd_host::open);
+    owned "zstd::__aura_read_chunk" => aura_host_zstd_read_chunk(crate::archive_host::zstd_host::read_chunk);
+    owned "zstd::__aura_create" => aura_host_zstd_create(crate::archive_host::zstd_host::create);
+    owned "zstd::__aura_write" => aura_host_zstd_write(crate::archive_host::zstd_host::write);
+    owned "zstd::__aura_finish" => aura_host_zstd_finish(crate::archive_host::zstd_host::finish);
+    owned "zstd::__aura_close" => aura_host_zstd_close(crate::archive_host::zstd_host::close);
+    owned "tar::__aura_open_zst" => aura_host_tar_open_zst(crate::archive_host::zstd_host::tar_open);
+    owned "tar::__aura_create_zst" => aura_host_tar_create_zst(crate::archive_host::zstd_host::tar_create);
+    owned "tar::__aura_open_zst_bytes" => aura_host_tar_open_zst_bytes(crate::archive_host::zstd_host::tar_open_bytes);
+
+    owned "crypto::sha224" => aura_host_crypto_sha224(host_builtins::crypto_host::sha224);
+    owned "crypto::sha256" => aura_host_crypto_sha256(host_builtins::crypto_host::sha256);
+    owned "crypto::sha384" => aura_host_crypto_sha384(host_builtins::crypto_host::sha384);
+    owned "crypto::sha512" => aura_host_crypto_sha512(host_builtins::crypto_host::sha512);
+    owned "crypto::__aura_sha3_256" => aura_host_crypto_sha3_256(host_builtins::crypto_host::sha3_256);
+    owned "crypto::__aura_sha3_512" => aura_host_crypto_sha3_512(host_builtins::crypto_host::sha3_512);
+    owned "crypto::hmac_sha224" => aura_host_crypto_hmac_sha224(host_builtins::crypto_host::hmac_sha224);
+    owned "crypto::hmac_sha256" => aura_host_crypto_hmac_sha256(host_builtins::crypto_host::hmac_sha256);
+    owned "crypto::hmac_sha384" => aura_host_crypto_hmac_sha384(host_builtins::crypto_host::hmac_sha384);
+    owned "crypto::hmac_sha512" => aura_host_crypto_hmac_sha512(host_builtins::crypto_host::hmac_sha512);
+    owned "crypto::hmac_sha3_256" => aura_host_crypto_hmac_sha3_256(host_builtins::crypto_host::hmac_sha3_256);
+    owned "crypto::hmac_sha3_512" => aura_host_crypto_hmac_sha3_512(host_builtins::crypto_host::hmac_sha3_512);
+    owned "crypto::blake3" => aura_host_crypto_blake3(host_builtins::crypto_host::blake3);
+    owned "crypto::secure_bytes" => aura_host_crypto_secure_bytes(host_builtins::crypto_host::secure_bytes);
+    owned "crypto::constant_time_eq" => aura_host_crypto_constant_time_eq(host_builtins::host_bytes_constant_time_eq);
+    owned "crypto::__aura_argon2id" => aura_host_crypto_argon2id(host_builtins::crypto_host::argon2id);
+    owned "crypto::pbkdf2_sha256" => aura_host_crypto_pbkdf2_sha256(host_builtins::crypto_host::pbkdf2_sha256);
+    owned "crypto::hkdf_sha256" => aura_host_crypto_hkdf_sha256(host_builtins::crypto_host::hkdf_sha256);
+    owned "crypto::__aura_aes256_gcm_encrypt" => aura_host_crypto_aes256_gcm_encrypt(host_builtins::crypto_host::aes256_gcm_encrypt);
+    owned "crypto::__aura_aes256_gcm_decrypt" => aura_host_crypto_aes256_gcm_decrypt(host_builtins::crypto_host::aes256_gcm_decrypt);
+    owned "crypto::__aura_chacha20_poly1305_encrypt" => aura_host_crypto_chacha20_poly1305_encrypt(host_builtins::crypto_host::chacha20_poly1305_encrypt);
+    owned "crypto::__aura_chacha20_poly1305_decrypt" => aura_host_crypto_chacha20_poly1305_decrypt(host_builtins::crypto_host::chacha20_poly1305_decrypt);
+    owned "crypto::__aura_ed25519_public_key" => aura_host_crypto_ed25519_public_key(host_builtins::crypto_host::ed25519_public_key);
+    owned "crypto::__aura_ed25519_sign" => aura_host_crypto_ed25519_sign(host_builtins::crypto_host::ed25519_sign);
+    owned "crypto::__aura_ed25519_verify" => aura_host_crypto_ed25519_verify(host_builtins::crypto_host::ed25519_verify);
 }
 
 /// Moves a generator body's per-call runtime state out of the task's state

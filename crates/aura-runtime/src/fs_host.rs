@@ -31,7 +31,6 @@ use crate::runtime_value::{
 
 /// Same 256 MiB cap enforced by `fs.read_bytes` and `fs.File.read_bytes`.
 const MAX_READ_BYTES: usize = 256 * 1024 * 1024;
-const MAX_WATCHER_QUEUE_EVENTS: usize = 65_536;
 const WATCHER_WAIT_SLICE: Duration = Duration::from_millis(50);
 
 pub(crate) const FILE_KIND_FILE: i64 = 0;
@@ -44,6 +43,9 @@ pub(crate) const WATCH_KIND_MODIFY: i64 = 1;
 pub(crate) const WATCH_KIND_REMOVE: i64 = 2;
 pub(crate) const WATCH_KIND_RENAME: i64 = 3;
 pub(crate) const WATCH_KIND_OTHER: i64 = 4;
+// Negative codes encode Overflow as -1 - dropped, with -1 for an OS
+// rescan request whose loss count is unknown. See fs.__watch_event.
+const WATCH_KIND_RESCAN: i64 = -1;
 
 static NEXT_HANDLE_ID: AtomicI64 = AtomicI64::new(1);
 
@@ -92,12 +94,40 @@ impl MmapStorage {
 
 struct WatcherQueue {
     events: VecDeque<io::Result<(i64, Vec<String>)>>,
+    capacity: usize,
+    dropped: i64,
     closed: bool,
+}
+
+impl WatcherQueue {
+    fn pop_front(&mut self) -> Option<io::Result<(i64, Vec<String>)>> {
+        // Evictions form a gap immediately before the oldest retained entry.
+        // Keeping the count outside the deque lets a one-slot queue retain its newest event.
+        if self.dropped > 0 {
+            let code = WATCH_KIND_RESCAN - std::mem::take(&mut self.dropped);
+            return Some(Ok((code, Vec::new())));
+        }
+        self.events.pop_front()
+    }
 }
 
 struct WatcherShared {
     queue: Mutex<WatcherQueue>,
     condvar: Condvar,
+}
+
+impl WatcherShared {
+    fn new(capacity: usize) -> Self {
+        Self {
+            queue: Mutex::new(WatcherQueue {
+                events: VecDeque::new(),
+                capacity,
+                dropped: 0,
+                closed: false,
+            }),
+            condvar: Condvar::new(),
+        }
+    }
 }
 
 struct WatcherEntry {
@@ -575,7 +605,7 @@ fn wait_for_watcher_event(
 ) -> io::Result<Option<(i64, Vec<String>)>> {
     let mut guard = lock_unpoisoned(&shared.queue);
     loop {
-        if let Some(item) = guard.events.pop_front() {
+        if let Some(item) = guard.pop_front() {
             return item.map(Some);
         }
         if guard.closed {
@@ -1191,10 +1221,14 @@ fn push_watcher_event(shared: &WatcherShared, res: notify::Result<notify::Event>
     if guard.closed {
         return;
     }
-    if guard.events.len() >= MAX_WATCHER_QUEUE_EVENTS {
+    if guard.events.len() == guard.capacity {
         let _ = guard.events.pop_front();
+        guard.dropped = guard.dropped.saturating_add(1);
     }
     match res {
+        Ok(event) if event.need_rescan() => {
+            guard.events.push_back(Ok((WATCH_KIND_RESCAN, Vec::new())));
+        }
         Ok(event) => {
             let kind = watch_event_kind_code(&event.kind);
             let paths = event
@@ -1213,21 +1247,22 @@ fn push_watcher_event(shared: &WatcherShared, res: notify::Result<notify::Event>
 
 pub fn host_fs_watch(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
     let name = "fs::__aura_watch";
-    expect_arity(name, &args, 2)?;
+    expect_arity(name, &args, 3)?;
     let path = str_arg(&args, 0, name)?;
     let recursive = bool_arg(&args, 1, name)?;
+    let capacity = usize::try_from(i64_arg(&args, 2, name)?).unwrap_or_default();
+    if capacity == 0 {
+        return Ok(result_err(io_error(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "watcher capacity must be positive and fit the host size",
+        ))));
+    }
     flush_buffered_files();
     let outcome = run_fs_io(move || {
         let watch_path = PathBuf::from(&path);
         // Validate path exists so error kind is consistently NotFound.
         let _ = fs::metadata(&watch_path)?;
-        let shared = Arc::new(WatcherShared {
-            queue: Mutex::new(WatcherQueue {
-                events: VecDeque::new(),
-                closed: false,
-            }),
-            condvar: Condvar::new(),
-        });
+        let shared = Arc::new(WatcherShared::new(capacity));
         let callback_shared = Arc::clone(&shared);
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             push_watcher_event(&callback_shared, res);
@@ -1293,7 +1328,7 @@ pub fn host_fs_watcher_next(args: Vec<Value>, _: Option<&[String]>) -> Result<Va
     // Fast path when an event is already queued, closed, or timeout is 0.
     {
         let mut guard = lock_unpoisoned(&shared.queue);
-        if let Some(item) = guard.events.pop_front() {
+        if let Some(item) = guard.pop_front() {
             return Ok(io_result_value(
                 item.map(|ev| watcher_event_tuple(Some(ev))),
             ));
@@ -1335,7 +1370,7 @@ pub fn host_fs_watcher_try_next(args: Vec<Value>, _: Option<&[String]>) -> Resul
         return Ok(result_err(io_error(closed_io_error())));
     };
     let mut guard = lock_unpoisoned(&shared.queue);
-    if let Some(item) = guard.events.pop_front() {
+    if let Some(item) = guard.pop_front() {
         return Ok(io_result_value(
             item.map(|ev| watcher_event_tuple(Some(ev))),
         ));

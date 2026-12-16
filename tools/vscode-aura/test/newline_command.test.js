@@ -29,6 +29,7 @@ class Selection {
 
 function createFakeEditor(lines, cursors) {
   const document = {
+    uri: "file:///test.au",
     languageId: "aura",
     eol: 1,
     lines: [...lines],
@@ -93,6 +94,8 @@ async function activateWithEditor(editor, settings = {}) {
     },
     window: {
       activeTextEditor: editor,
+      createStatusBarItem: () => ({ hide() {} }),
+      onDidChangeActiveTextEditor: () => ({ dispose() {} }),
       onDidCloseTerminal: () => ({ dispose() {} }),
       createOutputChannel: () => ({ dispose() {} })
     },
@@ -102,6 +105,8 @@ async function activateWithEditor(editor, settings = {}) {
       registerDebugAdapterDescriptorFactory: () => ({ dispose() {} })
     },
     workspace: {
+      onDidChangeTextDocument: () => ({ dispose() {} }),
+      onDidCloseTextDocument: () => ({ dispose() {} }),
       createFileSystemWatcher: (globPattern) => ({ globPattern, dispose() {} }),
       getConfiguration: () => ({
         get: (key, fallback) => (key in settings ? settings[key] : fallback)
@@ -117,6 +122,7 @@ async function activateWithEditor(editor, settings = {}) {
       Object.assign(this, { serverOptions, clientOptions, started: false, stopped: false });
       clients.push(this);
     }
+    onNotification() {}
     async start() {
       this.started = true;
     }

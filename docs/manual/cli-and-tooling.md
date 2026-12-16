@@ -30,6 +30,7 @@ aura check app.au
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
 | `aura build --remove-proved-checks -o path file.au` | Build a native binary without the bounds, overflow, divisor, and `assert` checks `aura verify` proves can never fail. See [Verification](/manual/verification#trust). |
+| `python3 scripts/proved-check-diff.py --sample` | From the source tree, [compare check removal](/manual/verification#comparing-check-removal) with checked native and MIR runs. |
 | `aura build --lib [--name c_name] [--header path.h] -o path file.au` | Build a shared (`.so`, `.dylib`, `.dll`) or static (`.a`, `.lib`) C library of the program's `export "C"` functions, and write its C header. See [C Libraries](/manual/c-libraries). |
 | `aura build --freestanding [--target name] [--kernel] -o path.o file.au` | Write one relocatable object with no dependency on the Aura runtime or an operating system. See [Freestanding Builds](/manual/freestanding). |
 | `aura check --freestanding [--target name] [--kernel] file.au` | Type-check, then report what a freestanding build cannot compile. |
@@ -48,9 +49,12 @@ aura check app.au
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
 | `aura doc --html DIR [paths...]` | [Write a static HTML API site](#html-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
+| `aura test --contracts [--seed N] [--cases N] [--timeout ms] [--format json] [paths...]` | Run calls generated from contracts. See [Testing Contracts](/manual/verification#testing-contracts). |
 | `aura test --coverage [--coverage-lcov path] [--coverage-html dir] [paths...]` | Report line and branch coverage and write an HTML report. |
 | `aura bench [-k substring] [--json] [--save name] [--compare name] [--fail-threshold percent] [paths...]` | Measure module-level benchmarks in a native release build. Defaults to `tests/`. |
 | `aura verify [--freestanding [--target name] [--kernel]] [--solver PATH] [--timeout MS] [--function NAME] [--deny CLASS] [--report] [--explain ID] [--cross-check] [--cross-solver PATH] [--stability] [--no-cache] [--format json] [--std MODULE] [paths...]` | Prove with an SMT solver that the program's contracts, arithmetic, and list indexes cannot fail, and give each function a status: proved, runtime-checked, trusted, or failed. One file is verified alone. A directory, several files, or no path verifies every module of the package. `--std` verifies a standard library module. See [Verification](/manual/verification). |
+| `aura verify --engine off file.au` | Send every proof query to the solver. CLI archives include [Z3](/manual/verification#bundled-solver). |
+| `aura verify --std http --report` | Check the [library contracts](/manual/library-contracts) in the HTTP module. Use `--std csv` for the CSV module. |
 | `aura verify --mutate [options] [paths...]` | Change one part of a function body at a time and report which edits still verify. See [Spec Mutation Testing](/manual/spec-mutation). |
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
@@ -747,6 +751,9 @@ access and run the tests again.
 
 ## Benchmarking
 
+To compare [CSV round trips](csv.md#measuring-throughput), run
+`python3 benchmarks/csv/compare.py` with `aura` on your path.
+
 Run `aura bench` to measure functions in a native release build. Declare a
 module-level `bench_*` function in a file dedicated to benchmarks.
 
@@ -852,6 +859,28 @@ npm run test:lsp
 npm run check:extension
 npm run test:extension
 ```
+
+### Proof Status In VS Code
+
+Open or save a file to see each function's status above its declaration.
+The status bar shows the share of functions proved in the active file.
+For example, `1/4 proved (25%)` means one of four functions is proved.
+Edit the file to clear the results. Save it to check the new text.
+
+Use **Quick Fix** on a check to open its `aura verify --explain` details
+from the saved report. This includes the path through the function when
+the solver found one. For a failed check you can also:
+
+- Choose **Add requires** to exclude the reported combination of parameter
+  values. For example, `x = -1` suggests `requires x != -1`. Replace
+  `condition` when the inputs do not identify literal parameter values.
+  Keep the input valid and fix the body if callers should be able to pass it.
+- Choose **Mark as trusted** on an unmarked function and replace the
+  selected reason. The verifier then relies on the contract at calls and
+  skips the body. The runtime still checks the contract.
+
+Turn off `aura.verifyOnSave` to disable these results.
+See [Function Statuses](/manual/verification#function-statuses).
 
 ## Documentation Site
 

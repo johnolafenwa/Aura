@@ -13,6 +13,11 @@ use crate::sema::{
 
 #[path = "builtin_modules_build.rs"]
 mod build;
+#[path = "builtin_modules_zstd.rs"]
+mod zstd;
+
+#[path = "builtin_modules_crypto.rs"]
+mod crypto;
 
 #[path = "builtin_modules_data_formats.rs"]
 pub(crate) mod data_formats;
@@ -1377,6 +1382,7 @@ fn fs_namespace() -> ModuleNamespace {
             vec![
                 value_param("path", text()),
                 value_param("recursive", boolean()),
+                value_param("capacity", int64()),
             ],
             io_result(int64()),
         ),
@@ -4195,6 +4201,30 @@ fn tar_namespace() -> ModuleNamespace {
         vec![
             function_info(
                 "tar",
+                "__aura_open_zst",
+                vec![
+                    borrow_param("path", text()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_open_zst_bytes",
+                vec![
+                    borrow_param("data", bytes()),
+                    value_param("max_bytes", int64()),
+                ],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
+                "__aura_create_zst",
+                vec![borrow_param("path", text()), value_param("level", int64())],
+                status_handle(),
+            ),
+            function_info(
+                "tar",
                 "__aura_open",
                 vec![borrow_param("path", text()), value_param("gzip", boolean())],
                 status_handle(),
@@ -4577,6 +4607,7 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "math" => Some(math_namespace()),
         "mem" => Some(mem_namespace()),
         "bytes" => Some(bytes_namespace()),
+        "crypto" => Some(crypto::namespace()),
         "csv" => Some(function_only_namespace("csv", Vec::new())),
         "gzip" => Some(gzip_namespace()),
         "image" => Some(image_namespace()),
@@ -4600,6 +4631,7 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "sqlite" => Some(sqlite_namespace()),
         "zip" => Some(zip_namespace()),
         "tar" => Some(tar_namespace()),
+        "zstd" => Some(zstd::namespace()),
         _ => None,
     }
 }
@@ -4610,6 +4642,7 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "math",
     "mem",
     "bytes",
+    "crypto",
     "gzip",
     "image",
     "regex",
@@ -4630,6 +4663,7 @@ const HOST_BUILTIN_MODULES: &[&str] = &[
     "sqlite",
     "zip",
     "tar",
+    "zstd",
     "yaml",
     "xml",
 ];
@@ -4768,6 +4802,7 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "math"
             | "mem"
             | "bytes"
+            | "crypto"
             | "csv"
             | "gzip"
             | "image"
@@ -4790,6 +4825,7 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "sqlite"
             | "zip"
             | "tar"
+            | "zstd"
             | "yaml"
             | "xml"
     )
@@ -4821,6 +4857,7 @@ pub(crate) fn builtin_registry_for_imports(
         "math",
         "mem",
         "bytes",
+        "crypto",
         "csv",
         "gzip",
         "image",
@@ -4843,6 +4880,7 @@ pub(crate) fn builtin_registry_for_imports(
         "sqlite",
         "zip",
         "tar",
+        "zstd",
         "yaml",
         "xml",
     ]

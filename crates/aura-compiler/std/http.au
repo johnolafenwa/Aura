@@ -35,6 +35,7 @@ public class Response:
 
     public def ok(self) -> bool:
         """Whether the status is from 200 to 299."""
+        ensures result == (self.status >= 200 and self.status < 300)
         return self.status >= 200 and self.status < 300
 
     public def header(self, name: str) -> str | None:
@@ -165,6 +166,8 @@ public class Client:
     public trust_env: bool = true
     # Optional state for cookies received and sent by this client.
     public cookies: CookieJar | None = None
+    # None uses a known byte length when available. False requires it.
+    public chunked: bool | None = None
 
     def send(self, method: str, url: str, headers: dict[str, str], text: str, body: list[uint8] | fs.File | Generator[list[uint8]]) -> Result[Response, io.Error]:
         mut flags = 0
@@ -172,6 +175,12 @@ public class Client:
             flags += 1
         if self.keep_alive:
             flags += 2
+        framing = self.chunked
+        if framing is not None:
+            if framing:
+                flags += 16
+            else:
+                flags += 32
         mut timeout = 0ms
         limit = self.timeout
         if limit is not None:
@@ -237,6 +246,7 @@ public def post(url: str, body: str, headers: dict[str, str]) -> Result[Response
 
 public def idle_connections() -> int64:
     """The finished connections kept for reuse."""
+    ensures 0 <= result and result <= 64
     return http.__aura_idle_connections()
 
 

@@ -102,6 +102,11 @@ def run() -> Result[None, io.Error]:
     # Watcher idle timeout + try_next_event
     watch_dir = path.join(root.clone(), "wdir")
     try fs.create_dir_all(watch_dir.clone())
+    match fs.watch(watch_dir.clone(), capacity=0):
+        case Result.Err(io.Error.InvalidInput):
+            print("watch_capacity=InvalidInput")
+        case _:
+            print("watch_capacity=unexpected")
     with watcher = try fs.watch(watch_dir.clone()):
         # Drain any initial OS startup events (such as macOS FSEvents reporting
         # the newly created directory right after watch starts).

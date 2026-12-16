@@ -862,8 +862,12 @@ fn mmap_read_write_empty_and_error_paths() {
 #[test]
 fn watcher_reports_events_timeouts_close_wakeup_and_kind_mapping() {
     let dir = TempDir::new("watch");
+    for capacity in [0, -1] {
+        let err = host_fs_watch(vec![s(&dir.path_str()), b(false), i(capacity)], None).unwrap();
+        assert_eq!(unwrap_err_variant(err), "InvalidInput");
+    }
     let handle = as_i64(&unwrap_ok(
-        host_fs_watch(vec![s(&dir.path_str()), b(true)], None).unwrap(),
+        host_fs_watch(vec![s(&dir.path_str()), b(true), i(65_536)], None).unwrap(),
     ));
 
     // Drain any initial OS startup events (for example, macOS FSEvents can
@@ -928,7 +932,7 @@ fn watcher_reports_events_timeouts_close_wakeup_and_kind_mapping() {
     // the freshly created directory itself) until Closed arrives.
     let dir2 = TempDir::new("watch-close");
     let h2 = as_i64(&unwrap_ok(
-        host_fs_watch(vec![s(&dir2.path_str()), b(false)], None).unwrap(),
+        host_fs_watch(vec![s(&dir2.path_str()), b(false), i(65_536)], None).unwrap(),
     ));
     let closer = thread::spawn(move || {
         thread::sleep(Duration::from_millis(60));
@@ -964,7 +968,11 @@ fn watcher_reports_events_timeouts_close_wakeup_and_kind_mapping() {
     host_fs_watcher_close(vec![i(handle)], None).unwrap();
 
     // Missing path fails
-    let err = host_fs_watch(vec![s(&dir.child_str("no_such_dir")), b(false)], None).unwrap();
+    let err = host_fs_watch(
+        vec![s(&dir.child_str("no_such_dir")), b(false), i(65_536)],
+        None,
+    )
+    .unwrap();
     assert_eq!(unwrap_err_variant(err), "NotFound");
 
     // Event kind mapping unit coverage
@@ -1038,14 +1046,42 @@ fn watcher_reports_events_timeouts_close_wakeup_and_kind_mapping() {
     // Zero timeout and out-of-range i128 timeouts
     let dir3 = TempDir::new("watch-edge");
     let h3 = as_i64(&unwrap_ok(
-        host_fs_watch(vec![s(&dir3.path_str()), b(false)], None).unwrap(),
+        host_fs_watch(vec![s(&dir3.path_str()), b(false), i(1)], None).unwrap(),
     ));
-    if let Some(shared3) = lookup_watcher(h3) {
-        lock_unpoisoned(&shared3.queue).events.clear();
+    // Route reads to a queue that receives only our synthetic events.
+    // The OS callback keeps its original queue, including any startup events.
+    let shared = Arc::new(WatcherShared::new(1));
+    {
+        let mut table = lock_unpoisoned(watcher_table());
+        let entry = table.get_mut(&h3).unwrap();
+        assert_eq!(lock_unpoisoned(&entry.shared.queue).capacity, 1);
+        entry.shared = Arc::clone(&shared);
     }
-    let zero_parts = as_tuple(unwrap_ok(
-        host_fs_watcher_next(vec![i(h3), b(true), Value::Duration(0)], None).unwrap(),
-    ));
+    let next = || {
+        as_tuple(unwrap_ok(
+            host_fs_watcher_next(vec![i(h3), b(true), Value::Duration(0)], None).unwrap(),
+        ))
+    };
+    let poll = || {
+        as_tuple(unwrap_ok(
+            host_fs_watcher_try_next(vec![i(h3)], None).unwrap(),
+        ))
+    };
+    for poll_first in [true, false] {
+        for path in ["lost", "kept"] {
+            push_watcher_event(
+                &shared,
+                Ok(notify::Event::new(EventKind::Any).add_path(PathBuf::from(path))),
+            );
+        }
+        let overflow = if poll_first { poll() } else { next() };
+        assert!(as_bool(&overflow[0]));
+        assert_eq!(as_i64(&overflow[1]), -2);
+        assert!(as_strings(&overflow[2]).is_empty());
+        let kept = if poll_first { next() } else { poll() };
+        assert_eq!(as_strings(&kept[2]), vec!["kept"]);
+    }
+    let zero_parts = next();
     assert!(!as_bool(&zero_parts[0]));
     assert_eq!(
         unwrap_err_variant(
@@ -1281,16 +1317,10 @@ fn fs_host_edge_states_closed_handles_cancellation_and_queue_bounds() {
     }
 
     // Watcher push_watcher_event: queue cap eviction, error delivery, and closed drop
-    let shared = Arc::new(WatcherShared {
-        queue: Mutex::new(WatcherQueue {
-            events: VecDeque::new(),
-            closed: false,
-        }),
-        condvar: Condvar::new(),
-    });
+    let shared = Arc::new(WatcherShared::new(2));
     {
         let mut guard = lock_unpoisoned(&shared.queue);
-        for idx in 0..MAX_WATCHER_QUEUE_EVENTS {
+        for idx in 0..2 {
             guard
                 .events
                 .push_back(Ok((WATCH_KIND_OTHER, vec![format!("p{idx}")])));
@@ -1305,7 +1335,8 @@ fn fs_host_edge_states_closed_handles_cancellation_and_queue_bounds() {
     );
     {
         let mut guard = lock_unpoisoned(&shared.queue);
-        assert_eq!(guard.events.len(), MAX_WATCHER_QUEUE_EVENTS);
+        assert_eq!(guard.events.len(), 2);
+        assert_eq!(guard.pop_front().unwrap().unwrap(), (-2, Vec::new()));
         guard.events.clear();
     }
     push_watcher_event(&shared, Err(notify::Error::path_not_found()));
@@ -1349,7 +1380,7 @@ fn fs_host_edge_states_closed_handles_cancellation_and_queue_bounds() {
     // Live watcher: host_fs_watcher_next with has_timeout=false, try_next with queued event, and closed-in-table state
     let watch_dir = TempDir::new("watch-no-timeout");
     let handle = as_i64(&unwrap_ok(
-        host_fs_watch(vec![s(&watch_dir.path_str()), b(false)], None).unwrap(),
+        host_fs_watch(vec![s(&watch_dir.path_str()), b(false), i(65_536)], None).unwrap(),
     ));
     let live_shared = lookup_watcher(handle).expect("live watcher shared");
     let bg_shared = Arc::clone(&live_shared);
@@ -1473,6 +1504,67 @@ fn fs_host_edge_states_closed_handles_cancellation_and_queue_bounds() {
         );
         assert!(!special_dst.join("null_dev").exists());
     }
+}
+
+#[test]
+fn watcher_overflow_precedes_retained_events_and_reading_continues() {
+    let shared = WatcherShared::new(2);
+    let push = |name: &str| {
+        push_watcher_event(
+            &shared,
+            Ok(notify::Event::new(EventKind::Any).add_path(PathBuf::from(name))),
+        );
+    };
+    let read = || wait_for_watcher_event(&shared, Some(Instant::now()), None).unwrap();
+    push("first");
+    push("old");
+    assert_eq!(read(), Some((WATCH_KIND_OTHER, vec!["first".to_string()])));
+    push("lost");
+    push("new");
+    push("newer");
+    assert_eq!(read(), Some((-3, Vec::new())));
+    assert_eq!(read(), Some((WATCH_KIND_OTHER, vec!["new".to_string()])));
+    assert_eq!(read(), Some((WATCH_KIND_OTHER, vec!["newer".to_string()])));
+    assert_eq!(read(), None);
+    push("later");
+    assert_eq!(read(), Some((WATCH_KIND_OTHER, vec!["later".to_string()])));
+    push("evicted");
+    push("kept");
+    push_watcher_event(&shared, Err(notify::Error::path_not_found()));
+    assert_eq!(read(), Some((-2, Vec::new())));
+    assert_eq!(read(), Some((WATCH_KIND_OTHER, vec!["kept".to_string()])));
+    assert_eq!(
+        wait_for_watcher_event(&shared, Some(Instant::now()), None)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(read(), None);
+}
+
+#[test]
+fn watcher_preserves_a_backend_rescan_request_in_order() {
+    let shared = WatcherShared::new(2);
+    push_watcher_event(&shared, Ok(notify::Event::new(EventKind::Any)));
+    push_watcher_event(
+        &shared,
+        Ok(notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)),
+    );
+    let read = || wait_for_watcher_event(&shared, Some(Instant::now()), None).unwrap();
+    assert_eq!(read(), Some((WATCH_KIND_OTHER, Vec::new())));
+    assert_eq!(read(), Some((WATCH_KIND_RESCAN, Vec::new())));
+    assert_eq!(read(), None);
+}
+
+#[test]
+fn watcher_overflow_count_saturates_without_wrapping() {
+    let shared = WatcherShared::new(1);
+    push_watcher_event(&shared, Ok(notify::Event::new(EventKind::Any)));
+    lock_unpoisoned(&shared.queue).dropped = i64::MAX;
+    push_watcher_event(&shared, Ok(notify::Event::new(EventKind::Any)));
+    let read = || wait_for_watcher_event(&shared, Some(Instant::now()), None).unwrap();
+    assert_eq!(read(), Some((i64::MIN, Vec::new())));
+    assert_eq!(read(), Some((WATCH_KIND_OTHER, Vec::new())));
 }
 
 #[test]
