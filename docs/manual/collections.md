@@ -362,7 +362,9 @@ allocation fails before that point, the list is unchanged.
 ## Span[T]
 
 `Span[T]` is a view of a contiguous range of a `list[T]`. It reads and writes
-the list's elements in place and never copies them.
+the list's elements in place and never copies them. A `Span[uint8]` can also
+view the bytes of a memory-mapped file: see
+[Zero-Copy Byte Views](/manual/filesystem#zero-copy-byte-views).
 
 <<< ../../examples/collections/span_views.au{aura}
 

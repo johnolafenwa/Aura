@@ -1,0 +1,6 @@
+error[AU2003]: a returned slice view needs a `list[T]` or `Span[T]` source, found `fs.Mmap`
+ --> crates/aura-compiler/tests/fixtures/check-fail/fs_mmap_span_returned_view.au:5:17
+  |
+5 |     return view map[0:4]
+  |                 ^
+  = help: a function cannot return a view of a mapped file's bytes; take a `Span[uint8]` parameter, which a caller passes as `map[a:b]`

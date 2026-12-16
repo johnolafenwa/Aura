@@ -12752,6 +12752,8 @@ struct Lowerer<'a> {
     view_sources: BTreeMap<String, String>,
     /// The hidden ranges of `Span[T]` views and parameters, by base place.
     span_ranges: BTreeMap<String, spans::SpanRange>,
+    /// The hidden lists that lend a mapped file's bytes (ADR-0240).
+    mapped_bytes: BTreeSet<String>,
     /// The function returns `view Span[T]`, lowered as its `(start, len)`.
     returns_span_range: bool,
     returned_view_descriptors: BTreeSet<String>,
@@ -13028,6 +13030,7 @@ impl<'a> Lowerer<'a> {
             generated_functions: Vec::new(),
             view_sources: BTreeMap::new(),
             span_ranges: BTreeMap::new(),
+            mapped_bytes: BTreeSet::new(),
             returns_span_range: false,
             returned_view_descriptors: BTreeSet::new(),
             lowered_returned_view_origins: BTreeMap::new(),
@@ -14789,6 +14792,18 @@ impl<'a> Lowerer<'a> {
             || (self.local_types.contains_key(name) && !self.ended_bindings.contains(name))
     }
 
+    /// Binds `name` to a new temporary in the current block.
+    fn declare_fresh_binding(&mut self, name: &str, ty: Option<&Type>) -> String {
+        let slot = match ty {
+            Some(ty) => self.new_typed_temp(ty.clone()),
+            None => self.new_temp(),
+        };
+        self.current_binding_block()
+            .rebound
+            .insert(name.to_string(), slot.clone());
+        slot
+    }
+
     /// The MIR local a new binding of source `name` in the current block
     /// uses. It keeps the name's spelling unless an earlier binding of that
     /// spelling, now out of scope, gave the local another type: then the
@@ -14797,14 +14812,7 @@ impl<'a> Lowerer<'a> {
         // A checker-made hidden name, such as the iterator a `for` loop
         // consumes, contains a space; it always binds a temporary.
         if name.contains(' ') {
-            let slot = match ty {
-                Some(ty) => self.new_typed_temp(ty.clone()),
-                None => self.new_temp(),
-            };
-            self.current_binding_block()
-                .rebound
-                .insert(name.to_string(), slot.clone());
-            return slot;
+            return self.declare_fresh_binding(name, ty);
         }
         if let (Some(ty), Some(existing)) = (ty, self.local_types.get(name)) {
             if existing != ty {
@@ -15041,6 +15049,11 @@ impl<'a> Lowerer<'a> {
                             .insert(view.name.clone(), slot.clone());
                         slot
                     }
+                } else if self.lends_mapped_bytes(&view.source) {
+                    // A view of a mapped file gets a loan of its own name,
+                    // so a later view spelled the same does not keep this
+                    // view's bytes, and with them the mapping, alive.
+                    self.declare_fresh_binding(&view.name, ty.as_ref())
                 } else {
                     self.declare_binding(&view.name, ty.as_ref())
                 };
@@ -32424,7 +32437,7 @@ impl<'a> Lowerer<'a> {
 
     fn lock_call(name: &str, operands: impl IntoIterator<Item = Operand>) -> Rvalue {
         let builtin =
-            crate::runtime_ops::HostBuiltin::from_name(name).expect("a sync host operation");
+            crate::runtime_ops::HostBuiltin::from_name(name).expect("a known host operation");
         Rvalue::Call {
             callee: CallTarget::Runtime {
                 op: RuntimeOp::Host(builtin),

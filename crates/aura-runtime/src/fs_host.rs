@@ -18,6 +18,7 @@ use memmap2::{Mmap, MmapMut};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as NotifyWatcher};
 
+use crate::collection_index::{ExternalStorage, SharedVec};
 use crate::diag::{Diagnostic, Result};
 use crate::integer::{IntegerKind, IntegerValue};
 use crate::list_elements::ListElements;
@@ -1109,13 +1110,77 @@ pub fn host_fs_mmap_flush(args: Vec<Value>, _: Option<&[String]>) -> Result<Valu
     Ok(io_result_value(outcome.map(|()| Value::Unit)))
 }
 
+/// The owner of a `Span[uint8]` view's bytes: it keeps the mapping alive
+/// until the last list handle that reads it in place is gone, so an early
+/// `close()` can never unmap bytes that a view still reads.
+#[repr(C)]
+struct MappedBytes {
+    header: ExternalStorage,
+    _mapping: Arc<Mutex<MmapStorage>>,
+}
+
+/// Frees a [`MappedBytes`] owner.
+///
+/// # Safety
+///
+/// `owner` came from `Box::into_raw` of a `MappedBytes` in
+/// [`host_fs_mmap_view`], and no handle reads it any more.
+unsafe fn release_mapped_bytes(owner: *mut ExternalStorage) {
+    // SAFETY: `header` is the first field of the `repr(C)` owner.
+    drop(unsafe { Box::from_raw(owner.cast::<MappedBytes>()) });
+}
+
+/// `fs::__aura_mmap_view(handle)`: the hidden base list of a
+/// `view part = map[a:b]` span (ADR-0240). The list reads the mapped bytes
+/// in place and keeps the mapping alive while any handle to it lives. It is
+/// never written: every write to such a list copies it first, and the
+/// borrow checker allows only shared views of a mapping.
+pub fn host_fs_mmap_view(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
+    let name = "fs::__aura_mmap_view";
+    expect_arity(name, &args, 1)?;
+    let handle = i64_arg(&args, 0, name)?;
+    let Some(entry) = lookup_mmap(handle) else {
+        return Err(Diagnostic::coded("AU4005", "memory-mapped file is closed"));
+    };
+    let (bytes, len) = {
+        let guard = lock_unpoisoned(&entry);
+        let Ok(slice) = guard.as_slice() else {
+            return Err(Diagnostic::coded("AU4005", "memory-mapped file is closed"));
+        };
+        (slice.as_ptr(), slice.len())
+    };
+    if len == 0 {
+        return Ok(bytes_list_val(Vec::new()));
+    }
+    let owner = Box::into_raw(Box::new(MappedBytes {
+        header: ExternalStorage::new(release_mapped_bytes),
+        _mapping: entry,
+    }));
+    // SAFETY: the mapping is non-empty, so `bytes` is non-null, and its
+    // storage lives in the `Arc` the owner holds. Only `close` replaces
+    // the storage, and it leaves a mapping that an owner still holds in
+    // place. Nothing writes the bytes while a view lives: a read-write
+    // mapping's writers take `mut self`, which the view's loan excludes.
+    let elements = unsafe { SharedVec::external(bytes, len, owner.cast()) };
+    Ok(Value::Vec(VecValue {
+        element_type: SharedType::named("uint8"),
+        elements: ListElements::Uint8(elements),
+        str_view: Default::default(),
+    }))
+}
+
 pub fn host_fs_mmap_close(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
     let name = "fs::__aura_mmap_close";
     expect_arity(name, &args, 1)?;
     let handle = i64_arg(&args, 0, name)?;
     if handle > 0 {
         if let Some(entry) = lock_unpoisoned(mmap_table()).remove(&handle) {
-            *lock_unpoisoned(&entry) = MmapStorage::Closed;
+            // A view's bytes keep the mapping until the view's list is
+            // gone. Otherwise this was the last holder, and the mapping is
+            // unmapped now.
+            if Arc::strong_count(&entry) == 1 {
+                *lock_unpoisoned(&entry) = MmapStorage::Closed;
+            }
         }
     }
     Ok(Value::Unit)
@@ -1318,6 +1383,7 @@ pub fn fs_host_function(name: &str) -> Option<HostBuiltinFn> {
         "fs::__aura_mmap_write_slice" => host_fs_mmap_write_slice,
         "fs::__aura_mmap_flush" => host_fs_mmap_flush,
         "fs::__aura_mmap_close" => host_fs_mmap_close,
+        "fs::__aura_mmap_view" => host_fs_mmap_view,
         "fs::__aura_watch" => host_fs_watch,
         "fs::__aura_watcher_next" => host_fs_watcher_next,
         "fs::__aura_watcher_try_next" => host_fs_watcher_try_next,

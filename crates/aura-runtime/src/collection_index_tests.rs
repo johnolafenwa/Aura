@@ -1644,3 +1644,86 @@ fn clearing_indexed_entries_frees_what_they_hold_and_skips_plain_scalars() {
     drop(entries);
     assert_eq!(std::sync::Arc::strong_count(&function), 1);
 }
+
+/// An owner that counts its releases, for the external-storage tests.
+#[repr(C)]
+struct CountedOwner {
+    header: ExternalStorage,
+    released: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+unsafe fn release_counted_owner(owner: *mut ExternalStorage) {
+    // SAFETY: the tests box a `CountedOwner` and pass its address.
+    let owner = unsafe { Box::from_raw(owner.cast::<CountedOwner>()) };
+    owner
+        .released
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn counted_owner() -> (
+    *mut ExternalStorage,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let owner = Box::into_raw(Box::new(CountedOwner {
+        header: ExternalStorage::new(release_counted_owner),
+        released: released.clone(),
+    }));
+    (owner.cast(), released)
+}
+
+#[test]
+fn external_bytes_are_read_in_place_and_released_by_the_last_handle() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bytes: &'static [u8] = Box::leak(vec![1u8, 2, 3, 4].into_boxed_slice());
+    let (owner, released) = counted_owner();
+    // SAFETY: the bytes are leaked, so they outlive the owner.
+    let first = unsafe { SharedVec::external(bytes.as_ptr(), bytes.len(), owner) };
+    assert!(first.is_external());
+    assert!(
+        first.is_shared(),
+        "external storage always counts as shared"
+    );
+    assert_eq!(first.as_ptr(), bytes.as_ptr(), "no copy is made");
+    assert_eq!(&**first, &[1, 2, 3, 4]);
+
+    let second = first.clone();
+    assert_eq!(second.as_ptr(), bytes.as_ptr(), "a clone shares the bytes");
+    drop(first);
+    assert_eq!(released.load(SeqCst), 0, "a handle still reads the bytes");
+    drop(second);
+    assert_eq!(
+        released.load(SeqCst),
+        1,
+        "the last handle releases the owner"
+    );
+}
+
+#[test]
+fn writes_to_external_bytes_copy_them_first() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bytes: &'static [u8] = Box::leak(vec![5u8, 6, 7].into_boxed_slice());
+    let (owner, released) = counted_owner();
+    // SAFETY: the bytes are leaked, so they outlive the owner.
+    let mut handle = unsafe { SharedVec::external(bytes.as_ptr(), bytes.len(), owner) };
+    assert!(handle.unshared_mut().is_none());
+    handle[0] = 9;
+    assert_eq!(&**handle, &[9, 6, 7]);
+    assert_eq!(bytes, &[5, 6, 7], "the external bytes are never written");
+    assert!(!handle.is_external());
+    assert_eq!(released.load(SeqCst), 1, "the copy gave up the owner");
+    handle.push(8);
+    assert_eq!(&**handle, &[9, 6, 7, 8]);
+
+    let (owner, released) = counted_owner();
+    // SAFETY: as above.
+    let handle = unsafe { SharedVec::external(bytes.as_ptr(), bytes.len(), owner) };
+    let copy = handle.clone().into_vec();
+    assert_eq!(copy, vec![5, 6, 7]);
+    assert_ne!(copy.as_ptr(), bytes.as_ptr());
+    assert!(
+        handle.into_last().is_none(),
+        "external bytes are never handed over"
+    );
+    assert_eq!(released.load(SeqCst), 1);
+}

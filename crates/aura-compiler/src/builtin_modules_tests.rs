@@ -2845,6 +2845,7 @@ fn fs_source_part_exposes_extended_api_and_hides_internal_helpers() {
         "__aura_mmap_write_slice",
         "__aura_mmap_flush",
         "__aura_mmap_close",
+        "__aura_mmap_view",
         "__aura_watch",
         "__aura_watcher_next",
         "__aura_watcher_try_next",

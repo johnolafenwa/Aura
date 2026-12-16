@@ -5073,3 +5073,7 @@ The reference and seeded-bug adapters check the shared corpus. John and Claude r
 ## Spec Mutation Testing
 
 The mutation command reports edits that survive verification. [Work note](2026-12-02-spec-mutation.md)
+
+## Zero-Copy Views Of Mapped Files
+
+`view part = map[a:b]` lends an `fs.Mmap` or `fs.MmapMut` as a shared `Span[uint8]` without copying. ADR-0240, Checkpoint 75.

@@ -1,0 +1,7 @@
+import fs
+
+
+def bump(map: own fs.MmapMut):
+    mut owned = map
+    view mut bytes = owned[0:2]
+    bytes[0] = 1

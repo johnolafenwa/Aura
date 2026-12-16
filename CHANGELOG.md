@@ -7,6 +7,13 @@ in this file.
 
 ## Unreleased
 
+- `view part = map[a:b]` lends the bytes of an `fs.Mmap` or `fs.MmapMut` as a
+  `Span[uint8]` without copying them, with no 256 MiB cap, and a
+  `Span[uint8]` parameter takes `map[a:b]` or `map` directly. The view is a
+  shared loan: `close()` and the writing methods wait for its last use, and
+  `view mut` over a mapping reports `AU3004`. See
+  [Zero-Copy Byte Views](docs/manual/filesystem.md#zero-copy-byte-views) and
+  ADR-0240.
 - Proof steps tell `aura verify` how a check follows. `assert cond by hint`
   proves one `assert` with a lemma call or other hints whose facts stay
   local to it. A `calc:` block proves a chain of `==`, `<`, `<=`, `>`, `>=`

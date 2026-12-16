@@ -1,9 +1,9 @@
 use super::{
     bind_args, bind_builtin_args, build_range, bytes_vec_value, collect_queue_handles,
     collect_runtime_type_substitutions, collect_type_params_from_type, eval_ordering,
-    evaluate_named_args, result_err, result_ok, run_serialized_mir, send_error_closed,
-    task_result_ready, CancellationContext, Env, EvaluatedMirArg, MirRuntime, TaskGroupValue,
-    TaskValue,
+    evaluate_named_args, external_bytes_address, owns_generator, result_err, result_ok,
+    run_serialized_mir, send_error_closed, task_result_ready, CancellationContext, Env,
+    EvaluatedMirArg, MirRuntime, TaskGroupValue, TaskValue,
 };
 use crate::diag::{Diagnostic, RuntimeCallFrame, RuntimeSourceSpan, RuntimeTaskFrame, Span};
 use crate::integer::{IntegerKind, IntegerValue};
@@ -26233,4 +26233,72 @@ fn mir_rotation_checks_counts_and_falls_back_to_the_value_width() {
         mir_arg(None, Operand::Int(1)),
     ];
     assert_eq!(rotate(&args, &mut env).unwrap_err().code, "AU4034");
+}
+
+#[test]
+fn mir_source_views_mapped_file_bytes_in_place() {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let file = std::env::temp_dir().join(format!(
+        "aura-mir-mmap-span-{}-{timestamp}.bin",
+        std::process::id()
+    ));
+    std::fs::write(&file, [10, 20, 30, 40, 50]).expect("mapped fixture should be written");
+    let source = format!(
+        r#"import fs
+import io
+
+def total(part: Span[uint8]) -> int64:
+    mut sum = 0
+    for byte in part:
+        sum += byte as int64
+    return sum
+
+def run(path: str) -> Result[None, io.Error]:
+    with map = try fs.mmap_read(path.clone()):
+        view bytes = map[1:]
+        view inner = bytes[1:3]
+        print(f"{{len(bytes)}} {{bytes[0]}} {{inner.to_list()}} {{total(bytes)}}")
+        print(f"{{total(map[0:2])}} {{total(map)}}")
+        mut views = 0
+        while views < 3:
+            view again = map[views:]
+            views += 1
+            print(len(again))
+    with map = try fs.mmap_write(path):
+        view bytes = map[:]
+        print(bytes.count(30))
+        try map.set(0, 1)
+        view head = map[0:1]
+        print(head[0])
+    return Result.Ok(None)
+
+def main() -> int32:
+    match run("{}"):
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1
+"#,
+        file.display().to_string().replace('\\', "/"),
+    );
+    let output = crate::run_source(&source)
+        .unwrap_or_else(|error| panic!("mapped views should run through MIR: {error}"));
+    assert_eq!(output.value, Value::Int(IntegerValue::zero()));
+    assert_eq!(output.stdout, "4 20 [30, 40] 140\n30 150\n5\n4\n3\n1\n1\n");
+    std::fs::remove_file(&file).expect("mapped fixture should be removed");
+}
+
+#[test]
+fn generator_search_skips_unboxed_scalar_lists() {
+    let bytes = Value::Vec(crate::runtime_value::VecValue::new(
+        Type::named("uint8"),
+        aura_runtime::list_elements::ListElements::from_uint8(vec![1, 2, 3]),
+    ));
+    assert!(!owns_generator(&bytes));
+    assert_eq!(external_bytes_address(&bytes), None);
+    assert_eq!(external_bytes_address(&Value::Unit), None);
 }

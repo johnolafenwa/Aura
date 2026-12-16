@@ -1,0 +1,6 @@
+error[AU3004]: a `fs.MmapMut` lends its bytes only to a shared view
+ --> crates/aura-compiler/tests/fixtures/check-fail/fs_mmap_span_mutable_view.au:6:5
+  |
+6 |     view mut bytes = owned[0:2]
+  |     ^
+  = help: use `view part = map[a:b]`; write a `fs.MmapMut` with `set` or `write_slice`
