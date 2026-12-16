@@ -4854,6 +4854,11 @@ impl<'a> FunctionChecker<'a> {
             }
             self.consume_direct_read_expr(filter, &mut body_locals)?;
         }
+        // `trigger=` terms (ADR-0243) are pure terms over the bound names
+        // that only the verifier reads.
+        if !clause.triggers.is_empty() {
+            self.check_triggers(clause, &mut body_locals)?;
+        }
 
         let result_types = if clause_index + 1 < clauses.len() {
             self.type_comprehension_clauses(
@@ -5520,7 +5525,14 @@ impl<'a> FunctionChecker<'a> {
                             locals,
                             "an `assert` that reads a `ghost` local",
                         )?;
+                    } else if assert_stmt.proof_only {
+                        self.check_ghost_use(
+                            &assert_stmt.condition,
+                            locals,
+                            "a `calc` chain or an `assert` with `by` hints",
+                        )?;
                     }
+                    self.check_reveals(&assert_stmt.reveals)?;
                     if let Some(clause) = &assert_stmt.clause {
                         self.check_loop_clauses(
                             std::slice::from_ref(clause.as_ref()),
@@ -5562,6 +5574,9 @@ impl<'a> FunctionChecker<'a> {
                                 ),
                             ));
                         }
+                    }
+                    if let Some(hints) = &assert_stmt.by {
+                        self.check_proof_hints(hints, locals, return_type, loop_depth)?;
                     }
                 }
                 Stmt::Expr(stmt) if crate::inline_asm::is_asm(&stmt.expr) => {
@@ -19470,7 +19485,9 @@ fn is_ghost_stmt(stmt: &Stmt) -> bool {
             target: AssignTarget::Name(name),
             ..
         }) => crate::parser::is_ghost_name(name),
-        Stmt::Assert(assert_stmt) => crate::parser::mentions_ghost(&assert_stmt.condition),
+        Stmt::Assert(assert_stmt) => {
+            assert_stmt.proof_only || crate::parser::mentions_ghost(&assert_stmt.condition)
+        }
         _ => false,
     }
 }

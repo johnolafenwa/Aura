@@ -298,6 +298,10 @@ pub(super) fn no_keys(sort: &str) -> String {
     format!("((as const (Array {sort} Bool)) false)")
 }
 
+pub(super) fn is_bool_type(ty: &Type) -> bool {
+    is_bool(ty)
+}
+
 fn is_bool(ty: &Type) -> bool {
     matches!(ty, Type::Named(name, args) if name == "bool" && args.is_empty())
 }
@@ -540,6 +544,10 @@ struct Cfg {
     loops: BTreeMap<usize, Loop>,
 }
 
+/// A `spec def` whose measure is being proved: its address, the measure on
+/// entry, and each recursive call's marker and goal (ADR-0242).
+pub(super) type Measuring = (usize, String, Vec<(String, String)>);
+
 /// The executor of one function. Its SMT text is a list of declarations
 /// and facts, and the obligations the solver checks against them.
 pub(super) struct Exec<'a> {
@@ -667,6 +675,20 @@ pub(super) struct Exec<'a> {
     /// `requires` the run leaves out, neither assumed on entry nor taken
     /// from its run-time check.
     pub(super) skipped_requires: Option<(Span, Span)>,
+    /// The state each open `by` hint scope started from, by scope number.
+    pub(super) proof_scopes: BTreeMap<usize, State>,
+    /// Each `reveal` run: the `opaque spec def` it shows and the path
+    /// condition there.
+    pub(super) revealed: Vec<(usize, String)>,
+    /// The uninterpreted function that names each named `spec def`, with
+    /// the sorts it takes.
+    pub(super) spec_names: BTreeMap<usize, (String, Vec<String>)>,
+    /// The named `spec def`s whose measure this function has checked.
+    pub(super) measured: BTreeSet<usize>,
+    /// While a `spec def`'s measure is checked: the `spec def`, its
+    /// measure on entry, and the check each recursive call adds, by the
+    /// marker that stands for it.
+    pub(super) measuring: Vec<Measuring>,
 }
 
 pub(super) const MAX_DEPTH: usize = 3;
@@ -742,6 +764,11 @@ impl<'a> Exec<'a> {
             totals: Vec::new(),
             key_terms: Vec::new(),
             skipped_requires: None,
+            proof_scopes: BTreeMap::new(),
+            revealed: Vec::new(),
+            spec_names: BTreeMap::new(),
+            measured: BTreeSet::new(),
+            measuring: Vec::new(),
         }
     }
 
@@ -3030,6 +3057,7 @@ impl<'a> Exec<'a> {
                     column: *column as usize,
                 };
             }
+            Instruction::ProofStep(step) => self.proof_step(state, step),
             Instruction::Safepoint
             | Instruction::ArmDrop { .. } | Instruction::EndOwner { .. }
             | Instruction::SourceName { .. }

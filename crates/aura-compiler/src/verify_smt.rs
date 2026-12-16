@@ -238,6 +238,17 @@ pub fn limit_options(kind: SolverKind, timeout_ms: u64) -> String {
 impl Solver {
     /// Starts `command` with a per-query limit of `timeout_ms`.
     pub fn start(command: &SolverCommand, timeout_ms: u64) -> Result<Self, String> {
+        Self::start_seeded(command, timeout_ms, 0)
+    }
+
+    /// Starts `command` as [`Solver::start`] does, with Z3's random seeds
+    /// at `seed`. The stability report (ADR-0244) asks again with other
+    /// seeds; every other run uses seed 0.
+    pub fn start_seeded(
+        command: &SolverCommand,
+        timeout_ms: u64,
+        seed: u32,
+    ) -> Result<Self, String> {
         let mut process = Command::new(&command.program);
         match command.kind {
             SolverKind::Z3 => {
@@ -293,7 +304,9 @@ impl Solver {
             setup.push_str("(set-option :produce-models true)\n");
             // Fixed seeds and a resource budget in place of wall-clock
             // time make the answers the same on every machine.
-            setup.push_str("(set-option :smt.random_seed 0)\n(set-option :sat.random_seed 0)\n");
+            setup.push_str(&format!(
+                "(set-option :smt.random_seed {seed})\n(set-option :sat.random_seed {seed})\n"
+            ));
             setup.push_str(&limit_options(command.kind, timeout_ms));
         }
         setup.push_str("(set-logic ALL)\n");

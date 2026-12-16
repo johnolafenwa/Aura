@@ -4996,6 +4996,10 @@ fn handle_verify_command(args: Vec<String>) {
                 options.cross_check = true;
                 index += 1;
             }
+            "--stability" => {
+                options.stability = true;
+                index += 1;
+            }
             "--cross-solver" => {
                 options.cross_check = true;
                 options.cross_solver = Some(value());
@@ -5334,6 +5338,12 @@ fn verify_summary(path: &str, report: &aura_compiler::verify::Report) -> String 
         summary.push_str(&format!(
             "spec lints: {} ({kind}); `@allow(\"name\")` turns one off for a function\n",
             report.lints.len()
+        ));
+    }
+    if !report.unstable.is_empty() {
+        summary.push_str(&format!(
+            "unstable proofs: {} (proved, but not proved again with another seed or a smaller limit)\n",
+            report.unstable.len()
         ));
     }
     if !report.is_proved() {
@@ -5709,6 +5719,16 @@ fn verify_report_json(path: &str, report: &aura_compiler::verify::Report) -> Jso
             report.count_status(aura_compiler::verify::FunctionStatus::ALL[index])
         })),
         "unchecked_modules": report.unchecked_modules,
+        "unstable": report
+            .unstable
+            .iter()
+            .map(|unstable| {
+                serde_json::json!({
+                    "id": report.obligations[unstable.obligation].id,
+                    "variants": unstable.variants,
+                })
+            })
+            .collect::<Vec<_>>(),
         "lints": report
             .lints
             .iter()
@@ -7372,7 +7392,7 @@ fn usage_text() -> &'static str {
        or: aura doc --html <dir> [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [--coverage [--coverage-lcov <path>] [--coverage-html <dir>]] [path ...]\n\
        or: aura bench [--cfg name[=value]] [-k <substring>] [--json] [--save <name>] [--compare <name>] [--fail-threshold <percent>] [path ...]\n\
-       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--report] [--cross-check] [--cross-solver <path>] [--engine on|off|check] [--strict | --no-lints] [--no-cache] [--format human|json] [--std <module|all>] [path ...]\n\
+       or: aura verify [--freestanding [--target <name>] [--kernel]] [--solver <path>] [--timeout <ms>] [--function <name>] [--deny not-modeled|undecided|all] [--report] [--cross-check] [--cross-solver <path>] [--stability] [--engine on|off|check] [--strict | --no-lints] [--no-cache] [--format human|json] [--std <module|all>] [path ...]\n\
        or: aura spec [--strict | --no-lints] [--solver <path>] [--format human|json] [path ...]\n\
        or: aura deps update [--offline] [package]\n\
        or: aura upgrade\n\
