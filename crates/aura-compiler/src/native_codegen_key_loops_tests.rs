@@ -97,3 +97,44 @@ fn a_dict_no_fused_test_reads_in_place_keeps_the_copies() {
         .collect::<HashSet<_>>();
     assert!(entry_key_loops(&function, &fused, &shadow, |_| false).is_empty());
 }
+
+#[test]
+fn a_keys_copy_read_at_any_other_index_keeps_the_copies() {
+    // The walk ignores the index, so the read must step through the keys
+    // from the first, one per pass, as the loop's own index does. Without
+    // the step every pass reads the first key.
+    use crate::mir::{Instruction, Operand, Rvalue};
+    let mut walk = function("walk");
+    let before = walk
+        .blocks
+        .iter()
+        .map(|block| block.instructions.len())
+        .sum::<usize>();
+    for block in &mut walk.blocks {
+        block.instructions.retain(|instruction| {
+            !matches!(
+                instruction,
+                Instruction::Assign {
+                    value: Rvalue::Binary {
+                        op: crate::ast::BinaryOp::Add,
+                        right: Operand::Int(1),
+                        ..
+                    },
+                    ..
+                }
+            )
+        });
+    }
+    let after = walk
+        .blocks
+        .iter()
+        .map(|block| block.instructions.len())
+        .sum::<usize>();
+    assert_eq!(after + 1, before, "the loop steps its index once");
+    let fused = fused_entry_probes(&walk);
+    let shadow = fused
+        .values()
+        .map(|probe| probe.loan.clone())
+        .collect::<HashSet<_>>();
+    assert!(entry_key_loops(&walk, &fused, &shadow, |_| true).is_empty());
+}

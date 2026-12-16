@@ -51,8 +51,10 @@ jobs:
     # headroom. With the 0.17 features the macOS runner takes a little over
     # three hours, and one run was still making progress at 210 minutes.
     # In December 2026 main took 251 minutes on macOS, and a slower runner
-    # was still making progress at 270.
-    timeout-minutes: 330
+    # was still making progress at 270, and the 0.19 landing ran out of
+    # time on macOS at 330 during the last documentation check. 360 is the
+    # hosted runner maximum; split the gate before it grows further.
+    timeout-minutes: 360
     env:
       # Both test builds link LLVM. Keep their Rust debug and incremental
       # artifacts off disk so the second build fits on the runner.
