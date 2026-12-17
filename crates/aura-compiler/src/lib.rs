@@ -2343,3 +2343,6 @@ mod inline_asm_tests;
 
 #[cfg(test)]
 mod hardware_tests;
+
+#[cfg(test)]
+mod warning_cases;
