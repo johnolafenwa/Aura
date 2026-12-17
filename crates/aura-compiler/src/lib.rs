@@ -39,7 +39,9 @@ use aura_runtime::randomness;
 pub(crate) use aura_runtime::runtime_config;
 pub use aura_runtime::runtime_value;
 pub mod sema;
+mod semantic_diagnostics;
 pub(crate) use aura_runtime::text_methods;
+pub use semantic_diagnostics::semantic_diagnostics;
 pub mod union_layout;
 pub mod verify;
 pub(crate) use aura_runtime::union_runtime;
@@ -746,6 +748,7 @@ struct LoadedModule {
 }
 
 struct ModuleLoader {
+    diagnostics: Option<semantic_diagnostics::Reports>,
     verifying: bool,
     freestanding: bool,
     package_root: PathBuf,
@@ -771,6 +774,7 @@ impl ModuleLoader {
             infer_package_root(&absolute_entry, source_override)?
         };
         Ok(Self {
+            diagnostics: None,
             verifying: false,
             freestanding: current_build_config().freestanding,
             package_root,
@@ -857,18 +861,35 @@ impl ModuleLoader {
             }
         }
         let module_name = self.module_name_for_path(&path);
-        let imported_bindings = self.resolve_imports(&module, &path)?;
-        let module_registry = self.build_module_registry();
-        let program = sema::check_with_profile(
-            module,
-            ModuleContext {
-                module_name,
-                imported_bindings,
-                module_registry,
-                is_entry_module,
-            },
-            self.freestanding,
-        )
+        let mut poisoned = BTreeSet::new();
+        let imported_bindings = if self.diagnostics.is_some() {
+            self.collect_imports(&module, &path, &source, &mut poisoned)
+        } else {
+            self.resolve_imports(&module, &path)?
+        };
+        let context = ModuleContext {
+            module_name,
+            imported_bindings,
+            module_registry: self.build_module_registry(),
+            is_entry_module,
+        };
+        let program = if let Some(reports) = &mut self.diagnostics {
+            let mut errors = Vec::new();
+            let result = sema::diagnostics::collect(
+                module,
+                context,
+                self.freestanding,
+                poisoned,
+                &mut errors,
+                reports.limit,
+            );
+            for error in errors {
+                reports.push(error, &path, &source);
+            }
+            result
+        } else {
+            sema::check_with_profile(module, context, self.freestanding)
+        }
         .map_err(|error| error.with_render_context(display_path, source.clone()))?;
         let mut program = program;
         if program.type_definitions.uses_raw_pointer.get() {
@@ -889,17 +910,8 @@ impl ModuleLoader {
                 program: program.clone(),
             },
         );
-        if is_entry_module {
-            if let Some(graph) = &self.package_graph {
-                program.foreign_link = graph.foreign_link_plan();
-            }
-            program.constant_init_plan =
-                self.build_constant_init_plan(&path, &mut |import, dependency| {
-                    if import != path {
-                        inline_asm::append_module(dependency, &mut program.foreign_link);
-                    }
-                })?;
-            const_eval::evaluate(&mut program)?;
+        if is_entry_module && self.diagnostics.is_none() {
+            self.prepare_entry(&path, &mut program)?;
             self.cache.insert(
                 path.clone(),
                 LoadedModule {
@@ -909,6 +921,19 @@ impl ModuleLoader {
         }
         self.stack.pop();
         Ok(program)
+    }
+
+    fn prepare_entry(&self, path: &Path, program: &mut Program) -> Result<()> {
+        if let Some(graph) = &self.package_graph {
+            program.foreign_link = graph.foreign_link_plan();
+        }
+        program.constant_init_plan =
+            self.build_constant_init_plan(path, &mut |import, dependency| {
+                if import != path {
+                    inline_asm::append_module(dependency, &mut program.foreign_link);
+                }
+            })?;
+        const_eval::evaluate(program)
     }
 
     fn build_constant_init_plan(
@@ -996,7 +1021,17 @@ impl ModuleLoader {
         current_path: &Path,
     ) -> Result<BTreeMap<String, ImportedBinding>> {
         let mut bindings = BTreeMap::new();
-        for import in &module.imports {
+        self.resolve_import_set(&module.imports, current_path, &mut bindings)?;
+        Ok(bindings)
+    }
+
+    fn resolve_import_set(
+        &mut self,
+        imports: &[ast::ImportDecl],
+        current_path: &Path,
+        bindings: &mut BTreeMap<String, ImportedBinding>,
+    ) -> Result<()> {
+        for import in imports {
             match &import.kind {
                 ImportKind::From { module_path, names } => {
                     if builtin_modules::builtin_module_namespace(module_path).is_some() {
@@ -1060,28 +1095,23 @@ impl ModuleLoader {
                             self.source_parts.insert(path[0].clone());
                         }
                         if let Some(alias) = alias {
-                            insert_aliased_namespace_import(
-                                &mut bindings,
-                                alias,
-                                leaf,
-                                import.span,
-                            )?;
+                            insert_aliased_namespace_import(bindings, alias, leaf, import.span)?;
                         } else {
-                            insert_namespace_import(&mut bindings, path, leaf, import.span)?;
+                            insert_namespace_import(bindings, path, leaf, import.span)?;
                         }
                         continue;
                     }
                     let imported = self.load_imported_module(current_path, path, import.span)?;
                     let leaf = exported_namespace(path, &imported);
                     if let Some(alias) = alias {
-                        insert_aliased_namespace_import(&mut bindings, alias, leaf, import.span)?;
+                        insert_aliased_namespace_import(bindings, alias, leaf, import.span)?;
                     } else {
-                        insert_namespace_import(&mut bindings, path, leaf, import.span)?;
+                        insert_namespace_import(bindings, path, leaf, import.span)?;
                     }
                 }
             }
         }
-        Ok(bindings)
+        Ok(())
     }
 
     fn build_module_registry(&self) -> BTreeMap<String, ModuleNamespace> {
