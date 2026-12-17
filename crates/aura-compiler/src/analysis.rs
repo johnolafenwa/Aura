@@ -55,6 +55,8 @@ pub struct AnalysisOutput {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AnalysisDiagnostic {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
     pub code: String,
     pub line: usize,
     pub start_character: usize,
@@ -79,6 +81,8 @@ pub struct AnalysisDiagnosticSpan {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AnalysisDiagnosticEdit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<usize>,
     pub line: usize,
     pub start_character: usize,
     pub end_character: usize,
@@ -185,9 +189,31 @@ pub fn analyze_path_source(path: &Path, source: &str) -> AnalysisOutput {
             .is_none_or(|rendered| crate::absolutize(Path::new(rendered)) == analyzed)
     };
     let (mut output, reads) = crate::with_source_reads(|| {
-        analyze_with_checker(Some(path), source, is_local, |candidate| {
+        let mut output = analyze_with_checker(Some(path), source, is_local, |candidate| {
             profile::check(path, candidate)
-        })
+        });
+        // Recovery for completions can replace statements. Report only
+        // diagnostics from the original editor buffer and its package.
+        let diagnostics = crate::source_diagnostics(path, source, 50, false);
+        if !diagnostics.is_empty() {
+            let mut reports = diagnostics
+                .iter()
+                .map(analysis_diagnostic)
+                .collect::<Vec<_>>();
+            for report in &mut reports {
+                if report.code == "AU5001" {
+                    if let Some(local) = output.diagnostics.iter().find(|d| {
+                        d.code == report.code
+                            && d.line == report.line
+                            && d.start_character == report.start_character
+                    }) {
+                        report.end_character = local.end_character;
+                    }
+                }
+            }
+            output.diagnostics = reports;
+        }
+        output
     });
     output.dependencies = reads
         .into_iter()
@@ -6821,6 +6847,7 @@ fn analysis_diagnostic(error: &Diagnostic) -> AnalysisDiagnostic {
         .map(|span| (span.line.saturating_sub(1), span.column.saturating_sub(1)))
         .unwrap_or((0, 0));
     AnalysisDiagnostic {
+        file_path: error.render_path.clone(),
         code: error.code.clone(),
         line,
         start_character,
@@ -6848,6 +6875,8 @@ fn analysis_diagnostic(error: &Diagnostic) -> AnalysisDiagnostic {
             .edits
             .iter()
             .map(|edit| AnalysisDiagnosticEdit {
+                end_line: (edit.start.line != edit.end.line)
+                    .then(|| edit.end.line.saturating_sub(1)),
                 line: edit.start.line.saturating_sub(1),
                 start_character: edit.start.column.saturating_sub(1),
                 end_character: edit.end.column.saturating_sub(1),

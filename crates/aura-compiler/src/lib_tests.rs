@@ -5080,3 +5080,30 @@ fn semantic_diagnostics_visit_contracts_and_body() {
         "{errors:#?}"
     );
 }
+
+#[test]
+fn source_diagnostics_keep_warnings_from_checked_modules() {
+    let temp = TempDir::new("aura-mixed-diagnostics");
+    let root = temp.path().join("src");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        temp.path().join("Aura.toml"),
+        "[package]\nname = \"inventory\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("inventory.au"), "def read():\n    unused = 1\n").unwrap();
+    let entry = root.join("main.au");
+    let source = "def main():\n    print(absent)\n";
+    let diagnostics = super::source_diagnostics(&entry, source, 50, false);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect::<Vec<_>>(),
+        ["AU5001", "AU2001"]
+    );
+    let denied = super::source_diagnostics(&entry, source, 1, true);
+    assert_eq!(denied.len(), 1);
+    assert_eq!(denied[0].code, "AU5001");
+    assert_eq!(denied[0].severity, crate::diag::DiagnosticSeverity::Error);
+}

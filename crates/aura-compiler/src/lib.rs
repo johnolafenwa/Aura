@@ -44,7 +44,7 @@ pub use aura_runtime::runtime_value;
 pub mod sema;
 mod semantic_diagnostics;
 pub(crate) use aura_runtime::text_methods;
-pub use semantic_diagnostics::semantic_diagnostics;
+pub use semantic_diagnostics::{semantic_diagnostics, source_diagnostics};
 pub mod union_layout;
 pub mod verify;
 pub(crate) use aura_runtime::union_runtime;
@@ -834,14 +834,38 @@ impl ModuleLoader {
         };
         let display_path = path.display().to_string();
         let declaration_module = self.freestanding || !is_entry_module;
-        let module =
+        let mut poisoned = BTreeSet::new();
+        let module = if let Some(limit) = self.diagnostics.as_ref().map(|reports| reports.limit) {
+            let (module, errors) = parser::parse_for_path_recovering(
+                &source,
+                Some((self, &path)),
+                declaration_module,
+                limit,
+            );
+            poisoned.extend(
+                parser::failed_bindings(&source, &errors)
+                    .into_iter()
+                    .map(|(_, name)| name),
+            );
+            let reports = self.diagnostics.as_mut().unwrap();
+            for error in &errors {
+                reports.push(error.clone(), &path, &source);
+            }
+            module.ok_or_else(|| {
+                errors
+                    .into_iter()
+                    .next()
+                    .expect("failed parsing has a diagnostic")
+            })?
+        } else {
             parser::parse_for_path(&source, self, &path, declaration_module).map_err(|error| {
                 if error.render_path.is_some() {
                     error
                 } else {
                     error.with_render_context(display_path.clone(), source.clone())
                 }
-            })?;
+            })?
+        };
         if self.verifying {
             if let Some(span) = module.asm_span {
                 return Err(
@@ -864,7 +888,6 @@ impl ModuleLoader {
             }
         }
         let module_name = self.module_name_for_path(&path);
-        let mut poisoned = BTreeSet::new();
         let imported_bindings = if self.diagnostics.is_some() {
             self.collect_imports(&module, &path, &source, &mut poisoned)
         } else {

@@ -11923,6 +11923,10 @@ fn editor_diagnostic_retains_module_and_multiline_replacement() {
 fn editor_recovers_across_syntax_and_name_errors() {
     let source = "def main():\n    broken =\n    print(broken)\n    print(missing)\n";
     let output = analyze_path_source(std::path::Path::new("mixed.au"), source);
-    let actual = output.diagnostics.iter().map(|d|(d.line,d.code.as_str())).collect::<Vec<_>>();
-    assert_eq!(actual,[(1,"AU1101"),(3,"AU2001")]);
+    let actual = output
+        .diagnostics
+        .iter()
+        .map(|d| (d.line, d.code.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, [(1, "AU1101"), (3, "AU2001")]);
 }

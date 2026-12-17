@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 pub(super) struct Reports {
     pub(super) limit: usize,
     pub(super) errors: Vec<Diagnostic>,
+    failed: BTreeSet<PathBuf>,
 }
 
 impl Reports {
     pub(super) fn push(&mut self, mut error: Diagnostic, path: &Path, source: &str) {
+        self.failed.insert(path.to_owned());
         if error.render_path.is_none() {
             error = error.with_render_context(path.display().to_string(), source);
         }
@@ -30,6 +32,40 @@ impl Reports {
 /// Check a source overlay and all modules in its package, without writing
 /// a lockfile or exposing a partially checked program.
 pub fn semantic_diagnostics(path: &Path, source: &str, max_errors: usize) -> Vec<Diagnostic> {
+    collect(path, source, max_errors, false)
+}
+
+/// Collect source errors and warnings without writing a lockfile. Apply the
+/// package policy after recovery so warning denial cannot change type checking.
+pub fn source_diagnostics(
+    path: &Path,
+    source: &str,
+    max_errors: usize,
+    deny: bool,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = collect(path, source, max_errors, true);
+    let deny = deny || crate::deny_warnings(path);
+    let mut errors = 0;
+    diagnostics.retain_mut(|diagnostic| {
+        use crate::diag::DiagnosticSeverity::{Error, Warning};
+        if deny && diagnostic.severity == Warning {
+            diagnostic.severity = Error;
+        }
+        if diagnostic.severity == Error {
+            errors += 1;
+            if errors > max_errors {
+                return false;
+            }
+        }
+        let text = diagnostic.render_source.take();
+        crate::suggest_fixes(text.as_deref().unwrap_or(source), diagnostic);
+        diagnostic.render_source = text;
+        true
+    });
+    diagnostics
+}
+
+fn collect(path: &Path, source: &str, max_errors: usize, warnings: bool) -> Vec<Diagnostic> {
     if max_errors == 0 {
         return Vec::new();
     }
@@ -40,6 +76,7 @@ pub fn semantic_diagnostics(path: &Path, source: &str, max_errors: usize) -> Vec
     loader.diagnostics = Some(Reports {
         limit: max_errors,
         errors: Vec::new(),
+        failed: BTreeSet::new(),
     });
     let entry = super::absolutize(path);
     loader.collect_file(&entry, source);
@@ -83,7 +120,25 @@ pub fn semantic_diagnostics(path: &Path, source: &str, max_errors: usize) -> Vec
             }
         }
     }
-    loader.diagnostics.unwrap().errors
+    let reports = loader.diagnostics.take().unwrap();
+    let mut diagnostics = reports.errors;
+    if warnings {
+        // A recovered statement can hide a read. Only lint intact modules,
+        // including when the error cap hid a later module's diagnostics.
+        loader
+            .cache
+            .retain(|path, _| !reports.failed.contains(path));
+        diagnostics.extend(crate::warnings::loader_warnings(&loader, path, source));
+        diagnostics.sort_by(|a, b| {
+            let file_a = a.render_path.as_deref().map(Path::new).unwrap_or(&entry);
+            let file_b = b.render_path.as_deref().map(Path::new).unwrap_or(&entry);
+            let position = |d: &Diagnostic| d.span.map(|s| (s.line, s.written().column));
+            file_a
+                .cmp(file_b)
+                .then_with(|| position(a).cmp(&position(b)))
+        });
+    }
+    diagnostics
 }
 
 fn package_files(root: &Path, files: &mut BTreeSet<PathBuf>) -> std::io::Result<()> {
