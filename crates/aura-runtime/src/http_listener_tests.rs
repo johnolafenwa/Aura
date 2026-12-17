@@ -66,7 +66,15 @@ fn http_listener_h2c_multiplexes_and_limits_streams() {
             first.headers(),
             [("x-a".into(), "a".into()), ("x-a".into(), "b".into())]
         );
-        first.start_response(200, vec![]).unwrap();
+        first
+            .start_response(
+                200,
+                vec![
+                    ("Set-Cookie".into(), "a=1".into()),
+                    ("Set-Cookie".into(), "b=2".into()),
+                ],
+            )
+            .unwrap();
         first.write_chunk(b"first").unwrap();
         let second = accept();
         assert_eq!(second.body_bytes(), vec![5; 300_000]);
@@ -88,6 +96,14 @@ fn http_listener_h2c_multiplexes_and_limits_streams() {
                 .unwrap();
             let (response, _sender) = client.send_request(request, false).unwrap();
             assert_eq!(response.await.unwrap().status(), 413);
+            let mut request = http::Request::builder().uri("http://localhost/too-many-fields");
+            for _ in 0..=MAX_HTTP_HEADERS {
+                request = request.header("x-a", "a");
+            }
+            let (response, _) = client
+                .send_request(request.body(()).unwrap(), true)
+                .unwrap();
+            assert_eq!(response.await.unwrap().status(), 431);
             let request = http::Request::builder()
                 .uri("http://localhost/one?q=1")
                 .header("x-a", "a")
@@ -95,7 +111,15 @@ fn http_listener_h2c_multiplexes_and_limits_streams() {
                 .body(())
                 .unwrap();
             let (response, _) = client.send_request(request, true).unwrap();
-            let mut body = response.await.unwrap().into_body();
+            let response = response.await.unwrap();
+            let cookies = response
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .map(|value| value.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(cookies, ["a=1", "b=2"]);
+            let mut body = response.into_body();
             assert_eq!(body.data().await.unwrap().unwrap(), "first");
             let request = http::Request::builder()
                 .method("POST")
