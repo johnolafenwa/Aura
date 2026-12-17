@@ -835,6 +835,7 @@ impl ModuleLoader {
         let display_path = path.display().to_string();
         let declaration_module = self.freestanding || !is_entry_module;
         let mut poisoned = BTreeSet::new();
+        let mut failed_locals = Vec::new();
         let module = if let Some(limit) = self.diagnostics.as_ref().map(|reports| reports.limit) {
             let (module, errors) = parser::parse_for_path_recovering(
                 &source,
@@ -842,11 +843,28 @@ impl ModuleLoader {
                 declaration_module,
                 limit,
             );
-            poisoned.extend(
-                parser::failed_bindings(&source, &errors)
-                    .into_iter()
-                    .map(|(_, name)| name),
-            );
+            for (span, name) in parser::failed_bindings(&source, &errors) {
+                let line = source.lines().nth(span.line - 1).unwrap_or_default();
+                let indent = line.len() - line.trim_start().len();
+                if indent == 0 {
+                    poisoned.insert(name);
+                    continue;
+                }
+                // Only later statements within the same suite can read a
+                // failed local. The same spelling elsewhere is independent.
+                let end = source
+                    .lines()
+                    .enumerate()
+                    .skip(span.line)
+                    .find(|(_, text)| {
+                        let trimmed = text.trim_start();
+                        !trimmed.is_empty()
+                            && !trimmed.starts_with('#')
+                            && text.len() - trimmed.len() < indent
+                    })
+                    .map_or(usize::MAX, |(index, _)| index + 1);
+                failed_locals.push((span.line + 1..end, name));
+            }
             let reports = self.diagnostics.as_mut().unwrap();
             for error in &errors {
                 reports.push(error.clone(), &path, &source);
@@ -906,6 +924,7 @@ impl ModuleLoader {
                 context,
                 self.freestanding,
                 poisoned,
+                failed_locals,
                 &mut errors,
                 reports.limit,
             );

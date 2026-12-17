@@ -12,6 +12,7 @@ pub(super) struct Recovery {
     limit: usize,
     errors: RefCell<Vec<Diagnostic>>,
     poisoned: BTreeSet<String>,
+    failed_locals: Vec<(std::ops::Range<usize>, String)>,
 }
 
 impl Recovery {
@@ -69,7 +70,11 @@ impl FunctionChecker<'_> {
         let visit = |child: &Expr| self.check_operand_names(child, locals, recovery);
         match &expr.kind {
             ExprKind::Name(name)
-                if !recovery.poisoned.contains(name) && !locals.contains_key(name) =>
+                if !recovery.poisoned.contains(name)
+                    && !locals.contains_key(name)
+                    && !recovery.failed_locals.iter().any(|(scope, failed)| {
+                        scope.contains(&expr.span.line) && failed == name
+                    }) =>
             {
                 if let Err(error) = self.type_of_expr_without_move_state(expr, locals, None) {
                     if error.code == "AU2001" {
@@ -137,7 +142,13 @@ impl FunctionChecker<'_> {
                             self.check_operand_names(expr, locals, recovery);
                         }
                     }
-                    if !depends_on_error(stmt, locals, &recovery.poisoned) {
+                    let line = super::statement_span(stmt).line;
+                    let reads_failed_local = recovery.failed_locals.iter().any(|(scope, name)| {
+                        scope.contains(&line)
+                            && !locals.contains_key(name)
+                            && stmt_references_name(stmt, name)
+                    });
+                    if !reads_failed_local && !depends_on_error(stmt, locals, &recovery.poisoned) {
                         recovery.record(error);
                     }
                     poison_bindings(stmt, locals);
@@ -215,6 +226,7 @@ pub(crate) fn collect(
     mut context: ModuleContext,
     freestanding: bool,
     mut poisoned: BTreeSet<String>,
+    failed_locals: Vec<(std::ops::Range<usize>, String)>,
     errors: &mut Vec<Diagnostic>,
     limit: usize,
 ) -> Result<Program> {
@@ -239,6 +251,7 @@ pub(crate) fn collect(
         let recovery = Rc::new(Recovery {
             limit,
             poisoned,
+            failed_locals: failed_locals.clone(),
             ..Default::default()
         });
         let result =

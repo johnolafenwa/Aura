@@ -5107,3 +5107,18 @@ fn source_diagnostics_keep_warnings_from_checked_modules() {
     assert_eq!(denied[0].code, "AU5001");
     assert_eq!(denied[0].severity, crate::diag::DiagnosticSeverity::Error);
 }
+
+#[test]
+fn failed_local_does_not_hide_errors_in_other_functions() {
+    let source =
+        "def first():\n    broken =\n    print(broken)\n\ndef second():\n    print(broken)\n";
+    let reports = super::source_diagnostics(Path::new("scopes.au"), source, 50, false);
+    assert_eq!(
+        reports
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [2, 6],
+        "{reports:?}"
+    );
+}
