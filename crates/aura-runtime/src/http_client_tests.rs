@@ -1631,3 +1631,6 @@ fn a_finished_https_connection_is_kept_and_used_for_the_next_request() {
 
 #[path = "http_client_extras_tests.rs"]
 mod extras;
+
+#[path = "http2_client_tests.rs"]
+mod multiplex;

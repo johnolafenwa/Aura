@@ -1,6 +1,11 @@
 # Task Board
 
 Last updated: 2026-12-15
+## HTTP/2 (in progress)
+
+- Add negotiated HTTP/2 requests and streamed listener responses.
+- Track transport checks and integration in the [work note](2026-12-17-http2.md).
+
 
 ## Proved-check removal fixes (in review)
 
