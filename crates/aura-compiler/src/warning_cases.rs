@@ -56,10 +56,10 @@ def main():
     for _index in range(2):
         continue
         print(6)
-    while False:
+    while false:
         break
         print(7)
-    print(run(True))
+    print(run(true))
 ";
     crate::check_source(source).unwrap();
     let warnings = source_warnings(Path::new("main.au"), source);
@@ -96,7 +96,7 @@ fn checking_errors_do_not_invent_unused_names() {
 fn a_use_in_a_loop_contract_keeps_the_binding() {
     let source = "def main():
     expected = 1
-    while False:
+    while false:
         invariant expected == 1
         pass
     for _i in range(1):
