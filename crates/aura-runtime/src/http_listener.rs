@@ -34,7 +34,13 @@ pub(super) fn prior_knowledge(
     }
 }
 
-type Queue = Mutex<Option<VecDeque<HttpExchangeValue>>>;
+#[derive(Default)]
+struct Pending {
+    requests: VecDeque<HttpExchangeValue>,
+    wake: Option<ChannelValue>,
+}
+
+type Queue = Mutex<Option<Pending>>;
 
 // Keep the Tokio state out of the generic Value destructor.
 pub(super) trait Incoming: Send + Sync {
@@ -63,7 +69,7 @@ struct Connections {
 impl Default for Connections {
     fn default() -> Self {
         Self {
-            ready: Arc::new(Mutex::new(Some(VecDeque::new()))),
+            ready: Arc::new(Mutex::new(Some(Pending::default()))),
             connections: Arc::new(Semaphore::new(CONNECTIONS)),
             streams: Arc::new(Semaphore::new(http2::MAX_STREAMS as usize)),
             bytes: Arc::new(Semaphore::new(BODY_BUDGET)),
@@ -73,11 +79,14 @@ impl Default for Connections {
 
 impl Incoming for Connections {
     fn next(&self) -> Option<HttpExchangeValue> {
-        lock_mutex(&self.ready).as_mut()?.pop_front()
+        lock_mutex(&self.ready).as_mut()?.requests.pop_front()
     }
 
     fn close(&self) {
-        *lock_mutex(&self.ready) = None;
+        let pending = lock_mutex(&self.ready).take();
+        if let Some(signal) = pending.and_then(|p| p.wake) {
+            signal.close();
+        }
     }
 
     fn wait(
@@ -86,8 +95,38 @@ impl Incoming for Connections {
         deadline: Option<Instant>,
         cancellation: Option<&CancellationContext>,
     ) -> io::Result<()> {
-        // While a connection can enqueue requests, also check the queue
-        // between short waits for new TCP clients.
+        // A new TCP client and a request on an existing stream are
+        // independent wake sources. Register both on the Aura reactor.
+        let signal = {
+            let mut guard = lock_mutex(&self.ready);
+            let queue = guard.as_mut().ok_or_else(closed_resource_error)?;
+            if !queue.requests.is_empty() {
+                return Ok(());
+            }
+            queue
+                .wake
+                .get_or_insert_with(ChannelValue::host_completion)
+                .clone()
+        };
+        if let Some(reason) = yield_current_lightweight_wait(TaskWaitRegistration {
+            recv_channels: vec![signal],
+            ignore_closed_recv_channels: false,
+            send_channels: Vec::new(),
+            task_waits: Vec::new(),
+            deadline,
+            cancellation: cancellation.cloned(),
+            fd_wait: Some(FdWaitRegistration {
+                fd,
+                events: host_io::POLLIN,
+            }),
+        }) {
+            return match reason {
+                RuntimeSchedulerWakeReason::Ready => Ok(()),
+                RuntimeSchedulerWakeReason::TimedOut => Err(timeout_resource_error()),
+                RuntimeSchedulerWakeReason::Cancelled => Err(cancelled_resource_error()),
+            };
+        }
+        // An ordinary host thread has only a descriptor wait.
         let until = if self.connections.available_permits() < CONNECTIONS
             || self.streams.available_permits() < http2::MAX_STREAMS as usize
         {
@@ -159,7 +198,7 @@ impl Incoming for Connections {
                             let mut guard = lock_mutex(&queue);
                             let Some(queue) = guard.as_mut() else { return };
                             let (method, path, headers, body) = parts;
-                            queue.push_back(HttpExchangeValue {
+                            queue.requests.push_back(HttpExchangeValue {
                                 inner: Arc::new(HttpExchangeState {
                                     method,
                                     path,
@@ -172,6 +211,11 @@ impl Incoming for Connections {
                                     _budget: Some(Box::new((permit, budget))),
                                 }),
                             });
+                            let wake = queue.wake.take();
+                            drop(guard);
+                            if let Some(signal) = wake {
+                                signal.close();
+                            }
                         }
                         Ok(Err(status)) => {
                             let response =
@@ -338,6 +382,18 @@ fn hop_header(name: &str) -> bool {
 }
 
 impl HttpExchangeValue {
+    // The compatibility dictionary represents the first value for
+    // each spelling. Keep all fields in the exchange itself.
+    pub fn header_map(&self) -> Headers {
+        let mut seen = HashSet::new();
+        self.inner
+            .headers
+            .iter()
+            .filter(|(name, _)| seen.insert(name))
+            .cloned()
+            .collect()
+    }
+
     pub fn header_items_value(&self) -> Value {
         let types = vec![Type::named("str"), Type::named("str")];
         Value::Vec(VecValue {
