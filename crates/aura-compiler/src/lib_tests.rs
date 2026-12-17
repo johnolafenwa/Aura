@@ -4918,3 +4918,165 @@ fn freestanding_state_selection_uses_the_target_and_the_entry_packages_flags() {
         }
     });
 }
+
+#[test]
+fn semantic_diagnostics_recover_in_source_order_without_cascades() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/diagnostics/ten-independent.au");
+    let source = fs::read_to_string(&path).unwrap();
+    let errors = super::semantic_diagnostics(&path, &source, 50);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [2, 5, 7, 8, 9, 12, 13, 14, 15, 16],
+        "{errors:#?}"
+    );
+    assert_eq!(super::semantic_diagnostics(&path, &source, 3), errors[..3]);
+    assert!(super::semantic_diagnostics(&path, &source, 0).is_empty());
+    assert!(super::semantic_diagnostics(&path, "def main():\n    print(1)\n", 50).is_empty());
+}
+
+#[test]
+fn semantic_diagnostics_visit_sibling_imports_once() {
+    let temp = TempDir::new("aura-diagnostics");
+    for name in ["left.au", "right.au"] {
+        fs::write(
+            temp.path().join(name),
+            "pub def read() -> int64:\n    return absent\n",
+        )
+        .unwrap();
+    }
+    let source =
+        "import right\nimport left\ndef main():\n    print(left.read())\n    print(failed)\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    let files = errors
+        .iter()
+        .map(|error| {
+            Path::new(error.render_path.as_ref().unwrap())
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(files, ["left.au", "main.au", "right.au"], "{errors:#?}");
+}
+
+#[test]
+fn semantic_diagnostics_skip_bad_signatures_and_recover_bad_imports() {
+    let temp = TempDir::new("aura-signatures");
+    let source = "import missing\nimport absent\ndef f(x: Bad):\n    pass\ndef g() -> Wrong:\n    pass\ndef main():\n    missing.run()\n    print(unbound)\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 5, 9],
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn semantic_diagnostics_check_unimported_modules_with_the_entry_overlay() {
+    let temp = TempDir::new("aura-unimported");
+    let root = temp.path().join("src");
+    fs::create_dir_all(root.join("data")).unwrap();
+    fs::write(
+        temp.path().join("Aura.toml"),
+        "[package]\nname = \"inventory\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    let entry = root.join("main.au");
+    fs::write(&entry, "def main():\n    print(stale)\n").unwrap();
+    fs::write(
+        root.join("data").join("table.au"),
+        "def table():\n    print(absent)\n",
+    )
+    .unwrap();
+    fs::write(root.join("ignore.txt"), "not Aura").unwrap();
+    let errors = super::semantic_diagnostics(&entry, "def main():\n    print(current)\n", 50);
+    assert_eq!(errors.len(), 2, "{errors:#?}");
+    assert!(errors[0].message.contains("absent"));
+    assert!(errors[1].message.contains("current"));
+    fs::write(temp.path().join("Aura.toml"), "invalid!").unwrap();
+    assert_eq!(super::semantic_diagnostics(&entry, "", 50).len(), 1);
+}
+
+#[test]
+fn semantic_diagnostics_handle_methods_views_and_destructuring() {
+    let temp = TempDir::new("aura-methods");
+    let source = "class Table:\n    count: int64\n    def read(self) -> int64:\n        view val = absent\n        print(val)\n        return missing\n    def other(self):\n        first, second = unknown\n        print(first)\n        print(second)\n        print(unbound)\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [4, 6, 8, 11],
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn semantic_diagnostics_preserve_the_first_error_from_check_fail_fixtures() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check-fail");
+    let mut failures = Vec::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "au") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).unwrap();
+        let Err(first) = check_path_with_source(&path, &source) else {
+            continue;
+        };
+        let errors = super::semantic_diagnostics(&path, &source, 50);
+        if errors
+            .first()
+            .is_none_or(|error| error.code != first.code || error.span != first.span)
+        {
+            failures.push(format!(
+                "{}: expected {} {:?}, found {:?}",
+                path.display(),
+                first.code,
+                first.span,
+                errors
+                    .iter()
+                    .map(|error| (&error.code, error.span, &error.message))
+                    .collect::<Vec<_>>()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn semantic_diagnostics_check_independent_operands() {
+    let temp = TempDir::new("aura-operands");
+    let source =
+        "def main():\n    broken = first + second\n    value = broken + third\n    print(value)\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(errors.len(), 3, "{errors:#?}");
+    for (error, name) in errors.iter().zip(["first", "second", "third"]) {
+        assert!(error.message.contains(name));
+    }
+}
+
+#[test]
+fn semantic_diagnostics_visit_contracts_and_body() {
+    let temp = TempDir::new("aura-clauses");
+    let source =
+        "def f(n: int64) -> int64:\n    requires first\n    ensures second\n    return third\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [2, 3, 4],
+        "{errors:#?}"
+    );
+}

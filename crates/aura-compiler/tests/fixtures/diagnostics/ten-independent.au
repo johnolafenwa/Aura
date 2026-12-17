@@ -1,0 +1,16 @@
+def zebra() -> int64:
+    broken = absent
+    dependent = broken + 1
+    print(dependent)
+    value: int64 = "one"
+    if true:
+        print(second)
+        print(third)
+    return false
+
+def alpha():
+    print(fourth)
+    print(fifth)
+    assert 7
+    print(sixth)
+    print(seventh)
