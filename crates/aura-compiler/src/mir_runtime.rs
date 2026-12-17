@@ -11383,7 +11383,7 @@ impl MirRuntime {
             }
             "headers" => {
                 bind_builtin_args(&[], evaluate_named_args(args, env)?)?;
-                Ok(headers_map_value(exchange.headers()))
+                Ok(headers_map_value(exchange.header_map()))
             }
             "body_text" => {
                 bind_builtin_args(&[], evaluate_named_args(args, env)?)?;

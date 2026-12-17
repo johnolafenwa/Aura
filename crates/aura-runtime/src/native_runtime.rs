@@ -26852,7 +26852,7 @@ pub extern "C-unwind" fn aura_direct_http_exchange_headers(
     exchange: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| match unsafe { value_ref(exchange) } {
-        Value::HttpExchange(exchange) => boxed_value(headers_map_value(exchange.headers())),
+        Value::HttpExchange(exchange) => boxed_value(headers_map_value(exchange.header_map())),
         other => runtime_error(format!(
             "expected `net.HttpExchange`, found `{}`",
             value_type_name(other)

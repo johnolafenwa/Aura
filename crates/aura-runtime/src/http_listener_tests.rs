@@ -15,6 +15,17 @@ fn http_listener_streams_repeated_headers_and_http1_chunks() {
         .unwrap();
     assert_eq!(exchange.headers().len(), 2);
     assert_eq!(
+        exchange.header_map(),
+        [("X-A".to_owned(), "one".to_owned())]
+    );
+    assert_eq!(
+        exchange
+            .start_response(200, vec![("Content-Length".into(), "3".into())])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
         exchange.write_chunk(b"x").unwrap_err().kind(),
         io::ErrorKind::NotConnected
     );
