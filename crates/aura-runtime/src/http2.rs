@@ -1,10 +1,15 @@
 //! Scheduler boundary shared by HTTP/2 clients and listeners.
 use super::{
-    CancellationContext, ChannelValue, RecvValueResult, cancelled_resource_error,
-    check_deadline_and_cancellation, timeout_resource_error,
+    cancelled_resource_error, check_deadline_and_cancellation, timeout_resource_error,
+    CancellationContext, ChannelValue, RecvValueResult,
 };
 use bytes::Bytes;
-use std::{future::poll_fn, io, sync::OnceLock, time::Instant};
+use std::{
+    future::{poll_fn, Future},
+    io,
+    sync::OnceLock,
+    time::Instant,
+};
 use tokio::runtime::Runtime;
 
 pub const MAX_STREAMS: u32 = 32;
