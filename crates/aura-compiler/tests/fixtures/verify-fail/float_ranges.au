@@ -1,0 +1,23 @@
+import math
+
+def nan_on_right(x: float64) -> float64:
+    requires math.is_nan(x)
+    ensures result >= 0.0
+    return max(0.0, x)
+
+def rounding(x: float32) -> float32:
+    requires x == 16777216.0
+    ensures result > x
+    return x + 1.0
+
+def over(x: float64) -> float64:
+    requires x == 1e308
+    ensures math.is_finite(result)
+    return x * 2.0
+
+def small(x: float64) -> uint8:
+    requires x == 256.0
+    return x as uint8
+
+def main():
+    print(rounding(16777216.0))

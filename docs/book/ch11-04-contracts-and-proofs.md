@@ -129,6 +129,17 @@ a contract is the whole agreement between a function and its callers: if a
 caller needs to know something about the result, the callee has to promise
 it.
 
+We can also bound a floating-point value before converting it to an integer.
+Suppose we want to display a sensor reading as a percentage. We ask the
+caller for a finite reading and clamp it to the display range.
+
+<<< ../../examples/numbers/float_ranges.au{aura}
+
+We get `0`, `37`, and `100`. The cast drops the fraction from `37.9`.
+The verifier checks that the number fits in a byte and that the result
+never exceeds 100. Try moving the cast before the clamp. The caller can
+pass a finite reading of `300.0`, which won't fit in a byte.
+
 ## Loops need invariants
 
 Totals are where overflow likes to hide. Here's a cart total that clamps each

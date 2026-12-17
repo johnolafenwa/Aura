@@ -6731,6 +6731,22 @@ impl<'a> Exec<'a> {
                         }
                         None
                     }
+                    (
+                        FunctionOp::Min | FunctionOp::Max,
+                        [Val::Float(a, aty), Val::Float(b, bty)],
+                    ) => {
+                        let ty = if *aty == FloatTy::F32 || *bty == FloatTy::F32 {
+                            FloatTy::F32
+                        } else {
+                            FloatTy::F64
+                        };
+                        let term = super::float::extremum(
+                            function == FunctionOp::Min,
+                            &ty.convert(a, *aty),
+                            &ty.convert(b, *bty),
+                        );
+                        Some(Val::Float(self.define(ty.sort(), "minmax", term), ty))
+                    }
                     (FunctionOp::Min | FunctionOp::Max, [Val::Int(a, aty), Val::Int(b, bty)]) => {
                         let op = if function == FunctionOp::Min {
                             "<="

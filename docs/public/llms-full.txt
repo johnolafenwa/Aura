@@ -8511,6 +8511,8 @@ A condition has type `bool` and must not change program state. It may:
   comprehensions
 - call pure builtins such as `len`, `abs`, `min`, `max`, `sum`, `all`,
   `any`, `ord`, `chr`, `sorted`, and `range`
+- call the [math predicates](/manual/math#float-contracts) `math.is_nan`,
+  `math.is_inf`, and `math.is_finite` through the module name
 - call read-only methods such as `contains`, `find`, `count`, `keys`,
   `starts_with`, and `copy` on builtin collections, strings, and tuples
 - call `spec def` functions
@@ -22800,6 +22802,21 @@ Finite transcendental results come from the target's binary64 math library.
 Portable programs can rely on the classifications and identities in the table.
 The last bit of a finite approximation can differ between target and libm
 pairs.
+
+## Float Contracts
+
+Use `math.is_finite(x)` in a contract to exclude both infinities and NaN.
+The other two predicates distinguish those cases. Like calls in a function
+body, they take a `float64`. For a `float32`, write
+`math.is_finite(x as float64)`.
+
+<<< ../../examples/numbers/float_ranges.au{aura}
+
+The two calls bound the value before the cast drops its fractional part.
+For floats, binary `min(a, b)` keeps `a` when `a <= b`, and `max(a, b)`
+keeps it when `a >= b`. Both keep the first operand on a tie, including
+signed zeros. If either operand is NaN, both comparisons are false and
+both calls return `b`. The order matters when you clamp a value.
 
 ## Grammar
 
@@ -53401,6 +53418,17 @@ the contracts of the functions it calls. That keeps proofs fast, and it means
 a contract is the whole agreement between a function and its callers: if a
 caller needs to know something about the result, the callee has to promise
 it.
+
+We can also bound a floating-point value before converting it to an integer.
+Suppose we want to display a sensor reading as a percentage. We ask the
+caller for a finite reading and clamp it to the display range.
+
+<<< ../../examples/numbers/float_ranges.au{aura}
+
+We get `0`, `37`, and `100`. The cast drops the fraction from `37.9`.
+The verifier checks that the number fits in a byte and that the result
+never exceeds 100. Try moving the cast before the clamp. The caller can
+pass a finite reading of `300.0`, which won't fit in a byte.
 
 ## Loops need invariants
 
