@@ -1,0 +1,14 @@
+import fs
+import sys
+
+
+def main():
+    print(fs.exists("marker"))
+    value = sys.env("AURA_WASI_TEST")
+    if value is not None:
+        print(value)
+    else:
+        print("unset")
+    print(sys.unix_time_ms() > 0)
+    start = sys.monotonic_time_ms()
+    print(sys.monotonic_time_ms() >= start)
