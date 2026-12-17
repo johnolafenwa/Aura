@@ -20299,7 +20299,7 @@ A URL starts with `http://` or `https://`. HTTPS checks the server
 certificate against the built-in roots, or against the PEM file named by
 `ca_file` when it is not empty.
 
-The client adds `Host`, `User-Agent`, `Accept`, `Accept-Encoding`,
+On HTTP/1.1 the client adds `Host`, `User-Agent`, `Accept`, `Accept-Encoding`,
 `Connection`, and the [upload framing](#streaming-an-upload). A header the caller gives replaces
 the one the client would add. A method that is not an HTTP token, a header
 with a line break, and a URL the client cannot parse all fail with
@@ -20321,7 +20321,8 @@ that no response arrived.
 | `proxy` | `""` | An explicit `http://` or `https://` proxy URL. |
 | `trust_env` | `true` | Consult proxy environment variables when no explicit proxy is set. |
 | `cookies` | `None` | An in-memory `http.CookieJar` to use for this client. |
-| `chunked` | `None` | Choose framing automatically. Use `true` to force chunks or `false` to require a known size. |
+| `chunked` | `None` | Choose framing automatically. Use `true` to omit the length or `false` to require a known size. |
+| `protocol` | `"auto"` | Negotiate HTTPS. Use `"http1"` for HTTP/1.1 only or `"h2c"` for direct cleartext HTTP/2. |
 
 ```aura
 import http
@@ -20335,6 +20336,31 @@ def fetch_status(url: str) -> Result[int64, io.Error]:
 
 A request that passes its limit fails with `io.Error.TimedOut`. A request
 in a cancelled task fails with `io.Error.Cancelled`.
+
+## HTTP/2
+
+Direct HTTPS offers HTTP/2 through TLS application-layer protocol
+negotiation (ALPN). If the server selects HTTP/1.1 or omits ALPN, the
+client uses HTTP/1.1 on the same connection. Certificate checks apply
+to both protocols.
+
+For cleartext HTTP/2, choose `"h2c"` only when the server expects HTTP/2
+from the first byte. There is no cleartext fallback. HTTPS still uses
+ALPN with this setting.
+
+```aura
+import http
+import io
+
+def health(url: str) -> Result[bool, io.Error]:
+    client = http.Client(protocol="h2c", trust_env=false, timeout=2s)
+    with response = try client.get(url):
+        return Result.Ok(response.ok())
+```
+
+The default for cleartext and all proxy routes is HTTP/1.1.
+`protocol="http1"` forces HTTP/1.1 even for direct HTTPS. Other
+protocol names give `io.Error.InvalidInput`.
 
 ## Proxies
 
@@ -20385,6 +20411,8 @@ the source. For a seekable file it sends `Content-Length` for the remaining
 bytes, including zero at end of file. Keep the file unchanged during the
 upload. Text and byte lists also use their byte length. Generators and
 files without a known size use HTTP/1.1 chunked transfer coding.
+HTTP/2 carries all uploads in DATA frames. It omits the length for
+unknown sizes and for `chunked=true`.
 
 For a server that requires a length, use `http.Client(chunked=false)`.
 An unknown size then gives `io.Error.InvalidInput` before connecting.
@@ -20458,14 +20486,20 @@ tool the model calls, and sends the result back.
 
 ## Connections
 
-A response owns its connection until the body has been read to its end.
+HTTP/2 tasks can send concurrent requests over one connection to the
+same scheme, host, port and `ca_file`. Each response owns a stream.
+Read, close or drop it to free its place. Closing one stream leaves other
+requests running. The process caches senders for up to 64 origins and
+expires them on lookup after 90 seconds without a request.
+
+On HTTP/1.1 a response owns its connection until the body ends.
 The connection then goes back to the client for the next request to the
 same scheme, host, port, proxy, and `ca_file`. Closing or dropping a response
 before the end of its body closes the connection, because the unread part
 cannot be skipped safely. `with` closes the response at the end of its
 block.
 
-The kept connections belong to the process and are shared by every task.
+The kept HTTP/1.1 connections belong to the process and are shared by every task.
 At most 8 are kept for one host and 64 in all, and one that has been idle
 for 90 seconds is closed. When a kept connection turns out to be closed by
 the server, the client opens a new one and sends the request again. It
@@ -20473,8 +20507,9 @@ does this only when no part of a response arrived, and only for a request
 that failed while being written or whose method is safe to repeat (`GET`,
 `HEAD`, `PUT`, `DELETE`, `OPTIONS`, `TRACE`).
 
-`keep_alive=false` sends `Connection: close` and never keeps the
-connection.
+`keep_alive=false` uses a private connection and sends `Connection: close`
+on HTTP/1.1. `idle_connections()` counts idle HTTP/1.1 connections.
+`close_idle_connections()` also clears cached HTTP/2 senders.
 
 ## Redirects
 
@@ -20497,18 +20532,20 @@ caller sets `Accept-Encoding`, the body is returned as sent.
 
 ## Limits
 
-- The client speaks HTTP/1.1. It does not speak HTTP/2 or HTTP/3.
+- An HTTP/2 connection admits up to 32 concurrent requests. Others wait
+  within their request timeout. Incoming frames are limited to 16 KiB
+  and header lists to 64 KiB. The client disables server push.
 - Proxy authentication, persistent cookies, and browser SameSite rules
   are outside the HTTP client's scope.
 - A buffered request with length framing may have one `Host` and one `Content-Length`. The
   length must match the body. The caller cannot set `Transfer-Encoding`.
 - A response may send at most 32 interim (1xx) responses and 64 KiB of
   chunked trailer fields, and a server-sent event at most 64 MiB of data.
-- A response head is limited to 256 KiB and 64 headers, and one line of a
+- An HTTP/1.1 response head is limited to 256 KiB and 64 headers, and one line of a
   body to 64 MiB.
 - Server-sent event lines that end with a lone `\r` are not supported.
 
-[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0188-http-proxies-cookies-and-uploads.md)
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0283-http2-client.md)
 
 ## Source: docs/manual/image.md
 

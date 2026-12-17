@@ -197,7 +197,7 @@ impl Session {
             body,
             RequestBody::Buffered([]) | RequestBody::Chunked([]) | RequestBody::File(_, 0)
         );
-        let (response, mut stream, permit) = http2::wait(
+        let (mut response, mut stream, permit) = http2::wait(
             async move {
                 let permit = self
                     .permits
@@ -256,7 +256,24 @@ impl Session {
             send(Bytes::new(), true)?;
         }
         let response = http2::wait(
-            async move { response.await.map_err(http2::error) },
+            async move {
+                // Poll interim responses explicitly. Awaiting the final
+                // response alone would silently discard any number of them.
+                let mut count = 0;
+                while let Some(interim) =
+                    std::future::poll_fn(|cx| response.poll_informational(cx)).await
+                {
+                    interim.map_err(http2::error)?;
+                    count += 1;
+                    if count > MAX_INTERIM_RESPONSES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "too many interim HTTP/2 responses",
+                        ));
+                    }
+                }
+                response.await.map_err(http2::error)
+            },
             deadline,
             cancellation,
         )?;

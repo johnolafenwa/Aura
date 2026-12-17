@@ -262,3 +262,52 @@ fn a_waiting_stream_obeys_the_deadline_and_read_timeout_releases_its_place() {
     assert_eq!(send("after", options().timeout).unwrap().status(), 200);
     server.join().unwrap();
 }
+
+#[test]
+fn excessive_interim_responses_and_header_lists_are_invalid_data() {
+    pool_test_lock::share();
+    for oversized in [false, true] {
+        let listener = StdListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let tcp = listener.accept().unwrap().0;
+            tcp.set_nonblocking(true).unwrap();
+            http2::runtime().block_on(async {
+                let tcp = tokio::net::TcpStream::from_std(tcp).unwrap();
+                let mut connection = h2::server::handshake(tcp).await.unwrap();
+                let (_, mut respond) = connection.accept().await.unwrap().unwrap();
+                let mut head = http::Response::builder();
+                if oversized {
+                    head = head.header("x-large", "x".repeat(http2::MAX_HEADERS as usize));
+                } else {
+                    for _ in 0..=MAX_INTERIM_RESPONSES {
+                        respond
+                            .send_informational(
+                                http::Response::builder().status(103).body(()).unwrap(),
+                            )
+                            .unwrap();
+                    }
+                }
+                respond.send_response(head.body(()).unwrap(), true).unwrap();
+                tokio::spawn(async move { while connection.accept().await.is_some() {} });
+            });
+        });
+        let result = send_request(
+            "GET",
+            &format!("http://{address}/"),
+            Vec::new(),
+            RequestBody::Buffered(&[]),
+            &options(),
+            &RequestExtras {
+                protocol: Protocol::H2c,
+                ..Default::default()
+            },
+            None,
+        );
+        server.join().unwrap();
+        assert_eq!(
+            result.err().expect("invalid response").kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}
