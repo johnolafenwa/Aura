@@ -7,6 +7,13 @@ in this file.
 
 ## Unreleased
 
+- The interpreter and native runtime [preempt tasks](docs/manual/concurrency.md#workers-and-scheduling)
+  at scheduling checks after a 5 ms slice. Idle workers can take over
+  scheduling a preempted task.
+- Process startup and pipe setup run on the blocking-I/O pool when
+  another task can run.
+- Mark a [foreign declaration](docs/manual/ffi.md) with `blocking` to
+  let other tasks run on the worker while the calling task waits.
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using
