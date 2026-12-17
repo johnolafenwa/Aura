@@ -20,3 +20,11 @@ The compiler tests check positive and negative proof results separately.
 The original npm lockfile failed the dependency audit for Vite 7.3.7.
 The 7.3.8 patch keeps the existing package constraints. The npm and Cargo
 audits pass, with allowed warnings about yanked dependencies.
+
+## Baseline
+
+Before the changes, the CLI reports AU5101 for the protected field,
+AU2048 for a floating-point classifier in a contract and AU2002 for
+the tensor dtype query. The lock test also exposed a projected write
+through a loan that left the verifier with a stale field value.
+The recovery fixture exercises the guards for unproved publications.

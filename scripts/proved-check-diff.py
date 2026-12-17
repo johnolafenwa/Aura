@@ -33,7 +33,8 @@ SAMPLE = {
                 "verified_float_ranges.au", "verified_tensor_metadata.au",
                 "shared_contract_recovery.au"),
     "example": ("tooling/contract_examples.au", "collections/slices.au",
-                "basics/numbers.au"),
+                "basics/numbers.au", "concurrency/shared_contracts.au",
+                "numbers/tensor_metadata.au", "numbers/float_ranges.au"),
 }
 
 
