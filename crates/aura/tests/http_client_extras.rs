@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn example() -> PathBuf {
+fn example(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("examples")
         .join("io")
-        .join("http_streamed_upload.au")
+        .join(name)
 }
 
 fn successful(output: Output) -> String {
@@ -23,6 +23,7 @@ fn successful(output: Output) -> String {
 #[test]
 fn streamed_upload_example_runs_on_both_backends() {
     let aura = env!("CARGO_BIN_EXE_aura");
+    let source = example("http_streamed_upload.au");
     let expected = "Aura\n1\nvisit=first\n";
 
     let binary = std::env::temp_dir().join(format!(
@@ -32,7 +33,7 @@ fn streamed_upload_example_runs_on_both_backends() {
     ));
     let built = Command::new(aura)
         .arg("build")
-        .arg(example())
+        .arg(&source)
         .arg("-o")
         .arg(&binary)
         .output()
@@ -42,7 +43,7 @@ fn streamed_upload_example_runs_on_both_backends() {
     std::fs::write(&body, b"Aura").expect("write example upload file");
     for use_file in [false, true] {
         let mut interpreted = Command::new(aura);
-        interpreted.arg("run").arg(example());
+        interpreted.arg("run").arg(&source);
         let mut native = Command::new(&binary);
         if use_file {
             interpreted.arg("--").arg(&body);
@@ -55,4 +56,36 @@ fn streamed_upload_example_runs_on_both_backends() {
     }
     std::fs::remove_file(binary).expect("remove the built example");
     std::fs::remove_file(body).expect("remove the upload file");
+}
+
+#[test]
+fn http2_events_arrive_before_the_server_finishes() {
+    let aura = env!("CARGO_BIN_EXE_aura");
+    let source = example("http2_events.au");
+    let expected = "first\nsecond\n";
+    let run = Command::new(aura)
+        .arg("run")
+        .arg(&source)
+        .output()
+        .expect("run HTTP/2 example");
+    assert_eq!(successful(run).replace("\r\n", "\n"), expected);
+
+    let binary = std::env::temp_dir().join(format!(
+        "aura-http2-events-{}{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
+    let built = Command::new(aura)
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .expect("build HTTP/2 example");
+    successful(built);
+    let native = Command::new(&binary)
+        .output()
+        .expect("run native HTTP/2 example");
+    std::fs::remove_file(binary).expect("remove HTTP/2 example binary");
+    assert_eq!(successful(native).replace("\r\n", "\n"), expected);
 }
