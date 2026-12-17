@@ -18950,7 +18950,8 @@ fn http_resources_use_nonblocking_descriptors_internally() {
             assert_eq!(exchange, exchange.clone());
             {
                 let stream_guard = lock_mutex(&exchange.inner.response);
-                let Some(http_listener::Response::Ready(stream)) = stream_guard.as_ref() else {
+                let Some(super::http_listener::Response::Ready(stream)) = stream_guard.as_ref()
+                else {
                     panic!("http exchange stream should still be open");
                 };
                 let stream_fd = lock_mutex(&stream.inner.stream)
