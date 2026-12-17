@@ -5799,7 +5799,7 @@ impl<'a> FunctionChecker<'a> {
                         ));
                     }
                     if &ty != return_type {
-                        return Err(self.with_trait_object_mismatch_help(
+                        let mut error = self.with_trait_object_mismatch_help(
                             Diagnostic::at(
                                 return_stmt.span,
                                 format!(
@@ -5809,7 +5809,17 @@ impl<'a> FunctionChecker<'a> {
                             ),
                             return_type,
                             &ty,
-                        ));
+                        );
+                        if *return_type == Type::Unit
+                            && (is_integer_type(&ty)
+                                || is_float_type(&ty)
+                                || ty == Type::named("bool")
+                                || ty == Type::named("str"))
+                        {
+                            error.pending_fix =
+                                Some(crate::diag::PendingFix::ReturnType(ty.to_string()));
+                        }
+                        return Err(error);
                     }
                     if view_contract.is_none() {
                         if let Some(value) = &return_stmt.value {
@@ -7076,7 +7086,7 @@ impl<'a> FunctionChecker<'a> {
                         "cannot assign to immutable binding `{}`; declare it with `mut` to rebind it",
                         binding_name
                     ),
-                ));
+                ).with_pending_fix(crate::diag::PendingFix::Rebind(binding_name.clone())));
             }
 
             if existing.moved && assign.op.is_some() {
@@ -9275,12 +9285,12 @@ impl<'a> FunctionChecker<'a> {
                         "AU2005",
                         expr.span,
                         "unknown name `True`; did you mean `true`?",
-                    )),
+                    ).with_pending_fix(crate::diag::PendingFix::Name(name.clone(), Some(name.to_ascii_lowercase())))),
                     "False" => Err(Diagnostic::coded_at(
                         "AU2005",
                         expr.span,
                         "unknown name `False`; did you mean `false`?",
-                    )),
+                    ).with_pending_fix(crate::diag::PendingFix::Name(name.clone(), Some(name.to_ascii_lowercase())))),
                     _ if locals.contains_key(&crate::parser::ghost_name(name)) => {
                         Err(Diagnostic::coded_at(
                             "AU2048",
@@ -9290,10 +9300,10 @@ impl<'a> FunctionChecker<'a> {
                             ),
                         ))
                     }
-                    _ => Err(Diagnostic::at(
-                        expr.span,
-                        format!("unknown name `{}`", name),
-                    )),
+                    _ => {
+                        let candidates = locals.iter().filter(|(_, binding)| !binding.moved).map(|(key, _)| key.as_str());
+                        Err(callables::suggest_name(Diagnostic::at(expr.span, format!("unknown name `{}`", name)), name, candidates, false))
+                    }
                 }
             }
             ExprKind::Int(value) => {
