@@ -6660,7 +6660,7 @@ struct ProcessSupervisorSpec {
 }
 
 struct ProcessSupervisorEntry {
-    spec: ProcessSupervisorSpec,
+    spec: Arc<ProcessSupervisorSpec>,
     child: Option<ProcessChildValue>,
     restart_count: i32,
     pending_restart_status: Option<StdExitStatus>,
@@ -16449,6 +16449,7 @@ impl ProcessSupervisorValue {
 
         let mut services = lock_mutex(&self.inner.services);
         if services.contains_key(&name) {
+            drop(services);
             child.close();
             return Err(process_error_other(format!(
                 "supervisor already manages a child named `{}`",
@@ -16458,7 +16459,7 @@ impl ProcessSupervisorValue {
         services.insert(
             name,
             ProcessSupervisorEntry {
-                spec: ProcessSupervisorSpec {
+                spec: Arc::new(ProcessSupervisorSpec {
                     command,
                     cwd,
                     env,
@@ -16469,7 +16470,7 @@ impl ProcessSupervisorValue {
                     backoff,
                     max_restarts,
                     group,
-                },
+                }),
                 child: Some(child),
                 restart_count: 0,
                 pending_restart_status: None,
@@ -16624,30 +16625,52 @@ impl ProcessSupervisorValue {
                     (entry.pending_restart_status, entry.next_restart_at)
                 {
                     if next_restart_at <= now {
-                        match ProcessChildValue::spawn(
-                            entry.spec.command.clone(),
-                            entry.spec.cwd.clone(),
-                            entry.spec.env.clone(),
-                            entry.spec.stdin,
-                            entry.spec.stdout,
-                            entry.spec.stderr,
-                            entry.spec.group,
-                        ) {
+                        // Claim this restart before releasing the lock. A second
+                        // waiter skips the entry until we publish the new child.
+                        entry.next_restart_at = None;
+                        let spec = entry.spec.clone();
+                        drop(services);
+                        let started = ProcessChildValue::spawn(
+                            spec.command.clone(),
+                            spec.cwd.clone(),
+                            spec.env.clone(),
+                            spec.stdin,
+                            spec.stdout,
+                            spec.stderr,
+                            spec.group,
+                        );
+                        let mut services = lock_mutex(&self.inner.services);
+                        let Some(entry) = services
+                            .get_mut(&name)
+                            .filter(|entry| Arc::ptr_eq(&entry.spec, &spec))
+                        else {
+                            // A stop removed this registration. A new service
+                            // with the same name must never inherit its child.
+                            drop(services);
+                            if let Ok(child) = started {
+                                child.close();
+                            }
+                            continue;
+                        };
+                        match started {
                             Ok(restarted_child) => {
                                 entry.child = Some(restarted_child);
                                 entry.pending_restart_status = None;
-                                entry.next_restart_at = None;
                                 Action::Emit(process_supervisor_event_restarted(
                                     name.clone(),
                                     status,
                                     IntegerValue::from_signed(entry.restart_count as i128),
                                 ))
                             }
-                            Err(error) => Action::RemoveAndEmit(process_supervisor_event_failed(
-                                name.clone(),
-                                process_error_spawn(error.to_string()),
-                                IntegerValue::from_signed(entry.restart_count as i128),
-                            )),
+                            Err(error) => {
+                                let count = entry.restart_count;
+                                services.remove(&name);
+                                Action::Emit(process_supervisor_event_failed(
+                                    name.clone(),
+                                    process_error_spawn(error.to_string()),
+                                    IntegerValue::from_signed(count as i128),
+                                ))
+                            }
                         }
                     } else {
                         Action::None
@@ -16669,6 +16692,12 @@ impl ProcessSupervisorValue {
 
         Ok(None)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_PROCESS_START: RefCell<Option<Box<dyn FnOnce() + Send>>> =
+        const { RefCell::new(None) };
 }
 
 impl ProcessChildValue {
@@ -16722,6 +16751,23 @@ impl ProcessChildValue {
             use std::os::windows::process::CommandExt;
             builder.creation_flags(crate::windows_process::CREATE_SUSPENDED);
         }
+        #[cfg(test)]
+        let hook = BEFORE_PROCESS_START.take();
+        // Wait for the handle even if cancellation arrives during launch.
+        // Dropping a successful spawn result would leave an unowned child.
+        run_blocking_io(
+            move || {
+                #[cfg(test)]
+                if let Some(hook) = hook {
+                    hook();
+                }
+                Self::start_child(builder, group)
+            },
+            None,
+        )
+    }
+
+    fn start_child(mut builder: StdCommand, group: bool) -> io::Result<Self> {
         let mut child = builder.spawn()?;
         #[cfg(unix)]
         let process_group = group.then(|| ProcessGroup(child.id() as i32));
