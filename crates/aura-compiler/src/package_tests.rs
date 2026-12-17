@@ -3191,5 +3191,8 @@ fn source_warnings_follow_imports_and_manifest_defaults() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0].code, "AU5001");
     assert_eq!(warnings[0].render_source.as_deref(), Some(source));
-    assert_eq!(Path::new(warnings[0].render_path.as_ref().unwrap()), helper);
+    assert_eq!(
+        Path::new(warnings[0].render_path.as_ref().unwrap()),
+        crate::absolutize(&helper)
+    );
 }
