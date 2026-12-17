@@ -29,7 +29,9 @@ EXPECTED_REMOVAL_ERRORS = {}
 EXPECTED_STDOUT = {}
 SAMPLE = {
     "fixture": ("refinements_signature.au", "owned_list_string_slices.au",
-                "for_invariants_at_loop_end.au"),
+                "for_invariants_at_loop_end.au", "verified_shared_state.au",
+                "verified_float_ranges.au", "verified_tensor_metadata.au",
+                "shared_contract_recovery.au"),
     "example": ("tooling/contract_examples.au", "collections/slices.au",
                 "basics/numbers.au"),
 }

@@ -2,6 +2,13 @@
 
 Last updated: 2026-12-15
 
+## Verifier coverage
+
+- Target: shared payload invariants, float ranges and tensor metadata.
+- Scope and proof boundaries are in [checkpoint 86](../architecture_docs/86-verifier-coverage-phase6-design-checkpoint.md).
+- Checks: compare runnable fixtures in the pull request sample and retain
+  negative tests for unsupported facts and invalid contracts.
+
 ## Proved-check removal fixes (in review)
 
 - Target: fix the three findings of the proved-check differential tests.
