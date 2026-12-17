@@ -13045,7 +13045,13 @@ fn format_numeric_float(number: f64, code: char, spec: &ParsedFormatSpec) -> Str
     rendered
 }
 
+/// Python's float `divmod`, except that a zero divisor follows IEEE 754:
+/// the quotient is `left / right`, an infinity or NaN, and the remainder is
+/// NaN.
 pub fn float_floor_divmod(left: f64, right: f64) -> (f64, f64) {
+    if right == 0.0 {
+        return (left / right, f64::NAN);
+    }
     let mut remainder = left % right;
     let mut quotient = (left - remainder) / right;
 
@@ -13176,12 +13182,6 @@ pub fn divmod_numeric_values(left: &Value, right: &Value, operand_type: &Type) -
                 })?;
             }
             (Value::Int(quotient), Value::Int(remainder))
-        }
-        (Value::Float(_), Value::Float(right)) if *right == 0.0 => {
-            return Err(Diagnostic::coded(
-                "AU4004",
-                "`divmod(...)` divisor cannot be zero",
-            ))
         }
         (Value::Float(left), Value::Float(right)) => {
             let (quotient, remainder) = float_floor_divmod(*left, *right);

@@ -3461,7 +3461,21 @@ impl<'a> FunctionChecker<'a> {
                 }
                 _ => false,
             };
-            if actual != expected && !repeatable_closure_compatible {
+            // A closure passed where an inferred `def` parameter is expected,
+            // as in `map[U](f: def(T) -> U)`, becomes that `def` value once
+            // the call has inferred the contract, as it does for a concrete
+            // `def` parameter (ADR-0200).
+            let inferred_def_closure = !repeatable_closure_compatible
+                && matches!(expected, Type::Function { .. })
+                && closure_signature_matches_function(&actual, &expected)
+                && !super::closure_holds_loan(&actual);
+            if inferred_def_closure {
+                let span = argument
+                    .map(|argument| argument.span)
+                    .unwrap_or(param_decl.span);
+                self.check_closure_to_function(span, &actual, &expected)?;
+            }
+            if actual != expected && !repeatable_closure_compatible && !inferred_def_closure {
                 let span = argument
                     .map(|argument| argument.span)
                     .unwrap_or(param_decl.span);

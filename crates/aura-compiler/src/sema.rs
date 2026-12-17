@@ -19541,7 +19541,7 @@ impl Drop for SpecScope {
 }
 
 /// Whether a closure type captures a shared or mutable loan.
-fn closure_holds_loan(ty: &Type) -> bool {
+pub(super) fn closure_holds_loan(ty: &Type) -> bool {
     matches!(ty, Type::Closure { captures, .. } if captures.iter().any(|capture| matches!(
         capture.mode,
         ClosureCaptureMode::SharedView | ClosureCaptureMode::MutableView

@@ -7092,7 +7092,6 @@ fn eval_binary_value_with_float_width(
                 left.checked_div(right)
                     .expect("non-zero integer division is total"),
             )),
-            (Value::Float(_), Value::Float(0.0)) => Err(Diagnostic::new("division by zero")),
             (Value::Float(left), Value::Float(right)) => Ok(Value::Float(left / right)),
             (left, right) => Err(unsupported_binary_operands("/", &left, &right)),
         },
@@ -7112,7 +7111,6 @@ fn eval_binary_value_with_float_width(
                 left.checked_floor_div(right)
                     .expect("non-zero matching integer floor division is total"),
             )),
-            (Value::Float(_), Value::Float(0.0)) => Err(Diagnostic::new("division by zero")),
             (Value::Float(left), Value::Float(right)) => {
                 Ok(Value::Float(float_floor_divmod(left, right).0))
             }
@@ -7126,7 +7124,6 @@ fn eval_binary_value_with_float_width(
                 left.checked_floor_rem(right)
                     .expect("non-zero integer remainder is total"),
             )),
-            (Value::Float(_), Value::Float(0.0)) => Err(Diagnostic::new("division by zero")),
             (Value::Float(left), Value::Float(right)) => {
                 Ok(Value::Float(float_floor_divmod(left, right).1))
             }

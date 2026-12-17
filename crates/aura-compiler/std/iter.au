@@ -25,6 +25,14 @@ public trait Iterator[T]:
                 case _:
                     return items
 
+    def map[U](own self, f: def(T) -> U) -> Map[T, U, Self]:
+        """Lazily applies `f` to each item."""
+        return Map(source=self, f=f)
+
+    def filter(own self, keep: def(T) -> bool) -> Filter[T, Self]:
+        """Lazily keeps the items for which `keep` is true."""
+        return Filter(source=self, keep=keep)
+
 
 public trait IntoIterator[T]:
     """A value that a `for` loop, a comprehension, `enumerate`, or `zip` can
@@ -83,3 +91,35 @@ impl[T] Iterator[T] for Generator[T]:
 
 public def __aura_generator[T](body: own GeneratorBody) -> Generator[T]:
     return Generator[T](handle=iter.__aura_generator_start(body))
+
+
+public class Map[T, U, I]:
+    """The lazy iterator `Iterator.map` returns."""
+    source: I
+    f: def(T) -> U
+
+
+impl[T, U, I: Iterator[T]] Iterator[U] for Map[T, U, I]:
+    def next(mut self) -> Step[U]:
+        match own self.source.next():
+            case Item(item):
+                return Step.Item(self.f(item))
+            case _:
+                return Step.End
+
+
+public class Filter[T, I]:
+    """The lazy iterator `Iterator.filter` returns."""
+    source: I
+    keep: def(T) -> bool
+
+
+impl[T, I: Iterator[T]] Iterator[T] for Filter[T, I]:
+    def next(mut self) -> Step[T]:
+        while true:
+            match own self.source.next():
+                case Item(item):
+                    if self.keep(item):
+                        return Step.Item(item)
+                case _:
+                    return Step.End

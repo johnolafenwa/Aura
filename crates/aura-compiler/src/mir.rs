@@ -5220,7 +5220,26 @@ fn call_result_callable_identities(
                     .and_then(|common| common_callable_contract(common, &candidate.return_type));
             }
             if let Some(common) = common {
-                Some(common.clone())
+                // A generic method's result, as `Map[T, U, Self]` from
+                // `map[U]`, takes its type arguments from the destination,
+                // which the call's inference already fixed.
+                let mut type_params = BTreeSet::new();
+                collect_type_params_from_type(common, &mut type_params);
+                let mut resolved = common.clone();
+                if !type_params.is_empty() {
+                    if let Ok(Some(destination)) = context.place_type(function, target) {
+                        let mut substitutions = HashMap::new();
+                        if crate::sema::type_pattern_matches(
+                            common,
+                            &destination,
+                            &type_params,
+                            &mut substitutions,
+                        ) {
+                            resolved = substitute_type(common, &substitutions);
+                        }
+                    }
+                }
+                Some(resolved)
             } else {
                 // Candidates disagree: every callable position any of them
                 // declares is poisoned rather than silently unknown.
@@ -29753,6 +29772,28 @@ impl<'a> Lowerer<'a> {
         self.infer_expr_type(expr).or_else(|| Some(hint.clone()))
     }
 
+    /// `substitutions` extended with a method's own type parameters,
+    /// inferred from the call's arguments. A method without type parameters
+    /// keeps `substitutions` as they are.
+    fn with_method_type_args(
+        &self,
+        decl: &crate::ast::FunctionDecl,
+        param_types: &[Type],
+        args: &[Argument],
+        span: Span,
+        substitutions: HashMap<String, Type>,
+    ) -> HashMap<String, Type> {
+        if decl.type_params.is_empty() {
+            return substitutions;
+        }
+        let type_params = decl.type_params.iter().cloned().collect::<BTreeSet<_>>();
+        let param_types = param_types
+            .iter()
+            .map(|ty| substitute_type(ty, &substitutions))
+            .collect::<Vec<_>>();
+        self.infer_call_substitutions(decl, &param_types, &type_params, args, span, substitutions)
+    }
+
     /// Substitutions for a generic declaration inferred from a call's
     /// arguments the way the checker resolves them: the arguments are bound
     /// to their declaration slots, non-literal arguments are matched first,
@@ -31099,6 +31140,15 @@ impl<'a> Lowerer<'a> {
                         if let Some((method, substitutions)) =
                             self.trait_method_for_receiver(&receiver_type, field)
                         {
+                            // A method's own type parameters, as `U` in
+                            // `map[U](f: def(T) -> U)`, come from its arguments.
+                            let substitutions = self.with_method_type_args(
+                                &method.decl,
+                                &method.signature.params,
+                                args,
+                                expr.span,
+                                substitutions,
+                            );
                             return Some(substitute_type(
                                 &method.signature.return_type,
                                 &substitutions,

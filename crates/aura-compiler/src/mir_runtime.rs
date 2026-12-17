@@ -12008,10 +12008,6 @@ impl MirRuntime {
                     left.checked_div(right)
                         .expect("non-zero integer division is total"),
                 )),
-                (Value::Float(_left), Value::Float(0.0)) => Err(match span {
-                    Some(span) => Diagnostic::at(span, "division by zero"),
-                    None => Diagnostic::new("division by zero"),
-                }),
                 (Value::Float(left), Value::Float(right)) => Ok(Value::Float(left / right)),
                 _ => Err(Diagnostic::new(
                     "MIR binary division requires matching numeric operands",
@@ -12026,10 +12022,6 @@ impl MirRuntime {
                     left.checked_floor_div(right)
                         .expect("non-zero matching integer floor division is total"),
                 )),
-                (Value::Float(_), Value::Float(0.0)) => Err(match span {
-                    Some(span) => Diagnostic::at(span, "division by zero"),
-                    None => Diagnostic::new("division by zero"),
-                }),
                 (Value::Float(left), Value::Float(right)) => {
                     Ok(Value::Float(float_floor_divmod(left, right).0))
                 }
@@ -12057,10 +12049,6 @@ impl MirRuntime {
                     left.checked_floor_rem(right)
                         .expect("non-zero integer remainder is total"),
                 )),
-                (Value::Float(_left), Value::Float(0.0)) => Err(match span {
-                    Some(span) => Diagnostic::at(span, "division by zero"),
-                    None => Diagnostic::new("division by zero"),
-                }),
                 (Value::Float(left), Value::Float(right)) => {
                     Ok(Value::Float(float_floor_divmod(left, right).1))
                 }
