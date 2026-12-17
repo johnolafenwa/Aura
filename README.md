@@ -109,6 +109,9 @@ explains the project direction.
 
 ## Documentation
 
+- [Diagnostics](docs/manual/diagnostics.md) explains how to read all errors
+  and warnings with `aura check --format json app.au` and apply suggested
+  edits with `aura check --fix app.au`.
 - [The Aura Programming Language](docs/book/index.md): the book. It teaches
   Aura from installation to a concurrent job runner, one program at a time.
 - [Contracts](docs/manual/contracts.md) and
