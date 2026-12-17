@@ -73,6 +73,8 @@ pub mod class_drop;
 mod generator;
 #[path = "host_builtins.rs"]
 pub mod host_builtins;
+#[path = "http2.rs"]
+pub mod http2;
 #[path = "http_client.rs"]
 pub mod http_client;
 #[path = "image_host.rs"]
