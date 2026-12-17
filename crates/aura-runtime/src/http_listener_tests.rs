@@ -1,0 +1,114 @@
+use super::*;
+
+#[test]
+fn http_listener_streams_repeated_headers_and_http1_chunks() {
+    let listener = HttpListenerValue::bind("127.0.0.1:0").unwrap();
+    let mut socket = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    socket
+        .set_read_timeout(Some(StdDuration::from_secs(5)))
+        .unwrap();
+    socket
+        .write_all(b"GET / HTTP/1.1\r\nX-A: one\r\nX-A: two\r\n\r\n")
+        .unwrap();
+    let exchange = listener
+        .accept(Some(StdDuration::from_secs(5)), None)
+        .unwrap();
+    assert_eq!(exchange.headers().len(), 2);
+    assert_eq!(
+        exchange.write_chunk(b"x").unwrap_err().kind(),
+        io::ErrorKind::NotConnected
+    );
+    exchange
+        .start_response(
+            200,
+            vec![
+                ("Set-Cookie".into(), "a=1".into()),
+                ("Set-Cookie".into(), "a=2".into()),
+            ],
+        )
+        .unwrap();
+    exchange.write_chunk(b"one").unwrap();
+    exchange.write_chunk(b"").unwrap();
+    exchange.write_chunk(b"two").unwrap();
+    exchange.finish_response().unwrap();
+    assert!(exchange.finish_response().is_err());
+    let mut text = String::new();
+    socket.read_to_string(&mut text).unwrap();
+    assert!(text.contains("Set-Cookie: a=1\r\nSet-Cookie: a=2\r\n"));
+    assert!(text.contains("Transfer-Encoding: chunked\r\n"));
+    assert!(text.ends_with("\r\n\r\n3\r\none\r\n3\r\ntwo\r\n0\r\n\r\n"));
+}
+
+#[test]
+fn http_listener_h2c_multiplexes_and_limits_streams() {
+    let listener = HttpListenerValue::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let accept = || {
+            listener
+                .accept(Some(StdDuration::from_secs(10)), None)
+                .unwrap()
+        };
+        let first = accept();
+        assert_eq!(first.path(), "/one?q=1");
+        assert_eq!(
+            first.headers(),
+            [("x-a".into(), "a".into()), ("x-a".into(), "b".into())]
+        );
+        first.start_response(200, vec![]).unwrap();
+        first.write_chunk(b"first").unwrap();
+        let second = accept();
+        assert_eq!(second.body_bytes(), vec![5; 300_000]);
+        second
+            .respond_bytes(201, &vec![9; 400_000], vec![])
+            .unwrap();
+        first.write_chunk(b"second").unwrap();
+        first.finish_response().unwrap();
+    });
+    http2::runtime().block_on(async move {
+        tokio::time::timeout(StdDuration::from_secs(15), async move {
+            let socket = tokio::net::TcpStream::connect(address).await.unwrap();
+            let (mut client, connection) = h2::client::handshake(socket).await.unwrap();
+            tokio::spawn(connection);
+            let request = http::Request::builder()
+                .uri("http://localhost/rejected")
+                .header("content-length", "16777217")
+                .body(())
+                .unwrap();
+            let (response, _sender) = client.send_request(request, false).unwrap();
+            assert_eq!(response.await.unwrap().status(), 413);
+            let request = http::Request::builder()
+                .uri("http://localhost/one?q=1")
+                .header("x-a", "a")
+                .header("x-a", "b")
+                .body(())
+                .unwrap();
+            let (response, _) = client.send_request(request, true).unwrap();
+            let mut body = response.await.unwrap().into_body();
+            assert_eq!(body.data().await.unwrap().unwrap(), "first");
+            let request = http::Request::builder()
+                .method("POST")
+                .uri("http://localhost/two")
+                .body(())
+                .unwrap();
+            let (response, mut tx) = client.send_request(request, false).unwrap();
+            http2::send_data(&mut tx, vec![5; 300_000].into(), true)
+                .await
+                .unwrap();
+            let response = response.await.unwrap();
+            assert_eq!(response.status(), 201);
+            let mut second = response.into_body();
+            let mut total = 0;
+            while let Some(data) = second.data().await {
+                let chunk = data.unwrap();
+                total += chunk.len();
+                second.flow_control().release_capacity(chunk.len()).unwrap();
+            }
+            assert_eq!(total, 400_000);
+            assert_eq!(body.data().await.unwrap().unwrap(), "second");
+        })
+        .await
+        .unwrap()
+    });
+    server.join().unwrap();
+}
