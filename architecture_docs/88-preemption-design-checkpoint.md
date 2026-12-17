@@ -1,7 +1,9 @@
 # Task Preemption
 
 Use elapsed monotonic time at existing automatic yield points on both backends.
-Budget 5 ms per dispatch. Preserve earlier voluntary and local fairness yields.
+Charge each task 5 ms of running time across yields, excluding time on the
+ready list. Reset the budget on expiry or a scheduler wait. A voluntary
+yield and an early automatic yield still give local peers a turn.
 An expired task goes behind ready work even when only remote queues have work.
 No timer interrupts Rust, generated frames or a lock operation. Keep the
 single-task native elision. Measure release binaries on identical inputs with
@@ -14,7 +16,24 @@ its carrier thread. A scheduler worker owns a logical run queue and may
 dispatch through another carrier. Never send a live corosensei stack,
 Rust thread-local reference or native frame map across threads. A task
 has one active dispatch and keeps its holder identity across scheduling.
-Test remote dispatch and progress separately from elapsed time.
+On expiry the carrier polls its reactor, admits queued local work or
+steals an unstarted child, then returns the task to its ready list.
+It publishes the task id in the same order as the local list. A thief
+moves the oldest offered id to the list of grants under one lock.
+The oldest grant can advance its task past other ready tasks. After
+an advance, the carrier takes one task in first-in, first-out order.
+This bounds the number of advances ahead of any local peer. If no thief
+takes the offer, the carrier reclaims it when the task reaches the front.
+Neither side waits for the other to run again. Children of the resumed
+task go to the dispatch owner's inbox. A new slice expiry offers the
+dispatch again.
+
+Keep scheduling ownership separate from physical execution. Tasks
+already sharing one carrier cannot run their stack frames in parallel.
+Test migration by stealing a suspended dispatch from another thread,
+checking lock ownership on resume and running the next child on the
+thief. Age the budget in tests so progress checks depend on turns
+instead of precise sleep durations.
 
 ## Blocking Operations
 
