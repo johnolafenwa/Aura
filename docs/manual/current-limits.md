@@ -286,8 +286,16 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - The `http` client supports HTTP/1.1 over `http://` and validated `https://`, with streamed bodies, redirects, kept connections, gzip and deflate decoding, and a custom CA file. HTTP/2, proxies, cookies, and streamed request bodies are not implemented.
 - The high-level dictionary header model cannot preserve repeated equal field names losslessly. When the wire message repeats a header name, conversion may expose duplicate equal dictionary keys. Repeated headers are not a lossless 0.18 contract.
 -->
+- Direct HTTPS requests negotiate HTTP/2 or HTTP/1.1. Cleartext HTTP/2 needs
+  [prior knowledge](/manual/http). Proxy connections use HTTP/1.1.
+- The [HTTP listener](/manual/network#http-server) accepts cleartext HTTP/2.
+  Use `header_items()` for repeated fields. The dictionary view loses duplicates.
+- HTTP/2 allows 32 streams per connection, 64 KiB header lists and 16 KiB
+  frames. The listener accepts request bodies up to 16 MiB.
+<!--
 - The `http` client speaks HTTP/1.1. See the [HTTP client limits](/manual/http#limits).
 - The HTTP server exposes headers as a dictionary, which has no lossless representation for repeated fields. The client exposes all response values in wire order through `get_all`.
+-->
 - `WebSocketListener` has no explicit `close()` method. WebSocket cancellation and error propagation are not fully aligned with TCP and UDP.
 
 ### Time

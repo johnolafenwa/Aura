@@ -7,6 +7,13 @@ in this file.
 
 ## Unreleased
 
+- The [HTTP client](docs/manual/http.md) negotiates HTTP/2 over TLS and
+  multiplexes requests. Use `protocol="http1"` to force HTTP/1.1 or
+  `protocol="h2c"` for cleartext HTTP/2.
+- [HTTP listeners](docs/manual/network.md#http-server) accept cleartext
+  HTTP/2 and stream responses on either protocol. See the
+  [event stream example](examples/io/http2_events.au).
+
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using
