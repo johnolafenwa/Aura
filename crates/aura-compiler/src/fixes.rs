@@ -240,6 +240,9 @@ mod tests {
     fn fixes_round_trip() {
         for (source, expected) in [
             ("def main():\n    print(math.pi)\n", "import math\n"),
+            ("def main():\n    items = [1]\n    items.append(2)\n", "mut items = [1]"),
+            ("def empty():\n    pass\n\ndef main():\n    empty(42)\n", "    empty()"),
+            ("def label():\n    return \"hello\"\n\ndef main():\n    print(label())\n", "label() -> str:"),
             ("def main():\n    print(math.sqrt(4.0))\n", "import math\n"),
             ("def main():\n    count = 1\n    print(cout)\n", "print(count)"),
             ("def main():\n    pritn(42)\n", "print(42)"),
