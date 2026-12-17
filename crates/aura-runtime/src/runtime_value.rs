@@ -22629,3 +22629,7 @@ fn normalize_negative_seek(error: io::Error) -> io::Error {
     }
     error
 }
+
+#[cfg(test)]
+#[path = "http_listener_tests.rs"]
+mod http_listener_tests;

@@ -12717,6 +12717,38 @@ fn checker_member_call_helpers_cover_successful_string_vec_map_and_runtime_surfa
         (
             expr(ExprKind::Member {
                 object: Box::new(expr(ExprKind::Name("http_exchange".to_string()))),
+                field: "header_items".to_string(),
+            }),
+            Vec::new(),
+            Type::Named("list".into(), vec![Type::Tuple(vec![string_ty.clone(), string_ty.clone()])]),
+        ),
+        (
+            expr(ExprKind::Member {
+                object: Box::new(expr(ExprKind::Name("http_exchange".to_string()))),
+                field: "start_response".to_string(),
+            }),
+            vec![arg(expr(ExprKind::Int(200))), arg(expr(ExprKind::List(Vec::new())))],
+            result_ty(Type::Unit),
+        ),
+        (
+            expr(ExprKind::Member {
+                object: Box::new(expr(ExprKind::Name("http_exchange".to_string()))),
+                field: "write_chunk".to_string(),
+            }),
+            vec![arg(bytes_expr())],
+            result_ty(Type::Unit),
+        ),
+        (
+            expr(ExprKind::Member {
+                object: Box::new(expr(ExprKind::Name("http_exchange".to_string()))),
+                field: "finish_response".to_string(),
+            }),
+            Vec::new(),
+            result_ty(Type::Unit),
+        ),
+        (
+            expr(ExprKind::Member {
+                object: Box::new(expr(ExprKind::Name("http_exchange".to_string()))),
                 field: "respond_text".to_string(),
             }),
             vec![
