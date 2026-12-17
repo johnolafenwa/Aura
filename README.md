@@ -122,6 +122,8 @@ explains the project direction.
   with the rest of the [Manual](docs/manual/index.md).
 - [CLI and Tooling](docs/manual/cli-and-tooling.md): every `aura` command,
   backend, and output format.
+- [WebAssembly](docs/manual/webassembly.md) shows how to run a command
+  with Wasmtime and call an Aura library from JavaScript.
 - [Concurrency](docs/manual/concurrency.md): tasks, queues, the scheduler, and
   its environment settings.
 - [Tensors](docs/manual/tensors.md): `Tensor[T]` on the CPU, Metal, and CUDA,
