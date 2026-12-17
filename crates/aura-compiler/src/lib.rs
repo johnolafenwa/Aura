@@ -13,6 +13,8 @@ pub use aura_core::host_path;
 pub use aura_runtime::c_layout;
 pub use aura_runtime::ffi;
 pub mod format;
+mod fixes;
+pub use fixes::{apply_fixes, suggest_fixes};
 pub use aura_core::integer;
 pub(crate) use aura_runtime::json_codec;
 mod freestanding_mode;
