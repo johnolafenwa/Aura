@@ -18,7 +18,7 @@ pub(crate) fn lex_recovering(source: &str, limit: usize) -> (Vec<Token>, Vec<Dia
         let placeholder = format!("{}pass", &line[..indent]);
         // Keep an otherwise empty suite open. A bad dedent must be dropped
         // entirely, since keeping its indentation repeats the same failure.
-        let bad_indent = error.span == Some(Span::new(start + 1, 1));
+        let bad_indent = indent > 0 && error.span == Some(Span::new(start + 1, 1));
         lines[start] = if indent == 0 || empty || bad_indent {
             ""
         } else {
@@ -28,7 +28,7 @@ pub(crate) fn lex_recovering(source: &str, limit: usize) -> (Vec<Token>, Vec<Dia
         diagnostics.push(error);
         if diagnostics.len() >= limit {
             lines.truncate(start + 1);
-        } else if !empty {
+        } else if !empty && !bad_indent {
             for child in &mut lines[start + 1..] {
                 if child.trim().is_empty() || child.trim_start().starts_with('#') {
                     continue;
