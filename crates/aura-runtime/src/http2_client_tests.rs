@@ -197,6 +197,14 @@ fn alpn_with_custom_ca_redirects_decodes_and_enforces_body_limit() {
     )
     .unwrap();
     assert_eq!(text(&mut response), "http1");
+    // A forced HTTP/1.1 connection must not take precedence over
+    // the multiplexed session for a subsequent automatic request.
+    let (_, mut automatic) = parse_request_url(&url).unwrap();
+    automatic.ca_pem_path.clone_from(&settings.ca_pem_path);
+    assert!(!lock_mutex(&POOL)
+        .iter()
+        .any(|idle| idle.connection.key == automatic));
+    pool_discard(address.port());
     server.join().unwrap();
     std::fs::remove_file(path).unwrap();
 }

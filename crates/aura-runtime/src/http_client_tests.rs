@@ -1103,6 +1103,7 @@ fn idle_connections_can_be_counted_and_closed() {
     let mut response = get(&base).expect("a response");
     text(&mut response);
     let pooled = PoolKey {
+        force_http1: false,
         tls: false,
         host: "127.0.0.1".to_string(),
         port,
@@ -1617,6 +1618,7 @@ fn a_finished_https_connection_is_kept_and_used_for_the_next_request() {
         assert_eq!(text(&mut response), expected);
     }
     let pooled = PoolKey {
+        force_http1: false,
         tls: true,
         host: "127.0.0.1".to_string(),
         port,

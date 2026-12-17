@@ -65,6 +65,7 @@ const MAX_EVENT_DATA_BYTES: usize = MAX_LINE_BYTES;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PoolKey {
     tls: bool,
+    force_http1: bool,
     host: String,
     port: u16,
     ca_pem_path: String,
@@ -1298,6 +1299,7 @@ fn parse_request_url(text: &str) -> io::Result<(Url, PoolKey)> {
         }
     };
     let key = PoolKey {
+        force_http1: false,
         tls: url.scheme() == "https",
         host,
         port: url.port_or_known_default().unwrap_or(80),
@@ -1530,6 +1532,7 @@ fn send_request(
         key.proxy = Proxy::select(extras.proxy, extras.trust_env, &key, |name| {
             std::env::var(name).ok()
         })?;
+        key.force_http1 = key.tls && key.proxy.is_none() && extras.protocol == Protocol::Http1;
         let mut request_headers = headers.clone();
         let forwards_via_proxy = key.proxy.is_some() && !key.tls;
         if !forwards_via_proxy && key.proxy.is_some() {
@@ -1867,6 +1870,7 @@ impl HttpSnapshot {
         let mut connection = Connection {
             transport: Transport::Plain(stream.try_clone()?),
             key: PoolKey {
+                force_http1: false,
                 tls: false,
                 host: String::new(),
                 port: 0,

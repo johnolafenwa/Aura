@@ -199,8 +199,9 @@ A streamed upload can follow a redirect that changes it to a bodyless
 
 `text` and `bytes` read the rest of the body. They fail with
 `io.Error.InvalidData` when the body is larger than 64 MiB. `text_up_to`
-and `bytes_up_to` take another limit, up to 256 MiB. A response that
-declares a longer body fails before any of it is read.
+and `bytes_up_to` take another limit, up to 256 MiB. An uncompressed HTTP/1.1 response
+that declares a longer body fails before any of it is read. HTTP/2
+checks the limit as DATA frames arrive.
 
 `read_chunk` returns the bytes that have arrived, at most `max_bytes`, and
 waits only when none have. `read_line` accepts `\n` and `\r\n` line
