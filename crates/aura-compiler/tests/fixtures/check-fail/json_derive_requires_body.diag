@@ -1,6 +1,6 @@
-error[AU2046]: only `json.Codec` and `tensor.Module` can be derived; `impl Display for ...` needs a body
- --> crates/aura-compiler/tests/fixtures/check-fail/json_derive_requires_body.au:5:1
+error[AU2046]: only `Eq`, `Hash`, `Ord`, `Display`, `json.Codec`, and `tensor.Module` can be derived; `impl Named for ...` needs a body
+ --> crates/aura-compiler/tests/fixtures/check-fail/json_derive_requires_body.au:9:1
   |
-5 | impl Display for Point
+9 | impl Named for Point
   | ^
   = help: write the trait's methods in an indented block after `:`
