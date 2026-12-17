@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::analysis::{AnalysisOccurrence, AnalysisRange};
-use crate::ast::{ImportKind, Item, Module, Stmt};
+use crate::ast::{ImportKind, Item, Stmt};
 use crate::diag::{Diagnostic, DiagnosticSeverity, Span};
 use crate::lexer::TokenKind;
 use crate::{ModuleLoader, Program};
@@ -64,7 +64,7 @@ pub(crate) fn checked_warnings(
     let lines = source.lines().collect::<Vec<_>>();
     let mut warnings = unused_binding_warnings(&lines, occurrences);
     let module = &program.module;
-    unused_imports(source, module, &mut warnings);
+    unused_imports(source, program, &mut warnings);
     unreachable_statements(&module.top_level_stmts, &mut warnings);
     for item in &module.items {
         let functions = match item {
@@ -98,7 +98,8 @@ pub(crate) fn checked_warnings(
 /// Count identifier tokens outside import declarations. This includes types
 /// and contract terms absent from the editor's occurrence list. A possible
 /// use in an interpolated string is enough to keep an import.
-fn unused_imports(source: &str, module: &Module, warnings: &mut Vec<Diagnostic>) {
+fn unused_imports(source: &str, program: &Program, warnings: &mut Vec<Diagnostic>) {
+    let module = &program.module;
     if module.imports.is_empty() {
         return;
     }
@@ -121,7 +122,13 @@ fn unused_imports(source: &str, module: &Module, warnings: &mut Vec<Diagnostic>)
         }
     }
     let mut check = |name: &str, span: Span| {
-        if !name.starts_with('_') && !used.contains(name) {
+        // A method can use its trait without spelling the trait's local alias.
+        let method_used = program.traits.get(name).is_some_and(|info| {
+            info.methods
+                .keys()
+                .any(|method| used.contains(method.as_str()))
+        });
+        if !name.starts_with('_') && !used.contains(name) && !method_used {
             warnings.push(
                 Diagnostic::coded_at("AU2200", span, format!("unused import `{name}`"))
                     .with_severity(DiagnosticSeverity::Warning)
@@ -132,7 +139,11 @@ fn unused_imports(source: &str, module: &Module, warnings: &mut Vec<Diagnostic>)
     for import in &module.imports {
         match &import.kind {
             ImportKind::Module { path, alias } => {
-                check(alias.as_ref().unwrap_or(&path[0]), import.span);
+                // Raw pointer operations use the memory API through the
+                // pointer receiver without qualifying each call with mem.
+                if path != &["mem"] || !program.type_definitions.uses_raw_pointer.get() {
+                    check(alias.as_ref().unwrap_or(&path[0]), import.span);
+                }
             }
             ImportKind::From { names, .. } => {
                 for name in names {
