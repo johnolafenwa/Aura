@@ -191,3 +191,6 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 242. [ADR-0242: `opaque spec def`, `reveal`, and recursive specs with a measure](0242-opaque-spec-reveal-and-measured-recursion.md) — Accepted; opaque specs are uninterpreted until `reveal`; a `spec def` with a proved `decreases` unfolds by name with no depth limit
 243. [ADR-0243: Quantifier triggers](0243-quantifier-triggers.md) — Accepted; `trigger=` third argument becomes an SMT `:pattern`; a call, index or field read naming every bound variable
 244. [ADR-0244: The proof stability report](0244-proof-stability-report.md) — Accepted; `aura verify --stability` asks each solver-proved check again with seeds 1-3 and half the limit; `AU5165` warning
+278. [ADR-0278 WebAssembly targets](0278-webassembly-targets.md)
+279. [ADR-0279 WebAssembly library exports](0279-webassembly-library-abi.md)
+280. [ADR-0280 WASI command runtime](0280-wasi-command-runtime.md)
