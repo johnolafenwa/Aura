@@ -1,10 +1,10 @@
 def first():
     a =
-    if True:
+    if true:
         b =
         c = ]
     d =
-    if False
+    if false
         pass
     e =
 
