@@ -11396,6 +11396,35 @@ impl MirRuntime {
                 bind_builtin_args(&[], evaluate_named_args(args, env)?)?;
                 Ok(bytes_vec_value(exchange.body_bytes()))
             }
+            "header_items" => {
+                bind_builtin_args(&[], evaluate_named_args(args, env)?)?;
+                Ok(exchange.header_items_value())
+            }
+            "start_response" => {
+                let bound =
+                    bind_builtin_args(&["status", "headers"], evaluate_named_args(args, env)?)?;
+                let status = expect_i32_value(&bound[0].value, "start_response(...)")?;
+                let headers = &bound[1].value;
+                match exchange.start_response_value(status, headers) {
+                    Ok(()) => Ok(result_ok(Value::Unit)),
+                    Err(error) => Ok(result_err(io_error(error))),
+                }
+            }
+            "write_chunk" => {
+                let bound = bind_builtin_args(&["bytes"], evaluate_named_args(args, env)?)?;
+                let bytes = expect_bytes_value(&bound[0].value, "write_chunk(...)")?;
+                match exchange.write_chunk(&bytes) {
+                    Ok(()) => Ok(result_ok(Value::Unit)),
+                    Err(error) => Ok(result_err(io_error(error))),
+                }
+            }
+            "finish_response" => {
+                bind_builtin_args(&[], evaluate_named_args(args, env)?)?;
+                match exchange.finish_response() {
+                    Ok(()) => Ok(result_ok(Value::Unit)),
+                    Err(error) => Ok(result_err(io_error(error))),
+                }
+            }
             "respond_text" => {
                 let bound = bind_builtin_args(
                     &["status", "text", "headers"],

@@ -343,7 +343,8 @@ pub(super) fn builtin_member_argument_type(
             0,
         ) => Type::Named("set".to_string(), class_args.to_vec()),
         (
-            BuiltinMember::FileWriteBytes
+            BuiltinMember::HttpExchangeWriteChunk
+            | BuiltinMember::FileWriteBytes
             | BuiltinMember::TcpStreamWriteBytes
             | BuiltinMember::WebSocketSendBytes
             | BuiltinMember::ProcessPipeWriteBytes,
@@ -351,6 +352,9 @@ pub(super) fn builtin_member_argument_type(
         )
         | (BuiltinMember::UdpSocketSendBytes | BuiltinMember::HttpExchangeRespondBytes, 1) => {
             bytes()
+        }
+        (BuiltinMember::HttpExchangeStartResponse, 1) => {
+            list(Type::Tuple(vec![Type::named("str"), Type::named("str")]))
         }
         (BuiltinMember::HttpExchangeRespondText | BuiltinMember::HttpExchangeRespondBytes, 2)
         | (BuiltinMember::ProcessSupervisorStart, 3) => headers(),

@@ -6738,10 +6738,36 @@ fn direct_backend_resource_member_success_paths_cover_remaining_network_surfaces
             Vec::new(),
             vec_uint8(),
         ),
-        (named("net.HttpExchange"), "header_items", Vec::new(), Type::Named("list".into(), vec![Type::Tuple(vec![Type::named("str"), Type::named("str")])])),
-        (named("net.HttpExchange"), "start_response", vec![arg(Some("status"), Operand::Int(200)), string_arg("headers", "headers")], result(Type::Unit)),
-        (named("net.HttpExchange"), "write_chunk", vec![string_arg("bytes", "payload")], result(Type::Unit)),
-        (named("net.HttpExchange"), "finish_response", Vec::new(), result(Type::Unit)),
+        (
+            named("net.HttpExchange"),
+            "header_items",
+            Vec::new(),
+            Type::Named(
+                "list".into(),
+                vec![Type::Tuple(vec![Type::named("str"), Type::named("str")])],
+            ),
+        ),
+        (
+            named("net.HttpExchange"),
+            "start_response",
+            vec![
+                arg(Some("status"), Operand::Int(200)),
+                string_arg("headers", "headers"),
+            ],
+            result(Type::Unit),
+        ),
+        (
+            named("net.HttpExchange"),
+            "write_chunk",
+            vec![string_arg("bytes", "payload")],
+            result(Type::Unit),
+        ),
+        (
+            named("net.HttpExchange"),
+            "finish_response",
+            Vec::new(),
+            result(Type::Unit),
+        ),
         (
             named("net.HttpExchange"),
             "respond_bytes",

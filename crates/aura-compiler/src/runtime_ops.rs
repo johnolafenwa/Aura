@@ -233,6 +233,10 @@ resource_ops! {
     HttpExchangeBodyText => ("net.HttpExchange", HttpExchangeBodyText),
     HttpExchangeBodyBytes => ("net.HttpExchange", HttpExchangeBodyBytes),
     HttpExchangeRespondText => ("net.HttpExchange", HttpExchangeRespondText),
+    HttpExchangeHeaderItems => ("net.HttpExchange", HttpExchangeHeaderItems),
+    HttpExchangeStartResponse => ("net.HttpExchange", HttpExchangeStartResponse),
+    HttpExchangeWriteChunk => ("net.HttpExchange", HttpExchangeWriteChunk),
+    HttpExchangeFinishResponse => ("net.HttpExchange", HttpExchangeFinishResponse),
     HttpExchangeRespondBytes => ("net.HttpExchange", HttpExchangeRespondBytes),
     WebSocketListenerAccept => ("net.WebSocketListener", WebsocketListenerAccept),
     WebSocketListenerLocalAddr => ("net.WebSocketListener", WebsocketListenerLocalAddr),
@@ -344,6 +348,9 @@ impl ResourceOp {
             | UdpSocketSendText
             | UdpSocketSendBytes
             | HttpExchangeRespondText
+            | HttpExchangeStartResponse
+            | HttpExchangeWriteChunk
+            | HttpExchangeFinishResponse
             | HttpExchangeRespondBytes
             | WebSocketSendText
             | WebSocketSendBytes
@@ -356,6 +363,9 @@ impl ResourceOp {
             }
             TcpListenerAccept => io(Type::named("net.TcpStream")),
             UdpSocketRecvFrom => io(optional_type(Type::named("net.UdpDatagram"))),
+            HttpExchangeHeaderItems => {
+                Type::Named("list".to_string(), vec![Type::Tuple(vec![str(), str()])])
+            }
             UdpDatagramAddress
             | HttpExchangeMethod
             | HttpExchangePath

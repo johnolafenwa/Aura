@@ -6576,12 +6576,17 @@ struct UdpSocketState {
     socket: Mutex<Option<StdUdpSocket>>,
 }
 
+#[path = "http_listener.rs"]
+mod http_listener;
+
 struct HttpListenerState {
+    http2: Box<dyn http_listener::Incoming>,
     listener: Mutex<Option<StdTcpListener>>,
 }
 
 struct HttpExchangeState {
-    stream: Mutex<Option<TcpStreamValue>>,
+    response: Mutex<Option<http_listener::Response>>,
+    _budget: Option<Box<dyn Send + Sync>>,
     method: String,
     path: String,
     headers: Vec<(String, String)>,
@@ -18473,6 +18478,7 @@ impl HttpListenerValue {
         listener.set_nonblocking(true)?;
         Ok(Self {
             inner: Arc::new(HttpListenerState {
+                http2: http_listener::incoming(),
                 listener: Mutex::new(Some(listener)),
             }),
         })
@@ -18492,6 +18498,9 @@ impl HttpListenerValue {
                     let Some(listener) = listener.as_mut() else {
                         return Err(closed_resource_error());
                     };
+                    if let Some(request) = self.inner.http2.next() {
+                        return Ok(request);
+                    }
                     match listener.accept() {
                         Ok((stream, _)) => break TcpStreamValue::from_std(stream)?,
                         Err(error) if is_would_block_or_timed_out(&error) => {
@@ -18501,7 +18510,9 @@ impl HttpListenerValue {
                         Err(error) => return Err(error),
                     }
                 };
-                wait_for_fd_event(waiter.as_raw_fd(), host_io::POLLIN, deadline, cancellation)?;
+                self.inner
+                    .http2
+                    .wait(waiter.as_raw_fd(), deadline, cancellation)?;
             };
             // One client has a bounded time to send its request, so a slow
             // client delays the next one by at most that long. What goes
@@ -18514,7 +18525,19 @@ impl HttpListenerValue {
             };
             drop(raw_stream_guard);
             let request =
-                read_http_request_from_stream(&mut raw_stream, client_deadline, cancellation);
+                match http_listener::prior_knowledge(&raw_stream, client_deadline, cancellation) {
+                    Ok(true) => {
+                        self.inner.http2.start(raw_stream);
+                        check_deadline_and_cancellation(deadline, cancellation)?;
+                        continue;
+                    }
+                    Ok(false) => read_http_request_from_stream(
+                        &mut raw_stream,
+                        client_deadline,
+                        cancellation,
+                    ),
+                    Err(error) => Err(error),
+                };
             *lock_mutex(&stream.inner.stream) = Some(raw_stream);
             let (method, path, headers, body) = match request {
                 Ok(request) => request,
@@ -18550,7 +18573,8 @@ impl HttpListenerValue {
             };
             return Ok(HttpExchangeValue {
                 inner: Arc::new(HttpExchangeState {
-                    stream: Mutex::new(Some(stream)),
+                    response: Mutex::new(Some(http_listener::Response::Ready(stream))),
+                    _budget: None,
                     method,
                     path,
                     headers,
@@ -18571,6 +18595,7 @@ impl HttpListenerValue {
     pub fn close(&self) {
         let mut listener = lock_mutex(&self.inner.listener);
         *listener = None;
+        self.inner.http2.close();
     }
 }
 
@@ -18610,29 +18635,7 @@ impl HttpExchangeValue {
         body: &[u8],
         headers: Vec<(String, String)>,
     ) -> io::Result<()> {
-        let mut exchange_stream = lock_mutex(&self.inner.stream);
-        let Some(stream) = exchange_stream.take() else {
-            return Err(closed_resource_error());
-        };
-        drop(exchange_stream);
-        let mut raw_stream_guard = lock_mutex(&stream.inner.stream);
-        let Some(mut raw_stream) = raw_stream_guard.take() else {
-            return Err(closed_resource_error());
-        };
-        drop(raw_stream_guard);
-        // A client that stops reading cannot hold the writer forever.
-        let deadline = deadline_capped(None, HTTP_SERVER_CLIENT_TIMEOUT);
-        let cancellation = current_lightweight_task_cancellation();
-        let result = write_http_response_to_stream(
-            &mut raw_stream,
-            status,
-            headers,
-            body,
-            deadline,
-            cancellation.as_ref(),
-        );
-        stream.close();
-        result
+        self.begin_response(status, headers, Some(body))
     }
 }
 
