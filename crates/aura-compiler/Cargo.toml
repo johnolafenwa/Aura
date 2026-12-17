@@ -14,7 +14,7 @@ aura-proof = { path = "../aura-proof" }
 aura-runtime = { path = "../aura-runtime" }
 # The native code generator. It links static LLVM 22 libraries; see
 # CONTRIBUTING.md.
-inkwell = { version = "0.11.0", default-features = false, features = ["llvm22-1", "target-x86", "target-aarch64", "target-riscv"] }
+inkwell = { version = "0.11.0", default-features = false, features = ["llvm22-1", "target-x86", "target-aarch64", "target-riscv", "target-webassembly"] }
 libc = "0.2"
 # Reads a freestanding object back to check the symbols it needs, and
 # reads objects in tests.

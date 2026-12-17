@@ -1530,3 +1530,62 @@ export "C" def check(low: uint64, divisor: int64) -> uint16:
         );
     }
 }
+
+#[test]
+fn webassembly_objects_support_commands_and_text_exports() {
+    for (source, target) in [
+        (
+            "def main() -> None:\n    print(\"hi\")\n",
+            FreestandingTarget::Wasi,
+        ),
+        (
+            "export \"C\" def echo(value: str) -> str:\n    return value + \"\"\n",
+            FreestandingTarget::Wasm,
+        ),
+    ] {
+        let module = crate::lower_source_to_mir(source).unwrap();
+        let bytes = crate::emit_freestanding_object(&module, "program.au", source, target).unwrap();
+        assert!(bytes.starts_with(b"\0asm"));
+    }
+}
+
+#[test]
+fn wasm_entry_modes_and_reserved_names() {
+    use FreestandingTarget::{Wasi, Wasm};
+    let command = "def main() -> None:\n    print(1)\n";
+    let library = "export \"C\" def twice(n: int32) -> int32:\n    return n + n\n";
+    for (target, source) in [
+        (Wasm, command),
+        (Wasi, library),
+        (Wasm, "export \"C\" def memory() -> int32:\n    return 1\n"),
+        (Wasi, "print(1)\n"),
+    ] {
+        assert_eq!(build(source, target).unwrap_err()[0].code, "AU3101");
+    }
+    let mutable = "export \"C\" def change(n: mut int64) -> None:\n    n = 1\n";
+    assert!(build(mutable, Wasm).is_err());
+    object(library, Wasm);
+    assert_eq!(FreestandingTarget::wasm("native"), None);
+}
+
+#[test]
+fn wasi_lowers_host_calls_and_scalar_prints() {
+    let source = r#"import fs
+import sys
+
+def main() -> int32:
+    print(fs.exists("file"))
+    value = sys.env("KEY")
+    if value is not None:
+        print(value)
+    print(sys.unix_time_ms())
+    print(sys.monotonic_time_ms())
+    x: uint64 = 12
+    print(x)
+    y: float32 = 2.5
+    print(y)
+    print(2.5)
+    return 0
+"#;
+    object(source, FreestandingTarget::Wasi);
+}

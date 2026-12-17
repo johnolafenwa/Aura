@@ -57,7 +57,7 @@ const BOX_FREE: &str = "aura::values::value_box_free";
 const TEXT_SOURCE: &str = include_str!("../std/freestanding_text.au");
 
 /// The class that stands for `str`: the address of a text block.
-const TEXT_CLASS: &str = "aura::values::str";
+pub(super) const TEXT_CLASS: &str = "aura::values::str";
 const TEXT_FIELD: &str = "address";
 
 /// The address of a literal's bytes in the program's data. The emitter
