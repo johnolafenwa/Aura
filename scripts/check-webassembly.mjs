@@ -1,7 +1,7 @@
 // Run with the same compiler for host and WebAssembly builds.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -34,14 +34,17 @@ function compare(source, name, expected) {
 }
 
 function checkWasiHost() {
-  const source = join('crates', 'aura', 'tests', 'fixtures', 'wasm_host.au')
-  const wasm = build(source, 'host.wasm', '--target', 'wasm32-wasip1')
+  // With no -o, the command should be written beside the source.
+  const source = join(work, 'host.au')
+  copyFileSync(join('crates', 'aura', 'tests', 'fixtures', 'wasm_host.au'), source)
+  run(aura, 'build', '--target', 'wasm32-wasip1', source)
+  const wasm = join(work, 'host.wasm')
   const directory = mkdtempSync(join(work, 'files-'))
   writeFileSync(join(directory, 'marker'), '')
   assert.equal(run('wasmtime', 'run', wasm), 'false\nunset\ntrue\ntrue\n')
   const granted = run('wasmtime', 'run', '--dir', directory + '::.',
     '--env', 'AURA_WASI_TEST=visible', wasm)
-  assert.equal(granted, 'true\nvisible\ntrue\ntrue\n')
+  assert.equal(granted, 'true\nvisible\n42\ntrue\ntrue\n')
 }
 
 function expectDiagnostic(source, code, ...flags) {
@@ -95,6 +98,7 @@ try {
     'alias_scalar_annotation',
     'default_integer_above_int32_succeeds',
     'for_range',
+    'list_len_range',
     'boolean_logic',
     'borrow_str',
     'string_concat',
@@ -105,8 +109,9 @@ try {
   compare(join(examples, 'hello.au'), 'hello', 'Hello, WebAssembly!\n')
   checkWasiHost()
   await checkExports()
-  expectDiagnostic(join(fixtures, 'process_empty_command.au'), 'AU3100',
-    '--target', 'wasm32-wasip1')
+  for (const name of ['process_empty_command', 'closure_task_target']) {
+    expectDiagnostic(join(fixtures, name + '.au'), 'AU3100', '--target', 'wasm32-wasip1')
+  }
   expectDiagnostic(join(examples, 'exports.au'), 'AU3101',
     '--target', 'wasm32-wasip1', '--lib')
   expectDiagnostic(join(examples, 'hello.au'), 'AU3101',

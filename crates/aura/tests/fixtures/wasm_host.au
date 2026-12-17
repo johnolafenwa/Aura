@@ -7,6 +7,8 @@ def main():
     value = sys.env("AURA_WASI_TEST")
     if value is not None:
         print(value)
+        scores = {"visible": 42, "other": 7}
+        print(scores["visible"])
     else:
         print("unset")
     print(sys.unix_time_ms() > 0)
