@@ -22584,3 +22584,77 @@ fn floating_point_casts_check_the_exclusive_upper_bound_of_wide_integers() {
             .contains(&format!("does not fit in `{name}`")));
     }
 }
+
+#[test]
+fn process_start_frees_the_only_scheduler_worker() {
+    let result = super::run_lightweight_root_task_with_worker_count(1, || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sibling = spawn_lightweight_task(move || {
+            let _ = tx.send(());
+            Ok(Value::Unit)
+        })?;
+        let progressed = Arc::new(AtomicBool::new(false));
+        let probe = progressed.clone();
+        super::BEFORE_PROCESS_START.set(Some(Box::new(move || {
+            probe.store(
+                rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+                Ordering::SeqCst,
+            );
+        })));
+        let missing = std::env::temp_dir()
+            .join("aura-missing-process")
+            .join("missing");
+        let error = ProcessChildValue::spawn(
+            vec![missing.to_string_lossy().into_owned()],
+            None,
+            vec![],
+            ProcessStdioConfig::Null,
+            ProcessStdioConfig::Null,
+            ProcessStdioConfig::Null,
+            false,
+        )
+        .expect_err("missing program");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        wait_task_ready(&sibling)?;
+        Ok(Value::Bool(progressed.load(Ordering::SeqCst)))
+    });
+    assert_eq!(result, Ok(Value::Bool(true)));
+}
+
+#[test]
+fn supervisor_can_stop_while_a_restart_is_in_flight() {
+    let supervisor = ProcessSupervisorValue::new();
+    let command = std::env::temp_dir()
+        .join("aura-missing-restart")
+        .join("missing");
+    lock_mutex(&supervisor.inner.services).insert(
+        "job".to_string(),
+        super::ProcessSupervisorEntry {
+            spec: super::ProcessSupervisorSpec {
+                command: vec![command.to_string_lossy().into_owned()],
+                cwd: None,
+                env: vec![],
+                stdin: ProcessStdioConfig::Null,
+                stdout: ProcessStdioConfig::Null,
+                stderr: ProcessStdioConfig::Null,
+                restart: ProcessRestartPolicy::Always,
+                backoff: StdDuration::from_millis(100),
+                max_restarts: None,
+                group: false,
+            }
+            .into(),
+            child: None,
+            restart_count: 1,
+            pending_restart_status: Some(std::process::ExitStatus::default()),
+            next_restart_at: Some(std::time::Instant::now()),
+        },
+    );
+    let other = supervisor.clone();
+    super::BEFORE_PROCESS_START.set(Some(Box::new(move || {
+        if try_lock_mutex(&other.inner.services).is_some() {
+            other.stop().unwrap();
+        }
+    })));
+    assert_eq!(supervisor.try_collect_event().unwrap(), None);
+    assert!(supervisor.is_empty());
+}
