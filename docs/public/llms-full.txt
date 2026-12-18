@@ -5784,7 +5784,10 @@ describes adapters, task selection and the report.
   on Windows, and the installed Aura runtime layout described above.
 - `ast`, `ast-json`, and `mir` are inspection formats, not stable
   serialization APIs.
-- The formatter has one fixed style and no configuration.
+- The formatter has one canonical layout. An optional `[fmt]` table in
+  `Aura.toml` sets the line width, indent, quotes, trailing commas, and import
+  sorting (see [Package Settings](#package-settings)). A statement without
+  brackets cannot break, so it can exceed the line width.
 - `aura test` discovers tests by the `test_` name prefix, not by annotation.
 - A timed-out test worker cannot be forcibly stopped inside the CLI process.
 
@@ -5801,8 +5804,7 @@ repository-gate tests cover them. `analyze`, `complete`, and diagnostic schema
 version `1` are maintained tooling contracts. Internal AST and MIR layouts are
 deliberately unstable.
 
-Aura 0.18 has no package registry, no publishing and installation workflow, no
-configurable formatter, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
+Aura 0.18 has no package registry, no publishing and installation workflow, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
 native backend.
 
 Design record:
@@ -10332,10 +10334,8 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - The direct backend is the maintained native backend for the implemented language surface.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.
-- `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of `sum`, nested comprehensions, escaping closures, generators, most library calls, the elements of tensors, and `int128` bit operations as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
-<!-- Superseded by package formatting settings.
-- `aura fmt` has one fixed style with an 88-column width and no configuration. A statement without brackets cannot break, so it may stay longer than 88 columns.
--->
+- `aura verify` on one file proves only the functions that file defines and reads just the contracts of the modules it imports. With no path, a directory, or several files it proves every module of the package; see [Verifying a Package](/manual/verification#verifying-a-package).
+- The verifier knows nothing, or only part, about some values: comprehensions with more than one `for`, `sorted` with `key=`, values changed through a `dict` borrow, escaping closures that keep state, `sync` and `Queue` reads, the numbers in tensors, library calls without a [library contract](/manual/library-contracts), and `int128` bit operations. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
 - The formatter reflows bracketed expressions. A statement without brackets can exceed the configured line width.
 - `aura test` discovers each parameterless `def test_*()` function as a separate result. A file with no such function still runs as one file-level test.
 - Optional `setup()` and `teardown()` run for each selected case. Teardown runs even after a setup or body failure.
