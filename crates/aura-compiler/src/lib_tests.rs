@@ -5190,3 +5190,37 @@ fn semantic_diagnostics_rejected_manager_does_not_invent_a_missing_return() {
     assert_eq!(errors.len(), 1, "{errors:#?}");
     assert_eq!(errors[0].code, "AU2017");
 }
+
+#[test]
+fn diagnostic_package_read_failures_and_missing_exports_do_not_hide_other_errors() {
+    let temp = TempDir::new("aura-report-files");
+    let root = temp.path().join("src");
+    let entry = root.join("main.au");
+    fs::create_dir_all(&root).unwrap();
+    let source =
+        "from absent import item as alias\ndef main():\n    print(alias)\n    print((other))\n";
+    assert_eq!(super::fix_source_root(&entry), None);
+    let manifest = temp.path().join("Aura.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = \"reports\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    fs::write(&entry, source).unwrap();
+    assert_eq!(
+        super::fix_source_root(&entry),
+        Some(aura_core::host_path::canonicalize(&root).unwrap())
+    );
+    fs::write(root.join("broken.au"), [0xff]).unwrap();
+    let errors = super::source_diagnostics(&entry, source, 50, false);
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(errors[0]
+        .render_path
+        .as_ref()
+        .unwrap()
+        .ends_with("broken.au"));
+    assert_eq!(errors[1].span.unwrap().line, 1);
+    assert_eq!(errors[2].span.unwrap().line, 4);
+    fs::write(manifest, "[package").unwrap();
+    assert!(super::source_warnings(&entry, source).is_empty());
+}

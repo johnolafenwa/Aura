@@ -304,6 +304,36 @@ mod tests {
     }
 
     #[test]
+    fn require_written_tokens_for_suggested_edits() {
+        use PendingFix::*;
+        for (source, line, col, fix) in [
+            ("print(1)", 1, 1, Name("pritn".into(), Some("print".into()))),
+            ("mem.read(0)", 1, 1, Name("mem".into(), None)),
+            ("math.0", 1, 1, Name("math".into(), None)),
+            ("def f(n: int64):\n    n = 1", 2, 5, Rebind("n".into())),
+            (
+                "def main():\n    return 1",
+                2,
+                5,
+                ReturnType("int64".into()),
+            ),
+            ("f(1,\n  2)", 2, 3, ExtraArgument(Span::new(2, 3))),
+            ("f(1 + 2)", 1, 7, ExtraArgument(Span::new(1, 7))),
+        ] {
+            assert!(
+                suggestion(source, Span::new(line, col), fix).is_none(),
+                "{source}"
+            );
+        }
+        let source = "\"\"\"Module docs.\"\"\"\n\ndef main():\n    print(math.pi)\n";
+        let import = suggestion(source, Span::new(4, 11), Name("math".into(), None)).unwrap();
+        assert_eq!(
+            import,
+            (Span::new(3, 1), Span::new(3, 1), "import math\n".into())
+        );
+    }
+
+    #[test]
     fn only_combine_independent_imports() {
         let start = Span::new(1, 1);
         let insert = |text| Diagnostic::new("test").with_edit(start, start, text);
