@@ -111,15 +111,7 @@ pub(super) fn build(
     output: &Path,
     target: FreestandingTarget,
 ) -> Result<(), Vec<Diagnostic>> {
-    let bytes = aura_compiler::emit_freestanding_object(mir, &input.path, &input.source, target)
-        .map_err(|mut errors| {
-            for error in &mut errors {
-                if error.code == "AU2052" {
-                    error.code = "AU3100".into();
-                }
-            }
-            errors
-        })?;
+    let bytes = aura_compiler::emit_freestanding_object(mir, &input.path, &input.source, target)?;
     let object = temporary_direct_object_path(output, 0);
     let result = fs::write(&object, bytes)
         .map_err(|e| e.to_string())

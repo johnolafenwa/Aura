@@ -101,6 +101,14 @@ pub(super) fn refusal(what: String) -> String {
 /// uncoded one for a fault of the code generator.
 pub(super) fn emitter_diagnostic(error: String) -> Diagnostic {
     match error.strip_prefix(REFUSAL) {
+        Some(what)
+            if crate::freestanding_check_target().is_some_and(FreestandingTarget::is_wasm) =>
+        {
+            Diagnostic::coded(
+                "AU3100",
+                format!("unsupported WebAssembly operation: {what}"),
+            )
+        }
         Some(what) => Diagnostic::coded(
             UNSUPPORTED,
             format!("{what}, which a freestanding build cannot compile"),
@@ -733,7 +741,10 @@ pub(crate) fn prepare(module: &MirModule) -> std::result::Result<MirModule, Vec<
     }
     // Each copy of a generic function reports the same line.
     let mut kept: Vec<Diagnostic> = Vec::new();
-    for problem in problems {
+    for mut problem in problems {
+        if wasm.is_some() && problem.code == UNSUPPORTED {
+            problem.code = "AU3100".into();
+        }
         let repeated =
             |other: &Diagnostic| other.span == problem.span && other.message == problem.message;
         if !kept.iter().any(repeated) {
@@ -904,14 +915,25 @@ fn check_function(
     let name = public_direct_function_name(&function.name);
     let found = std::cell::RefCell::new(Vec::<Diagnostic>::new());
     let report = |span: crate::diag::Span, what: String, help: &str| {
-        let mut diagnostic = Diagnostic::coded_at(
-            UNSUPPORTED,
-            span,
-            format!("`{name}` {what}, which a freestanding build cannot compile"),
-        );
-        if !help.is_empty() {
-            diagnostic = diagnostic.with_help(help);
-        }
+        let mut diagnostic =
+            if let Some(target) = crate::freestanding_check_target().filter(|t| t.is_wasm()) {
+                Diagnostic::coded_at(
+                    "AU3100",
+                    span,
+                    format!("`{name}` {what}, which {} does not support", target.name()),
+                )
+                .with_help("use the WebAssembly subset or build for a native target")
+            } else {
+                let mut diagnostic = Diagnostic::coded_at(
+                    UNSUPPORTED,
+                    span,
+                    format!("`{name}` {what}, which a freestanding build cannot compile"),
+                );
+                if !help.is_empty() {
+                    diagnostic = diagnostic.with_help(help);
+                }
+                diagnostic
+            };
         if let Some(path) = &function.source_path {
             diagnostic.render_path = Some(path.clone());
         }
@@ -1230,6 +1252,11 @@ fn check_call(
             Some((format!("calls the method `{field}`"), ""))
         }
         CallTarget::Value(_) => Some(("calls a function value".to_string(), "")),
+        CallTarget::Extern(call)
+            if crate::freestanding_check_target().is_some_and(FreestandingTarget::is_wasm) =>
+        {
+            Some((format!("calls the foreign function `{}`", call.symbol), ""))
+        }
         CallTarget::Extern(call) => {
             for (param, argument) in call.params.iter().zip(args) {
                 if param.c_string {

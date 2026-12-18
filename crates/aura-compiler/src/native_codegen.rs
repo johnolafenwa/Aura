@@ -105,10 +105,9 @@ pub(crate) fn library_service_symbols(name: &str) -> [String; 4] {
 }
 
 /// The relocatable object of a freestanding program for `target`
-/// (ADR-0094): the functions `module`'s exports reach, with no call into
-/// the Aura runtime. `Err` holds the constructs the program uses that
-/// need the runtime, as `AU2052` diagnostics, or one diagnostic for a
-/// failure of the code generator.
+/// (ADR-0094). WebAssembly profiles also link target runtime hooks
+/// (ADR-0278). Unsupported operations report AU2052 on bare machines
+/// and AU3100 on WebAssembly.
 pub fn emit_freestanding_object(
     module: &MirModule,
     program_path: &str,

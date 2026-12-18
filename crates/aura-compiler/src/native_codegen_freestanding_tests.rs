@@ -1589,3 +1589,18 @@ def main() -> int32:
 "#;
     object(source, FreestandingTarget::Wasi);
 }
+
+#[test]
+fn wasm_reports_unsupported_operations_for_the_selected_target() {
+    let source = r#"extern "C" def native_value() -> int32
+
+export "C" def read_value() -> int32:
+    return native_value()
+"#;
+    let target = FreestandingTarget::Wasm;
+    for source in [source, "export \"C\" def report() -> None:\n    print(1)\n"] {
+        let errors = build(source, target).unwrap_err();
+        assert_eq!(errors[0].code, "AU3100");
+        assert!(errors[0].message.contains(target.name()));
+    }
+}

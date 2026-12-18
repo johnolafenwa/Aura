@@ -996,8 +996,8 @@ impl ModuleLoader {
         current_path: &Path,
     ) -> Result<BTreeMap<String, ImportedBinding>> {
         let mut bindings = BTreeMap::new();
+        let config = current_build_config();
         for import in &module.imports {
-            let config = current_build_config();
             if config.arch == "wasm32" {
                 let path = match &import.kind {
                     ImportKind::From { module_path, .. } => module_path,
