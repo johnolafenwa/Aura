@@ -254,6 +254,7 @@ pub(crate) fn collect(
     if freestanding {
         module.use_freestanding_c_layout();
     }
+    let mut rejected_impls = BTreeSet::new();
     loop {
         let recovery = Rc::new(Recovery {
             limit,
@@ -263,6 +264,7 @@ pub(crate) fn collect(
         let result =
             super::program::check_pipeline(module.clone(), context.clone(), Some(&recovery));
         let mut found = recovery.errors.take();
+        found.retain(|diagnostic| !rejected_impls.contains(&diagnostic.message));
         poisoned = recovery.poisoned.clone();
         if let Some(name) = result
             .as_ref()
@@ -289,7 +291,7 @@ pub(crate) fn collect(
                         .nth(1)
                         .is_some_and(|name| poisoned.contains(name));
                 if errors.len() + 1 >= limit
-                    || !discard_declaration(&mut module, &error, &mut poisoned)
+                    || !discard_declaration(&mut module, &error, &mut poisoned, &mut rejected_impls)
                 {
                     errors.append(&mut found);
                     return Err(error);
@@ -306,12 +308,16 @@ fn discard_declaration(
     module: &mut Module,
     error: &Diagnostic,
     poisoned: &mut BTreeSet<String>,
+    rejected_impls: &mut BTreeSet<String>,
 ) -> bool {
     let Some(span) = error.span else {
         return false;
     };
     let position = |item: &Item| match item {
-        Item::Function(f) => f.span,
+        Item::Function(f) => f
+            .decorators
+            .first()
+            .map_or(f.span, |decorator| decorator.span),
         Item::Class(c) => c.span,
         Item::Enum(e) => e.span,
         Item::Trait(t) => t.span,
@@ -335,7 +341,43 @@ fn discard_declaration(
     else {
         return false;
     };
+    // A derivation error labels the unsupported field or variant. The
+    // enclosing type is still usable. Retry without the requested derive.
+    let index = if error.code == "AU2046"
+        && matches!(module.items[index], Item::Class(_) | Item::Enum(_))
+    {
+        let name = module.items[index].name();
+        module.items.iter().position(|item| {
+            matches!(item, Item::Impl(decl) if decl.derived && decl.for_type.named_parts().is_some_and(|(target, _)| target == name))
+        }).unwrap_or(index)
+    } else {
+        index
+    };
     let item = module.items.remove(index);
+    // Removing a malformed implementation can make a previously valid
+    // use of exactly that trait appear to have no implementation.
+    if let Item::Impl(decl) = &item {
+        let target = match &decl.for_type.kind {
+            crate::ast::TypeRefKind::Tuple(parts) => parts
+                .iter()
+                .map(super::iterator_fast::type_key)
+                .collect::<Option<Vec<_>>>()
+                .map(|names| format!("({})", names.join(", "))),
+            _ => super::iterator_fast::type_key(&decl.for_type),
+        };
+        if let Some(target) = target {
+            rejected_impls.insert(format!(
+                "type `{target}` does not implement trait `{}`",
+                decl.trait_name
+            ));
+            for method in &decl.methods {
+                rejected_impls.insert(format!(
+                    "unsupported method call `{}` on `{target}`",
+                    method.name
+                ));
+            }
+        }
+    }
     if !matches!(item, Item::Impl(_))
         && !module.items.iter().any(|other| other.name() == item.name())
     {
