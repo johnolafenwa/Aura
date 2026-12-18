@@ -158,6 +158,8 @@ See the [Image Module](/manual/image#arrays-and-tensors).
 | `Tensor[E].from_array` | `from_array(values: Array[E], device: Device) -> Tensor[E]` | A tensor holding a copy of the Array's elements. |
 | `Tensor[E].full` | `full(shape: list[int64], value: E, device: Device) -> Tensor[E]` | Every element is `value`. |
 | `Tensor[E].zeros` | `zeros(shape: list[int64], device: Device) -> Tensor[E]` | Every element is zero, or `false`. |
+| `dtype` | `dtype(self) -> str` | The name of `E`, including `"float16"` for a half tensor. |
+| `device` | `device(self) -> Device` | The device that holds this tensor. |
 | `to_array` | `to_array(self) -> Array[E]` | An Array holding a copy of the elements. |
 | `item` | `item(self) -> E` | The element of a tensor that has exactly one. |
 | `scalar` | `scalar(self, value: E) -> Tensor[E]` | A one-element tensor on this tensor's device, to use as an operand. |
@@ -184,6 +186,28 @@ name must match. The shape is a contract: a call with the wrong shapes
 fails with `AU4009`, and `aura verify` proves the shapes at each call. The
 value's type is still `Tensor[float32]`. See
 [Tensor Shape Types](/manual/contracts#tensor-shape-types).
+
+## Metadata Contracts
+
+Use `x.dtype()` to read a tensor's element type as a string, and
+`x.device().name()` to read its device. You can check both alongside
+the shape.
+
+<<< ../../examples/numbers/tensor_metadata.au{aura}
+
+The shared axis `C` makes the shapes agree for multiplication. The
+`requires` clause puts both tensors on the same device. Callers know
+the result's shape, dtype and device.
+
+A [refinement](/manual/contracts#refinement-types) can restrict the
+device too. For example, `x: Tensor[float32] where x.device().name() == "cpu"`
+accepts a CPU tensor. Use `x.device().is_gpu()` for either GPU.
+
+The verifier checks that matrix products and elementwise operations
+combine tensors on one device. If the devices differ, copy one tensor
+with `b.to(a.device())`. For different dtypes, convert one operand
+with a method such as `b.to_float32()`. The device must support the
+target dtype. Device availability is checked when the program runs.
 
 ## Operations
 

@@ -100,8 +100,24 @@ caller runtime-checked.
 | Array `sum`, `min`, `max`, `mean` along an axis | the axis is inside the rank; it has an element, except for `sum` | the shape without that axis |
 
 `permute` and `expand` are followed when their list is a literal of at most
-eight values. The elements of these results, the tensor casts, `argmax`,
+eight values. The elements of these results and the shapes of `argmax`,
 `argmin`, `cat` and `where` are not modeled.
+
+### Tensor Dtype and Device
+
+The verifier reads the dtype from `Tensor[E]` and follows the device with
+the shape. Elementwise operations and `matmul` require both tensors to
+share a device. Comparisons produce `Tensor[bool]`. Casts keep shape and
+device and change the dtype. A transfer with `to(device)` changes only
+the device. A `float64` tensor requires a CPU or CUDA device.
+
+An integer tensor takes an integer scalar that fits its dtype. A mask
+does not accept a numeric scalar or a cast to a numeric dtype. Casts
+that depend on the individual elements, such as conversion from
+`float32` to `int32`, keep their runtime checks.
+
+See [Metadata Contracts](/manual/tensors#metadata-contracts) for a
+function that checks the inputs and gives callers the result's device.
 
 ## Two Kinds of Library Function
 

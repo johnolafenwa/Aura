@@ -1093,6 +1093,11 @@ impl Exec<'_> {
                             .bit_terms
                             .evaluate(method, value, *ty, count.as_deref()));
                     }
+                    if let ([], Some(value)) =
+                        (args.as_slice(), super::tensor::read(&receiver, field))
+                    {
+                        return Ok(value);
+                    }
                     let parts = array_parts(&receiver).or_else(|| tensor_parts(&receiver));
                     if let Some((len, rank, dims)) = parts {
                         return match field.as_str() {

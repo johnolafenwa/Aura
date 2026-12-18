@@ -437,6 +437,8 @@ from tensor import Device, Tensor
 def mm(a: Tensor[float32], b: Tensor[float32]) -> Tensor[float32]:
     requires len(a.shape()) == 2 and len(b.shape()) == 2
     requires a.shape()[1] == b.shape()[0]
+    requires a.device().name() == b.device().name()
+    ensures result.device().name() == a.device().name()
     ensures len(result.shape()) == 2
     ensures result.shape()[0] == a.shape()[0]
     ensures result.shape()[1] == b.shape()[1]
@@ -450,6 +452,7 @@ fn a_matrix_product_proves_from_its_shapes() {
 def chain(a: Tensor[float32], b: Tensor[float32], c: Tensor[float32]) -> int64:
     requires len(a.shape()) == 2 and len(b.shape()) == 2 and len(c.shape()) == 2
     requires a.shape()[1] == b.shape()[0] and b.shape()[1] == c.shape()[0]
+    requires a.device().name() == b.device().name() and b.device().name() == c.device().name()
     ensures result == a.shape()[0]
     return mm(mm(a, b), c).shape()[0]
 
@@ -473,16 +476,19 @@ from tensor import Device, Tensor
 
 def no_rank(a: Tensor[float32], b: Tensor[float32]) -> Tensor[float32]:
     requires a.shape()[1] == b.shape()[0]
+    requires a.device().name() == b.device().name()
     return a.matmul(b)
 
 def wrong_axis(a: Tensor[float32], b: Tensor[float32]) -> Tensor[float32]:
     requires len(a.shape()) == 2 and len(b.shape()) == 2
     requires a.shape()[0] == b.shape()[0]
+    requires a.device().name() == b.device().name()
     return a.matmul(b)
 
 def vectors(a: Tensor[float32], b: Tensor[float32]) -> Tensor[float32]:
     requires len(a.shape()) == 1 and len(b.shape()) == 1
     requires a.shape()[0] == b.shape()[0]
+    requires a.device().name() == b.device().name()
     return a.matmul(b)
 
 def literal() -> None:
@@ -493,10 +499,10 @@ def main():
     literal()
 "#,
         &[
-            "6 requires in no_rank",
-            "11 requires in wrong_axis",
-            "16 requires in vectors",
-            "20 requires in literal",
+            "7 requires in no_rank",
+            "13 requires in wrong_axis",
+            "19 requires in vectors",
+            "23 requires in literal",
         ],
     );
 }
@@ -509,6 +515,7 @@ fn a_wrong_shape_after_a_matrix_product_fails() {
 def wrong(a: Tensor[float32], b: Tensor[float32]) -> int64:
     requires len(a.shape()) == 2 and len(b.shape()) == 2
     requires a.shape()[1] == b.shape()[0]
+    requires a.device().name() == b.device().name()
     ensures result == a.shape()[1]
     return mm(a, b).shape()[1]
 
@@ -517,7 +524,139 @@ def main():
     print(wrong(Tensor[float32].zeros([2, 2], d), Tensor[float32].zeros([2, 2], d)))
 "#
         ),
-        &["15 ensures in wrong"],
+        &["18 ensures in wrong"],
+    );
+}
+
+#[test]
+fn tensor_metadata_follows_shapes() {
+    assert_proved(include_str!(
+        "../tests/fixtures/run-pass/verified_tensor_metadata.au"
+    ));
+}
+
+#[test]
+fn tensor_metadata_rejects_mismatches() {
+    assert_open(
+        include_str!("../tests/fixtures/verify/tensor_metadata_mismatch.au"),
+        &["5 ensures in wrong_dtype", "12 requires in wrong_device"],
+    );
+}
+
+#[test]
+fn tensor_metadata_tracks_casts_transfers_and_merges() {
+    assert_proved(
+        r#"
+from tensor import Device, Tensor, float16
+
+def converted(x: Tensor[float16], d: Device, flag: bool) -> Tensor[float64]:
+    requires d.name() == "cpu"
+    ensures result.device().name() == d.name()
+    ensures result.dtype() == "float64"
+    mut y = x.to(d).to_float32()
+    if flag:
+        y = y.relu()
+    return y.to_float64()
+
+def main():
+    d = Device.cpu()
+    assert not d.is_gpu()
+    a = Tensor[float16].zeros([2, 3], d)
+    assert a.dtype() == "float16"
+    b = converted(a, d, true)
+    assert b.dtype() == "float64"
+    assert Tensor[int32].zeros([3], d).dtype() == "int32"
+    assert Tensor[int64].zeros([3], d).dtype() == "int64"
+    g = Device.cuda()
+    if g is not None:
+        assert g.name() == "cuda"
+    m = Device.metal()
+    if m is not None:
+        assert m.name() == "metal"
+    default = Device.default()
+    assert default.is_gpu() or default.name() == "cpu"
+"#,
+    );
+}
+
+#[test]
+fn tensor_metadata_does_not_infer_the_device_from_shape() {
+    assert_open(
+        r#"
+from tensor import Tensor
+
+def combine(a: Tensor[float32, (2,)], b: Tensor[float32, (2,)]) -> Tensor[float32]:
+    return a + b
+
+def main():
+    pass
+"#,
+        &["5 requires in combine"],
+    );
+}
+
+#[test]
+fn tensor_metadata_rejects_float64_on_metal() {
+    assert_open(
+        r#"
+from tensor import Device, Tensor
+
+def unsupported(d: Device, t: Tensor[float64], f: Tensor[float32]):
+    requires d.name() == "metal" and f.device().name() == "metal"
+    a = Tensor[float64].zeros([1], d)
+    b = t.to(d)
+    c = f.to_float64()
+    print((a.len(), b.len(), c.len()))
+
+def main():
+    pass
+"#,
+        &[
+            "6 requires in unsupported",
+            "7 requires in unsupported",
+            "8 requires in unsupported",
+        ],
+    );
+}
+
+#[test]
+fn tensor_metadata_does_not_make_user_methods_pure() {
+    let source = r#"
+class Label:
+    text: str
+    public def name(self) -> str:
+        return self.text
+
+def read(x: Label):
+    requires x.name() == "cpu"
+    pass
+"#;
+    assert_eq!(crate::check_source(source).unwrap_err().code, "AU2048");
+}
+
+#[test]
+fn tensor_metadata_checks_scalar_dtypes_and_fallible_casts() {
+    assert_open(
+        r#"
+from tensor import Device, Tensor
+
+def bad(x: Tensor[int32], y: Tensor[bool], z: Tensor[float32], n: int64):
+    a = x + 0.5
+    b = y.to_float32()
+    c = z.to_int32()
+    d = x + n
+    e = x + 5
+    assert c.dtype() == "int32"
+
+def main():
+    pass
+"#,
+        &[
+            "5 requires in bad",
+            "6 requires in bad",
+            "7 requires in bad",
+            "8 requires in bad",
+        ],
     );
 }
 
