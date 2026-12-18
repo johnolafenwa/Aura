@@ -1173,9 +1173,9 @@ For example, this contract bounds a product even when either input is negative.
 import math
 
 def scale(x: float32, y: float32) -> float32:
-    requires -3.0 <= x and x <= 3.0
-    requires -4.0 <= y and y <= 4.0
-    ensures -12.0 <= result and result <= 12.0
+    requires x >= -3.0 and x <= 3.0
+    requires y >= -4.0 and y <= 4.0
+    ensures result >= -12.0 and result <= 12.0
     ensures math.is_finite(result as float64)
     return x * y
 ```
