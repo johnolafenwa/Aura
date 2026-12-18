@@ -7,6 +7,9 @@ in this file.
 
 ## Unreleased
 
+- Build [WebAssembly](docs/manual/webassembly.md) commands for Wasmtime with
+  `--target wasm32-wasip1`. Use `--target wasm32-unknown-unknown --lib` to
+  call exported functions from JavaScript.
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using

@@ -381,6 +381,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation.
 - Recursive `aura fmt` and `aura test` traversal follows directory symlinks without cycle detection.
 
+### WebAssembly
+
+[WebAssembly](/manual/webassembly) commands and libraries are single-threaded.
+They have no task scheduler or closures. A library has no access
+to the host filesystem, environment or clock. Its exports pass scalars by
+value and text by offset into linear memory.
+
 ### Native Artifact Profile
 
 - The workspace release profile builds the shipped compiler executable with optimization level 3, fat link-time optimization (LTO), one codegen unit, no debug data, and symbol stripping.

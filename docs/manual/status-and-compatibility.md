@@ -210,6 +210,9 @@ See [Execution Model](/manual/execution-model) and [Current Limits](/manual/curr
 
 Release archives target glibc Linux on x86-64 and arm64, macOS on x86-64 and Apple silicon, and Windows on x86-64. Each archive includes the native runtime and linker manifest used by `aura build`. Cargo and the Aura source checkout are not runtime dependencies of an installed archive. A host C compiler is still required, or on Windows the Microsoft linker from the Visual Studio C++ build tools.
 
+[WebAssembly](/manual/webassembly) builds use `wasm32-wasip1` for commands
+and `wasm32-unknown-unknown` with `--lib` for embedded libraries.
+
 On a Linux host, `aura build --target` builds programs for glibc and musl Linux on x86-64 and arm64. `aura build --freestanding` writes an object with no runtime for x86-64, AArch64, and RISC-V. [CLI And Tooling](/manual/cli-and-tooling) and [Freestanding Builds](/manual/freestanding) describe both.
 
 See the repository `SUPPORTED_PLATFORMS.md` for the exact matrix and pinned toolchain.
