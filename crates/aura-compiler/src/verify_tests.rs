@@ -6935,8 +6935,7 @@ def inspect(c: Counter) -> bool:
 "#;
     assert_eq!(
         crate::check_source(bad)
-            .err()
-            .expect("impure")
+            .expect_err("impure")
             .code
             .to_string(),
         "AU2048"
