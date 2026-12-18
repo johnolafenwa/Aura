@@ -5,6 +5,7 @@ mod library_build;
 mod native_link_size;
 mod test_coverage;
 mod verify_gate;
+mod wasm_build;
 
 use std::fs;
 use std::io::Write;
@@ -316,10 +317,16 @@ fn main() {
                 .into_iter()
                 .filter(|arg| arg != "--remove-proved-checks")
                 .collect();
+            let (wasm, remaining) = wasm_build::target(
+                remaining,
+                library.as_ref(),
+                literal_path.as_deref(),
+                diagnostic_format,
+            );
             let remaining = apply_build_target(remaining);
             let remaining = apply_target_cpu(remaining);
             let (output_path, debug, embed_rpath, input_args) = parse_build_args(remaining);
-            if library.is_some() {
+            if library.is_some() && wasm.is_none() {
                 let refusal = if debug {
                     Some("`--debug` does not apply to `aura build --lib` yet")
                 } else if aura_compiler::hosted_target().is_some() {
@@ -342,7 +349,8 @@ fn main() {
                 None => read_input(&mut input_args.into_iter()),
             };
             let _target = build_options::target_scope(
-                aura_compiler::hosted_target().map(|target| target.name()),
+                wasm.map(|t| t.name())
+                    .or_else(|| aura_compiler::hosted_target().map(|target| target.name())),
                 debug,
             );
             let verified =
@@ -392,6 +400,14 @@ fn main() {
                 }
             };
             match result {
+                Ok(mir) if wasm.is_some() => {
+                    if let Err(errors) =
+                        wasm_build::build(&input, &mir, &output_path, wasm.unwrap())
+                    {
+                        emit_diagnostics(diagnostic_format, &input.path, &input.source, errors);
+                        process::exit(1);
+                    }
+                }
                 Ok(mir) if library.is_some() => {
                     let options = library.expect("checked above");
                     build_library_or_exit(&input, &mir, &output_path, &options, diagnostic_format);

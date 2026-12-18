@@ -53,6 +53,15 @@ impl BuildConfig {
     pub fn for_target(target: &str, debug: bool) -> Option<Self> {
         let (os, arch) = if let Some(hosted) = HostedTarget::parse(target) {
             ("linux", hosted.arch())
+        } else if let Some(wasm) = FreestandingTarget::wasm(target) {
+            (
+                if wasm == FreestandingTarget::Wasi {
+                    "wasi"
+                } else {
+                    "none"
+                },
+                wasm.arch(),
+            )
         } else if let Some(bare) = FreestandingTarget::parse(target) {
             ("none", bare.arch())
         } else {
@@ -61,12 +70,11 @@ impl BuildConfig {
                 .find(|(triple, _, _)| *triple == target)?;
             (*os, *arch)
         };
-        // Every triple in the supported target inventory has a 64-bit, little-endian ABI.
         Some(Self {
             target: target.into(),
             os: os.into(),
             arch: arch.into(),
-            pointer_width: 64,
+            pointer_width: if arch == "wasm32" { 32 } else { 64 },
             endianness: "little".into(),
             freestanding: os == "none",
             hosted: os != "none",
@@ -188,4 +196,18 @@ pub fn current_build_config() -> BuildConfig {
 pub fn with_build_config<R>(config: BuildConfig, work: impl FnOnce() -> R) -> R {
     let _scope = config.enter();
     work()
+}
+
+#[test]
+fn wasm_profiles_use_linear_memory() {
+    for (name, os) in [
+        ("wasm32-wasip1", "wasi"),
+        ("wasm32-unknown-unknown", "none"),
+    ] {
+        let config = BuildConfig::for_target(name, false).unwrap();
+        assert_eq!(config.arch, "wasm32");
+        assert_eq!(config.os, os);
+        assert_eq!(config.pointer_width, 32);
+        assert_eq!(config.freestanding, os == "none");
+    }
 }
