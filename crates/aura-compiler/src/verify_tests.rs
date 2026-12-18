@@ -6963,12 +6963,13 @@ def ratio(a: float64, b: float64) -> float64:
     return a / b
 
 def share(a: int64, b: int64) -> int64:
+    requires a >= 0
     return a // b
 
 def main():
     print(ratio(1.0, 0.0))
     print(share(1, 1))
 "#,
-        &["6 division by zero failed"],
+        &["7 division by zero failed"],
     );
 }
