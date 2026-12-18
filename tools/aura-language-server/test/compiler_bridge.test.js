@@ -4551,7 +4551,7 @@ test("compiler bridge includes builtin io/fs/net module and resource members", a
     };
 
     setWorkspaceRoots([repoRoot, tempRoot]);
-    const analysis = await analyzeWithCompiler(mainUri, sourceForLine("    return 0"));
+    const analysis = await analyzeWithCompiler(mainUri, sourceForLine("    _ = io.flush()"));
     assert.ok(analysis);
     assert.ok(Array.isArray(analysis.diagnostics));
     assert.equal(analysis.diagnostics.length, 0);
@@ -4699,7 +4699,7 @@ test("compiler bridge includes builtin process module and resource members", asy
     };
 
     setWorkspaceRoots([repoRoot, tempRoot]);
-    const analysis = await analyzeWithCompiler(mainUri, sourceForLine("    return 0"));
+    const analysis = await analyzeWithCompiler(mainUri, sourceForLine(""));
     assert.ok(analysis);
     assert.ok(Array.isArray(analysis.diagnostics));
     assert.equal(analysis.diagnostics.length, 0);

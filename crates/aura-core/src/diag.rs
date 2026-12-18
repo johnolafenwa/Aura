@@ -465,6 +465,16 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "misplaced `example` clause",
     },
     DiagnosticCodeInfo {
+        code: "AU2200",
+        band: "lint",
+        title: "unused import",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2201",
+        band: "lint",
+        title: "unreachable statement",
+    },
+    DiagnosticCodeInfo {
         code: "AU2999",
         band: "names/types",
         title: "general compile-time rejection",
