@@ -1,0 +1,5 @@
+class Box[T]:
+    item: T
+
+
+impl Ord for Box[int64]

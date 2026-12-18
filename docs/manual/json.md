@@ -436,6 +436,60 @@ does not declare is `UnknownVariant`. An object without a `"type"` key is
 `MissingField`. Payload keys follow the class rules, except that a payload
 has no default.
 
+#### Generic Types
+
+A generic class or enum derives a codec for every specialization:
+
+```aura
+import json
+
+
+class Page[T]:
+    items: list[T]
+    next: str | None = None
+
+
+impl[T] json.Codec for Page[T]
+
+
+class Point:
+    x: int64
+    y: int64
+
+
+impl json.Codec for Point
+
+
+def main():
+    page: Page[Point] = Page(items=[Point(x=1, y=2)])
+    text = json.dumps(page.encode())
+    print(text)
+    match json.decode_text[Page[int64]]("{\"items\": [1, 2]}"):
+        case Result.Ok(numbers):
+            print(numbers.items)
+        case Result.Err(error):
+            print(error)
+```
+
+This prints `{"items":[{"x":1,"y":2}],"next":null}` and `[1, 2]`.
+
+The compiler bounds each type parameter by `json.Codec`, so `Page[T]`
+implements the trait when `T` does. The `json` module implements
+`json.Codec` for `bool`, `str`, the integer types up to `int64` and
+`uint32`, `float32`, and `float64`, so `Page[str]` and `Page[int64]` work.
+A list or dictionary is not a type argument with a codec: wrap it in a class
+such as `Page[Batch]`. A specialized target, such as
+`impl json.Codec for Page[int64]`, is `AU2046`.
+
+A field whose type is a type parameter encodes, decodes, and describes
+itself through the type argument's codec. Its schema appears in place. A
+recursive generic type, such as `Tree[T]` with a field of type
+`list[Tree[T]]`, appears once under `$defs` with a name built from its type
+arguments, such as `Tree_integer` or `Tree_Point`.
+
+`json.decode[Page[T]](value)` works in a function bounded by
+`T: json.Codec`. `Page[str].decode(value)` works on a concrete type.
+
 #### Schemas
 
 The derived schema is a JSON Schema 2020-12 document that matches the
@@ -458,9 +512,10 @@ decoder:
 
 The checker rejects these with `AU2046`:
 
-- a bodyless implementation of a trait other than `json.Codec` and
-  `tensor.Module`
-- a type declared in another module, or a generic class or enum
+- a bodyless implementation of a trait other than `Eq`, `Hash`, `Ord`,
+  `Display`, `json.Codec`, and `tensor.Module`
+- a type declared in another module, or a specialized generic target such
+  as `Page[int64]`
 - a class that declares `__init__`. Decode a plain wire class and call the
   initializer in an explicit implementation instead.
 - a variant with a positional payload, such as `Failed(str)`. Name the
