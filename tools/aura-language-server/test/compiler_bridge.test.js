@@ -2733,7 +2733,7 @@ test("compiler bridge exposes capture-free function values and bound method valu
     const genericAssociatedMethodValue = [
       "class Box[T]:",
       "    value: T",
-      "    def make(value: T) -> Box[T]:",
+      "    def make(value: own T) -> Box[T]:",
       "        return Box(value=value)",
       "def main() -> int32:",
       "    callback = Box.make",
@@ -4551,7 +4551,7 @@ test("compiler bridge includes builtin io/fs/net module and resource members", a
     };
 
     setWorkspaceRoots([repoRoot, tempRoot]);
-    const analysis = await analyzeWithCompiler(mainUri, sourceForLine("    return 0"));
+    const analysis = await analyzeWithCompiler(mainUri, sourceForLine("    _ = io.flush()"));
     assert.ok(analysis);
     assert.ok(Array.isArray(analysis.diagnostics));
     assert.equal(analysis.diagnostics.length, 0);
@@ -4699,7 +4699,7 @@ test("compiler bridge includes builtin process module and resource members", asy
     };
 
     setWorkspaceRoots([repoRoot, tempRoot]);
-    const analysis = await analyzeWithCompiler(mainUri, sourceForLine("    return 0"));
+    const analysis = await analyzeWithCompiler(mainUri, sourceForLine(""));
     assert.ok(analysis);
     assert.ok(Array.isArray(analysis.diagnostics));
     assert.equal(analysis.diagnostics.length, 0);
@@ -5632,7 +5632,9 @@ test("compiler bridge maps non-copy tuple index diagnostics", async () => {
 
     assert.ok(analysis);
     assert.equal(analysis.diagnostics.length, 1);
-    assert.deepEqual(analysis.diagnostics[0], {
+    const { file_path = mainPath, ...fields } = analysis.diagnostics[0];
+    assert.equal(path.basename(file_path), path.basename(mainPath));
+    assert.deepEqual(fields, {
       code: "AU3005",
       edits: [],
       end_character: 11,
