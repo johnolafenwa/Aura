@@ -19021,9 +19021,10 @@ impl<'a> FunctionChecker<'a> {
     ) -> Result<Type> {
         match &expr.kind {
             ExprKind::Name(name) => {
-                let binding = locals
-                    .get(name)
-                    .ok_or_else(|| Diagnostic::at(expr.span, format!("unknown name `{}`", name)))?;
+                let binding = locals.get(name).ok_or_else(|| {
+                    Diagnostic::at(expr.span, format!("unknown name `{}`", name))
+                        .with_pending_fix(crate::diag::PendingFix::Name(name.clone(), None))
+                })?;
                 self.ensure_pattern_binding_not_stale(name, expr.span, binding)?;
                 if binding.moved {
                     return Err(self.moved_value_diagnostic(name, expr.span, binding));
