@@ -192,7 +192,8 @@ fn native_exchange_streams_chunks_and_checks_response_state() {
     let status = aura_direct_box_i32(200);
     let fields = aura_direct_vec_empty();
     let chunk = aura_direct_vec_empty();
-    aura_direct_vec_push_in_place(chunk, aura_direct_box_i32(65));
+    let byte = aura_direct_box_integer(65, DirectScalarKind::Uint8 as i64);
+    aura_direct_vec_push_in_place(chunk, byte);
     let early = aura_direct_http_exchange_write_chunk(exchange, chunk);
     check(early, "Err");
     let invalid = aura_direct_http_exchange_start_response(exchange, status, chunk);
