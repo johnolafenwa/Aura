@@ -55,7 +55,7 @@ error[AU3008]: task argument `listener` cannot cross a task boundary because `ne
 
 Values that move into a task must be `Transfer`, and a live socket is not.
 The help line puts the rule in one sentence: send plain owned data between
-tasks, and keep host resources on the worker that owns them. A listener,
+tasks, and keep host resources with the task that owns them. A listener,
 stream, file, or child process is a handle to state inside the operating
 system and the runtime, not data, and Aura keeps each one with the task that
 opened it. The checker enforces that at compile time, so a socket can never
@@ -337,13 +337,12 @@ five unreachable addresses still gives up after two seconds.
 Some of that work cannot be done without blocking an operating-system thread.
 Host name lookup in particular goes through the C library's resolver, which
 offers no way to wait for it without a thread. If that happened on a
-scheduler worker, one slow DNS server could freeze every Aura task pinned to
-the same worker. So Aura sends name resolution, binding, and blocking connect
-calls to a separate pool of threads and parks the waiting task until the pool
-answers. If the deadline passes or the task is cancelled before the pool
-picks up the job, the job is never started. Once a pool thread has started a
-lookup it cannot be interrupted, so Aura stops waiting and throws away the
-late answer.
+scheduler worker, one slow DNS server could delay every task waiting for
+that thread. So Aura sends name resolution and listener binding to a
+separate pool of threads. The waiting task parks while its worker runs
+other tasks. If the deadline passes or the task is cancelled before the
+pool accepts the job, the lookup never starts. Once the pool accepts a
+lookup, Aura can stop waiting and discard a late answer.
 
 You rarely need to think about the pool, but two environment variables tune
 it: `AURA_BLOCKING_WORKERS` sets the exact thread count (the default is
