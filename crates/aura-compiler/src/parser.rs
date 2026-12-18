@@ -5544,10 +5544,14 @@ impl Parser {
                 if !args.is_empty() || argument.name.is_some() {
                     return Err(self.generator_expression_error());
                 }
-                let clauses = self.parse_comprehension_clauses(&TokenKind::RParen)?;
-                if !self.at_simple(&TokenKind::RParen) {
-                    return Err(self.generator_expression_error());
-                }
+                let clauses = match self.parse_comprehension_clauses(&TokenKind::RParen) {
+                    Ok(clauses) => clauses,
+                    // A comma after the clauses means more arguments follow.
+                    Err(_) if self.at_simple(&TokenKind::Comma) => {
+                        return Err(self.generator_expression_error());
+                    }
+                    Err(error) => return Err(error),
+                };
                 let span = argument.span;
                 return Ok(vec![Argument {
                     name: None,

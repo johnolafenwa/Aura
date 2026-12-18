@@ -23127,17 +23127,17 @@ impl<'a> Lowerer<'a> {
 
     /// Sorts the list in `receiver_place` in place, by `key` when one is
     /// given. Every key is computed before the list changes, so a trapping
-    /// key function cannot leave the list half-sorted.
+    /// key function cannot leave the list half-sorted. `options` holds the
+    /// bound `key`, `reverse`, and `compare` arguments in that order.
     fn lower_list_sort(
         &mut self,
         receiver_place: &str,
         element_ty: &Type,
-        key: Option<&Argument>,
-        reverse: Option<&Argument>,
-        compare: Option<&Argument>,
+        options: [Option<&Argument>; 3],
         span: Span,
         result: &str,
     ) {
+        let [key, reverse, compare] = options;
         let receiver_place = receiver_place.to_string();
         let element_ty = element_ty.clone();
         let comparator = compare.map(|argument| {
@@ -23243,9 +23243,7 @@ impl<'a> Lowerer<'a> {
                 self.lower_list_sort(
                     result,
                     &element_ty,
-                    ordered[1],
-                    ordered[2],
-                    ordered[3],
+                    [ordered[1], ordered[2], ordered[3]],
                     expr.span,
                     &ignored,
                 );
@@ -23763,9 +23761,7 @@ impl<'a> Lowerer<'a> {
                 self.lower_list_sort(
                     &receiver_place,
                     &element_ty,
-                    ordered[0],
-                    ordered[1],
-                    ordered[2],
+                    [ordered[0], ordered[1], ordered[2]],
                     expr.span,
                     result,
                 );

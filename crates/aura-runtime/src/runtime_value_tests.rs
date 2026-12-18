@@ -6520,15 +6520,13 @@ fn numeric_divmod_returns_matching_typed_pairs_and_classifies_failures() {
         })
     );
 
-    for (left, right, ty) in [(
-        Value::Int(IntegerValue::from_i64(1)),
-        Value::Int(IntegerValue::from_i64(0)),
-        Type::named("int64"),
-    )] {
-        let error = divmod_numeric_values(&left, &right, &ty)
-            .expect_err("zero divisor must be classified uniformly");
-        assert_eq!(error.code, "AU4004");
-    }
+    let error = divmod_numeric_values(
+        &Value::Int(IntegerValue::from_i64(1)),
+        &Value::Int(IntegerValue::from_i64(0)),
+        &Type::named("int64"),
+    )
+    .expect_err("an integer zero divisor must trap");
+    assert_eq!(error.code, "AU4004");
 
     // A float zero divisor follows IEEE 754: an infinite quotient and a NaN
     // remainder.

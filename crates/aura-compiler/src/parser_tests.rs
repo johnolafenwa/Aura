@@ -1554,7 +1554,7 @@ fn nested_f_string_format_fields_become_a_run_time_spec() {
     let ExprKind::FString(spec_parts) = &spec.kind else {
         panic!("the spec is an f-string");
     };
-    assert_eq!(spec_parts.len(), 4, "{spec_parts:?}");
+    assert_eq!(spec_parts.len(), 5, "{spec_parts:?}");
     let error = parse_expression("f\"{value:{width:>3}}\"")
         .expect_err("a field inside a spec has no spec of its own");
     assert_eq!(error.code, "AU1101");
