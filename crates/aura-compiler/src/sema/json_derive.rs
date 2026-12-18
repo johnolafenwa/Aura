@@ -10,6 +10,7 @@
 //! reported at the `impl` line instead.
 
 use super::{BTreeMap, BTreeSet, Diagnostic, ImportedBinding, Item, Module, ModuleContext, Result};
+use super::std_derive::{rename, render as render_type};
 use crate::ast::{
     normalize_docstring, ClassDecl, EnumDecl, Expr, ImplDecl, Stmt, TypeRef, TypeRefKind,
 };
@@ -93,7 +94,8 @@ pub(super) fn expand(module: &mut Module, context: &mut ModuleContext) -> Result
             .with_help("write the trait's methods in an indented block after `:`"));
         }
         let name = derived_target(module, decl)?;
-        targets.push((index, name, decl.span, decl.trait_name.clone()));
+        let header = generic_header(module, decl, context);
+        targets.push((index, name, decl.span, decl.trait_name.clone(), header));
     }
 
     let Some(namespace) =
@@ -110,8 +112,8 @@ pub(super) fn expand(module: &mut Module, context: &mut ModuleContext) -> Result
         .insert(JSON.to_string(), ImportedBinding::Module(namespace));
 
     let mut generator = Generator::new(module, context);
-    for (_, class, span, trait_name) in &targets {
-        generator.derive(class, *span, trait_name)?;
+    for (_, class, span, trait_name, header) in &targets {
+        generator.derive(class, *span, trait_name, header)?;
     }
     let Generator {
         functions,
@@ -139,12 +141,12 @@ pub(super) fn expand(module: &mut Module, context: &mut ModuleContext) -> Result
         Err(error) => return Err(DerivedSources { regions }.map_error(error)),
     };
 
-    let mut generated_impls = BTreeMap::new();
+    let mut generated_impls: BTreeMap<String, ImplDecl> = BTreeMap::new();
     let mut generated_items = Vec::new();
     for item in generated.items {
         match item {
             Item::Impl(decl) => {
-                generated_impls.insert(type_name(&decl.for_type), decl.methods);
+                generated_impls.insert(type_name(&decl.for_type), decl);
             }
             Item::Function(mut function) => {
                 if let Some(default) = defaults.get(&function.name) {
@@ -157,9 +159,12 @@ pub(super) fn expand(module: &mut Module, context: &mut ModuleContext) -> Result
             other => generated_items.push(other),
         }
     }
-    for (index, class, _, _) in &targets {
+    for (index, class, _, _, _) in &targets {
         if let Item::Impl(decl) = &mut module.items[*index] {
-            decl.methods = generated_impls.remove(class).unwrap_or_default();
+            if let Some(written) = generated_impls.remove(class) {
+                decl.methods = written.methods;
+                decl.type_param_bounds = written.type_param_bounds;
+            }
         }
     }
     module.items.extend(generated_items);
@@ -206,15 +211,36 @@ fn derived_target(module: &Module, decl: &ImplDecl) -> Result<String> {
         ));
     };
     let reject = |message: String| Err(Diagnostic::coded_at(CODE, decl.span, message));
-    let generic = !args.is_empty() || !decl.type_params.is_empty();
+    let covers = |type_params: &[String]| -> Result<()> {
+        let covers_every_specialization = args.len() == type_params.len()
+            && decl.type_params.len() == args.len()
+            && args.iter().zip(&decl.type_params).all(|(arg, param)| {
+                matches!(&arg.kind, TypeRefKind::Named { name, args } if name == param && args.is_empty())
+            });
+        if covers_every_specialization {
+            return Ok(());
+        }
+        let params = (0..type_params.len())
+            .map(|index| format!("T{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(Diagnostic::coded_at(
+            CODE,
+            decl.span,
+            format!(
+                "a derived `json.Codec` for `{name}` must cover every specialization of the type"
+            ),
+        )
+        .with_help(if type_params.is_empty() {
+            format!("write `impl json.Codec for {name}`")
+        } else {
+            format!("write `impl[{params}] json.Codec for {name}[{params}]`")
+        }))
+    };
     for item in &module.items {
         match item {
             Item::Class(class) if &class.name == name => {
-                if generic || !class.type_params.is_empty() {
-                    return reject(format!(
-                        "a derived `json.Codec` for the generic class `{name}` is not implemented"
-                    ));
-                }
+                covers(&class.type_params)?;
                 if class.methods.iter().any(|method| method.name == "__init__") {
                     return Err(Diagnostic::coded_at(
                         CODE,
@@ -230,11 +256,7 @@ fn derived_target(module: &Module, decl: &ImplDecl) -> Result<String> {
                 return Ok(name.clone());
             }
             Item::Enum(decl_enum) if &decl_enum.name == name => {
-                if generic || !decl_enum.type_params.is_empty() {
-                    return reject(format!(
-                        "a derived `json.Codec` for the generic enum `{name}` is not implemented"
-                    ));
-                }
+                covers(&decl_enum.type_params)?;
                 check_variants(decl_enum)?;
                 return Ok(name.clone());
             }
@@ -311,7 +333,9 @@ enum Shape {
         members: Vec<Shape>,
         nullable: bool,
     },
-    /// A class or enum of this module with a derived implementation.
+    /// A class or enum of this module with a derived implementation, as
+    /// its type is written: `Point`, or `Tree[T]` inside the derived
+    /// implementation of a generic `Tree`.
     Derived(String),
     /// Any other named type, which must implement `json.Codec`.
     Codec(String),
@@ -364,6 +388,81 @@ impl Shape {
     }
 }
 
+/// The base name of a type as written: `Tree` for `Tree[T]`.
+fn base_name(ty: &str) -> &str {
+    ty.split('[').next().unwrap_or(ty)
+}
+
+/// The type parameters of a derived implementation and the bounds its
+/// generated helpers declare for each.
+pub(super) struct GenericHeader {
+    params: Vec<String>,
+    bounds: Vec<Vec<String>>,
+}
+
+impl GenericHeader {
+    /// `[T: json.Codec, U: json.Codec]`.
+    fn decl(&self) -> String {
+        let params = self
+            .params
+            .iter()
+            .zip(&self.bounds)
+            .map(|(param, bounds)| format!("{param}: {}", bounds.join(" + ")))
+            .collect::<Vec<_>>();
+        format!("[{}]", params.join(", "))
+    }
+}
+
+/// The parameters of `decl`, each bounded by the type's own bounds, the
+/// implementation's, and `json.Codec`.
+fn generic_header(module: &Module, decl: &ImplDecl, context: &ModuleContext) -> GenericHeader {
+    let target = type_name(&decl.for_type);
+    let (own_params, own_bounds) = module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Class(class) if class.name == target => {
+                Some((class.type_params.clone(), class.type_param_bounds.clone()))
+            }
+            Item::Enum(found) if found.name == target => {
+                Some((found.type_params.clone(), found.type_param_bounds.clone()))
+            }
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut bounds = Vec::new();
+    for (position, param) in decl.type_params.iter().enumerate() {
+        let mut list = Vec::<String>::new();
+        if let Some(own) = own_params
+            .get(position)
+            .and_then(|own_name| own_bounds.get(own_name))
+        {
+            for bound in own {
+                let text = rename(bound, &own_params[position], param);
+                if !list.contains(&text) {
+                    list.push(text);
+                }
+            }
+        }
+        let mut has_codec = false;
+        for bound in decl.type_param_bounds.get(param).into_iter().flatten() {
+            let text = render_type(bound);
+            has_codec |= names_json_codec(&text, context);
+            if !list.contains(&text) {
+                list.push(text);
+            }
+        }
+        if !has_codec {
+            list.push(decl.trait_name.clone());
+        }
+        bounds.push(list);
+    }
+    GenericHeader {
+        params: decl.type_params.clone(),
+        bounds,
+    }
+}
+
 struct Chunk {
     text: String,
     owner: String,
@@ -375,8 +474,9 @@ struct Generator<'a> {
     context: &'a ModuleContext,
     /// Classes whose implementation this pass derives.
     derived: BTreeSet<String>,
-    /// Helper index for each Aura type text.
-    helpers: BTreeMap<String, usize>,
+    /// Helper call name (an index, with type arguments for a generic
+    /// helper) for each Aura type text.
+    helpers: BTreeMap<String, String>,
     /// Classes whose decoder, encoder, and object schema already exist.
     classes_done: BTreeSet<String>,
     functions: Vec<Chunk>,
@@ -385,6 +485,16 @@ struct Generator<'a> {
     defaults: BTreeMap<String, crate::ast::Expr>,
     owner: String,
     span: Span,
+    /// The type parameters of the generic type being derived, if any.
+    params: Vec<String>,
+    /// `[T, U]`: the type arguments of a call to a generic helper.
+    suffix: String,
+    /// `[T: json.Codec, U: json.Codec]`: a generic helper's parameters.
+    decl: String,
+    /// The suffix and parameters of the derived class whose helpers are
+    /// being written.
+    class_suffix: String,
+    class_decl: String,
 }
 
 impl<'a> Generator<'a> {
@@ -408,6 +518,11 @@ impl<'a> Generator<'a> {
             defaults: BTreeMap::new(),
             owner: String::new(),
             span: Span::new(0, 0),
+            params: Vec::new(),
+            suffix: String::new(),
+            decl: String::new(),
+            class_suffix: String::new(),
+            class_decl: String::new(),
         }
     }
 
@@ -434,7 +549,7 @@ impl<'a> Generator<'a> {
             Shape::Str => Some("string"),
             Shape::List(_) | Shape::Tuple(_) => Some("array"),
             Shape::Dict(_) => Some("object"),
-            Shape::Derived(name) => match self.enum_decl(name) {
+            Shape::Derived(name) => match self.enum_decl(base_name(name)) {
                 Some(decl) if is_unit_enum(decl) => Some("string"),
                 _ => Some("object"),
             },
@@ -450,16 +565,34 @@ impl<'a> Generator<'a> {
         });
     }
 
-    fn derive(&mut self, name: &str, span: Span, trait_name: &str) -> Result<()> {
+    fn derive(
+        &mut self,
+        name: &str,
+        span: Span,
+        trait_name: &str,
+        header: &GenericHeader,
+    ) -> Result<()> {
         self.owner = name.to_string();
         self.span = span;
-        let index = self.helper(&Shape::Derived(name.to_string()))?;
+        self.params = header.params.clone();
+        let ty = if header.params.is_empty() {
+            self.suffix = String::new();
+            self.decl = String::new();
+            name.to_string()
+        } else {
+            self.suffix = format!("[{}]", header.params.join(", "));
+            self.decl = header.decl();
+            format!("{name}{}", self.suffix)
+        };
+        let index = self.helper(&Shape::Derived(ty.clone()))?;
+        let number = index.strip_suffix(&self.suffix).unwrap_or(&index).to_string();
+        let decl = self.decl.clone();
         self.impls.push(Chunk {
             text: format!(
-                "impl {trait_name} for {name}:\n\
+                "impl{decl} {trait_name} for {ty}:\n\
                  \x20   def encode(self) -> {JSON}.Value:\n\
                  \x20       return __aura_json_encode_{index}(self)\n\n\
-                 \x20   def decode(value: own {JSON}.Value) -> Result[{name}, {JSON}.DecodeError]:\n\
+                 \x20   def decode(value: own {JSON}.Value) -> Result[{ty}, {JSON}.DecodeError]:\n\
                  \x20       return __aura_json_decode_{index}(value)\n\n\
                  \x20   def schema() -> {JSON}.Value:\n\
                  \x20       return __aura_json_root_schema_{index}()"
@@ -468,12 +601,22 @@ impl<'a> Generator<'a> {
             span,
         });
         self.emit(format!(
-            "def __aura_json_root_schema_{index}() -> {JSON}.Value:\n\
+            "def __aura_json_root_schema_{number}{decl}() -> {JSON}.Value:\n\
              \x20   mut defs: dict[str, {JSON}.Value] = {{}}\n\
              \x20   body = __aura_json_object_{index}(defs)\n\
              \x20   return {JSON}.__with_defs(body, defs)"
         ));
         Ok(())
+    }
+
+    /// Whether `shape` names a type parameter of the generic type being
+    /// derived, so its helpers are generic too.
+    fn mentions_params(&self, shape: &Shape) -> bool {
+        !self.params.is_empty()
+            && shape
+                .aura_type()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| self.params.iter().any(|param| param == word))
     }
 
     /// Classifies a field type, or rejects it with the field's name.
@@ -644,10 +787,17 @@ impl<'a> Generator<'a> {
             }
         }
         if !args.is_empty() {
-            return reject(format!(
-                "has the generic type `{}`, which a derived `json.Codec` does not support",
-                render(ty)
-            ));
+            let written = render_type(ty);
+            let own = !self.params.is_empty()
+                && name == self.owner
+                && written == format!("{name}[{}]", self.params.join(", "));
+            if own {
+                return Ok(Shape::Derived(written));
+            }
+            return Ok(Shape::Codec(written));
+        }
+        if self.params.iter().any(|param| param == name) {
+            return Ok(Shape::Codec(name.to_string()));
         }
         if self.derived.contains(name) {
             return Ok(Shape::Derived(name.to_string()));
@@ -678,14 +828,26 @@ impl<'a> Generator<'a> {
 
     /// Returns the helper index for `shape`, generating its encoder,
     /// decoder, and schema the first time.
-    fn helper(&mut self, shape: &Shape) -> Result<usize> {
-        let key = shape.aura_type();
-        if let Some(&index) = self.helpers.get(&key) {
-            return Ok(index);
+    fn helper(&mut self, shape: &Shape) -> Result<String> {
+        let generic = self.mentions_params(shape);
+        let ty = shape.aura_type();
+        let key = if generic {
+            format!("{ty}@{}", self.owner)
+        } else {
+            ty.clone()
+        };
+        if let Some(found) = self.helpers.get(&key) {
+            return Ok(found.clone());
         }
         let index = self.helpers.len();
-        self.helpers.insert(key.clone(), index);
-        let ty = key;
+        let (suffix, decl) = if generic {
+            (self.suffix.clone(), self.decl.clone())
+        } else {
+            (String::new(), String::new())
+        };
+        let call = format!("{index}{suffix}");
+        let def = format!("{index}{decl}");
+        self.helpers.insert(key, call.clone());
         let value = format!("{JSON}.Value");
         let error = format!("{JSON}.DecodeError");
         let (encode, decode, schema) = match shape {
@@ -941,49 +1103,70 @@ impl<'a> Generator<'a> {
                 (encode.trim_end().to_string(), decode, schema)
             }
             Shape::Derived(name) => {
-                self.derived_helpers(name, index)?;
+                self.derived_helpers(name, index, &suffix, &decl)?;
+                let key = if generic {
+                    let schemas = self
+                        .params
+                        .iter()
+                        .map(|param| format!("{JSON}.schema[{param}]()"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("key = {JSON}.__def_name(\"{}\", [{schemas}])\n", base_name(name))
+                } else {
+                    format!("key = \"{name}\"\n")
+                };
                 (
-                    format!("return __aura_json_encode_class_{index}(value)"),
-                    format!("return __aura_json_decode_class_{index}(value)"),
+                    format!("return __aura_json_encode_class_{call}(value)"),
+                    format!("return __aura_json_decode_class_{call}(value)"),
                     format!(
-                        "if not (\"{name}\" in defs):\n\
-                         \x20   defs[\"{name}\"] = {value}.Null\n\
-                         \x20   body = __aura_json_object_{index}(defs)\n\
-                         \x20   defs[\"{name}\"] = body\n\
-                         return {JSON}.__ref(\"{name}\")"
+                        "{key}if not (key in defs):\n\
+                         \x20   defs[key.clone()] = {value}.Null\n\
+                         \x20   body = __aura_json_object_{call}(defs)\n\
+                         \x20   defs[key.clone()] = body\n\
+                         return {JSON}.__ref(key)"
                     ),
                 )
             }
             Shape::Codec(name) => {
                 let leaf = name.rsplit('.').next().unwrap_or(name);
+                // A type parameter or a generic type has no fixed name in
+                // `$defs`, so its schema is inlined.
+                let schema = if generic || name.contains('[') {
+                    format!("return {JSON}.__inline(defs, {JSON}.schema[{name}]())")
+                } else {
+                    format!("return {JSON}.__lift(defs, \"{leaf}\", {JSON}.schema[{name}]())")
+                };
                 (
                     format!("return {JSON}.encode(value)"),
                     format!("return {JSON}.decode[{name}](value)"),
-                    format!("return {JSON}.__lift(defs, \"{leaf}\", {JSON}.schema[{name}]())"),
+                    schema,
                 )
             }
         };
         self.emit(format!(
-            "def __aura_json_encode_{index}(value: {ty}) -> {value}:\n{}",
+            "def __aura_json_encode_{def}(value: {ty}) -> {value}:\n{}",
             indent(&encode)
         ));
         self.emit(format!(
-            "def __aura_json_decode_{index}(value: own {value}) -> Result[{ty}, {error}]:\n{}",
+            "def __aura_json_decode_{def}(value: own {value}) -> Result[{ty}, {error}]:\n{}",
             indent(&decode)
         ));
         self.emit(format!(
-            "def __aura_json_schema_{index}(defs: mut dict[str, {value}]) -> {value}:\n{}",
+            "def __aura_json_schema_{def}(defs: mut dict[str, {value}]) -> {value}:\n{}",
             indent(&schema)
         ));
-        Ok(index)
+        Ok(call)
     }
 
     /// Generates the encoder, decoder, and schema body for a derived class
     /// or enum.
-    fn derived_helpers(&mut self, name: &str, index: usize) -> Result<()> {
-        if !self.classes_done.insert(name.to_string()) {
+    fn derived_helpers(&mut self, ty: &str, index: usize, suffix: &str, decl: &str) -> Result<()> {
+        if !self.classes_done.insert(ty.to_string()) {
             return Ok(());
         }
+        self.class_suffix = suffix.to_string();
+        self.class_decl = decl.to_string();
+        let name = base_name(ty);
         let value = format!("{JSON}.Value");
         let error = format!("{JSON}.DecodeError");
         let doc = self
@@ -1003,28 +1186,28 @@ impl<'a> Generator<'a> {
             return Ok(());
         };
         self.emit(format!(
-            "def __aura_json_encode_class_{index}(value: {name}) -> {value}:\n{}",
+            "def __aura_json_encode_class_{index}{decl}(value: {ty}) -> {value}:\n{}",
             indent(&encode)
         ));
         self.emit(format!(
-            "def __aura_json_decode_class_{index}(value: own {value}) -> Result[{name}, {error}]:\n{}",
+            "def __aura_json_decode_class_{index}{decl}(value: own {value}) -> Result[{ty}, {error}]:\n{}",
             indent(&decode)
         ));
         let schema = match doc {
             Some(doc) => {
                 self.emit(format!(
-                    "def __aura_json_undescribed_{index}(defs: mut dict[str, {value}]) -> {value}:\n{}",
+                    "def __aura_json_undescribed_{index}{decl}(defs: mut dict[str, {value}]) -> {value}:\n{}",
                     indent(&schema)
                 ));
                 format!(
-                    "return {JSON}.__describe(__aura_json_undescribed_{index}(defs), {})",
+                    "return {JSON}.__describe(__aura_json_undescribed_{index}{suffix}(defs), {})",
                     literal(&doc)
                 )
             }
             None => schema,
         };
         self.emit(format!(
-            "def __aura_json_object_{index}(defs: mut dict[str, {value}]) -> {value}:\n{}",
+            "def __aura_json_object_{index}{decl}(defs: mut dict[str, {value}]) -> {value}:\n{}",
             indent(&schema)
         ));
         Ok(())
@@ -1038,6 +1221,7 @@ impl<'a> Generator<'a> {
             let helper = self.helper(&shape)?;
             result.push(Field {
                 name,
+                generic: self.mentions_params(&shape),
                 ty: shape.aura_type(),
                 helper,
                 default,
@@ -1195,26 +1379,29 @@ impl<'a> Generator<'a> {
                 encode.push_str(&format!("\x20       return {value}.Object(fields)\n"));
             }
 
+            let owner = format!("{name}{}", self.class_suffix);
             let construct = if fields.is_empty() {
-                format!("{name}.{variant_name}")
+                format!("{owner}.{variant_name}")
             } else {
                 let arguments = fields
                     .iter()
                     .map(|field| format!("{0}=field_{0}.pop()", field.name))
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!("{name}.{variant_name}({arguments})")
+                format!("{owner}.{variant_name}({arguments})")
             };
             let body = self.fields_decoder(&format!("{index}_{position}"), &fields, &construct);
             self.emit(format!(
-                "def __aura_json_decode_variant_{index}_{position}(\n\
+                "def __aura_json_decode_variant_{index}_{position}{}(\n\
                  \x20   entries: own list[(str, {value})]\n\
-                 ) -> Result[{name}, {error}]:\n{}",
+                 ) -> Result[{owner}, {error}]:\n{}",
+                self.class_decl,
                 indent(&body)
             ));
             decode.push_str(&format!(
                 "\x20               if tag == \"{variant_name}\":\n\
-                 \x20                   return __aura_json_decode_variant_{index}_{position}(entries)\n"
+                 \x20                   return __aura_json_decode_variant_{index}_{position}{}(entries)\n",
+                self.class_suffix
             ));
 
             let properties = format!("properties_{position}");
@@ -1272,9 +1459,14 @@ impl<'a> Generator<'a> {
                 Some(default) => {
                     let helper = format!("__aura_json_default_{defaults}_{}", field.name);
                     self.defaults.insert(helper.clone(), default.clone());
-                    self.emit(format!("def {helper}() -> {}:\n    return None", field.ty));
+                    let (decl, suffix) = if field.generic {
+                        (self.class_decl.clone(), self.class_suffix.clone())
+                    } else {
+                        (String::new(), String::new())
+                    };
+                    self.emit(format!("def {helper}{decl}() -> {}:\n    return None", field.ty));
                     decode.push_str(&format!(
-                        "\x20   field_{}.append({helper}())\n",
+                        "\x20   field_{}.append({helper}{suffix}())\n",
                         field.name
                     ));
                 }
@@ -1297,7 +1489,9 @@ type FieldSource<'t> = (String, &'t TypeRef, Option<Expr>, Option<String>, Strin
 struct Field {
     name: String,
     ty: String,
-    helper: usize,
+    helper: String,
+    /// Whether the type names a type parameter of the derived type.
+    generic: bool,
     default: Option<Expr>,
     /// The normalized docstring, which becomes the property's description.
     doc: Option<String>,

@@ -948,7 +948,7 @@ pub(super) fn render(ty: &TypeRef) -> String {
 }
 
 /// `bound` as source text with the type parameter `from` renamed `to`.
-fn rename(bound: &TypeRef, from: &str, to: &str) -> String {
+pub(super) fn rename(bound: &TypeRef, from: &str, to: &str) -> String {
     fn walk(ty: &TypeRef, from: &str, to: &str) -> TypeRef {
         let mut ty = ty.clone();
         match &mut ty.kind {
