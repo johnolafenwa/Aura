@@ -175,6 +175,22 @@ fn suggestion(source: &str, span: Span, fix: PendingFix) -> Option<Edit> {
     }
 }
 
+/// Distinct imports can share an insertion point. Other replacements
+/// at that point may express alternatives, so leave them for review.
+fn module_import(text: &str) -> bool {
+    let Some(name) = text
+        .strip_prefix("import ")
+        .and_then(|tail| tail.strip_suffix('\n'))
+    else {
+        return false;
+    };
+    let name = name.strip_suffix('\r').unwrap_or(name);
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 /// Apply machine-applicable edits belonging to one file. Coordinates refer
 /// to the unchanged input. Ignore invalid ranges and overlapping groups.
 pub fn apply_fixes(source: &str, diagnostics: &[Diagnostic]) -> String {
@@ -209,13 +225,24 @@ pub fn apply_fixes(source: &str, diagnostics: &[Diagnostic]) -> String {
     let mut edits = changes.into_iter().peekable();
     while let Some((start, mut end, replacement)) = edits.next() {
         let mut conflict = false;
-        while let Some((_, next_end, _)) = edits.next_if(|next| next.0 < end || next.0 == start) {
-            conflict = true;
+        let mut imports = String::new();
+        while let Some((_, next_end, text)) = edits.next_if(|next| next.0 < end || next.0 == start)
+        {
+            if start == end
+                && next_end == start
+                && module_import(replacement)
+                && module_import(text)
+            {
+                imports.push_str(text);
+            } else {
+                conflict = true;
+            }
             end = end.max(next_end);
         }
         if !conflict {
             output.push_str(&source[cursor..start]);
             output.push_str(replacement);
+            output.push_str(&imports);
             cursor = end;
         }
     }
@@ -231,13 +258,12 @@ mod tests {
     fn fix(source: &str) -> String {
         let mut error = check_source(source).expect_err("invalid before editing");
         suggest_fixes(source, &mut error);
-        let output = apply_fixes(source, &[error]);
-        check_source(&output).unwrap_or_else(|error| panic!("{output}\n{error}"));
-        output
+        apply_fixes(source, &[error])
     }
 
     #[test]
     fn fixes_round_trip() {
+        let mut failures = Vec::new();
         for (source, expected) in [
             ("def main():\n    print(math.pi)\n", "import math\n"),
             ("def main():\n    items = [1]\n    items.append(2)\n", "mut items = [1]"),
@@ -254,8 +280,12 @@ mod tests {
             ("def main():\r\n    match true:\r\n        case true:\r\n            pass\r\n    print(1)\r\n", "case false:\r\n            pass\r\n    print"),
             ("enum Color:\n    Red\n    Blue\n\ndef main():\n    match Color.Red:\n        case Color.Red:\n            pass", "case Color.Blue:\n            pass"),
         ] {
-            assert!(fix(source).contains(expected), "{source}");
+            let output = fix(source);
+            if !output.contains(expected) || check_source(&output).is_err() {
+                failures.push((source, expected, output));
+            }
         }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     #[test]
@@ -270,6 +300,28 @@ mod tests {
             let mut error = check_source(source).unwrap_err();
             suggest_fixes(source, &mut error);
             assert_eq!(apply_fixes(source, &[error]), source);
+        }
+    }
+
+    #[test]
+    fn only_combine_independent_imports() {
+        let start = Span::new(1, 1);
+        let insert = |text| Diagnostic::new("test").with_edit(start, start, text);
+        let source = "def main():\n    pass\n";
+        let imports = [
+            insert("import math\n"),
+            insert("import fs\n"),
+            insert("import math\n"),
+        ];
+        assert_eq!(
+            apply_fixes(source, &imports),
+            format!("import fs\nimport math\n{source}")
+        );
+        for other in ["mut ", "import \n", "import fs", "import fs\nprint(0)\n"] {
+            assert_eq!(
+                apply_fixes(source, &[insert("import math\n"), insert(other)]),
+                source
+            );
         }
     }
 
