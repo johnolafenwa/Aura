@@ -14,6 +14,14 @@ Last updated: 2026-12-18
   library bugs fixed. [Work note](2026-12-18-standard-library-contracts.md)
 - Remaining: CI on the PR.
 
+## Derived traits and generic JSON codecs (C15, in review)
+
+- Target: derived `Eq`, `Hash`, `Ord`, `Display`, and `json.Codec` for
+  generic types.
+- Done: prelude traits, the derive pass, generic codecs through forwarder
+  specialization, fixtures, docs. [Work note](2026-12-18-derived-traits.md)
+- Remaining: CI on the PR.
+
 ## Proved-check removal fixes (in review)
 
 - Target: fix the three findings of the proved-check differential tests.

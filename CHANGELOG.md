@@ -26,6 +26,14 @@ in this file.
   `AU4009` at the library's `requires` rather than inside the library,
   such as an out-of-range SIMD `load` or a pooling stride below 1.
 
+- `impl Eq for T`, `impl Hash for T`, `impl Ord for T`, and
+  `impl Display for T` with no body derive the methods from the fields,
+  for generic types too. `Eq` and `Hash` are new prelude traits.
+  `impl[T] json.Codec for Page[T]` derives a codec for a generic type. See
+  [Derived Implementations](docs/manual/generics-and-traits.md#derived-implementations).
+- Printing a deeply nested value read out of a list that keeps records in
+  place, such as a nested `json.Value`, no longer overflows a small task
+  stack in compiled programs.
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using
