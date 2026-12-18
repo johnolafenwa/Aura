@@ -610,7 +610,8 @@ Other warnings still apply. The comment cannot silence an error.
 
 Remove the comment after `previous = reading(41)` to see `AU5001`.
 The [spec lints](/manual/verification#spec-lints) in `aura verify` use
-`@allow` on the function.
+`@allow` on the function. For these lints, `--deny-warnings` has the same
+effect as `--strict`.
 
 ### Verifier Diagnostics
 
@@ -667,10 +668,13 @@ requires.
 
 ## Automatic Fixes
 
-Run `aura check --fix app.au` to apply machine-applicable edits to
-`app.au` and check the result again. Review the changes before committing.
-A remaining error still makes the command fail. For a problem in an imported
-file, run the command on that file.
+Run `aura check --fix app.au` to apply machine-applicable edits and check
+the result again. A remaining error still makes the command fail. Use one
+target and a file on disk. `--fix` rejects `--stdin` and `--all-targets`.
+
+With an `Aura.toml`, the command can also edit checked modules under the
+package's source root. It skips dependency packages. Without a manifest,
+it edits only the named file. Review the changes before committing.
 
 An edit specifies the file, the range to replace and the replacement text.
 An empty range inserts text. An empty replacement deletes text. For example,

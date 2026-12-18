@@ -13,7 +13,7 @@ and checks that the line comment suppresses the unused binding warning.
 ## Verification
 
 The baseline compiler proved the example's contract and printed `42`.
-All ten documentation examples on the changed pages passed. Formatting,
+All 1,267 documentation examples passed on the baseline compiler. Formatting,
 the documentation site tests, identity checks, release metadata checks
 and generated text checks passed. Run the combined CLI and editor checks
 after integrating the compiler changes.

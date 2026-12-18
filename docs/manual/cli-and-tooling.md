@@ -22,7 +22,7 @@ aura check app.au
 | Command | Purpose |
 | --- | --- |
 | `aura check file.au` | Parse and type-check without executing. |
-| `aura check --fix file.au` | Apply automatic edits to the named file and check it again. |
+| `aura check --fix file.au` | Apply automatic edits and check the result again. |
 | `aura run file.au` | Execute through the MIR runtime, which is the default backend. |
 | `aura run --backend mir\|direct\|auto file.au` | Choose the execution backend explicitly. |
 | `aura run file.au -- args...` | Execute with program arguments available through `sys.args()`. |
@@ -81,9 +81,9 @@ aura check --deny-warnings app.au
 | Option | Commands | Effect |
 | --- | --- | --- |
 | `--max-errors N` | `check`, `run`, `build` | Report up to `N` source errors. Use a positive integer. The default is 50. |
-| `--deny-warnings` | `check`, `run`, `build` | Treat source warnings as errors. For a package, set `deny_warnings = true` under `[build]` in `Aura.toml`. |
+| `--deny-warnings` | `check`, `run`, `build`, `verify` | Treat source warnings as errors. In `verify`, this makes spec lints errors like `--strict`. For a package, set `deny_warnings = true` under `[build]` in `Aura.toml`. |
 | `--format json` | `check`, `run`, `build` | Include all reported diagnostics and suggested edits in a structured report. |
-| `--fix` | `check` | Write machine-applicable edits to the named file. The exit status reflects the check after editing. |
+| `--fix` | `check` | Apply [automatic fixes](/manual/diagnostics#automatic-fixes) to the file and checked modules in its package. Choose one target and a file on disk. The exit status reflects the check after editing. |
 
 Use [Diagnostics](/manual/diagnostics) to interpret the report, silence a
 warning on one line or apply an edit in your editor.

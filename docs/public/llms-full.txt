@@ -4572,7 +4572,7 @@ aura check app.au
 | Command | Purpose |
 | --- | --- |
 | `aura check file.au` | Parse and type-check without executing. |
-| `aura check --fix file.au` | Apply automatic edits to the named file and check it again. |
+| `aura check --fix file.au` | Apply automatic edits and check the result again. |
 | `aura run file.au` | Execute through the MIR runtime, which is the default backend. |
 | `aura run --backend mir\|direct\|auto file.au` | Choose the execution backend explicitly. |
 | `aura run file.au -- args...` | Execute with program arguments available through `sys.args()`. |
@@ -4631,9 +4631,9 @@ aura check --deny-warnings app.au
 | Option | Commands | Effect |
 | --- | --- | --- |
 | `--max-errors N` | `check`, `run`, `build` | Report up to `N` source errors. Use a positive integer. The default is 50. |
-| `--deny-warnings` | `check`, `run`, `build` | Treat source warnings as errors. For a package, set `deny_warnings = true` under `[build]` in `Aura.toml`. |
+| `--deny-warnings` | `check`, `run`, `build`, `verify` | Treat source warnings as errors. In `verify`, this makes spec lints errors like `--strict`. For a package, set `deny_warnings = true` under `[build]` in `Aura.toml`. |
 | `--format json` | `check`, `run`, `build` | Include all reported diagnostics and suggested edits in a structured report. |
-| `--fix` | `check` | Write machine-applicable edits to the named file. The exit status reflects the check after editing. |
+| `--fix` | `check` | Apply [automatic fixes](/manual/diagnostics#automatic-fixes) to the file and checked modules in its package. Choose one target and a file on disk. The exit status reflects the check after editing. |
 
 Use [Diagnostics](/manual/diagnostics) to interpret the report, silence a
 warning on one line or apply an edit in your editor.
@@ -10343,7 +10343,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 ## Tooling
 
 - `check`, `run` and `build` report up to 50 source errors by default. Set `--max-errors N` to change the limit. An invalid declaration can hide errors that depend on it.
-- [Automatic fixes](/manual/diagnostics#automatic-fixes) apply to the file named in `aura check --fix`. Check imported files separately to apply their edits.
+- [Automatic fixes](/manual/diagnostics#automatic-fixes) require a file and a single target. They can edit checked files under the package source root. Without a manifest, they edit only the named file.
 - Spec mutation testing selects source edits with known syntax and skips unresolved call signatures. Survivors can be equivalent to the original function.
 - `build` requires a host C compiler, or on Windows the Microsoft linker from the Visual Studio C++ build tools. On Windows `run --backend direct` needs that linker too; plain `run` does not. Source-checkout builds may use Cargo to refresh the native runtime. Release archives carry that runtime and do not require Rust or the source checkout.
 - Native `run` cache entries larger than 512 MiB are not retained. The just-built program still runs, but a later invocation rebuilds it instead of using the cache.
@@ -11020,7 +11020,8 @@ Other warnings still apply. The comment cannot silence an error.
 
 Remove the comment after `previous = reading(41)` to see `AU5001`.
 The [spec lints](/manual/verification#spec-lints) in `aura verify` use
-`@allow` on the function.
+`@allow` on the function. For these lints, `--deny-warnings` has the same
+effect as `--strict`.
 
 ### Verifier Diagnostics
 
@@ -11077,10 +11078,13 @@ requires.
 
 ## Automatic Fixes
 
-Run `aura check --fix app.au` to apply machine-applicable edits to
-`app.au` and check the result again. Review the changes before committing.
-A remaining error still makes the command fail. For a problem in an imported
-file, run the command on that file.
+Run `aura check --fix app.au` to apply machine-applicable edits and check
+the result again. A remaining error still makes the command fail. Use one
+target and a file on disk. `--fix` rejects `--stdin` and `--all-targets`.
+
+With an `Aura.toml`, the command can also edit checked modules under the
+package's source root. It skips dependency packages. Without a manifest,
+it edits only the named file. Review the changes before committing.
 
 An edit specifies the file, the range to replace and the replacement text.
 An empty range inserts text. An empty replacement deletes text. For example,
@@ -33888,9 +33892,11 @@ A contract that says too little is easy to prove and proves little.
 warning[AU5172]: `ensures result >= 0 or result < 0` holds whatever the body of `double` does
 ```
 
-Lints are warnings and do not fail the run. `aura verify --strict` makes
-each one an error, and `--no-lints` runs none. A lint is raised only on a
-proof, so a query that runs out of time raises none.
+Lints are warnings by default. `aura verify --strict` and
+`aura verify --deny-warnings` each make lints errors. For a package, set
+`deny_warnings = true` under `[build]` in `Aura.toml`. Use `--no-lints` to
+skip lints. A lint requires a proof, so a query that runs out of time
+raises none.
 
 `@allow` above a function turns lints off for that function. Use it when a
 `requires` states a domain callers must respect even though the body does
