@@ -22615,7 +22615,7 @@ fn tuple_ordering_lets_the_first_unequal_pair_decide() {
         Some(false)
     );
     assert_eq!(
-        super::tuple_ordering(&left, &[one.clone()], true, &mut less),
+        super::tuple_ordering(&left, std::slice::from_ref(&one), true, &mut less),
         None
     );
     let text = [Value::String("a".into()), one];
