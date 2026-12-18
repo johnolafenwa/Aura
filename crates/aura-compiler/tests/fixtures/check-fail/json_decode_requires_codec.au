@@ -1,4 +1,7 @@
 import json
 
+class Point:
+    x: int64
+
 def main():
-    result = json.decode[int64](json.Value.Int(3))
+    result = json.decode[Point](json.Value.Int(3))
