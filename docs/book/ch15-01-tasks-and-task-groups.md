@@ -566,11 +566,10 @@ code under the check is proved from there.
 
 ## What can cross into a task
 
-Tasks in Aura really do run in parallel. The runtime starts one scheduler worker
-per core the host reports (you can set the count with the `AURA_WORKERS`
-environment variable), and each task is pinned to one worker for its whole life.
-There is no global interpreter lock, so two CPU-bound tasks can use two cores at
-once, unlike two Python threads.
+Two tasks can use two cores at once. By default, Aura starts one scheduler
+worker per unit of parallelism the host reports. You can set the count with
+`AURA_WORKERS`. A worker with nothing to do can pick up a child before it
+starts or take over scheduling a task that has used up its time slice.
 
 Everything passed to a task, and everything a task returns, must be
 `Transfer`. This means a value can safely cross to another worker. For an
@@ -579,7 +578,7 @@ handle can reach data that several workers use at once. The compiler works out w
 types are `Transfer` from their structure. Numbers, strings, lists and
 dictionaries of transferable values, and your own classes and enums built from
 them all qualify. A live host resource doesn't, because an open file handle
-belongs to the worker that opened it:
+belongs to the task that opened it. Here's what happens if we pass one.
 
 ```aura check-fail:AU3008
 import fs

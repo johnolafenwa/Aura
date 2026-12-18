@@ -509,7 +509,7 @@ The same decision divides task results statically into repeatable values and sin
 - Otherwise each result method consumes the unique observation right, even when it reports timeout, cancellation, or failure.
 - Multi-task waits consume their entire task list, and `wait_any` abandons the unchosen rights.
 
-The pinned-worker runtime relies on these rules to run sibling task bodies safely on different host threads. Queue and Task handle identity can cross workers. Every other capture or result stays an owned `Transfer` value rather than a shared capability.
+[Preemption](/manual/concurrency#workers-and-scheduling) preserves these ownership rules. The task keeps any lock it holds. A change of worker gives no other task access to its data.
 
 ## Resources And `with`
 
