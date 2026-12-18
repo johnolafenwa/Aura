@@ -19008,6 +19008,8 @@ def main() -> None:
     }
 }
 
+#[path = "cli/blocking_ffi.rs"]
+mod blocking_ffi;
 #[path = "cli/doc_html_fmt.rs"]
 mod doc_html_fmt;
 #[path = "verify_mutate_cli/cases.rs"]
