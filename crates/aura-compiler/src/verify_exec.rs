@@ -1370,7 +1370,10 @@ impl<'a> Exec<'a> {
                             (field, value)
                         })
                         .collect();
-                    let record = Val::Record(name.clone(), fields);
+                    let mut record = Val::Record(name.clone(), fields);
+                    if name == "tensor.Tensor" {
+                        super::tensor::attach(&mut record, ty, self.fresh_device(hint));
+                    }
                     self.assume_library_invariants(&record);
                     return record;
                 }
