@@ -1054,6 +1054,17 @@ impl Exec<'_> {
                         if args.iter().any(|arg| arg.name.is_some()) {
                             return Err("keyword arguments in contracts are not modeled yet".into());
                         }
+                        if module_path == "math"
+                            && matches!(field.as_str(), "is_nan" | "is_inf" | "is_finite")
+                        {
+                            let arg = self.spec(&args[0].value, env, wd, depth)?;
+                            return self
+                                .math_value(field, &[arg])
+                                .map(|(value, _)| value)
+                                .ok_or_else(|| {
+                                    format!("the argument of `math.{field}` is not modeled")
+                                });
+                        }
                         let Some(spec) = self.cx.spec_def(&format!("{module_path}::{field}"))
                         else {
                             return Err(format!(
@@ -1184,6 +1195,19 @@ impl Exec<'_> {
                         let result = format!("(ite (< {term} 0) (- {term}) {term})");
                         wd.push(ty.contains(&result));
                         Ok(Val::Int(result, *ty))
+                    }
+                    ("sqrt", [Val::Float(x, ty)]) => Ok(Val::Float(
+                        self.defined_or(format!("(fp.sqrt RNE {x})")),
+                        *ty,
+                    )),
+                    ("min" | "max", [Val::Float(a, aty), Val::Float(b, bty)]) => {
+                        let ty = wider_of(*aty, *bty);
+                        let term = super::float::extremum(
+                            name == "min",
+                            &ty.convert(a, *aty),
+                            &ty.convert(b, *bty),
+                        );
+                        Ok(Val::Float(self.defined_or(term), ty))
                     }
                     ("min" | "max", [Val::Int(a, aty), Val::Int(b, bty)]) => {
                         let ty = match args.first() {
@@ -1571,7 +1595,16 @@ impl Exec<'_> {
                     BinaryOp::Sub => "fp.sub",
                     BinaryOp::Mul => "fp.mul",
                     _ => {
-                        wd.push(format!("(not (fp.isZero {b}))"));
+                        // A contract expression has no MIR instruction of its own.
+                        // Use the same divisor check as a division in the body.
+                        use crate::mir::checks::{binary_trap, NumericKind};
+                        let kind = match float {
+                            FloatTy::F32 => NumericKind::Float32,
+                            FloatTy::F64 => NumericKind::Float64,
+                        };
+                        if binary_trap(op, kind, kind).checks_divisor() {
+                            wd.push(format!("(not (fp.isZero {b}))"));
+                        }
                         "fp.div"
                     }
                 };
