@@ -16901,8 +16901,8 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
             })
             .count()
     };
-    let without = crate::lower_source_to_mir("def main():\n    print(1)\n")
-        .expect("the program lowers");
+    let without =
+        crate::lower_source_to_mir("def main():\n    print(1)\n").expect("the program lowers");
     assert!(without
         .functions
         .iter()

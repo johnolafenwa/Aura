@@ -19,9 +19,9 @@
 //! compiler, so it panics, and the tests in `host_contracts_tests.rs`
 //! check every file.
 
-use crate::ast::{FunctionDecl, Item};
 #[cfg(test)]
 use crate::ast::Stmt;
+use crate::ast::{FunctionDecl, Item};
 #[cfg(test)]
 use crate::sema::ModuleContext;
 use crate::sema::ModuleNamespace;
