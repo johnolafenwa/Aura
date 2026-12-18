@@ -26,6 +26,13 @@ fn parse_fail_fixtures_match_expected_diagnostics() {
             Ok(_) => panic!("{} should fail to parse", fixture.display()),
             Err(error) => error,
         };
+        let (_, errors) = aura_compiler::parse_recovering(&source, 50);
+        assert_eq!(
+            errors.first(),
+            Some(&error),
+            "recovery changed the first error for {}",
+            fixture.display()
+        );
         let expected = read_expected(&fixture, "diag");
         let rendered = error.render_with_source(&display_path(&fixture), &source);
         assert_eq!(
