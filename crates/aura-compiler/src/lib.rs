@@ -44,7 +44,7 @@ pub use aura_runtime::runtime_value;
 pub mod sema;
 mod semantic_diagnostics;
 pub(crate) use aura_runtime::text_methods;
-pub use semantic_diagnostics::{semantic_diagnostics, source_diagnostics};
+pub use semantic_diagnostics::{fix_source_root, semantic_diagnostics, source_diagnostics};
 pub mod union_layout;
 pub mod verify;
 pub(crate) use aura_runtime::union_runtime;

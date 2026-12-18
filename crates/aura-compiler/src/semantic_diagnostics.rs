@@ -35,6 +35,15 @@ pub fn semantic_diagnostics(path: &Path, source: &str, max_errors: usize) -> Vec
     collect(path, source, max_errors, false)
 }
 
+/// The package directory in which a fix may edit sibling modules.
+/// Outside a manifest, only the file named by the user can be edited.
+pub fn fix_source_root(entry: &Path) -> Option<PathBuf> {
+    super::PackageGraph::discover_for_entry(&super::absolutize(entry))
+        .ok()
+        .flatten()
+        .map(|graph| graph.root_source_root)
+}
+
 /// Collect source errors and warnings without writing a lockfile. Apply the
 /// package policy after recovery so warning denial cannot change type checking.
 pub fn source_diagnostics(

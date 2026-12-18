@@ -2,6 +2,8 @@
 use super::{emit_diagnostics, print_usage_and_exit, write_stdout, DiagnosticFormat, Input};
 use aura_compiler::diag::{Diagnostic, DiagnosticSeverity, StructuredDiagnostic};
 use serde_json::{json, Value};
+use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process;
 use std::sync::OnceLock;
@@ -63,20 +65,10 @@ impl Options {
         }
         let mut diagnostics = self.collect(input);
         if self.fix {
-            let path = Path::new(&input.path);
-            let entry = aura_compiler::host_path::canonicalize(path).ok();
-            let local: Vec<_> = diagnostics
-                .iter()
-                .filter(|diagnostic| {
-                    diagnostic.render_path.as_deref().is_none_or(|other| {
-                        Path::new(other) == path || entry.as_deref() == Some(Path::new(other))
-                    })
-                })
-                .cloned()
-                .collect();
-            let fixed = aura_compiler::apply_fixes(&input.source, &local);
-            if fixed != input.source {
-                if let Err(error) = replace_source(path, &input.source, &fixed) {
+            match apply_source_fixes(input, &diagnostics) {
+                Ok(true) => diagnostics = self.collect(input),
+                Ok(false) => {}
+                Err(error) => {
                     super::emit_diagnostic(
                         format,
                         &input.path,
@@ -85,8 +77,6 @@ impl Options {
                     );
                     process::exit(1);
                 }
-                input.source = fixed;
-                diagnostics = self.collect(input);
             }
         }
         stop_on_errors(input, format, diagnostics)
@@ -112,11 +102,66 @@ impl Options {
     }
 }
 
-fn replace_source(path: &Path, original: &str, fixed: &str) -> std::io::Result<()> {
-    if std::fs::read_to_string(path)? != original {
-        return Err(std::io::Error::other("source changed during checking"));
+fn apply_source_fixes(input: &mut Input, diagnostics: &[Diagnostic]) -> io::Result<bool> {
+    let entry = aura_compiler::host_path::canonicalize(&input.path)?;
+    let root = aura_compiler::fix_source_root(&entry);
+    let mut by_file = std::collections::BTreeMap::new();
+    for diagnostic in diagnostics.iter().filter(|d| !d.edits.is_empty()) {
+        let path = match &diagnostic.render_path {
+            Some(other) => aura_compiler::host_path::canonicalize(other)?,
+            None => entry.clone(),
+        };
+        if path == entry || root.as_ref().is_some_and(|dir| path.starts_with(dir)) {
+            by_file
+                .entry(path)
+                .or_insert_with(Vec::new)
+                .push(diagnostic.clone());
+        }
     }
-    std::fs::write(path, fixed)
+    let mut changed = false;
+    for (path, edits) in by_file {
+        let original = if path == entry {
+            &input.source
+        } else if let Some(source) = &edits[0].render_source {
+            source
+        } else {
+            continue;
+        };
+        let fixed = aura_compiler::apply_fixes(original, &edits);
+        if &fixed != original {
+            replace_source(&path, original, &fixed)?;
+            if path == entry {
+                input.source = fixed;
+            }
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+// Stage a complete replacement next to the source. A failed write must
+// leave the original intact, and an editor save invalidates the old spans.
+fn replace_source(path: &Path, original: &str, fixed: &str) -> io::Result<()> {
+    let staged = path.with_extension(format!("au.{}.tmp", process::id()));
+    let mut file = fs::File::create_new(&staged)?;
+    let replace = || -> io::Result<()> {
+        file.set_permissions(fs::metadata(path)?.permissions())?;
+        file.write_all(fixed.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        if fs::read_to_string(path)? != original {
+            return Err(io::Error::other(format!(
+                "{} changed during checking",
+                path.display()
+            )));
+        }
+        fs::rename(&staged, path)
+    };
+    let result = replace();
+    if result.is_err() {
+        let _ = fs::remove_file(staged);
+    }
+    result
 }
 
 pub(super) fn stop_on_errors(

@@ -154,3 +154,41 @@ fn rejects_fix_on_standard_input() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn fixes_each_checked_file_in_the_package() {
+    let dir = std::env::temp_dir().join(format!("aura-fix-package-{}", std::process::id()));
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        dir.join("Aura.toml"),
+        "[package]\nname = \"repairs\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    let entry = src.join("main.au");
+    let other = src.join("other.au");
+    std::fs::write(&entry, "def main():\n    pritn(1)\n    pritn(2)\n").unwrap();
+    std::fs::write(&other, "def other():\n    pritn(3)\n").unwrap();
+    let result = aura()
+        .args(["check", "--fix"])
+        .arg(&entry)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for path in [&entry, &other] {
+        let source = std::fs::read_to_string(path).unwrap();
+        assert!(!source.contains("pritn"));
+    }
+    assert!(aura()
+        .arg("check")
+        .arg(entry)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
