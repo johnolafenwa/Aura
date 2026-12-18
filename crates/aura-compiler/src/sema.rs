@@ -1,4 +1,5 @@
 mod capabilities;
+pub(crate) mod diagnostics;
 mod drop_hooks;
 use capabilities::resolve_param_passings;
 pub(crate) use capabilities::{assertion_dispatch_is_non_consuming, resolve_param_passing};
@@ -1832,6 +1833,7 @@ type RecursionMeasure = (String, Vec<Option<String>>);
 
 #[derive(Clone)]
 struct FunctionChecker<'a> {
+    recovery: Option<Rc<diagnostics::Recovery>>,
     root_module_name: &'a str,
     module_name: &'a str,
     type_names: &'a TypeDefinitions,
@@ -3127,6 +3129,7 @@ impl<'a> FunctionChecker<'a> {
             std::sync::OnceLock::new();
         Self {
             root_module_name: module_name,
+            recovery: None,
             module_name,
             type_names,
             type_arities,
@@ -3185,6 +3188,7 @@ impl<'a> FunctionChecker<'a> {
     fn with_return_type(&self, return_type: Type) -> Self {
         Self {
             root_module_name: self.root_module_name,
+            recovery: self.recovery.clone(),
             module_name: self.module_name,
             type_names: self.type_names,
             type_arities: self.type_arities,
@@ -3237,6 +3241,7 @@ impl<'a> FunctionChecker<'a> {
     ) -> Self {
         Self {
             root_module_name: self.root_module_name,
+            recovery: self.recovery.clone(),
             module_name: self.module_name,
             type_names: self.type_names,
             type_arities: self.type_arities,
@@ -3285,6 +3290,7 @@ impl<'a> FunctionChecker<'a> {
     fn with_module_name(&self, module_name: &'a str) -> Self {
         Self {
             root_module_name: self.root_module_name,
+            recovery: self.recovery.clone(),
             module_name,
             type_names: self.type_names,
             type_arities: self.type_arities,
@@ -3333,6 +3339,7 @@ impl<'a> FunctionChecker<'a> {
     fn with_rng_clone_obligation_sink(&self, sink: Rc<RefCell<BTreeSet<String>>>) -> Self {
         Self {
             root_module_name: self.root_module_name,
+            recovery: self.recovery.clone(),
             module_name: self.module_name,
             type_names: self.type_names,
             type_arities: self.type_arities,
@@ -4268,7 +4275,7 @@ impl<'a> FunctionChecker<'a> {
         if function.lemma {
             return checker.check_lemma(function, &mut locals, &return_type);
         }
-        checker.check_contracts(function, &locals, &return_type)?;
+        checker.report(checker.check_contracts(function, &locals, &return_type))?;
         if contracts_only {
             return Ok(());
         }
@@ -4439,7 +4446,7 @@ impl<'a> FunctionChecker<'a> {
             *checker.recursion_measure.borrow_mut() = None;
             return checker.check_spec_function(method, &mut locals, &return_type);
         }
-        checker.check_contracts(method, &locals, &return_type)?;
+        checker.report(checker.check_contracts(method, &locals, &return_type))?;
         let flow = checker.check_block(&method.body, &mut locals, &return_type, 0, true)?;
         if return_type != Type::Unit && flow != BlockFlow::AlwaysReturns {
             return Err(Diagnostic::at(
@@ -5193,18 +5200,22 @@ impl<'a> FunctionChecker<'a> {
         )
     }
 
-    fn check_block(
+    fn check_statements(
         &self,
         body: &[Stmt],
         locals: &mut HashMap<String, LocalBinding>,
         return_type: &Type,
         loop_depth: usize,
         allow_return: bool,
+        mut cursor: Option<&mut diagnostics::Cursor>,
     ) -> Result<BlockFlow> {
         let mut flow = BlockFlow::FallsThrough;
         let mut diverges = false;
 
         for (stmt_index, stmt) in body.iter().enumerate() {
+            if let Some(cursor) = &mut cursor {
+                cursor.save(stmt_index, locals);
+            }
             self.expire_views_before(statement_span(stmt), locals);
             // `ghost` code, which only the verifier reads, may use `spec def`s.
             let _ghost_spec = is_ghost_stmt(stmt).then(|| SpecScope::enter(&self.in_spec));
