@@ -25,7 +25,7 @@ public trait Iterator[T]:
                 case _:
                     return items
 
-    def map[U](own self, f: def(T) -> U) -> Map[T, U, Self]:
+    def map[Mapped](own self, f: def(T) -> Mapped) -> Map[T, Mapped, Self]:
         """Lazily applies `f` to each item."""
         return Map(source=self, f=f)
 

@@ -5255,6 +5255,13 @@ fn call_result_callable_identities(
                     }
                 }
                 Some(resolved)
+            } else if let Some(destination) =
+                destination_every_candidate_matches(function, target, context, &candidates)
+            {
+                // Generic candidates, as the `map` of each `Iterator`
+                // implementation, whose results all instantiate to the
+                // destination's type agree on it.
+                Some(destination)
             } else {
                 // Candidates disagree: every callable position any of them
                 // declares is poisoned rather than silently unknown.
@@ -5278,6 +5285,46 @@ fn call_result_callable_identities(
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The destination type of a dispatched call when every candidate's result
+/// holds callables at the same positions as the destination, each one an
+/// instance of the destination's callable there. Generic candidates, as the
+/// `map` of each `Iterator` implementation, then agree on the callables
+/// even though their results name different source types.
+fn destination_every_candidate_matches(
+    function: &MirFunction,
+    target: &str,
+    context: &MirLoanValidationContext<'_>,
+    candidates: &[&MirFunction],
+) -> Option<Type> {
+    let destination = context.place_type(function, target).ok().flatten()?;
+    let wanted = callable_identities_in_type(&destination, context);
+    candidates
+        .iter()
+        .all(|candidate| {
+            let found = callable_identities_in_type(&candidate.return_type, context);
+            // A candidate may hold more callables where the destination
+            // names a type parameter, as inside the source of `Map[T, U, I]`;
+            // the destination's own positions must all agree.
+            wanted.iter().all(|(want_suffix, want)| {
+                found.iter().any(|(suffix, callable)| {
+                    let mut type_params = BTreeSet::new();
+                    collect_type_params_from_type(&callable.signature, &mut type_params);
+                    let mut substitutions = HashMap::new();
+                    suffix == want_suffix
+                        && crate::sema::type_pattern_matches(
+                            &callable.signature,
+                            &want.signature,
+                            &type_params,
+                            &mut substitutions,
+                        )
+                        && substitute_type(&callable.signature, &substitutions)
+                            .identical_contract(&want.signature)
+                })
+            })
+        })
+        .then_some(destination)
 }
 
 /// Whether any instruction or terminator in `function` moves a place rooted at
@@ -11876,6 +11923,45 @@ pub(crate) fn trait_impl_method_name(
     )
 }
 
+/// The module that declares the trait `trait_name`, as an implementation in
+/// `module_name` spells it: a trait of the program, a trait of the
+/// implementing module, a `module.Trait` name, or the one module that
+/// declares a trait of that name.
+fn implemented_trait_module<'p>(
+    program: &'p Program,
+    module_name: &str,
+    trait_name: &str,
+) -> Option<&'p str> {
+    if let Some(info) = program.traits.get(trait_name) {
+        return Some(info.module_name.as_str());
+    }
+    let namespaces = || program.module_registry.values();
+    if let Some(info) = namespaces()
+        .filter(|namespace| namespace.path == module_name)
+        .find_map(|namespace| {
+            namespace
+                .traits
+                .get(trait_name)
+                .or_else(|| namespace.all_traits.get(trait_name))
+        })
+    {
+        return Some(info.module_name.as_str());
+    }
+    let (module, leaf) = match trait_name.rsplit_once('.') {
+        Some((module, leaf)) => (Some(module), leaf),
+        None => (None, trait_name),
+    };
+    let mut declaring = namespaces()
+        .flat_map(|namespace| namespace.all_traits.values().chain(namespace.traits.values()))
+        .filter(|info| info.decl.name == leaf && module.is_none_or(|module| info.module_name == module))
+        .map(|info| info.module_name.as_str())
+        .collect::<BTreeSet<_>>();
+    if declaring.len() == 1 {
+        return declaring.pop_first();
+    }
+    None
+}
+
 fn lower_trait_impl(
     program: &Program,
     module_name: &str,
@@ -11897,9 +11983,12 @@ fn lower_trait_impl(
             .methods
             .iter()
             .any(|written| written.name == method.decl.name);
-        let body_module = match program.traits.get(&trait_impl.trait_name) {
-            Some(trait_info) if inherited => trait_info.module_name.as_str(),
-            _ => module_name,
+        let body_module = match inherited
+            .then(|| implemented_trait_module(program, module_name, &trait_impl.trait_name))
+            .flatten()
+        {
+            Some(trait_module) => trait_module,
+            None => module_name,
         };
         if seen_function_names.insert(qualified_name.clone()) {
             functions.extend(lower_function(
@@ -31191,6 +31280,13 @@ impl<'a> Lowerer<'a> {
                         }
                         self.bounded_trait_method_for_receiver(&receiver_type, field)
                             .map(|(_, _, method, substitutions)| {
+                                let substitutions = self.with_method_type_args(
+                                    &method.decl,
+                                    &method.signature.params,
+                                    args,
+                                    expr.span,
+                                    substitutions,
+                                );
                                 substitute_type(&method.signature.return_type, &substitutions)
                             })
                     }
