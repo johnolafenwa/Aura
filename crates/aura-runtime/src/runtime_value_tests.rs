@@ -22721,35 +22721,40 @@ fn stolen_dispatch_advances_a_task_but_leaves_the_next_turn_to_fifo() {
 }
 
 #[test]
-fn expiry_keeps_a_busy_single_worker_in_fifo_order() {
-    let workers = super::LightweightWorkerCoordinator::new(1);
-    let mut carrier =
-        super::LightweightTaskScheduler::new_for_worker(0, workers, Default::default()).unwrap();
-    let queue = ChannelValue::new();
-    let receiver = queue.clone();
-    carrier
-        .spawn_task(None, move || {
-            let _ = receiver.recv_result_with_cancellation(None, None).unwrap();
-            Ok(Value::Unit)
-        })
-        .unwrap();
-    let (waiter, reason) = carrier.ready.pop_front().unwrap();
-    carrier.resume_task(waiter, reason);
-    carrier
-        .spawn_task(None, move || {
-            queue.send(Value::Unit).unwrap();
-            super::yield_now_with_runtime_scheduler();
-            Ok(Value::Unit)
-        })
-        .unwrap();
-    carrier.spawn_task(None, || Ok(Value::Unit)).unwrap();
-    age_slice(&mut carrier);
-    let (sender, reason) = carrier.ready.pop_front().unwrap();
-    carrier.resume_task(sender, reason);
-    carrier.admit_reactor_events_nonblocking().unwrap();
-    assert_eq!(carrier.ready[1].0, sender);
-    assert_eq!(carrier.ready[2].0, waiter);
-    while let Some((task, reason)) = carrier.ready.pop_front() {
-        carrier.resume_task(task, reason);
+fn expiry_keeps_a_single_worker_in_fifo_order() {
+    for peer in [false, true] {
+        let workers = super::LightweightWorkerCoordinator::new(1);
+        let mut carrier =
+            super::LightweightTaskScheduler::new_for_worker(0, workers, Default::default())
+                .unwrap();
+        let queue = ChannelValue::new();
+        let receiver = queue.clone();
+        carrier
+            .spawn_task(None, move || {
+                let _ = receiver.recv_result_with_cancellation(None, None).unwrap();
+                Ok(Value::Unit)
+            })
+            .unwrap();
+        let (waiter, reason) = carrier.ready.pop_front().unwrap();
+        carrier.resume_task(waiter, reason);
+        carrier
+            .spawn_task(None, move || {
+                queue.send(Value::Unit).unwrap();
+                super::yield_now_with_runtime_scheduler();
+                Ok(Value::Unit)
+            })
+            .unwrap();
+        if peer {
+            carrier.spawn_task(None, || Ok(Value::Unit)).unwrap();
+        }
+        age_slice(&mut carrier);
+        let (sender, reason) = carrier.ready.pop_front().unwrap();
+        carrier.resume_task(sender, reason);
+        carrier.admit_reactor_events_nonblocking().unwrap();
+        assert_eq!(carrier.ready[usize::from(peer)].0, sender);
+        assert_eq!(carrier.ready[usize::from(peer) + 1].0, waiter);
+        while let Some((task, reason)) = carrier.ready.pop_front() {
+            carrier.resume_task(task, reason);
+        }
     }
 }

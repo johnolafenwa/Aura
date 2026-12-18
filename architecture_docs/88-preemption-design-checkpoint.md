@@ -16,7 +16,7 @@ its carrier thread. A scheduler worker owns a logical run queue and may
 dispatch through another carrier. Never send a live corosensei stack,
 Rust thread-local reference or native frame map across threads. A task
 has one active dispatch and keeps its holder identity across scheduling.
-A busy single worker keeps its ordinary FIFO rotation and reactor poll cadence.
+A single worker keeps its ordinary FIFO rotation and reactor poll cadence.
 With multiple workers the carrier polls on expiry, admits queued work or
 steals an unstarted child, then returns the task to its ready list.
 It publishes the task id in the same order as the local list. A thief

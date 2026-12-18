@@ -10817,21 +10817,19 @@ impl LightweightTaskScheduler {
                 }
             }
             CoroutineResult::Yield(TaskYield::YieldNow) => {
-                // A busy single worker already rotates runnable peers and
+                // A single worker already rotates runnable peers and
                 // polls on a fixed turn count. An extra poll here would let
                 // a just-woken queue waiter cut into that rotation.
-                if expired && (self.shares_work() || self.ready.is_empty()) {
+                if expired && self.shares_work() {
                     if let Err(error) = self.admit_reactor_events_nonblocking() {
                         self.record_reactor_failure("polling at slice expiry", error);
                     }
-                    if self.shares_work() {
-                        if !self.admit_one_worker_request() {
-                            self.steal_unstarted();
-                        }
-                        let workers = self.workers.as_ref().unwrap();
-                        workers.inboxes[self.worker_index].dispatches.offer(task_id);
-                        workers.wake_parked_worker(self.worker_index);
+                    if !self.admit_one_worker_request() {
+                        self.steal_unstarted();
                     }
+                    let workers = self.workers.as_ref().unwrap();
+                    workers.inboxes[self.worker_index].dispatches.offer(task_id);
+                    workers.wake_parked_worker(self.worker_index);
                 }
                 self.ready
                     .push_back((task_id, RuntimeSchedulerWakeReason::Ready));
