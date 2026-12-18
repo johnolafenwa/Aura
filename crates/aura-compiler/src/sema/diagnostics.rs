@@ -22,7 +22,23 @@ impl Recovery {
 
     pub(super) fn map_errors(&self, map: impl Fn(Diagnostic) -> Diagnostic) {
         let found = self.errors.take();
-        self.errors.replace(found.into_iter().map(map).collect());
+        // A generated wrapper can move the same borrowed parameter as
+        // its source body. Keep the source use and its related declaration.
+        let borrows = found
+            .iter()
+            .filter(|error| error.code == "AU3002")
+            .flat_map(|error| error.secondary_spans.iter().map(|related| related.span))
+            .collect::<Vec<_>>();
+        self.errors.replace(
+            found
+                .into_iter()
+                .filter(|error| {
+                    !(error.code == "AU3002"
+                        && error.span.is_some_and(|span| borrows.contains(&span)))
+                })
+                .map(map)
+                .collect(),
+        );
     }
 
     fn record(&self, error: Diagnostic) {
@@ -154,7 +170,10 @@ impl FunctionChecker<'_> {
                     poison_bindings(stmt, locals);
                     // A rejected return still terminates the block. Otherwise
                     // it produces a second, spurious missing-return error.
-                    if matches!(stmt, Stmt::Return(_)) {
+                    if matches!(stmt, Stmt::Return(_))
+                        || (cursor.index + 1 == body.len()
+                            && matches!(stmt, Stmt::Match(_) | Stmt::If(_) | Stmt::With(_)))
+                    {
                         return Ok(BlockFlow::AlwaysReturns);
                     }
                     body = &body[cursor.index + 1..];
@@ -276,13 +295,21 @@ pub(crate) fn collect(
             Err(error) => {
                 // A failed declaration cannot contribute a usable signature.
                 // Remove it from the next inventory and poison its users.
+                let dependent = error.code == "AU2001"
+                    && error
+                        .message
+                        .split('`')
+                        .nth(1)
+                        .is_some_and(|name| poisoned.contains(name));
                 if errors.len() + 1 >= limit
                     || !discard_declaration(&mut module, &error, &mut poisoned)
                 {
                     errors.append(&mut found);
                     return Err(error);
                 }
-                errors.push(error);
+                if !dependent {
+                    errors.push(error);
+                }
             }
         }
     }
