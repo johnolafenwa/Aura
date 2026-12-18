@@ -7770,3 +7770,34 @@ test("compiler bridge provides completions for the builtin sqlite module", async
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("compiler package errors and warnings produce quick fixes for their own files", async (t) => {
+  const { compilerDiagnosticsByUri } = require("../src/compiler_bridge");
+  const { codeActions } = require("../src/editor_features");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-lsp-fixes-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const src = path.join(fs.realpathSync.native(root), "src");
+  fs.mkdirSync(src);
+  fs.writeFileSync(path.join(root, "Aura.toml"), [
+    "[package]", 'name = "repairs"', 'version = "0.1.0"', 'edition = "2026"', ""
+  ].join("\n"));
+  const entry = path.join(src, "main.au");
+  const other = path.join(src, "other.au");
+  const text = "def main():\r\n    pritn(1)\r\n    pritn(2)\r\n";
+  const library = "def other():\r\n    unused = 3\r\n";
+  fs.writeFileSync(entry, text);
+  fs.writeFileSync(other, library);
+  setWorkspaceRoots([repoRoot, root]);
+  const uri = pathToFileURL(entry).toString();
+  const libraryUri = pathToFileURL(other).toString();
+  const analysis = await analyzeWithCompiler(uri, text);
+  const groups = compilerDiagnosticsByUri(analysis, uri, text);
+  assert.equal(groups.size, 2);
+  const fixes = (target, source) => codeActions(target, source, groups.get(target)).map((action) => {
+    const [diagnostic] = action.diagnostics;
+    const [edit] = action.edit.changes[target];
+    return [diagnostic.code, diagnostic.severity, edit.range.start.line, edit.newText];
+  });
+  assert.deepEqual(fixes(uri, text), [["AU2001", 1, 1, "print"], ["AU2001", 1, 2, "print"]]);
+  assert.deepEqual(fixes(libraryUri, library), [["AU5001", 2, 1, "_"]]);
+});
