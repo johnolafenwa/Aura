@@ -67,7 +67,11 @@ impl Lowerer<'_> {
                 trait_name,
                 field: method.decl.name,
                 receiver_place,
-                dispatch: direct.map(|function| MethodDispatch::Static { function }),
+                // A method with its own type parameters runs a copy chosen
+                // by its arguments, which the method resolver names later.
+                dispatch: direct
+                    .filter(|_| method.decl.type_params.is_empty())
+                    .map(|function| MethodDispatch::Static { function }),
             }
         } else {
             CallTarget::Name(direct?)

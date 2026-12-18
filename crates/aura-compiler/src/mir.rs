@@ -30015,7 +30015,24 @@ impl<'a> Lowerer<'a> {
             .iter()
             .map(|ty| substitute_type(ty, &substitutions))
             .collect::<Vec<_>>();
-        self.infer_call_substitutions(decl, &param_types, &type_params, args, span, substitutions)
+        let inferred = self.infer_call_substitutions(
+            decl,
+            &param_types,
+            &type_params,
+            args,
+            span,
+            substitutions.clone(),
+        );
+        // Inside a generic body the arguments can name the caller's own type
+        // parameters; specialization resolves those calls instead.
+        if type_params.iter().any(|param| {
+            inferred
+                .get(param)
+                .is_some_and(crate::sema::has_unresolved_type_params)
+        }) {
+            return substitutions;
+        }
+        inferred
     }
 
     /// Substitutions for a generic declaration inferred from a call's
