@@ -5039,6 +5039,7 @@ fn semantic_diagnostics_preserve_the_first_error_from_check_fail_fixtures() {
         // checking pass is earlier in the file. Pin each such location.
         let fixture = path.file_stem().unwrap().to_str().unwrap();
         let preceding: &[(&str, usize)] = match fixture {
+            "spawn_detached_task_type" => &[("AU2018", 2), ("AU2001", 6)],
             "ambiguous_floor_division_trait_impls_are_rejected" => {
                 &[("AU3002", 10), ("AU3002", 14)]
             }

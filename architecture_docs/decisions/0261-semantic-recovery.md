@@ -34,5 +34,6 @@ The first error reached by the single-error API stays unchanged. Source
 order can put an independent error from a later pass before that error.
 The conformance test lists the exact exceptions. They cover helpers that
 move a borrowed parameter, an invalid view return or field, a call to
-`str.strip` and a forbidden `TaskGroup` default. It checks that each
+`str.strip`, a forbidden `TaskGroup` default and two errors before a malformed
+spawn statement. It checks that each
 original diagnostic still appears at its original position.

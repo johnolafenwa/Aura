@@ -12,8 +12,22 @@ and checks that the line comment suppresses the unused binding warning.
 
 ## Verification
 
-The baseline compiler proved the example's contract and printed `42`.
-All 1,267 documentation examples passed on the baseline compiler. Formatting,
-the documentation site tests, identity checks, release metadata checks
-and generated text checks passed. Run the combined CLI and editor checks
-after integrating the compiler changes.
+The combined compiler reported exactly ten independent errors in each
+command. The six CLI tests also cover JSON, warning denial, CRLF edits,
+package repairs and a warning alongside a runtime trap. All 1,267
+documentation examples and 206 language server tests passed. The example
+proved its contract and printed `42`.
+
+All 1,918 runtime unit tests passed with temporary files on tmpfs. The
+overlay filesystem failed the test for reading a resident file without
+waiting. Clippy, formatting, the audit, identity tests, generated text
+and native binary size checks passed.
+
+The single-error API retains the original first diagnostic. Nine error
+fixtures have independent faults earlier in the file than that diagnostic
+when checking continues through later passes. The source-order regression
+pins those additional locations without editing the fixtures.
+
+## Follow-Up
+
+Check the complete compiler suite, coverage and hosted jobs before merging.
