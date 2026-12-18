@@ -12041,6 +12041,13 @@ impl Value {
         mut hook: Option<&mut DisplayHook<'_>>,
         slots: Option<&Float32Slots>,
     ) -> Result<String> {
+        // Keep one copy of the buffer growth and append code for all
+        // the fixed labels of opaque runtime handles.
+        #[inline(never)]
+        fn append_label(output: &mut String, label: &str) {
+            output.push_str(label);
+        }
+
         enum RenderAction<'a> {
             Value(&'a Value),
             /// A field an instance keeps inline in its layout, read out of
@@ -12186,9 +12193,11 @@ impl Value {
                             }
                         }
                         Value::Duration(value) => rendered.push_str(&render_duration(*value)),
-                        Value::Rng(_) => rendered.push_str("<rng>"),
-                        Value::CollectionStore(_) => rendered.push_str("<collection storage>"),
-                        Value::Generator(_) => rendered.push_str("<generator>"),
+                        Value::Rng(_) => append_label(&mut rendered, "<rng>"),
+                        Value::CollectionStore(_) => {
+                            append_label(&mut rendered, "<collection storage>")
+                        }
+                        Value::Generator(_) => append_label(&mut rendered, "<generator>"),
                         Value::Range(range) => {
                             if range.step == 1 {
                                 rendered
@@ -12212,40 +12221,44 @@ impl Value {
                         Value::FfiHandle(handle) => {
                             rendered.push_str(&format!("<opaque {}>", handle.type_name()));
                         }
-                        Value::Channel(_) => rendered.push_str("<queue>"),
-                        Value::Task(_) => rendered.push_str("<task>"),
-                        Value::TaskGroup(_) => rendered.push_str("<tasks>"),
-                        Value::File(_) => rendered.push_str("<file>"),
-                        Value::TcpListener(_) => rendered.push_str("<tcp-listener>"),
-                        Value::TcpStream(_) => rendered.push_str("<tcp-stream>"),
-                        Value::UdpSocket(_) => rendered.push_str("<udp-socket>"),
+                        Value::Channel(_) => append_label(&mut rendered, "<queue>"),
+                        Value::Task(_) => append_label(&mut rendered, "<task>"),
+                        Value::TaskGroup(_) => append_label(&mut rendered, "<tasks>"),
+                        Value::File(_) => append_label(&mut rendered, "<file>"),
+                        Value::TcpListener(_) => append_label(&mut rendered, "<tcp-listener>"),
+                        Value::TcpStream(_) => append_label(&mut rendered, "<tcp-stream>"),
+                        Value::UdpSocket(_) => append_label(&mut rendered, "<udp-socket>"),
                         Value::UdpDatagram(datagram) => rendered.push_str(&format!(
                             "<udp-datagram {} {} bytes>",
                             datagram.address,
                             datagram.data.len()
                         )),
-                        Value::HttpListener(_) => rendered.push_str("<http-listener>"),
-                        Value::HttpExchange(_) => rendered.push_str("<http-exchange>"),
-                        Value::HttpResponse(_) => rendered.push_str("<http-stream>"),
-                        Value::Tensor(_) => rendered.push_str("<tensor-node>"),
-                        Value::Sync(_) => rendered.push_str("<sync-handle>"),
-                        Value::WebSocketListener(_) => rendered.push_str("<websocket-listener>"),
-                        Value::WebSocket(_) => rendered.push_str("<websocket>"),
-                        Value::ProcessChild(_) => rendered.push_str("<process-child>"),
-                        Value::ProcessPipe(_) => rendered.push_str("<process-pipe>"),
+                        Value::HttpListener(_) => append_label(&mut rendered, "<http-listener>"),
+                        Value::HttpExchange(_) => append_label(&mut rendered, "<http-exchange>"),
+                        Value::HttpResponse(_) => append_label(&mut rendered, "<http-stream>"),
+                        Value::Tensor(_) => append_label(&mut rendered, "<tensor-node>"),
+                        Value::Sync(_) => append_label(&mut rendered, "<sync-handle>"),
+                        Value::WebSocketListener(_) => {
+                            append_label(&mut rendered, "<websocket-listener>")
+                        }
+                        Value::WebSocket(_) => append_label(&mut rendered, "<websocket>"),
+                        Value::ProcessChild(_) => append_label(&mut rendered, "<process-child>"),
+                        Value::ProcessPipe(_) => append_label(&mut rendered, "<process-pipe>"),
                         Value::ProcessCompleted(completed) => rendered.push_str(&format!(
                             "<process-completed {}>",
                             completed.status().render()
                         )),
-                        Value::ProcessSupervisor(_) => rendered.push_str("<process-supervisor>"),
-                        Value::UnixListener(_) => rendered.push_str("<unix-listener>"),
-                        Value::UnixStream(_) => rendered.push_str("<unix-stream>"),
-                        Value::TlsListener(_) => rendered.push_str("<tls-listener>"),
-                        Value::TlsStream(_) => rendered.push_str("<tls-stream>"),
+                        Value::ProcessSupervisor(_) => {
+                            append_label(&mut rendered, "<process-supervisor>")
+                        }
+                        Value::UnixListener(_) => append_label(&mut rendered, "<unix-listener>"),
+                        Value::UnixStream(_) => append_label(&mut rendered, "<unix-stream>"),
+                        Value::TlsListener(_) => append_label(&mut rendered, "<tls-listener>"),
+                        Value::TlsStream(_) => append_label(&mut rendered, "<tls-stream>"),
                         Value::Instance(instance) => {
                             let class = nominal_runtime_base_name(&instance.class_name);
                             if sync_host::is_handle_class(class) {
-                                rendered.push_str("<sync-handle>");
+                                append_label(&mut rendered, "<sync-handle>");
                                 continue;
                             }
                             rendered.push_str(class);
