@@ -5118,7 +5118,11 @@ fn compile_commands_emit_the_shared_structured_diagnostic_schema() {
                 )
             });
         assert_eq!(report["schema_version"], 1, "{command_name}");
-        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 2);
+        let second = &report["diagnostics"][1];
+        assert_eq!(second["code"], "AU2001", "{command_name}");
+        assert_eq!(second["message"], "unknown name `also_missing`");
+        assert_eq!(second["primary_span"]["start"]["line"], 3);
         let diagnostic = &report["diagnostics"][0];
         assert_eq!(diagnostic["code"], "AU2001", "{command_name}");
         assert_eq!(diagnostic["severity"], "error", "{command_name}");
