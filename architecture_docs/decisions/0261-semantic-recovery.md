@@ -29,3 +29,10 @@ Fixing an error can expose another inside the same expression, declaration or
 block header. Independent statements, methods, functions and modules can
 report together. Recovery pays for snapshots only when checking a module
 that needs diagnostics.
+
+The first error reached by the single-error API stays unchanged. Source
+order can put an independent error from a later pass before that error.
+The conformance test lists the exact exceptions. They cover helpers that
+move a borrowed parameter, an invalid view return or field, a call to
+`str.strip` and a forbidden `TaskGroup` default. It checks that each
+original diagnostic still appears at its original position.

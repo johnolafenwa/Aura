@@ -5030,19 +5030,42 @@ fn semantic_diagnostics_preserve_the_first_error_from_check_fail_fixtures() {
             continue;
         }
         let source = fs::read_to_string(&path).unwrap();
-        let Err(first) = check_path_with_source(&path, &source) else {
-            continue;
-        };
+        let golden = fs::read_to_string(path.with_extension("diag")).unwrap();
+        let heading = golden.lines().next().unwrap();
+        let location = golden.lines().nth(1).unwrap();
         let errors = super::semantic_diagnostics(&path, &source, 50);
-        if errors
-            .first()
-            .is_none_or(|error| error.code != first.code || error.span != first.span)
+        // The single-error API reports the first error reached by the
+        // checker. In these fixtures an independent error in a later
+        // checking pass is earlier in the file. Pin each such location.
+        let preceding: &[(&str, usize)] = match path.file_stem().unwrap().to_str().unwrap() {
+            "ambiguous_floor_division_trait_impls_are_rejected" => {
+                &[("AU3002", 10), ("AU3002", 14)]
+            }
+            "generic_join_callable_contract_mismatch" => &[("AU3002", 3), ("AU3002", 4)],
+            "trait_object_method_not_callable" => &[("AU3002", 66)],
+            "bound_method_generic_owner" => &[("AU3002", 5)],
+            "trait_delegation_view" => &[("AU3010", 9)],
+            "json_derive_initializer" => &[("AU2999", 8)],
+            "task_stored_target_default_resource" => &[("AU2019", 3)],
+            "bound_method_view_result" => &[("AU3010", 5)],
+            _ => &[],
+        };
+        if !errors
+            .iter()
+            .take(preceding.len())
+            .map(|error| (error.code.as_str(), error.span.unwrap().line))
+            .eq(preceding.iter().copied())
+            || errors.get(preceding.len()).is_none_or(|error| {
+                let suffix = error
+                    .span
+                    .map_or_else(|| ".au".to_string(), |span| format!(".au:{span}"));
+                !heading.starts_with(&format!("error[{}]:", error.code))
+                    || !location.ends_with(&suffix)
+            })
         {
             failures.push(format!(
-                "{}: expected {} {:?}, found {:?}",
+                "{}: expected {heading} {location}, found {:?}",
                 path.display(),
-                first.code,
-                first.span,
                 errors
                     .iter()
                     .map(|error| (&error.code, error.span, &error.message))
@@ -5079,4 +5102,19 @@ fn semantic_diagnostics_visit_contracts_and_body() {
         [2, 3, 4],
         "{errors:#?}"
     );
+}
+
+#[test]
+fn semantic_diagnostics_do_not_report_failed_match_return_flow_or_alias_cycles_twice() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check-fail");
+    for name in [
+        "non_exhaustive_match",
+        "alias_cycle_nested",
+        "generator_borrowed_param",
+    ] {
+        let path = root.join(format!("{name}.au"));
+        let source = fs::read_to_string(&path).unwrap();
+        let errors = super::semantic_diagnostics(&path, &source, 50);
+        assert_eq!(errors.len(), 1, "{name}: {errors:#?}");
+    }
 }
