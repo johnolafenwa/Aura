@@ -202,6 +202,11 @@ atomic and map operation, as an unknown value of its type. Another task
 may have changed it, so a fact proved about the value in one block does
 not hold in the next.
 
+A lock block may change an object of a class with invariants freely, but
+where the block ends, `aura verify` proves that the object keeps them, as
+it does for an argument of a call. So each block starts from an object
+that keeps its invariants, and so does the result of `replace`.
+
 ## Backend Support
 
 `aura run` and `aura build` both support every operation on every

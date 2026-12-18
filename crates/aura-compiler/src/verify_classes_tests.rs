@@ -559,3 +559,55 @@ def main():
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ----- Writes through a view -------------------------------------------
+
+#[test]
+fn a_field_write_through_a_view_reaches_what_the_view_borrows() {
+    // `a.n = 7` writes the `n` of `b`, which `a` borrows: a later read of
+    // `a.n` or `b.n` sees 7, never the value from before the write.
+    assert_open(
+        r#"
+class Acc:
+    n: int64
+
+def stale(o: Acc) -> int64:
+    requires o.n == 1
+    mut b = Acc(n=o.n)
+    view mut a = b
+    x = a.n
+    a.n = 7
+    assert a.n == x
+    return 0
+"#,
+        &["11 assert failed"],
+    );
+    assert_proved(
+        r#"
+import sync
+
+class Acc:
+    n: int64
+
+def fresh(o: Acc) -> int64:
+    requires o.n < 100
+    mut b = Acc(n=o.n)
+    view mut a = b
+    a.n = 7
+    assert a.n == 7
+    return 0
+
+def locked(m: sync.Mutex[Acc]) -> int64:
+    mut r = 0
+    with a = m.lock():
+        a.n = 7
+        assert a.n == 7
+        r = a.n
+    return r
+
+def main():
+    print(fresh(Acc(n=1)))
+    print(locked(sync.Mutex[Acc](Acc(n=1))))
+"#,
+    );
+}

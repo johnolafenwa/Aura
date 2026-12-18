@@ -1647,6 +1647,12 @@ impl<'a> Exec<'a> {
 
     pub(super) fn havoc_root(&mut self, state: &mut State, root: &str) {
         let value = self.fresh_local(root);
+        // A view reads through its loan, so forgetting a view forgets
+        // what it borrows: a fresh `env` entry would never be read.
+        if state.loans.contains_key(root) {
+            self.write_place(state, root, value);
+            return;
+        }
         state.env.insert(root.to_string(), value);
     }
 
@@ -3399,6 +3405,11 @@ impl<'a> Exec<'a> {
                         },
                     ),
                     Some(Loan::Inside(place)) => self.havoc_inside(state, &place),
+                    // A write to a part of a view, such as `a.n` for
+                    // `view mut a = b`, goes where the view's loan points.
+                    None if state.loans.contains_key(root_of(loan)) => {
+                        self.write_place(state, loan, value)
+                    }
                     None => self.havoc_root(state, root_of(loan)),
                 }
             }
@@ -5504,10 +5515,13 @@ impl<'a> Exec<'a> {
                     }
                     ListOp::IndexOption | ListOp::TakeIndexOption => {
                         // `Found(element)` when the index is in range,
-                        // else `Missing`; no index counts from the end.
+                        // else `Missing`. A negative index counts from the
+                        // end, as at run time: an owned `for` loop reverses
+                        // the list and takes index -1 each step.
                         let Val::Int(index, _) = arg(self, state, 0, Some(IntTy::INT64)) else {
                             return None;
                         };
+                        let index = self.normalize_index(&len, &index);
                         let list = Val::List {
                             len: len.clone(),
                             data,

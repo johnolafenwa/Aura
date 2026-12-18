@@ -304,7 +304,7 @@ impl<'a> Exec<'a> {
 
     /// Proves the invariants of each object inside `value`. `place` says
     /// where the value is, as in `passed to `f``.
-    fn prove_inner_invariants(
+    pub(super) fn prove_inner_invariants(
         &mut self,
         state: &State,
         ty: &Type,
@@ -353,7 +353,7 @@ impl<'a> Exec<'a> {
     }
 
     /// Assumes the invariants of each object inside `value`.
-    fn assume_inner_invariants(&mut self, state: &State, ty: &Type, value: &Val) {
+    pub(super) fn assume_inner_invariants(&mut self, state: &State, ty: &Type, value: &Val) {
         let found = self.inner_objects(ty, value, "");
         let objects = found
             .iter()
