@@ -122,3 +122,10 @@ fn typed_bindings_keep_contextual_typing() {
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].edits.is_empty());
 }
+
+#[test]
+fn generated_generator_bindings_are_not_source_locals() {
+    let source = include_str!("../tests/fixtures/run-fail/generator_copy_trap.au");
+    let warnings = source_warnings(Path::new("main.au"), source);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

@@ -233,9 +233,20 @@ fn unused_binding_warnings(lines: &[&str], occurrences: &[AnalysisOccurrence]) -
         let Some(definition) = &occurrence.definition else {
             continue;
         };
-        let local = occurrence.hover.starts_with("```aura\nbinding ")
-            || occurrence.hover.starts_with("```aura\nlocal ");
-        if !local
+        // Lowering can attach a generated local to a yield or loop span.
+        // Only report a binding whose name is present at that exact range.
+        let Some((name, _)) = occurrence
+            .hover
+            .strip_prefix("```aura\nbinding ")
+            .or_else(|| occurrence.hover.strip_prefix("```aura\nlocal "))
+            .and_then(|label| label.split_once(": "))
+        else {
+            continue;
+        };
+        let written = lines
+            .get(occurrence.line)
+            .and_then(|text| text.get(occurrence.start_character..occurrence.end_character));
+        if written != Some(name)
             || !same_place(occurrence, definition)
             || !reported.insert((
                 definition.file_path.clone(),
@@ -245,10 +256,6 @@ fn unused_binding_warnings(lines: &[&str], occurrences: &[AnalysisOccurrence]) -
         {
             continue;
         }
-        let name = lines
-            .get(occurrence.line)
-            .and_then(|text| text.get(occurrence.start_character..occurrence.end_character))
-            .unwrap_or("");
         // A `with` binding keeps its resource open for the block even unread.
         let with_binding = lines
             .get(occurrence.line)
