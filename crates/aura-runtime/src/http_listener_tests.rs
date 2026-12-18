@@ -154,13 +154,8 @@ fn native_exchange_streams_chunks_and_checks_response_state() {
 
     fn check(result: *mut OpaqueValue, tag: &str) {
         let name = "Result";
-        let matches = aura_direct_variant_matches(
-            result,
-            name.as_ptr(),
-            name.len(),
-            tag.as_ptr(),
-            tag.len(),
-        );
+        let matches =
+            aura_direct_variant_matches(result, name.as_ptr(), name.len(), tag.as_ptr(), tag.len());
         assert_eq!(matches, 1, "expected Result.{tag}");
     }
 
