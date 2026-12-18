@@ -25,38 +25,38 @@ public trait Iterator[T]:
                 case _:
                     return items
 
-    def map[Mapped](own self, f: def(T) -> Mapped) -> Map[T, Mapped, Self]:
+    def map[Mapped](own self, f: def(T) -> Mapped) -> MapIter[T, Mapped, Self]:
         """Lazily applies `f` to each item."""
-        return Map(source=self, f=f)
+        return MapIter(source=self, f=f)
 
-    def filter(own self, keep: def(T) -> bool) -> Filter[T, Self]:
+    def filter(own self, keep: def(T) -> bool) -> FilterIter[T, Self]:
         """Lazily keeps the items for which `keep` is true."""
-        return Filter(source=self, keep=keep)
+        return FilterIter(source=self, keep=keep)
 
-    def take(own self, count: int64) -> Take[Self]:
+    def take(own self, count: int64) -> TakeIter[Self]:
         """Lazily yields at most the first `count` items."""
-        return Take(source=self, left=count)
+        return TakeIter(source=self, left=count)
 
-    def skip(own self, count: int64) -> Skip[Self]:
+    def skip(own self, count: int64) -> SkipIter[Self]:
         """Lazily drops the first `count` items and yields the rest."""
-        return Skip(source=self, left=count)
+        return SkipIter(source=self, left=count)
 
-    def take_while(own self, keep: def(T) -> bool) -> TakeWhile[T, Self]:
+    def take_while(own self, keep: def(T) -> bool) -> TakeWhileIter[T, Self]:
         """Lazily yields items until `keep` is false for one."""
-        return TakeWhile(source=self, keep=keep, done=false)
+        return TakeWhileIter(source=self, keep=keep, done=false)
 
-    def skip_while(own self, drop: def(T) -> bool) -> SkipWhile[T, Self]:
+    def skip_while(own self, drop: def(T) -> bool) -> SkipWhileIter[T, Self]:
         """Lazily drops items while `drop` is true, then yields the rest."""
-        return SkipWhile(source=self, drop=drop, started=false)
+        return SkipWhileIter(source=self, drop=drop, started=false)
 
-    def enumerated(own self) -> Enumerate[Self]:
+    def enumerated(own self) -> EnumerateIter[Self]:
         """Lazily pairs each item with its position, counting from zero."""
-        return Enumerate(source=self, position=0)
+        return EnumerateIter(source=self, position=0)
 
-    def chain[Other](own self, other: own Other) -> Chain[Self, Other]:
+    def chain[Other](own self, other: own Other) -> ChainIter[Self, Other]:
         """Lazily yields this iterator's items, then the items of `other`,
         an iterator of the same item type."""
-        return Chain(first=self, second=other, first_done=false)
+        return ChainIter(first=self, second=other, first_done=false)
 
     def count(own self) -> int64:
         """Consumes the iterator and returns how many items it yielded."""
@@ -180,13 +180,13 @@ public def __aura_generator[T](body: own GeneratorBody) -> Generator[T]:
     return Generator[T](handle=iter.__aura_generator_start(body))
 
 
-public class Map[T, U, I]:
+public class MapIter[T, U, I]:
     """The lazy iterator `Iterator.map` returns."""
     source: I
     f: def(T) -> U
 
 
-impl[T, U, I: Iterator[T]] Iterator[U] for Map[T, U, I]:
+impl[T, U, I: Iterator[T]] Iterator[U] for MapIter[T, U, I]:
     def next(mut self) -> Step[U]:
         match own self.source.next():
             case Item(item):
@@ -195,13 +195,13 @@ impl[T, U, I: Iterator[T]] Iterator[U] for Map[T, U, I]:
                 return Step.End
 
 
-public class Filter[T, I]:
+public class FilterIter[T, I]:
     """The lazy iterator `Iterator.filter` returns."""
     source: I
     keep: def(T) -> bool
 
 
-impl[T, I: Iterator[T]] Iterator[T] for Filter[T, I]:
+impl[T, I: Iterator[T]] Iterator[T] for FilterIter[T, I]:
     def next(mut self) -> Step[T]:
         while true:
             match own self.source.next():
@@ -212,13 +212,13 @@ impl[T, I: Iterator[T]] Iterator[T] for Filter[T, I]:
                     return Step.End
 
 
-public class Take[I]:
+public class TakeIter[I]:
     """The lazy iterator `Iterator.take` returns."""
     source: I
     left: int64
 
 
-impl[T, I: Iterator[T]] Iterator[T] for Take[I]:
+impl[T, I: Iterator[T]] Iterator[T] for TakeIter[I]:
     def next(mut self) -> Step[T]:
         if self.left <= 0:
             return Step.End
@@ -226,13 +226,13 @@ impl[T, I: Iterator[T]] Iterator[T] for Take[I]:
         return self.source.next()
 
 
-public class Skip[I]:
+public class SkipIter[I]:
     """The lazy iterator `Iterator.skip` returns."""
     source: I
     left: int64
 
 
-impl[T, I: Iterator[T]] Iterator[T] for Skip[I]:
+impl[T, I: Iterator[T]] Iterator[T] for SkipIter[I]:
     def next(mut self) -> Step[T]:
         while self.left > 0:
             self.left -= 1
@@ -244,14 +244,14 @@ impl[T, I: Iterator[T]] Iterator[T] for Skip[I]:
         return self.source.next()
 
 
-public class TakeWhile[T, I]:
+public class TakeWhileIter[T, I]:
     """The lazy iterator `Iterator.take_while` returns."""
     source: I
     keep: def(T) -> bool
     done: bool
 
 
-impl[T, I: Iterator[T]] Iterator[T] for TakeWhile[T, I]:
+impl[T, I: Iterator[T]] Iterator[T] for TakeWhileIter[T, I]:
     def next(mut self) -> Step[T]:
         if self.done:
             return Step.End
@@ -266,14 +266,14 @@ impl[T, I: Iterator[T]] Iterator[T] for TakeWhile[T, I]:
                 return Step.End
 
 
-public class SkipWhile[T, I]:
+public class SkipWhileIter[T, I]:
     """The lazy iterator `Iterator.skip_while` returns."""
     source: I
     drop: def(T) -> bool
     started: bool
 
 
-impl[T, I: Iterator[T]] Iterator[T] for SkipWhile[T, I]:
+impl[T, I: Iterator[T]] Iterator[T] for SkipWhileIter[T, I]:
     def next(mut self) -> Step[T]:
         if self.started:
             return self.source.next()
@@ -287,13 +287,13 @@ impl[T, I: Iterator[T]] Iterator[T] for SkipWhile[T, I]:
                     return Step.End
 
 
-public class Enumerate[I]:
+public class EnumerateIter[I]:
     """The lazy iterator `Iterator.enumerated` returns."""
     source: I
     position: int64
 
 
-impl[Item, I: Iterator[Item]] Iterator[(int64, Item)] for Enumerate[I]:
+impl[Item, I: Iterator[Item]] Iterator[(int64, Item)] for EnumerateIter[I]:
     def next(mut self) -> Step[(int64, Item)]:
         match own self.source.next():
             case Item(value):
@@ -304,14 +304,14 @@ impl[Item, I: Iterator[Item]] Iterator[(int64, Item)] for Enumerate[I]:
                 return Step.End
 
 
-public class Chain[A, B]:
+public class ChainIter[A, B]:
     """The lazy iterator `Iterator.chain` returns."""
     first: A
     second: B
     first_done: bool
 
 
-impl[T, A: Iterator[T], B: Iterator[T]] Iterator[T] for Chain[A, B]:
+impl[T, A: Iterator[T], B: Iterator[T]] Iterator[T] for ChainIter[A, B]:
     def next(mut self) -> Step[T]:
         if not self.first_done:
             match own self.first.next():

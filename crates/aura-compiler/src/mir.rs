@@ -5298,7 +5298,7 @@ fn call_result_callable_identities(
                     .and_then(|common| common_callable_contract(common, &candidate.return_type));
             }
             if let Some(common) = common {
-                // A generic method's result, as `Map[T, U, Self]` from
+                // A generic method's result, as `MapIter[T, U, Self]` from
                 // `map[U]`, takes its type arguments from the destination,
                 // which the call's inference already fixed.
                 let mut type_params = BTreeSet::new();
@@ -5367,7 +5367,7 @@ fn destination_every_candidate_matches(
     for candidate in candidates {
         let found = callable_identities_in_type(&candidate.return_type, context);
         // A candidate may hold more callables where the destination names a
-        // type parameter, as inside the source of `Map[T, U, I]`; the
+        // type parameter, as inside the source of `MapIter[T, U, I]`; the
         // destination's own positions must all agree.
         let mut instantiable = true;
         for (want_suffix, want) in &wanted {

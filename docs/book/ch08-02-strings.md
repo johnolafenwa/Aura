@@ -467,6 +467,18 @@ specification against the type of the value before the program runs, so a
 output. `"-".repeat(26)` makes a string of 26 dashes; it's the same method the
 progress bar used in [Chapter 7](/book/ch07-00-modules-and-packages).
 
+A width or precision can also come from a variable. Put the variable in its
+own braces inside the specification, and it is filled in when the program
+runs:
+
+```aura
+def main():
+    names = ["Ada", "Grace", "Al"]
+    width = max([len(name) for name in names])
+    for name in names:
+        print(f"|{name:<{width}}|")
+```
+
 The pattern in `score_line`, collecting pieces in a `list[str]` and joining
 them once at the end, is the clearest way to build a string out of many
 parts. For a few pieces in a loop, `+=` on a mutable string works too:

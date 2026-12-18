@@ -14173,7 +14173,41 @@ fn mir_runtime_range_and_type_substitution_helpers_cover_remaining_paths() {
     .expect_err("non-numeric ordering should fail");
     assert!(ordering_error
         .message
-        .contains("matching numeric, Duration, or str operands"));
+        .contains("matching numeric, Duration, str, or tuple operands"));
+    for (op, expected) in [
+        (crate::ast::BinaryOp::Less, true),
+        (crate::ast::BinaryOp::LessEq, true),
+        (crate::ast::BinaryOp::Greater, false),
+        (crate::ast::BinaryOp::GreaterEq, false),
+    ] {
+        let tuple = |second: i64| {
+            Value::Tuple(crate::runtime_value::TupleValue {
+                element_types: vec![Type::named("int64"), Type::named("int64")],
+                elements: vec![
+                    Value::Int(IntegerValue::from_i64(1)),
+                    Value::Int(IntegerValue::from_i64(second)),
+                ],
+            })
+        };
+        assert_eq!(
+            eval_ordering(op, tuple(2), tuple(3)).expect("tuples order"),
+            Value::Bool(expected),
+            "{op:?}"
+        );
+    }
+    let unordered = eval_ordering(
+        crate::ast::BinaryOp::Less,
+        Value::Tuple(crate::runtime_value::TupleValue {
+            element_types: vec![Type::named("bool")],
+            elements: vec![Value::Bool(true)],
+        }),
+        Value::Tuple(crate::runtime_value::TupleValue {
+            element_types: vec![Type::named("bool")],
+            elements: vec![Value::Bool(false)],
+        }),
+    )
+    .expect_err("a tuple of bools has no order");
+    assert!(unordered.message.contains("elements with a built-in order"));
 }
 
 #[test]

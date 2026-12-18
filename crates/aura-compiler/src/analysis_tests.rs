@@ -6052,7 +6052,7 @@ fn analysis_exposes_structural_tuple_equality_without_consuming_operands() {
 #[test]
 fn analysis_maps_tuple_ordering_diagnostic() {
     let source = [
-        "def compare(left: (str, int64), right: (str, int64)):",
+        "def compare(left: (str, bool), right: (str, bool)):",
         "    ordered = left < right",
     ]
     .join("\n");
@@ -6063,7 +6063,7 @@ fn analysis_maps_tuple_ordering_diagnostic() {
     assert_eq!(diagnostic.code, "AU2003");
     assert_eq!(
         diagnostic.message,
-        "tuple ordering is not supported; use `==` or `!=`, or compare tuple elements explicitly"
+        "tuple `(str, bool)` has no order: tuple ordering needs every element to be an integer, float, `str`, `Duration`, or such a tuple"
     );
     assert_eq!(
         (
@@ -6563,7 +6563,7 @@ fn analysis_builtin_completion_and_statement_helpers_cover_remaining_branches() 
     for (name, detail) in [
         (
             "sort",
-            "sort(key: def(T) -> K = ..., reverse: bool = false) -> None",
+            "sort(key: def(T) -> K = ..., reverse: bool = false, *, compare: def(T, T) -> int64 = ...) -> None",
         ),
         ("map", "map(f: def(T) -> U) -> list[U]"),
         ("filter", "filter(f: def(T) -> bool) -> list[T]"),
@@ -6630,7 +6630,7 @@ fn analysis_builtin_completion_and_statement_helpers_cover_remaining_branches() 
     for (name, signature) in [
         (
             "sort",
-            "sort(key: def(T) -> K = ..., reverse: bool = false) -> None",
+            "sort(key: def(T) -> K = ..., reverse: bool = false, *, compare: def(T, T) -> int64 = ...) -> None",
         ),
         ("map", "map(f: def(T) -> U) -> list[U]"),
         ("filter", "filter(f: def(T) -> bool) -> list[T]"),

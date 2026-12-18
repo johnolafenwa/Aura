@@ -11136,6 +11136,15 @@ fn build_with_direct_backend_supports_list_polish_example() {
 }
 
 #[test]
+fn build_with_direct_backend_supports_lazy_pipelines_example() {
+    assert_direct_backend_example_runs(
+        "examples/collections/lazy_pipelines.au",
+        "lazy-pipelines-direct",
+        "17\ntrue\n[pear, kiwi]\n[0, 9, 36]\n[fig, pear, kiwi, banana]\n[(1, pear), (2, fig), (2, kiwi)]\ntrue\n  1 pear  |\n  2 fig   |\n  2 kiwi  |\n",
+    );
+}
+
+#[test]
 fn build_with_direct_backend_supports_list_iteration_example() {
     assert_direct_backend_example_runs(
         "examples/collections/list_iteration.au",

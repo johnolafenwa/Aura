@@ -6899,3 +6899,76 @@ def main():
         }
     }
 }
+
+#[test]
+fn tuple_ordering_proves_the_lexicographic_order() {
+    assert_proved(
+        r#"
+def earlier(a: (int64, int64), b: (int64, int64)) -> bool:
+    ensures result == (a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]))
+    return a < b
+
+def at_most(a: (int64, (int64, int64)), b: (int64, (int64, int64))) -> bool:
+    ensures result == (a[0] < b[0] or (a[0] == b[0] and a[1] <= b[1]))
+    return a <= b
+
+def main():
+    print(earlier((1, 2), (1, 3)))
+    print(at_most((1, (2, 3)), (1, (2, 3))))
+"#,
+    );
+}
+
+#[test]
+fn a_wrong_claim_about_tuple_ordering_fails() {
+    // The first elements tie, so the second decides: a claim that only
+    // the first element matters has a counterexample.
+    assert_open(
+        r#"
+def wrong(a: (int64, int64), b: (int64, int64)) -> bool:
+    ensures result == (a[0] < b[0])
+    return a < b
+
+def main():
+    print(wrong((1, 2), (1, 3)))
+"#,
+        &["3 ensures failed"],
+    );
+}
+
+#[test]
+fn ordering_of_tuples_with_durations_is_not_modeled() {
+    let Some(report) = verify(
+        r#"
+def earlier(a: (Duration, int64), b: (Duration, int64)) -> bool:
+    ensures result == (a[1] < b[1])
+    return a < b
+
+def main():
+    print(earlier((Duration.ms(1), 1), (Duration.ms(2), 2)))
+"#,
+    ) else {
+        return;
+    };
+    assert!(!report.is_proved(), "{report:#?}");
+}
+
+#[test]
+fn float_division_by_zero_needs_no_check() {
+    // IEEE 754 division gives inf or NaN for a zero divisor, so no check
+    // guards it; an integer division still has one.
+    assert_open(
+        r#"
+def ratio(a: float64, b: float64) -> float64:
+    return a / b
+
+def share(a: int64, b: int64) -> int64:
+    return a // b
+
+def main():
+    print(ratio(1.0, 0.0))
+    print(share(1, 1))
+"#,
+        &["6 division by zero failed"],
+    );
+}

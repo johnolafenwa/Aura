@@ -7,6 +7,22 @@ in this file.
 
 ## Unreleased
 
+- Generator expressions: `sum(x * x for x in values)` and
+  `(line for line in lines if line)` make lazy iterators. Every
+  `Iterator` has lazy `map`, `filter`, `take`, `skip`, `take_while`,
+  `skip_while`, `enumerated` and `chain` adapters, and `count`, `fold`,
+  `any`, `all` and `find`. See
+  [Generator Expressions](docs/manual/expressions.md#generator-expressions).
+- Tuples of numbers, `str` and `Duration` support `<`, `<=`, `>` and `>=`
+  and sort lexicographically.
+- `list.sort(compare=...)` and `sorted(..., compare=...)` sort with a
+  function that returns a negative, zero or positive `int64`.
+- F-string format specifications can contain replacement fields, such as
+  `f"{name:<{width}}"`.
+- Float `/`, `//` and `%` by zero give infinity or NaN, as IEEE 754
+  specifies, instead of stopping the program. Integer division by zero
+  still stops it.
+
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using

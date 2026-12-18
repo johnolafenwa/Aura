@@ -191,3 +191,7 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 242. [ADR-0242: `opaque spec def`, `reveal`, and recursive specs with a measure](0242-opaque-spec-reveal-and-measured-recursion.md) — Accepted; opaque specs are uninterpreted until `reveal`; a `spec def` with a proved `decreases` unfolds by name with no depth limit
 243. [ADR-0243: Quantifier triggers](0243-quantifier-triggers.md) — Accepted; `trigger=` third argument becomes an SMT `:pattern`; a call, index or field read naming every bound variable
 244. [ADR-0244: The proof stability report](0244-proof-stability-report.md) — Accepted; `aura verify --stability` asks each solver-proved check again with seeds 1-3 and half the limit; `AU5165` warning
+296. [ADR-0296: Tuples order lexicographically](0296-tuple-ordering.md) — Accepted; `<`, `<=`, `>`, `>=` and sorting for tuples of integers, floats, `str`, `Duration`, or such tuples
+297. [ADR-0297: Sorting with a compare function](0297-comparator-sort.md) — Accepted; `compare=` on `list.sort` and `sorted`, a stable merge sort over positions; `AU2230`, `AU2231`
+298. [ADR-0298: Lazy iterator adapters and generator expressions](0298-lazy-iterators-and-generator-expressions.md) — Accepted; `Iterator` default adapters and consumers, generator expressions rewritten onto them; `AU2232`
+299. [ADR-0299: Run-time format specs and IEEE float division](0299-runtime-format-specs-and-ieee-float-division.md) — Accepted; `{x:>{width}}` through `MirFormatPart::Dynamic`; float `/`, `//`, `%` by zero give inf or NaN; `AU2233`

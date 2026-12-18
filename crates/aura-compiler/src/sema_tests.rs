@@ -3527,18 +3527,23 @@ fn tuple_equality_requires_the_same_static_tuple_type() {
 }
 
 #[test]
-fn tuple_ordering_rejects_all_four_operators_with_the_teaching_diagnostic() {
+fn tuple_ordering_accepts_orderable_elements_and_rejects_the_rest() {
     for operator in ["<", "<=", ">", ">="] {
         let source = format!(
-            "def main():\n    left = (1, 2)\n    right = (1, 2)\n    compared = left {operator} right\n"
+            "def main():\n    left = (1, \"a\", (2.5, Duration.ms(1)))\n    right = (1, \"b\", (2.5, Duration.ms(1)))\n    compared = left {operator} right\n"
         );
-        let error =
-            crate::check_source(&source).expect_err("tuple ordering is outside the language");
+        crate::check_source(&source).expect("orderable tuples order");
+        let source = format!(
+            "def main():\n    left = (1, true)\n    right = (1, false)\n    compared = left {operator} right\n"
+        );
+        let error = crate::check_source(&source).expect_err("a bool element has no order");
         assert_eq!(error.code, "AU2003");
-        assert_eq!(
-            error.message,
-            "tuple ordering is not supported; use `==` or `!=`, or compare tuple elements explicitly"
+        assert!(error.message.contains("has no order"), "{}", error.message);
+        let source = format!(
+            "def main():\n    left = (1, 2)\n    right = (1, 2.0)\n    compared = left {operator} right\n"
         );
+        let error = crate::check_source(&source).expect_err("operands differ in type");
+        assert_eq!(error.code, "AU2002");
     }
 }
 
