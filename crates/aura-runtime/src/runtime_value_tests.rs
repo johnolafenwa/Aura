@@ -22587,3 +22587,37 @@ fn floating_point_casts_check_the_exclusive_upper_bound_of_wide_integers() {
             .contains(&format!("does not fit in `{name}`")));
     }
 }
+
+#[test]
+fn tuple_ordering_lets_the_first_unequal_pair_decide() {
+    let one = Value::Int(IntegerValue::from_i64(1));
+    let two = Value::Int(IntegerValue::from_i64(2));
+    let mut less = |left: &Value, right: &Value| match (left, right) {
+        (Value::Int(left), Value::Int(right)) => Some(left < right),
+        _ => None,
+    };
+    let left = [one.clone(), one.clone()];
+    let right = [one.clone(), two.clone()];
+    assert_eq!(
+        super::tuple_ordering(&left, &right, false, &mut less),
+        Some(true)
+    );
+    assert_eq!(
+        super::tuple_ordering(&right, &left, false, &mut less),
+        Some(false)
+    );
+    assert_eq!(
+        super::tuple_ordering(&left, &left, true, &mut less),
+        Some(true)
+    );
+    assert_eq!(
+        super::tuple_ordering(&left, &left, false, &mut less),
+        Some(false)
+    );
+    assert_eq!(
+        super::tuple_ordering(&left, &[one.clone()], true, &mut less),
+        None
+    );
+    let text = [Value::String("a".into()), one];
+    assert_eq!(super::tuple_ordering(&text, &right, true, &mut less), None);
+}
