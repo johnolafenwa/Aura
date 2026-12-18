@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-15
 
+## Task preemption (in review)
+
+- Give tasks a 5 ms slice on both backends. Let idle workers schedule
+  preempted tasks and keep workers available during blocking waits.
+- [Work note](2026-12-17-task-preemption.md) covers scheduling, foreign
+  calls, backend tests and documentation.
+- Integration checks and benchmark results are pending.
+
 ## Proved-check removal fixes (in review)
 
 - Target: fix the three findings of the proved-check differential tests.
