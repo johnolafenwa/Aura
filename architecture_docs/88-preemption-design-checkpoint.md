@@ -50,3 +50,32 @@ No hard latency bound applies to a long basic block, host operation or
 saturated service. Cancellation remains explicit. Exclude asynchronous
 stack unwinding and signal handlers because they cannot preserve portable
 cleanup and thread-local invariants.
+
+## Cost
+
+Compare Linux x86-64 release executables at `f931c6fd` with the combined
+scheduler, host and foreign call changes. Use the `bench` arguments from
+`benchmarks/cross_language/programs.json` and `AURA_WORKERS=4`.
+Warm up each binary once and alternate which version runs first.
+Check standard output on every run. Times include process startup.
+
+| Single task | Callgrind before | Callgrind after | Median ms before | Median ms after |
+| --- | ---: | ---: | ---: | ---: |
+| nbody | 221,244,907 | 221,244,970 | 34.55 | 34.83 |
+| bytecode_vm | 521,389,540 | 521,381,793 | 40.79 | 39.52 |
+| hashing | 155,522,906 | 155,528,377 | 39.76 | 40.06 |
+
+Count instructions once per binary. Measure wall time separately over
+100 pairs pinned to one CPU. Instruction counts change by less than
+0.004% and the largest median slowdown is 0.82%. The hello world
+executable measures 1,224,856 bytes against 1,228,312 at baseline.
+
+| Other workloads | Median ms before | Median ms after |
+| --- | ---: | ---: |
+| task_pool | 124.21 | 131.57 |
+| pubsub_broker | 831.62 | 540.29 |
+| file_io | 400.52 | 352.63 |
+
+These 12 pairs run without CPU pinning on a shared host. Task pool
+takes 5.9% longer in this sample. Scheduling and I/O times vary widely
+between runs, so these medians do not predict a speedup.
