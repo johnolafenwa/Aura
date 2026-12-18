@@ -996,7 +996,26 @@ impl ModuleLoader {
         current_path: &Path,
     ) -> Result<BTreeMap<String, ImportedBinding>> {
         let mut bindings = BTreeMap::new();
+        let config = current_build_config();
         for import in &module.imports {
+            if config.arch == "wasm32" {
+                let path = match &import.kind {
+                    ImportKind::From { module_path, .. } => module_path,
+                    ImportKind::Module { path, .. } => path,
+                };
+                let root = path[0].as_str();
+                if builtin_modules::is_builtin_root_module(root)
+                    && !matches!(root, "build" | "math")
+                    && !(config.os == "wasi" && matches!(root, "fs" | "sys"))
+                {
+                    return Err(Diagnostic::coded_at(
+                        "AU3100",
+                        import.span,
+                        format!("module {root} is unavailable on {}", config.target),
+                    )
+                    .with_help("remove the import or build for a native target"));
+                }
+            }
             match &import.kind {
                 ImportKind::From { module_path, names } => {
                     if builtin_modules::builtin_module_namespace(module_path).is_some() {

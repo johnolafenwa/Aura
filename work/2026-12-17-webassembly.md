@@ -33,6 +33,13 @@ LLVM 22.1.2 and Rust 1.95.0. Wasmtime printed `Hello, WebAssembly!` from
 the 49,710-byte command. Node ran the manual's JavaScript against the
 17,322-byte library and printed `42n` and `café`.
 
+The Linux x64 cross-target job runs seven existing fixtures and the command
+example under Wasmtime and compares their output with native builds. It
+checks host grants, denied imports, unsupported tasks, Node exports and
+malformed text. The local run took 2 minutes 52 seconds with a built compiler.
+The native binary size gate passed. The Windows dependency test reads
+offline Cargo metadata to avoid downloading packages for another target.
+
 ## Follow-Up
 
 The target runtime has no worker threads. Programs using tasks or

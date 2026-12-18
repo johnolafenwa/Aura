@@ -792,9 +792,17 @@ fn freestanding_target_machine(target: super::FreestandingTarget) -> Result<Targ
         Target::initialize_x86(&config);
         Target::initialize_aarch64(&config);
         Target::initialize_riscv(&config);
+        Target::initialize_webassembly(&config);
     });
     let (triple, cpu, features, abi, code_model) = match target {
         FreestandingTarget::X86_64Kernel => x86_kernel::TARGET,
+        FreestandingTarget::Wasm | FreestandingTarget::Wasi => (
+            target.name(),
+            "generic",
+            "+bulk-memory",
+            None,
+            CodeModel::Default,
+        ),
         FreestandingTarget::X86_64 => (
             "x86_64-unknown-none-elf",
             "x86-64",
@@ -826,7 +834,7 @@ fn freestanding_target_machine(target: super::FreestandingTarget) -> Result<Targ
         .set_level(OptimizationLevel::Default)
         .set_reloc_mode(RelocMode::PIC)
         .set_code_model(code_model);
-    if target == FreestandingTarget::X86_64Kernel {
+    if target == FreestandingTarget::X86_64Kernel || target.is_wasm() {
         options = options.set_reloc_mode(RelocMode::Static);
     }
     if let Some(abi) = abi {
