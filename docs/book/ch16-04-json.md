@@ -216,7 +216,7 @@ gate a CI job or a deploy script.
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 import fs
 import http
 import io
@@ -452,16 +452,15 @@ error[AU5101]: cannot prove `requires` of `probe_timeout` holds: `1 <= config.ti
 117 |     timeout = probe_timeout(config)
     |     ^
   = note: in `main` (requires check)
-error[AU5101]: cannot prove integer result in range
- --> src/main.au:124:13
-    |
-124 |             failed += 1
-    |             ^
-  = note: in `main` (overflow check)
-verified src/main.au: 22 of 24 checks proved in 80 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 24 of 25 checks proved in 80 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-The first error is the one we asked for. To the verifier, what
+In fact the verifier had a complaint about Listing 16-13's `main` already,
+`cannot prove duration value in range` at the `Duration.ms` call, since
+`Duration.ms` itself checks that the number of milliseconds fits in a
+`Duration`. That was the same problem seen from the library's side. Now it
+is stated in our own words, and the error is the one we asked for. To the
+verifier, what
 `json.decode_text` returns is a `Config` whose fields could hold anything,
 because the result of a library call is a value it knows nothing about. That
 is the right way to think about a file somebody else wrote. So `main` has to
@@ -487,46 +486,28 @@ $ echo $?
 2
 ```
 
-The second error is about our own arithmetic. The loop over `config.checks`
-adds to `failed` on each failure, and nothing the verifier knows ties a
-counter kept by hand in a `for check in ...` loop to the length of the list,
-so as far as it can tell the count might run past the top of `int64`. A list
-that long could not exist, but the proof needs the reason spelled out. The
-count is a fact about `outcomes`, so let's compute it from `outcomes`, in a
-loop over an index where an invariant can bound it:
-
-```aura fragment
-def count_failed(outcomes: list[Outcome]) -> int64:
-    ensures 0 <= result and result <= len(outcomes)
-    mut failed = 0
-    for i in range(len(outcomes)):
-        invariant 0 <= failed and failed <= i
-        if not outcomes[i].passed:
-            failed += 1
-    return failed
-```
-
-In `main`, the `mut failed` binding and the `failed += 1` in the loop go
-away, and one line after the loop replaces them:
-`failed = count_failed(outcomes)`. The `ensures` clause is what makes the
-next line safe: `outcomes.len() - failed` cannot go below zero, because
-`failed` is at most the length.
+Notice what the verifier didn't complain about: `failed += 1` in the loop,
+and `outcomes.len() - failed` after it. A counter that a `for` loop over
+`config.checks` adds at most one to on each trip can't pass the length of
+the list, and the verifier works that out by itself, so the count can't
+overflow and the subtraction can't go below zero. With the guard in place,
+everything is proved:
 
 ```console
 $ aura verify src/main.au
-verified src/main.au: 28 of 28 checks proved in 81 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 25 of 25 checks proved in 80 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-Most of those 81 functions are the codecs the compiler derived for us. The
+Most of those 80 functions are the codecs the compiler derived for us. The
 checks are ours: every list index, every addition and subtraction, and the
 `requires` at the one call of `probe_timeout`.
 
 Be clear about what this proof covers. It says that `main` never hands
 `probe_timeout` a timeout outside the range we wrote, and that the counting
-cannot overflow or index past the end of a list. It says nothing about
-whether `Duration.ms`, `process.run`, or `http.Client` accept the value,
-because the verifier does not read library code. The range in the
-`requires` clause is our statement of what those calls need, and the run
+cannot overflow or index past the end of a list. `Duration.ms` carries a
+range check the verifier knows about, but the proof says nothing about
+whether `process.run` or `http.Client` accept the value, because the
+verifier does not read library code. The range in the `requires` clause is our statement of what those calls need, and the run
 with *negative.json* is how we learned it. This is the pattern for every
 program in this chapter. The file, the child process, and the socket hand
 you values the verifier cannot see into. Test them once, where they arrive,

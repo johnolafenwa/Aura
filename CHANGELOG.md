@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- The book and every program under `examples/` are written proof first:
+  each listing passes `aura verify --strict`, and the Docs workflow checks
+  it with `python3 scripts/check_doc_examples.py --verify`. A listing that
+  shows a proof failing on purpose is fenced `aura verify-fail:AU5101`.
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using

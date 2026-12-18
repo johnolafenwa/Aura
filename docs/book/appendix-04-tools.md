@@ -200,7 +200,7 @@ Here is a function with a contract and a classic mistake:
 
 *Filename: src/mid.au*
 
-```aura
+```aura verify-fail:AU5101
 def midpoint(low: int64, high: int64) -> int64:
     requires 0 <= low and low <= high
     ensures low <= result and result <= high
@@ -353,6 +353,7 @@ public def label(count: int64, unit: str) -> str:
         count: How many things there are.
         unit: The singular name of one thing.
     """
+    ensures len(result) > len(unit)
     if count == 1:
         return f"{count} {unit}"
     return f"{count} {unit}s"

@@ -4,7 +4,7 @@ type Score = Callable[def(self: Counter) -> int64]
 
 
 def twice(f: own Score) -> Score:
-    return Score(lambda [own f] self: f(self) * 2)
+    return Score(lambda [own f] self: f(self).saturating_mul(2))
 
 
 class Counter:

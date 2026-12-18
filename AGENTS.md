@@ -220,7 +220,10 @@ an example, and move on.
 - Every ```` ```aura ```` block must compile: `npm run check:doc-examples`
   runs `aura check` on each one. Mark a partial snippet ```` ```aura fragment ````
   and an error example ```` ```aura check-fail:AU3004 ````, with the exact
-  code it must fail with. For a long example, keep the program under
+  code it must fail with. Book blocks and every program under `examples/`
+  must also pass `aura verify --strict` (`python3 scripts/check_doc_examples.py
+  --verify`, Z3 on `PATH`); a book listing that shows a proof failing on
+  purpose is ```` ```aura verify-fail:AU5101 ````. For a long example, keep the program under
   `examples/` and embed it with a path relative to the page, such as
   `<<< ../../examples/path.au{aura}`, so the page shows
   the file the CLI tests run.

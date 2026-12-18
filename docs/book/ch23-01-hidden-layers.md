@@ -15,12 +15,14 @@ import tensor
 from tensor import AdamW, Device, Linear, Tensor
 
 def ring(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= count and count <= 1_000_000
     # Points in a square, labeled 1 inside the circle of radius 1 and 0 outside.
     x = tensor.rand([count, 2], seed, device) * 3.0 - 1.5
     inside = (x * x).sum(1).less(Tensor[float32].full([1], 1.0, device))
     labels = tensor.where(inside, Tensor[int64].full([1], 1, device), Tensor[int64].full([1], 0, device))
     return (x, labels)
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def accuracy(scores: Tensor[float32], labels: Tensor[int64]) -> float32:
     right = scores.argmax().equal(labels)
     return tensor.where(right, scores.scalar(1.0), scores.scalar(0.0)).mean().item()
@@ -52,7 +54,9 @@ held-out accuracy 0.655
 `ring` makes points with both coordinates between -1.5 and 1.5. A point is
 inside the circle when the sum of its squared coordinates is less than one,
 which is one comparison on the whole table, and `where` turns the resulting
-mask into labels of 1 and 0.
+mask into labels of 1 and 0. Its `requires` line keeps the count of points
+in a range the verifier can check, and `accuracy` keeps the `@trusted` line
+it had in the last chapter, because the verifier does not model `argmax`.
 
 The model scores 65.5% on held-out points, and that number is worse than it
 looks. 146 of the 400 training points are inside the circle, so 63.5% are
@@ -94,12 +98,14 @@ import tensor
 from tensor import AdamW, Device, Linear, Tensor
 
 def ring(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= count and count <= 1_000_000
     # Points in a square, labeled 1 inside the circle of radius 1 and 0 outside.
     x = tensor.rand([count, 2], seed, device) * 3.0 - 1.5
     inside = (x * x).sum(1).less(Tensor[float32].full([1], 1.0, device))
     labels = tensor.where(inside, Tensor[int64].full([1], 1, device), Tensor[int64].full([1], 0, device))
     return (x, labels)
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def accuracy(scores: Tensor[float32], labels: Tensor[int64]) -> float32:
     right = scores.argmax().equal(labels)
     return tensor.where(right, scores.scalar(1.0), scores.scalar(0.0)).mean().item()
@@ -107,6 +113,7 @@ def accuracy(scores: Tensor[float32], labels: Tensor[int64]) -> float32:
 def predict(hidden: Linear, output: Linear, x: Tensor[float32]) -> Tensor[float32]:
     return output.forward(hidden.forward(x).relu())
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def draw(hidden: Linear, output: Linear, device: Device) -> None:
     # The model's answer at each point of a grid over the square.
     for row in range(13):
@@ -124,6 +131,7 @@ def draw(hidden: Linear, output: Linear, device: Device) -> None:
                 line += "."
         print(line)
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x, labels = ring(400, 1, device)
@@ -179,7 +187,9 @@ the model answers "inside". Nobody gave the program a circle, a radius, or
 the formula for distance. It was given 400 labeled points and a model
 flexible enough to fold a boundary around them, and it found the circle. If
 you look closely the outline is not quite round. It is a polygon, made from
-the 16 folds, and its corners are where the few mistakes are.
+the 16 folds, and its corners are where the few mistakes are. `draw` is
+`@trusted` like `accuracy`: it indexes the result of `argmax`, whose shape
+the verifier does not know.
 
 The training loop did not change. `loss.backward()` computes gradients for
 both layers at once, walking back from the loss through the second layer,

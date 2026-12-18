@@ -78,6 +78,7 @@ public enum ParseError:
     UnknownLevel(text: str)
 
 public def parse_level(text: str) -> Level | None:
+    ensures (result is None) == (text not in ["DEBUG", "INFO", "WARN", "ERROR"])
     match text:
         case "DEBUG":
             return Level.Debug
@@ -91,6 +92,7 @@ public def parse_level(text: str) -> Level | None:
             return None
 
 public def level_name(level: Level) -> str:
+    ensures 4 <= len(result) and len(result) <= 5
     match level:
         case Level.Debug:
             return "DEBUG"
@@ -102,6 +104,9 @@ public def level_name(level: Level) -> str:
             return "ERROR"
 
 public def parse_line(line: str) -> Result[Record, ParseError]:
+    ensures match result:
+        case Err(ParseError.TooFewFields(found)): 0 <= found and found < 4
+        case _: true
     fields = line.split_whitespace()
     if fields.len() < 4:
         return Err(ParseError.TooFewFields(found=fields.len()))
@@ -116,6 +121,7 @@ public def parse_line(line: str) -> Result[Record, ParseError]:
     ))
 
 public def describe(error: ParseError) -> str:
+    ensures len(result) > 0
     match error:
         case ParseError.TooFewFields(found):
             return f"expected at least 4 fields, found {found}"
@@ -135,6 +141,16 @@ building the message string inside `parse_line`, means a test can check *which*
 failure happened without comparing English sentences, and the wording lives in
 one place, `describe`.
 
+Each public function now also states a contract, because other modules will
+call it and, as [Chapter 11](/book/ch11-04-contracts-and-proofs#proofs-and-run-time-checks)
+explained, a caller in another module is verified against the contract alone.
+`parse_level` promises that it returns `None` exactly when the word isn't one
+of the four level names. `level_name` promises a name of four or five letters,
+which the report's columns rely on. `describe` never returns an empty message.
+And `parse_line`'s `ensures` uses a `match` on the result to say what a
+`TooFewFields` error carries: a count of fields below 4. The `case _: true` arm
+says there is nothing to promise about the other outcomes.
+
 Notice the `public` on each field of `Record` as well as on the class. Marking
 a class public lets other modules name it, but its fields stay private unless
 they are marked too. If you leave the fields private, the first module that
@@ -143,9 +159,9 @@ reads one will tell you:
 ```console
 $ aura check src/main.au
 error[AU2999]: field `level` is private on `Record`
- --> src/stats.au:53:32
+ --> src/stats.au:59:32
    |
-53 |                 if rank(record.level) >= rank(min_level):
+59 |                 if rank(record.level) >= rank(min_level):
    |                                ^
 ```
 
@@ -179,13 +195,16 @@ public class Summary:
     public by_service: dict[str, int64]
     public errors_by_service: dict[str, int64]
 
+    @trusted("counts go up by one per log line, so they stay far below the int64 limit")
     public def add(mut self, record: records.Record):
+        ensures self.total == old(self.total) + 1
         self.total += 1
         bump(self.by_level, record.level)
         bump(self.by_service, record.service.clone())
         if record.level == Level.Error:
             bump(self.errors_by_service, record.service.clone())
 
+@trusted("counts go up by one per log line, so they stay far below the int64 limit")
 def bump[K](counts: mut dict[K, int64], key: own K):
     match counts.get(key):
         case Lookup.Found(count):
@@ -205,7 +224,9 @@ public def rank(level: Level) -> int32:
         case Level.Error:
             return 3
 
+@trusted("line numbers and counts go up by one per line, so they stay far below the int64 limit")
 public def summarize(text: str, min_level: Level) -> Summary:
+    ensures 0 <= result.total and result.total <= len(text)
     mut summary = Summary(
         total=0,
         skipped=[],
@@ -231,6 +252,15 @@ public def summarize(text: str, min_level: Level) -> Summary:
 maps to a number from 0 to 3. It costs one line, it tells a reader the range
 without reading the `match`, and later in this section `aura verify` will
 prove it.
+
+The other two public functions, `add` and `summarize`, kept their `@trusted`
+lines from the last section, and as public functions they now promise
+something too. `add` promises that it counted exactly one more record, using
+`old` from [Chapter 11](/book/ch11-06-proving-types#what-a-method-changed-old).
+`summarize` promises a total no larger than the text is long, which is true
+because every record takes up at least a few characters of its line. A
+trusted function's body isn't proved, but its contract is still checked
+while the program runs, and callers rely on it.
 
 `bump` has no `public`, so it stays an implementation detail of `stats`. No
 other module can call it, which means we can change how counting works later
@@ -258,6 +288,7 @@ from records import Level, level_name
 from stats import Summary
 
 public def render(path: str, summary: Summary) -> str:
+    ensures len(result) > 0
     mut out: list[str] = []
     out.append(f"{path}: {summary.total} records, {summary.skipped.len()} skipped")
     out.append("")
@@ -319,10 +350,14 @@ public enum ConfigError:
     ExtraArgument(text: str)
 
 public def parse_args(args: list[str]) -> Result[Config, ConfigError]:
+    ensures match result:
+        case Ok(settings): settings.path in args
+        case Err(_): true
     mut path: str | None = None
     mut min_level = Level.Debug
     mut index = 0
     while index < args.len():
+        invariant path is None or path in args
         arg = args[index].clone()
         if arg == "--min-level":
             if index + 1 >= args.len():
@@ -348,6 +383,7 @@ public def parse_args(args: list[str]) -> Result[Config, ConfigError]:
             return Err(ConfigError.MissingPath)
 
 public def describe(error: ConfigError) -> str:
+    ensures len(result) > 0
     match error:
         case ConfigError.MissingPath:
             return "missing the log file to read"
@@ -375,6 +411,11 @@ that outlives the list. Every check that could go wrong returns a
 we find one, and the final `match own` turns it into a `Config` or a
 `MissingPath` error. `own` moves the string out of `path` into `found`, so the
 `Config` takes it over without a copy.
+
+The contract of `parse_args` promises that the path in a `Config` is one of
+the arguments it was given, never a string it made up. The loop carries that
+fact in an `invariant`: whenever `path` holds a string, the string is in
+`args`.
 
 The flag names a minimum level, and it reuses `parse_level` from the records
 module. That reuse is a small win of the module split: the set of valid levels
@@ -672,18 +713,21 @@ command line and once in a log line. This is where the `ParseError` and
 `ConfigError` enums earn their keep in tests, too. The failure shows the exact
 variant and its payload, not a bare "parse failed".
 
-The fix belongs in one place, `parse_level`, and it is one word. Match on the
-upper-cased text:
+The fix belongs in one place, `parse_level`: match on the upper-cased text,
+and say the same in its contract:
 
 ```aura fragment
 public def parse_level(text: str) -> Level | None:
+    ensures (result is None) == (text.to_upper() not in ["DEBUG", "INFO", "WARN", "ERROR"])
     match text.to_upper():
         case "DEBUG":
             return Level.Debug
 ```
 
 `to_upper()` returns a new string, and the `match` compares that against the
-literal cases. Run the tests again:
+literal cases. If we changed only the `match`, the old `ensures` would be
+wrong, since `"warn"` now gives a level, and `aura test` would stop before
+running anything because the clause is not proved. Run the tests again:
 
 ```console
 $ aura test
@@ -715,24 +759,28 @@ ok tests/test_records.au::test_level_is_case_insensitive
 
 ## Proving what the tests sampled
 
-Ten tests pass, and each one checks a line of input we thought of. Before we
-call the refactoring done, let's ask the other question from
-[Chapter 11](/book/ch11-04-contracts-and-proofs): which of the checks in this
-code can never fail, for any input? `aura verify` answers it one file at a
-time, so we run it on a module, not on the project. Start with the one that
+Ten tests pass, and each one checks a line of input we thought of. Every
+`aura test` and `aura run` has also been proving the contracts we wrote,
+because at the default `contracts` level a command doesn't start while a
+written clause is unproved. Before we call the refactoring done, let's ask
+the bigger question from
+[Chapter 11](/book/ch11-04-contracts-and-proofs): which of *all* the checks
+in this code, the implicit ones included, can never fail, for any input?
+Given a file, `aura verify` proves that file against the contracts of what
+it imports, so we can go one module at a time. Start with the one that
 handles the most hostile input, the command line:
 
 ```console
 $ aura verify src/config.au
-verified src/config.au: 7 of 7 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/config.au: 10 of 10 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-We wrote no contracts in `config.au`, and the verifier still found seven
-things to prove, among them that each `args[...]` read is inside the list
-and that no addition to `index` overflows. All seven hold for every argument
-list anyone could type. That is a stronger statement than the tests make,
-and it is the goal we set for this module, that no command line turns into a
-trap, now with a proof behind it.
+Besides the `ensures` and the `invariant` we wrote, the verifier found
+checks of its own to prove, among them that each `args[...]` read is inside
+the list and that no addition to `index` overflows. All ten hold for every
+argument list anyone could type. That is a stronger statement than the tests
+make, and it is the goal we set for this module, that no command line turns
+into a trap, now with a proof behind it.
 
 To see what the proof rests on, delete the two lines of `parse_args` that
 handle a flag with no value:
@@ -748,93 +796,149 @@ line with `--min-level`. The verifier doesn't need one that does:
 ```console
 $ aura verify src/config.au
 error[AU5101]: cannot prove list index in range
- --> src/config.au:21:25
+ --> src/config.au:25:25
    |
-21 |             text = args[index + 1].clone()
+25 |             text = args[index + 1].clone()
    |                         ^
   = note: in `parse_args` (index in range check)
-  = note: counterexample: len(args) = 1
+  = note: counterexample: len(args) = 5928
 error[AU5101]: cannot prove integer result in range
- --> src/config.au:27:13
+ --> src/config.au:31:13
    |
-27 |             index += 2
+31 |             index += 2
    |             ^
   = note: in `parse_args` (overflow check)
   = note: counterexample: len(args) = 9223372036854775807
-verified src/config.au: 4 of 6 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/config.au: 7 of 9 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-The first counterexample is the missing test, written for us: an argument
-list of length 1, which is `logscan --min-level`. The guard we deleted was
-the only thing between that command and an out-of-range read. Put the two
-lines back.
+The first error is the missing test, written for us. The counterexample
+shows only the length of the list, so read it together with the line: some
+`--min-level` sits at the end of the arguments, and `args[index + 1]` reads
+past it. The shortest such list is `logscan --min-level`. The guard we
+deleted was the only thing between that command and an out-of-range read.
+Put the two lines back.
 
 The parser is in the same shape:
 
 ```console
 $ aura verify src/records.au
-verified src/records.au: 4 of 4 checks proved in 4 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/records.au: 9 of 9 checks proved in 4 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-The four checks are the reads of `fields[0]`, `fields[1]` (twice), and
-`fields[2]` in `parse_line`. The verifier knows nothing about what
-`split_whitespace` returns except that it is a list, and that turns out to
-be enough: the early return for `fields.len() < 4` means every later index
-is in range. A log line can hold anything, and `parse_line` cannot trap on
-it.
+Four of the nine are the promises in the four contracts. The rest come from
+`parse_line`, chiefly the reads of `fields[0]`, `fields[1]` (twice), and
+`fields[2]`. The verifier knows nothing about the words `split_whitespace`
+returns, and that turns out not to matter: the early return for
+`fields.len() < 4` means every later index is in range. A log line can
+hold anything, and `parse_line` cannot trap on it.
 
-`stats.au` is where we wrote a contract, on `rank`, and it is also where the
+`stats.au` is where we wrote the `@trusted` lines, and they are where the
 proofs stop:
 
 ```console
 $ aura verify src/stats.au
-error[AU5101]: cannot prove integer result in range
- --> src/stats.au:16:9
-   |
-16 |         self.total += 1
-   |         ^
-  = note: in `Summary.add` (overflow check)
-  = note: counterexample: self.total = 9223372036854775807, len(self.skipped) = 0, len(self.by_service) = 1, len(self.errors_by_service) = 1, record.timestamp = "", variant of record.level = 0, record.service = "", record.message = ""
-error[AU5101]: cannot prove integer result in range
- --> src/stats.au:25:27
-   |
-25 |             counts[key] = count + 1
-   |                           ^
-  = note: in `bump` (overflow check)
-error[AU5101]: cannot prove integer result in range
- --> src/stats.au:49:5
-   |
-49 |     for number, line in enumerate(text.lines(), start=1):
-   |     ^
-  = note: in `summarize` (overflow check)
-  = note: counterexample: text = "", variant of min_level = 0
-verified src/stats.au: 1 of 4 checks proved in 6 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/stats.au: 1 of 1 checks proved in 6 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-The one proved check is `rank`'s `ensures`. The other three are all the same
-complaint: a counter is incremented and nothing in the code says how large
-it already is. The verifier is right about that. A `Summary` whose `total`
-is already the largest `int64` would overflow on the next record. It is also
-true that no log has nine quintillion lines, so this is a report to read and
+The one proved check is `rank`'s `ensures`. The three trusted functions
+contribute none, because a trusted body isn't proved. To see what the
+`@trusted` lines stand in for, delete all three and verify again:
+
+```console
+$ aura verify src/stats.au
+error[AU5101]: cannot prove `ensures` clause `self.total == old(self.total) + 1`
+ --> src/stats.au:16:22
+   |
+16 |         ensures self.total == old(self.total) + 1
+   |                      ^
+  = note: in `Summary.add` (ensures check)
+  = note: counterexample: self.total = 9223372036854775807, len(self.skipped) = 0, len(self.by_service) = 1, len(self.errors_by_service) = 1, record.timestamp = "", variant of record.level = Error, record.service = "", record.message = ""
+error[AU5101]: cannot prove integer result in range
+ --> src/stats.au:16:31
+   |
+16 |         ensures self.total == old(self.total) + 1
+   |                               ^
+  = note: in `Summary.add` (overflow check)
+  = note: counterexample: self.total = 9223372036854775807, len(self.skipped) = 0, len(self.by_service) = 1, len(self.errors_by_service) = 1, record.timestamp = "", variant of record.level = Error, record.service = "", record.message = ""
+error[AU5101]: cannot prove integer result in range
+ --> src/stats.au:17:9
+   |
+17 |         self.total += 1
+   |         ^
+  = note: in `Summary.add` (overflow check)
+  = note: counterexample: self.total = 9223372036854775807, len(self.skipped) = 0, len(self.by_service) = 1, len(self.errors_by_service) = 1, record.timestamp = "", variant of record.level = Debug, record.service = "", record.message = ""
+error[AU5101]: cannot prove integer result in range
+ --> src/stats.au:26:27
+   |
+26 |             counts[key] = count + 1
+   |                           ^
+  = note: in `bump` (overflow check)
+  = note: counterexample: len(counts) = 29178, key = "!0!"
+error[AU5101]: cannot prove `ensures` clause `0 <= result.total and result.total <= len(text)`
+ --> src/stats.au:43:13
+   |
+43 |     ensures 0 <= result.total and result.total <= len(text)
+   |             ^
+  = note: in `summarize` (ensures check)
+  = note: counterexample: text = "A", variant of min_level = Debug
+error[AU5101]: cannot prove integer result in range
+ --> src/stats.au:51:5
+   |
+51 |     for number, line in enumerate(text.lines(), start=1):
+   |     ^
+  = note: in `summarize` (overflow check)
+  = note: counterexample: text = "", variant of min_level = Debug
+verified src/stats.au: 1 of 7 checks proved in 6 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+```
+
+Most of these are the same complaint: a counter is incremented and nothing
+in the code says how large it already is. The verifier is right about that.
+A `Summary` whose `total` is already the largest `int64` would overflow on
+the next record, and the counterexamples say exactly that. It is also true
+that no log has nine quintillion lines, so this is a report to read and
 decide about, not a bug to fix. We could bound the counters with a
 `requires`, but then every caller would have to prove the bound, and
-`summarize` can't, because it doesn't know how long its input is. So we
-leave these three as they are. They stay run-time checks, and if the
-impossible log ever arrives, `logscan` stops with an overflow diagnostic
-and does not print a wrong count.
+`summarize` can't, because it doesn't know how long its input is. The
+`ensures` of `summarize` fails for the same reason: proving it would mean
+following each count through the loop and through `add`. And the line
+counter from `enumerate(..., start=1)` is a check the verifier doesn't
+prove yet, as we saw in the parsing section.
 
-`report.au` has two unproved checks of a different kind. Its dictionary
-reads look up keys that came from `sorted(...)`, and the verifier doesn't
-model `sorted`, so it can't tell that those keys are in the dictionary.
-Chapter 11 lists [what the verifier doesn't model yet](/book/ch11-06-proving-types#what-the-verifier-doesn-t-model-yet).
-And `main.au` has no checks of its own: verifying it reads the contracts of
-the modules it imports but doesn't prove their bodies, which is why we ran
-each module separately.
+That is the decision the `@trusted` lines record, so put them back. Each
+names its reason, and a trusted function still keeps every check in its
+body and its contract at run time. If the impossible log ever arrives,
+`logscan` stops with an overflow diagnostic and does not print a wrong
+count.
 
-That is a typical first pass over a project. The code that faces
-untrusted input, the two parsers, is proved never to trap. One function has
-a stated range. A handful of checks are left to run time, and we know which
-ones and why.
+`report.au` and `main.au` finish the tour. `report.au`'s five checks are
+proved, including its dictionary reads: each key comes from
+`sorted(...keys())`, and the verifier knows that sorting a list keeps its
+elements, so it can tell that each key is in the dictionary. `main.au` has
+no checks of its own. With no path, `aura verify` checks every module of the
+package, and with `--strict` it holds the whole tool to the bar every
+listing in this book meets:
+
+```console
+$ aura verify --strict
+verified src/config.au: 10 of 10 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 2 proved, 0 runtime-checked, 0 trusted, 0 failed
+verified src/main.au: 0 of 0 checks proved in 3 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 3 proved, 0 runtime-checked, 0 trusted, 0 failed
+verified src/records.au: 9 of 9 checks proved in 4 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 4 proved, 0 runtime-checked, 0 trusted, 0 failed
+verified src/report.au: 5 of 5 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 2 proved, 0 runtime-checked, 0 trusted, 0 failed
+verified src/stats.au: 1 of 1 checks proved in 6 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 1 proved, 0 runtime-checked, 3 trusted, 0 failed
+verified 5 files: 25 of 25 checks proved in 17 functions; 0 failed, 0 not modeled, 0 undecided
+functions: 12 proved, 0 runtime-checked, 3 trusted, 0 failed; 12 of 15 functions proved (80%)
+```
+
+That is a typical first pass over a project. The code that faces untrusted
+input, the two parsers, is proved never to trap. Every public function states
+what it promises. Three functions are trusted, and each says why in the
+source, where the next reader will find it.
 
 ## The finished tool
 
@@ -870,6 +974,7 @@ the real command line:
 
 ```console
 $ aura build -o target/logscan src/main.au
+aura: proved 10 of 10 checks at level `contracts`
 aura: built `target/logscan` with direct backend
 $ ./target/logscan app.log --min-level ERROR
 app.log: 3 records, 2 skipped
@@ -910,7 +1015,8 @@ choice between `T | None` for an absence with nothing to say and
 `Result[T, E]` with an error enum when the caller needs a reason, and you
 split the program into modules with deliberate `public` boundaries and a test
 file for each. Then `aura verify` proved that neither parser can trap on any
-input, and showed exactly which checks remain for run time.
+input, and the few checks it can't prove are marked `@trusted`, each with its
+reason.
 
 Several helpers in this chapter took a value and did one fixed thing with it.
 The next chapter is about values that *are* behavior: closures that capture

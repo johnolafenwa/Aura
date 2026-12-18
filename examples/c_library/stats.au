@@ -11,7 +11,7 @@ def square(n: int64) -> int64:
 # C that passes a `count` of zero gets a failed call and the reason in
 # `stats_last_error()`.
 export "C" def mean(total: float64, count: int64) -> float64:
-    requires count > 0
+    requires 0 < count and count <= 9_007_199_254_740_992
     return total / (count as float64)
 
 
@@ -37,6 +37,7 @@ export "C" def greet(name: str) -> str:
 
 
 # The sum of the squares of 0 to n - 1, each square computed by its own task.
+@trusted("the verifier does not connect a task's result to the ensures of the function it ran")
 export "C" def sum_of_squares(n: int64) -> int64:
     requires 0 <= n and n <= 100000
     mut total: int64 = 0

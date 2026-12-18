@@ -146,9 +146,14 @@ def problem(key: str, version: str, body: str) -> str:
     return ""
 
 
+@trusted("counts the connections that clients open, and reads a Content-Length that clients send; neither is bounded by anything the verifier sees")
 public def serve(addresses: Queue[str], requests: int64) -> Result[int64, io.Error]:
     """Answers `requests` requests and returns how many connections they
     arrived on."""
+    requires requests >= 0
+    ensures match result:
+        case Result.Ok(accepted): accepted >= 0
+        case Result.Err(_): true
     mut accepted = 0
     mut served = 0
     with listener = try net.listen("127.0.0.1:0"):

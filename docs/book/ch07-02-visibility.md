@@ -30,30 +30,45 @@ public class Book:
     public author: str
     public pages: int64
     bookmark: int64
+    invariant 0 < self.pages and self.pages <= 100_000
+    invariant 0 <= self.bookmark and self.bookmark <= self.pages
 
     public def read_to(mut self, page: int64):
+        ensures page < 0 or page > self.pages or self.bookmark == page
         self.bookmark = max(0, min(page, self.pages))
 
     public def is_finished(self) -> bool:
+        ensures result == (self.bookmark == self.pages)
         return self.bookmark == self.pages
 
 public def pages_left(books: list[Book]) -> int64:
+    requires len(books) <= 10_000
+    ensures 0 <= result and result <= len(books) * 100_000
     mut total: int64 = 0
-    for book in books:
-        total += book.pages - book.bookmark
+    for i in range(len(books)):
+        invariant 0 <= total and total <= i * 100_000
+        total += books[i].pages - books[i].bookmark
     return total
 
 public def total_pages(books: list[Book]) -> int64:
+    requires len(books) <= 10_000
+    ensures len(books) <= result and result <= len(books) * 100_000
     mut total: int64 = 0
-    for book in books:
-        total += book.pages
+    for i in range(len(books)):
+        invariant i <= total and total <= i * 100_000
+        total += books[i].pages
     return total
 ```
 
 <span class="caption">Listing 7-8: `Book` with a private bookmark (this won't work from `main` yet)</span>
 
 `read_to` clamps whatever page it's given into the range `0` to `pages`, using
-the two-argument forms of `min` and `max`. `pages_left` reads
+the two-argument forms of `min` and `max`. Its `ensures` line promises that
+a page inside the book is exactly where the bookmark lands. The second
+`invariant` writes down the rule about bookmarks, and `aura verify` proves
+that `read_to` keeps it. Privacy is what makes that proof worth having:
+since `bookmark` is private, the methods in `books.au` are the only code
+that can move it, so they are the only code the rule depends on. `pages_left` reads
 `book.bookmark` directly, and that's fine: it lives in the same module as the
 class, and inside its own module a private name is as usable as a public one.
 Visibility is about module boundaries, not about classes. There's no
@@ -164,9 +179,13 @@ If we later decide to store the bookmark differently, say as a percentage,
 we can change `books.au` alone, because nothing outside it ever saw the field.
 
 Keep in mind that a `public` field is public for writing as well as reading.
-`main` could still write `reading_list[1].pages = 50` and shrink a book. If
-that ever matters, the same treatment applies: make the field private and
-expose a method that reads it.
+`main` could still write `reading_list[1].pages = 50` and shrink a book.
+The invariant catches the worst case: after `read_to(100)`, that write would
+leave the bookmark past the end, and `aura run` refuses to start, reporting
+that it "cannot prove class invariant holds" at the next call that relies
+on it. But a check at every use is a poor substitute for a field nobody
+else can write. If that matters, the same treatment applies: make the field
+private and expose a method that reads it.
 
 ## Private methods and functions
 
@@ -201,8 +220,9 @@ private helper:
 
 ```aura
 public def progress_bar(done: int64, total: int64) -> str:
+    requires 0 < total and total <= 1_000_000_000
     width: int64 = 20
-    filled = done * width // total
+    filled = min(max(done, 0), total) * width // total
     return "[" + segment("#", filled) + segment("-", width - filled) + "]"
 
 def segment(mark: str, count: int64) -> str:
@@ -260,7 +280,8 @@ Constants follow the same visibility rule as everything else, so we mark both
 import settings
 
 public def progress_bar(done: int64, total: int64) -> str:
-    filled = done * settings.bar_width // total
+    requires 0 < total and total <= 1_000_000_000
+    filled = min(max(done, 0), total) * settings.bar_width // total
     empty = settings.bar_width - filled
     return "[" + segment("#", filled) + segment("-", empty) + "]"
 
@@ -437,27 +458,37 @@ public class Book:
     public author: str
     public pages: int64
     bookmark: int64 = 0
+    invariant 0 < self.pages and self.pages <= 100_000
+    invariant 0 <= self.bookmark and self.bookmark <= self.pages
 
     public def read_to(mut self, page: int64):
         """Move the bookmark to `page`, keeping it inside the book."""
+        ensures page < 0 or page > self.pages or self.bookmark == page
         self.bookmark = max(0, min(page, self.pages))
 
     public def is_finished(self) -> bool:
         """Report whether the bookmark has reached the last page."""
+        ensures result == (self.bookmark == self.pages)
         return self.bookmark == self.pages
 
 public def pages_left(books: list[Book]) -> int64:
     """Count the pages we have not read yet, across every book."""
+    requires len(books) <= 10_000
+    ensures 0 <= result and result <= len(books) * 100_000
     mut total: int64 = 0
-    for book in books:
-        total += book.pages - book.bookmark
+    for i in range(len(books)):
+        invariant 0 <= total and total <= i * 100_000
+        total += books[i].pages - books[i].bookmark
     return total
 
 public def total_pages(books: list[Book]) -> int64:
     """Count every page on the list."""
+    requires len(books) <= 10_000
+    ensures len(books) <= result and result <= len(books) * 100_000
     mut total: int64 = 0
-    for book in books:
-        total += book.pages
+    for i in range(len(books)):
+        invariant i <= total and total <= i * 100_000
+        total += books[i].pages
     return total
 ```
 

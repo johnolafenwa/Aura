@@ -17,6 +17,9 @@ public class Item:
         Args:
             amount: The number of units that arrived.
         """
+        requires 0 <= amount and amount <= 1_000_000
+        requires 0 <= self.count and self.count <= 1_000_000_000
+        ensures self.count == old(self.count) + amount
         self.count += amount
 
 public enum Level:
@@ -42,6 +45,10 @@ public def level(item: Item, low: int64 = 5) -> Level:
         item: The product line to check.
         low: The count at or below which the shelf is low.
     """
+    ensures match result:
+        case Level.Empty: item.count == 0
+        case Level.Low: item.count != 0 and item.count <= low
+        case Level.Full: item.count != 0 and item.count > low
     if item.count == 0:
         return Level.Empty
     if item.count <= low:

@@ -7,6 +7,10 @@ enum Outer:
     Empty
 
 def describe(value: Outer) -> int32:
+    requires match value:
+        case Outer.Point(x, y): -1_000_000 <= x and x <= 1_000_000 and -1_000_000 <= y and y <= 1_000_000
+        case Outer.Wrapped(Inner.Pair(a, b)): -10_000 <= a and a <= 10_000 and -10_000 <= b and b <= 10_000
+        case Outer.Empty: true
     return match own value:
         case Outer.Point(x, y): x + y
         case Outer.Wrapped(Inner.Pair(a, b)): a * b

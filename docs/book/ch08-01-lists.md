@@ -115,7 +115,7 @@ same either way; only the amount of copying behind the scenes changes.
 Indexing is checked at run time. An index past the end doesn't wrap around or
 return a placeholder; it stops the task:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     scores = [72, 95, 88]
     print(scores[3])
@@ -211,6 +211,7 @@ use most of them on our scores at once:
 *Filename: src/main.au*
 
 ```aura
+@trusted("extend, remove and index are list operations the verifier does not model yet")
 def main():
     mut scores = [72, 95, 88]
     scores.insert(0, 50)
@@ -250,9 +251,16 @@ which matters when the elements are owned values you don't want to lose.
 `remove(value)` deletes the first element equal to `value`, `index(value)`
 finds its position, and `count(value)` counts how many there are.
 
+The `@trusted` line above `main` is for `aura verify`, which we met above.
+The verifier doesn't yet follow what `extend` does to a list's length or
+where `remove` and `index` find a value, so it can't prove the later `pop`,
+index, and search checks. `@trusted("reason")` says so in the source:
+those checks stay in the program and run as usual, and the reason tells the
+next reader why the proof is missing.
+
 `remove` and `index` have a sharp edge. If the value isn't there, they trap:
 
-```aura
+```aura verify-fail:AU5104
 def main():
     mut scores = [72, 95, 88]
     scores.remove(50)
@@ -292,7 +300,10 @@ def main():
     print(f"total before curve: {total}")
 
     for score in mut scores:
-        score += 3
+        if score <= 97:
+            score += 3
+        else:
+            score = 100
     print(f"after curve: {scores}")
 
     for position, score in enumerate(scores):
@@ -314,7 +325,8 @@ assignment 4: 91
 A bare `for score in scores` gives the loop shared access: it reads each
 element and leaves the list as it was. `for score in mut scores` gives it
 mutable access, so `score += 3` changes the element inside the list, which is
-how the curve takes effect. In Python, assigning to the loop variable would
+how the curve takes effect. (The `if` keeps a curved score at 100 or below,
+since a score can't go higher.) In Python, assigning to the loop variable would
 change nothing but the variable. A third form, `for name in own names`, moves
 each element out of the list and into the loop, consuming the list; after
 that loop the list is gone, and using it is the familiar `AU3001`.
@@ -549,7 +561,8 @@ def main():
     for student in roster:
         print(f"{student.name}: {student.scores}")
     roster.sort(key=lambda student: student.scores.len())
-    print(roster[0].name)
+    if len(roster) > 0:
+        print(roster[0].name)
 ```
 
 <span class="caption">Listing 8-7: Changing elements of a list of classes in place</span>
@@ -574,6 +587,12 @@ of a `match`: if the position is valid, the `Found` arm runs with `student`
 naming the element inside the list, and with `match mut` the arm can change
 it. While that arm runs, the list can't grow or shrink, so the view can't be
 left pointing at nothing.
+
+The `if len(roster) > 0` before the last line looks unnecessary, since we can
+see two students in the list. It's there for `aura verify`, which doesn't
+model what `sort` returns, so it can't tell that the list still has a first
+element afterwards. The check costs nothing and makes `roster[0]` provably
+safe.
 
 ## Matching on a list's shape
 
@@ -619,6 +638,7 @@ slot when we create the scorecard and update a slot when its round ends.
 
 ```aura
 def adjust(scores: mut fixed[uint8, 3], index: int64, score: uint8):
+    requires 0 <= index and index < 3
     scores[index] = score
 
 def main():
@@ -641,8 +661,10 @@ The type `fixed[uint8, 3]` sets aside three consecutive bytes. The repeat
 initializer fills each byte with zero. Passing `scores` to `adjust` lets
 the function borrow those bytes for the duration of the call. The `mut`
 in its parameter gives it permission to update the scorecard. The index
-must be 0, 1, or 2, and Aura checks a round selected at run time before
-writing to its slot.
+must be 0, 1, or 2, and the `requires` line says so, which lets `aura verify`
+prove the write in range and check that every caller passes a valid round.
+The bounds check still runs too, so a round chosen at run time can't write
+past the end.
 
 ## Making new lists from old ones
 
@@ -653,10 +675,14 @@ keeps the elements a function accepts, and `map` transforms every element:
 def passed(score: int64) -> bool:
     return score >= 70
 
+def curved(score: int64) -> int64:
+    requires 0 <= score and score <= 100
+    return score * 10 // 9
+
 def main():
     scores = [75, 98, 67, 91]
     print(scores.filter(passed))
-    print(scores.map(lambda score: score * 10 // 9))
+    print(scores.map(curved))
     print(scores)
 ```
 
@@ -667,7 +693,10 @@ $ aura run src/main.au
 [75, 98, 67, 91]
 ```
 
-Both run immediately and give you a complete list, not a lazy iterator. A
+`curved` raises each score by about a ninth. Its `requires` says it takes a
+score from 0 to 100, which keeps `score * 10` far from overflow, and the
+verifier checks that every element we hand to `map` meets it. Both methods
+run immediately and give you a complete list, not a lazy iterator. A
 slice such as `scores[1:3]` also makes a new list, copying the elements it
 selects; [Chapter 4](/book/ch04-00-understanding-ownership) covered how
 slices work and what they cost. If you need to work on part of a list

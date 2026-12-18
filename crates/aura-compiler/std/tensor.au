@@ -513,7 +513,7 @@ public trait Module:
         into = collected(self)
         mut all = list[Parameter[float32]]()
         mut at = 0
-        while at < into.params.len():
+        while at < into.params.len() and at < into.trained.len():
             if into.trained[at]:
                 view param = into.params[at]
                 all.append(param.share())
@@ -525,7 +525,7 @@ public trait Module:
         into = collected(self)
         mut all = list[(str, Parameter[float32])]()
         mut at = 0
-        while at < into.names.len():
+        while at < into.names.len() and at < into.params.len() and at < into.trained.len():
             if into.trained[at]:
                 view param = into.params[at]
                 all.append((into.names[at].clone(), param.share()))
@@ -550,7 +550,7 @@ public trait Module:
         into = collected(self)
         mut state = dict[str, Tensor[float32]]()
         mut at = 0
-        while at < into.names.len():
+        while at < into.names.len() and at < into.params.len():
             view param = into.params[at]
             state[into.names[at].clone()] = param.value().detach()
             at += 1

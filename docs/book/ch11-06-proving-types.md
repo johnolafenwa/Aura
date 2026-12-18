@@ -21,7 +21,7 @@ with an `invariant` line in the class body, where `self` names the object:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 class GiftCard:
     balance: int64
     limit: int64 = 50_000
@@ -44,7 +44,8 @@ def main():
 
 <span class="caption">Listing 11-17: A gift card with a class invariant, and a method that doesn't yet keep it</span>
 
-The program runs and prints `1250`. The verifier is less satisfied:
+Run with `--no-verify`, the program prints `1250`. The verifier is less
+satisfied, and `aura run` on its own won't start the program until it is:
 
 ```console
 $ aura verify src/main.au
@@ -263,7 +264,7 @@ amount off. They share a trait, and the trait is where the rule about
 discounts belongs. A trait method can carry `requires` and `ensures`
 clauses with no body, and every implementation inherits them:
 
-```aura
+```aura verify-fail:AU5101
 trait Discount:
     def apply(self, cents: int64) -> int64:
         requires 0 <= cents and cents <= 1_000_000
@@ -324,7 +325,9 @@ verified src/main.au: 10 of 11 checks proved in 4 functions (/usr/bin/z3 (Z3 ver
 
 A flat discount larger than the price takes the price below zero. The
 second call in `main` does exactly that, with 300 cents off a 200-cent
-item, and running the program stops there with `AU4009`. The fix is to cap
+item. `aura run` refuses to start the program because of the unproved
+`ensures`, and if we skip the proof with `--no-verify`, the run stops at
+that call with `AU4009`. The fix is to cap
 the amount at the price, by changing one line of `FlatOff.apply`:
 
 ```aura fragment
@@ -362,7 +365,7 @@ month earns 1 point, the second 2, and so on, so after `orders` orders they
 hold `orders * (orders + 1) // 2` points. We'd like to promise that the
 division is exact:
 
-```aura
+```aura verify-fail:AU5102
 def points_after(orders: int64) -> int64:
     requires 0 <= orders and orders <= 1000
     ensures result * 2 == orders * (orders + 1)
@@ -515,57 +518,76 @@ into them.
 The edge you'll meet first is the unknown value. When the verifier doesn't
 model an operation, it treats the result as a value it knows nothing about.
 A check that could only fail because of that value is reported as `AU5104`,
-not as a failure. Here is the total from this chapter written with the
-built-in `sum`:
+not as a failure. Here is a function that gathers the prices a customer
+was charged across all of their carts, skipping refund lines, which are
+negative. It flattens the carts with a comprehension that has two `for`
+clauses:
 
-```aura
-def cart_total(prices: list[int64]) -> int64:
-    requires len(prices) <= 10_000
-    requires forall(p in prices, 0 <= p and p <= 1_000_000)
-    ensures result >= 0
-    return sum(prices)
+```aura verify-fail:AU5104
+def charged_prices(carts: list[list[int64]]) -> list[int64]:
+    ensures forall(p in result, p >= 0)
+    return [p for cart in carts for p in cart if p >= 0]
 
 def main():
-    print(cart_total([1250, 499, 2000]))
+    print(charged_prices([[1250, -499], [2000]]))
 ```
 
 ```console
 $ aura verify src/main.au
-error[AU5104]: cannot check `ensures` clause `result >= 0`: it depends on a comprehension or built-in loop at line 5, which the verifier does not model
- --> src/main.au:4:13
+error[AU5104]: cannot check `ensures` clause `forall(p in result, p >= 0)`: it depends on a comprehension or built-in loop at line 3, which the verifier does not model
+ --> src/main.au:2:13
   |
-4 |     ensures result >= 0
+2 |     ensures forall(p in result, p >= 0)
   |             ^
-  = note: in `cart_total` (ensures check)
-error[AU5104]: cannot check integer result in range: it depends on a comprehension or built-in loop at line 5, which the verifier does not model
- --> src/main.au:5:12
-  |
-5 |     return sum(prices)
-  |            ^
-  = note: in `cart_total` (overflow check)
-verified src/main.au: 2 of 4 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
-not proved: 0 failed, 2 not modeled, 0 undecided
+  = note: in `charged_prices` (ensures check)
+verified src/main.au: 1 of 2 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+not proved: 0 failed, 1 not modeled, 0 undecided
 ```
 
-The sum of non-negative prices is not negative, and this function is
-correct. The verifier doesn't know what `sum` computes, and says so instead
-of guessing. The checks stay in the program as run-time checks. The cure is
-the loop from Listing 11-11, whose invariant the verifier can follow.
+The comprehension keeps only prices of 0 or more, and this function is
+correct. The verifier follows a comprehension with one `for`, but not one
+with two, so it doesn't know what the result holds, and it says so instead
+of guessing. A written clause that is not modeled counts as unproved, so at
+the default `contracts` level `aura run` won't start this program either.
+(An implicit check that isn't modeled, such as an overflow, would stay in
+the program as a run-time check instead.) The cure is to write the
+flattening as two `range` loops, each with an invariant that the verifier
+can follow:
+
+```aura
+def charged_prices(carts: list[list[int64]]) -> list[int64]:
+    ensures forall(p in result, p >= 0)
+    mut out: list[int64] = []
+    for c in range(len(carts)):
+        invariant forall(p in out, p >= 0)
+        cart = carts[c]
+        for i in range(len(cart)):
+            invariant forall(p in out, p >= 0)
+            if cart[i] >= 0:
+                out.append(cart[i])
+    return out
+
+def main():
+    print(charged_prices([[1250, -499], [2000]]))
+```
+
+The program prints `[1250, 2000]`, and all 9 checks are proved.
 
 These are the unknown values and unmodeled features to expect today:
 
-- What `sum` adds up to, and the elements a comprehension builds. The
-  length of a comprehension is known.
+- The elements of a comprehension with more than one `for`. A comprehension
+  with one `for` is modeled, and so are `sum` and a loop that adds to a
+  total.
 - The order of a list sorted with `key=`, or of `str` or `float` elements.
 - The letters of `trim`, `replace`, `to_lower`, and `to_upper`, of which the
   verifier knows only the length bounds, and most library calls.
-- Lists stored as dictionary values, and the class invariant of an object
-  stored in a dictionary.
-- Lambdas and local `def` functions that escape the function that makes
-  them. A local `def` can't have a contract.
-  [Chapter 13](/book/ch13-01-closures) shows the alternative that does
-  verify.
-- The values a generator yields, which carry no contract.
+- A change made to a dictionary value through a borrow, such as
+  `d[k].append(x)`.
+- The captured values of lambdas and local `def` functions that escape the
+  function that makes them. [Chapter 13](/book/ch13-01-closures) shows the
+  alternative that does verify.
+- The values a generator yields, beyond the `ensures` that a `for` loop
+  over a direct call of the generator learns for each item.
 - The contents of queues, mutexes, and atomics, which other tasks can
   change, except a value inside a lock you hold. Starting a task and
   recovering a named function are modeled;

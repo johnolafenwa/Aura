@@ -99,6 +99,8 @@ class Delivery:
     recipient: str
     size: int64
 
+    invariant 0 <= self.size and self.size <= 1_000_000_000_000
+
 def field(groups: regex.Captures, name: str) -> str:
     match own groups.name(name):
         case str as text:
@@ -111,7 +113,9 @@ def parse_line(pattern: regex.Regex, line: str) -> Delivery | None:
         case None:
             return None
         case regex.Captures as groups:
-            size = parse_int64(field(groups, "bytes")).unwrap_or(0)
+            size = parse_int64(field(groups, "bytes")).unwrap_or(-1)
+            if size < 0 or size > 1_000_000_000_000:
+                return None
             return Delivery(id=field(groups, "id"), recipient=field(groups, "to"), size=size)
 
 def run() -> Result[None, regex.Error]:
@@ -159,10 +163,14 @@ take no part in a match (an optional group, for example). Our `field`
 helper turns that into an empty string.
 
 The pattern guarantees that the `bytes` group is all digits, so the
-`parse_int64` can only fail on a number too large for `int64`, and
-`unwrap_or(0)` covers that. This is the usual division of labor: the
-pattern checks the shape of the text, and typed parsing turns the pieces
-into values.
+`parse_int64` can only fail on a number too large for `int64`. We turn that
+failure into -1 with `unwrap_or(-1)` and skip the line, along with any size
+above a terabyte, which no real message has. The class invariant on
+`Delivery` (from [Chapter 11](/book/ch11-06-proving-types)) records that
+limit, so `aura verify --strict` can prove that adding up the sizes in
+`run` never overflows. This is the usual division of labor: the pattern
+checks the shape of the text, and typed parsing turns the pieces into
+values.
 
 One detail of `\d` and `\w` is worth knowing: they follow Unicode. `\d`
 matches `٣` (an Arabic-Indic three) as well as `3`, and `parse_int64` would

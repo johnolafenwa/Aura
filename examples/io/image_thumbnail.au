@@ -5,6 +5,8 @@ import image
 
 
 def gradient(width: int64, height: int64) -> image.Image:
+    requires 2 <= width and width <= 10_000
+    requires 2 <= height and height <= 10_000
     mut picture = image.Image.new(width, height, 3)
     for y in range(height):
         for x in range(width):
@@ -16,12 +18,14 @@ def gradient(width: int64, height: int64) -> image.Image:
 
 def difference(left: image.Image, right: image.Image) -> int64:
     mut largest = 0
-    for index in range(left.pixels.len()):
+    # Images read from files may differ in size; compare the common part.
+    for index in range(min(left.pixels.len(), right.pixels.len())):
         gap = abs(left.pixels[index] as int64 - right.pixels[index] as int64)
         largest = max(largest, gap)
     return largest
 
 
+@trusted("indexes the Array that `to_planes` returns, whose shape the verifier does not model yet")
 def run() -> Result[None, image.Error]:
     picture = gradient(64, 48)
 

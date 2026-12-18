@@ -5,6 +5,9 @@ class Reply:
 
     @property
     def total_tokens(self) -> int64:
+        requires 0 <= self.prompt_tokens and self.prompt_tokens <= 10_000_000
+        requires 0 <= self.completion_tokens and self.completion_tokens <= 10_000_000
+        ensures result == self.prompt_tokens + self.completion_tokens
         return self.prompt_tokens + self.completion_tokens
 
     @property

@@ -32,6 +32,7 @@ add 1 to what is there. That deserves a helper. Here is a first version
 written for string keys:
 
 ```aura
+@trusted("counts go up by one per log line, so they stay far below the int64 limit")
 def bump(counts: mut dict[str, int64], key: own str):
     match counts.get(key):
         case Lookup.Found(count):
@@ -50,9 +51,19 @@ Chapter 8 explained why dictionaries use `Lookup` rather than `T | None` here:
 a dictionary may legitimately store `None` as a value, and `Lookup` keeps "the
 value is `None`" and "there is no value" apart.
 
+The `@trusted` line is about `count + 1`. If a count were already the largest
+`int64`, adding 1 would overflow, and nothing in `bump` says how large a count
+can be, so the verifier can't prove the addition safe. We know more than it
+does: a count goes up by one for each line of a log, and no log has nine
+quintillion lines. `@trusted("reason")` records that judgment where a reader
+will see it. The addition is still checked while the program runs, and we'll
+look at this decision again when we run `aura verify` on the finished tool in
+the last section.
+
 Now a method on `Summary` that folds one record into the counts:
 
 ```aura fragment
+    @trusted("counts go up by one per log line, so they stay far below the int64 limit")
     def add(mut self, record: Record):
         self.total += 1
         bump(self.by_level, record.level)
@@ -66,9 +77,9 @@ The compiler stops at the second line of the body:
 ```console
 $ aura check src/main.au
 error[AU2002]: argument type mismatch for function `bump`: expected `str`, found `Level`
- --> src/main.au:53:14
+ --> src/main.au:54:14
    |
-53 |         bump(self.by_level, record.level)
+54 |         bump(self.by_level, record.level)
    |              ^
 ```
 
@@ -82,6 +93,7 @@ the function doesn't care what the key type is, only that the dictionary and
 the key agree. Give `bump` a type parameter:
 
 ```aura
+@trusted("counts go up by one per log line, so they stay far below the int64 limit")
 def bump[K](counts: mut dict[K, int64], key: own K):
     match counts.get(key):
         case Lookup.Found(count):
@@ -107,13 +119,13 @@ end in `.clone()`, and it's fair to ask why. Try deleting the first one:
 ```console
 $ aura check src/main.au
 error[AU3002]: cannot move non-copy field `service` out of borrowed value `record`
- --> src/main.au:54:38
+ --> src/main.au:55:38
    |
-54 |         bump(self.by_service, record.service)
+55 |         bump(self.by_service, record.service)
    |                                      ^
-  = related src/main.au:51:23: `record` is borrowed here
+  = related src/main.au:52:23: `record` is borrowed here
   = help: take `record` as `own Record` when the field should be moved, or call `.clone()` on the field to return an independent value
-  = fix: replace src/main.au:54:45-54:45 with `.clone()`
+  = fix: replace src/main.au:55:45-55:45 with `.clone()`
 ```
 
 `bump` takes its key with `own`, so passing `record.service` would move the
@@ -141,6 +153,7 @@ copy value, so passing it copies it and the record keeps its own.
 from an empty one and calls `add` for every record:
 
 ```aura fragment
+@trusted("line numbers from `enumerate(..., start=1)` stay below the number of lines, which the verifier does not prove yet")
 def summarize(text: str) -> Summary:
     mut summary = Summary(
         total=0,
@@ -165,6 +178,8 @@ def summarize(text: str) -> Summary:
 The empty literals `[]` and `{}` would be ambiguous on their own, but here each
 one is the value of a field whose type the class declares, so the compiler
 knows `{}` for `by_level` means an empty `dict[Level, int64]`.
+`summarize` numbers the lines the way `run` did in the last section, so it
+carries the same `@trusted` line.
 
 The `if line.trim() == ""` test answers the question we left open in the last
 section. A blank line isn't a malformed record; it's nothing. Counting it as
@@ -177,9 +192,9 @@ reports the first place we try to change the summary:
 ```console
 $ aura check src/main.au
 error[AU3003]: method `add` requires a mutable receiver
- --> src/main.au:78:25
+ --> src/main.au:81:25
    |
-78 |                 summary.add(record)
+81 |                 summary.add(record)
    |                         ^
   = help: declare the receiver place with `mut` before calling a mutating method
 ```
@@ -217,9 +232,9 @@ def level_name(level: Level) -> str:
 ```console
 $ aura check src/main.au
 error[AU2999]: non-exhaustive match over `Level`: missing `Error`
- --> src/main.au:84:5
+ --> src/main.au:87:5
    |
-84 |     match level:
+87 |     match level:
    |     ^
 ```
 
@@ -348,6 +363,7 @@ class Summary:
     by_service: dict[str, int64]
     errors_by_service: dict[str, int64]
 
+    @trusted("counts go up by one per log line, so they stay far below the int64 limit")
     def add(mut self, record: Record):
         self.total += 1
         bump(self.by_level, record.level)
@@ -355,6 +371,7 @@ class Summary:
         if record.level == Level.Error:
             bump(self.errors_by_service, record.service.clone())
 
+@trusted("counts go up by one per log line, so they stay far below the int64 limit")
 def bump[K](counts: mut dict[K, int64], key: own K):
     match counts.get(key):
         case Lookup.Found(count):
@@ -362,6 +379,7 @@ def bump[K](counts: mut dict[K, int64], key: own K):
         case Lookup.Missing:
             counts[key] = 1
 
+@trusted("line numbers from `enumerate(..., start=1)` stay below the number of lines, which the verifier does not prove yet")
 def summarize(text: str) -> Summary:
     mut summary = Summary(
         total=0,
