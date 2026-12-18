@@ -74,7 +74,7 @@ See [Language Specification](/manual/language-specification) and [Conformance](/
 ### Foreign Functions
 
 - A package enables the foreign function interface with `allow_ffi = true` in its manifest.
-- Bodyless `extern "C"` functions call C symbols synchronously. They pass fixed-width scalars, pointers to one scalar, pointers to elements of lists or Arrays, C structs with scalar or fixed-size array fields, C unions, pointer-length text and byte views, NUL-terminated `cstr` text, and opaque handles. A named top-level callback accepts scalars, pointers to one scalar, and `cstr` parameters.
+- Bodyless `extern "C"` functions call C symbols synchronously. On hosted targets, the `blocking` suffix runs the function on the blocking-I/O pool while the calling task waits. Extern calls pass fixed-width scalars, pointers to one scalar, pointers to elements of lists or Arrays, C structs with scalar or fixed-size array fields, C unions, pointer-length text and byte views, NUL-terminated `cstr` text, and opaque handles. A named top-level callback accepts scalars, pointers to one scalar, and `cstr` parameters.
 - Libraries are named in the manifest's `[ffi]` table and linked dynamically.
 - FFI-enabled dependencies must be visible in the root manifest's exact `[ffi] dependencies` report.
 - Externs are direct-call-only.
@@ -165,11 +165,11 @@ There is no `Channel`, statement-form `select`, bare `spawn`, or detached task. 
 
 ### Workers
 
-Task bodies run on pinned cooperative scheduler workers on both maintained backends.
+Both backends [preempt tasks at scheduling checks](/manual/concurrency#workers-and-scheduling) after a 5 ms slice.
 
-- The default worker count is the available parallelism reported by the host. The provisional `AURA_WORKERS=<positive integer>` override selects an explicit count.
-- A child starts on its parent's worker, and an idle worker may steal it before it first runs. Once a task runs, its coroutine stack never migrates.
-- `yield_now()` yields only to runnable work on the same worker.
+- The default worker count is the available parallelism reported by the host. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
+- An idle worker can take a child before it starts or schedule a preempted task. Its stack stays on the original operating system thread.
+- `yield_now()` gives runnable tasks a turn without waiting for the end of a slice.
 - Compiler-inserted checks on every loop backedge keep a tight loop from starving ready timers, Queue operations, and sockets on the same worker indefinitely. Ordinary loop tails and `continue` take part. `break` and `return` bypass the backedge. The entry of every function on a call cycle carries the same check, so deep recursion with no loop yields too.
 - The checks do not inspect cancellation. One long loop body can still delay same-worker siblings.
 - Ordinary tasks request a guarded 768 KiB coroutine stack. Explicit requests may go up to 64 MiB.
@@ -185,17 +185,17 @@ A separate process-wide pool runs blocking I/O. It is lazily initialized.
 - `AURA_BLOCKING_QUEUE_CAPACITY` optionally bounds accepted pending jobs only. When it is omitted, the pending queue is unbounded.
 - Full-queue admission is FIFO and scheduler-aware.
 - MIR, direct, and standalone execution reject invalid values with `AU4006` before user code runs.
-- Cancellation or timeout before queue insertion prevents submission. Accepted work runs once, and an abandoned result is discarded.
+- For cancellable I/O, cancellation or timeout before queue insertion prevents submission. Accepted work runs once, and the pool discards an abandoned result. A blocking foreign call keeps its arguments until it returns.
 - The bound cannot interrupt host calls or guarantee unrelated blocking-I/O progress while all workers are occupied.
 
 ### Transfer Across Tasks
 
 - The compiler derives structural Transfer checks for task captures, task results, and Queue payloads.
 - Task handles are Copy only under conditions, and non-repeatable results are statically single-consumer.
-- Queue and Task handles are the maintained cross-worker channels. All other boundary values stay owned and share-nothing through `Transfer`.
+- Tasks can share Queue, Task and synchronization handles. Other values cross the task boundary as owned `Transfer` data.
 - Cancellation and diagnostic context stay per task.
 - Scheduling, completion, and program-output order are unspecified.
-- Task execution is multicore, and idle workers steal children that have not started. Preemption, moving a started task, worker introspection, and detached tasks are not available. Parallel speedup depends on the program.
+- Aura exposes no worker identity or affinity API. Tasks cannot detach from their groups. Parallel speedup depends on the program.
 
 See [Execution Model](/manual/execution-model) and [Current Limits](/manual/current-limits).
 
