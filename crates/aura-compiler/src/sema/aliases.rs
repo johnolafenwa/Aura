@@ -515,7 +515,7 @@ impl<'a> AliasValidator<'a> {
                     }
                 }
                 match output {
-                    ComprehensionOutput::List(expr) | ComprehensionOutput::Set(expr) => {
+                    ComprehensionOutput::List(expr) | ComprehensionOutput::Set(expr) | ComprehensionOutput::Generator(expr) => {
                         self.expr(expr)?
                     }
                     ComprehensionOutput::Map { key, value } => {

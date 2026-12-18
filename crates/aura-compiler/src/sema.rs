@@ -23,6 +23,7 @@ pub(crate) use loans::{synthetic_returned_view_decl, SYNTHETIC_CALLABLE_DECL};
 pub(crate) use types::closure_call_kind_for;
 mod display;
 pub(crate) mod fixed_arrays;
+mod generator_exprs;
 mod generators;
 pub(crate) use display::{is_prelude_display, DISPLAY_METHOD, DISPLAY_TRAIT};
 pub(crate) use generators::is_generator_wrapper;
@@ -4952,6 +4953,9 @@ impl<'a> FunctionChecker<'a> {
                     check_output(key, expected_output.first(), "map comprehension key")?,
                     check_output(value, expected_output.get(1), "map comprehension value")?,
                 ],
+                ComprehensionOutput::Generator(_) => {
+                    unreachable!("generator expressions are rewritten before their clauses are typed")
+                }
             }
         };
 
@@ -4968,6 +4972,9 @@ impl<'a> FunctionChecker<'a> {
         locals: &mut HashMap<String, LocalBinding>,
         expected: Option<&Type>,
     ) -> Result<Type> {
+        if matches!(output, ComprehensionOutput::Generator(_)) {
+            return Err(self.discover_generator_expression(clauses, span, locals)?);
+        }
         let expected_output = match (output, expected) {
             (ComprehensionOutput::List(_), Some(Type::Named(name, args)))
                 if name == "list" && args.len() == 1 =>
@@ -5017,6 +5024,9 @@ impl<'a> FunctionChecker<'a> {
                     "dict".to_string(),
                     vec![output_types[0].clone(), output_types[1].clone()],
                 )
+            }
+            ComprehensionOutput::Generator(_) => {
+                unreachable!("generator expressions are rewritten before they are typed")
             }
         };
         let id = ComprehensionId::new(self.module_name, self.closure_owner.clone(), span);
@@ -12900,8 +12910,20 @@ impl<'a> FunctionChecker<'a> {
                                 builtin.name()
                             ),
                         )?;
+                        if matches!(builtin, BuiltinFunction::Any | BuiltinFunction::All) {
+                            generator_exprs::note_lazy_reducer(
+                                self.module_name,
+                                &values_arg.value,
+                                builtin.name(),
+                            );
+                        }
                         let values_ty =
                             span_as_list_type(self.type_of_expr(&values_arg.value, locals)?);
+                        if let Some(collected) = self
+                            .discover_collected_iterator_argument(&values_arg.value, &values_ty)
+                        {
+                            return Err(collected);
+                        }
                         self.apply_builtin_function_argument_passing(
                             builtin, 0, values_arg, locals,
                         )?;
@@ -12980,6 +13002,11 @@ impl<'a> FunctionChecker<'a> {
                             ),
                         )?;
                         let values_ty = self.type_of_expr(&values_arg.value, locals)?;
+                        if let Some(collected) = self
+                            .discover_collected_iterator_argument(&values_arg.value, &values_ty)
+                        {
+                            return Err(collected);
+                        }
                         self.apply_builtin_function_argument_passing(
                             builtin, 0, values_arg, locals,
                         )?;

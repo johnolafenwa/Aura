@@ -1023,7 +1023,7 @@ fn reject_impure_condition<'e>(
         }
         ExprKind::Comprehension { output, clauses } => {
             match output {
-                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
                     check!(value)?
                 }
                 ComprehensionOutput::Map { key, value } => {

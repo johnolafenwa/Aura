@@ -316,7 +316,7 @@ pub(super) fn last_name_reference_span_in_expr(
                 .map(|value| last_name_reference_span_in_expr(value, name))
                 .collect::<Vec<_>>();
             match output {
-                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
                     spans.push(last_name_reference_span_in_expr(value, name));
                 }
                 ComprehensionOutput::Map { key, value } => {
@@ -3241,7 +3241,7 @@ impl<'a> FunctionChecker<'a> {
                     }
                 }
                 match output {
-                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
                         self.collect_result_place_accesses(value, locals, passing, label, places)
                     }
                     ComprehensionOutput::Map { key, value } => {
@@ -3433,7 +3433,7 @@ impl<'a> FunctionChecker<'a> {
                     }
                 }
                 match output {
-                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
                         self.collect_expr_call_places(
                             value,
                             &scoped,
@@ -3582,7 +3582,7 @@ impl<'a> FunctionChecker<'a> {
                     }
                 }
                 match output {
-                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
                         self.collect_expr_place_reads(value, locals, label, places);
                     }
                     ComprehensionOutput::Map { key, value } => {

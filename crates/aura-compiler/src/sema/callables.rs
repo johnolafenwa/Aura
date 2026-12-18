@@ -125,7 +125,7 @@ pub(super) fn default_argument_references_param(
                 }
             }
             match output {
-                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
                     default_argument_references_param(value, &visible)
                 }
                 ComprehensionOutput::Map { key, value } => {
@@ -1391,7 +1391,7 @@ impl<'a> FunctionChecker<'a> {
                     }
                 }
                 match output {
-                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
                         self.collect_lambda_capture_uses(
                             locals,
                             value,

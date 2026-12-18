@@ -17133,19 +17133,17 @@ fn mir_runtime_operator_and_task_helpers_cover_additional_branches() {
             Value::Float(0.0),
             span,
         )
-        .expect_err("float division by zero should fail");
-    assert!(float_div_zero.message.contains("division by zero"));
-    let float_div_zero_without_span = runtime
+        .expect("float division by zero gives infinity");
+    assert!(matches!(float_div_zero, Value::Float(value) if value == f64::INFINITY));
+    let float_div_nan = runtime
         .eval_binary(
             crate::ast::BinaryOp::Div,
-            Value::Float(7.5),
+            Value::Float(0.0),
             Value::Float(0.0),
             None,
         )
-        .expect_err("float division by zero without a source span should fail");
-    assert!(float_div_zero_without_span
-        .message
-        .contains("division by zero"));
+        .expect("zero over zero gives NaN");
+    assert!(matches!(float_div_nan, Value::Float(value) if value.is_nan()));
     assert_eq!(
         runtime
             .eval_binary(
@@ -17198,10 +17196,8 @@ fn mir_runtime_operator_and_task_helpers_cover_additional_branches() {
             Value::Float(0.0),
             None,
         )
-        .expect_err("float floor division by zero should fail without a source span");
-    assert!(float_floor_div_zero_without_span
-        .message
-        .contains("division by zero"));
+        .expect("float floor division by zero gives infinity");
+    assert!(matches!(float_floor_div_zero_without_span, Value::Float(value) if value == f64::INFINITY));
     let float_floor_div_negative_zero = runtime
         .eval_binary(
             crate::ast::BinaryOp::FloorDiv,
@@ -17209,10 +17205,8 @@ fn mir_runtime_operator_and_task_helpers_cover_additional_branches() {
             Value::Float(-0.0),
             span,
         )
-        .expect_err("float floor division by negative zero should fail");
-    assert!(float_floor_div_negative_zero
-        .message
-        .contains("division by zero"));
+        .expect("float floor division by negative zero gives negative infinity");
+    assert!(matches!(float_floor_div_negative_zero, Value::Float(value) if value == f64::NEG_INFINITY));
 
     let mod_zero_without_span = runtime
         .eval_binary(
@@ -17255,35 +17249,17 @@ fn mir_runtime_operator_and_task_helpers_cover_additional_branches() {
         .expect_err("bool remainder should fail");
     assert!(bad_mod.message.contains("matching numeric operands"));
 
-    let float_mod_zero = runtime
-        .eval_binary(
-            crate::ast::BinaryOp::Mod,
-            Value::Float(7.5),
-            Value::Float(0.0),
-            span,
-        )
-        .expect_err("float remainder by zero should fail");
-    assert!(float_mod_zero.message.contains("division by zero"));
-    let float_mod_zero_without_span = runtime
-        .eval_binary(
-            crate::ast::BinaryOp::Mod,
-            Value::Float(7.5),
-            Value::Float(0.0),
-            None,
-        )
-        .expect_err("float remainder by zero without a source span should fail");
-    assert!(float_mod_zero_without_span
-        .message
-        .contains("division by zero"));
-    let float_mod_negative_zero = runtime
-        .eval_binary(
-            crate::ast::BinaryOp::Mod,
-            Value::Float(7.5),
-            Value::Float(-0.0),
-            span,
-        )
-        .expect_err("float remainder by negative zero should fail");
-    assert!(float_mod_negative_zero.message.contains("division by zero"));
+    for divisor in [0.0, -0.0] {
+        let float_mod_zero = runtime
+            .eval_binary(
+                crate::ast::BinaryOp::Mod,
+                Value::Float(7.5),
+                Value::Float(divisor),
+                span,
+            )
+            .expect("float remainder by zero gives NaN");
+        assert!(matches!(float_mod_zero, Value::Float(value) if value.is_nan()));
+    }
 
     let task = TaskValue::from_handle(std::thread::spawn(|| Ok(Value::Bool(true))));
     let mut env = Env::default();

@@ -5163,7 +5163,15 @@ impl Parser {
 
                 let first = self.parse_non_tuple_expr()?;
                 if self.at_simple(&TokenKind::KwFor) {
-                    return Err(self.generator_expression_error());
+                    let clauses = self.parse_comprehension_clauses(&TokenKind::RParen)?;
+                    self.expect_simple(TokenKind::RParen)?;
+                    return Ok(Expr {
+                        kind: ExprKind::Comprehension {
+                            output: ComprehensionOutput::Generator(Box::new(first)),
+                            clauses,
+                        },
+                        span: token.span,
+                    });
                 }
                 if self.eat_simple(&TokenKind::Comma).is_none() {
                     self.expect_simple(TokenKind::RParen)?;
@@ -5428,7 +5436,7 @@ impl Parser {
         Diagnostic::coded_at(
             "AU2005",
             self.current_span(),
-            "generator expressions are unavailable; use an eager owned list comprehension or an explicit loop",
+            "a generator expression must be the only argument of a call; put it in parentheses",
         )
     }
 
@@ -5533,7 +5541,25 @@ impl Parser {
             };
 
             if self.at_simple(&TokenKind::KwFor) {
-                return Err(self.generator_expression_error());
+                if !args.is_empty() || argument.name.is_some() {
+                    return Err(self.generator_expression_error());
+                }
+                let clauses = self.parse_comprehension_clauses(&TokenKind::RParen)?;
+                if !self.at_simple(&TokenKind::RParen) {
+                    return Err(self.generator_expression_error());
+                }
+                let span = argument.span;
+                return Ok(vec![Argument {
+                    name: None,
+                    value: Expr {
+                        kind: ExprKind::Comprehension {
+                            output: ComprehensionOutput::Generator(Box::new(argument.value)),
+                            clauses,
+                        },
+                        span,
+                    },
+                    span,
+                }]);
             }
             args.push(argument);
             if !self.eat_list_comma(&TokenKind::RParen) {
@@ -6599,7 +6625,7 @@ fn offset_expr_span(expr: &mut Expr, line: usize, column_offset: usize) {
         }
         ExprKind::Comprehension { output, clauses } => {
             match output {
-                ComprehensionOutput::List(element) | ComprehensionOutput::Set(element) => {
+                ComprehensionOutput::List(element) | ComprehensionOutput::Set(element) | ComprehensionOutput::Generator(element) => {
                     offset_expr_span(element, line, column_offset);
                 }
                 ComprehensionOutput::Map { key, value } => {

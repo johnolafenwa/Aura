@@ -2773,8 +2773,8 @@ def half(x: float64) -> float64:
     ensures 0.0 <= result and result <= 50.0
     return x / 2.0
 
-def bad(a: float64, b: float64) -> float64:
-    return a / b
+def bad(a: int64, b: int64) -> int64:
+    return a % b
 
 def conv(n: int64, x: float64) -> int64:
     requires 0 <= n and n <= 1000
@@ -2819,7 +2819,7 @@ def root(x: float64) -> float64:
 
 def main():
     print(half(3.0))
-    print(bad(1.0, 0.5))
+    print(bad(1, 2))
     print(conv(3, 2.5))
     print(small(1.5))
     print(mean([0.5, 0.25]))
