@@ -1,9 +1,9 @@
 use aura_compiler::mir::{CallTarget, Instruction, Rvalue};
 use aura_compiler::MirModule;
 
-/// Whether the program can drop unused macOS libraries and static symbol names.
-pub(crate) fn prune_macos_metadata(os: &str, mir: &MirModule, keep_symbols: bool) -> bool {
-    if os != "macos"
+/// Whether the program can discard static symbols and, on macOS, unused libraries.
+pub(crate) fn prune_metadata(os: &str, mir: &MirModule, keep_symbols: bool) -> bool {
+    if !matches!(os, "macos" | "linux")
         || keep_symbols
         || !mir.foreign_link.is_blank()
         || !mir.foreign_link.asm_externs.is_empty()
