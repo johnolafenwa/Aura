@@ -653,9 +653,9 @@ fn check_pipeline(module: Module, context: ModuleContext) -> Result<Program> {
         super::property_reads::check_with_property_reads(module, context, check_with_context_once)
     })
     .map_err(|error| {
-        generators.map_error(decorated.map_error(
-            traits.map_error(derived.map_error(modules.map_error(error))),
-        ))
+        generators.map_error(
+            decorated.map_error(traits.map_error(derived.map_error(modules.map_error(error)))),
+        )
     })
 }
 

@@ -117,10 +117,39 @@ impl DerivedTraits {
             .find(|region| region.lines.contains(&span.line));
         if let Some(region) = found {
             diagnostic.span = Some(region.span);
-            diagnostic.message = format!(
-                "derived `{}` for `{}`: {}",
-                region.trait_name, region.owner, diagnostic.message
-            );
+            // A field whose type lacks the trait fails at the generated
+            // `lt` or `hash` call. Name the trait the type needs.
+            let missing =
+                [("lt", "Ord"), ("hash", "Hash")]
+                    .into_iter()
+                    .find_map(|(method, trait_name)| {
+                        diagnostic
+                            .message
+                            .strip_prefix(&format!("unsupported method call `{method}` on `"))
+                            .and_then(|rest| rest.strip_suffix('`'))
+                            .map(|ty| (ty.to_string(), trait_name))
+                    });
+            match missing {
+                Some((ty, trait_name)) => {
+                    return Diagnostic::coded_at(
+                        CODE,
+                        region.span,
+                        format!(
+                            "cannot derive `{}` for `{}`: a field or payload has the type `{ty}`, which does not implement `{trait_name}`",
+                            region.trait_name, region.owner
+                        ),
+                    )
+                    .with_help(format!(
+                        "implement `{trait_name}` for `{ty}`, for example with `impl {trait_name} for {ty}`"
+                    ));
+                }
+                None => {
+                    diagnostic.message = format!(
+                        "derived `{}` for `{}`: {}",
+                        region.trait_name, region.owner, diagnostic.message
+                    );
+                }
+            }
         }
         diagnostic
     }
@@ -262,12 +291,16 @@ impl<'a> Target<'a> {
             ));
         };
         let found = module.items.iter().find_map(|item| match item {
-            Item::Class(class) if &class.name == name => {
-                Some((TargetKind::Class(class), &class.type_params, &class.type_param_bounds))
-            }
-            Item::Enum(decl) if &decl.name == name => {
-                Some((TargetKind::Enum(decl), &decl.type_params, &decl.type_param_bounds))
-            }
+            Item::Class(class) if &class.name == name => Some((
+                TargetKind::Class(class),
+                &class.type_params,
+                &class.type_param_bounds,
+            )),
+            Item::Enum(decl) if &decl.name == name => Some((
+                TargetKind::Enum(decl),
+                &decl.type_params,
+                &decl.type_param_bounds,
+            )),
             _ => None,
         });
         let Some((kind, type_params, type_bounds)) = found else {
@@ -282,15 +315,16 @@ impl<'a> Target<'a> {
             });
         if !covers_every_specialization {
             let params = (0..type_params.len())
-                .map(|index| ["T", "U", "V", "W"].get(index).map_or_else(|| format!("T{index}"), |name| name.to_string()))
+                .map(|index| {
+                    ["T", "U", "V", "W"]
+                        .get(index)
+                        .map_or_else(|| format!("T{index}"), |name| name.to_string())
+                })
                 .collect::<Vec<_>>();
             let example = if params.is_empty() {
                 format!("impl {trait_name} for {name}")
             } else {
-                format!(
-                    "impl[{0}] {trait_name} for {name}[{0}]",
-                    params.join(", ")
-                )
+                format!("impl[{0}] {trait_name} for {name}[{0}]", params.join(", "))
             };
             return Err(Diagnostic::coded_at(
                 CODE,
@@ -476,9 +510,7 @@ impl Generator<'_> {
                 for variant in &decl.variants {
                     let name = format!("{}.{}", decl.name, variant.name);
                     if variant.payloads.is_empty() {
-                        body.push_str(&format!(
-                            "    case {name}:\n        return \"{name}\"\n"
-                        ));
+                        body.push_str(&format!("    case {name}:\n        return \"{name}\"\n"));
                         continue;
                     }
                     let bindings = payload_bindings("p", variant);
@@ -498,9 +530,7 @@ impl Generator<'_> {
     // ----- Hash -----
 
     fn hash_body(&mut self, target: &Target, span: Span) -> Result<String> {
-        let mut body = format!(
-            "m: uint64 = {HASH_MULTIPLIER}\nmut h: uint64 = {HASH_SEED}\n"
-        );
+        let mut body = format!("m: uint64 = {HASH_MULTIPLIER}\nmut h: uint64 = {HASH_SEED}\n");
         match target.kind {
             TargetKind::Class(class) => {
                 for field in &class.fields {
@@ -522,7 +552,14 @@ impl Generator<'_> {
                     for (slot, payload) in variant.payloads.iter().enumerate() {
                         let what = payload_what(variant, slot);
                         let place = format!("{prefix}{slot}");
-                        arm.push_str(&self.hash_stmts(&payload.ty, &place, target, &what, span, 0)?);
+                        arm.push_str(&self.hash_stmts(
+                            &payload.ty,
+                            &place,
+                            target,
+                            &what,
+                            span,
+                            0,
+                        )?);
                     }
                     body.push_str(&format!(
                         "    case {name}({}):\n{}\n",
@@ -577,6 +614,9 @@ impl Generator<'_> {
                 )
                 .with_note("NaN is not equal to itself, so floats implement `Eq` but not `Hash`")
                 .with_help("hash an integer form of the value in a hand-written `impl Hash`")),
+                (duration, []) if self.is_builtin_duration(duration) => reject(
+                    "has the type `Duration`, which has no hash".to_string(),
+                ),
                 ("list", [item]) => {
                     let element = format!("e{}", self.fresh());
                     let inner = self.hash_stmts(item, &element, target, what, span, depth + 1)?;
@@ -618,6 +658,15 @@ impl Generator<'_> {
                 };
                 let element = format!("o{}", self.fresh());
                 let inner = self.hash_stmts(item, &element, target, what, span, depth + 1)?;
+                if !names_param(item, target) {
+                    return Ok(format!(
+                        "match {place}:\n    case None:\n{}\n    case {} as {element}:\n{}\n{}\n",
+                        indent(&indent(&mix("false.hash()"))),
+                        render(item),
+                        indent(&indent(&mix("true.hash()"))),
+                        indent(&indent(inner.trim_end()))
+                    ));
+                }
                 Ok(format!(
                     "if {place} is None:\n{}\nelse:\n    view {element} = {place}\n    if not ({element} is None):\n{}\n{}\n",
                     indent(&mix("false.hash()")),
@@ -728,10 +777,7 @@ impl Generator<'_> {
             Err(Diagnostic::coded_at(
                 CODE,
                 span,
-                format!(
-                    "cannot derive `Ord` for `{}`: {what} {detail}",
-                    target.name
-                ),
+                format!("cannot derive `Ord` for `{}`: {what} {detail}", target.name),
             ))
         };
         if depth > 32 {
@@ -743,9 +789,8 @@ impl Generator<'_> {
                 render(ty)
             ));
         }
-        let builtin = format!(
-            "if {left} < {right}:\n    return -1\nif {right} < {left}:\n    return 1\n"
-        );
+        let builtin =
+            format!("if {left} < {right}:\n    return -1\nif {right} < {left}:\n    return 1\n");
         match &ty.kind {
             TypeRefKind::Named { name, args } => match (name.as_str(), args.as_slice()) {
                 (
@@ -820,6 +865,27 @@ impl Generator<'_> {
                 let id = self.fresh();
                 let (a, b) = (format!("a{id}"), format!("b{id}"));
                 let inner = self.ord_stmts(item, &a, &b, target, what, span, depth + 1)?;
+                if !names_param(item, target) {
+                    let item_ty = render(item);
+                    return Ok(format!(
+                        "match {left}:\n\
+                         \x20   case None:\n\
+                         \x20       match {right}:\n\
+                         \x20           case None:\n\
+                         \x20               pass\n\
+                         \x20           case _:\n\
+                         \x20               return -1\n\
+                         \x20   case {item_ty} as {a}:\n\
+                         \x20       match {right}:\n\
+                         \x20           case None:\n\
+                         \x20               return 1\n\
+                         \x20           case {item_ty} as {b}:\n\
+                         {}\n",
+                        indent(&indent(&indent(&indent(inner.trim_end()))))
+                    ));
+                }
+                // A type parameter is not a pattern type, so the members
+                // are told apart with `is None`.
                 Ok(format!(
                     "if {left} is None:\n\
                      \x20   if not ({right} is None):\n\
@@ -854,11 +920,14 @@ impl Generator<'_> {
     }
 }
 
+/// Whether `ty` is a type parameter of the derived type.
+fn names_param(ty: &TypeRef, target: &Target) -> bool {
+    matches!(&ty.kind, TypeRefKind::Named { name, args } if args.is_empty() && target.params.contains(name))
+}
+
 /// The one member of a `T | None` union other than `None`.
 fn optional_member(members: &[TypeRef]) -> Option<&TypeRef> {
-    let is_none = |member: &TypeRef| {
-        matches!(&member.kind, TypeRefKind::Named { name, args } if name == "None" && args.is_empty())
-    };
+    let is_none = |member: &TypeRef| matches!(&member.kind, TypeRefKind::Named { name, args } if name == "None" && args.is_empty());
     let rest = members
         .iter()
         .filter(|member| !is_none(member))
@@ -971,3 +1040,7 @@ pub(super) fn rename(bound: &TypeRef, from: &str, to: &str) -> String {
     }
     render(&walk(bound, from, to))
 }
+
+#[cfg(test)]
+#[path = "std_derive_tests.rs"]
+mod tests;

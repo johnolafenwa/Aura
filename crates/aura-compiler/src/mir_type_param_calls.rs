@@ -57,7 +57,10 @@ pub(super) fn forward_placeholder(
     ))
 }
 
-fn parse_forward_placeholder(name: &str) -> Option<(String, String, Vec<(String, Type)>)> {
+/// A decoded forwarded call: module, helper, and the helper's type arguments.
+type ForwardedCall = (String, String, Vec<(String, Type)>);
+
+fn parse_forward_placeholder(name: &str) -> Option<ForwardedCall> {
     let rest = name.strip_prefix(FORWARD_PREFIX)?;
     let mut parts = rest.splitn(3, '\u{1f}');
     let module_name = parts.next()?.to_string();
@@ -332,7 +335,9 @@ impl Specializer<'_> {
             serde_json::Value::String(text) => {
                 if let Some(id) = parse_placeholder(text) {
                     if let Some(resolved) = self.resolve(&id, substitutions) {
-                        *text = self.resolve_forward(&resolved, substitutions).unwrap_or(resolved);
+                        *text = self
+                            .resolve_forward(&resolved, substitutions)
+                            .unwrap_or(resolved);
                     }
                 } else if let Some(resolved) = self.resolve_forward(text, substitutions) {
                     *text = resolved;

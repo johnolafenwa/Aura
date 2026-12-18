@@ -9,8 +9,8 @@
 //! span-keyed checker tables. A checker error inside generated code is
 //! reported at the `impl` line instead.
 
-use super::{BTreeMap, BTreeSet, Diagnostic, ImportedBinding, Item, Module, ModuleContext, Result};
 use super::std_derive::{rename, render as render_type};
+use super::{BTreeMap, BTreeSet, Diagnostic, ImportedBinding, Item, Module, ModuleContext, Result};
 use crate::ast::{
     normalize_docstring, ClassDecl, EnumDecl, Expr, ImplDecl, Stmt, TypeRef, TypeRefKind,
 };
@@ -585,7 +585,10 @@ impl<'a> Generator<'a> {
             format!("{name}{}", self.suffix)
         };
         let index = self.helper(&Shape::Derived(ty.clone()))?;
-        let number = index.strip_suffix(&self.suffix).unwrap_or(&index).to_string();
+        let number = index
+            .strip_suffix(&self.suffix)
+            .unwrap_or(&index)
+            .to_string();
         let decl = self.decl.clone();
         self.impls.push(Chunk {
             text: format!(
@@ -1111,7 +1114,10 @@ impl<'a> Generator<'a> {
                         .map(|param| format!("{JSON}.schema[{param}]()"))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!("key = {JSON}.__def_name(\"{}\", [{schemas}])\n", base_name(name))
+                    format!(
+                        "key = {JSON}.__def_name(\"{}\", [{schemas}])\n",
+                        base_name(name)
+                    )
                 } else {
                     format!("key = \"{name}\"\n")
                 };

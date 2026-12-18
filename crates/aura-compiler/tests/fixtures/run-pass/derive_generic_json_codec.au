@@ -1,0 +1,88 @@
+import json
+
+
+class Point:
+    x: int64
+    y: int64
+
+
+impl json.Codec for Point
+
+
+class Page[T]:
+    """One page of results."""
+    items: list[T]
+    next: str | None = None
+
+
+impl[T] json.Codec for Page[T]
+
+
+enum Tree[T]:
+    Leaf
+    Node(value: T, kids: list[Tree[T]])
+
+
+impl[T] json.Codec for Tree[T]
+
+
+class Pair[A, B]:
+    first: A
+    second: B
+
+
+impl[A, B] json.Codec for Pair[A, B]
+
+
+class Report:
+    points: Page[Point]
+    names: Page[str]
+    tree: Tree[int64]
+
+
+impl json.Codec for Report
+
+
+def load[T: json.Codec](text: str) -> Page[T]:
+    match own json.decode_text[Page[T]](text):
+        case Result.Ok(page):
+            return page
+        case Result.Err(_):
+            return Page(items=[])
+
+
+def main():
+    p: Page[Point] = Page(items=[Point(x=1, y=2)])
+    text = json.dumps(p.encode())
+    print(text)
+    match json.decode_text[Page[Point]](text):
+        case Result.Ok(back):
+            print(back.items[0].x)
+        case Result.Err(error):
+            print(error.path)
+    t: Tree[int64] = Tree.Node(value=1, kids=[Tree.Leaf, Tree.Node(value=2, kids=[])])
+    print(json.dumps(t.encode()))
+    match json.decode_text[Tree[int64]](json.dumps(t.encode())):
+        case Result.Ok(back):
+            print(back == t)
+        case Result.Err(error):
+            print(error.path)
+    print(json.dumps(json.schema[Page[Point]]()))
+    print(json.dumps(json.schema[Tree[str]]()))
+    pr: Pair[str, int64] = Pair(first="a", second=3)
+    print(json.dumps(pr.encode()))
+    print(json.dumps(json.schema[Report]()))
+    match json.decode_text[Page[int64]]("{\"items\": [1, \"x\"]}"):
+        case Result.Ok(back):
+            print(back.items)
+        case Result.Err(error):
+            print(error.path)
+    loaded: Page[int64] = load("{\"items\": [1, 2]}")
+    print(loaded.items)
+    match Page[str].decode(
+        json.Value.Object({"items": json.Value.Array([json.Value.String("z")])})
+    ):
+        case Result.Ok(page):
+            print(page.items)
+        case Result.Err(error):
+            print(error.path)
