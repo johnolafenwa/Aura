@@ -22732,6 +22732,32 @@ fn direct_format_builder_appends_the_same_text_as_stringify_and_format() {
 }
 
 #[test]
+fn direct_format_push_dynamic_reads_its_spec_at_run_time() {
+    let builder = super::aura_direct_format_begin("[".as_ptr(), 1);
+    let value = float_value(12.345);
+    let spec = string_value(">8.2f");
+    let value_type = "float64";
+    super::aura_direct_format_push_dynamic(
+        builder,
+        value,
+        spec,
+        value_type.as_ptr(),
+        value_type.len(),
+    );
+    let word = string_value("ab");
+    let word_spec = string_value("<4");
+    super::aura_direct_format_push_dynamic(builder, word, word_spec, "str".as_ptr(), 3);
+    super::aura_direct_format_push_str(builder, "]".as_ptr(), 1);
+    assert_eq!(expect_string(builder), "[   12.35ab  ]");
+    unsafe {
+        release_value(value);
+        release_value(spec);
+        release_value(word);
+        release_value(word_spec);
+    }
+}
+
+#[test]
 fn direct_format_append_builds_in_the_only_box_and_copies_a_shared_one() {
     // The only reference is the builder itself, so the text grows in place.
     let text = string_value("ab");
