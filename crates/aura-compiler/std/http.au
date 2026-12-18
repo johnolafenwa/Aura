@@ -32,6 +32,7 @@ public class Response:
     # Header names in lower case and their values, in the order sent.
     fields: list[str]
     stream: http.Stream
+    invariant len(self.fields) % 2 == 0
 
     public def ok(self) -> bool:
         """Whether the status is from 200 to 299."""
@@ -42,6 +43,7 @@ public class Response:
         """The value of header `name`, compared without regard to case.
         A repeated field is joined with ", ". For Set-Cookie, returns
         the first field."""
+        ensures result is None or len(self.fields) >= 2
         values = self.header_values(name)
         if values.is_empty():
             return None
@@ -51,10 +53,14 @@ public class Response:
 
     public def header_values(self, name: str) -> list[str]:
         """Every value of header `name`, in the order sent."""
+        ensures len(result) <= len(self.fields) // 2
         wanted = name.to_lower()
         mut values = list[str]()
         mut index = 0
         while index < self.fields.len():
+            invariant 0 <= index and index % 2 == 0
+            invariant index <= len(self.fields)
+            invariant len(values) <= index // 2
             if self.fields[index] == wanted:
                 values.append(self.fields[index + 1].clone())
             index += 2
@@ -62,14 +68,19 @@ public class Response:
 
     public def get_all(self, name: str) -> list[str]:
         """Every value of header `name`, in the order sent."""
+        ensures len(result) <= len(self.fields) // 2
         return self.header_values(name)
 
     public def headers(self) -> dict[str, str]:
         """All headers, names in lower case. A repeated field is joined
         with ", ". For Set-Cookie, keeps the first field."""
+        ensures len(result) <= len(self.fields) // 2
         mut headers = dict[str, str]()
         mut index = 0
         while index < self.fields.len():
+            invariant 0 <= index and index % 2 == 0
+            invariant index <= len(self.fields)
+            invariant len(headers) <= index // 2
             name = self.fields[index].clone()
             mut value = self.fields[index + 1].clone()
             if name in headers:
@@ -84,28 +95,53 @@ public class Response:
     public def text(mut self) -> Result[str, io.Error]:
         """The rest of the body as text. Fails with `io.Error.InvalidData`
         when it is not UTF-8 or is larger than 64 MiB."""
+        ensures match result:
+            case Result.Ok(text):
+                len(text) <= 67108864
+            case Result.Err(_):
+                true
         return http.__aura_read_text(self.stream, 67108864)
 
     public def text_up_to(mut self, max_bytes: int64) -> Result[str, io.Error]:
         """The rest of the body as text, when it is at most `max_bytes`
         long."""
+        ensures (0 <= max_bytes and max_bytes <= 268435456) or result.is_err()
+        ensures match result:
+            case Result.Ok(text):
+                len(text) <= max_bytes
+            case Result.Err(_):
+                true
         return http.__aura_read_text(self.stream, max_bytes)
 
     public def bytes(mut self) -> Result[list[uint8], io.Error]:
         """The rest of the body. Fails with `io.Error.InvalidData` when it
         is larger than 64 MiB."""
+        ensures match result:
+            case Result.Ok(bytes):
+                len(bytes) <= 67108864
+            case Result.Err(_):
+                true
         return http.__aura_read_all(self.stream, 67108864)
 
     public def bytes_up_to(mut self, max_bytes: int64) -> Result[list[uint8], io.Error]:
         """The rest of the body, when it is at most `max_bytes` long."""
+        ensures (0 <= max_bytes and max_bytes <= 268435456) or result.is_err()
+        ensures match result:
+            case Result.Ok(bytes):
+                len(bytes) <= max_bytes
+            case Result.Err(_):
+                true
         return http.__aura_read_all(self.stream, max_bytes)
 
     public def read_chunk(mut self, max_bytes: int64) -> Result[list[uint8] | None, io.Error]:
         """The next bytes of the body, at most `max_bytes` of them, or
         `None` at its end. Returns what has arrived without waiting for
         `max_bytes`."""
+        ensures (1 <= max_bytes and max_bytes <= 268435456) or result.is_err()
         return http.__aura_read_chunk(self.stream, max_bytes)
 
+    # no-contract: a line is whatever text the server sent, and the stream's state is not modeled
+    @allow("missing-contract")
     public def read_line(mut self) -> Result[str | None, io.Error]:
         """The next line of the body without its line ending, or `None` at
         the end."""
@@ -115,11 +151,22 @@ public class Response:
         """The next lines of the body, at most `max_lines` of them. Waits
         for one line and returns it with the lines that have already
         arrived. An empty list is the end of the body."""
+        ensures (1 <= max_lines and max_lines <= 1048576) or result.is_err()
+        ensures match result:
+            case Result.Ok(lines):
+                len(lines) <= max_lines
+            case Result.Err(_):
+                true
         return http.__aura_read_lines(self.stream, max_lines)
 
     public def read_event(mut self) -> Result[Event | None, io.Error]:
         """The next server-sent event of a `text/event-stream` body, or
         `None` at the end."""
+        ensures match result:
+            case Result.Ok(event):
+                event is None or event.event != ""
+            case Result.Err(_):
+                true
         (found, event, data, id, retry_ms) = try http.__aura_read_event(self.stream)
         if not found:
             return Result.Ok(None)
@@ -127,6 +174,8 @@ public class Response:
             return Result.Ok(Event(event=event, data=data, id=id, retry=None))
         return Result.Ok(Event(event=event, data=data, id=id, retry=Duration.ms(retry_ms)))
 
+    # no-contract: closing changes only the host connection, which the verifier does not model
+    @allow("missing-contract")
     public def close(mut self) -> None:
         """Releases the connection. A body read to its end has already
         returned its connection for reuse; closing earlier closes the
@@ -169,7 +218,19 @@ public class Client:
     # None uses a known byte length when available. False requires it.
     public chunked: bool | None = None
 
+    @trusted("the host send names `iter.Generator` in its signature, which a host contract cannot import; the runtime fails a request to an empty URL, parses a three-digit status, sends headers as name and value pairs, and reports the parsed final URL")
     def send(self, method: str, url: str, headers: dict[str, str], text: str, body: list[uint8] | fs.File | Generator[list[uint8]]) -> Result[Response, io.Error]:
+        ensures match result:
+            case Result.Ok(response):
+                (
+                    url != ""
+                    and 0 <= response.status
+                    and response.status <= 999
+                    and response.url != ""
+                    and len(response.fields) % 2 == 0
+                )
+            case Result.Err(_):
+                true
         mut flags = 0
         if self.decompress:
             flags += 1
@@ -201,46 +262,106 @@ public class Client:
 
     public def request(self, method: str, url: str, body: str, headers: dict[str, str]) -> Result[Response, io.Error]:
         """Sends a request with a text body."""
+        ensures url != "" or result.is_err()
+        ensures match result:
+            case Result.Ok(response):
+                0 <= response.status and response.status <= 999 and response.url != ""
+            case Result.Err(_):
+                true
         return self.send(method, url, headers, body, list[uint8]())
 
     public def request_bytes(self, method: str, url: str, body: list[uint8], headers: dict[str, str]) -> Result[Response, io.Error]:
         """Sends a request with a byte body."""
+        ensures url != "" or result.is_err()
+        ensures match result:
+            case Result.Ok(response):
+                0 <= response.status and response.status <= 999 and response.url != ""
+            case Result.Err(_):
+                true
         return self.send(method, url, headers, "", body)
 
     public def request_file(self, method: str, url: str, file: own fs.File, headers: dict[str, str]) -> Result[Response, io.Error]:
         """Consumes an open file and streams its remaining bytes."""
+        ensures url != "" or result.is_err()
+        ensures match result:
+            case Result.Ok(response):
+                0 <= response.status and response.status <= 999 and response.url != ""
+            case Result.Err(_):
+                true
         return self.send(method, url, headers, "", file)
 
     public def request_stream(self, method: str, url: str, chunks: own Generator[list[uint8]], headers: dict[str, str]) -> Result[Response, io.Error]:
         """Consumes a generator and sends its byte lists in order."""
+        ensures url != "" or result.is_err()
+        ensures match result:
+            case Result.Ok(response):
+                0 <= response.status and response.status <= 999 and response.url != ""
+            case Result.Err(_):
+                true
         return self.send(method, url, headers, "", chunks)
 
     public def get(self, url: str) -> Result[Response, io.Error]:
         """Sends a GET request."""
+        ensures url != "" or result.is_err()
+        ensures match result:
+            case Result.Ok(response):
+                0 <= response.status and response.status <= 999 and response.url != ""
+            case Result.Err(_):
+                true
         return self.send("GET", url, dict[str, str](), "", list[uint8]())
 
     public def post(self, url: str, body: str, headers: dict[str, str]) -> Result[Response, io.Error]:
         """Sends a POST request with a text body."""
+        ensures url != "" or result.is_err()
+        ensures match result:
+            case Result.Ok(response):
+                0 <= response.status and response.status <= 999 and response.url != ""
+            case Result.Err(_):
+                true
         return self.send("POST", url, headers, body, list[uint8]())
 
 
 public def request(method: str, url: str, body: str, headers: dict[str, str]) -> Result[Response, io.Error]:
     """Sends a request with a text body and the default settings."""
+    ensures url != "" or result.is_err()
+    ensures match result:
+        case Result.Ok(response):
+            0 <= response.status and response.status <= 999 and response.url != ""
+        case Result.Err(_):
+            true
     return Client().request(method, url, body, headers)
 
 
 public def request_bytes(method: str, url: str, body: list[uint8], headers: dict[str, str]) -> Result[Response, io.Error]:
     """Sends a request with a byte body and the default settings."""
+    ensures url != "" or result.is_err()
+    ensures match result:
+        case Result.Ok(response):
+            0 <= response.status and response.status <= 999 and response.url != ""
+        case Result.Err(_):
+            true
     return Client().request_bytes(method, url, body, headers)
 
 
 public def get(url: str) -> Result[Response, io.Error]:
     """Sends a GET request with the default settings."""
+    ensures url != "" or result.is_err()
+    ensures match result:
+        case Result.Ok(response):
+            0 <= response.status and response.status <= 999 and response.url != ""
+        case Result.Err(_):
+            true
     return Client().get(url)
 
 
 public def post(url: str, body: str, headers: dict[str, str]) -> Result[Response, io.Error]:
     """Sends a POST request with a text body and the default settings."""
+    ensures url != "" or result.is_err()
+    ensures match result:
+        case Result.Ok(response):
+            0 <= response.status and response.status <= 999 and response.url != ""
+        case Result.Err(_):
+            true
     return Client().post(url, body, headers)
 
 
@@ -250,6 +371,8 @@ public def idle_connections() -> int64:
     return http.__aura_idle_connections()
 
 
+# no-contract: closing the pool changes only host state; idle_connections is not a spec function
+@allow("missing-contract")
 public def close_idle_connections() -> None:
     """Closes every kept connection."""
     http.__aura_close_idle()

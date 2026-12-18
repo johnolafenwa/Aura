@@ -7,7 +7,9 @@ from prelude import Ord
 # A transfer leaves half the elements at each end, even for alternating pops.
 def refill[T](source: mut list[T], destination: mut list[T]):
     mut keep: list[T] = []
-    for _ in range(source.len() // 2):
+    total = source.len()
+    for i in range(total // 2):
+        invariant len(source) == total - i
         keep.append(source.pop())
     while source.len() > 0:
         destination.append(source.pop())
@@ -26,15 +28,27 @@ public class Deque[T]:
         self.right = []
         self.store = []
 
+    spec def may_hold(self) -> bool:
+        """False only when the queue is certainly empty: no host store and
+        no values in either half."""
+        return len(self.store) > 0 or len(self.left) > 0 or len(self.right) > 0
+
+    spec def on_host(self) -> bool:
+        """Whether a host store holds the values."""
+        return len(self.store) > 0
+
+    @trusted("the two halves are lists held in memory, so their lengths sum far below the int64 limit; a host store reports its own count")
     public def len(self) -> int64:
         """The number of values in the queue."""
         ensures result >= 0
+        ensures self.may_hold() or result == 0
         if self.store.len() > 0:
             return collections.__aura_len(self.store[0])
         return self.left.len() + self.right.len()
 
     public def push_front(mut self, value: own T):
         """Moves a value to the front of the queue."""
+        ensures self.may_hold()
         if self.store.len() > 0 or (self.len() == 0 and collections.__aura_supported(value)):
             if self.store.len() == 0:
                 self.store.append(collections.__aura_new(0))
@@ -45,6 +59,7 @@ public class Deque[T]:
 
     public def push_back(mut self, value: own T):
         """Moves a value to the back of the queue."""
+        ensures self.may_hold()
         if self.store.len() > 0 or (self.len() == 0 and collections.__aura_supported(value)):
             if self.store.len() == 0:
                 self.store.append(collections.__aura_new(0))
@@ -53,8 +68,10 @@ public class Deque[T]:
             return
         self.right.append(value)
 
+    @trusted("an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the back values to the front first, so the pop finds a value")
     public def pop_front(mut self) -> T:
         """Removes the front value. An empty queue traps."""
+        ensures old(self.may_hold()) and self.on_host() == old(self.on_host())
         if self.store.len() > 0:
             state, value = collections.__aura_deque_pop[T](self.store.pop(), true)
             self.store.append(state)
@@ -63,8 +80,10 @@ public class Deque[T]:
             refill(self.right, self.left)
         return self.left.pop()
 
+    @trusted("an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the front values to the back first, so the pop finds a value")
     public def pop_back(mut self) -> T:
         """Removes the back value. An empty queue traps."""
+        ensures old(self.may_hold()) and self.on_host() == old(self.on_host())
         if self.store.len() > 0:
             state, value = collections.__aura_deque_pop[T](self.store.pop(), false)
             self.store.append(state)
@@ -73,8 +92,12 @@ public class Deque[T]:
             refill(self.left, self.right)
         return self.right.pop()
 
+    @trusted("the verifier does not model the `Lookup` values built here or returned by `list.get` and the host store; a value is found only at a valid position of a non-empty queue")
     public def get(self, index: int64) -> Lookup[T]:
         """Clones the indexed element, or returns Missing for an invalid index."""
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         if self.store.len() > 0:
             return collections.__aura_deque_get[T](self.store[0], index)
         mut position = index
@@ -86,6 +109,9 @@ public class Deque[T]:
             return self.left.get(self.left.len() - position - 1)
         return self.right.get(position - self.left.len())
 
+    # no-contract: it returns a clone of an element of the generic type `T`, and its only condition, a valid index, reads the length of a host store, which contracts cannot see
+    @allow("missing-contract")
+    @trusted("an invalid index traps by design with AU4003 through `list.pop` on an empty list; a valid one returns the element `get` found")
     public def at(self, index: int64) -> T:
         """Clones the indexed element. An invalid position traps with AU4003."""
         match own self.get(index):
@@ -97,12 +123,19 @@ public class Deque[T]:
                 return empty.pop()
 
     public def front(self) -> Lookup[T]:
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         return self.get(0)
 
     public def back(self) -> Lookup[T]:
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         return self.get(-1)
 
     public def clear(mut self):
+        ensures not self.may_hold()
         self.store.clear()
         self.left.clear()
         self.right.clear()
@@ -126,14 +159,22 @@ public class Heap[T: Ord[T]]:
         self.descending = false
         self.store = []
 
+    spec def may_hold(self) -> bool:
+        """False only when the queue is certainly empty: no host store and
+        no items."""
+        return len(self.store) > 0 or len(self.items) > 0
+
     public def max() -> Heap[T]:
         """Creates an empty priority queue that pops its greatest value first."""
+        ensures result.descending
         mut heap = Heap[T]()
         heap.descending = true
         return heap
 
+    @trusted("whether the runtime has a store for the item type is not modeled; both representations start ascending, and the sift starts at an index at least zero")
     public def from_list(items: own list[T]) -> Heap[T]:
         """Moves a list into a min-heap in linear time."""
+        ensures not result.descending
         mut heap = Heap[T]()
         if items.len() > 0:
             view head = items[0]
@@ -150,21 +191,27 @@ public class Heap[T: Ord[T]]:
     public def len(self) -> int64:
         """The number of values in the queue."""
         ensures result >= 0
+        ensures self.may_hold() or result == 0
         if self.store.len() > 0:
             return collections.__aura_len(self.store[0])
         return self.items.len()
 
     def precedes(self, left: int64, right: int64) -> bool:
+        requires 0 <= left and left < len(self.items)
+        requires 0 <= right and right < len(self.items)
         view a = self.items[left]
         view b = self.items[right]
         if self.descending:
             return a > b
         return a < b
 
+    # Only the list representation sifts, so the count is the list's length.
     def sift_down(mut self, start: int64):
+        requires 0 <= start
         mut position = start
-        count = self.len()
+        count = self.items.len()
         while position < count // 2:
+            invariant 0 <= position and count == len(self.items)
             mut child = position * 2 + 1
             if child + 1 < count and self.precedes(child + 1, child):
                 child += 1
@@ -174,6 +221,7 @@ public class Heap[T: Ord[T]]:
             position = child
 
     public def push(mut self, value: own T):
+        ensures self.may_hold()
         if self.store.len() > 0 or (self.items.len() == 0 and collections.__aura_supported(value)):
             if self.store.len() == 0:
                 mut kind = 1
@@ -184,22 +232,29 @@ public class Heap[T: Ord[T]]:
             self.store.append(state)
             return
         self.items.append(value)
-        mut position = self.len() - 1
+        mut position = self.items.len() - 1
         while position > 0:
+            invariant 0 <= position and position < len(self.items) and len(self.items) > 0
             parent = (position - 1) // 2
             if not self.precedes(position, parent):
                 return
             self.items.swap(parent, position)
             position = parent
 
+    @trusted("the verifier does not model the `Lookup` that `list.get` and the host store return; a value is found only in a non-empty heap")
     public def peek(self) -> Lookup[T]:
         """Clones the next value or returns Missing for an empty heap."""
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         if self.store.len() > 0:
             return collections.__aura_heap_peek[T](self.store[0])
         return self.items.get(0)
 
+    @trusted("an empty heap traps by design at `swap(0, -1)`; a non-empty one swaps its first and last items, pops the last, and sifts from index 0")
     public def pop(mut self) -> T:
         """Removes the next value. An empty heap traps."""
+        ensures old(self.may_hold()) and self.descending == old(self.descending)
         if self.store.len() > 0:
             state, value = collections.__aura_heap_take[T](self.store.pop())
             self.store.append(state)
@@ -209,6 +264,8 @@ public class Heap[T: Ord[T]]:
         self.sift_down(0)
         return result
 
+    # no-contract: the result holds every queued value, but its length is the length of a host store, which contracts cannot see, and an `ensures` cannot read the consumed `self`
+    @allow("missing-contract")
     public def into_sorted(own self) -> list[T]:
         """Consumes the queue and returns the values in pop order."""
         mut heap = self
@@ -232,9 +289,12 @@ class Node[K: Ord[K], V]:
         self.children = []
 
     def lower_bound(self, key: K) -> int64:
+        ensures 0 <= result and result <= len(self.keys)
         mut low = 0
         mut high = self.keys.len()
         while low < high:
+            invariant 0 <= low and low <= high and high <= len(self.keys)
+            decreases high - low
             middle = low + (high - low) // 2
             view stored = self.keys[middle]
             if stored < key:
@@ -244,12 +304,16 @@ class Node[K: Ord[K], V]:
         return low
 
     def matches_at(self, position: int64, key: K) -> bool:
+        requires 0 <= position and position <= len(self.keys)
+        ensures not result or position < len(self.keys)
         if position == self.keys.len():
             return false
         view stored = self.keys[position]
         return not (key < stored)
 
+    @trusted("an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range")
     def contains(self, key: K) -> bool:
+        ensures not result or len(self.keys) > 0 or len(self.children) > 0
         position = self.lower_bound(key)
         if self.matches_at(position, key):
             return true
@@ -258,7 +322,11 @@ class Node[K: Ord[K], V]:
         view child = self.children[position]
         return child.contains(key)
 
+    @trusted("an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range")
     def get(self, key: K) -> Lookup[V]:
+        ensures match result:
+            case Found(_): len(self.keys) > 0 or len(self.children) > 0
+            case _: true
         position = self.lower_bound(key)
         if self.matches_at(position, key):
             return self.values.get(position)
@@ -267,7 +335,11 @@ class Node[K: Ord[K], V]:
         view child = self.children[position]
         return child.get(key)
 
+    @trusted("the verifier does not model the `Lookup` that `list.get` returns; an entry is found only at a valid index of `keys`, so `keys` is not empty")
     def entry(self, index: int64) -> Lookup[(K, V)]:
+        ensures match result:
+            case Found(_): len(self.keys) > 0
+            case _: true
         match own self.keys.get(index):
             case Found(key):
                 match own self.values.get(index):
@@ -280,6 +352,9 @@ class Node[K: Ord[K], V]:
         return Lookup.Missing
 
     def edge(self, last: bool) -> Lookup[(K, V)]:
+        ensures match result:
+            case Found(_): len(self.keys) > 0 or len(self.children) > 0
+            case _: true
         mut index = 0
         if last:
             index = -1
@@ -288,7 +363,11 @@ class Node[K: Ord[K], V]:
         view child = self.children[index]
         return child.edge(last)
 
+    @trusted("an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range")
     def bound(self, key: K, upper: bool, exact: bool = false) -> Lookup[(K, V)]:
+        ensures match result:
+            case Found(_): len(self.keys) > 0 or len(self.children) > 0
+            case _: true
         position = self.lower_bound(key)
         if self.matches_at(position, key):
             return self.entry(position)
@@ -307,7 +386,9 @@ class Node[K: Ord[K], V]:
             return self.entry(position - 1)
         return Lookup.Missing
 
+    @trusted("`values` runs parallel to `keys`, so it has a value to pop for each key moved")
     def grow_root(mut self):
+        ensures len(self.keys) > 0 and len(self.children) > 0
         mut child = Node[K, V]()
         while self.keys.len() > 0:
             child.keys.append(self.keys.pop(0))
@@ -317,7 +398,9 @@ class Node[K: Ord[K], V]:
         self.children.append(child)
         self.split(0)
 
+    @trusted("callers split only a full child (eleven keys and values, and none or twelve children), so the pops at 6 and the median pop are in range")
     def split(mut self, index: int64):
+        ensures len(self.keys) > 0 and len(self.children) > 1
         mut left = self.children.pop(index)
         mut right = Node[K, V]()
         # Move the upper five entries without cloning keys or values.
@@ -331,7 +414,9 @@ class Node[K: Ord[K], V]:
         self.children.insert(index, left)
         self.children.insert(index + 1, right)
 
+    @trusted("an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range; `values` runs parallel to `keys`")
     def insert(mut self, key: own K, value: own V) -> bool:
+        ensures len(self.keys) > 0 or len(self.children) > 0
         mut position = self.lower_bound(key)
         if self.matches_at(position, key):
             self.values[position] = value
@@ -350,7 +435,9 @@ class Node[K: Ord[K], V]:
         return child.insert(key, value)
 
     # Bring a child that lost one key back to at least five entries.
+    @trusted("`index` names a child of an internal node, whose siblings hold at least five keys, so each index, pop and set is in range")
     def rebalance(mut self, index: int64):
+        ensures len(self.children) > 0
         if self.children[index].keys.len() >= 5:
             return
         mut child = self.children.pop(index)
@@ -391,14 +478,18 @@ class Node[K: Ord[K], V]:
         self.children.insert(at, child)
 
     def extract_from(mut self, position: int64) -> (K, V):
+        requires 0 <= position and position < len(self.children)
         view mut child = self.children[position]
         return child.extract_last()
 
     def remove_from(mut self, position: int64, key: K) -> Lookup[V]:
+        requires 0 <= position and position < len(self.children)
         view mut child = self.children[position]
         return child.remove(key)
 
+    @trusted("it runs only on a node of a valid tree, which holds at least five keys, with `values` parallel to `keys`, so the pops find an entry")
     def extract_last(mut self) -> (K, V):
+        ensures len(self.values) == len(self.keys)
         if self.children.len() == 0:
             return (self.keys.pop(), self.values.pop())
         position = self.children.len() - 1
@@ -406,7 +497,9 @@ class Node[K: Ord[K], V]:
         self.rebalance(position)
         return pair
 
+    @trusted("an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range; `values` runs parallel to `keys`")
     def remove(mut self, key: K) -> Lookup[V]:
+        ensures len(self.values) == len(self.keys)
         position = self.lower_bound(key)
         if self.matches_at(position, key):
             if self.children.len() == 0:
@@ -426,12 +519,13 @@ class Node[K: Ord[K], V]:
             case _:
                 return Lookup.Missing
 
-    def collect_range(self, low: K, high: K, result: mut list[(K, V)]):
+    @trusted("an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range")
+    def collect_range(self, low: K, high: K, found: mut list[(K, V)]):
         mut position = self.lower_bound(low)
         while true:
             if self.children.len() > 0:
                 view child = self.children[position]
-                child.collect_range(low, high, result)
+                child.collect_range(low, high, found)
             if position == self.keys.len():
                 return
             view key = self.keys[position]
@@ -439,11 +533,12 @@ class Node[K: Ord[K], V]:
                 return
             match own self.entry(position):
                 case Found(pair):
-                    result.append(pair)
+                    found.append(pair)
                 case _:
                     pass
             position += 1
 
+    @trusted("`values` runs parallel to `keys`, so each key popped has a value to pop")
     def drain(own self, result: mut list[(K, V)]):
         mut node = self
         node.keys.reverse()
@@ -468,16 +563,24 @@ public class SortedMap[K: Ord[K], V]:
         self.count = 0
         self.store = []
 
+    spec def may_hold(self) -> bool:
+        """False only when the map is certainly empty: no host store and an
+        empty root."""
+        return len(self.store) > 0 or len(self.root.keys) > 0 or len(self.root.children) > 0
+
     @trusted("`count` goes up by one for each new key and down by one for each removed key")
     public def len(self) -> int64:
         """The number of entries in the map."""
         ensures result >= 0
+        ensures self.may_hold() or result == 0
         if self.store.len() > 0:
             return collections.__aura_len(self.store[0])
         return self.count
 
+    @trusted("`count` counts the entries held in memory, so it stays far below the int64 limit")
     public def set(mut self, key: own K, value: own V):
         """Inserts a key or replaces its value when the ordering is equal."""
+        ensures self.may_hold()
         if self.store.len() > 0 or (self.count == 0 and collections.__aura_supported(key)):
             if self.store.len() == 0:
                 self.store.append(collections.__aura_new(3))
@@ -490,16 +593,24 @@ public class SortedMap[K: Ord[K], V]:
             self.count += 1
 
     public def get(self, key: K) -> Lookup[V]:
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         if self.store.len() > 0:
             return collections.__aura_map_get[K, V](self.store[0], key)
         return self.root.get(key)
 
     public def contains(self, key: K) -> bool:
+        ensures not result or self.may_hold()
         if self.store.len() > 0:
             return collections.__aura_map_has[K](self.store[0], key)
         return self.root.contains(key)
 
+    @trusted("`count` counts the entries held in memory and drops only when an entry is removed, so it stays at least one before the decrement")
     public def remove(mut self, key: K) -> Lookup[V]:
+        ensures match result:
+            case Found(_): old(self.may_hold())
+            case _: true
         if self.store.len() > 0:
             state, removed = collections.__aura_map_take[K, V](self.store.pop(), key)
             self.store.append(state)
@@ -514,22 +625,34 @@ public class SortedMap[K: Ord[K], V]:
                 return Lookup.Missing
 
     public def first(self) -> Lookup[(K, V)]:
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         if self.store.len() > 0:
             return collections.__aura_map_edge[K, V](self.store[0], false)
         return self.root.edge(false)
 
     public def last(self) -> Lookup[(K, V)]:
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         if self.store.len() > 0:
             return collections.__aura_map_edge[K, V](self.store[0], true)
         return self.root.edge(true)
 
     public def floor(self, key: K) -> Lookup[(K, V)]:
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         """Gets the greatest entry whose key is at most key."""
         if self.store.len() > 0:
             return collections.__aura_map_bound[K, V](self.store[0], key, 0)
         return self.root.bound(key, false)
 
     public def ceiling(self, key: K) -> Lookup[(K, V)]:
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         """Gets the least entry whose key is at least key."""
         if self.store.len() > 0:
             return collections.__aura_map_bound[K, V](self.store[0], key, 1)
@@ -537,14 +660,19 @@ public class SortedMap[K: Ord[K], V]:
 
     public def range(self, low: K, high: K) -> list[(K, V)]:
         """Clones the entries from low inclusive to high exclusive."""
+        ensures self.may_hold() or len(result) == 0
         if self.store.len() > 0:
             return collections.__aura_map_range[K, V](self.store[0], low, high)
         mut result: list[(K, V)] = []
-        if low < high:
+        # An empty root adds nothing, so skipping it changes no result.
+        if low < high and self.may_hold():
             self.root.collect_range(low, high, result)
         return result
 
     def entry_for(self, key: K) -> Lookup[(K, V)]:
+        ensures match result:
+            case Found(_): self.may_hold()
+            case _: true
         if self.store.len() > 0:
             return collections.__aura_map_bound[K, V](self.store[0], key, 2)
         return self.root.bound(key, false, true)
@@ -554,7 +682,8 @@ public class SortedMap[K: Ord[K], V]:
             mut slots = self.store
             return collections.__aura_map_drain[K, V](slots.pop())
         mut result: list[(K, V)] = []
-        result.reserve(self.count)
+        if self.count > 0:
+            result.reserve(self.count)
         self.root.drain(result)
         return result
 
@@ -566,7 +695,15 @@ impl[K: Ord[K], V] IntoIterator[(K, V)] for SortedMap[K, V]:
         return self.drain_entries().into_iter()
 
 
-def only_key[T](pair: own Lookup[(T, None)]) -> Lookup[T]:
+# `held` carries a fact about where `pair` came from to the result.
+@trusted("the verifier does not model a `Lookup` built from a `match` on another; the result is Found only when `pair` is")
+def only_key[T](pair: own Lookup[(T, None)], held: bool) -> Lookup[T]:
+    requires match pair:
+        case Found(_): held
+        case _: true
+    ensures match result:
+        case Found(_): held
+        case _: true
     match own pair:
         case Found(entry):
             key, _ = entry
@@ -588,16 +725,22 @@ public class SortedSet[T: Ord[T]]:
         return self.map.len()
 
     public def add(mut self, key: own T):
+        ensures self.map.may_hold()
         self.map.set(key, None)
 
     public def get(self, key: T) -> Lookup[T]:
         """Clones the stored member whose ordering equals key."""
-        return only_key(self.map.entry_for(key))
+        ensures match result:
+            case Found(_): self.map.may_hold()
+            case _: true
+        return only_key(self.map.entry_for(key), self.map.may_hold())
 
     public def contains(self, key: T) -> bool:
+        ensures not result or self.map.may_hold()
         return self.map.contains(key)
 
     public def remove(mut self, key: T) -> bool:
+        ensures not result or old(self.map.may_hold())
         match own self.map.remove(key):
             case Found(_):
                 return true
@@ -605,20 +748,34 @@ public class SortedSet[T: Ord[T]]:
                 return false
 
     public def first(self) -> Lookup[T]:
-        return only_key(self.map.first())
+        ensures match result:
+            case Found(_): self.map.may_hold()
+            case _: true
+        return only_key(self.map.first(), self.map.may_hold())
 
     public def last(self) -> Lookup[T]:
-        return only_key(self.map.last())
+        ensures match result:
+            case Found(_): self.map.may_hold()
+            case _: true
+        return only_key(self.map.last(), self.map.may_hold())
 
     public def floor(self, key: T) -> Lookup[T]:
-        return only_key(self.map.floor(key))
+        ensures match result:
+            case Found(_): self.map.may_hold()
+            case _: true
+        return only_key(self.map.floor(key), self.map.may_hold())
 
     public def ceiling(self, key: T) -> Lookup[T]:
-        return only_key(self.map.ceiling(key))
+        ensures match result:
+            case Found(_): self.map.may_hold()
+            case _: true
+        return only_key(self.map.ceiling(key), self.map.may_hold())
 
     public def range(self, low: T, high: T) -> list[T]:
+        ensures self.map.may_hold() or len(result) == 0
         mut keys: list[T] = []
         for key, _ in own self.map.range(low, high):
+            invariant self.map.may_hold() or len(keys) == 0
             keys.append(key)
         return keys
 

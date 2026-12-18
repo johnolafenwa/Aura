@@ -36,10 +36,14 @@ public copy class Device:
 
     public def cpu() -> Device:
         """The CPU device. Every machine has it."""
+        ensures result.kind == 0
         return Device(kind=0)
 
     public def metal() -> Device | None:
         """The Metal GPU of this Mac, or `None` when there is none."""
+        ensures match result:
+            case Device as device: device.kind == 1
+            case None: true
         if tensor.__aura_device_available(1):
             return Device(kind=1)
         return None
@@ -47,12 +51,16 @@ public copy class Device:
     public def cuda() -> Device | None:
         """The NVIDIA GPU of this machine, or `None` when there is none
         with a driver and the CUDA libraries."""
+        ensures match result:
+            case Device as device: device.kind == 2
+            case None: true
         if tensor.__aura_device_available(2):
             return Device(kind=2)
         return None
 
     public def default() -> Device:
         """The GPU when this machine has one Aura can use, else the CPU."""
+        ensures 0 <= result.kind and result.kind <= 2
         if tensor.__aura_device_available(1):
             return Device(kind=1)
         if tensor.__aura_device_available(2):
@@ -61,6 +69,9 @@ public copy class Device:
 
     public def name(self) -> str:
         """`"cpu"`, `"metal"`, or `"cuda"`."""
+        ensures (result == "metal") == (self.kind == 1)
+        ensures (result == "cuda") == (self.kind == 2)
+        ensures (result == "cpu") == (self.kind != 1 and self.kind != 2)
         if self.kind == 1:
             return "metal"
         if self.kind == 2:
@@ -68,6 +79,7 @@ public copy class Device:
         return "cpu"
 
     public def is_gpu(self) -> bool:
+        ensures result == (self.kind != 0)
         return self.kind != 0
 
 
@@ -83,14 +95,21 @@ public class Tensor[T]:
     operation gives a new one. Shapes follow the `Array` rules."""
     node: tensor.Node
 
+    @trusted("the host gives a tensor's shape; every tensor has at least one axis (the runtime rejects rank 0) and no negative dimension")
     public def shape(self) -> list[int64]:
+        ensures len(result) >= 1
+        ensures forall(d in result, d >= 0)
         return tensor.__aura_shape(self.node)
 
+    @trusted("the host gives a tensor's element count, the product of its dimensions, which are never negative")
     public def len(self) -> int64:
         """The number of elements."""
+        ensures result >= 0
         return tensor.__aura_len(self.node)
 
+    @trusted("the host gives the kind of the device a tensor lives on: 0 (CPU), 1 (Metal) or 2 (CUDA)")
     public def device(self) -> Device:
+        ensures 0 <= result.kind and result.kind <= 2
         return Device(kind=tensor.__aura_device(self.node))
 
     public def to(self, device: Device) -> Tensor[T]:
@@ -102,6 +121,8 @@ public class Tensor[T]:
         """Another handle to the same memory. Nothing is copied."""
         return Tensor[T](node=tensor.__aura_share(self.node))
 
+    # no-contract: it only runs the device work the tensor waits on; it returns nothing and changes no value a clause can read
+    @allow("missing-contract")
     public def eval(self) -> None:
         """Runs any work this tensor is still waiting on. A device failure
         is reported here."""
@@ -225,6 +246,8 @@ public class Tensor[T]:
         a tensor made with `requires_grad()`, in the shape of `of`."""
         return Tensor[T](node=tensor.__aura_pair_op(self.node, of.node, 3, list[int64]()))
 
+    # no-contract: it adds to gradients held in device memory, which no clause can read; it returns nothing
+    @allow("missing-contract")
     public def backward(self) -> None:
         """Adds the gradient of the sum of this tensor to the `grad` of
         every `Parameter` it was computed from. The work waits, and runs
@@ -338,6 +361,8 @@ public class Parameter[T]:
         return Parameter[T](Tensor[T](node=tensor.__aura_share(self.slot)))
 
 
+# no-contract: it only runs pending device work; it returns nothing and changes no value a clause can read
+@allow("missing-contract")
 public def evaluate[T](tensors: list[Tensor[T]]) -> None:
     """Runs the work the tensors wait on, as one piece of work, so an
     expression several of them share is computed once."""
@@ -345,20 +370,29 @@ public def evaluate[T](tensors: list[Tensor[T]]) -> None:
         return
     mut at = 0
     while at + 1 < tensors.len():
+        invariant 0 <= at and at < len(tensors)
         tensor.__aura_node_op(tensors[at].node, 8, list[int64]())
         at += 1
     tensor.__aura_node_op(tensors[at].node, 9, list[int64]())
 
 
+@trusted("the host reads the file; each error it gives is a formatted message naming the file or tensor, never empty")
 public def weight_names(path: str) -> Result[list[str], str]:
     """The names of the tensors in the safetensors file at `path`, in the
     file's order."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     return tensor.__aura_weights_names(path)
 
 
+@trusted("the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty")
 public def load_float32(path: str, name: str, device: Device) -> Result[Tensor[float32], str]:
     """The float tensor `name` of the safetensors file at `path`. A
     tensor stored as `float16`, `bfloat16` or `float64` is converted."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     match own tensor.__aura_weights_load(path, name, 2, device.kind):
         case Ok(node):
             return Ok(Tensor[float32](node=node))
@@ -366,9 +400,13 @@ public def load_float32(path: str, name: str, device: Device) -> Result[Tensor[f
             return Err(message)
 
 
+@trusted("the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty")
 public def load_float16(path: str, name: str, device: Device) -> Result[Tensor[float16], str]:
     """The float tensor `name` of the safetensors file at `path` as
     half-precision floats. A tensor stored at another width is rounded."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     match own tensor.__aura_weights_load(path, name, 5, device.kind):
         case Ok(node):
             return Ok(Tensor[float16](node=node))
@@ -376,8 +414,12 @@ public def load_float16(path: str, name: str, device: Device) -> Result[Tensor[f
             return Err(message)
 
 
+@trusted("the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty")
 public def load_int64(path: str, name: str, device: Device) -> Result[Tensor[int64], str]:
     """The integer tensor `name` of the safetensors file at `path`."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     match own tensor.__aura_weights_load(path, name, 1, device.kind):
         case Ok(node):
             return Ok(Tensor[int64](node=node))
@@ -388,10 +430,12 @@ public def load_int64(path: str, name: str, device: Device) -> Result[Tensor[int
 public def save[T](path: str, names: list[str], tensors: list[Tensor[T]]) -> Result[int64, str]:
     """Writes `tensors` under `names` as a safetensors file at `path`, and
     gives the file's length in bytes."""
+    ensures len(names) == len(tensors) or result.is_err()
     if names.len() != tensors.len():
         return Err("`tensor.save` expects one name for each tensor")
     mut at = 0
     while at < names.len():
+        invariant 0 <= at
         tensor.__aura_weights_put(path, names[at], tensors[at].node)
         at += 1
     return tensor.__aura_weights_write(path)
@@ -405,23 +449,41 @@ public class Collector:
     trained: list[bool]
     modes: list[Parameter[float32]]
     prefix: str
+    invariant len(self.params) == len(self.names)
+    invariant len(self.trained) == len(self.names)
+
+    spec def count(self) -> int64:
+        return len(self.names)
+
+    spec def mode_count(self) -> int64:
+        return len(self.modes)
 
     public def parameter(mut self, name: str, param: Parameter[float32]) -> None:
         """Gathers `param`, a field called `name`."""
+        ensures self.count() == old(self.count()) + 1
         self.hold(name, param, true)
 
     public def buffer(mut self, name: str, param: Parameter[float32]) -> None:
         """Gathers `param`, a field called `name` that the model keeps
         and saves but no optimizer changes, such as the running mean of
         a batch norm."""
+        ensures self.count() == old(self.count()) + 1
         self.hold(name, param, false)
 
     public def mode(mut self, flag: Parameter[float32]) -> None:
         """Gathers the flag of a layer that works differently while
         training: `train()` sets it to one and `eval()` to zero."""
+        ensures self.mode_count() == old(self.mode_count()) + 1
         self.modes.append(flag.share())
 
+    # The lint takes the second `ensures` to repeat the `requires`, but
+    # the body appends to all three lists: the clause says the lengths
+    # still agree afterwards, which the class invariant needs.
+    @allow("vacuous-ensures")
     def hold(mut self, name: str, param: Parameter[float32], trained: bool) -> None:
+        requires len(self.params) == len(self.names) and len(self.trained) == len(self.names)
+        ensures self.count() == old(self.count()) + 1
+        ensures len(self.params) == len(self.names) and len(self.trained) == len(self.names)
         if self.prefix == "":
             self.names.append(name.clone())
         else:
@@ -431,6 +493,7 @@ public class Collector:
 
     public def add[M: Module](mut self, name: str, module: M) -> None:
         """Gathers the parameters of `module`, a field called `name`."""
+        ensures self.prefix == old(self.prefix)
         saved = self.prefix.clone()
         if saved == "":
             self.prefix = name.clone()
@@ -442,26 +505,35 @@ public class Collector:
     public def add_list[M: Module](mut self, name: str, modules: list[M]) -> None:
         """Gathers the parameters of each module of a list field called
         `name`, under `name.0`, `name.1` and so on."""
+        ensures self.prefix == old(self.prefix)
+        ghost entry = self.prefix + ""
         mut at = 0
         while at < modules.len():
+            invariant self.prefix == entry
+            invariant len(self.params) == len(self.names) and len(self.trained) == len(self.names)
             view module = modules[at]
             self.add(f"{name}.{at}", module)
             at += 1
 
 
 def held_shape(params: list[Parameter[float32]], at: int64) -> list[int64]:
+    requires 0 <= at and at < len(params)
     view param = params[at]
     return param.value().shape()
 
 
 def stored_shape(state: dict[str, Tensor[float32]], name: str) -> list[int64]:
+    requires name in state
     view found = state[name]
     return found.shape()
 
 
 def assign_all(into: Collector, state: dict[str, Tensor[float32]]) -> None:
+    requires forall(name in into.names, name in state)
     mut at = 0
     while at < into.names.len():
+        invariant len(into.params) == len(into.names) and len(into.trained) == len(into.names)
+        invariant forall(name in into.names, name in state)
         view name = into.names[at]
         view param = into.params[at]
         view found = state[name]
@@ -474,6 +546,9 @@ def load_all(into: Collector, state: dict[str, Tensor[float32]]) -> Result[int64
         return Err(f"`load_state_dict` expects {into.names.len()} tensors, found {state.len()}")
     mut at = 0
     while at < into.names.len():
+        invariant len(into.params) == len(into.names) and len(into.trained) == len(into.names)
+        invariant 0 <= at and at <= len(into.names)
+        invariant forall(i in range(at), into.names[i] in state)
         name = into.names[at].clone()
         if not (name in state):
             return Err(f"`load_state_dict` found no tensor called `{name}`")
@@ -514,6 +589,7 @@ public trait Module:
         mut all = list[Parameter[float32]]()
         mut at = 0
         while at < into.params.len():
+            invariant len(into.params) == len(into.names) and len(into.trained) == len(into.names)
             if into.trained[at]:
                 view param = into.params[at]
                 all.append(param.share())
@@ -526,6 +602,7 @@ public trait Module:
         mut all = list[(str, Parameter[float32])]()
         mut at = 0
         while at < into.names.len():
+            invariant len(into.params) == len(into.names) and len(into.trained) == len(into.names)
             if into.trained[at]:
                 view param = into.params[at]
                 all.append((into.names[at].clone(), param.share()))
@@ -551,6 +628,7 @@ public trait Module:
         mut state = dict[str, Tensor[float32]]()
         mut at = 0
         while at < into.names.len():
+            invariant len(into.params) == len(into.names) and len(into.trained) == len(into.names)
             view param = into.params[at]
             state[into.names[at].clone()] = param.value().detach()
             at += 1
@@ -576,9 +654,13 @@ public class Linear:
     public weight: Parameter[float32]
     public bias: Parameter[float32]
 
+    @trusted("`in_features as float64` is exact only up to 2^53 (and at some larger values), which the verifier cannot bound; that conversion check stays at run time, and the division is by `sqrt(in_features) >= 1`")
     public def __init__(self, in_features: int64, out_features: int64, seed: int64, device: Device):
         """A layer from `in_features` to `out_features`, with weights
         spread evenly between plus and minus `1 / sqrt(in_features)`."""
+        requires in_features >= 1
+        requires out_features >= 0
+        requires seed < 9223372036854775807
         bound = 1.0 / (in_features as float64).sqrt()
         self.weight = Parameter[float32]((rand([in_features, out_features], seed, device) * 2.0 - 1.0) * bound)
         self.bias = Parameter[float32]((rand([out_features], seed + 1, device) * 2.0 - 1.0) * bound)
@@ -607,6 +689,7 @@ public class Embedding:
     public weight: Parameter[float32]
 
     public def __init__(self, num_embeddings: int64, embedding_dim: int64, seed: int64, device: Device):
+        requires num_embeddings >= 0 and embedding_dim >= 0
         self.weight = Parameter[float32](randn([num_embeddings, embedding_dim], seed, device) * 0.02)
 
     public def forward(self, indices: Tensor[int64]) -> Tensor[float32]:
@@ -690,6 +773,8 @@ public def scaled_dot_product_attention[T](query: Tensor[T], key: Tensor[T], val
     mut axes = list[int64]()
     mut axis = 0
     while axis < rank:
+        invariant 0 <= axis and axis <= rank and len(axes) == axis
+        invariant rank == len(shape) and forall(d in shape, d >= 0)
         axes.append(axis)
         axis += 1
     axes[rank - 1] = rank - 2
@@ -697,7 +782,10 @@ public def scaled_dot_product_attention[T](query: Tensor[T], key: Tensor[T], val
     mut scores = query.matmul(key.permute(axes)) * (1.0 / (shape[rank - 1] as float64).sqrt())
     if is_causal:
         rows = arange(shape[rank - 2], query.device())
-        columns = arange(key.shape()[rank - 2], query.device())
+        # `arange(key.shape()[rank - 2])` written out: the key's rank is
+        # not known to reach `rank - 2`, so `arange`'s `requires` could
+        # not be shown here.
+        columns = Tensor[int64](node=tensor.__aura_filled([key.shape()[rank - 2]], 2, 0, 1, query.device().kind))
         seen = rows.reshape([-1, 1]).greater_equal(columns.reshape([1, -1]))
         scores = where(seen, scores, Tensor[T](node=tensor.__aura_scalar_like_f64(scores.node, -1.0e30)))
     return scores.softmax(-1).matmul(value)
@@ -713,6 +801,8 @@ public class MultiheadAttention:
     public num_heads: int64
 
     public def __init__(self, embed_dim: int64, num_heads: int64, seed: int64, device: Device):
+        requires embed_dim >= 1
+        requires seed < 9223372036854775807 - 6
         self.query = Linear(embed_dim, embed_dim, seed, device)
         self.key = Linear(embed_dim, embed_dim, seed + 2, device)
         self.value = Linear(embed_dim, embed_dim, seed + 4, device)
@@ -720,10 +810,12 @@ public class MultiheadAttention:
         self.num_heads = num_heads
 
     def split(self, x: Tensor[float32]) -> Tensor[float32]:
+        requires self.num_heads != 0
         shape = x.shape()
         return x.reshape([shape[0], shape[1], self.num_heads, shape[2] // self.num_heads]).permute([0, 2, 1, 3])
 
     public def forward(self, x: Tensor[float32], is_causal: bool = false) -> Tensor[float32]:
+        requires self.num_heads != 0
         mixed = scaled_dot_product_attention(self.split(self.query.forward(x)), self.split(self.key.forward(x)), self.split(self.value.forward(x)), is_causal)
         return self.output.forward(mixed.permute([0, 2, 1, 3]).reshape(x.shape()))
 
@@ -740,6 +832,7 @@ impl Module for MultiheadAttention:
 public def one_hot(indices: Tensor[int64], num_classes: int64) -> Tensor[bool]:
     """A mask with one more axis than `indices`, of length `num_classes`, that
     holds at the place each index names."""
+    requires num_classes >= 0
     mut shape = indices.shape()
     shape.append(1)
     return arange(num_classes, indices.device()).equal(indices.reshape(shape))
@@ -748,6 +841,7 @@ public def one_hot(indices: Tensor[int64], num_classes: int64) -> Tensor[bool]:
 public def top_indices(x: Tensor[float32], count: int64) -> Tensor[int64]:
     """The places of the `count` largest elements of each lane along the
     last axis, largest first, as a last axis of length `count`."""
+    requires count >= 1
     mut shape = x.shape()
     last = shape.len() - 1
     width = shape[last]
@@ -756,6 +850,7 @@ public def top_indices(x: Tensor[float32], count: int64) -> Tensor[int64]:
     mut found = list[Tensor[int64]]()
     mut at = 0
     while at < count:
+        invariant 0 <= at and at <= count and len(found) == at
         place = left.argmax()
         left = where(one_hot(place, width), left.scalar(-3.0e38), left)
         found.append(place.reshape(shape))
@@ -766,7 +861,8 @@ public def top_indices(x: Tensor[float32], count: int64) -> Tensor[int64]:
 public def top_mask(x: Tensor[float32], count: int64) -> Tensor[bool]:
     """A mask in the shape of `x` that holds at the `count` largest
     elements of each lane along the last axis."""
-    width = x.shape()[x.shape().len() - 1]
+    shape = x.shape()
+    width = shape[shape.len() - 1]
     mut left = x.detach()
     mut taken = left.scalar(0.0)
     mut at = 0
@@ -788,11 +884,20 @@ public class MixtureOfExperts:
     public narrow: list[Linear]
     public active: int64
 
+    # The first `requires` also follows from the last one evaluating
+    # without overflow, which is why the lint calls it unused; it comes
+    # first so a negative `experts` fails it plainly.
+    @allow("unused-requires")
     public def __init__(self, width: int64, hidden: int64, experts: int64, active: int64, seed: int64, device: Device):
+        requires width >= 1
+        requires 0 <= experts and experts <= 2305843009213693951
+        requires experts == 0 or hidden >= 1
+        requires seed <= 9223372036854775806 - 4 * experts
         mut wide: list[Linear] = []
         mut narrow: list[Linear] = []
         mut at = 0
         while at < experts:
+            invariant 0 <= at and at <= experts and len(wide) == at and len(narrow) == at
             wide.append(Linear(width, hidden, seed + 2 + at * 4, device))
             narrow.append(Linear(hidden, width, seed + 4 + at * 4, device))
             at += 1
@@ -843,6 +948,7 @@ impl Module for Sequential:
     def collect(self, into: mut Collector) -> None:
         mut at = 0
         while at < self.layers.len():
+            invariant len(into.params) == len(into.names) and len(into.trained) == len(into.names)
             view layer = self.layers[at]
             saved = into.prefix.clone()
             if saved == "":
@@ -954,9 +1060,14 @@ public class Conv2d:
     public stride: int64
     public padding: int64
 
+    @trusted("the product `in_channels * kernel_size * kernel_size` and its conversion to float64 are bounded only by the weight tensor's size, which the verifier does not model; those overflow and exactness checks stay at run time, and the division is by a square root of at least 1")
     public def __init__(self, in_channels: int64, out_channels: int64, kernel_size: int64, stride: int64, padding: int64, seed: int64, device: Device):
         """A layer with weights spread evenly between plus and minus
         `1 / sqrt(in_channels * kernel_size * kernel_size)`."""
+        requires in_channels >= 1
+        requires kernel_size >= 1
+        requires out_channels >= 0
+        requires seed < 9223372036854775807
         bound = 1.0 / ((in_channels * kernel_size * kernel_size) as float64).sqrt()
         self.weight = Parameter[float32]((rand([out_channels, in_channels, kernel_size, kernel_size], seed, device) * 2.0 - 1.0) * bound)
         self.bias = Parameter[float32]((rand([out_channels], seed + 1, device) * 2.0 - 1.0) * bound)
@@ -1101,11 +1212,17 @@ public class SGD:
         self.params = params
         self.lr = lr
 
+    spec def size(self) -> int64:
+        return len(self.params)
+
     public def zero_grad(mut self) -> None:
         """Clears the gradient of every parameter. `step()` does this
         too, so a loop needs it only to drop gradients it will not use."""
+        ensures self.size() == old(self.size())
+        ghost entry = len(self.params)
         mut at = 0
         while at < self.params.len():
+            invariant 0 <= at and at <= len(self.params) and len(self.params) == entry
             view param = self.params[at]
             param.zero_grad()
             at += 1
@@ -1114,15 +1231,19 @@ public class SGD:
         """Moves every parameter against its gradient and clears the
         gradients. The loss, the gradients and every update run as one
         piece of work."""
+        ensures self.size() == old(self.size())
+        ghost entry = len(self.params)
         mut updates = list[Tensor[float32]]()
         mut at = 0
         while at < self.params.len():
+            invariant 0 <= at and at <= len(self.params) and len(updates) == at and len(self.params) == entry
             view param = self.params[at]
             updates.append(param.value().detach() - param.grad * self.lr)
             at += 1
         evaluate(updates)
         at = 0
         while at < self.params.len():
+            invariant 0 <= at and at <= len(self.params) and len(updates) == len(self.params) and len(self.params) == entry
             view param = self.params[at]
             view update = updates[at]
             param.assign(update)
@@ -1130,6 +1251,7 @@ public class SGD:
 
     public def minimize(mut self, loss: Tensor[float32]) -> None:
         """`loss.backward()` and `step()`."""
+        ensures self.size() == old(self.size())
         loss.backward()
         self.step()
 
@@ -1152,6 +1274,7 @@ public class AdamW:
         mut second = list[Tensor[float32]]()
         mut at = 0
         while at < params.len():
+            invariant 0 <= at and at <= len(params) and len(first) == at and len(second) == at
             view param = params[at]
             current = param.value()
             first.append(Tensor[float32].zeros(current.shape(), current.device()))
@@ -1168,19 +1291,27 @@ public class AdamW:
         self.power1 = 1.0
         self.power2 = 1.0
 
+    spec def size(self) -> int64:
+        return len(self.params)
     public def zero_grad(mut self) -> None:
         """Clears the gradient of every parameter. `step()` does this
         too, so a loop needs it only to drop gradients it will not use."""
+        ensures self.size() == old(self.size())
+        ghost entry = len(self.params)
         mut at = 0
         while at < self.params.len():
+            invariant 0 <= at and at <= len(self.params) and len(self.params) == entry
             view param = self.params[at]
             param.zero_grad()
             at += 1
 
+    @trusted("`__init__` gives `first` and `second` one entry for each parameter and this method rebuilds them with `count` entries, so the indexes are in range; `beta1` and `beta2` are the private constants 0.9 and 0.999, so after the update `power1` and `power2` are below 1 and `1 - power` is not zero. A class invariant cannot state this: other modules do not model private fields")
     public def step(mut self) -> None:
         """Moves every parameter by one Adam step against its gradient
         and clears the gradients. The loss, the gradients and every
         update run as one piece of work."""
+        ensures self.size() == old(self.size())
+        ensures len(self.first) == len(self.params) and len(self.second) == len(self.params)
         self.power1 = self.power1 * self.beta1
         self.power2 = self.power2 * self.beta2
         count = self.params.len()
@@ -1219,11 +1350,14 @@ public class AdamW:
 
     public def minimize(mut self, loss: Tensor[float32]) -> None:
         """`loss.backward()` and `step()`."""
+        ensures self.size() == old(self.size())
         loss.backward()
         self.step()
 
 
+@trusted("`__aura_reduce` with a lane stops the run unless the lane names an axis of `node`, so `shape[lane]`, or `shape[lane + rank]` for a negative lane, is in range when it is written; the shape comes from the host, so the verifier cannot see it")
 def reduce(node: tensor.Node, reduction: int64, axis: int64 | None, keep: bool) -> tensor.Node:
+    requires 0 <= reduction and reduction <= 3
     mut shape = tensor.__aura_shape(node)
     match axis:
         case None:
@@ -1255,6 +1389,7 @@ def shifted(node: tensor.Node, axis: int64) -> tensor.Node:
 
 public def cat[T](tensors: list[Tensor[T]], dim: int64 = 0) -> Tensor[T]:
     """The tensors, one after another along `dim`."""
+    requires len(tensors) >= 1
     mut joined = tensor.__aura_share(tensors[0].node)
     mut at = 1
     while at < tensors.len():
@@ -1263,18 +1398,24 @@ public def cat[T](tensors: list[Tensor[T]], dim: int64 = 0) -> Tensor[T]:
     return Tensor[T](node=joined)
 
 
+@allow("unused-requires")
 public def rand(shape: list[int64], seed: int64, device: Device) -> Tensor[float32]:
     """Random floats spread evenly from zero up to, and not including,
     one. A seed always gives the same tensor."""
+    requires forall(d in shape, d >= 0)
     return Tensor[float32](node=tensor.__aura_filled(shape, 0, seed, 2, device.kind))
 
 
+@allow("unused-requires")
 public def randn(shape: list[int64], seed: int64, device: Device) -> Tensor[float32]:
     """Random floats of the normal distribution with mean zero and
     deviation one. A seed always gives the same tensor."""
+    requires forall(d in shape, d >= 0)
     return Tensor[float32](node=tensor.__aura_filled(shape, 1, seed, 2, device.kind))
 
 
+# no-contract: it sets a process-wide flag of the tensor runtime, which no clause can read; it returns nothing
+@allow("missing-contract")
 public def set_grad_enabled(mode: bool) -> None:
     """Turns the recording of gradients on or off for the whole program.
     While it is off, a result computed from a parameter has no gradient,
@@ -1285,8 +1426,10 @@ public def set_grad_enabled(mode: bool) -> None:
     tensor.__aura_node_op(tensor.__aura_filled([1], 2, 0, 1, Device.cpu().kind), 14, [flag])
 
 
+@allow("unused-requires")
 public def arange(count: int64, device: Device) -> Tensor[int64]:
     """The integers from zero up to, and not including, `count`."""
+    requires count >= 0
     return Tensor[int64](node=tensor.__aura_filled([count], 2, 0, 1, device.kind))
 
 

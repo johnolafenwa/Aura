@@ -46,10 +46,14 @@ public copy class Mutex[T: Transfer]:
     public def __init__(self, value: own T):
         self.cell = sync.__aura_cell_new[T](value)
 
+    # no-contract: returns a `with` item over an opaque cell handle; the verifier cannot compare or read cell handles
+    @allow("missing-contract")
     public def lock(self) -> Locked[T]:
         """The `with` item that holds this lock for a block."""
         return Locked[T](cell=self.cell)
 
+    # no-contract: the previous value is shared state other tasks may have set; nothing about it is known to the caller
+    @allow("missing-contract")
     public def replace(self, value: own T) -> T:
         """Stores `value` and returns the value it replaces, as one step
         under the lock."""
@@ -57,10 +61,14 @@ public copy class Mutex[T: Transfer]:
         sync.__aura_cell_put[T](self.cell, value)
         return previous
 
+    # no-contract: stores into shared state other tasks may change at once; there is no result to describe
+    @allow("missing-contract")
     public def set(self, value: own T) -> None:
         """Stores `value`, dropping the value it replaces."""
         _ = self.replace(value)
 
+    # no-contract: poisoning depends on whether another task failed while holding the lock, which no contract can see
+    @allow("missing-contract")
     public def is_poisoned(self) -> bool:
         """Whether a task failed while it held the lock."""
         return sync.__aura_cell_poisoned(self.cell)
@@ -73,21 +81,31 @@ public copy class AtomicInt:
     public def __init__(self, value: int64):
         self.atom = sync.__aura_atom_new(value)
 
+    # no-contract: the value is shared state other tasks may change at any moment
+    @allow("missing-contract")
     public def load(self) -> int64:
         return sync.__aura_atom_load(self.atom)
 
+    # no-contract: stores into shared state other tasks may change at once; there is no result to describe
+    @allow("missing-contract")
     public def store(self, value: int64) -> None:
         sync.__aura_atom_store(self.atom, value)
 
+    # no-contract: the new value depends on the shared value before the step, which other tasks may have changed
+    @allow("missing-contract")
     public def add(self, delta: int64) -> int64:
         """Adds `delta` and returns the new value. An overflow traps with
         `AU4002` after the stored value has wrapped."""
         return sync.__aura_atom_add(self.atom, delta)
 
+    # no-contract: the previous value is shared state other tasks may have set
+    @allow("missing-contract")
     public def swap(self, value: int64) -> int64:
         """Stores `value` and returns the value it replaces."""
         return sync.__aura_atom_swap(self.atom, value)
 
+    # no-contract: the outcome depends on the shared value at the instant of the step, which other tasks may change
+    @allow("missing-contract")
     public def compare_and_set(self, expected: int64, new: int64) -> bool:
         """Stores `new` if the value is `expected`, and says whether it
         did."""
@@ -104,21 +122,29 @@ public copy class AtomicBool:
         else:
             self.atom = sync.__aura_atom_new(0)
 
+    # no-contract: the value is shared state other tasks may change at any moment
+    @allow("missing-contract")
     public def load(self) -> bool:
         return sync.__aura_atom_load(self.atom) != 0
 
+    # no-contract: stores into shared state other tasks may change at once; there is no result to describe
+    @allow("missing-contract")
     public def store(self, value: bool) -> None:
         if value:
             sync.__aura_atom_store(self.atom, 1)
         else:
             sync.__aura_atom_store(self.atom, 0)
 
+    # no-contract: the previous value is shared state other tasks may have set
+    @allow("missing-contract")
     public def swap(self, value: bool) -> bool:
         """Stores `value` and returns the value it replaces."""
         if value:
             return sync.__aura_atom_swap(self.atom, 1) != 0
         return sync.__aura_atom_swap(self.atom, 0) != 0
 
+    # no-contract: the outcome depends on the shared value at the instant of the step, which other tasks may change
+    @allow("missing-contract")
     public def compare_and_set(self, expected: bool, new: bool) -> bool:
         """Stores `new` if the value is `expected`, and says whether it
         did."""
@@ -143,22 +169,30 @@ public copy class Map[K: Transfer, V: Transfer]:
     public def __init__(self):
         self.cell = sync.__aura_cell_new[dict[K, V]](dict[K, V]())
 
+    # no-contract: the entry is shared state other tasks may set or remove at once
+    @allow("missing-contract")
     public def get(self, key: K) -> Lookup[V]:
         """`Lookup.Found` with a clone of the value stored for `key`, or
         `Lookup.Missing`."""
         return sync.__aura_map_get[K, V](self.cell, key)
 
+    # no-contract: stores into shared state other tasks may change at once; there is no result to describe
+    @allow("missing-contract")
     public def set(self, key: own K, value: own V) -> None:
         """Stores `value` for `key`, replacing any value already there."""
         with table = Locked[dict[K, V]](cell=self.cell):
             table[key] = value
 
+    # no-contract: the entry is shared state other tasks may set or remove at once
+    @allow("missing-contract")
     public def remove(self, key: K) -> Lookup[V]:
         """Removes the entry for `key` and returns its value in
         `Lookup.Found`, or returns `Lookup.Missing`."""
         with table = Locked[dict[K, V]](cell=self.cell):
             return table.remove(key)
 
+    # no-contract: the entry is shared state other tasks may set or remove at once
+    @allow("missing-contract")
     public def contains(self, key: K) -> bool:
         with table = Locked[dict[K, V]](cell=self.cell):
             return key in table
@@ -169,10 +203,14 @@ public copy class Map[K: Transfer, V: Transfer]:
         with table = Locked[dict[K, V]](cell=self.cell):
             return table.len()
 
+    # no-contract: empties shared state other tasks may fill again at once; there is no result to describe
+    @allow("missing-contract")
     public def clear(self) -> None:
         with table = Locked[dict[K, V]](cell=self.cell):
             table.clear()
 
+    # no-contract: the copy holds shared state other tasks may change at any moment
+    @allow("missing-contract")
     public def snapshot(self) -> dict[K, V]:
         """A copy of the whole map as it is at one instant."""
         with table = Locked[dict[K, V]](cell=self.cell):

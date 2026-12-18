@@ -29,3 +29,177 @@ def __aura_dec_compare(
 @trusted("the runtime counts the bits of the magnitude with num-bigint's `bits`")
 def __aura_big_bits(value_small: int64, value_digits: list[uint64]) -> int64:
     ensures result >= 0
+
+
+@trusted("every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`)")
+def __aura_big_add_words(
+    left: list[uint64],
+    right: list[uint64],
+) -> list[uint64]:
+    ensures len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808))
+
+
+@trusted("every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); a negative power or shift count is refused with an error before any result")
+def __aura_big_binary(
+    op: int64,
+    left_small: int64,
+    left_digits: list[uint64],
+    right_small: int64,
+    right_digits: list[uint64],
+) -> list[uint64]:
+    requires op != 6 or len(right_digits) > 0 or right_small >= 0
+    requires (op != 7 and op != 8) or len(right_digits) > 0 or right_small >= 0
+    ensures len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808))
+
+
+@trusted("every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`)")
+def __aura_big_pow_mod(
+    base_small: int64,
+    base_digits: list[uint64],
+    exponent_small: int64,
+    exponent_digits: list[uint64],
+    modulus_small: int64,
+    modulus_digits: list[uint64],
+) -> list[uint64]:
+    ensures len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808))
+
+
+@trusted("every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); the factorial of a negative number is refused with an error")
+def __aura_big_unary(
+    op: int64,
+    value_small: int64,
+    value_digits: list[uint64],
+) -> list[uint64]:
+    requires op != 1 or len(value_digits) > 0 or value_small >= 0
+    ensures len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808))
+
+
+@trusted("the runtime refuses a radix outside 2..36 with an error, returns an empty list for text that is not an integer (an empty text among it), and otherwise the wire form")
+def __aura_big_parse(
+    text: str,
+    radix: int64,
+) -> list[uint64]:
+    requires 2 <= radix and radix <= 36
+    ensures len(text) > 0 or len(result) == 0
+    ensures len(result) == 0 or (len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808)))
+
+
+@trusted("the runtime refuses a radix outside 2..36 with an error; num-bigint's to_str_radix writes at least one digit")
+def __aura_big_format(
+    value_small: int64,
+    value_digits: list[uint64],
+    radix: int64,
+) -> str:
+    requires 2 <= radix and radix <= 36
+    ensures len(result) > 0
+
+
+@trusted("num-bigint's to_f64 gives the nearest float, an infinity beyond the range, never NaN")
+def __aura_big_to_float(
+    value_small: int64,
+    value_digits: list[uint64],
+) -> float64:
+    ensures result == result
+
+
+@trusted("the runtime returns an empty list exactly for NaN and the infinities, and otherwise the wire form of the truncated value")
+def __aura_big_from_float(
+    value: float64,
+) -> list[uint64]:
+    ensures (len(result) == 0) == (not (value - value == 0.0))
+    ensures len(result) == 0 or (len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808)))
+
+
+@trusted("every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); division refuses a digit count outside 1..1000000, and a power refuses a negative exponent, with an error before any result")
+def __aura_dec_binary(
+    op: int64,
+    left_small: int64,
+    left_digits: list[uint64],
+    left_exponent: int64,
+    right_small: int64,
+    right_digits: list[uint64],
+    right_exponent: int64,
+    digits: int64,
+    rounding: int64,
+) -> list[uint64]:
+    requires op != 3 or (1 <= digits and digits <= 1000000)
+    requires op != 4 or len(right_digits) > 0 or right_small >= 0
+    ensures len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808))
+
+
+@trusted("every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); the runtime negates `places` first, which overflows only for the least int64")
+def __aura_dec_round(
+    value_small: int64,
+    value_digits: list[uint64],
+    value_exponent: int64,
+    places: int64,
+    rounding: int64,
+) -> list[uint64]:
+    requires places > -9223372036854775808
+    ensures len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808))
+
+
+@trusted("every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`)")
+def __aura_dec_integer(
+    value_small: int64,
+    value_digits: list[uint64],
+    value_exponent: int64,
+    rounding: int64,
+) -> list[uint64]:
+    ensures len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808))
+
+
+@trusted("every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`)")
+def __aura_dec_normalize(
+    value_small: int64,
+    value_digits: list[uint64],
+    value_exponent: int64,
+) -> list[uint64]:
+    ensures len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808))
+
+
+@trusted("the runtime returns an empty list for text that is not a decimal (an empty text among it), and otherwise the wire form")
+def __aura_dec_parse(
+    text: str,
+) -> list[uint64]:
+    ensures len(text) > 0 or len(result) == 0
+    ensures len(result) == 0 or (len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808)))
+
+
+@trusted("the runtime refuses `places` below -2 with an error; every decimal text it writes has at least one digit")
+def __aura_dec_format(
+    value_small: int64,
+    value_digits: list[uint64],
+    value_exponent: int64,
+    places: int64,
+) -> str:
+    requires places >= -2
+    ensures len(result) > 0
+
+
+@trusted("the runtime parses the exact decimal text with Rust's f64 parser, which rounds to the nearest float or an infinity and never gives NaN")
+def __aura_dec_to_float(
+    value_small: int64,
+    value_digits: list[uint64],
+    value_exponent: int64,
+) -> float64:
+    ensures result == result
+
+
+@trusted("the runtime returns an empty list exactly for NaN and the infinities, and otherwise the wire form of the exact value")
+def __aura_dec_from_float(
+    value: float64,
+) -> list[uint64]:
+    ensures (len(result) == 0) == (not (value - value == 0.0))
+    ensures len(result) == 0 or (len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808)))
+
+
+@trusted("every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); a digit count outside 1..1000000 is refused with an error")
+def __aura_dec_sqrt(
+    value_small: int64,
+    value_digits: list[uint64],
+    value_exponent: int64,
+    digits: int64,
+) -> list[uint64]:
+    requires 1 <= digits and digits <= 1000000
+    ensures len(result) >= 5 and result[1] <= 1 and result[3] <= 4611686018427387904 and (result[0] != 0 or result[4] <= 9223372036854775807 or (result[1] == 1 and result[4] == 9223372036854775808))

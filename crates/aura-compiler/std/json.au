@@ -54,6 +54,8 @@ def describe(kind: DecodeErrorKind) -> str:
             return message.clone()
 
 
+# no-contract: the result is whatever `T.encode` builds, and the `Codec` trait states nothing about it
+@allow("missing-contract")
 public def encode[T: Codec](value: T) -> json.Value:
     return value.encode()
 
@@ -234,6 +236,9 @@ def __decode_int_in(
     high: int64,
     type_name: own str,
 ) -> Result[int64, DecodeError]:
+    ensures match result:
+        case Result.Ok(number): low <= number and number <= high
+        case Result.Err(_): true
     match own __decode_int64(value):
         case Result.Ok(number):
             if number < low or number > high:
@@ -293,36 +298,46 @@ public def __decode_uint32(value: own json.Value) -> Result[uint32, DecodeError]
             return Result.Err(error)
 
 
-def __converts_exactly(number: int64) -> bool:
-    converted = number as float64
-    # 2**63 rounds from int64 max and has no int64 value to compare with.
-    if converted >= 9223372036854775807.0:
-        return false
-    return (converted as int64) == number
+def __fits_significand(number: int64, limit: int64) -> bool:
+    """Whether `number` converts to a float without rounding: its odd part,
+    after the trailing zero bits, is below `limit`, which is 2 to the
+    significand width. A cast that would round traps, so test first."""
+    requires limit > 0
+    ensures result or number != 0
+    if number == -9223372036854775808:
+        return true
+    mut odd = number
+    if odd < 0:
+        odd = -odd
+    while odd != 0 and odd % 2 == 0:
+        invariant odd >= 0
+        invariant number != 0 or odd == 0
+        decreases odd
+        odd = odd // 2
+    return odd < limit
 
 
+@trusted("`__fits_significand` admits only integers whose odd part fits the 53-bit significand, which convert to `float64` exactly")
 public def __decode_float64(value: own json.Value) -> Result[float64, DecodeError]:
     match value:
         case json.Value.Float(number):
             return Result.Ok(number)
         case json.Value.Int(number):
-            if __converts_exactly(number):
+            if __fits_significand(number, 9007199254740992):
                 return Result.Ok(number as float64)
             return Result.Err(__error(DecodeErrorKind.OutOfRange(type_name="float64")))
         case _:
             return Result.Err(__wrong_type("number", value))
 
 
+@trusted("`__fits_significand` admits only integers whose odd part fits the 24-bit significand, which convert to `float32` exactly")
 public def __decode_float32(value: own json.Value) -> Result[float32, DecodeError]:
     match value:
         case json.Value.Float(number):
             return Result.Ok(number as float32)
         case json.Value.Int(number):
-            narrowed = number as float32
-            if __converts_exactly(number) and (narrowed as float64) == (
-                number as float64
-            ):
-                return Result.Ok(narrowed)
+            if __fits_significand(number, 16777216):
+                return Result.Ok(number as float32)
             return Result.Err(__error(DecodeErrorKind.OutOfRange(type_name="float32")))
         case _:
             return Result.Err(__wrong_type("number", value))

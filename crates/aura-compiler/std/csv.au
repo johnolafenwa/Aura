@@ -68,7 +68,13 @@ public class Header:
     names: list[str]
 
 
+spec def valid_dialect(value: Dialect | None) -> bool:
+    """No dialect, or distinct printable ASCII delimiter and quote bytes."""
+    return value is None or (32 <= value.delimiter and value.delimiter <= 126 and 32 <= value.quote and value.quote <= 126 and value.delimiter != value.quote)
+
+
 def check_dialect(value: Dialect | None) -> Result[Dialect, Error]:
+    ensures result.is_ok() == valid_dialect(value)
     mut dialect = Dialect()
     if value is not None:
         dialect = value
@@ -79,7 +85,11 @@ def check_dialect(value: Dialect | None) -> Result[Dialect, Error]:
     return Result.Ok(dialect)
 
 
+@trusted("`str.from_bytes` reports an invalid UTF-8 index inside `field`, so each position is in range, and line and column count bytes of one input, far below 2^63")
 def decode_field(field: list[uint8], line: int64, column: int64, quoted: bool, quote: uint8) -> Result[str, Error]:
+    ensures match result:
+        case Result.Ok(_): true
+        case Result.Err(error): error.line >= line
     match own str.from_bytes(field):
         case Result.Ok(text):
             return Result.Ok(text)
@@ -112,7 +122,9 @@ public class Reader:
     column: int64 = 1
     finished: bool = false
 
+    @trusted("`fs.File.read_chunk` returns `None` at the end of the file and a non-empty chunk otherwise, so the offset is inside the chunk at the read")
     def read_byte(mut self) -> Result[uint8 | None, Error]:
+        ensures self.offset <= len(self.chunk)
         if self.offset == self.chunk.len():
             match self.file:
                 case fs.File as file:
@@ -135,7 +147,9 @@ public class Reader:
     def syntax(self, message: str) -> Error:
         return Error(kind=ErrorKind.Syntax(message=message.clone()), line=self.line, column=self.column)
 
+    @trusted("line, column and the record's byte count grow by one per byte read from one input, so they stay far below 2^63")
     def record(mut self) -> Result[list[str] | None, Error]:
+        ensures self.line >= old(self.line)
         mut fields = list[str]()
         mut field = list[uint8]()
         mut field_line = self.line
@@ -205,6 +219,10 @@ public class Reader:
 
     public def read_row(mut self) -> Result[list[str] | None, Error]:
         """Reads the next record, or returns None at the end of the input."""
+        ensures not old(self.finished) or result.is_ok()
+        ensures match result:
+            case Result.Ok(row): row is not None or self.finished
+            case Result.Err(_): self.finished
         if self.finished:
             return Result.Ok(None)
         match own self.record():
@@ -218,6 +236,7 @@ public class Reader:
 
     public def read_header(mut self) -> Result[Header, Error]:
         """Consumes a record of distinct column names."""
+        ensures result.is_ok() or self.finished
         line = self.line
         column = self.column
         match own try self.read_row():
@@ -234,6 +253,7 @@ public class Reader:
 
     public def read_dict(mut self, header: Header) -> Result[dict[str, str] | None, Error]:
         """Reads a row and pairs each value with its header name."""
+        ensures result.is_ok() or self.finished
         line = self.line
         column = self.column
         match own try self.read_row():
@@ -251,6 +271,7 @@ public class Reader:
 
 public def reader(file: own fs.File, dialect: Dialect | None = None) -> Result[Reader, Error]:
     """Takes ownership of a file and reads it from its current position."""
+    ensures valid_dialect(dialect) or result.is_err()
     settings = try check_dialect(dialect)
     return Result.Ok(Reader(file=file, dialect=settings, chunk=list[uint8]()))
 
@@ -295,6 +316,7 @@ def quoted_line(line: str, delimiter: str, quote: str) -> list[str] | None:
 
 public def parse(text: str, dialect: Dialect | None = None) -> Result[list[list[str]], Error]:
     """Reads every record from a UTF-8 string."""
+    ensures valid_dialect(dialect) or result.is_err()
     settings = try check_dialect(dialect)
     mut rows = list[list[str]]()
     # A line without a quote is a whole record unless an earlier quoted
@@ -326,7 +348,9 @@ public def parse(text: str, dialect: Dialect | None = None) -> Result[list[list[
                 return Result.Ok(rows)
 
 
+@trusted("size counts the output bytes and stops at the 64 MiB limit, so the sums and concatenations stay far below the integer and string limits")
 def format_record(row: list[str], delimiter: str, quote: str) -> Result[str, Error]:
+    ensures len(row) > 0 or result.is_err()
     if row.is_empty():
         return Result.Err(Error(kind=ErrorKind.EmptyRecord, line=0, column=0))
     mut size = row.len() + 1
@@ -347,8 +371,13 @@ def format_record(row: list[str], delimiter: str, quote: str) -> Result[str, Err
     return Result.Ok(delimiter.join(fields) + "\r\n")
 
 
+@trusted("the total counts output bytes and stops at the 64 MiB limit, so it stays far below 2^63")
 public def stringify(rows: list[list[str]], dialect: Dialect | None = None) -> Result[str, Error]:
     """Writes records to UTF-8 text, with CRLF after each record."""
+    ensures valid_dialect(dialect) or result.is_err()
+    ensures match result:
+        case Result.Ok(text): text != "" or len(rows) == 0
+        case Result.Err(_): true
     settings = try check_dialect(dialect)
     delimiter = chr(settings.delimiter as int64)
     quote = chr(settings.quote as int64)
@@ -366,6 +395,8 @@ public def stringify(rows: list[list[str]], dialect: Dialect | None = None) -> R
 
 public def write_row(file: mut fs.File, row: list[str], dialect: Dialect | None = None) -> Result[None, Error]:
     """Writes one complete record to an open file."""
+    ensures valid_dialect(dialect) or result.is_err()
+    ensures len(row) > 0 or result.is_err()
     settings = try check_dialect(dialect)
     record = try format_record(row, chr(settings.delimiter as int64), chr(settings.quote as int64))
     match own file.write_all(record):

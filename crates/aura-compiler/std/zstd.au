@@ -36,6 +36,8 @@ public class Reader:
     public def read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] | None, Error]:
         """Returns up to max_bytes bytes, or None after the last complete frame."""
         requires 1 <= max_bytes and max_bytes <= 67108864
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, found, data, limit, message) = zstd.__aura_read_chunk(self.handle, max_bytes)
@@ -47,6 +49,7 @@ public class Reader:
 
     public def close(mut self) -> None:
         """Releases the file without reading the rest of the stream."""
+        ensures self.handle == 0
         if self.handle != 0:
             zstd.__aura_close(self.handle)
             self.handle = 0
@@ -61,6 +64,8 @@ public class Writer:
 
     public def write(mut self, data: list[uint8]) -> Result[None, Error]:
         """Appends bytes to the frame."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, limit, message, detail) = zstd.__aura_write(self.handle, data)
@@ -70,6 +75,8 @@ public class Writer:
 
     public def finish(mut self) -> Result[None, Error]:
         """Completes the frame, flushes the file and closes the writer."""
+        ensures self.handle == 0
+        ensures old(self.handle) != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         handle = self.handle
@@ -81,6 +88,7 @@ public class Writer:
 
     public def close(mut self) -> None:
         """Releases the file without completing the frame."""
+        ensures self.handle == 0
         if self.handle != 0:
             zstd.__aura_close(self.handle)
             self.handle = 0
@@ -92,6 +100,9 @@ public class Writer:
 public def open(path: str, max_bytes: int64 = 268435456) -> Result[Reader, Error]:
     """Opens a compressed file with a limit on total decoded bytes."""
     requires max_bytes >= 0
+    ensures match result:
+        case Result.Ok(reader): reader.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = zstd.__aura_open(path, max_bytes)
     if status != 0:
         return Result.Err(__error(status, handle, message))
@@ -101,6 +112,9 @@ public def open(path: str, max_bytes: int64 = 268435456) -> Result[Reader, Error
 public def create(path: str, level: int64 = 3) -> Result[Writer, Error]:
     """Creates or truncates a file for compressed writes."""
     requires 1 <= level and level <= 19
+    ensures match result:
+        case Result.Ok(writer): writer.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = zstd.__aura_create(path, level)
     if status != 0:
         return Result.Err(__error(status, handle, message))

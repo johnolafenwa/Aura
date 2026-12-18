@@ -9,6 +9,11 @@
 import simd
 
 
+spec def __add_fits(a: int64, b: int64) -> bool:
+    """`a + b` is an int64: the sum neither overflows nor underflows."""
+    return (b >= 0 and a <= 9223372036854775807 - b) or (b < 0 and a >= -9223372036854775808 - b)
+
+
 public trait Sub[Rhs, Out]:
     """Subtraction of `Rhs`, producing `Out`. `-` calls `sub` when no builtin
     subtraction applies."""
@@ -40,16 +45,20 @@ public copy class F64x2:
 
     public def splat(value: float64) -> F64x2:
         """Every lane holds `value`."""
+        ensures value != value or (result.l0 == value and result.l1 == value)
         return F64x2(l0=value, l1=value)
 
     public def load(values: list[float64], at: int64) -> F64x2:
         """The 2 elements of `values` from index `at`. Each index
         follows the list index rules and must be inside the list."""
+        requires -len(values) <= at and at + 1 < len(values)
         return F64x2(l0=values[at], l1=values[at + 1])
 
     public def store(self, values: mut list[float64], at: int64):
         """Writes the lanes over the 2 elements of `values` from index
         `at`. Each index must be inside the list."""
+        requires -len(values) <= at and at + 1 < len(values)
+        ensures len(values) == len(old(values))
         values[at] = self.l0
         values[at + 1] = self.l1
 
@@ -57,40 +66,53 @@ public copy class F64x2:
         """The 2 elements of the rank-1 Array `values` from index
         `at`. Each index follows the Array index rules and must be
         inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 1 < values.shape()[0]
         return F64x2(l0=values[at], l1=values[at + 1])
 
     public def store_array(self, values: mut Array[float64], at: int64):
         """Writes the lanes over the 2 elements of the rank-1 Array
         `values` from index `at`. Each index must be inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 1 < values.shape()[0]
         values[at] = self.l0
         values[at + 1] = self.l1
 
     public def min(self, other: F64x2) -> F64x2:
         """In each lane, `self` where it is less than `other`, else
         `other`."""
+        ensures not (result.l0 > self.l0 or result.l0 > other.l0)
+        ensures not (result.l1 > self.l1 or result.l1 > other.l1)
         return F64x2(l0=(self.l0 if self.l0 < other.l0 else other.l0), l1=(self.l1 if self.l1 < other.l1 else other.l1))
 
     public def max(self, other: F64x2) -> F64x2:
         """In each lane, `self` where it is greater than `other`, else
         `other`."""
+        ensures not (result.l0 < self.l0 or result.l0 < other.l0)
+        ensures not (result.l1 < self.l1 or result.l1 < other.l1)
         return F64x2(l0=(self.l0 if self.l0 > other.l0 else other.l0), l1=(self.l1 if self.l1 > other.l1 else other.l1))
 
     public def abs(self) -> F64x2:
         """The absolute value of each lane."""
+        ensures not (result.l0 < 0.0)
+        ensures not (result.l1 < 0.0)
         return F64x2(l0=abs(self.l0), l1=abs(self.l1))
 
     public def sqrt(self) -> F64x2:
         """The square root of each lane."""
+        ensures not (result.l0 < 0.0)
+        ensures not (result.l1 < 0.0)
         return F64x2(l0=sqrt(self.l0), l1=sqrt(self.l1))
 
     public def mul_add(self, factor: F64x2, addend: F64x2) -> F64x2:
         """`self * factor + addend` in each lane, rounded after the product
         and again after the sum."""
+        ensures result.l0 == self.l0 * factor.l0 + addend.l0 or result.l0 != result.l0
+        ensures result.l1 == self.l1 * factor.l1 + addend.l1 or result.l1 != result.l1
         return F64x2(l0=self.l0 * factor.l0 + addend.l0, l1=self.l1 * factor.l1 + addend.l1)
 
     public def sum(self) -> float64:
         """The sum of the lanes, added in pairs: `(l0 + l1) + (l2 + l3)`
         for four lanes."""
+        ensures result == self.l0 + self.l1 or result != result
         return self.l0 + self.l1
 
     public def to_list(self) -> list[float64]:
@@ -133,16 +155,20 @@ public copy class F64x4:
 
     public def splat(value: float64) -> F64x4:
         """Every lane holds `value`."""
+        ensures value != value or (result.l0 == value and result.l1 == value and result.l2 == value and result.l3 == value)
         return F64x4(l0=value, l1=value, l2=value, l3=value)
 
     public def load(values: list[float64], at: int64) -> F64x4:
         """The 4 elements of `values` from index `at`. Each index
         follows the list index rules and must be inside the list."""
+        requires -len(values) <= at and at + 3 < len(values)
         return F64x4(l0=values[at], l1=values[at + 1], l2=values[at + 2], l3=values[at + 3])
 
     public def store(self, values: mut list[float64], at: int64):
         """Writes the lanes over the 4 elements of `values` from index
         `at`. Each index must be inside the list."""
+        requires -len(values) <= at and at + 3 < len(values)
+        ensures len(values) == len(old(values))
         values[at] = self.l0
         values[at + 1] = self.l1
         values[at + 2] = self.l2
@@ -152,11 +178,13 @@ public copy class F64x4:
         """The 4 elements of the rank-1 Array `values` from index
         `at`. Each index follows the Array index rules and must be
         inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 3 < values.shape()[0]
         return F64x4(l0=values[at], l1=values[at + 1], l2=values[at + 2], l3=values[at + 3])
 
     public def store_array(self, values: mut Array[float64], at: int64):
         """Writes the lanes over the 4 elements of the rank-1 Array
         `values` from index `at`. Each index must be inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 3 < values.shape()[0]
         values[at] = self.l0
         values[at + 1] = self.l1
         values[at + 2] = self.l2
@@ -165,29 +193,50 @@ public copy class F64x4:
     public def min(self, other: F64x4) -> F64x4:
         """In each lane, `self` where it is less than `other`, else
         `other`."""
+        ensures not (result.l0 > self.l0 or result.l0 > other.l0)
+        ensures not (result.l1 > self.l1 or result.l1 > other.l1)
+        ensures not (result.l2 > self.l2 or result.l2 > other.l2)
+        ensures not (result.l3 > self.l3 or result.l3 > other.l3)
         return F64x4(l0=(self.l0 if self.l0 < other.l0 else other.l0), l1=(self.l1 if self.l1 < other.l1 else other.l1), l2=(self.l2 if self.l2 < other.l2 else other.l2), l3=(self.l3 if self.l3 < other.l3 else other.l3))
 
     public def max(self, other: F64x4) -> F64x4:
         """In each lane, `self` where it is greater than `other`, else
         `other`."""
+        ensures not (result.l0 < self.l0 or result.l0 < other.l0)
+        ensures not (result.l1 < self.l1 or result.l1 < other.l1)
+        ensures not (result.l2 < self.l2 or result.l2 < other.l2)
+        ensures not (result.l3 < self.l3 or result.l3 < other.l3)
         return F64x4(l0=(self.l0 if self.l0 > other.l0 else other.l0), l1=(self.l1 if self.l1 > other.l1 else other.l1), l2=(self.l2 if self.l2 > other.l2 else other.l2), l3=(self.l3 if self.l3 > other.l3 else other.l3))
 
     public def abs(self) -> F64x4:
         """The absolute value of each lane."""
+        ensures not (result.l0 < 0.0)
+        ensures not (result.l1 < 0.0)
+        ensures not (result.l2 < 0.0)
+        ensures not (result.l3 < 0.0)
         return F64x4(l0=abs(self.l0), l1=abs(self.l1), l2=abs(self.l2), l3=abs(self.l3))
 
     public def sqrt(self) -> F64x4:
         """The square root of each lane."""
+        ensures not (result.l0 < 0.0)
+        ensures not (result.l1 < 0.0)
+        ensures not (result.l2 < 0.0)
+        ensures not (result.l3 < 0.0)
         return F64x4(l0=sqrt(self.l0), l1=sqrt(self.l1), l2=sqrt(self.l2), l3=sqrt(self.l3))
 
     public def mul_add(self, factor: F64x4, addend: F64x4) -> F64x4:
         """`self * factor + addend` in each lane, rounded after the product
         and again after the sum."""
+        ensures result.l0 == self.l0 * factor.l0 + addend.l0 or result.l0 != result.l0
+        ensures result.l1 == self.l1 * factor.l1 + addend.l1 or result.l1 != result.l1
+        ensures result.l2 == self.l2 * factor.l2 + addend.l2 or result.l2 != result.l2
+        ensures result.l3 == self.l3 * factor.l3 + addend.l3 or result.l3 != result.l3
         return F64x4(l0=self.l0 * factor.l0 + addend.l0, l1=self.l1 * factor.l1 + addend.l1, l2=self.l2 * factor.l2 + addend.l2, l3=self.l3 * factor.l3 + addend.l3)
 
     public def sum(self) -> float64:
         """The sum of the lanes, added in pairs: `(l0 + l1) + (l2 + l3)`
         for four lanes."""
+        ensures result == (self.l0 + self.l1) + (self.l2 + self.l3) or result != result
         return (self.l0 + self.l1) + (self.l2 + self.l3)
 
     public def to_list(self) -> list[float64]:
@@ -230,16 +279,20 @@ public copy class F32x4:
 
     public def splat(value: float32) -> F32x4:
         """Every lane holds `value`."""
+        ensures value != value or (result.l0 == value and result.l1 == value and result.l2 == value and result.l3 == value)
         return F32x4(l0=value, l1=value, l2=value, l3=value)
 
     public def load(values: list[float32], at: int64) -> F32x4:
         """The 4 elements of `values` from index `at`. Each index
         follows the list index rules and must be inside the list."""
+        requires -len(values) <= at and at + 3 < len(values)
         return F32x4(l0=values[at], l1=values[at + 1], l2=values[at + 2], l3=values[at + 3])
 
     public def store(self, values: mut list[float32], at: int64):
         """Writes the lanes over the 4 elements of `values` from index
         `at`. Each index must be inside the list."""
+        requires -len(values) <= at and at + 3 < len(values)
+        ensures len(values) == len(old(values))
         values[at] = self.l0
         values[at + 1] = self.l1
         values[at + 2] = self.l2
@@ -249,11 +302,13 @@ public copy class F32x4:
         """The 4 elements of the rank-1 Array `values` from index
         `at`. Each index follows the Array index rules and must be
         inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 3 < values.shape()[0]
         return F32x4(l0=values[at], l1=values[at + 1], l2=values[at + 2], l3=values[at + 3])
 
     public def store_array(self, values: mut Array[float32], at: int64):
         """Writes the lanes over the 4 elements of the rank-1 Array
         `values` from index `at`. Each index must be inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 3 < values.shape()[0]
         values[at] = self.l0
         values[at + 1] = self.l1
         values[at + 2] = self.l2
@@ -262,29 +317,50 @@ public copy class F32x4:
     public def min(self, other: F32x4) -> F32x4:
         """In each lane, `self` where it is less than `other`, else
         `other`."""
+        ensures not (result.l0 > self.l0 or result.l0 > other.l0)
+        ensures not (result.l1 > self.l1 or result.l1 > other.l1)
+        ensures not (result.l2 > self.l2 or result.l2 > other.l2)
+        ensures not (result.l3 > self.l3 or result.l3 > other.l3)
         return F32x4(l0=(self.l0 if self.l0 < other.l0 else other.l0), l1=(self.l1 if self.l1 < other.l1 else other.l1), l2=(self.l2 if self.l2 < other.l2 else other.l2), l3=(self.l3 if self.l3 < other.l3 else other.l3))
 
     public def max(self, other: F32x4) -> F32x4:
         """In each lane, `self` where it is greater than `other`, else
         `other`."""
+        ensures not (result.l0 < self.l0 or result.l0 < other.l0)
+        ensures not (result.l1 < self.l1 or result.l1 < other.l1)
+        ensures not (result.l2 < self.l2 or result.l2 < other.l2)
+        ensures not (result.l3 < self.l3 or result.l3 < other.l3)
         return F32x4(l0=(self.l0 if self.l0 > other.l0 else other.l0), l1=(self.l1 if self.l1 > other.l1 else other.l1), l2=(self.l2 if self.l2 > other.l2 else other.l2), l3=(self.l3 if self.l3 > other.l3 else other.l3))
 
     public def abs(self) -> F32x4:
         """The absolute value of each lane."""
+        ensures not (result.l0 < 0.0)
+        ensures not (result.l1 < 0.0)
+        ensures not (result.l2 < 0.0)
+        ensures not (result.l3 < 0.0)
         return F32x4(l0=abs(self.l0), l1=abs(self.l1), l2=abs(self.l2), l3=abs(self.l3))
 
     public def sqrt(self) -> F32x4:
         """The square root of each lane."""
+        ensures not (result.l0 < 0.0)
+        ensures not (result.l1 < 0.0)
+        ensures not (result.l2 < 0.0)
+        ensures not (result.l3 < 0.0)
         return F32x4(l0=sqrt(self.l0), l1=sqrt(self.l1), l2=sqrt(self.l2), l3=sqrt(self.l3))
 
     public def mul_add(self, factor: F32x4, addend: F32x4) -> F32x4:
         """`self * factor + addend` in each lane, rounded after the product
         and again after the sum."""
+        ensures result.l0 == self.l0 * factor.l0 + addend.l0 or result.l0 != result.l0
+        ensures result.l1 == self.l1 * factor.l1 + addend.l1 or result.l1 != result.l1
+        ensures result.l2 == self.l2 * factor.l2 + addend.l2 or result.l2 != result.l2
+        ensures result.l3 == self.l3 * factor.l3 + addend.l3 or result.l3 != result.l3
         return F32x4(l0=self.l0 * factor.l0 + addend.l0, l1=self.l1 * factor.l1 + addend.l1, l2=self.l2 * factor.l2 + addend.l2, l3=self.l3 * factor.l3 + addend.l3)
 
     public def sum(self) -> float32:
         """The sum of the lanes, added in pairs: `(l0 + l1) + (l2 + l3)`
         for four lanes."""
+        ensures result == (self.l0 + self.l1) + (self.l2 + self.l3) or result != result
         return (self.l0 + self.l1) + (self.l2 + self.l3)
 
     public def to_list(self) -> list[float32]:
@@ -331,16 +407,20 @@ public copy class F32x8:
 
     public def splat(value: float32) -> F32x8:
         """Every lane holds `value`."""
+        ensures value != value or (result.l0 == value and result.l1 == value and result.l2 == value and result.l3 == value and result.l4 == value and result.l5 == value and result.l6 == value and result.l7 == value)
         return F32x8(l0=value, l1=value, l2=value, l3=value, l4=value, l5=value, l6=value, l7=value)
 
     public def load(values: list[float32], at: int64) -> F32x8:
         """The 8 elements of `values` from index `at`. Each index
         follows the list index rules and must be inside the list."""
+        requires -len(values) <= at and at + 7 < len(values)
         return F32x8(l0=values[at], l1=values[at + 1], l2=values[at + 2], l3=values[at + 3], l4=values[at + 4], l5=values[at + 5], l6=values[at + 6], l7=values[at + 7])
 
     public def store(self, values: mut list[float32], at: int64):
         """Writes the lanes over the 8 elements of `values` from index
         `at`. Each index must be inside the list."""
+        requires -len(values) <= at and at + 7 < len(values)
+        ensures len(values) == len(old(values))
         values[at] = self.l0
         values[at + 1] = self.l1
         values[at + 2] = self.l2
@@ -354,11 +434,13 @@ public copy class F32x8:
         """The 8 elements of the rank-1 Array `values` from index
         `at`. Each index follows the Array index rules and must be
         inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 7 < values.shape()[0]
         return F32x8(l0=values[at], l1=values[at + 1], l2=values[at + 2], l3=values[at + 3], l4=values[at + 4], l5=values[at + 5], l6=values[at + 6], l7=values[at + 7])
 
     public def store_array(self, values: mut Array[float32], at: int64):
         """Writes the lanes over the 8 elements of the rank-1 Array
         `values` from index `at`. Each index must be inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 7 < values.shape()[0]
         values[at] = self.l0
         values[at + 1] = self.l1
         values[at + 2] = self.l2
@@ -371,29 +453,70 @@ public copy class F32x8:
     public def min(self, other: F32x8) -> F32x8:
         """In each lane, `self` where it is less than `other`, else
         `other`."""
+        ensures not (result.l0 > self.l0 or result.l0 > other.l0)
+        ensures not (result.l1 > self.l1 or result.l1 > other.l1)
+        ensures not (result.l2 > self.l2 or result.l2 > other.l2)
+        ensures not (result.l3 > self.l3 or result.l3 > other.l3)
+        ensures not (result.l4 > self.l4 or result.l4 > other.l4)
+        ensures not (result.l5 > self.l5 or result.l5 > other.l5)
+        ensures not (result.l6 > self.l6 or result.l6 > other.l6)
+        ensures not (result.l7 > self.l7 or result.l7 > other.l7)
         return F32x8(l0=(self.l0 if self.l0 < other.l0 else other.l0), l1=(self.l1 if self.l1 < other.l1 else other.l1), l2=(self.l2 if self.l2 < other.l2 else other.l2), l3=(self.l3 if self.l3 < other.l3 else other.l3), l4=(self.l4 if self.l4 < other.l4 else other.l4), l5=(self.l5 if self.l5 < other.l5 else other.l5), l6=(self.l6 if self.l6 < other.l6 else other.l6), l7=(self.l7 if self.l7 < other.l7 else other.l7))
 
     public def max(self, other: F32x8) -> F32x8:
         """In each lane, `self` where it is greater than `other`, else
         `other`."""
+        ensures not (result.l0 < self.l0 or result.l0 < other.l0)
+        ensures not (result.l1 < self.l1 or result.l1 < other.l1)
+        ensures not (result.l2 < self.l2 or result.l2 < other.l2)
+        ensures not (result.l3 < self.l3 or result.l3 < other.l3)
+        ensures not (result.l4 < self.l4 or result.l4 < other.l4)
+        ensures not (result.l5 < self.l5 or result.l5 < other.l5)
+        ensures not (result.l6 < self.l6 or result.l6 < other.l6)
+        ensures not (result.l7 < self.l7 or result.l7 < other.l7)
         return F32x8(l0=(self.l0 if self.l0 > other.l0 else other.l0), l1=(self.l1 if self.l1 > other.l1 else other.l1), l2=(self.l2 if self.l2 > other.l2 else other.l2), l3=(self.l3 if self.l3 > other.l3 else other.l3), l4=(self.l4 if self.l4 > other.l4 else other.l4), l5=(self.l5 if self.l5 > other.l5 else other.l5), l6=(self.l6 if self.l6 > other.l6 else other.l6), l7=(self.l7 if self.l7 > other.l7 else other.l7))
 
     public def abs(self) -> F32x8:
         """The absolute value of each lane."""
+        ensures not (result.l0 < 0.0)
+        ensures not (result.l1 < 0.0)
+        ensures not (result.l2 < 0.0)
+        ensures not (result.l3 < 0.0)
+        ensures not (result.l4 < 0.0)
+        ensures not (result.l5 < 0.0)
+        ensures not (result.l6 < 0.0)
+        ensures not (result.l7 < 0.0)
         return F32x8(l0=abs(self.l0), l1=abs(self.l1), l2=abs(self.l2), l3=abs(self.l3), l4=abs(self.l4), l5=abs(self.l5), l6=abs(self.l6), l7=abs(self.l7))
 
     public def sqrt(self) -> F32x8:
         """The square root of each lane."""
+        ensures not (result.l0 < 0.0)
+        ensures not (result.l1 < 0.0)
+        ensures not (result.l2 < 0.0)
+        ensures not (result.l3 < 0.0)
+        ensures not (result.l4 < 0.0)
+        ensures not (result.l5 < 0.0)
+        ensures not (result.l6 < 0.0)
+        ensures not (result.l7 < 0.0)
         return F32x8(l0=sqrt(self.l0), l1=sqrt(self.l1), l2=sqrt(self.l2), l3=sqrt(self.l3), l4=sqrt(self.l4), l5=sqrt(self.l5), l6=sqrt(self.l6), l7=sqrt(self.l7))
 
     public def mul_add(self, factor: F32x8, addend: F32x8) -> F32x8:
         """`self * factor + addend` in each lane, rounded after the product
         and again after the sum."""
+        ensures result.l0 == self.l0 * factor.l0 + addend.l0 or result.l0 != result.l0
+        ensures result.l1 == self.l1 * factor.l1 + addend.l1 or result.l1 != result.l1
+        ensures result.l2 == self.l2 * factor.l2 + addend.l2 or result.l2 != result.l2
+        ensures result.l3 == self.l3 * factor.l3 + addend.l3 or result.l3 != result.l3
+        ensures result.l4 == self.l4 * factor.l4 + addend.l4 or result.l4 != result.l4
+        ensures result.l5 == self.l5 * factor.l5 + addend.l5 or result.l5 != result.l5
+        ensures result.l6 == self.l6 * factor.l6 + addend.l6 or result.l6 != result.l6
+        ensures result.l7 == self.l7 * factor.l7 + addend.l7 or result.l7 != result.l7
         return F32x8(l0=self.l0 * factor.l0 + addend.l0, l1=self.l1 * factor.l1 + addend.l1, l2=self.l2 * factor.l2 + addend.l2, l3=self.l3 * factor.l3 + addend.l3, l4=self.l4 * factor.l4 + addend.l4, l5=self.l5 * factor.l5 + addend.l5, l6=self.l6 * factor.l6 + addend.l6, l7=self.l7 * factor.l7 + addend.l7)
 
     public def sum(self) -> float32:
         """The sum of the lanes, added in pairs: `(l0 + l1) + (l2 + l3)`
         for four lanes."""
+        ensures result == ((self.l0 + self.l1) + (self.l2 + self.l3)) + ((self.l4 + self.l5) + (self.l6 + self.l7)) or result != result
         return ((self.l0 + self.l1) + (self.l2 + self.l3)) + ((self.l4 + self.l5) + (self.l6 + self.l7))
 
     public def to_list(self) -> list[float32]:
@@ -434,16 +557,23 @@ public copy class I64x2:
 
     public def splat(value: int64) -> I64x2:
         """Every lane holds `value`."""
+        ensures result.l0 == value and result.l1 == value
         return I64x2(l0=value, l1=value)
 
     public def load(values: list[int64], at: int64) -> I64x2:
         """The 2 elements of `values` from index `at`. Each index
         follows the list index rules and must be inside the list."""
+        requires -len(values) <= at and at + 1 < len(values)
+        ensures result.l0 == values[at]
+        ensures result.l1 == values[at + 1]
         return I64x2(l0=values[at], l1=values[at + 1])
 
     public def store(self, values: mut list[int64], at: int64):
         """Writes the lanes over the 2 elements of `values` from index
         `at`. Each index must be inside the list."""
+        requires -len(values) <= at and at + 1 < len(values)
+        ensures len(values) == len(old(values))
+        ensures len(values) < 2 or (values[at] == self.l0 and values[at + 1] == self.l1)
         values[at] = self.l0
         values[at + 1] = self.l1
 
@@ -451,11 +581,16 @@ public copy class I64x2:
         """The 2 elements of the rank-1 Array `values` from index
         `at`. Each index follows the Array index rules and must be
         inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 1 < values.shape()[0]
+        ensures result.l0 == values[at]
+        ensures result.l1 == values[at + 1]
         return I64x2(l0=values[at], l1=values[at + 1])
 
     public def store_array(self, values: mut Array[int64], at: int64):
         """Writes the lanes over the 2 elements of the rank-1 Array
         `values` from index `at`. Each index must be inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 1 < values.shape()[0]
+        ensures values.shape()[0] < 2 or (values[at] == self.l0 and values[at + 1] == self.l1)
         values[at] = self.l0
         values[at + 1] = self.l1
 
@@ -476,6 +611,7 @@ public copy class I64x2:
     public def abs(self) -> I64x2:
         """The absolute value of each lane. The least
         `int64` has none and reports overflow."""
+        requires self.l0 != -9223372036854775808 and self.l1 != -9223372036854775808
         ensures result.l0 >= 0 and result.l1 >= 0
         return I64x2(l0=abs(self.l0), l1=abs(self.l1))
 
@@ -483,6 +619,8 @@ public copy class I64x2:
         """The sum of the lanes, added in pairs: `(l0 + l1) + (l2 + l3)`
         for four lanes. A sum outside the element type
         reports overflow."""
+        requires __add_fits(self.l0, self.l1)
+        ensures result == self.l0 + self.l1
         return self.l0 + self.l1
 
     public def to_list(self) -> list[int64]:
@@ -520,16 +658,25 @@ public copy class I64x4:
 
     public def splat(value: int64) -> I64x4:
         """Every lane holds `value`."""
+        ensures result.l0 == value and result.l1 == value and result.l2 == value and result.l3 == value
         return I64x4(l0=value, l1=value, l2=value, l3=value)
 
     public def load(values: list[int64], at: int64) -> I64x4:
         """The 4 elements of `values` from index `at`. Each index
         follows the list index rules and must be inside the list."""
+        requires -len(values) <= at and at + 3 < len(values)
+        ensures result.l0 == values[at]
+        ensures result.l1 == values[at + 1]
+        ensures result.l2 == values[at + 2]
+        ensures result.l3 == values[at + 3]
         return I64x4(l0=values[at], l1=values[at + 1], l2=values[at + 2], l3=values[at + 3])
 
     public def store(self, values: mut list[int64], at: int64):
         """Writes the lanes over the 4 elements of `values` from index
         `at`. Each index must be inside the list."""
+        requires -len(values) <= at and at + 3 < len(values)
+        ensures len(values) == len(old(values))
+        ensures len(values) < 4 or (values[at] == self.l0 and values[at + 1] == self.l1 and values[at + 2] == self.l2 and values[at + 3] == self.l3)
         values[at] = self.l0
         values[at + 1] = self.l1
         values[at + 2] = self.l2
@@ -539,11 +686,18 @@ public copy class I64x4:
         """The 4 elements of the rank-1 Array `values` from index
         `at`. Each index follows the Array index rules and must be
         inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 3 < values.shape()[0]
+        ensures result.l0 == values[at]
+        ensures result.l1 == values[at + 1]
+        ensures result.l2 == values[at + 2]
+        ensures result.l3 == values[at + 3]
         return I64x4(l0=values[at], l1=values[at + 1], l2=values[at + 2], l3=values[at + 3])
 
     public def store_array(self, values: mut Array[int64], at: int64):
         """Writes the lanes over the 4 elements of the rank-1 Array
         `values` from index `at`. Each index must be inside the Array."""
+        requires len(values.shape()) == 1 and -values.shape()[0] <= at and at + 3 < values.shape()[0]
+        ensures values.shape()[0] < 4 or (values[at] == self.l0 and values[at + 1] == self.l1 and values[at + 2] == self.l2 and values[at + 3] == self.l3)
         values[at] = self.l0
         values[at + 1] = self.l1
         values[at + 2] = self.l2
@@ -570,6 +724,7 @@ public copy class I64x4:
     public def abs(self) -> I64x4:
         """The absolute value of each lane. The least
         `int64` has none and reports overflow."""
+        requires self.l0 != -9223372036854775808 and self.l1 != -9223372036854775808 and self.l2 != -9223372036854775808 and self.l3 != -9223372036854775808
         ensures result.l0 >= 0
         ensures result.l1 >= 0
         ensures result.l2 >= 0
@@ -580,6 +735,8 @@ public copy class I64x4:
         """The sum of the lanes, added in pairs: `(l0 + l1) + (l2 + l3)`
         for four lanes. A sum outside the element type
         reports overflow."""
+        requires __add_fits(self.l0 + self.l1, self.l2 + self.l3)
+        ensures result == (self.l0 + self.l1) + (self.l2 + self.l3)
         return (self.l0 + self.l1) + (self.l2 + self.l3)
 
     public def to_list(self) -> list[int64]:

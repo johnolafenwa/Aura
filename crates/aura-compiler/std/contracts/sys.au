@@ -1,0 +1,11 @@
+import sys
+
+
+@trusted("the runtime fails rather than return a time before the Unix epoch")
+def unix_time_ms() -> int64:
+    ensures result >= 0
+
+
+@trusted("the runtime counts milliseconds elapsed since its first clock read")
+def monotonic_time_ms() -> int64:
+    ensures result >= 0

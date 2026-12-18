@@ -44,6 +44,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("http", include_str!("../std/contracts/http.au")),
     ("regex", include_str!("../std/contracts/regex.au")),
     ("toml", include_str!("../std/contracts/toml.au")),
+    ("path", include_str!("../std/contracts/path.au")),
+    ("sys", include_str!("../std/contracts/sys.au")),
+    ("bytes", include_str!("../std/contracts/bytes.au")),
+    ("gzip", include_str!("../std/contracts/gzip.au")),
 ];
 
 /// The modules that have a contract file.
