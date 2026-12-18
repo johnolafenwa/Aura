@@ -23,7 +23,7 @@ def total(xs: list[int64]) -> int64:
 
 def spread(xs: list[int64], ys: list[int64]) -> list[int64]:
     mut out: list[int64] = []
-    for i in range(len(xs)):
+    for _i in range(len(xs)):
         out.append(0)
     low = I64x2.splat(-5)
     high = I64x2.splat(5)
