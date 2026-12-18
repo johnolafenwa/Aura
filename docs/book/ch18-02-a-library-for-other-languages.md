@@ -151,3 +151,22 @@ The full rules, including the other types that cross and how static
 libraries link, are in [C Libraries](/manual/c-libraries). The repository's
 *examples/c_library* directory has this library with a C program and a
 Python script that call every function.
+
+## Calling a library from JavaScript
+
+What if the caller runs in a browser? We can keep the same `export "C"`
+declarations and build a WebAssembly module. Try the two functions in
+*examples/webassembly/exports.au* after following the
+[WebAssembly setup instructions](/manual/webassembly).
+
+```sh
+aura build --target wasm32-unknown-unknown --lib -o exports.wasm examples/webassembly/exports.au
+```
+
+Once you've loaded the module, `instance.exports.add(19, 23)` gives you
+`42n`. The `n` tells you JavaScript received a `BigInt`. We added two
+32-bit integers and returned a 64-bit sum so every possible sum fits.
+For `echo`, we need one more step. The browser and the module have separate
+storage, so we copy the text into the module's memory before the call.
+[Passing Text](/manual/webassembly#passing-text) shows how to copy the
+answer back and release both references.

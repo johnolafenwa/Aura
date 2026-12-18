@@ -34,6 +34,8 @@ aura check app.au
 | `aura build --lib [--name c_name] [--header path.h] -o path file.au` | Build a shared (`.so`, `.dylib`, `.dll`) or static (`.a`, `.lib`) C library of the program's `export "C"` functions, and write its C header. See [C Libraries](/manual/c-libraries). |
 | `aura build --freestanding [--target name] [--kernel] -o path.o file.au` | Write one relocatable object with no dependency on the Aura runtime or an operating system. See [Freestanding Builds](/manual/freestanding). |
 | `aura check --freestanding [--target name] [--kernel] file.au` | Type-check, then report what a freestanding build cannot compile. |
+| `aura build --target wasm32-wasip1 file.au` | Build a [WebAssembly command](/manual/webassembly#run-a-command) for Wasmtime. |
+| `aura build --target wasm32-unknown-unknown --lib file.au` | Build a [WebAssembly library](/manual/webassembly#call-a-library) with named exports and linear memory. |
 | `aura build --target name -o path file.au` | Build a native binary for another Linux machine. See [Building for Another Machine](#building-for-another-machine). |
 | `aura build --target-cpu native -o path file.au` | Build a native binary for the instruction set of this machine's CPU. See [Target CPU](#target-cpu). |
 | `aura --offline <command> ...` | Run a package-aware command without network git access. `AURA_OFFLINE=1` sets the same mode. |
@@ -196,6 +198,16 @@ A debug build runs slower than a normal one. A union, a callable, and a
 class with a field that is itself more than one word are not shown yet. A
 value whose last use has passed has already been released, so it reads
 `<unset>` or null.
+
+### Building for WebAssembly
+
+Use `--target` to select the host interface. Both commands produce a
+`.wasm` file. See [WebAssembly](/manual/webassembly) for setup and limits.
+
+```sh
+aura build --target wasm32-wasip1 -o hello.wasm examples/webassembly/hello.au
+aura build --target wasm32-unknown-unknown --lib -o exports.wasm examples/webassembly/exports.au
+```
 
 ### Building for Another Machine
 

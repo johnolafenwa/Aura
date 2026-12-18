@@ -49,6 +49,10 @@ Frozen bindings have no startup call. Native code uses scalar immediates or read
 | `debug`, `release` | `bool` | The selected build profile |
 | `cfg` | `dict[str, str]` | Features from the entry manifest and command line |
 
+On [WebAssembly](/manual/webassembly), `build.arch` is `"wasm32"` and
+`build.pointer_width` is `32`. A WASI command has `build.os == "wasi"`
+and `build.hosted`. A library has `build.os == "none"` and `build.freestanding`.
+
 Use membership when a feature might be absent. A bare `--cfg tracing` sets its value to the string `"true"`. An empty value is legal. The first equals sign separates the name from its value.
 
 ```aura

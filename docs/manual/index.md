@@ -104,6 +104,8 @@ maintained surface by area and states how it may change.
   Linux, with the `Array` shape rules, one meaning on every device, whole
   expressions run as one piece of GPU work, gradients, layers, and
   optimizers.
+- [WebAssembly](/manual/webassembly) covers commands for Wasmtime and
+  functions that JavaScript can call.
 - [Freestanding Builds](/manual/freestanding): objects with no runtime and
   no operating system, exported C functions, and the trap hook.
 - [Memory Module](/manual/mem): plain, volatile, and atomic access to

@@ -2,6 +2,15 @@
 
 Last updated: 2026-12-15
 
+## WebAssembly commands and libraries (in review)
+
+- Build a command for Wasmtime and an import-free library for JavaScript.
+- [Checkpoint 89](../architecture_docs/89-webassembly-target-design-checkpoint.md),
+  [manual](../docs/manual/webassembly.md) and
+  [examples](../examples/webassembly/) cover both targets.
+- Both examples verify and run under their hosts. See the
+  [work note](2026-12-17-webassembly.md) for checks and limits.
+
 ## Proved-check removal fixes (in review)
 
 - Target: fix the three findings of the proved-check differential tests.
