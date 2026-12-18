@@ -14100,7 +14100,10 @@ impl<'a> FunctionCompiler<'a> {
                 self.compile_union_clone(&union, &object.values)
             }
             MethodDispatch::Candidates { candidates, erased } => {
-                if *erased {
+                // A shared payload's contract is on the outer class only.
+                // Do not unwrap a union to look for an inner invariant.
+                let optional_guard = field == crate::ast::CLASS_INVARIANT_METHOD;
+                if *erased && !optional_guard {
                     self.compile_borrowed_receiver_dispatch(
                         object,
                         receiver_place,
@@ -14108,7 +14111,13 @@ impl<'a> FunctionCompiler<'a> {
                         candidates,
                     )
                 } else {
-                    self.compile_candidate_dispatch(object, receiver_place, args, candidates)
+                    self.compile_candidate_dispatch(
+                        object,
+                        receiver_place,
+                        args,
+                        candidates,
+                        optional_guard,
+                    )
                 }
             }
         }
@@ -22359,6 +22368,7 @@ impl<'a> FunctionCompiler<'a> {
         receiver_place: Option<&str>,
         args: &[MirArg],
         candidates: &[MethodCandidate],
+        optional_guard: bool,
     ) -> std::result::Result<ValueRef, String> {
         let result_ty = self.dynamic_result_type(candidates)?;
         let join_block = self.builder.create_block();
@@ -22371,6 +22381,7 @@ impl<'a> FunctionCompiler<'a> {
             &result_ty,
             &result_vars,
             join_block,
+            optional_guard,
         )?;
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
@@ -22488,6 +22499,7 @@ impl<'a> FunctionCompiler<'a> {
                 &result_ty,
                 &result_vars,
                 join_block,
+                false,
             )?;
         }
 
@@ -22502,6 +22514,7 @@ impl<'a> FunctionCompiler<'a> {
             &result_ty,
             &result_vars,
             join_block,
+            false,
         )?;
 
         self.builder.switch_to_block(join_block);
@@ -22512,7 +22525,7 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Emits the runtime-type candidate chain: each candidate tests the
     /// receiver's runtime type, calls its method on a match, stores the
-    /// coerced result, and jumps to `join_block`; the final fallthrough traps.
+    /// coerced result, and jumps to `join_block`; only an optional guard admits no match.
     #[allow(clippy::too_many_arguments)]
     fn emit_candidate_chain(
         &mut self,
@@ -22523,6 +22536,7 @@ impl<'a> FunctionCompiler<'a> {
         result_ty: &DirectType,
         result_vars: &[Var],
         join_block: Blk,
+        optional_guard: bool,
     ) -> std::result::Result<(), String> {
         // Every runtime candidate starts from the same ownership state. Emitting
         // one candidate's taken edge can consume or release an owned projected
@@ -22594,8 +22608,17 @@ impl<'a> FunctionCompiler<'a> {
             self.builder.seal_block(else_block);
         }
         self.layout_scratch = caller_owned.clone();
-        self.emit_pending_cleanups(true)?;
-        self.builder.trap(TrapCode::User(1));
+        // An erased shared payload can have no invariant. The reserved
+        // check is the only method whose absence means there is no work.
+        if optional_guard {
+            let unit = unit_value(&mut *self.builder);
+            self.store_result_vars(result_vars, &unit)?;
+            self.release_all_temporary_owned();
+            self.builder.jump(join_block, &[]);
+        } else {
+            self.emit_pending_cleanups(true)?;
+            self.builder.trap(TrapCode::User(1));
+        }
 
         for (candidate, then_block) in candidates.iter().zip(then_blocks) {
             self.builder.switch_to_block(then_block);

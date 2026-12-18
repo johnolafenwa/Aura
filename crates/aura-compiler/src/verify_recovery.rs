@@ -51,7 +51,12 @@ impl<'a> Exec<'a> {
     /// task was cancelled. Another task may have changed it at any time,
     /// so it is any value of its type, which the program does not know
     /// either. `None` for every other call.
-    pub(super) fn shared_value(&mut self, callee: &CallTarget, ty: Option<&Type>) -> Option<Val> {
+    pub(super) fn shared_value(
+        &mut self,
+        state: &mut State,
+        callee: &CallTarget,
+        ty: Option<&Type>,
+    ) -> Option<Val> {
         let shared = match callee {
             CallTarget::Runtime {
                 op: RuntimeOp::Queue(op),
@@ -73,7 +78,38 @@ impl<'a> Exec<'a> {
         if !shared {
             return None;
         }
-        Some(self.fresh(ty?, "shared"))
+        // Only the payload's own invariant survives publication. In
+        // particular, an impossible invariant must not rule out a closed
+        // queue. Apply it to the successful variant under its tag.
+        let value = self.fresh(ty?, "shared");
+        match (&value, callee) {
+            (
+                Val::Enum(name, tag, payloads),
+                CallTarget::Runtime {
+                    op: RuntimeOp::Queue(op),
+                    ..
+                },
+            ) => {
+                let variant = match op {
+                    QueueOp::Poll | QueueOp::PollTimeout => "Ready",
+                    QueueOp::Get
+                    | QueueOp::GetTimeout
+                    | QueueOp::GetInTaskGroup
+                    | QueueOp::GetWithRegisteredProducers => "Item",
+                    _ => return Some(value),
+                };
+                if let Some(index) = self.cx.variant_index(name, variant) {
+                    let outer = state.pc.clone();
+                    state.pc = and(&outer, &format!("(= {tag} {index})"));
+                    self.assume_record_invariants(state, &payloads[index]);
+                    state.pc = outer;
+                }
+            }
+            // The cell value or get_or result. The latter's fallback is
+            // checked by the same guard as a send.
+            _ => self.assume_record_invariants(state, [&value]),
+        }
+        Some(value)
     }
 }
 
@@ -302,7 +338,7 @@ impl<'a> Exec<'a> {
         args: &[MirArg],
         ty: Option<&Type>,
     ) -> Option<Val> {
-        if let Some(value) = self.shared_value(callee, ty) {
+        if let Some(value) = self.shared_value(state, callee, ty) {
             return Some(value);
         }
         let (function, object) = match callee {

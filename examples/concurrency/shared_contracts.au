@@ -1,0 +1,29 @@
+import sync
+
+class Count:
+    value: int64
+    invariant 0 <= self.value and self.value <= 100
+
+def next_count(n: int64) -> int64:
+    requires 0 <= n and n < 100
+    ensures result == n + 1
+    return n + 1
+
+def main():
+    counts = Queue[Count]()
+    counter = sync.Mutex[Count](Count(value=1))
+    with TaskGroup() as group:
+        task = group.start(next_count, 4)
+        match task.result():
+            case TaskResult.Ready(n):
+                assert n == 5
+                with c = counter.lock():
+                    assert c.value >= 0
+                    c.value = n
+                    _ = counts.put(Count(value=c.value))
+            case _:
+                pass
+    counts.close()
+    for item in counts:
+        assert item.value <= 100
+        print(item.value)
