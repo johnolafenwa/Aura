@@ -28,3 +28,11 @@ AU2048 for a floating-point classifier in a contract and AU2002 for
 the tensor dtype query. The lock test also exposed a projected write
 through a loan that left the verifier with a stale field value.
 The recovery fixture exercises the guards for unproved publications.
+
+## Combined Checks
+
+All 1,268 documentation examples and 27 differential harness tests passed.
+The combined compiler passes formatting and Clippy. The runtime suite
+passed with one test thread and a memory-backed temporary directory.
+The three positive fixtures matched across native builds and MIR, with
+26 checks removed. The recovery example kept its runtime guards.
