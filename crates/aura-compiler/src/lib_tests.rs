@@ -5037,7 +5037,8 @@ fn semantic_diagnostics_preserve_the_first_error_from_check_fail_fixtures() {
         // The single-error API reports the first error reached by the
         // checker. In these fixtures an independent error in a later
         // checking pass is earlier in the file. Pin each such location.
-        let preceding: &[(&str, usize)] = match path.file_stem().unwrap().to_str().unwrap() {
+        let fixture = path.file_stem().unwrap().to_str().unwrap();
+        let preceding: &[(&str, usize)] = match fixture {
             "ambiguous_floor_division_trait_impls_are_rejected" => {
                 &[("AU3002", 10), ("AU3002", 14)]
             }
@@ -5050,11 +5051,24 @@ fn semantic_diagnostics_preserve_the_first_error_from_check_fail_fixtures() {
             "bound_method_view_result" => &[("AU3010", 5)],
             _ => &[],
         };
+        // The only other independent errors are later uses in these
+        // fixtures. Reject follow-on errors anywhere in the suite.
+        let following: &[(&str, usize)] = match fixture {
+            "borrowed_return_ambiguous_source" => &[("AU3002", 4)],
+            "contract_ensures_on_view" => &[("AU3010", 6)],
+            "union_narrow_view_overlap" => &[("AU2999", 6)],
+            _ => &[],
+        };
         if !errors
             .iter()
-            .take(preceding.len())
+            .skip(preceding.len() + 1)
             .map(|error| (error.code.as_str(), error.span.unwrap().line))
-            .eq(preceding.iter().copied())
+            .eq(following.iter().copied())
+            || !errors
+                .iter()
+                .take(preceding.len())
+                .map(|error| (error.code.as_str(), error.span.unwrap().line))
+                .eq(preceding.iter().copied())
             || errors.get(preceding.len()).is_none_or(|error| {
                 let suffix = error
                     .span
@@ -5147,16 +5161,31 @@ fn failed_local_does_not_hide_errors_in_other_functions() {
 }
 
 #[test]
-fn semantic_diagnostics_do_not_report_failed_match_return_flow_or_alias_cycles_twice() {
+fn semantic_diagnostics_suppress_dependent_errors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check-fail");
     for name in [
         "non_exhaustive_match",
         "alias_cycle_nested",
         "generator_borrowed_param",
+        "json_derive_union_field",
+        "json_derive_positional_payload",
+        "json_codec_missing_schema",
+        "decorator_generic_result",
+        "decorator_reads_slot",
+        "trait_impl_tuple_target",
     ] {
         let path = root.join(format!("{name}.au"));
         let source = fs::read_to_string(&path).unwrap();
         let errors = super::semantic_diagnostics(&path, &source, 50);
         assert_eq!(errors.len(), 1, "{name}: {errors:#?}");
     }
+}
+
+#[test]
+fn semantic_diagnostics_rejected_manager_does_not_invent_a_missing_return() {
+    let temp = TempDir::new("aura-with-flow");
+    let source = "import fs\nimport io\n\ndef line_count(path: str) -> Result[int64, io.Error]:\n    with file = fs.open(path):\n        text = try file.read_all()\n        return Result.Ok(len(text))\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].code, "AU2017");
 }
