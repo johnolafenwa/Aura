@@ -434,9 +434,9 @@ public class Parameter[T]:
         has a gradient with respect to it."""
         return Tensor[T](node=tensor.__aura_node_op(self.slot, 7, list[int64]()))
 
-    # no-contract: the gradient lives in host memory beside the held tensor, whose shape no clause can
-    # name. `@allow("missing-contract")` cannot stand here: the parser takes no decorator beside `@property`.
+    # no-contract: the gradient lives in host memory beside the held tensor, whose shape no clause can name
     @property
+    @allow("missing-contract")
     public def grad(self) -> Tensor[T]:
         """The gradients `backward()` has added since the parameter was
         last assigned or cleared: zeros when there are none."""

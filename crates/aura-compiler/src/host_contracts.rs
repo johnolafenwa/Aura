@@ -45,7 +45,6 @@ const SOURCES: &[(&str, &str)] = &[
     ("regex", include_str!("../std/contracts/regex.au")),
     ("toml", include_str!("../std/contracts/toml.au")),
     ("path", include_str!("../std/contracts/path.au")),
-    ("sys", include_str!("../std/contracts/sys.au")),
     ("bytes", include_str!("../std/contracts/bytes.au")),
     ("gzip", include_str!("../std/contracts/gzip.au")),
 ];

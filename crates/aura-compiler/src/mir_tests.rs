@@ -16838,3 +16838,42 @@ def gathered(a: int64) -> list[int64]:
     // So does a comprehension's clause.
     assert_eq!(literals("gathered").1, 0);
 }
+
+#[test]
+fn proved_library_ensures_are_not_checked_again_at_run_time() {
+    // `aura verify --std all --strict` proves every library function that
+    // is not `@trusted` (ADR-0291), so a program checks only the `ensures`
+    // of trusted ones. The verifier's own lowering keeps them all.
+    let source = r#"
+import collections
+
+def main():
+    mut queue = collections.Deque[int64]()
+    queue.push_back(1)
+    print(queue.get(0))
+"#;
+    let ensures_in = |module: &MirModule, name: &str| {
+        module
+            .functions
+            .iter()
+            .filter(|function| function.name.starts_with(name))
+            .flat_map(|function| function.blocks.iter())
+            .filter(|block| {
+                matches!(
+                    block.terminator,
+                    Terminator::AssertFail {
+                        kind: AssertKind::Ensures,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let module = crate::lower_source_to_mir(source).expect("the program lowers");
+    // `push_back` is proved; `get` is trusted and keeps its clause.
+    assert_eq!(ensures_in(&module, "collections::Deque.push_back"), 0);
+    assert!(ensures_in(&module, "collections::Deque.get") > 0);
+    let program = crate::check_source(source).expect("the program checks");
+    let verified = crate::mir::lower_for_verification(&program);
+    assert!(ensures_in(&verified, "collections::Deque.push_back") > 0);
+}

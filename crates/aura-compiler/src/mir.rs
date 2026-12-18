@@ -15452,7 +15452,10 @@ impl<'a> Lowerer<'a> {
     /// time. The verifier's own lowering keeps them, since it proves them.
     fn ensures_proved_by_std_gate(&self, function: &crate::ast::FunctionDecl) -> bool {
         !VERIFICATION.with(|enabled| enabled.get())
-            && !function.proof.as_ref().is_some_and(|marker| marker.is_trusted())
+            && !function
+                .proof
+                .as_ref()
+                .is_some_and(|marker| marker.is_trusted())
             && crate::builtin_sources::has_source_part(&[self.module_name.to_string()])
     }
 

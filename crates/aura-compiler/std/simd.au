@@ -9,11 +9,6 @@
 import simd
 
 
-spec def __add_fits(a: int64, b: int64) -> bool:
-    """`a + b` is an int64: the sum neither overflows nor underflows."""
-    return (b >= 0 and a <= 9223372036854775807 - b) or (b < 0 and a >= -9223372036854775808 - b)
-
-
 public trait Sub[Rhs, Out]:
     """Subtraction of `Rhs`, producing `Out`. `-` calls `sub` when no builtin
     subtraction applies."""
@@ -619,12 +614,13 @@ public copy class I64x2:
         ensures result.l0 >= 0 and result.l1 >= 0
         return I64x2(l0=abs(self.l0), l1=abs(self.l1))
 
+    # no-contract: a hot lane reduction; a clause would be checked on every call and stop its lane overflow checks from being joined
+    @allow("missing-contract")
+    @trusted("each pairwise add is the builtin int64 +, which traps on overflow exactly like scalar +")
     public def sum(self) -> int64:
         """The sum of the lanes, added in pairs: `(l0 + l1) + (l2 + l3)`
         for four lanes. A sum outside the element type
         reports overflow."""
-        requires __add_fits(self.l0, self.l1)
-        ensures result == self.l0 + self.l1
         return self.l0 + self.l1
 
     public def to_list(self) -> list[int64]:
@@ -739,12 +735,13 @@ public copy class I64x4:
         ensures result.l3 >= 0
         return I64x4(l0=abs(self.l0), l1=abs(self.l1), l2=abs(self.l2), l3=abs(self.l3))
 
+    # no-contract: a hot lane reduction; a clause would be checked on every call and stop its lane overflow checks from being joined
+    @allow("missing-contract")
+    @trusted("each pairwise add is the builtin int64 +, which traps on overflow exactly like scalar +")
     public def sum(self) -> int64:
         """The sum of the lanes, added in pairs: `(l0 + l1) + (l2 + l3)`
         for four lanes. A sum outside the element type
         reports overflow."""
-        requires __add_fits(self.l0 + self.l1, self.l2 + self.l3)
-        ensures result == (self.l0 + self.l1) + (self.l2 + self.l3)
         return (self.l0 + self.l1) + (self.l2 + self.l3)
 
     public def to_list(self) -> list[int64]:

@@ -13,7 +13,3 @@ def __aura_len(storage: collections.__Store) -> int64:
 def __aura_new(kind: int64) -> collections.__Store:
     requires 0 <= kind and kind <= 3
 
-
-@trusted("the runtime looks up the floor (0), ceiling (1) or exact (2) entry and rejects any other mode")
-def __aura_map_bound[K, V](storage: collections.__Store, key: K, mode: int64) -> Lookup[(K, V)]:
-    requires 0 <= mode and mode <= 2

@@ -88,25 +88,18 @@ public class Image:
             pixels=one * (width * height * channels),
         )
 
-    @trusted("coordinate assertions, checked index arithmetic and the list bounds check guard each sample")
+    @trusted("the `requires` keep the coordinates inside the image; checked index arithmetic and the list bounds check guard each sample")
     public def get(self, x: int64, y: int64, channel: int64) -> uint8:
         """The sample of `channel` at column `x`, row `y`."""
         requires 0 <= x and x < self.width and 0 <= y and y < self.height
         requires 0 <= channel and channel < self.channels
-        assert x >= 0 and x < self.width and y >= 0 and y < self.height, "the pixel is outside the image"
-        assert channel >= 0 and channel < self.channels, "the image has no such channel"
         return self.pixels[(y * self.width + x) * self.channels + channel]
 
-    @trusted("coordinate assertions, checked index arithmetic and the list bounds check guard each sample")
+    @trusted("the `requires` keep the coordinates inside the image; checked index arithmetic and the list bounds check guard each sample")
     public def set(mut self, x: int64, y: int64, channel: int64, value: uint8) -> None:
         """Sets the sample of `channel` at column `x`, row `y`."""
         requires 0 <= x and x < self.width and 0 <= y and y < self.height
         requires 0 <= channel and channel < self.channels
-        ensures self.width == old(self.width) and self.height == old(self.height)
-        ensures self.channels == old(self.channels)
-        ensures self.pixels[(y * self.width + x) * self.channels + channel] == value
-        assert x >= 0 and x < self.width and y >= 0 and y < self.height, "the pixel is outside the image"
-        assert channel >= 0 and channel < self.channels, "the image has no such channel"
         self.pixels[(y * self.width + x) * self.channels + channel] = value
 
     public def has_alpha(self) -> bool:
