@@ -8,7 +8,7 @@ class Flush:
 def work(divisor: int64) -> Result[int64, str]:
     with sink = Flush(name="sink"):
         return Result.Ok(10 // divisor)
-    return Result.Ok(0)
+    return Result.Ok(0)  # allow(AU2201)
 
 def main():
     match work(0):

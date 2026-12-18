@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { spawn } = require("node:child_process");
-const { uriToPath } = require("./uri");
+const { canonicalFileUri, uriToPath } = require("./uri");
 const { createPositionMapper } = require("./positions");
 
 let workspaceRoots = [];
@@ -371,6 +371,10 @@ function realPath(filePath) {
   }
 }
 
+function hasCompilerErrors(analysis) {
+  return !analysis || (analysis.diagnostics || []).some((item) => (item.severity ?? 1) === 1);
+}
+
 // The file URIs an analysis read, as dependency keys. A failed analysis may
 // stop before it reads every import, so it keeps the previous dependencies.
 function compilerDependencyUris(analysis, previous = new Set()) {
@@ -383,7 +387,7 @@ function compilerDependencyUris(analysis, previous = new Set()) {
   for (const filePath of paths) {
     dependencies.add(pathToFileURL(filePath).toString());
   }
-  if (!analysis || (analysis.diagnostics || []).length > 0) {
+  if (hasCompilerErrors(analysis)) {
     for (const dependency of previous) {
       dependencies.add(dependency);
     }
@@ -423,8 +427,32 @@ function compilerCompletionToLsp(item, kind) {
   return result;
 }
 
+// Inactive suites belong to the entry document. Diagnostics may also refer
+// to imported files, whose columns use their own source text.
+function compilerDiagnosticsByUri(analysis, documentUri, source) {
+  const entry = canonicalFileUri(documentUri);
+  const groups = new Map([[documentUri, []]]);
+  for (const diagnostic of analysis.diagnostics || []) {
+    const path = diagnostic.file_path;
+    const target = path ? pathToFileURL(path).toString() : entry;
+    const uri = target === entry ? documentUri : target;
+    if (!groups.has(uri)) {
+      groups.set(uri, []);
+    }
+    groups.get(uri).push(diagnostic);
+  }
+  for (const [uri, diagnostics] of groups) {
+    const local = uri === documentUri;
+    const text = local ? source : analyzedFileSource(analysis, diagnostics[0].file_path);
+    groups.set(uri, compilerDiagnosticsToLsp(
+      { diagnostics, inactive_lines: local && analysis.inactive_lines }, uri, text
+    ));
+  }
+  return groups;
+}
+
 function compilerDiagnosticsToLsp(analysis, documentUri, source) {
-  const positions = analysisPositions(analysis);
+  const positions = createPositionMapper(source ?? analyzedSources.get(analysis)?.source);
   const diagnostics = (analysis.diagnostics || []).map((diagnostic) => {
     const result = {
       severity: diagnostic.severity,
@@ -752,6 +780,8 @@ module.exports = {
   compilerDefinitionToLspLocation,
   compilerDependencyUris,
   compilerDiagnosticsToLsp,
+  compilerDiagnosticsByUri,
+  hasCompilerErrors,
   compilerHoverAtPosition,
   compilerSymbolsToLsp,
   findOccurrence,

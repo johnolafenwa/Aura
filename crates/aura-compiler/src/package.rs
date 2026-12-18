@@ -934,6 +934,8 @@ struct ResolvedGitDependency {
 #[derive(Deserialize, Default)]
 struct RawBuildSection {
     #[serde(default)]
+    deny_warnings: bool,
+    #[serde(default)]
     cfg: Option<toml::Value>,
 }
 
@@ -1068,6 +1070,16 @@ struct ParsedPackageManifest {
     dependencies: BTreeMap<String, RawDependency>,
     ffi_dependencies: BTreeSet<String>,
     foreign_link: ForeignLinkPlan,
+}
+
+/// The command-line flag can also turn on denial for a single invocation.
+/// Ordinary package loading reports malformed manifests.
+pub fn deny_warnings(entry: &Path) -> bool {
+    find_enclosing_package_manifest_dir(&crate::absolutize(entry))
+        .ok()
+        .flatten()
+        .and_then(|directory| load_raw_manifest(&directory.join(MANIFEST_NAME)).ok())
+        .is_some_and(|manifest| manifest.build.deny_warnings)
 }
 
 pub(crate) fn manifest_cfg_for_entry(entry: &Path) -> Result<BTreeMap<String, String>> {

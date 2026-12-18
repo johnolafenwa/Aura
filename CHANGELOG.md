@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- `aura check`, `run` and `build` report independent errors and warnings
+  together. Use `--max-errors N` to set the limit and `--deny-warnings` to
+  reject warnings. Apply [suggested edits](docs/manual/diagnostics.md)
+  with `aura check --fix` or an editor quick fix.
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using

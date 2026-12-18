@@ -10,7 +10,7 @@ The server provides:
 - document symbols
 - hover
 - go-to-definition
-- document diagnostics
+- errors, warnings and quick fixes by source file
 - signature help, references, and rename
 - whole-document formatting
 
@@ -106,6 +106,14 @@ Signature help, references, and rename already take and return UTF-16
 positions, so the bridge forwards them unchanged.
 
 ## Diagnostics
+
+The server publishes all errors and warnings for each file. An open file
+uses its own analysis. A closed import shows the combined reports from its
+open importers. Rechecking clears diagnostics that no longer apply.
+
+Use the editor's Quick Fix command on a diagnostic to see suggested edits.
+A preferred action applies the compiler's machine-applicable edits together.
+Each edit uses the source range in the file that owns the diagnostic.
 
 Compiler diagnostics keep their stable `AU####` code, related source spans,
 notes, help, and machine-applicable edits through the LSP mapping. The bridge

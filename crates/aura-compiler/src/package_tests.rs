@@ -3173,3 +3173,26 @@ fn fixed_array_size_uses_the_imported_c_records_declared_alignment() {
         }
     }
 }
+
+#[test]
+fn source_warnings_follow_imports_and_manifest_defaults() {
+    let temp = TempDir::new("aura-warning-import");
+    let project = write_package(&temp, "app", "app", "[build]\ndeny_warnings = true\n");
+    let entry = project.join("src").join("main.au");
+    let helper = project.join("src").join("helper.au");
+    let source = "public def answer() -> int32:\n    unused = 21\n    return 42\n";
+    fs::write(&helper, source).unwrap();
+    assert!(crate::deny_warnings(&entry));
+    assert!(!crate::deny_warnings(&temp.path.join("other.au")));
+    let warnings = crate::source_warnings(
+        &entry,
+        "import helper\ndef main() -> int32:\n    return helper.answer()\n",
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].code, "AU5001");
+    assert_eq!(warnings[0].render_source.as_deref(), Some(source));
+    assert_eq!(
+        Path::new(warnings[0].render_path.as_ref().unwrap()),
+        crate::absolutize(&helper)
+    );
+}
