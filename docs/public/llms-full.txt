@@ -38717,6 +38717,9 @@ def main():
             break
         total += reading
         count += 1
+    if count == 0:
+        print("no readings")
+        return
     print(f"{count} readings, average {total / count.to_float():.2f}")
 ```
 
@@ -38733,7 +38736,9 @@ element. `120.0` is impossible for this sensor, so `break` leaves the loop
 altogether, and the last reading, `18.0`, is never seen. Three readings were
 counted: `21.5`, `19.0`, and `22.5`. Notice the `count.to_float()` in the
 last line. `count` is an integer and `total` is a float, so they can't be
-divided directly.
+divided directly. The `if count == 0` check before it means the
+program never divides by zero, even when every reading is bad, and the
+verifier can see that for itself.
 
 The loop binding, `reading` here, is new on each pass and belongs to the
 loop's block, so it doesn't exist after the loop ends. The loop borrows each
