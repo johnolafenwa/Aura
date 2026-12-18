@@ -192,3 +192,33 @@ fn fixes_each_checked_file_in_the_package() {
         .success());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn kernel_package_checks_each_boards_sources_for_its_target() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/freestanding/kernel/src");
+    let dir = std::env::temp_dir().join(format!("aura-kernel-{}", std::process::id()));
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::copy(root.join("../Aura.toml"), dir.join("Aura.toml")).unwrap();
+    for file in ["main.au", "x86_64.au"] {
+        std::fs::copy(root.join(file), src.join(file)).unwrap();
+    }
+    for (target, file) in [
+        ("aarch64-unknown-none", "main.au"),
+        ("riscv64gc-unknown-none-elf", "main.au"),
+        ("x86_64-unknown-none", "x86_64.au"),
+    ] {
+        let output = aura()
+            .args(["check", "--freestanding", "--target", target])
+            .arg(src.join(file))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

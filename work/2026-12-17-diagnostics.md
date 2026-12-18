@@ -13,10 +13,16 @@ and checks that the line comment suppresses the unused binding warning.
 ## Verification
 
 The combined compiler reported exactly ten independent errors in each
-command. The six CLI tests also cover JSON, warning denial, CRLF edits,
+command. The seven CLI tests also cover JSON, warning denial, CRLF edits,
 package repairs and a warning alongside a runtime trap. All 1,267
 documentation examples and 206 language server tests passed. The example
 proved its contract and printed `42`.
+
+All 3,236 compiler library tests passed with and without instrumentation.
+All 449 existing CLI tests passed. A package-wide check of the kernel
+example exposed x86 instructions on ARM. The x86 declarations use a build
+condition. The regression checks all three boards. Local freestanding builds
+produced ARM, RISC-V and x86 objects.
 
 All 1,918 runtime unit tests passed with temporary files on tmpfs. The
 overlay filesystem failed the test for reading a resident file without
@@ -30,4 +36,4 @@ pins those additional locations without editing the fixtures.
 
 ## Follow-Up
 
-Check the complete compiler suite, coverage and hosted jobs before merging.
+Check the hosted workspace coverage and platform jobs before merging.
