@@ -46,6 +46,34 @@ impl<'a> Exec<'a> {
         Some(Val::Enum(name, tag, payloads))
     }
 
+    /// Leaving a lock block puts the guarded value back in its cell, where
+    /// `Mutex.replace` and the functions around it take it out again with
+    /// their result's class invariants assumed. So the block proves that
+    /// each object in the value keeps its invariants, as a call does for
+    /// its arguments.
+    fn prove_lock_handback(&mut self, state: &State, callee: &CallTarget, args: &[MirArg]) {
+        if !is_host(callee, LOCK_PUT) {
+            return;
+        }
+        let Some(arg) = args.get(1) else {
+            return;
+        };
+        let Some(ty) = self.operand_type(&arg.value) else {
+            return;
+        };
+        let value = self.operand(&mut state.clone(), &arg.value, None);
+        let span = self.span;
+        self.prove_value_invariant(state, &value, span, "the value a lock block puts back");
+        self.prove_inner_invariants(
+            state,
+            &ty,
+            &value,
+            "value",
+            "that a lock block puts back",
+            span,
+        );
+    }
+
     /// The result of a step that reads what other tasks share: a receive
     /// from a queue, the value a lock block starts with, and whether the
     /// task was cancelled. Another task may have changed it at any time,
@@ -67,7 +95,7 @@ impl<'a> Exec<'a> {
             CallTarget::Runtime {
                 op: RuntimeOp::Host(host),
                 ..
-            } => host.name() == "sync::__aura_cell_take",
+            } => host.name() == LOCK_TAKE,
             _ => false,
         };
         if !shared {
@@ -75,6 +103,21 @@ impl<'a> Exec<'a> {
         }
         Some(self.fresh(ty?, "shared"))
     }
+}
+
+/// The host calls a lock block starts and ends with.
+const LOCK_TAKE: &str = "sync::__aura_cell_take";
+const LOCK_PUT: &str = "sync::__aura_cell_put";
+
+/// Whether `callee` is the host function `name`.
+fn is_host(callee: &CallTarget, name: &str) -> bool {
+    matches!(
+        callee,
+        CallTarget::Runtime {
+            op: RuntimeOp::Host(host),
+            ..
+        } if host.name() == name
+    )
 }
 
 // ----- Tensor shapes -----------------------------------------------------
@@ -303,8 +346,16 @@ impl<'a> Exec<'a> {
         ty: Option<&Type>,
     ) -> Option<Val> {
         if let Some(value) = self.shared_value(callee, ty) {
+            // Every lock block proves the invariants of what it puts back,
+            // as `Mutex(...)`, `replace` and `set` prove them of their
+            // argument, so the value a block takes out keeps them.
+            if let (true, Some(ty)) = (is_host(callee, LOCK_TAKE), ty) {
+                self.assume_record_invariants(state, [&value]);
+                self.assume_inner_invariants(state, ty, &value);
+            }
             return Some(value);
         }
+        self.prove_lock_handback(state, callee, args);
         let (function, object) = match callee {
             CallTarget::Name(name) => (name, None),
             CallTarget::Member {

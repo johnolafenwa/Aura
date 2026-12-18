@@ -128,7 +128,13 @@ impl Exec<'_> {
         }
     }
 
-    fn prove_value_invariant(&mut self, state: &State, value: &Val, span: Span, label: &str) {
+    pub(super) fn prove_value_invariant(
+        &mut self,
+        state: &State,
+        value: &Val,
+        span: Span,
+        label: &str,
+    ) {
         let Some((inv_module, clauses)) = self.record_invariant(value) else {
             return;
         };

@@ -307,14 +307,16 @@ pub fn check(
 /// is set, else `<= 0`.
 type Constraint = (Vec<(usize, i128)>, i128, bool);
 
+/// The greatest common divisor of the magnitudes, or 1 when it does not
+/// fit an `i128` (only 2^127), which just skips the division by it.
 fn gcd(a: i128, b: i128) -> i128 {
-    let (mut a, mut b) = (a.abs(), b.abs());
+    let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
     while b != 0 {
         let t = a % b;
         a = b;
         b = t;
     }
-    a
+    i128::try_from(a).unwrap_or(1)
 }
 
 enum Leaf {
@@ -327,7 +329,7 @@ enum Leaf {
 fn equal_leaves(linear: &Linear) -> Option<(TermId, Leaf)> {
     let entries: Vec<(TermId, i128)> = linear.coeffs.iter().map(|(&k, &v)| (k, v)).collect();
     match entries.as_slice() {
-        [(a, ca), (b, cb)] if linear.constant == 0 && *ca == -*cb && ca.abs() == 1 => {
+        [(a, ca), (b, cb)] if linear.constant == 0 && matches!((*ca, *cb), (1, -1) | (-1, 1)) => {
             Some((*a, Leaf::Term(*b)))
         }
         [(a, 1)] => Some((*a, Leaf::Number(linear.constant.checked_neg()?))),

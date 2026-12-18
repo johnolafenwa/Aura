@@ -437,6 +437,7 @@ impl FunctionChecker<'_> {
             ));
         }
         self.check_lemma_body(&function.body, "a `lemma def` body")?;
+        self.check_lemma_ends(function)?;
         self.check_contracts(function, locals, return_type)?;
         self.with_spec(|| {
             self.check_block(&function.body, locals, return_type, 0, true)
@@ -473,6 +474,20 @@ impl FunctionChecker<'_> {
                 }
                 Stmt::While(while_stmt) => {
                     pure(&while_stmt.condition)?;
+                    // Nothing runs an erased proof, so nothing would notice
+                    // a loop that never ends, and the facts after it would
+                    // hold of no run at all.
+                    if !while_stmt
+                        .contracts
+                        .iter()
+                        .any(|clause| clause.kind == ContractKind::Decreases)
+                    {
+                        return Err(Diagnostic::coded_at(
+                            CODE,
+                            while_stmt.span,
+                            format!("a `while` loop in {what} needs a `decreases` measure: nothing runs it, so `aura verify` must know that it ends"),
+                        ));
+                    }
                     self.check_lemma_body(&while_stmt.body, what)?;
                 }
                 Stmt::For(for_stmt) if for_stmt.borrow_mode.is_none() => {
@@ -487,6 +502,46 @@ impl FunctionChecker<'_> {
                         format!("{what} holds only `assert`, `if`, loops, assignments of local names, and lemma calls, each pure"),
                     ));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// A lemma that can call itself, directly or through other lemmas of
+    /// its module, is a proof by induction only with a `decreases`
+    /// measure. Without one, `lemma def f(n): ensures false; f(n)` would
+    /// prove anything, and nothing runs an erased call to notice.
+    fn check_lemma_ends(&self, function: &FunctionDecl) -> Result<()> {
+        if function
+            .contracts
+            .iter()
+            .any(|clause| clause.kind == ContractKind::Decreases)
+        {
+            return Ok(());
+        }
+        let module = self
+            .resolve_function_info(&function.name)
+            .map(|info| info.module_name.clone());
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut pending = Vec::new();
+        lemma_callees(&function.body, &mut pending);
+        while let Some(name) = pending.pop() {
+            let Some(info) = self.resolve_function_info(&name) else {
+                continue;
+            };
+            if !info.decl.lemma || Some(&info.module_name) != module.as_ref() {
+                continue;
+            }
+            if info.decl.name == function.name {
+                return Err(Diagnostic::coded_at(
+                    CODE,
+                    function.span,
+                    format!("`lemma def {}` calls itself, so it needs a `decreases` measure: nothing runs an erased lemma call, so `aura verify` must know that the proof ends", function.name),
+                )
+                .with_help("add `decreases n` with a measure that stays at least 0 and gets smaller at each call"));
+            }
+            if seen.insert(info.decl.name.clone()) {
+                lemma_callees(&info.decl.body, &mut pending);
             }
         }
         Ok(())
@@ -1220,4 +1275,36 @@ fn mentions_name(expr: &Expr, name: &str) -> bool {
     let mut found = false;
     visit(&mut expr.clone(), name, &mut found);
     found
+}
+
+/// The names called as statements in `body`, in its nested blocks and in
+/// the `by` hints of its checks: where a lemma body calls other lemmas.
+fn lemma_callees(body: &[Stmt], out: &mut Vec<String>) {
+    for stmt in body {
+        match stmt {
+            Stmt::Expr(expr_stmt) => {
+                if let ExprKind::Call { callee, .. } = &expr_stmt.expr.kind {
+                    if let ExprKind::Name(name) = &callee.kind {
+                        out.push(name.clone());
+                    }
+                }
+            }
+            Stmt::Assert(assert) => {
+                if let Some(hints) = &assert.by {
+                    lemma_callees(hints, out);
+                }
+            }
+            Stmt::If(if_stmt) => {
+                for branch in &if_stmt.branches {
+                    lemma_callees(&branch.body, out);
+                }
+                if let Some(body) = &if_stmt.else_body {
+                    lemma_callees(body, out);
+                }
+            }
+            Stmt::While(while_stmt) => lemma_callees(&while_stmt.body, out),
+            Stmt::For(for_stmt) => lemma_callees(&for_stmt.body, out),
+            _ => {}
+        }
+    }
 }

@@ -7,6 +7,15 @@ in this file.
 
 ## Unreleased
 
+- A `lemma def` that calls itself, directly or through other lemmas, needs
+  a `decreases` measure, and so does a `while` loop in a lemma body or a
+  `by` block. Such erased proofs never run, so the verifier must know they
+  end. Missing one is `AU2048`.
+- `aura verify` follows a field write through a `view mut` binding, such as
+  `a.n = 7` after `view mut a = b`, to the value the view borrows. A lock
+  block proves the class invariants of the value it puts back.
+- `aura verify` reads the index an owned `for x in own xs:` loop takes as
+  counting from the end, as it does at run time, so it checks the loop body.
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using
