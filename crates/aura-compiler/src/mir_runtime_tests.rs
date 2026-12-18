@@ -17231,7 +17231,9 @@ fn mir_runtime_operator_and_task_helpers_cover_additional_branches() {
             None,
         )
         .expect("float floor division by zero gives infinity");
-    assert!(matches!(float_floor_div_zero_without_span, Value::Float(value) if value == f64::INFINITY));
+    assert!(
+        matches!(float_floor_div_zero_without_span, Value::Float(value) if value == f64::INFINITY)
+    );
     let float_floor_div_negative_zero = runtime
         .eval_binary(
             crate::ast::BinaryOp::FloorDiv,
@@ -17240,7 +17242,9 @@ fn mir_runtime_operator_and_task_helpers_cover_additional_branches() {
             span,
         )
         .expect("float floor division by negative zero gives negative infinity");
-    assert!(matches!(float_floor_div_negative_zero, Value::Float(value) if value == f64::NEG_INFINITY));
+    assert!(
+        matches!(float_floor_div_negative_zero, Value::Float(value) if value == f64::NEG_INFINITY)
+    );
 
     let mod_zero_without_span = runtime
         .eval_binary(

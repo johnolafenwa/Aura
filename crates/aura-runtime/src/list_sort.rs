@@ -40,7 +40,9 @@ fn value_sort_order(left: &Value, right: &Value) -> Option<Ordering> {
         (Value::Duration(left), Value::Duration(right)) => left.cmp(right),
         // Tuples order lexicographically, each element by its own sort
         // order (ADR-0296).
-        (Value::Tuple(left), Value::Tuple(right)) if left.elements.len() == right.elements.len() => {
+        (Value::Tuple(left), Value::Tuple(right))
+            if left.elements.len() == right.elements.len() =>
+        {
             for (left, right) in left.elements.iter().zip(&right.elements) {
                 match value_sort_order(left, right)? {
                     Ordering::Equal => {}

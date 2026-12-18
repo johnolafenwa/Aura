@@ -3938,15 +3938,17 @@ impl<'a> MirLoanValidationContext<'a> {
                 continue;
             }
             let matches_receiver = if matches!(receiver_type, Type::TypeParam(_)) {
-                trait_args.is_empty()
-                    || trait_args.len() != trait_impl.trait_args.len()
-                    || {
-                        let mut type_params = BTreeSet::new();
-                        for arg in &trait_impl.trait_args {
-                            collect_type_params_from_type(arg, &mut type_params);
-                        }
-                        let mut substitutions = HashMap::new();
-                        trait_impl.trait_args.iter().zip(trait_args).all(|(pattern, actual)| {
+                trait_args.is_empty() || trait_args.len() != trait_impl.trait_args.len() || {
+                    let mut type_params = BTreeSet::new();
+                    for arg in &trait_impl.trait_args {
+                        collect_type_params_from_type(arg, &mut type_params);
+                    }
+                    let mut substitutions = HashMap::new();
+                    trait_impl
+                        .trait_args
+                        .iter()
+                        .zip(trait_args)
+                        .all(|(pattern, actual)| {
                             crate::sema::has_unresolved_type_params(actual)
                                 || crate::sema::type_pattern_matches(
                                     pattern,
@@ -3955,7 +3957,7 @@ impl<'a> MirLoanValidationContext<'a> {
                                     &mut substitutions,
                                 )
                         })
-                    }
+                }
             } else {
                 let mut type_params = BTreeSet::new();
                 collect_type_params_from_type(&trait_impl.for_type, &mut type_params);
@@ -12031,8 +12033,15 @@ fn implemented_trait_module<'p>(
         None => (None, trait_name),
     };
     let mut declaring = namespaces()
-        .flat_map(|namespace| namespace.all_traits.values().chain(namespace.traits.values()))
-        .filter(|info| info.decl.name == leaf && module.is_none_or(|module| info.module_name == module))
+        .flat_map(|namespace| {
+            namespace
+                .all_traits
+                .values()
+                .chain(namespace.traits.values())
+        })
+        .filter(|info| {
+            info.decl.name == leaf && module.is_none_or(|module| info.module_name == module)
+        })
         .map(|info| info.module_name.as_str())
         .collect::<BTreeSet<_>>();
     if declaring.len() == 1 {

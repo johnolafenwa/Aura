@@ -6259,7 +6259,10 @@ impl Parser {
             };
             let column_offset = span.column + expr_start + leading_ws + 1;
             offset_expr_span(&mut expr, span.line, column_offset);
-            if let Some((colon, spec)) = format_spec.as_ref().filter(|(_, spec)| spec.contains(['{', '}'])) {
+            if let Some((colon, spec)) = format_spec
+                .as_ref()
+                .filter(|(_, spec)| spec.contains(['{', '}']))
+            {
                 // `{value:>{width}}`: the spec is itself an f-string,
                 // rendered when the program runs.
                 let spec_column = span.column + expr_start + leading_ws + colon + 2;
@@ -6274,8 +6277,12 @@ impl Parser {
                         "a replacement field inside a format specification cannot have its own specification",
                     ));
                 }
-                let generated =
-                    |column: usize, index: usize| Span::new(span.line, column + index * crate::diag::GENERATED_COLUMN_STRIDE);
+                let generated = |column: usize, index: usize| {
+                    Span::new(
+                        span.line,
+                        column + index * crate::diag::GENERATED_COLUMN_STRIDE,
+                    )
+                };
                 let spec_expr = Expr {
                     kind: ExprKind::FString(spec_parts),
                     span: generated(spec_column, 301),
@@ -6662,7 +6669,9 @@ fn offset_expr_span(expr: &mut Expr, line: usize, column_offset: usize) {
         }
         ExprKind::Comprehension { output, clauses } => {
             match output {
-                ComprehensionOutput::List(element) | ComprehensionOutput::Set(element) | ComprehensionOutput::Generator(element) => {
+                ComprehensionOutput::List(element)
+                | ComprehensionOutput::Set(element)
+                | ComprehensionOutput::Generator(element) => {
                     offset_expr_span(element, line, column_offset);
                 }
                 ComprehensionOutput::Map { key, value } => {

@@ -29,8 +29,8 @@ use crate::ast::{
     Argument, BindingTarget, ClosureBody, ComprehensionClause, ComprehensionOutput, LambdaParam,
     MatchExprArm, ParamMode,
 };
-use aura_core::ops::ReceiverKind;
 use crate::diag::{Span, GENERATED_COLUMN_STRIDE};
+use aura_core::ops::ReceiverKind;
 use std::collections::HashMap;
 
 /// The diagnostic code of generator expression errors.
@@ -136,11 +136,7 @@ pub(super) fn note_lazy_reducer(module: &str, argument: &Expr, reducer: &str) {
     }
 }
 
-fn is_direct_range_call(
-    source: &Expr,
-    ty: &Type,
-    locals: &HashMap<String, LocalBinding>,
-) -> bool {
+fn is_direct_range_call(source: &Expr, ty: &Type, locals: &HashMap<String, LocalBinding>) -> bool {
     let ExprKind::Call { callee, args } = &source.kind else {
         return false;
     };
@@ -211,7 +207,10 @@ fn method(receiver: Expr, name: &str, args: Vec<Expr>, spans: &mut Spans, span: 
 fn lambda(target: &BindingTarget, body: Expr, spans: &mut Spans) -> Expr {
     let span = spans.fresh();
     match target {
-        BindingTarget::Name { name, span: name_span } => expr(
+        BindingTarget::Name {
+            name,
+            span: name_span,
+        } => expr(
             ExprKind::Lambda {
                 captures: None,
                 params: vec![LambdaParam {

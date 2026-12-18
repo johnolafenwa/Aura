@@ -4028,8 +4028,8 @@ test("compiler bridge exposes list algorithm hover contracts", async () => {
     assert.deepEqual(analysis.diagnostics, []);
 
     for (const [line, signature] of [
-      [8, "sort(key: def(T) -> K = ..., reverse: bool = false) -> None"],
-      [9, "sort(key: def(T) -> K = ..., reverse: bool = false) -> None"],
+      [8, "sort(key: def(T) -> K = ..., reverse: bool = false, *, compare: def(T, T) -> int64 = ...) -> None"],
+      [9, "sort(key: def(T) -> K = ..., reverse: bool = false, *, compare: def(T, T) -> int64 = ...) -> None"],
       [10, "map(f: def(T) -> U) -> list[U]"],
       [11, "filter(f: def(T) -> bool) -> list[T]"]
     ]) {
@@ -5749,7 +5749,7 @@ test("compiler bridge exposes structural tuple equality and ordering diagnostics
     }
 
     const orderingSource = [
-      "def compare(left: (int32, str), right: (int32, str)):",
+      "def compare(left: (int32, bool), right: (int32, bool)):",
       "    ordered = left < right",
       ""
     ].join("\n");
@@ -5761,7 +5761,7 @@ test("compiler bridge exposes structural tuple equality and ordering diagnostics
     assert.equal(rawDiagnostic.code, "AU2003");
     assert.equal(
       rawDiagnostic.message,
-      "tuple ordering is not supported; use `==` or `!=`, or compare tuple elements explicitly"
+      "tuple `(int32, bool)` has no order: tuple ordering needs every element to be an integer, float, `str`, `Duration`, or such a tuple"
     );
     assert.deepEqual(
       {

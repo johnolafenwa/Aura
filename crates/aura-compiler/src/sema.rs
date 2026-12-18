@@ -4973,7 +4973,9 @@ impl<'a> FunctionChecker<'a> {
                     check_output(value, expected_output.get(1), "map comprehension value")?,
                 ],
                 ComprehensionOutput::Generator(_) => {
-                    unreachable!("generator expressions are rewritten before their clauses are typed")
+                    unreachable!(
+                        "generator expressions are rewritten before their clauses are typed"
+                    )
                 }
             }
         };
@@ -12971,8 +12973,8 @@ impl<'a> FunctionChecker<'a> {
                         }
                         let values_ty =
                             span_as_list_type(self.type_of_expr(&values_arg.value, locals)?);
-                        if let Some(collected) = self
-                            .discover_collected_iterator_argument(&values_arg.value, &values_ty)
+                        if let Some(collected) =
+                            self.discover_collected_iterator_argument(&values_arg.value, &values_ty)
                         {
                             return Err(collected);
                         }
@@ -13054,8 +13056,8 @@ impl<'a> FunctionChecker<'a> {
                             ),
                         )?;
                         let values_ty = self.type_of_expr(&values_arg.value, locals)?;
-                        if let Some(collected) = self
-                            .discover_collected_iterator_argument(&values_arg.value, &values_ty)
+                        if let Some(collected) =
+                            self.discover_collected_iterator_argument(&values_arg.value, &values_ty)
                         {
                             return Err(collected);
                         }
@@ -13093,7 +13095,10 @@ impl<'a> FunctionChecker<'a> {
                                     locals,
                                 )?;
                                 self.apply_builtin_function_argument_passing(
-                                    builtin, 3, compare_arg, locals,
+                                    builtin,
+                                    3,
+                                    compare_arg,
+                                    locals,
                                 )?;
                             } else if let Some(key_arg) = ordered_args[1] {
                                 let key_ty = self.vec_callback_return_type(

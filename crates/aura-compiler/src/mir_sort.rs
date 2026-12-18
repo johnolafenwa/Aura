@@ -96,7 +96,12 @@ impl Lowerer<'_> {
             span,
             Some(&comparator),
         );
-        self.emit_list_mutation(source, source_place, PERMUTE_MEMBER, vec![arg(place(&order))]);
+        self.emit_list_mutation(
+            source,
+            source_place,
+            PERMUTE_MEMBER,
+            vec![arg(place(&order))],
+        );
         self.emit(Instruction::Assign {
             target: result.to_string(),
             value: Rvalue::Use(Operand::Unit),

@@ -822,11 +822,11 @@ expression lambdas.
 
 ### Comprehensions
 
-Eager list, set, and dictionary comprehensions are accepted. A generator
-expression, parenthesized or used as a call argument, receives this exact
+Eager list, set, and dictionary comprehensions are accepted. A bare
+generator expression that is not a call's only argument receives this exact
 `AU2005`:
 
-    generator expressions are unavailable; use an eager owned list comprehension or an explicit loop
+    a generator expression must be the only argument of a call; put it in parentheses
 
 `mut` or `own` in a comprehension clause is malformed syntax. It receives
 `AU1101` with this exact message:

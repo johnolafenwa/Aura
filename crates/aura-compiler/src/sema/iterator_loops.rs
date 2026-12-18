@@ -29,6 +29,7 @@
 //! phase, including ownership analysis and both backends, sees ordinary
 //! statements.
 
+use super::generator_exprs::GeneratorSource;
 use super::{
     BTreeMap, BTreeSet, Diagnostic, Expr, ExprKind, FunctionChecker, Item, Module, ModuleContext,
     ReceiverKind, Result, Stmt, Type,
@@ -37,7 +38,6 @@ use crate::ast::{
     AssertStmt, AssignStmt, AssignTarget, BindingTarget, BreakStmt, ForStmt, IfBranch, IfStmt,
     MatchArm, MatchStmt, Pattern, RestPattern, TuplePattern, VariantPattern, WhileStmt,
 };
-use super::generator_exprs::GeneratorSource;
 use std::cell::RefCell;
 
 /// The module and name of the builtin iteration trait.
@@ -138,8 +138,8 @@ pub(super) fn check_with_iterator_loops(
         }
         let pop = Pop;
         let result = check(module.clone(), context.clone());
-        let (discovered, lockstep, into_iter, fast, generators, reducers, collected) =
-            LOOP_STATE.with(|state| {
+        let (discovered, lockstep, into_iter, fast, generators, reducers, collected) = LOOP_STATE
+            .with(|state| {
                 state
                     .borrow_mut()
                     .last_mut()
@@ -161,12 +161,8 @@ pub(super) fn check_with_iterator_loops(
         // of builtin reductions become `collect()` calls; the next check
         // sees ordinary method calls.
         if !generators.is_empty() || !collected.is_empty() {
-            let rewritten = rewrite_generator_expressions(
-                &mut module,
-                &generators,
-                &reducers,
-                &collected,
-            );
+            let rewritten =
+                rewrite_generator_expressions(&mut module, &generators, &reducers, &collected);
             if rewritten > 0 {
                 if !generators.is_empty() {
                     let namespace = crate::builtin_sources::internal_builtin_namespace(&[
@@ -509,35 +505,35 @@ fn rewrite_generator_expressions(
 
 impl Rewriter<'_> {
     fn module(&mut self, module: &mut Module) {
-    let rewriter = self;
-    for item in &mut module.items {
-        match item {
-            Item::Function(function) => rewriter.block(&mut function.body),
-            Item::Class(class) => {
-                for method in &mut class.methods {
-                    rewriter.block(&mut method.body);
+        let rewriter = self;
+        for item in &mut module.items {
+            match item {
+                Item::Function(function) => rewriter.block(&mut function.body),
+                Item::Class(class) => {
+                    for method in &mut class.methods {
+                        rewriter.block(&mut method.body);
+                    }
                 }
-            }
-            Item::Trait(trait_decl) => {
-                for method in &mut trait_decl.methods {
-                    rewriter.block(&mut method.body);
+                Item::Trait(trait_decl) => {
+                    for method in &mut trait_decl.methods {
+                        rewriter.block(&mut method.body);
+                    }
                 }
-            }
-            Item::Impl(impl_decl) => {
-                for method in &mut impl_decl.methods {
-                    rewriter.block(&mut method.body);
+                Item::Impl(impl_decl) => {
+                    for method in &mut impl_decl.methods {
+                        rewriter.block(&mut method.body);
+                    }
                 }
+                Item::TypeAlias(_)
+                | Item::Enum(_)
+                | Item::ExternFunction(_)
+                | Item::ExternOpaqueClass(_) => {}
             }
-            Item::TypeAlias(_)
-            | Item::Enum(_)
-            | Item::ExternFunction(_)
-            | Item::ExternOpaqueClass(_) => {}
         }
-    }
-    rewriter.block(&mut module.top_level_stmts);
-    for constant in &mut module.constants {
-        rewriter.expr(&mut constant.value);
-    }
+        rewriter.block(&mut module.top_level_stmts);
+        for constant in &mut module.constants {
+            rewriter.expr(&mut constant.value);
+        }
     }
 }
 

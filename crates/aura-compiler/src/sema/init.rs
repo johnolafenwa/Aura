@@ -380,9 +380,9 @@ impl<'a> InitializerChecker<'a> {
                     }
                 }
                 match output {
-                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
-                        self.expr(value, state)
-                    }
+                    ComprehensionOutput::List(value)
+                    | ComprehensionOutput::Set(value)
+                    | ComprehensionOutput::Generator(value) => self.expr(value, state),
                     ComprehensionOutput::Map { key, value } => {
                         self.expr(key, state)?;
                         self.expr(value, state)
@@ -543,9 +543,9 @@ pub(super) fn visit_expr(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
                 }
             }
             match output {
-                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
-                    visit_expr(value, visit)
-                }
+                ComprehensionOutput::List(value)
+                | ComprehensionOutput::Set(value)
+                | ComprehensionOutput::Generator(value) => visit_expr(value, visit),
                 ComprehensionOutput::Map { key, value } => {
                     visit_expr(key, visit);
                     visit_expr(value, visit);

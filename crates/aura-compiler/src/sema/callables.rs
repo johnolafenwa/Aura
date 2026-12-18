@@ -125,7 +125,9 @@ pub(super) fn default_argument_references_param(
                 }
             }
             match output {
-                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
+                ComprehensionOutput::List(value)
+                | ComprehensionOutput::Set(value)
+                | ComprehensionOutput::Generator(value) => {
                     default_argument_references_param(value, &visible)
                 }
                 ComprehensionOutput::Map { key, value } => {
@@ -836,14 +838,8 @@ impl<'a> FunctionChecker<'a> {
         element_ty: &Type,
         locals: &mut HashMap<String, LocalBinding>,
     ) -> Result<Type> {
-        let result = self.collection_callback_type(
-            collection,
-            "sort",
-            callback,
-            element_ty,
-            2,
-            locals,
-        )?;
+        let result =
+            self.collection_callback_type(collection, "sort", callback, element_ty, 2, locals)?;
         if result != Type::named("int64") {
             return Err(Diagnostic::coded_at(
                 "AU2230",
@@ -967,7 +963,11 @@ impl<'a> FunctionChecker<'a> {
                 ),
             ));
         }
-        if params.len() != arity || params.iter().any(|param| param.passing != ReceiverKind::Borrow) {
+        if params.len() != arity
+            || params
+                .iter()
+                .any(|param| param.passing != ReceiverKind::Borrow)
+        {
             return Err(Diagnostic::coded_at(
                 "AU2002",
                 callback.span,
@@ -1391,7 +1391,9 @@ impl<'a> FunctionChecker<'a> {
                     }
                 }
                 match output {
-                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) | ComprehensionOutput::Generator(value) => {
+                    ComprehensionOutput::List(value)
+                    | ComprehensionOutput::Set(value)
+                    | ComprehensionOutput::Generator(value) => {
                         self.collect_lambda_capture_uses(
                             locals,
                             value,
