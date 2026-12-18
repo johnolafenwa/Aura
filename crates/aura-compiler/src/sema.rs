@@ -1349,6 +1349,25 @@ pub(crate) fn mapped_file_type(ty: &Type) -> bool {
     matches!(ty, Type::Named(name, args) if args.is_empty() && matches!(name.as_str(), "fs.Mmap" | "fs.MmapMut"))
 }
 
+/// The value and spec of an f-string part with a run-time format
+/// specification, `{value:>{width}}`, which the parser writes as
+/// `%format(value, f">{width}")`.
+pub(crate) fn dynamic_format_parts(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    match (&callee.kind, args.as_slice()) {
+        (ExprKind::Name(name), [value, spec])
+            if name == crate::call::DYNAMIC_FORMAT_BUILTIN
+                && value.name.is_none()
+                && spec.name.is_none() =>
+        {
+            Some((&value.value, &spec.value))
+        }
+        _ => None,
+    }
+}
+
 fn reject_rendered_span(ty: &Type, span: crate::diag::Span) -> Result<()> {
     if types::span_element_type(ty).is_none() {
         return Ok(());
@@ -4962,6 +4981,35 @@ impl<'a> FunctionChecker<'a> {
         self.reject_loop_carried_moves(&loop_baseline, &body_locals, "comprehension", clause.span)?;
         self.merge_control_flow_moves(locals, &[&loop_baseline, &body_locals]);
         Ok(result_types)
+    }
+
+    /// Checks an f-string part whose format specification is built when
+    /// the program runs. Its value is a number, `str`, or `bool`, whose
+    /// rendering the run-time spec can change; a spec that does not suit
+    /// the value stops the program.
+    fn check_dynamic_format_part(
+        &self,
+        value: &Expr,
+        spec: &Expr,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        let value_type = self.type_of_expr(value, locals)?;
+        reject_rendered_span(&value_type, value.span)?;
+        let formattable = is_numeric_type(&value_type)
+            || matches!(&value_type, Type::Named(name, args)
+                if args.is_empty() && matches!(name.as_str(), "str" | "bool"));
+        if !formattable {
+            return Err(Diagnostic::coded_at(
+                "AU2233",
+                value.span,
+                format!(
+                    "a format specification with replacement fields needs a number, `str`, or `bool` value, found `{value_type}`"
+                ),
+            )
+            .with_help("write a fixed specification, or format the value with `str(...)` first"));
+        }
+        self.type_of_expr(spec, locals)?;
+        Ok(())
     }
 
     fn type_of_comprehension(
@@ -9325,6 +9373,10 @@ impl<'a> FunctionChecker<'a> {
                 for part in parts {
                     match part {
                         crate::ast::FormatPart::Expr(expr) => {
+                            if let Some((value, spec)) = dynamic_format_parts(expr) {
+                                self.check_dynamic_format_part(value, spec, locals)?;
+                                continue;
+                            }
                             let value_type = self.type_of_expr(expr, locals)?;
                             reject_rendered_span(&value_type, expr.span)?;
                         }

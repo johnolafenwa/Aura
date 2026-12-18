@@ -357,7 +357,7 @@ fn untrusted_ffi_in_rvalue(value: &Rvalue) -> Option<&str> {
             }),
         Rvalue::FormatString { parts } => parts
             .iter()
-            .filter_map(MirFormatPart::operand)
+            .flat_map(MirFormatPart::operands)
             .find_map(untrusted_ffi_in_operand),
         Rvalue::StartTask {
             stack_size,
@@ -679,7 +679,7 @@ fn rvalue_materializes_process_run(value: &Rvalue) -> bool {
             .any(|capture| operand_is_process_run_function(&capture.value)),
         Rvalue::FormatString { parts } => parts
             .iter()
-            .filter_map(crate::mir::MirFormatPart::operand)
+            .flat_map(crate::mir::MirFormatPart::operands)
             .any(operand_is_process_run_function),
         // `rvalue_uses_lightweight_tasks` recognizes every `StartTask` before
         // consulting this recursive materialization helper. Inspecting its
@@ -5358,6 +5358,28 @@ impl MirRuntime {
                                 &value,
                                 value_type,
                                 spec,
+                                &mut |value| self.render_display(value),
+                            )?;
+                            append_string_checked(&mut rendered, &formatted)?;
+                        }
+                        MirFormatPart::Dynamic {
+                            value,
+                            spec,
+                            value_type,
+                        } => {
+                            let value = self.evaluate_operand(value, env)?;
+                            let spec = match self.evaluate_operand(spec, env)? {
+                                Value::String(spec) => spec,
+                                other => {
+                                    return Err(Diagnostic::new(format!(
+                                        "internal error: a run-time format spec is `{other:?}`, not `str`"
+                                    )))
+                                }
+                            };
+                            let formatted = format_runtime_value_with(
+                                &value,
+                                value_type,
+                                &spec,
                                 &mut |value| self.render_display(value),
                             )?;
                             append_string_checked(&mut rendered, &formatted)?;

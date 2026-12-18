@@ -9501,6 +9501,34 @@ pub extern "C-unwind" fn aura_direct_format_push_formatted(
     })
 }
 
+/// Appends `{value:spec}` where the spec is a `str` built when the program
+/// runs, as in `{value:>{width}}`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_format_push_dynamic(
+    builder: *mut OpaqueValue,
+    value: *mut OpaqueValue,
+    spec: *mut OpaqueValue,
+    type_ptr: *const u8,
+    type_len: usize,
+) {
+    task_runtime_boundary(|| {
+        let value_type = Type::named(decode_bytes(type_ptr, type_len));
+        let spec = match unsafe { value_ref(spec) } {
+            Value::String(spec) => spec.to_string(),
+            other => runtime_error(format!(
+                "internal error: a run-time format spec is `{other:?}`, not `str`"
+            )),
+        };
+        let value = unsafe { value_ref(value) };
+        match format_runtime_value_with(&value, &value_type, &spec, &mut |value| {
+            Ok(render_direct_display(value))
+        }) {
+            Ok(rendered) => push_format_text(builder, &rendered),
+            Err(error) => runtime_diagnostic_error(error),
+        }
+    })
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_duration_literal(low: i64, high: i64) -> *mut OpaqueValue {
     task_runtime_boundary(|| {

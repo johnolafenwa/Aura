@@ -185,6 +185,10 @@ pub fn list_binary_result_type(
 /// The callee name a stepped slice `values[start:end:step]` parses to. It
 /// is not an identifier, so no source program can name it.
 pub const STEPPED_SLICE_BUILTIN: &str = "%slice";
+/// The hidden callee of an f-string part whose format specification has
+/// replacement fields, `{value:>{width}}`: `%format(value, f">{width}")`.
+/// Only the parser writes it, as a whole f-string part.
+pub const DYNAMIC_FORMAT_BUILTIN: &str = "%format";
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct BuiltinCallShape {

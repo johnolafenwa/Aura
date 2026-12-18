@@ -13,9 +13,9 @@
 //!
 //! where `source'` is the source itself when it is an iterator,
 //! `source.into_iter()` when it implements `IntoIterator`, a lazy
-//! `iter.RangeIter` for a direct `range(...)` call, a copy
-//! `list(source).into_iter()` of a list, set, or span, and otherwise a
-//! snapshot `[item for item in source].into_iter()`. The
+//! `iter.range_iter(...)` for a direct `range(...)` call,
+//! `iter.list_iter(list(source))` for a copy of a list, set, or span, and
+//! otherwise `iter.list_iter([item for item in source])`, a snapshot. The
 //! filter is left out without an `if`, and the map when the element is the
 //! target itself. A tuple target unpacks the item with a `match` expression.
 //!
@@ -264,6 +264,24 @@ fn lambda(target: &BindingTarget, body: Expr, spans: &mut Spans) -> Expr {
     }
 }
 
+/// `iter.list_iter(values)`: a lazy iterator over an owned list.
+fn list_iter(values: Expr, spans: &mut Spans) -> Expr {
+    let alias = name_expr(ITER_ALIAS, spans.fresh());
+    let member_span = spans.fresh();
+    let call_span = spans.fresh();
+    call(
+        expr(
+            ExprKind::Member {
+                object: Box::new(alias),
+                field: "list_iter".to_string(),
+            },
+            member_span,
+        ),
+        vec![values],
+        call_span,
+    )
+}
+
 /// The adapter calls a recorded generator expression stands for.
 /// `reducer` is `any` or `all` for the direct argument of that builtin.
 pub(super) fn lower_generator_expression(
@@ -314,8 +332,7 @@ pub(super) fn lower_generator_expression(
             let list_span = spans.fresh();
             let copy_span = spans.fresh();
             let copy = call(name_expr("list", list_span), vec![iterable], copy_span);
-            let call_span = spans.fresh();
-            method(copy, "into_iter", Vec::new(), &mut spans, call_span)
+            list_iter(copy, &mut spans)
         }
         GeneratorSource::Collection => {
             let item = format!("__aura_item_{}_{}", span.line, span.column);
@@ -337,8 +354,7 @@ pub(super) fn lower_generator_expression(
                 },
                 snapshot_span,
             );
-            let call_span = spans.fresh();
-            method(snapshot, "into_iter", Vec::new(), &mut spans, call_span)
+            list_iter(snapshot, &mut spans)
         }
     };
     let mut filters = clause.filters.into_iter();

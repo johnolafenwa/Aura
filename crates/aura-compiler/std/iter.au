@@ -145,6 +145,13 @@ impl[T] IntoIterator[T] for list[T]:
         return ListIter[T](rest=rest)
 
 
+public def list_iter[T](values: own list[T]) -> ListIter[T]:
+    """A lazy iterator that yields the items of `values` in order."""
+    mut rest = values
+    rest.reverse()
+    return ListIter[T](rest=rest)
+
+
 public type GeneratorBody = Callable[own def() -> None]
 
 

@@ -480,6 +480,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "generator expression form",
     },
     DiagnosticCodeInfo {
+        code: "AU2233",
+        band: "names/types",
+        title: "run-time format specification value",
+    },
+    DiagnosticCodeInfo {
         code: "AU2999",
         band: "names/types",
         title: "general compile-time rejection",

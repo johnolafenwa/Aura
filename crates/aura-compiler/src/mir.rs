@@ -1631,6 +1631,13 @@ pub enum MirFormatPart {
         spec: String,
         value_type: Type,
     },
+    /// `{value:>{width}}`: the spec is a `str` operand rendered when the
+    /// program runs. The value is a number, `str`, or `bool`.
+    Dynamic {
+        value: Operand,
+        spec: Operand,
+        value_type: Type,
+    },
 }
 
 impl MirFormatPart {
@@ -1640,7 +1647,16 @@ impl MirFormatPart {
             MirFormatPart::Literal(_) => None,
             MirFormatPart::Value(value)
             | MirFormatPart::Int64(value)
-            | MirFormatPart::Formatted { value, .. } => Some(value),
+            | MirFormatPart::Formatted { value, .. }
+            | MirFormatPart::Dynamic { value, .. } => Some(value),
+        }
+    }
+
+    /// Every operand the part reads: the value, and a run-time spec.
+    pub fn operands(&self) -> Vec<&Operand> {
+        match self {
+            MirFormatPart::Dynamic { value, spec, .. } => vec![value, spec],
+            _ => self.operand().into_iter().collect(),
         }
     }
 }
@@ -5374,7 +5390,7 @@ fn function_body_moves_root(function: &MirFunction, root: &str) -> bool {
                 .any(|capture| operand_moves(&capture.value, root)),
             Rvalue::FormatString { parts } => parts
                 .iter()
-                .filter_map(MirFormatPart::operand)
+                .flat_map(MirFormatPart::operands)
                 .any(|operand| operand_moves(operand, root)),
             Rvalue::StartTask {
                 stack_size,
@@ -7934,7 +7950,7 @@ fn validate_loan_rvalue(
             Ok(())
         }
         Rvalue::FormatString { parts } => {
-            for value in parts.iter().filter_map(MirFormatPart::operand) {
+            for value in parts.iter().flat_map(MirFormatPart::operands) {
                 validate_loan_operand(function, value, context, state)?;
             }
             Ok(())
@@ -10831,7 +10847,7 @@ fn rvalue_place_mentions<'a>(value: &'a Rvalue, mentions: &mut Vec<&'a str>) {
             }
         }
         Rvalue::FormatString { parts } => {
-            for operand in parts.iter().filter_map(MirFormatPart::operand) {
+            for operand in parts.iter().flat_map(MirFormatPart::operands) {
                 operand_place_mention(operand, mentions);
             }
         }
@@ -23244,6 +23260,22 @@ impl<'a> Lowerer<'a> {
         for part in parts {
             let lowered = match part {
                 crate::ast::FormatPart::Literal(text) => MirFormatPart::Literal(text.clone()),
+                crate::ast::FormatPart::Expr(expr)
+                    if crate::sema::dynamic_format_parts(expr).is_some() =>
+                {
+                    let (value, spec) =
+                        crate::sema::dynamic_format_parts(expr).expect("matched just above");
+                    let value_type = self
+                        .infer_expr_type(value)
+                        .unwrap_or_else(|| Type::named("Unknown"));
+                    let value = self.lower_expr_at_sequence_point(value, None);
+                    let spec = self.lower_expr_at_sequence_point(spec, None);
+                    MirFormatPart::Dynamic {
+                        value,
+                        spec,
+                        value_type,
+                    }
+                }
                 crate::ast::FormatPart::Expr(expr) => {
                     let value_type = self.infer_expr_type(expr);
                     let value = self.lower_expr_at_sequence_point(expr, None);

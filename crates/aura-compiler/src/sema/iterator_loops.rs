@@ -173,6 +173,12 @@ pub(super) fn check_with_iterator_loops(
                         ITER_MODULE.to_string(),
                     ])
                     .expect("the builtin `iter` module is importable");
+                    // The adapters live in the Aura-source part of `iter`,
+                    // which the module's registry holds only once the
+                    // module imports `iter`.
+                    context
+                        .module_registry
+                        .insert(ITER_MODULE.to_string(), namespace.clone());
                     context.imported_bindings.insert(
                         super::generator_exprs::ITER_ALIAS.to_string(),
                         super::ImportedBinding::Module(namespace),
