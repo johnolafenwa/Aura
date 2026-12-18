@@ -9588,6 +9588,7 @@ def leaf_helper() -> int32:
     push_imported_module_functions_from_namespace(
         &program,
         &helpers,
+        &modules_the_program_uses(&program),
         &mut imported_functions,
         &mut seen_imported_functions,
     );
@@ -16876,4 +16877,40 @@ def main():
     let program = crate::check_source(source).expect("the program checks");
     let verified = crate::mir::lower_for_verification(&program);
     assert!(ensures_in(&verified, "collections::Deque.push_back") > 0);
+}
+
+#[test]
+fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
+    // Every builtin module's host wrappers are lowered, but a program can
+    // call one only through an import, so the clauses stay out of the
+    // wrappers of modules it never names.
+    let clauses_in = |module: &MirModule, name: &str| {
+        module
+            .functions
+            .iter()
+            .filter(|function| function.name == name)
+            .flat_map(|function| function.blocks.iter())
+            .filter(|block| {
+                matches!(
+                    block.terminator,
+                    Terminator::AssertFail {
+                        kind: AssertKind::Requires | AssertKind::Ensures,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let without = crate::lower_source_to_mir("def main():\n    print(1)\n")
+        .expect("the program lowers");
+    assert!(without
+        .functions
+        .iter()
+        .any(|function| function.name == "image::__aura_encode"));
+    assert_eq!(clauses_in(&without, "image::__aura_encode"), 0);
+    let with = crate::lower_source_to_mir(
+        "import image\n\ndef main():\n    picture = image.Image.new(2, 2, 3)\n    print(image.encode_ppm(picture).is_ok())\n",
+    )
+    .expect("the program lowers");
+    assert!(clauses_in(&with, "image::__aura_encode") > 0);
 }

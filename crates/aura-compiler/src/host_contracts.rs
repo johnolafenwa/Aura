@@ -19,8 +19,12 @@
 //! compiler, so it panics, and the tests in `host_contracts_tests.rs`
 //! check every file.
 
-use crate::ast::{FunctionDecl, Item, Stmt};
-use crate::sema::{ModuleContext, ModuleNamespace};
+use crate::ast::{FunctionDecl, Item};
+#[cfg(test)]
+use crate::ast::Stmt;
+#[cfg(test)]
+use crate::sema::ModuleContext;
+use crate::sema::ModuleNamespace;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -108,36 +112,38 @@ fn declarations(module: &str, source: &str) -> Vec<FunctionDecl> {
         .collect()
 }
 
-/// Checked contract declarations by module, shared by every thread: a
-/// check costs about as much as checking a small program, and the test
+/// Contract declarations by module, shared by every thread: the test
 /// harness and the runtime start many threads.
 static CHECKED: std::sync::Mutex<BTreeMap<String, BTreeMap<String, FunctionDecl>>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// The checked contract declarations of module `name`, by function name.
+/// The contract declarations of module `name`, by function name.
+///
+/// The files are part of the compiler, and `every_contract_file_checks`
+/// runs [`check`] over each of them, so a program only parses them here:
+/// type-checking all of them cost every program, even one that imports no
+/// library module, about as much as checking a small program per file.
 pub(crate) fn checked_contracts(name: &str) -> BTreeMap<String, FunctionDecl> {
     let Some(source) = contract_source(name) else {
         return BTreeMap::new();
     };
-    let cached =
-        |checked: &BTreeMap<String, BTreeMap<String, FunctionDecl>>| checked.get(name).cloned();
-    if let Some(found) = cached(&CHECKED.lock().unwrap_or_else(|poison| poison.into_inner())) {
-        return found;
-    }
-    // Checked without the lock held: the check builds namespaces, which
-    // attach contracts and so may ask for another module's.
-    let found = check(name, source).unwrap_or_else(|message| panic!("{message}"));
-    CHECKED
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    let mut checked = CHECKED.lock().unwrap_or_else(|poison| poison.into_inner());
+    checked
         .entry(name.to_string())
-        .or_insert_with(|| found.clone());
-    found
+        .or_insert_with(|| {
+            declarations(name, source)
+                .into_iter()
+                .map(|decl| (decl.name.clone(), decl))
+                .collect()
+        })
+        .clone()
 }
 
 /// Checks the contract file `source` of module `name`: each declaration
 /// is `@trusted`, has no body, and matches a host function of the module;
-/// and its clauses type-check. Returns the declarations by name.
+/// and its clauses type-check. Returns the declarations by name. Run by
+/// the tests over every file; see [`checked_contracts`].
+#[cfg(test)]
 pub(crate) fn check(name: &str, source: &str) -> Result<BTreeMap<String, FunctionDecl>, String> {
     let host = crate::builtin_modules::builtin_module_namespace(&[name.to_string()])
         .ok_or_else(|| format!("`{name}` is not a builtin module"))?;
@@ -229,6 +235,7 @@ pub(crate) fn check(name: &str, source: &str) -> Result<BTreeMap<String, Functio
     Ok(checked)
 }
 
+#[cfg(test)]
 fn body_line(stmt: &Stmt) -> usize {
     match stmt {
         Stmt::Pass(pass) => pass.span.line,
