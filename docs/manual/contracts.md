@@ -870,6 +870,11 @@ with tensors of the wrong shapes fails with `AU4009` at run time, and
 `aura verify` proves the shapes at each call site. See
 [Tensor Shapes](/manual/tensors#shape-types).
 
+Shapes alone say nothing about the device. Add
+`requires a.device().name() == b.device().name()` to check that the inputs
+share a device. See [Metadata Contracts](/manual/tensors#metadata-contracts)
+for a complete example with `dtype()` and `device()`.
+
 A shape is allowed only as the whole type of a parameter or result
 (`AU2161`); inside another type, on a field, or on a local it is not
 available yet. Each axis must be a size, a name, or `_` (`AU2162`).

@@ -23,6 +23,25 @@ use aura_core::ops::ReceiverKind;
 
 const CODE: &str = "AU2048";
 
+/// The read-only implementations of `dtype` in `std/tensor.au` name
+/// their concrete tensor type, including half when storage uses floats.
+pub(crate) fn tensor_dtype(ty: &Type) -> Option<&str> {
+    let Type::Named(class, args) = ty else {
+        return None;
+    };
+    if class != "tensor.Tensor" {
+        return None;
+    }
+    let [Type::Named(name, _)] = args.as_slice() else {
+        return None;
+    };
+    match name.as_str() {
+        "tensor.float16" => Some("float16"),
+        "float32" | "float64" | "int32" | "int64" | "bool" => Some(name),
+        _ => None,
+    }
+}
+
 /// The name the return value takes inside an `ensures` condition.
 pub(crate) const RESULT_NAME: &str = "result";
 
@@ -813,10 +832,11 @@ impl FunctionChecker<'_> {
             {
                 continue;
             }
-            // A tensor never changes, and the verifier models its shape.
-            let tensor_shape = matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor")
-                && matches!(method, "shape" | "len");
-            if tensor_shape {
+            // Only the standard tensor and device reads are pure.
+            if matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor" && matches!(method, "shape" | "len" | "device"))
+                || matches!(&ty, Type::Named(class, _) if class == "tensor.Device" && matches!(method, "name" | "is_gpu"))
+                || (method == "dtype" && tensor_dtype(&ty).is_some())
+            {
                 continue;
             }
             // `is_ok()` and `is_err()` read a `Result` through shared access.
@@ -1110,6 +1130,7 @@ fn reject_impure_condition<'e>(
                     receivers.push((object, field.as_str()));
                     PURE_METHODS.contains(&field.as_str())
                         || math_predicate(field)
+                        || matches!(field.as_str(), "dtype" | "device" | "is_gpu" | "name")
                         || BitMethod::of(field).is_some()
                         || is_spec(&format!(".{field}"))
                 }

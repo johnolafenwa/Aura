@@ -303,6 +303,11 @@ const SAME_SHAPE: &[&str] = &[
     "neg",
     "clone",
     "to",
+    "to_int32",
+    "to_int64",
+    "to_float16",
+    "to_float32",
+    "to_float64",
     "detach",
     "requires_grad",
     "powf",
@@ -355,8 +360,20 @@ impl<'a> Exec<'a> {
             } => (function, Some(object)),
             _ => return None,
         };
+        if let Some(method) = function.strip_prefix("tensor::Device.") {
+            return match object {
+                Some(receiver) => super::tensor::read(&self.operand(state, receiver, None), method),
+                None => self.device_call(method, ty),
+            };
+        }
         let (call, member) = tensor_call(function)?;
         let receiver = object.map(|object| self.operand(state, object, None));
+        if let Some(value) = receiver
+            .as_ref()
+            .and_then(|v| super::tensor::read(v, member))
+        {
+            return Some(value);
+        }
         let values: Vec<Val> = args
             .iter()
             .map(|arg| self.operand(state, &arg.value, None))
@@ -370,8 +387,48 @@ impl<'a> Exec<'a> {
             TensorCall::Reversed => values.first().and_then(tensor_shape).map(Shape::tensor),
             TensorCall::Made => self.made_tensor(&pc, member, &values),
         };
-        if modeled.is_some() {
-            return modeled;
+        if let Some(mut result) = modeled {
+            let source = match call {
+                TensorCall::Made => values.last().cloned(),
+                TensorCall::Reversed => values
+                    .first()
+                    .and_then(|v| super::tensor::read(v, "device")),
+                TensorCall::Method if member == "to" => values.first().cloned(),
+                TensorCall::Method => receiver
+                    .as_ref()
+                    .and_then(|v| super::tensor::read(v, "device")),
+            }
+            .unwrap_or(Val::Opaque);
+            if (member == "matmul" || ELEMENTWISE.contains(&member))
+                && matches!(call, TensorCall::Method)
+            {
+                if let Some(other) = values
+                    .first()
+                    .and_then(|v| super::tensor::read(v, "device"))
+                {
+                    self.check_devices(&pc, member, &source, &other);
+                } else if let (Some(ty), Some(scalar)) = (ty, values.first()) {
+                    self.check_tensor_scalar(&pc, ty, scalar);
+                }
+            }
+            if let Some(ty) = ty {
+                if let (TensorCall::Reversed, Some(scalar)) = (call, &receiver) {
+                    self.check_tensor_scalar(&pc, ty, scalar);
+                }
+                if let Some(target) = member.strip_prefix("to_") {
+                    let from = object.and_then(|operand| self.operand_type(operand));
+                    self.check_tensor_cast(
+                        &pc,
+                        from.as_ref().and_then(crate::sema::tensor_dtype),
+                        target,
+                    );
+                }
+                if matches!(call, TensorCall::Made) || matches!(member, "to" | "to_float64") {
+                    self.check_dtype_device(&pc, ty, &source);
+                }
+                super::tensor::attach(&mut result, ty, source);
+            }
+            return Some(result);
         }
         // Any other member that gives a tensor is a step the encoding
         // does not model; one that gives something else keeps the
@@ -494,8 +551,11 @@ impl<'a> Exec<'a> {
             _ if SAME_SHAPE.contains(&member) => Some(shape.tensor()),
             _ if ELEMENTWISE.contains(&member) => match tensor_shape(values.first()?) {
                 Some(other) => Some(self.broadcast(pc, member, &shape, &other).tensor()),
-                // A number is one element of the tensor's dtype.
-                None => Some(shape.tensor()),
+                // An opaque tensor must not be treated as a scalar.
+                None if matches!(values.first(), Some(Val::Int(..) | Val::Float(..))) => {
+                    Some(shape.tensor())
+                }
+                None => None,
             },
             _ => self
                 .more_tensor_member(pc, member, &shape, values)
