@@ -74,6 +74,45 @@ impl Lowerer<'_> {
         });
     }
 
+    /// Sorts the list at `source_place` stably in place by `comparator`,
+    /// a `def(T, T) -> int64` that is negative when its first argument
+    /// sorts first (ADR-0297). The comparisons run before the list
+    /// changes, so a trapping comparator leaves it as it was.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_compared_vec_sort(
+        &mut self,
+        source: Operand,
+        source_place: &str,
+        element_ty: &Type,
+        comparator: CallTarget,
+        reverse: Operand,
+        span: Span,
+        result: &str,
+    ) {
+        let order = self.lower_merge_sort_positions_by(
+            source_place,
+            element_ty,
+            reverse,
+            span,
+            Some(&comparator),
+        );
+        self.emit_list_mutation(source, source_place, PERMUTE_MEMBER, vec![arg(place(&order))]);
+        self.emit(Instruction::Assign {
+            target: result.to_string(),
+            value: Rvalue::Use(Operand::Unit),
+        });
+    }
+
+    fn lower_merge_sort_positions(
+        &mut self,
+        ordering: &str,
+        ordering_ty: &Type,
+        reverse: Operand,
+        span: Span,
+    ) -> String {
+        self.lower_merge_sort_positions_by(ordering, ordering_ty, reverse, span, None)
+    }
+
     /// Emits a bottom-up merge sort of the positions of the list at
     /// `ordering`, which holds values of `ordering_ty`, and returns the
     /// `list[int64]` local holding them in sorted order. Each pass merges
@@ -81,12 +120,13 @@ impl Lowerer<'_> {
     /// merged run back. A position from the right run goes first only when
     /// its value orders strictly before the left one's, which keeps the
     /// sort stable.
-    fn lower_merge_sort_positions(
+    fn lower_merge_sort_positions_by(
         &mut self,
         ordering: &str,
         ordering_ty: &Type,
         reverse: Operand,
         span: Span,
+        comparator: Option<&CallTarget>,
     ) -> String {
         let list = Type::Named("list".to_string(), vec![int64()]);
         let len = self.new_typed_temp(int64());
@@ -222,10 +262,10 @@ impl Lowerer<'_> {
             else_label: self.label(compare_forward),
         });
         self.switch_to(compare_forward);
-        let right_first = self.emit_ordering_lt(&right_value, &left_value);
+        let right_first = self.emit_sort_lt(&right_value, &left_value, comparator, span);
         self.branch(&right_first, take_right, take_left);
         self.switch_to(compare_reverse);
-        let right_first = self.emit_ordering_lt(&left_value, &right_value);
+        let right_first = self.emit_sort_lt(&left_value, &right_value, comparator, span);
         self.branch(&right_first, take_right, take_left);
 
         self.switch_to(take_right);
@@ -389,6 +429,30 @@ impl Lowerer<'_> {
             },
         });
         target
+    }
+
+    /// `left` sorts before `right`, in a new `bool` local: through the
+    /// comparator when there is one, and otherwise through `<`.
+    fn emit_sort_lt(
+        &mut self,
+        left: &str,
+        right: &str,
+        comparator: Option<&CallTarget>,
+        span: Span,
+    ) -> String {
+        let Some(comparator) = comparator else {
+            return self.emit_ordering_lt(left, right);
+        };
+        let compared = self.new_typed_temp(int64());
+        self.emit(Instruction::Assign {
+            target: compared.clone(),
+            value: Rvalue::Call {
+                callee: comparator.clone(),
+                args: vec![arg(place(left)), arg(place(right))],
+                type_args: Default::default(),
+            },
+        });
+        self.int_binary(BinaryOp::Less, place(&compared), Operand::Int(0), span)
     }
 
     /// `left < right` in a new `bool` local, through the ordering type's

@@ -382,10 +382,11 @@ const MIN_MAX_PARAMS: [BuiltinParam; 2] = [
 ];
 const REDUCTION_PARAMS: [BuiltinParam; 1] =
     [builtin_param!(required, "values", ReceiverKind::Borrow)];
-const SORTED_PARAMS: [BuiltinParam; 3] = [
+const SORTED_PARAMS: [BuiltinParam; 4] = [
     builtin_param!(required, "values", ReceiverKind::Borrow),
     builtin_param!(keyword, "key", ReceiverKind::Borrow),
     builtin_param!(keyword, "reverse", ReceiverKind::Borrow),
+    builtin_param!(keyword, "compare", ReceiverKind::Borrow),
 ];
 const SLICE_STEP_PARAMS: [BuiltinParam; 4] = [
     builtin_param!(required, "values", ReceiverKind::Borrow),
@@ -488,9 +489,10 @@ const VEC_INSERT_PARAMS: [BuiltinParam; 2] = [
 ];
 const VEC_EXTEND_PARAMS: [BuiltinParam; 1] =
     [builtin_param!(required, "other", ReceiverKind::Value)];
-const VEC_SORT_PARAMS: [BuiltinParam; 2] = [
+const VEC_SORT_PARAMS: [BuiltinParam; 3] = [
     builtin_param!(optional, "key", ReceiverKind::Borrow),
     builtin_param!(optional, "reverse", ReceiverKind::Borrow),
+    builtin_param!(keyword, "compare", ReceiverKind::Borrow),
 ];
 const VEC_CALLBACK_PARAMS: [BuiltinParam; 1] =
     [builtin_param!(required, "f", ReceiverKind::Borrow)];
@@ -2270,7 +2272,7 @@ impl BuiltinMember {
             Self::VecInsert => "insert(index: int64, value: own T) -> None",
             Self::VecClear => "clear() -> None",
             Self::VecReverse => "reverse() -> None",
-            Self::VecSort => "sort(key: def(T) -> K = ..., reverse: bool = false) -> None",
+            Self::VecSort => "sort(key: def(T) -> K = ..., reverse: bool = false, *, compare: def(T, T) -> int64 = ...) -> None",
             Self::VecMap => "map(f: def(T) -> U) -> list[U]",
             Self::VecFilter => "filter(f: def(T) -> bool) -> list[T]",
             Self::VecReserve => "reserve(additional: int64) -> None",
@@ -2737,7 +2739,7 @@ impl BuiltinMember {
             Self::VecClear => "Removes all elements from the list.",
             Self::VecReverse => "Reverses the list elements in place.",
             Self::VecSort => {
-                "Stably sorts the list in place, optionally using a key function and reverse order."
+                "Stably sorts the list in place, optionally using a key function, a comparison function, and reverse order."
             }
             Self::VecMap => {
                 "Calls `f` with shared access to each element and eagerly returns the owned results as a new list."

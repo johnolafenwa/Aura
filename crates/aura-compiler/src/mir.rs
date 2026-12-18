@@ -22957,11 +22957,19 @@ impl<'a> Lowerer<'a> {
         element_ty: &Type,
         key: Option<&Argument>,
         reverse: Option<&Argument>,
+        compare: Option<&Argument>,
         span: Span,
         result: &str,
     ) {
         let receiver_place = receiver_place.to_string();
         let element_ty = element_ty.clone();
+        let comparator = compare.map(|argument| {
+            let callback_ty = self
+                .infer_expr_type(&argument.value)
+                .expect("checked sort comparator should have a function type");
+            let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
+            self.vec_callback_target(&argument.value, callback)
+        });
         let callback = key.map(|argument| {
             let callback_ty = self
                 .infer_expr_type(&argument.value)
@@ -22977,7 +22985,17 @@ impl<'a> Lowerer<'a> {
             })
             .unwrap_or(Operand::Bool(false));
         let source = Operand::Place(receiver_place.clone());
-        if let Some((callback, key_ty)) = callback {
+        if let Some(comparator) = comparator {
+            self.lower_compared_vec_sort(
+                source,
+                &receiver_place,
+                &element_ty,
+                comparator,
+                reverse,
+                span,
+                result,
+            );
+        } else if let Some((callback, key_ty)) = callback {
             let keys = self.new_typed_temp(Type::Named("list".to_string(), vec![key_ty.clone()]));
             self.emit(Instruction::Assign {
                 target: keys.clone(),
@@ -23050,6 +23068,7 @@ impl<'a> Lowerer<'a> {
                     &element_ty,
                     ordered[1],
                     ordered[2],
+                    ordered[3],
                     expr.span,
                     &ignored,
                 );
@@ -23553,6 +23572,7 @@ impl<'a> Lowerer<'a> {
                     &element_ty,
                     ordered[0],
                     ordered[1],
+                    ordered[2],
                     expr.span,
                     result,
                 );

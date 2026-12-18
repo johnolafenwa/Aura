@@ -13003,7 +13003,20 @@ impl<'a> FunctionChecker<'a> {
                         };
                         self.reject_rng_duplication(builtin.name(), &element_ty, values_arg.span)?;
                         if builtin == BuiltinFunction::Sorted {
-                            if let Some(key_arg) = ordered_args[1] {
+                            if let Some(compare_arg) = ordered_args[3] {
+                                if let Some(key_arg) = ordered_args[1] {
+                                    return Err(both_key_and_compare(key_arg.span));
+                                }
+                                self.comparator_callback_return_type(
+                                    "list",
+                                    compare_arg,
+                                    &element_ty,
+                                    locals,
+                                )?;
+                                self.apply_builtin_function_argument_passing(
+                                    builtin, 3, compare_arg, locals,
+                                )?;
+                            } else if let Some(key_arg) = ordered_args[1] {
                                 let key_ty = self.vec_callback_return_type(
                                     "sort",
                                     key_arg,
@@ -15289,7 +15302,23 @@ impl<'a> FunctionChecker<'a> {
                                 }
                                 BuiltinMember::VecSort => {
                                     self.require_mutable_receiver(object, field, span, locals)?;
-                                    if let Some(key_arg) = ordered_args[0] {
+                                    if let Some(compare_arg) = ordered_args[2] {
+                                        if let Some(key_arg) = ordered_args[0] {
+                                            return Err(both_key_and_compare(key_arg.span));
+                                        }
+                                        self.comparator_callback_return_type(
+                                            "list",
+                                            compare_arg,
+                                            &receiver_args[0],
+                                            locals,
+                                        )?;
+                                        self.apply_builtin_argument_passing(
+                                            builtin_member,
+                                            2,
+                                            compare_arg,
+                                            locals,
+                                        )?;
+                                    } else if let Some(key_arg) = ordered_args[0] {
                                         let key_ty = self.vec_callback_return_type(
                                             "sort",
                                             key_arg,
@@ -19558,6 +19587,16 @@ impl Drop for SpecScope {
 }
 
 /// Whether a closure type captures a shared or mutable loan.
+/// The error for a sort given both a `key` and a `compare` function.
+fn both_key_and_compare(span: crate::diag::Span) -> Diagnostic {
+    Diagnostic::coded_at(
+        "AU2231",
+        span,
+        "a sort takes a `key` or a `compare` function, not both",
+    )
+    .with_help("fold the key into the comparison, or drop `compare` and sort by the key")
+}
+
 pub(super) fn closure_holds_loan(ty: &Type) -> bool {
     matches!(ty, Type::Closure { captures, .. } if captures.iter().any(|capture| matches!(
         capture.mode,

@@ -824,13 +824,57 @@ impl<'a> FunctionChecker<'a> {
         element_ty: &Type,
         locals: &mut HashMap<String, LocalBinding>,
     ) -> Result<Type> {
-        let contextual_params = [FunctionParamContract {
-            keyword_only: false,
-            name: "value".to_string(),
-            ty: element_ty.clone(),
-            passing: ReceiverKind::Borrow,
-            has_default: false,
-        }];
+        self.collection_callback_type(collection, method_name, callback, element_ty, 1, locals)
+    }
+
+    /// The result type of a `sort` comparator, `def(T, T) -> int64`, after
+    /// checking that it takes two shared elements (ADR-0297).
+    pub(super) fn comparator_callback_return_type(
+        &self,
+        collection: &str,
+        callback: &Argument,
+        element_ty: &Type,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<Type> {
+        let result = self.collection_callback_type(
+            collection,
+            "sort",
+            callback,
+            element_ty,
+            2,
+            locals,
+        )?;
+        if result != Type::named("int64") {
+            return Err(Diagnostic::coded_at(
+                "AU2230",
+                callback.span,
+                format!("a `compare` function must return `int64`, found `{result}`"),
+            )
+            .with_help("return a negative number when the first value sorts first, zero when they tie, and a positive number otherwise"));
+        }
+        Ok(result)
+    }
+
+    fn collection_callback_type(
+        &self,
+        collection: &str,
+        method_name: &str,
+        callback: &Argument,
+        element_ty: &Type,
+        arity: usize,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<Type> {
+        let contextual_params = ["value", "other"][..arity]
+            .iter()
+            .map(|name| FunctionParamContract {
+                keyword_only: false,
+                name: name.to_string(),
+                ty: element_ty.clone(),
+                passing: ReceiverKind::Borrow,
+                has_default: false,
+            })
+            .collect::<Vec<_>>();
+        let int64_ty = Type::named("int64");
         let bool_ty = Type::named("bool");
         let callback_ty = match &callback.value.kind {
             ExprKind::Lambda {
@@ -848,7 +892,11 @@ impl<'a> FunctionChecker<'a> {
                     expected: None,
                     callable_context: Some(LambdaCallableContext {
                         params: &contextual_params,
-                        return_type: (method_name == "filter").then_some(&bool_ty),
+                        return_type: if arity == 2 {
+                            Some(&int64_ty)
+                        } else {
+                            (method_name == "filter").then_some(&bool_ty)
+                        },
                     }),
                 },
                 locals,
@@ -900,13 +948,13 @@ impl<'a> FunctionChecker<'a> {
         // The site calls its callback positionally, so a keyword-only element
         // parameter cannot masquerade as a positional callback (C10), and a
         // view result would escape the element.
-        if params.first().is_some_and(|param| param.keyword_only) {
+        if let Some(param) = params.iter().find(|param| param.keyword_only) {
             return Err(Diagnostic::coded_at(
                 "AU2004",
                 callback.span,
                 format!(
                     "`{collection}.{method_name}` calls its callback positionally, but parameter `{}` of `{callback_ty}` is keyword-only",
-                    params[0].name
+                    param.name
                 ),
             ));
         }
@@ -919,12 +967,13 @@ impl<'a> FunctionChecker<'a> {
                 ),
             ));
         }
-        if params.len() != 1 || params[0].passing != ReceiverKind::Borrow {
+        if params.len() != arity || params.iter().any(|param| param.passing != ReceiverKind::Borrow) {
             return Err(Diagnostic::coded_at(
                 "AU2002",
                 callback.span,
                 format!(
-                    "`{collection}.{method_name}` callback must take exactly one shared parameter of type `{element_ty}`, found `{}`",
+                    "`{collection}.{method_name}` callback must take exactly {} of type `{element_ty}`, found `{}`",
+                    if arity == 1 { "one shared parameter" } else { "two shared parameters" },
                     Type::Function {
                         params,
                         return_type,
@@ -935,13 +984,13 @@ impl<'a> FunctionChecker<'a> {
                 "declare the callback parameter with the bare type spelling; `mut` and `own` callbacks are not accepted",
             ));
         }
-        if params[0].ty != *element_ty {
+        if let Some(param) = params.iter().find(|param| param.ty != *element_ty) {
             return Err(Diagnostic::coded_at(
                 "AU2002",
                 callback.span,
                 format!(
                     "`{collection}.{method_name}` callback expects shared `{element_ty}`, found shared `{}`",
-                    params[0].ty
+                    param.ty
                 ),
             ));
         }
