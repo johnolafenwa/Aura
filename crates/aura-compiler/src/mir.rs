@@ -148,8 +148,23 @@ fn is_builtin_binary_operator(op: BinaryOp, left_ty: &Type, right_ty: &Type) -> 
         BinaryOp::Less | BinaryOp::LessEq | BinaryOp::Greater | BinaryOp::GreaterEq => {
             crate::sema::integer_type_bounds(left_ty).is_some()
                 || matches!(left_ty, Type::Named(name, _) if name == "float32" || name == "float64" || name == "str")
+                || is_builtin_ordered_tuple(left_ty)
         }
     }
+}
+
+/// Whether `ty` is a tuple whose elements all have a built-in order: an
+/// integer, `float32`, `float64`, `str`, `Duration`, or such a tuple. Two
+/// of them order lexicographically, in the runtime (ADR-0296).
+pub(crate) fn is_builtin_ordered_tuple(ty: &Type) -> bool {
+    let Type::Tuple(elements) = ty else {
+        return false;
+    };
+    !elements.is_empty()
+        && elements.iter().all(|element| {
+            *element == Type::named("Duration")
+                || is_builtin_binary_operator(BinaryOp::Less, element, element)
+        })
 }
 
 /// The arguments of a `for` loop's `range(stop)`, `range(start, stop)`, or

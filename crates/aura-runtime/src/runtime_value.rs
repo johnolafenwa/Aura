@@ -4821,6 +4821,29 @@ pub fn string_slice_byte_range(
     Ok(first..last)
 }
 
+/// Orders two tuples of one type lexicographically, as `<`, `<=`, `>`, and
+/// `>=` do (ADR-0296). The first pair of elements that is not `==` decides,
+/// through `compare`, which applies the operator to that pair. When every
+/// pair is equal the result is `equal_result`: true for `<=` and `>=`,
+/// false for `<` and `>`. `None` when `compare` finds a pair it cannot
+/// order.
+pub fn tuple_ordering(
+    left: &[Value],
+    right: &[Value],
+    equal_result: bool,
+    compare: &mut dyn FnMut(&Value, &Value) -> Option<bool>,
+) -> Option<bool> {
+    if left.len() != right.len() {
+        return None;
+    }
+    for (left, right) in left.iter().zip(right) {
+        if left != right {
+            return compare(left, right);
+        }
+    }
+    Some(equal_result)
+}
+
 #[derive(Clone, Debug)]
 pub struct TupleValue {
     pub element_types: Vec<Type>,

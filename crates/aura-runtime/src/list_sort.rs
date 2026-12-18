@@ -38,6 +38,17 @@ fn value_sort_order(left: &Value, right: &Value) -> Option<Ordering> {
         (Value::Float(left), Value::Float(right)) => float_sort_order(*left, *right),
         (Value::String(left), Value::String(right)) => left.as_bytes().cmp(right.as_bytes()),
         (Value::Duration(left), Value::Duration(right)) => left.cmp(right),
+        // Tuples order lexicographically, each element by its own sort
+        // order (ADR-0296).
+        (Value::Tuple(left), Value::Tuple(right)) if left.elements.len() == right.elements.len() => {
+            for (left, right) in left.elements.iter().zip(&right.elements) {
+                match value_sort_order(left, right)? {
+                    Ordering::Equal => {}
+                    order => return Some(order),
+                }
+            }
+            Ordering::Equal
+        }
         _ => return None,
     })
 }
@@ -228,7 +239,13 @@ pub fn sort_elements(elements: &mut ListElements, reverse: bool) -> Result<()> {
         ListElements::Bool(_) => {
             return Err(Diagnostic::new("list sort cannot order `bool` values"));
         }
-        ListElements::Typed(_) => return Err(unorderable()),
+        ListElements::Typed(_) => {
+            // Typed elements, such as tuples kept unboxed, sort through
+            // their values.
+            let values = elements.to_vec();
+            let order = value_positions(&values, itself, reverse)?;
+            apply_positions(elements, order);
+        }
         ListElements::Instances(_) => unreachable!("the list left the instance form"),
     }
     Ok(())
@@ -255,8 +272,9 @@ fn sorted_positions(keys: &ListElements, reverse: bool) -> Result<Vec<usize>> {
         ListElements::Bool(_) => {
             return Err(Diagnostic::new("list sort cannot order `bool` keys"));
         }
-        ListElements::Typed(_) => return Err(unorderable()),
-        ListElements::Instances(_) => value_positions(&keys.to_vec(), itself, reverse)?,
+        ListElements::Typed(_) | ListElements::Instances(_) => {
+            value_positions(&keys.to_vec(), itself, reverse)?
+        }
     })
 }
 

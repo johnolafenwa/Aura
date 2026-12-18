@@ -11400,11 +11400,28 @@ impl<'a> FunctionChecker<'a> {
             BinaryOp::Less | BinaryOp::LessEq | BinaryOp::Greater | BinaryOp::GreaterEq
         ) && (matches!(left_ty, Type::Tuple(_)) || matches!(right_ty, Type::Tuple(_)))
         {
+            // Tuples of one type whose elements all have a built-in order
+            // compare lexicographically (ADR-0296).
+            if left_ty == right_ty && crate::mir::is_builtin_ordered_tuple(&left_ty) {
+                return Ok(Type::named("bool"));
+            }
+            if left_ty != right_ty {
+                return Err(Diagnostic::coded_at(
+                    "AU2002",
+                    span,
+                    format!(
+                        "tuple ordering operands must have the same type, found `{left_ty}` and `{right_ty}`"
+                    ),
+                ));
+            }
             return Err(Diagnostic::coded_at(
                 "AU2003",
                 span,
-                "tuple ordering is not supported; use `==` or `!=`, or compare tuple elements explicitly",
-            ));
+                format!(
+                    "tuple `{left_ty}` has no order: tuple ordering needs every element to be an integer, float, `str`, `Duration`, or such a tuple"
+                ),
+            )
+            .with_help("compare the elements explicitly, or sort with a `key` that returns an orderable value"));
         }
         if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
             && left_ty != right_ty

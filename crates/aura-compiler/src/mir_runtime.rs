@@ -14227,8 +14227,27 @@ fn eval_ordering(op: crate::ast::BinaryOp, left: Value, right: Value) -> Result<
             crate::ast::BinaryOp::GreaterEq => left >= right,
             _ => unreachable!("non-ordering op passed to eval_ordering"),
         })),
+        (Value::Tuple(left), Value::Tuple(right)) => {
+            let equal_result = matches!(
+                op,
+                crate::ast::BinaryOp::LessEq | crate::ast::BinaryOp::GreaterEq
+            );
+            crate::runtime_value::tuple_ordering(
+                &left.elements,
+                &right.elements,
+                equal_result,
+                &mut |left, right| match eval_ordering(op, left.clone(), right.clone()) {
+                    Ok(Value::Bool(result)) => Some(result),
+                    _ => None,
+                },
+            )
+            .map(Value::Bool)
+            .ok_or_else(|| {
+                Diagnostic::new("MIR tuple ordering requires elements with a built-in order")
+            })
+        }
         _ => Err(Diagnostic::new(
-            "MIR ordering comparisons require matching numeric, Duration, or str operands",
+            "MIR ordering comparisons require matching numeric, Duration, str, or tuple operands",
         )),
     }
 }

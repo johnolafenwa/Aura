@@ -6978,6 +6978,26 @@ fn compare_value_refs(
                 )))
             }
         })),
+        (Value::Tuple(left_tuple), Value::Tuple(right_tuple)) => {
+            let equal_result = matches!(op, BinaryOp::LessEq | BinaryOp::GreaterEq);
+            crate::runtime_value::tuple_ordering(
+                &left_tuple.elements,
+                &right_tuple.elements,
+                equal_result,
+                &mut |left, right| match compare_value_refs(left, right, op) {
+                    Ok(Value::Bool(result)) => Some(result),
+                    _ => None,
+                },
+            )
+            .map(Value::Bool)
+            .ok_or_else(|| {
+                Diagnostic::new(format!(
+                    "unsupported comparison between `{}` and `{}`",
+                    value_type_name(left),
+                    value_type_name(right)
+                ))
+            })
+        }
         (left, right) => Err(Diagnostic::new(format!(
             "unsupported comparison between `{}` and `{}`",
             value_type_name(left),
