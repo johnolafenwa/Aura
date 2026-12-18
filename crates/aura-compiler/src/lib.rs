@@ -836,6 +836,7 @@ impl ModuleLoader {
         let declaration_module = self.freestanding || !is_entry_module;
         let mut poisoned = BTreeSet::new();
         let mut failed_locals = Vec::new();
+        let mut syntax_failure = None;
         let module = if let Some(limit) = self.diagnostics.as_ref().map(|reports| reports.limit) {
             let (module, errors) = parser::parse_for_path_recovering(
                 &source,
@@ -869,12 +870,14 @@ impl ModuleLoader {
             for error in &errors {
                 reports.push(error.clone(), &path, &source);
             }
-            module.ok_or_else(|| {
-                errors
-                    .into_iter()
-                    .next()
-                    .expect("failed parsing has a diagnostic")
-            })?
+            syntax_failure = errors
+                .into_iter()
+                .next()
+                .map(|error| error.with_render_context(display_path.clone(), source.clone()));
+            match module {
+                Some(module) => module,
+                None => return Err(syntax_failure.expect("failed parsing has a diagnostic")),
+            }
         } else {
             parser::parse_for_path(&source, self, &path, declaration_module).map_err(|error| {
                 if error.render_path.is_some() {
@@ -936,6 +939,12 @@ impl ModuleLoader {
             sema::check_with_profile(module, context, self.freestanding)
         }
         .map_err(|error| error.with_render_context(display_path, source.clone()))?;
+        // A recovered module can contribute local errors. Publishing its
+        // partial namespace would turn dropped declarations into bogus
+        // missing members at each import site.
+        if let Some(error) = syntax_failure {
+            return Err(error);
+        }
         let mut program = program;
         if program.type_definitions.uses_raw_pointer.get() {
             match &self.package_graph {
