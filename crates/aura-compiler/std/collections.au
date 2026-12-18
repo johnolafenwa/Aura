@@ -37,14 +37,15 @@ public class Deque[T]:
         """Whether a host store holds the values."""
         return len(self.store) > 0
 
-    @trusted("the two halves are lists held in memory, so their lengths sum far below the int64 limit; a host store reports its own count")
     public def len(self) -> int64:
         """The number of values in the queue."""
         ensures result >= 0
         ensures self.may_hold() or result == 0
         if self.store.len() > 0:
             return collections.__aura_len(self.store[0])
-        return self.left.len() + self.right.len()
+        # Two lists in memory never hold int64-many values, so this never
+        # saturates; it lets the sum be proved without a run-time check.
+        return self.left.len().saturating_add(self.right.len())
 
     public def push_front(mut self, value: own T):
         """Moves a value to the front of the queue."""
@@ -68,10 +69,11 @@ public class Deque[T]:
             return
         self.right.append(value)
 
+    # no-contract: a hot path whose only fact, that a pop which returns found a value, is not worth a run-time check on every call
+    @allow("missing-contract")
     @trusted("an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the back values to the front first, so the pop finds a value")
     public def pop_front(mut self) -> T:
         """Removes the front value. An empty queue traps."""
-        ensures old(self.may_hold()) and self.on_host() == old(self.on_host())
         if self.store.len() > 0:
             state, value = collections.__aura_deque_pop[T](self.store.pop(), true)
             self.store.append(state)
@@ -80,10 +82,11 @@ public class Deque[T]:
             refill(self.right, self.left)
         return self.left.pop()
 
+    # no-contract: a hot path whose only fact, that a pop which returns found a value, is not worth a run-time check on every call
+    @allow("missing-contract")
     @trusted("an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the front values to the back first, so the pop finds a value")
     public def pop_back(mut self) -> T:
         """Removes the back value. An empty queue traps."""
-        ensures old(self.may_hold()) and self.on_host() == old(self.on_host())
         if self.store.len() > 0:
             state, value = collections.__aura_deque_pop[T](self.store.pop(), false)
             self.store.append(state)
@@ -251,10 +254,11 @@ public class Heap[T: Ord[T]]:
             return collections.__aura_heap_peek[T](self.store[0])
         return self.items.get(0)
 
+    # no-contract: a hot path whose only fact, that a pop which returns found a value, is not worth a run-time check on every call
+    @allow("missing-contract")
     @trusted("an empty heap traps by design at `swap(0, -1)`; a non-empty one swaps its first and last items, pops the last, and sifts from index 0")
     public def pop(mut self) -> T:
         """Removes the next value. An empty heap traps."""
-        ensures old(self.may_hold()) and self.descending == old(self.descending)
         if self.store.len() > 0:
             state, value = collections.__aura_heap_take[T](self.store.pop())
             self.store.append(state)

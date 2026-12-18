@@ -137,6 +137,7 @@ impl Mul[F64x2, F64x2] for F64x2:
 
 
 impl Div[F64x2, F64x2] for F64x2:
+    @trusted("each lane is the builtin float64 /, which traps on a zero divisor lane exactly like scalar /; no other failure")
     def div(self, rhs: F64x2) -> F64x2:
         return F64x2(l0=self.l0 / rhs.l0, l1=self.l1 / rhs.l1)
 
@@ -261,6 +262,7 @@ impl Mul[F64x4, F64x4] for F64x4:
 
 
 impl Div[F64x4, F64x4] for F64x4:
+    @trusted("each lane is the builtin float64 /, which traps on a zero divisor lane exactly like scalar /; no other failure")
     def div(self, rhs: F64x4) -> F64x4:
         return F64x4(l0=self.l0 / rhs.l0, l1=self.l1 / rhs.l1, l2=self.l2 / rhs.l2, l3=self.l3 / rhs.l3)
 
@@ -385,6 +387,7 @@ impl Mul[F32x4, F32x4] for F32x4:
 
 
 impl Div[F32x4, F32x4] for F32x4:
+    @trusted("each lane is the builtin float32 /, which traps on a zero divisor lane exactly like scalar /; no other failure")
     def div(self, rhs: F32x4) -> F32x4:
         return F32x4(l0=self.l0 / rhs.l0, l1=self.l1 / rhs.l1, l2=self.l2 / rhs.l2, l3=self.l3 / rhs.l3)
 
@@ -541,6 +544,7 @@ impl Mul[F32x8, F32x8] for F32x8:
 
 
 impl Div[F32x8, F32x8] for F32x8:
+    @trusted("each lane is the builtin float32 /, which traps on a zero divisor lane exactly like scalar /; no other failure")
     def div(self, rhs: F32x8) -> F32x8:
         return F32x8(l0=self.l0 / rhs.l0, l1=self.l1 / rhs.l1, l2=self.l2 / rhs.l2, l3=self.l3 / rhs.l3, l4=self.l4 / rhs.l4, l5=self.l5 / rhs.l5, l6=self.l6 / rhs.l6, l7=self.l7 / rhs.l7)
 
@@ -630,21 +634,25 @@ public copy class I64x2:
 
 
 impl Add[I64x2, I64x2] for I64x2:
+    @trusted("each lane is the builtin int64 +, which traps on int64 overflow exactly like scalar +; no other failure")
     def add(self, rhs: I64x2) -> I64x2:
         return I64x2(l0=self.l0 + rhs.l0, l1=self.l1 + rhs.l1)
 
 
 impl Sub[I64x2, I64x2] for I64x2:
+    @trusted("each lane is the builtin int64 -, which traps on int64 overflow exactly like scalar -; no other failure")
     def sub(self, rhs: I64x2) -> I64x2:
         return I64x2(l0=self.l0 - rhs.l0, l1=self.l1 - rhs.l1)
 
 
 impl Mul[I64x2, I64x2] for I64x2:
+    @trusted("each lane is the builtin int64 *, which traps on int64 overflow exactly like scalar *; no other failure")
     def mul(self, rhs: I64x2) -> I64x2:
         return I64x2(l0=self.l0 * rhs.l0, l1=self.l1 * rhs.l1)
 
 
 impl Neg[I64x2] for I64x2:
+    @trusted("each lane is the builtin int64 unary -, which traps only when the lane is the int64 minimum, exactly like scalar -")
     def neg(self) -> I64x2:
         return I64x2(l0=-self.l0, l1=-self.l1)
 
@@ -746,20 +754,24 @@ public copy class I64x4:
 
 
 impl Add[I64x4, I64x4] for I64x4:
+    @trusted("each lane is the builtin int64 +, which traps on int64 overflow exactly like scalar +; no other failure")
     def add(self, rhs: I64x4) -> I64x4:
         return I64x4(l0=self.l0 + rhs.l0, l1=self.l1 + rhs.l1, l2=self.l2 + rhs.l2, l3=self.l3 + rhs.l3)
 
 
 impl Sub[I64x4, I64x4] for I64x4:
+    @trusted("each lane is the builtin int64 -, which traps on int64 overflow exactly like scalar -; no other failure")
     def sub(self, rhs: I64x4) -> I64x4:
         return I64x4(l0=self.l0 - rhs.l0, l1=self.l1 - rhs.l1, l2=self.l2 - rhs.l2, l3=self.l3 - rhs.l3)
 
 
 impl Mul[I64x4, I64x4] for I64x4:
+    @trusted("each lane is the builtin int64 *, which traps on int64 overflow exactly like scalar *; no other failure")
     def mul(self, rhs: I64x4) -> I64x4:
         return I64x4(l0=self.l0 * rhs.l0, l1=self.l1 * rhs.l1, l2=self.l2 * rhs.l2, l3=self.l3 * rhs.l3)
 
 
 impl Neg[I64x4] for I64x4:
+    @trusted("each lane is the builtin int64 unary -, which traps only when the lane is the int64 minimum, exactly like scalar -")
     def neg(self) -> I64x4:
         return I64x4(l0=-self.l0, l1=-self.l1, l2=-self.l2, l3=-self.l3)

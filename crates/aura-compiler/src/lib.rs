@@ -487,7 +487,9 @@ pub fn std_module_source(name: &str) -> Option<&'static str> {
 /// Aura-source part.
 pub fn verify_std_module(name: &str, options: &verify::Options) -> Option<Result<verify::Report>> {
     let mut program = builtin_sources::checked_source_program(name)?;
-    Some(const_eval::evaluate(&mut program).and_then(|()| verify_program(&program, options)))
+    Some(const_eval::evaluate(&mut program).and_then(|()| {
+        verify::with_std_module(name, || verify_program(&program, options))
+    }))
 }
 
 pub fn verify_program(program: &Program, options: &verify::Options) -> Result<verify::Report> {

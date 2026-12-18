@@ -2271,15 +2271,54 @@ impl Parser {
             self.reject_misplaced_docstring(
                 "an implementation block has no documentation; document its methods instead",
             )?;
-            if self.at_simple(&TokenKind::At) {
+            if self.at_simple(&TokenKind::At) && !self.at_proof_marker() {
                 let property = self.parse_property_marker()?;
                 methods.push(self.parse_marked_function(property, true, false)?);
+                continue;
+            }
+            if self.at_simple(&TokenKind::At) {
+                methods.push(self.parse_marked_impl_method()?);
                 continue;
             }
             methods.push(self.parse_function_with_receiver(true, false)?);
         }
         self.expect_simple(TokenKind::Dedent)?;
         Ok(())
+    }
+
+    /// `@trusted`, `@verified` or `@allow` at the start of a line: the proof
+    /// markers an `impl` method may carry (ADR-0290).
+    fn at_proof_marker(&self) -> bool {
+        matches!(self.peek_kind(1), Some(TokenKind::Identifier(name))
+            if name == "trusted" || name == "verified" || name == "allow")
+    }
+
+    /// An `impl` method under proof marker lines. A trait implementation
+    /// cannot weaken the trait's `requires`, so `@trusted("reason")` is how
+    /// a method whose body may trap, such as `Add for int64`, states that
+    /// its run-time checks stay (ADR-0290). No other decorator is allowed.
+    fn parse_marked_impl_method(&mut self) -> Result<FunctionDecl> {
+        let mut decorators = Vec::new();
+        while self.at_simple(&TokenKind::At) && self.at_proof_marker() {
+            let at = self.expect_simple(TokenKind::At)?.span;
+            decorators.push(Decorator {
+                expr: self.parse_expr()?,
+                span: at,
+                text: String::new(),
+            });
+            self.expect_newline()?;
+            self.skip_newlines();
+        }
+        if self.at_simple(&TokenKind::At) {
+            let span = self.current_span();
+            return Err(unsupported_decorator_error(
+                span,
+                "an implementation method takes only `@trusted`, `@verified` and `@allow` here",
+            ));
+        }
+        let mut function = self.parse_function_with_receiver(true, false)?;
+        crate::proof_markers::take(&mut function, &mut decorators)?;
+        Ok(function)
     }
 
     /// `type Name` at the start of a line in a trait or `impl` body.

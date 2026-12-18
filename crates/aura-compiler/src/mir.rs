@@ -15431,7 +15431,29 @@ impl<'a> Lowerer<'a> {
             self.lower_body_with_ensures(&[], &function.body, guarded.as_ref());
             return;
         }
+        if self.ensures_proved_by_std_gate(function) {
+            let requires_only: Vec<crate::ast::ContractClause> = function
+                .contracts
+                .iter()
+                .filter(|clause| clause.kind != crate::ast::ContractKind::Ensures)
+                .cloned()
+                .collect();
+            self.lower_body_with_ensures(&requires_only, &function.body, guarded.as_ref());
+            return;
+        }
         self.lower_body_with_ensures(&function.contracts, &function.body, guarded.as_ref());
+    }
+
+    /// Whether `function` is a standard library function whose `ensures`
+    /// the standard library gate proves (ADR-0291): a function of an
+    /// Aura-source builtin module that is not `@trusted`. `aura verify
+    /// --std all --strict` fails in CI unless every such function is
+    /// proved, so a program does not check these clauses again at run
+    /// time. The verifier's own lowering keeps them, since it proves them.
+    fn ensures_proved_by_std_gate(&self, function: &crate::ast::FunctionDecl) -> bool {
+        !VERIFICATION.with(|enabled| enabled.get())
+            && !function.proof.as_ref().is_some_and(|marker| marker.is_trusted())
+            && crate::builtin_sources::has_source_part(&[self.module_name.to_string()])
     }
 
     /// Lowers a local function's body with its `requires` checked on

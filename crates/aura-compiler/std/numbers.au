@@ -499,7 +499,9 @@ def small_decimal(coefficient: int64, exponent: int64) -> Decimal:
         return Decimal(storage=SmallDecimal(number=0, exponent=0))
     mut value = coefficient
     mut power = exponent
-    while value % 10 == 0:
+    # Stop past the exponent limit, so `power` cannot overflow; the runtime
+    # strips the remaining zeros and reports the overflow.
+    while value % 10 == 0 and power <= 4611686018427387904:
         value = value // 10
         power += 1
     if power > 4611686018427387904 or power < -4611686018427387904:
@@ -560,7 +562,9 @@ def decimal_product(left: Decimal, small: int64, exponent: int64) -> Decimal:
     if left.is_small():
         product = left.small().wrapping_mul(small)
         if product == left.small().saturating_mul(small):
-            return small_decimal(product, left.power() + exponent)
+            # A saturated sum is past the exponent limit just as the true sum
+            # is, so small_decimal reports the same overflow.
+            return small_decimal(product, left.power().saturating_add(exponent))
     return decimal_of(
         numbers.__aura_dec_binary(
             2,
@@ -1043,6 +1047,7 @@ public copy class Complex:
         ensures not (result.im < -3.141592653589793 or result.im > 3.141592653589793)
         return Complex(re=math.log(self.abs()), im=self.arg())
 
+    @trusted("the divisions by x and y are proved; the last two divide by 2 * root, where root = sqrt(max(x, y)) * sqrt(a factor of at least 1/2) is positive or NaN once the both-zero and infinite inputs have returned, which the verifier cannot show without a model of math.sqrt")
     public def sqrt(self) -> Complex:
         """The principal square root, the one whose real part is not
         negative."""
@@ -1062,8 +1067,9 @@ public copy class Complex:
                 return Complex(re=self.im, im=math.copysign(x, self.im))
             return Complex(re=0.0, im=math.copysign(x, self.im))
         # Factor the larger component out of the sum before taking its root.
+        # A NaN `x` takes the first branch, so `y / x` never divides a NaN by zero.
         mut root = 0.0
-        if x >= y:
+        if x >= y or math.is_nan(x):
             ratio = y / x
             root = math.sqrt(x) * math.sqrt(
                 (1.0 + math.sqrt(1.0 + ratio * ratio)) / 2.0
@@ -1121,6 +1127,7 @@ impl Mul[Complex, Complex] for Complex:
 
 
 impl Div[Complex, Complex] for Complex:
+    @trusted("float division traps on a zero divisor, and so does this: the scaled path divides by norm = x^2 + y^2 >= 1 and by scale > 0, which the verifier cannot show without a model of max and abs; the fallback runs only for a zero or nonfinite divisor, where it divides by a divisor part exactly as scalar / would, trapping for a zero divisor (and also for NaN + 0i, whose real/imaginary ratio divides by the zero part)")
     def div(self, rhs: Complex) -> Complex:
         scale = max(abs(rhs.re), abs(rhs.im))
         if math.is_finite(scale) and scale > 0.0:
