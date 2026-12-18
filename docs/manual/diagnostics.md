@@ -1,12 +1,38 @@
 # Diagnostics
 
-A diagnostic is the compiler's report of a rejected program or a runtime trap.
-This page lists every diagnostic code, the fields a diagnostic carries, and how
-the CLI and the editor present it. Diagnostics are part of the language and
-tooling contract.
+Use `aura check` to find independent errors and warnings in one pass.
+Use `--format json` to read the report from a tool or an agent.
 
-Lexing, parsing, static checking, ownership checking, lowering, building, and
-runtime traps all report through the same compiler-owned diagnostic structure.
+```bash
+aura check app.au
+aura check --format json --max-errors 100 app.au
+aura check --fix app.au
+```
+
+`check`, `run` and `build` report source diagnostics in file and position
+order. They report up to 50 errors by default. Pass a positive integer to
+`--max-errors` to change that limit. Warnings let the command proceed unless
+you [deny them](#warnings). Source errors stop verification, execution and
+code generation.
+
+## Independent Errors
+
+After a syntax error, the parser looks for the next statement or block it
+can read. The checker skips errors that depend on a failed expression.
+
+```aura check-fail:AU2001
+def main():
+    total = missing
+    print(total)
+    print(other)
+```
+
+The two unknown names, `missing` and `other`, each cause `AU2001`. The use
+of `total` adds no error. Define the two missing names and check again.
+Repairing a declaration can reveal more errors in code that depends on it.
+
+Runtime traps stop execution at the failing operation. See
+[Runtime Traps And Backtraces](#runtime-traps-and-backtraces).
 
 A typed library failure is ordinary program data, not a diagnostic. This
 covers `Result.Err`, a `None` member of a `T | None` result, `Lookup.Missing`,
@@ -30,9 +56,10 @@ the phase that owns the failure.
 | `AU10xx` | lexical analysis |
 | `AU11xx` | parsing |
 | `AU20xx` | names and types |
+| `AU22xx` | source warnings |
 | `AU30xx` | ownership, loans, and transfer |
 | `AU40xx` | runtime-checked traps |
-| `AU50xx` | editor warnings |
+| `AU50xx` | unused bindings |
 
 The registry is append-only:
 
@@ -557,17 +584,34 @@ It never returns or clones the stored value. The same defense applies when
 malformed backend state reaches `select`. An already-claimed or duplicated
 non-repeatable Task traps with `AU4001` before any result is delivered.
 
-### Editor Warnings
+### Warnings
 
-Editor warnings come from editor analysis only. `aura check`, `aura run`, and
-`aura build` do not report them, and they never reject a program.
+A warning keeps its diagnostic code when you turn it into an error.
+Use `aura check --deny-warnings app.au` for one command. For a package,
+set this in `Aura.toml`.
 
-| Code | Meaning | Common causes | How to fix |
-| --- | --- | --- | --- |
-| `AU5001` | unused local binding | A local or loop variable that nothing reads. | Remove it, or start its name with `_` if it is unused on purpose. |
+```toml
+[build]
+deny_warnings = true
+```
 
-`AU5001` is reported only when the file checks. A `with` binding is exempt,
-since it holds its resource open for the block.
+| Code | Cause | How to fix |
+| --- | --- | --- |
+| `AU2200` | An import is unused. | Remove it or use the imported name. |
+| `AU2201` | Control cannot reach a statement. | Move the statement before the exit or remove it. |
+| `AU5001` | Nothing reads a local or loop binding. | Remove the binding or start its name with `_`. |
+
+The compiler checks for unused names only in modules that check successfully.
+A `with` binding keeps a resource open and is exempt from `AU5001`.
+To silence a warning, end its line with `# allow(CODE)`.
+Other warnings still apply. The comment cannot silence an error.
+
+<<< ../../examples/tooling/diagnostics.au{aura}
+
+Remove the comment after `previous = reading(41)` to see `AU5001`.
+The [spec lints](/manual/verification#spec-lints) in `aura verify` use
+`@allow` on the function. For these lints, `--deny-warnings` has the same
+effect as `--strict`.
 
 ### Verifier Diagnostics
 
@@ -613,12 +657,8 @@ Every diagnostic contains all of these fields:
 | `call_frames` | Aura call frames, ordered innermost first |
 | `task_ancestry` | structured task parentage, ordered youngest first |
 
-The current compiler emits only errors. The shared schema reserves the other
-severity values.
-
-A machine-applicable edit is safe for a tool to offer as an automatic source
-replacement at the stated range. Tools MUST preserve edits and MUST NOT infer
-an edit from prose alone.
+Source diagnostics use `error` and `warning`. Read the severity on each
+diagnostic to distinguish them.
 
 Compiler and CLI spans use one-based line and column numbers. Each structured
 span is a half-open range with `start` and `end`. Current token diagnostics may
@@ -626,9 +666,44 @@ use a one-column primary range. The LSP bridge converts these ranges to the
 zero-based line and character coordinates that the Language Server Protocol
 requires.
 
+## Automatic Fixes
+
+Run `aura check --fix app.au` to apply machine-applicable edits and check
+the result again. A remaining error still makes the command fail. Use one
+target and a file on disk. `--fix` rejects `--stdin` and `--all-targets`.
+
+With an `Aura.toml`, the command can also edit checked modules under the
+package's source root. It skips dependency packages. Without a manifest,
+it edits only the named file. Review the changes before committing.
+
+An edit specifies the file, the range to replace and the replacement text.
+An empty range inserts text. An empty replacement deletes text. For example,
+the edit for `AU5001` replaces `previous` after you remove the comment.
+
+```json
+{
+  "path": "examples/tooling/diagnostics.au",
+  "start": { "line": 7, "column": 5 },
+  "end": { "line": 7, "column": 13 },
+  "replacement": "_",
+  "applicability": "machine-applicable"
+}
+```
+
+The compiler can suggest a missing import, correct a misspelled name,
+insert `mut` or add a return type. It can also remove an extra literal
+argument or supply missing match arms in simple cases. A diagnostic may
+give guidance without an edit when several fixes are possible.
+
+Tools should apply only edits marked `machine-applicable` to the source
+they checked. Reject overlapping changes and apply edits from the end of
+the file toward the start so earlier positions stay valid. Never derive an
+edit from message text.
+
 ## Human-Readable Form
 
-The default CLI form begins with the stable code:
+The first line gives the severity and code, such as `warning[AU5001]`
+or `error[AU2001]`.
 
 ```text
 error[AU2001]: unknown name `missing`
@@ -650,22 +725,15 @@ detected. For a failure in an imported module, that is the imported module, not
 its importer. If no valid source line is available, the renderer still emits
 the code, the message, and the best available location.
 
-The compiler normally reports one primary failure for an operation. It does not
-invent speculative follow-on errors. A conforming implementation MUST reject
-invalid source rather than silently reinterpret it.
-
 ## JSON Form
 
 `aura check --format json` writes one JSON document. `aura run --format json`
 and `aura build --format json` use the same document for compile failures. The
 top-level `schema_version` is currently `1`, and `diagnostics` is an array.
 
-For `check`, `run`, and `build`, the current compiler emits at most one
-diagnostic per invocation, because the pipeline stops at the first failure. On
-failure, the schema-version-1 `diagnostics` array contains exactly one entry.
-On a successful `check`, it is empty. The array exists for schema compatibility
-and future recovery. Tools must not infer that the source contains no other
-errors.
+Read every entry in `diagnostics`. An empty array means the check found no
+diagnostics. A successful check can include warnings. An unsuccessful one
+can include several errors. This report shows one unknown name.
 
 ```json
 {
@@ -698,10 +766,10 @@ Field shapes:
   string `label`.
 - Each edit has `path`, `start`, `end`, `replacement`, and `applicability`.
 
-Successful `aura check --format json` emits schema version 1 with an empty
-diagnostics array. Successful `run` and `build` keep their ordinary
-program-output and artifact contracts. For them, `--format` selects the
-diagnostic representation, not the program's data format.
+A successful `aura check --format json` writes its report to standard
+output. Failed checks write the report to standard error. `run` and `build`
+write warning reports to standard error and preserve program output and
+build artifacts.
 
 A direct run that performs long native work may also write one
 schema-version-1 status document on standard error. Its `progress` array
@@ -725,9 +793,8 @@ The frame arrays are an additive schema-version-1 extension. Schema-version-1
 readers MUST ignore unrecognized object members while still validating the
 fields they use. The compiler-service semantic-interface version is `20`.
 
-The process exits unsuccessfully after it emits a JSON error report. In JSON
-mode, tools MUST parse standard error as one JSON document and MUST NOT scrape
-the human renderer.
+Use the exit status and the structured report. Avoid parsing the human
+renderer.
 
 ## LSP Contract
 
@@ -743,11 +810,10 @@ The JavaScript language-server bridge maps each part to the LSP:
 - the code to `Diagnostic.code`
 - the remaining metadata to `Diagnostic.data`
 
-When a statement fails to check, analysis replaces that statement and checks
-the rest of the file again. Hover, definitions, references, and the outline
-keep working everywhere else, and each independent error gets its own
-diagnostic. An error that only follows from a replaced statement, such as a
-use of the binding that statement introduced, is not reported.
+The server publishes diagnostics for each file, including warnings.
+Select a diagnostic with a machine-applicable edit to apply it as a quick
+fix. The editor can still show definitions and hover information for code
+the compiler could check.
 
 The language server has no semantic-diagnostic implementation of its own. If
 the compiler service is unavailable, lexical recovery may keep basic editor

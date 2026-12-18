@@ -19012,3 +19012,23 @@ def main() -> None:
 mod doc_html_fmt;
 #[path = "verify_mutate_cli/cases.rs"]
 mod verify_mutate_cli;
+
+#[test]
+fn diagnostics_example_runs() {
+    let path = repo_root()
+        .join("examples")
+        .join("tooling")
+        .join("diagnostics.au");
+    let run = Command::new(aura_bin())
+        .arg("run")
+        .arg(path)
+        .output()
+        .expect("failed to run the diagnostics example");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    assert!(!String::from_utf8_lossy(&run.stderr).contains("AU5001"));
+}
