@@ -7,6 +7,15 @@ in this file.
 
 ## Unreleased
 
+- `aura lint` reports unused imports, unused private functions,
+  unreachable code, comparisons with `true` or `false`, constant
+  conditions, plain f-strings, naming slips and more, each with a stable
+  code. `--fix` applies the safe edits, `--format json` prints one report,
+  and the `[lint]` table of `Aura.toml` sets each rule's level. See
+  [Linting](docs/manual/cli-and-tooling.md#linting).
+- `aura repl` starts an interactive session that checks and runs each input
+  and prints the value of a bare expression. See
+  [REPL](docs/manual/cli-and-tooling.md#repl).
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using

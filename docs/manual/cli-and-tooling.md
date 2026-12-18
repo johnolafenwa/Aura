@@ -46,6 +46,9 @@ aura check app.au
 | `aura new path` | Create `Aura.toml` and `src/main.au` without overwriting an existing path. |
 | `aura fmt [--check] [paths...]` | Format Aura source files in place, or report files that would change. |
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
+| `aura lint [--fix] [--format json] [--allow rule] [--warn rule] [--deny rule] [paths...]` | Report code that checks but is probably wrong or dead, such as unused imports and unreachable statements. `--fix` applies the safe edits. See [Linting](#linting). |
+| `aura lint --rules` | List the lint rules with their codes and default levels. |
+| `aura repl [--load file.au]` | Start an interactive session that checks and runs each input. See [REPL](#repl). |
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
 | `aura doc --html DIR [paths...]` | [Write a static HTML API site](#html-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
@@ -564,6 +567,187 @@ order for initialization.
 For each file, `aura fmt` and editor formatting use the nearest package
 manifest. `aura fmt --stdin` finds the package from the working directory.
 Invalid settings produce `AU2116`. Correct the manifest before retrying.
+
+## Linting
+
+`aura lint` reports code that checks but is probably a mistake, dead, or
+harder to read than it needs to be. Each finding is a warning with a stable
+code and a rule name. A warning never fails the command. A rule set to
+`deny` reports an error, and the command exits with status 1.
+
+```bash
+aura lint                 # every .au file under the current directory
+aura lint src tests       # the given files and directories
+aura lint --fix src       # apply the safe edits, then report what is left
+aura lint --format json   # one JSON document on standard output
+```
+
+Given this file:
+
+```aura
+import json
+
+def main():
+    flag = true
+    if flag == true:
+        print(f"yes")
+```
+
+`aura lint` reports three warnings: `import json` is never used, comparing
+with `true` is redundant, and the f-string has nothing to interpolate.
+`aura lint --fix` removes the import, rewrites the test to `if flag:`, and
+drops the `f`.
+
+A file that does not check reports its check error instead of lint findings,
+and the command exits with status 1. Lint reads ordinary hosted programs. Use
+[`aura check --freestanding`](#checking) for freestanding modules.
+
+### Lint Rules
+
+| Code | Rule | Default | Reports |
+| --- | --- | --- | --- |
+| `AU5001` | `unused-variable` | warn | A local or loop variable that nothing reads. |
+| `AU2270` | `unused-import` | warn | An import whose name the module never uses. A from-import reports each unused name. |
+| `AU2271` | `unused-private-function` | warn | A module function that is not `public` and that nothing in the file calls. `main`, `test_*`, `bench_*`, `setup`, `teardown`, decorated, lemma, and `export "C"` functions are exempt. |
+| `AU2272` | `unused-parameter` | allow | A parameter of a module function or class method that the body never reads. Trait and implementation methods are exempt. |
+| `AU2273` | `unreachable-code` | warn | A statement after `return`, `break`, or `continue` in the same block. |
+| `AU2274` | `bool-comparison` | warn | `x == true`, `x != false`, and the like. The fix writes `x` or `not x`. |
+| `AU2275` | `constant-condition` | warn | An `if`, `elif`, or `while` whose condition is `true` or `false`. `while true` is not reported. |
+| `AU2276` | `self-assignment` | warn | `x = x`. |
+| `AU2277` | `plain-fstring` | warn | An f-string with no `{}` placeholder. The fix drops the `f`. |
+| `AU2278` | `redundant-pass` | warn | A `pass` in a block that has other statements. |
+| `AU2279` | `naming-convention` | warn | A function, parameter, local, or loop variable not in `snake_case`, or a class, enum, variant, trait, or type alias not in `PascalCase`. A local in `UPPER_SNAKE_CASE` is accepted. |
+| `AU2280` | `todo-stub` | warn | A `todo` stub. |
+
+`unused-import` removes an import only when the file still checks without
+it, so an import that matters in a way the source does not show is never
+reported.
+
+### Choosing Levels
+
+Each rule has a level: `allow` turns it off, `warn` reports a warning, and
+`deny` reports an error. A package sets levels in the `[lint]` table of
+`Aura.toml`. Each key takes rule names or codes:
+
+```toml
+[lint]
+allow = ["naming-convention"]
+warn = ["unused-parameter"]
+deny = ["unused-import", "unreachable-code"]
+```
+
+`allow` applies first, then `warn`, then `deny`. Command-line flags apply
+after the manifest, in the order written. `--allow`, `--warn`, and `--deny`
+take a rule name, a code, or a comma-separated list. Two names select
+several rules: `all` selects every rule, and `warnings` selects every rule
+that is at `warn` at that point. `aura lint --deny warnings` fails on any
+warning, which suits a CI job. An unknown rule name or an invalid `[lint]`
+table reports `AU1230`.
+
+### Turning A Rule Off In Code
+
+`@allow("rule")` above a function turns the rule off in that function. It
+takes the same names as the [spec lints](/manual/verification#spec-lints):
+
+```aura
+@allow("naming-convention")
+def toJSON() -> str:
+    return "{}"
+
+def main():
+    print(toJSON())
+```
+
+A `# aura: allow(rule, ...)` comment turns rules off for its own line. On a
+line by itself, it covers the next line too. `# aura: allow(all)` covers every
+rule.
+
+```aura
+def main():
+    answerValue = 42  # aura: allow(naming-convention)
+    print(answerValue)
+```
+
+### Fixes And JSON Output
+
+A finding can carry an edit, as compiler diagnostics do. `--fix` applies the
+edits marked `machine-applicable`, writes each changed file, and lints it
+again. An edit that would make the file stop checking is not applied. The
+rename that `unused-variable` suggests is marked `maybe-incorrect` and is
+never applied.
+
+`--format json` prints one document on standard output:
+
+```json
+{
+  "schema_version": 1,
+  "diagnostics": [
+    {"code": "AU2270", "rule": "unused-import", "severity": "warning", "message": "`import json` is never used", "...": "..."}
+  ],
+  "summary": {"files": 1, "warnings": 1, "errors": 0, "fixed": 0}
+}
+```
+
+Each entry has the fields of a [compiler diagnostic](#diagnostics), plus
+`rule`. A check error in the report has no `rule`. The human form prints the
+findings on standard output, followed by a count such as
+`3 warnings, 0 errors in 1 file`, or `ok` when there is nothing to report.
+
+## REPL
+
+`aura repl` starts an interactive session. Type Aura code at the `>>>`
+prompt. Each input is checked against everything typed before it and run
+through the MIR runtime. A bare expression prints its value.
+
+```console
+$ aura repl
+>>> prices = [3, 5, 8]
+>>> sum(prices)
+16
+>>> def with_tax(cents: int64) -> int64:
+...     return cents * 6 // 5
+...
+>>> with_tax(sum(prices))
+19
+```
+
+A line that ends with `:` opens a block. Finish it with an empty line. An
+open bracket or triple-quoted string also continues onto the next line, at
+the `...` prompt.
+
+**How the session works.** The session is one program kept in memory: its
+imports, then its declarations, then the statements that ran without error,
+in the order typed. A new declaration replaces an earlier one with the same
+name. Each input runs the whole program again with the earlier output
+hidden, so bindings carry over and only the new output shows. Earlier
+statements repeat their side effects, such as writing a file, on every input.
+Keep slow or external work in a function and call it once.
+
+An input that fails to check or traps leaves the session as it was. The
+error names a line of the session program, which `:show` prints. Bindings
+follow the ordinary rules: a name bound without `mut` cannot be bound again.
+
+| Command | Effect |
+| --- | --- |
+| `:help` | List the commands. |
+| `:show` | Print the session as one source file. |
+| `:type expr` | Print the type of an expression without running it. |
+| `:undo` | Drop the last declaration or statement. |
+| `:reset` | Start an empty session. |
+| `:load file.au` | Add a file's imports, declarations, and statements. |
+| `:quit` | Leave. `:q`, `:exit`, and the end of input also leave. |
+
+An unknown command reports `AU1231`. `aura repl --load file.au` starts from a
+file. Imports resolve from the working directory, as for a file saved there,
+so a package's modules import as usual.
+
+With standard input from a pipe or file, the REPL prints no banner or
+prompts, and exits with status 1 if any input failed. This runs a short
+script one input at a time:
+
+```bash
+printf 'x = 20\nx * 2 + 2\n' | aura repl
+```
 
 ## HTML API Docs
 

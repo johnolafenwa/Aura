@@ -70,6 +70,7 @@ date of that decision, not the state of the implementation today.
 - [60-function-values-hold-closures-design-checkpoint.md](60-function-values-hold-closures-design-checkpoint.md): plain `def` types that hold closures, typed lambdas, and lambdas with statement bodies
 - [70-proof-driven-design-checkpoint.md](70-proof-driven-design-checkpoint.md): Aura as a proof-driven language, its vocabulary, principles and roadmap
 - [75-mapped-file-views-design-checkpoint.md](75-mapped-file-views-design-checkpoint.md): zero-copy `Span[uint8]` views of memory-mapped files
+- [96-lint-and-repl-design-checkpoint.md](96-lint-and-repl-design-checkpoint.md): `aura lint` rules and settings, and the replaying `aura repl`
 
 Accepted language and runtime decisions are recorded separately in
 [`decisions/`](decisions/README.md). The architecture chapters describe the

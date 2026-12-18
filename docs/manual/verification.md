@@ -669,6 +669,7 @@ def deposit(balance: int64, amount: int64) -> int64:
     return balance + amount
 ```
 
+`@allow` also takes the rule names of [`aura lint`](/manual/cli-and-tooling#linting).
 A lint name `@allow` does not know, or an `@allow` with no names, reports
 `AU2156`.
 

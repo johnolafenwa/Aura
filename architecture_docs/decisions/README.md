@@ -191,3 +191,5 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 242. [ADR-0242: `opaque spec def`, `reveal`, and recursive specs with a measure](0242-opaque-spec-reveal-and-measured-recursion.md) — Accepted; opaque specs are uninterpreted until `reveal`; a `spec def` with a proved `decreases` unfolds by name with no depth limit
 243. [ADR-0243: Quantifier triggers](0243-quantifier-triggers.md) — Accepted; `trigger=` third argument becomes an SMT `:pattern`; a call, index or field read naming every bound variable
 244. [ADR-0244: The proof stability report](0244-proof-stability-report.md) — Accepted; `aura verify --stability` asks each solver-proved check again with seeds 1-3 and half the limit; `AU5165` warning
+303. [ADR-0303: `aura lint` reports warnings from checked programs](0303-lint-command.md) — Accepted; rules in `aura_compiler::lint`, codes `AU2270`-`AU2289`, `[lint]` levels, `@allow` and `# aura: allow(...)`, confirmed unused imports, `--fix`
+304. [ADR-0304: The REPL replays one session program](0304-repl.md) — Accepted; session kept as source, output marker hides replayed output, bare expressions print, `AU1231`
