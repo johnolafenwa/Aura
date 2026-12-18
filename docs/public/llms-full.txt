@@ -10729,6 +10729,7 @@ Foreign function interface (FFI) failures use these codes:
 | `AU3001`, `AU3008` | Opaque handle moves and task/Queue boundaries keep their usual codes. |
 | `AU4001` | A non-canonical C boolean result, meaning a returned byte other than `0` or `1`. |
 | `AU4005` | A missing process-global symbol, a null opaque-handle result, or a runtime marshalling failure. |
+| `AU4100` | A `blocking` declaration takes a callback or serves as a handle destructor. Remove `blocking` or close the handle explicitly. |
 
 Native aborts, signals, memory faults, and foreign unwinds may terminate the
 process. They are not Aura diagnostics. See [FFI](/manual/ffi).
@@ -15490,10 +15491,29 @@ A call runs in this order:
 A result validation failure cannot roll back foreign side effects or bytes
 the function wrote.
 
-Every foreign call is synchronous. It occupies the current Aura worker until
-the native function returns. It does not move to the blocking I/O pool and
-does not create an implicit scheduling point. A long or blocking native call
-can delay other tasks pinned to that worker.
+### Blocking Calls
+
+Mark a foreign call that may wait with `blocking`. Place it after the return
+type and any `symbol` clause, before the colon that opens a contract.
+
+```aura fragment
+extern "C" def getchar() -> int32 blocking
+extern "C" def read_byte() -> int32 symbol "getchar" blocking
+```
+
+The calling task waits for the result while its worker can run other tasks.
+The blocking I/O pool calls C. The pool can fill up if calls never return.
+Cancellation does not interrupt the call or release its arguments early.
+The task observes cancellation at its next cancellation point.
+
+Use this marker only for functions safe to call on any pool thread. They
+must never call Aura back. Any returned pointer must remain valid when the
+caller resumes. AU4100 rejects a callback parameter or a handle's automatic
+`drop` function on a blocking declaration. Keep those declarations unmarked.
+
+An unmarked call occupies the current worker until C returns. A freestanding
+program runs all calls directly. See `examples/packages/ffi_blocking` for
+a complete package.
 
 FFI declarations are unsafe contracts. Aura cannot verify that the real C
 signature, pointer retention, allocation, thread safety, and mutation behavior
@@ -15541,6 +15561,7 @@ never appears in source-visible output or diagnostics.
 | `AU3008` | An opaque handle at a task or Queue `Transfer` boundary. |
 | `AU4001` | A non-canonical C boolean: the byte a function returned, stored through a `mut bool` or a `mut ptr[bool]`, or left in a `bool` field of a struct, was neither `0` nor `1`. |
 | `AU4005` | A recoverable runtime boundary failure: a null opaque-handle result, a null or invalid UTF-8 `cstr` result or callback argument, an outgoing `cstr` with an embedded NUL, an incorrect array-field or union byte count, and interpreter library, symbol or marshalling failures. |
+| `AU4100` | A `blocking` declaration takes a callback or serves as a handle destructor. Remove `blocking` or close the handle explicitly. |
 
 Aura panics and traps never unwind through a foreign frame. Pre-call failures
 stop before entry, and post-call failures are raised after return.
@@ -15564,7 +15585,7 @@ read the keyboard and mouse, and write an image. The maintained
 `examples/packages/ffi_getpid`
 package and the FFI acceptance tests run the same declarations on both.
 
-A foreign call from a built program costs about what the same call costs
+An unmarked foreign call from a built program costs about what the same call costs
 from C. A scalar call such as `labs` takes under a nanosecond more than the
 function itself. A `str` or `list[uint8]` argument adds a few nanoseconds to
 find its bytes, and a `str` literal adds nothing. A `cstr` argument or
@@ -66560,11 +66581,24 @@ result that is anything other than `0` or `1` traps with `AU4001`.
 
 Everything else is outside Aura's reach. A segmentation fault, an abort, an
 out-of-bounds write, or a C++ exception unwinding through the call is not
-turned into an Aura error; it may end the process on the spot. And every
-foreign call is synchronous: it runs on the current scheduler worker until it
-returns, without a scheduling point, so a C function that blocks for a second
-stalls every task on that worker for a second. Keep foreign calls short, or
-keep blocking work in a process you start with the `process` module.
+turned into an Aura error. It may end the process on the spot.
+
+## Waiting for C
+
+Suppose we call the C library's `getchar` to read a byte. It might take us
+a minute to type anything. By default C runs on our task's worker, so we'd
+keep other tasks on that worker waiting too. We can add `blocking` to our
+declaration to let those tasks run while we wait.
+
+```aura fragment
+extern "C" def getchar() -> int32 blocking
+```
+
+Aura sends the call to a thread in its blocking I/O pool. Our task still
+waits until C returns, even if we cancel it, because C may be using memory
+we lent it. Only mark a function this way if it can run on another thread
+and won't call back into Aura. See [Blocking Calls](/manual/ffi#blocking-calls)
+for the rules.
 
 ## Stating what a C function needs
 

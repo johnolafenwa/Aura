@@ -6286,3 +6286,26 @@ fn typed_lambdas_write_parameter_types_and_an_optional_result() {
     let eof = parse_expression("lambda value:").expect_err("a body is required");
     assert!(eof.message.contains("lambda body"));
 }
+
+#[test]
+fn blocking_is_contextual_after_an_extern_result_or_symbol() {
+    let module = parse(concat!(
+        "extern \"C\" def wait() -> None blocking\n",
+        "extern \"C\" def checked(x: int32) -> int32 symbol \"abs\" blocking:\n",
+        "    requires x > -100\n",
+        "extern \"C\" def blocking() -> None\n",
+    ))
+    .expect("blocking declarations should parse");
+    let declarations = module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::ExternFunction(decl) => Some(shape_of(decl)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(declarations[0]["blocking"], true);
+    assert_eq!(declarations[1]["blocking"], true);
+    assert_eq!(declarations[1]["symbol"], "abs");
+    assert!(declarations[2].get("blocking").is_none());
+}

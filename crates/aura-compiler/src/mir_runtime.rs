@@ -7252,13 +7252,25 @@ impl MirRuntime {
             });
         }
         self.evaluate_extern_call_with(call, args, env, |symbol, signature, arguments| {
-            if signature.needs_aligned_stack() {
-                return ffi_stack::call(symbol, signature, arguments);
+            let mut invoke = || {
+                if signature.needs_aligned_stack() {
+                    return ffi_stack::call(symbol, signature, arguments);
+                }
+                // SAFETY: the package author promises the declared C signature.
+                unsafe { crate::ffi::call_process_symbol(symbol, signature, arguments) }
+            };
+            if !call.blocking {
+                return invoke();
             }
-            // SAFETY: semantic analysis admits only the documented FFI v0
-            // surface. The remaining process-symbol signature and foreign
-            // implementation obligations belong to the package author.
-            unsafe { crate::ffi::call_process_symbol(symbol, signature, arguments) }
+            let mut result = None;
+            // SAFETY: the blocking declaration permits these marshalled C
+            // arguments, including opaque handles, on a pool thread. No Aura
+            // callback can run there. The call joins before writeback.
+            unsafe {
+                aura_runtime::runtime_value::run_blocking_foreign(|| result = Some(invoke()))
+            }
+            .map_err(|error| FfiError::CallAdapter(error.to_string()))?;
+            result.expect("successful foreign call has a result")
         })
     }
 

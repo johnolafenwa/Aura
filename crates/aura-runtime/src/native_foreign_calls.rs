@@ -1328,3 +1328,26 @@ pub unsafe extern "C-unwind" fn aura_direct_pointer_wide_write(
         })
     })
 }
+
+/// Lend a generated C call frame to the blocking pool.
+///
+/// # Safety
+///
+/// `entry` accepts this frame on a pool thread and never calls Aura back.
+/// Its arguments stay valid and exclusively lent until this call returns.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_ffi_blocking(
+    entry: unsafe extern "C" fn(usize),
+    frame: usize,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: generated code provides the matching C entry and frame.
+        let result = unsafe { crate::runtime_value::run_blocking_foreign(move || entry(frame)) };
+        if let Err(error) = result {
+            runtime_diagnostic_error(Diagnostic::coded(
+                "AU4005",
+                format!("blocking foreign call failed: {error}"),
+            ));
+        }
+    })
+}
