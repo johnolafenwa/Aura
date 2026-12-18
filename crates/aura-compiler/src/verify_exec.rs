@@ -1151,20 +1151,6 @@ impl<'a> Exec<'a> {
 
     // ----- Types and fresh values ------------------------------------------
 
-    /// A float divisor is not zero of either sign: a float division by
-    /// zero stops the program.
-    fn oblige_float_divisor(&mut self, pc: &str, span: Span, divisor: &str, trap: ArithmeticTrap) {
-        if trap.checks_divisor() || trap == ArithmeticTrap::Runtime {
-            self.oblige(
-                ObligationKind::DivisionByZero,
-                span,
-                "divisor is not zero",
-                pc,
-                Goal::Holds(format!("(not (fp.isZero {divisor}))")),
-            );
-        }
-    }
-
     /// A fresh length and key set of a `dict` or `set` whose keys have
     /// `sort`: an empty one holds no key.
     /// The position of the key `key`, of SMT sort `sort`, in the list
@@ -4537,8 +4523,9 @@ impl<'a> Exec<'a> {
                     BinaryOp::Eq => compare("fp.eq"),
                     BinaryOp::NotEq => Val::Bool(format!("(not (fp.eq {a} {b}))")),
                     BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                        // A float division by zero gives an infinity or
+                        // NaN (IEEE 754), so it has no obligation.
                         let result = if op == BinaryOp::Div {
-                            self.oblige_float_divisor(&pc, span, &b, trap);
                             self.define_rounded(float, super::float::RoundedOp::Div(a, b))
                         } else {
                             let op = match op {
@@ -4550,10 +4537,7 @@ impl<'a> Exec<'a> {
                         };
                         Val::Float(result, float)
                     }
-                    BinaryOp::FloorDiv | BinaryOp::Mod => {
-                        self.oblige_float_divisor(&pc, span, &b, trap);
-                        fresh(self)
-                    }
+                    BinaryOp::FloorDiv | BinaryOp::Mod => fresh(self),
                     _ => {
                         self.oblige(
                             ObligationKind::Overflow,

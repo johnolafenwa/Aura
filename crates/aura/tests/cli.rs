@@ -10432,16 +10432,10 @@ fn run_and_direct_backends_preserve_the_numbers_example() {
 }
 
 #[test]
-fn run_and_direct_backends_trap_float_floor_division_by_zero() {
+fn run_and_direct_backends_give_ieee_float_floor_division_by_zero() {
     let source =
-        include_str!("../../aura-compiler/tests/fixtures/run-fail/float_floor_division_by_zero.au");
-    assert_run_and_direct_source_failure_with_timeout(
-        "aura-float-floor-division-zero",
-        source,
-        std::time::Duration::from_secs(30),
-        "",
-        "division by zero",
-    );
+        include_str!("../../aura-compiler/tests/fixtures/run-pass/float_floor_division_by_zero.au");
+    assert_run_and_direct_source_stdout("aura-float-floor-division-zero", source, "inf\n");
 }
 
 #[test]

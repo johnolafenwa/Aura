@@ -6526,16 +6526,23 @@ fn numeric_divmod_returns_matching_typed_pairs_and_classifies_failures() {
             Value::Int(IntegerValue::from_i64(0)),
             Type::named("int64"),
         ),
-        (
-            Value::Float(1.0),
-            Value::Float(-0.0),
-            Type::named("float64"),
-        ),
     ] {
         let error = divmod_numeric_values(&left, &right, &ty)
             .expect_err("zero divisor must be classified uniformly");
         assert_eq!(error.code, "AU4004");
     }
+
+    // A float zero divisor follows IEEE 754: an infinite quotient and a NaN
+    // remainder.
+    let Ok(Value::Tuple(parts)) = divmod_numeric_values(
+        &Value::Float(1.0),
+        &Value::Float(-0.0),
+        &Type::named("float64"),
+    ) else {
+        panic!("a float zero divisor must give a pair");
+    };
+    assert!(matches!(parts.elements.first(), Some(Value::Float(q)) if *q == f64::NEG_INFINITY));
+    assert!(matches!(parts.elements.get(1), Some(Value::Float(r)) if r.is_nan()));
 
     let min_overflow = divmod_numeric_values(
         &Value::Int(IntegerValue::from_i64(i64::MIN)),
