@@ -44,3 +44,34 @@ fn runtime_normal_dependencies_exclude_compiler_crates() {
         "aura-runtime must not depend on compiler crates: {forbidden:?}"
     );
 }
+
+#[test]
+fn wasm_runtime_uses_only_the_target_standard_library() {
+    for target in ["wasm32-wasip1", "wasm32-unknown-unknown"] {
+        let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args([
+                "tree",
+                "--offline",
+                "--target",
+                target,
+                "-p",
+                "aura-runtime",
+                "-e",
+                "normal",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+            ])
+            .output()
+            .expect("failed to run cargo tree");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let tree = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(tree.lines().count(), 1, "{target}: {tree}");
+    }
+}
