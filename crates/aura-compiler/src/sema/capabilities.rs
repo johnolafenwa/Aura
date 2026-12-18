@@ -997,12 +997,21 @@ impl<'a> FunctionChecker<'a> {
         {
             return Err(diagnostic);
         }
-        Err(Diagnostic::coded_at(
+        let mut error = Diagnostic::coded_at(
             "AU3003",
             span,
             format!("method `{}` requires a mutable receiver", method_name),
         )
-        .with_help("declare the receiver place with `mut` before calling a mutating method"))
+        .with_help("declare the receiver place with `mut` before calling a mutating method");
+        if let ExprKind::Name(name) = &object.kind {
+            if locals
+                .get(name)
+                .is_some_and(|local| local.borrow_origin.is_none() && !local.captured)
+            {
+                error.pending_fix = Some(crate::diag::PendingFix::Rebind(name.clone()));
+            }
+        }
+        Err(error)
     }
 
     /// ADR-0061 H1: a binding from a bare `match` is a shared loan, so it
