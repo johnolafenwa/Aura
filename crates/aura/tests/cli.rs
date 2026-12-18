@@ -3724,7 +3724,7 @@ def run(dir: str) -> Result[None, io.Error]:
     print(try two_handles(path.join(dir.clone(), "two.txt")))
     print(try many_lines(path.join(dir.clone(), "many.txt")))
     with group = TaskGroup():
-        task = group.start(task_write, path.join(dir.clone(), "task.txt"))
+        _task = group.start(task_write, path.join(dir.clone(), "task.txt"))
     print(try fs.read_to_string(path.join(dir.clone(), "task.txt")))
     mut pending = try fs.create(path.join(dir, "trap.txt"))
     try pending.write_all("before trap\n")
