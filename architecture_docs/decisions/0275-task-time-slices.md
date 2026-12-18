@@ -6,7 +6,7 @@ Use a 5 ms elapsed slice checked at compiler scheduling points.
 Count time spent running across early yields. Exclude time spent on the
 ready list. Renew the budget at a scheduler wait or when the slice ends.
 An expired slice returns control to the scheduler even without local peers.
-The scheduler polls for wakeups and checks other queues before the task
+With several workers the scheduler checks other queues before the task
 runs again. Neither backend promises an execution order or a maximum
 delay between checks.
 

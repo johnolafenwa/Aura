@@ -10817,9 +10817,10 @@ impl LightweightTaskScheduler {
                 }
             }
             CoroutineResult::Yield(TaskYield::YieldNow) => {
-                if expired {
-                    // Check the reactor at least once a slice. The normal
-                    // turn counters still poll more often for short turns.
+                // A busy single worker already rotates runnable peers and
+                // polls on a fixed turn count. An extra poll here would let
+                // a just-woken queue waiter cut into that rotation.
+                if expired && (self.shares_work() || self.ready.is_empty()) {
                     if let Err(error) = self.admit_reactor_events_nonblocking() {
                         self.record_reactor_failure("polling at slice expiry", error);
                     }
