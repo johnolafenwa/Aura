@@ -769,3 +769,168 @@ def main():
     )
     .expect("the shape model holds at run time");
 }
+
+#[test]
+fn shared_contract_holds_on_receive_and_acquire() {
+    assert_proved(include_str!(
+        "../../../examples/concurrency/shared_contracts.au"
+    ));
+}
+
+#[test]
+fn shared_contract_is_required_on_send_and_release() {
+    let source = include_str!("../tests/fixtures/verify/shared_contract_fail.au");
+    let Some(report) = verify(source) else {
+        return;
+    };
+    for name in ["break_lock", "break_queue"] {
+        assert!(
+            report.obligations.iter().any(|o| o.function == name
+                && o.kind == ObligationKind::ClassInvariant
+                && matches!(o.status, Status::Failed { .. })),
+            "{report:#?}"
+        );
+    }
+    let error = crate::run_source(source).expect_err("invalid lock release must trap");
+    assert_eq!(error.code, "AU4009", "{error:?}");
+}
+
+#[test]
+fn shared_contract_field_refinement() {
+    assert_proved(include_str!(
+        "../tests/fixtures/run-pass/verified_shared_state.au"
+    ));
+}
+
+#[test]
+fn shared_contract_unknown_values_do_not_cross_boundaries() {
+    assert_open(
+        r#"import sync
+
+class Count:
+    value: int64
+    invariant self.value >= 0
+
+def receive(q: Queue[Count], m: sync.Mutex[Count]):
+    with c = m.lock():
+        c.value = 6
+    with c = m.lock():
+        assert c.value == 6
+    _ = q.try_put(Count(value=8))
+    match q.poll():
+        case Poll.Ready(x):
+            assert x.value >= 0
+            assert x.value == 8
+        case _:
+            pass
+
+def main():
+    pass
+"#,
+        &["11 assert in receive", "16 assert in receive"],
+    );
+}
+
+#[test]
+fn shared_contract_traps_before_publication() {
+    let source = include_str!("../tests/fixtures/run-pass/shared_contract_recovery.au");
+    let output = crate::run_source(source).expect("recovery catches the publication traps");
+    assert_eq!(
+        output.stdout,
+        include_str!("../tests/fixtures/run-pass/shared_contract_recovery.stdout")
+            .replace("\r\n", "\n")
+    );
+}
+
+#[test]
+fn shared_contract_can_be_checked_by_native_and_generic_code() {
+    let source = include_str!("../tests/fixtures/run-pass/verified_shared_state.au");
+    let program = crate::check_source(source).expect("the shared value checks");
+    for module in [
+        crate::mir::lower(&program),
+        crate::mir::lower_unspecialized(&program),
+    ] {
+        crate::native_codegen::emit_host_object(&module).expect("the publication guards compile");
+    }
+}
+
+#[test]
+fn shared_contract_only_guards_received_items() {
+    assert_open(
+        r#"class Empty:
+    n: int64
+    invariant self.n < 0 and self.n >= 0
+
+def closed(q: Queue[Empty]):
+    match q.get(timeout=1ms):
+        case QueueReceive.Item(e):
+            pass
+        case _:
+            assert false
+
+def main():
+    pass
+"#,
+        &["10 assert in closed"],
+    );
+}
+
+#[test]
+fn shared_contract_covers_fallbacks_and_timeout_calls() {
+    assert_proved(
+        r#"class Count:
+    value: int64
+    invariant self.value >= 0
+
+def main():
+    q = Queue[Count]()
+    _ = q.put(timeout=1ms, value=Count(value=2))
+    c = q.get_or(Count(value=1), timeout=1ms)
+    assert c.value >= 0
+    match q.poll(timeout=1ms):
+        case Poll.Ready(x):
+            assert x.value >= 0
+        case _:
+            pass
+"#,
+    );
+}
+
+#[test]
+fn shared_contract_tracks_projected_loan_writes() {
+    assert_open(
+        r#"import sync
+
+class Cell:
+    n: int64
+    invariant self.n >= 0
+
+def change(m: sync.Mutex[Cell]):
+    with c = m.lock():
+        c.n = -1
+        assert c.n == -1
+        c.n = 0
+        assert c.n == 0
+        assert c.n > 0
+
+def main():
+    pass
+"#,
+        &["13 assert in change"],
+    );
+}
+
+#[test]
+fn shared_contract_requires_read_only_guard_candidates() {
+    let source = include_str!("../tests/fixtures/run-pass/verified_shared_state.au");
+    let program = crate::check_source(source).expect("the shared value checks");
+    let mut module = crate::mir::lower_unspecialized(&program);
+    let guard = module
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "Permit.__invariant__")
+        .unwrap();
+    guard.receiver = Some(crate::mir::MirReceiverKind::BorrowMut);
+    crate::mir::validate_loan_flow(&module)
+        .expect_err("an erased invariant must only read its payload");
+}

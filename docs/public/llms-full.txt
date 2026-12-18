@@ -8051,10 +8051,11 @@ observation-claim failures also stay `AU4001`.
 
 ## Verification
 
-`aura verify` proves the `requires` clauses of a task's function at
-`group.start(...)`, on the arguments the child receives. The value of
-`TaskResult.Ready` from `result()`, `poll()`, or `result_or(...)` has the
-function's `ensures`.
+For a named task function, `aura verify` checks its `requires` at
+`group.start(...)` on the arguments the child receives. Its `ensures`
+hold for `TaskResult.Ready` from `result()` and `Poll.Ready` from `poll()`.
+A call to `result_or(...)` may also return the default, so any conclusion
+about the result must hold for that value too.
 
 ```aura
 def work(n: int64) -> int64:
@@ -8075,9 +8076,22 @@ def main():
 
 `aura verify` proves all 5 checks, including `assert value == 8`.
 
-The verifier knows nothing about a value read from a `Queue`, and nothing
-about the order in which tasks run. [`sync`](/manual/sync#verification)
-values are unknown each time they are read.
+### Queue Element Contracts
+
+Put a [class invariant](/manual/contracts#class-invariants) on the element
+of a queue to give every producer the same obligation. In this example
+the consumer can prove an upper bound even if another producer sends first.
+
+<<< ../../examples/concurrency/shared_contracts.au{aura}
+
+`put` and `try_put` check the element before the send attempt, even if the
+queue is closed. A `QueueReceive.Item`, a `Poll.Ready` and each item of a
+queue loop satisfy the invariant. `get_or` checks its default too, so the
+result satisfies the same invariant.
+
+Only the direct payload class supplies this contract. The verifier does
+not infer which send supplied an item or in what order tasks run. See
+[mutex invariants](/manual/sync#verification) for shared state.
 
 ## Backend Support
 
@@ -9210,7 +9224,10 @@ def main():
 The invariants are checked:
 
 - after every construction, by a field call such as `Account(balance=10)`
-  or by `__init__`, in whichever module builds the object, and
+  or by `__init__`, in whichever module builds the object,
+- before publishing the object in a [mutex](/manual/sync#verification)
+  or sending it through a [queue](/manual/concurrency#queue-element-contracts),
+  and on the default passed to `Queue.get_or`, and
 - on entry to and on every return from each `public` method that takes
   `mut self`. On entry they run after the method's `requires`; on return,
   after its `ensures`.
@@ -31153,10 +31170,36 @@ through these names. A hosted module declaration such as `mut NEXT_ID = sync.Ato
 
 ## Verification
 
-`aura verify` treats the value a lock block sees, and the result of every
-atomic and map operation, as an unknown value of its type. Another task
-may have changed it, so a fact proved about the value in one block does
-not hold in the next.
+Give the guarded class an invariant. The verifier assumes it when a
+`with` block takes the lock and checks it when the block releases the lock,
+including on early return.
+
+```aura
+import sync
+
+class Stock:
+    units: int64 where self >= 0
+
+def take_one(stock: sync.Mutex[Stock]) -> bool:
+    with s = stock.lock():
+        assert s.units >= 0
+        if s.units == 0:
+            return false
+        s.units -= 1
+        return true
+
+def main():
+    stock = sync.Mutex[Stock](Stock(units=2))
+    print(take_one(stock))
+```
+
+Construction, `set` and `replace` also check the incoming value. The
+program checks the invariant before it gives up the lock. A failed
+check while holding the lock poisons it.
+
+A later block gets a fresh value satisfying the invariant. Another task
+may have changed the number of units between blocks. Results of atomic
+and map operations remain unknown each time they are read.
 
 ## Backend Support
 
@@ -60323,6 +60366,12 @@ The last condition is a safety net: even if a producer forgets to close, the
 loop won't wait forever for a value no live task can send. Still, write the
 `close()`. It says in one line, in the producer, that the stream is complete,
 and it works no matter how the consumer is structured.
+
+What if a consumer needs a guarantee about each item? Put an invariant
+on the class you send. For example, a field declared `count: int64 where
+self >= 0` lets us prove `assert item.count >= 0` inside the loop.
+Every sender has to satisfy that rule, so we can use it without knowing
+which task sent the item. See [Queue Element Contracts](/manual/concurrency#queue-element-contracts).
 
 A queue loop is always written in the bare form, `for line in lines:`. Each
 received value is already owned by the loop binding, and the handle is a copy

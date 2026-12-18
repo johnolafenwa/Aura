@@ -88,6 +88,12 @@ loop won't wait forever for a value no live task can send. Still, write the
 `close()`. It says in one line, in the producer, that the stream is complete,
 and it works no matter how the consumer is structured.
 
+What if a consumer needs a guarantee about each item? Put an invariant
+on the class you send. For example, a field declared `count: int64 where
+self >= 0` lets us prove `assert item.count >= 0` inside the loop.
+Every sender has to satisfy that rule, so we can use it without knowing
+which task sent the item. See [Queue Element Contracts](/manual/concurrency#queue-element-contracts).
+
 A queue loop is always written in the bare form, `for line in lines:`. Each
 received value is already owned by the loop binding, and the handle is a copy
 value, so the `own` and `mut` modifiers you use with lists have nothing to do
