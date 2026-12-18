@@ -1,5 +1,5 @@
-error[AU2005]: generator expressions are unavailable; use an eager owned list comprehension or an explicit loop
+error[AU2005]: a generator expression must be the only argument of a call; put it in parentheses
  --> crates/aura-compiler/tests/fixtures/parse-fail/comprehension_generator.au:3:24
   |
-3 |     generated = (value for value in values)
+3 |     print(sum(1, value for value in values))
   |                        ^

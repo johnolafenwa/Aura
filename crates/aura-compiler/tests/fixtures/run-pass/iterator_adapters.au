@@ -1,0 +1,36 @@
+from iter import Generator
+
+
+def countdown(n: int64) -> Generator[int64]:
+    mut i = n
+    while i > 0:
+        yield i
+        i -= 1
+
+
+def doubled[I: iter.Iterator[int64]](source: own I) -> list[int64]:
+    return source.map(lambda x: x * 2).collect()
+
+
+import iter
+
+
+def main():
+    print(countdown(3).chain(countdown(2)).collect())
+    print(countdown(10).skip(2).take(3).collect())
+    print(countdown(6).take_while(lambda x: x > 3).collect())
+    print(countdown(6).skip_while(lambda x: x > 3).collect())
+    print(countdown(3).enumerated().collect())
+    print(countdown(5).count())
+    print(countdown(4).fold(0, lambda acc, x: acc + x))
+    print(countdown(4).any(lambda x: x == 2))
+    print(countdown(4).all(lambda x: x > 1))
+    print(countdown(4).find(lambda x: x % 2 == 1))
+    print(countdown(4).find(lambda x: x > 9))
+    print(countdown(5).map(lambda x: x * x).filter(lambda x: x % 2 == 1).collect())
+    offset = 100
+    print(countdown(2).map(lambda x: x + offset).collect())
+    for position, value in countdown(2).enumerated():
+        print(f"{position} {value}")
+    print(doubled(countdown(3)))
+    print(countdown(4).skip(9).collect())

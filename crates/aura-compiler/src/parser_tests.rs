@@ -1170,13 +1170,35 @@ fn comprehensions_reject_capability_modifiers_and_generator_expressions_with_gui
     for source in [
         "(value for value in values)",
         "consume(value for value in values)",
+        "consume((value for value in values), 1)",
+    ] {
+        let expr = parse_expression(source).expect("generator expressions parse");
+        let generator = match &expr.kind {
+            ExprKind::Call { args, .. } => args[0].value.clone(),
+            _ => expr.clone(),
+        };
+        assert!(
+            matches!(
+                generator.kind,
+                ExprKind::Comprehension {
+                    output: ComprehensionOutput::Generator(_),
+                    ..
+                }
+            ),
+            "{source} should parse as a generator expression"
+        );
+    }
+    for source in [
+        "consume(1, value for value in values)",
+        "consume(value for value in values, 1)",
+        "consume(key=value for value in values)",
     ] {
         let generator = parse_expression(source)
-            .expect_err("generator expressions remain outside the supported language");
+            .expect_err("a bare generator expression is a call's only argument");
         assert_eq!(generator.code, "AU2005");
         assert_eq!(
             generator.message,
-            "generator expressions are unavailable; use an eager owned list comprehension or an explicit loop"
+            "a generator expression must be the only argument of a call; put it in parentheses"
         );
     }
 }
@@ -1518,11 +1540,25 @@ fn parses_static_f_string_format_specifications_after_complete_expressions() {
 }
 
 #[test]
-fn rejects_nested_f_string_format_fields() {
-    let error = parse_expression("f\"{value:{width}}\"")
-        .expect_err("format specifications must remain static source text");
+fn nested_f_string_format_fields_become_a_run_time_spec() {
+    let expression = parse_expression("f\"{value:>{width}.{digits}f}\"")
+        .expect("a spec with replacement fields parses");
+    let ExprKind::FString(parts) = expression.kind else {
+        panic!("expected an f-string");
+    };
+    let [FormatPart::Expr(part)] = parts.as_slice() else {
+        panic!("expected one run-time formatted part, found {parts:?}");
+    };
+    let (value, spec) = crate::sema::dynamic_format_parts(part).expect("a run-time spec part");
+    assert!(matches!(&value.kind, ExprKind::Name(name) if name == "value"));
+    let ExprKind::FString(spec_parts) = &spec.kind else {
+        panic!("the spec is an f-string");
+    };
+    assert_eq!(spec_parts.len(), 4, "{spec_parts:?}");
+    let error = parse_expression("f\"{value:{width:>3}}\"")
+        .expect_err("a field inside a spec has no spec of its own");
     assert_eq!(error.code, "AU1101");
-    assert!(error.message.contains("nested replacement fields"));
+    assert!(error.message.contains("cannot have its own specification"));
 }
 
 #[test]

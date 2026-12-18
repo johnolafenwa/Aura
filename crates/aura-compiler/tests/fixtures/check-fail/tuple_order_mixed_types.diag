@@ -1,0 +1,5 @@
+error[AU2002]: tuple ordering operands must have the same type, found `(int64, int64)` and `(int64, str)`
+ --> crates/aura-compiler/tests/fixtures/check-fail/tuple_order_mixed_types.au:2:11
+  |
+2 |     print((1, 2) < (1, "b"))
+  |           ^

@@ -1503,6 +1503,9 @@ pub struct MemberCallParts<'a> {
     pub receiver_place: Option<&'a str>,
     /// The trait a `TraitMember` call selects through.
     pub trait_name: Option<&'a str>,
+    /// The trait arguments a `TraitMember` call selects, when known: the
+    /// bound of a type-parameter receiver or a trait object's arguments.
+    pub trait_args: &'a [Type],
 }
 
 impl CallTarget {
@@ -1521,10 +1524,12 @@ impl CallTarget {
                 field,
                 receiver_place: receiver_place.as_deref(),
                 trait_name: None,
+                trait_args: &[],
             }),
             CallTarget::TraitMember {
                 object,
                 trait_name,
+                trait_args,
                 field,
                 receiver_place,
                 ..
@@ -1533,6 +1538,7 @@ impl CallTarget {
                 field,
                 receiver_place: receiver_place.as_deref(),
                 trait_name: Some(trait_name),
+                trait_args,
             }),
             CallTarget::Runtime {
                 op,
@@ -1543,6 +1549,7 @@ impl CallTarget {
                 field: op.name(),
                 receiver_place: receiver_place.as_deref(),
                 trait_name: None,
+                trait_args: &[],
             }),
             CallTarget::Runtime { receiver: None, .. }
             | CallTarget::Name(_)
@@ -3881,6 +3888,21 @@ impl<'a> MirLoanValidationContext<'a> {
         trait_name: Option<&str>,
         field: &str,
     ) -> std::result::Result<Vec<&'a MirFunction>, String> {
+        self.trait_member_function_candidates(caller, object, trait_name, &[], field)
+    }
+
+    /// As [`Self::member_function_candidates`], keeping for a type-parameter
+    /// receiver only the implementations whose trait arguments can be
+    /// `trait_args`, the receiver's bound: an `Iterator[int64]` bound never
+    /// dispatches to an implementation of `Iterator[(int64, T)]`.
+    fn trait_member_function_candidates(
+        &self,
+        caller: &MirFunction,
+        object: &Operand,
+        trait_name: Option<&str>,
+        trait_args: &[Type],
+        field: &str,
+    ) -> std::result::Result<Vec<&'a MirFunction>, String> {
         let Some(receiver_type) = self.operand_type(caller, object)? else {
             return Ok(Vec::new());
         };
@@ -3916,7 +3938,24 @@ impl<'a> MirLoanValidationContext<'a> {
                 continue;
             }
             let matches_receiver = if matches!(receiver_type, Type::TypeParam(_)) {
-                true
+                trait_args.is_empty()
+                    || trait_args.len() != trait_impl.trait_args.len()
+                    || {
+                        let mut type_params = BTreeSet::new();
+                        for arg in &trait_impl.trait_args {
+                            collect_type_params_from_type(arg, &mut type_params);
+                        }
+                        let mut substitutions = HashMap::new();
+                        trait_impl.trait_args.iter().zip(trait_args).all(|(pattern, actual)| {
+                            crate::sema::has_unresolved_type_params(actual)
+                                || crate::sema::type_pattern_matches(
+                                    pattern,
+                                    actual,
+                                    &type_params,
+                                    &mut substitutions,
+                                )
+                        })
+                    }
             } else {
                 let mut type_params = BTreeSet::new();
                 collect_type_params_from_type(&trait_impl.for_type, &mut type_params);
@@ -4091,6 +4130,7 @@ impl<'a> MirLoanValidationContext<'a> {
             CallTarget::TraitMember {
                 object,
                 trait_name,
+                trait_args,
                 field,
                 receiver_place,
                 ..
@@ -4110,7 +4150,13 @@ impl<'a> MirLoanValidationContext<'a> {
                 }
                 (
                     format!("trait member {trait_name}.{field}"),
-                    self.member_function_candidates(caller, object, Some(trait_name), field)?,
+                    self.trait_member_function_candidates(
+                        caller,
+                        object,
+                        Some(trait_name),
+                        trait_args,
+                        field,
+                    )?,
                     object_origin,
                 )
             }
@@ -5228,13 +5274,14 @@ fn call_result_callable_identities(
                 object,
                 field,
                 trait_name,
+                trait_args,
                 ..
             }) = callee.member_parts()
             else {
                 return Vec::new();
             };
-            let Ok(candidates) =
-                context.member_function_candidates(function, object, trait_name, field)
+            let Ok(candidates) = context
+                .trait_member_function_candidates(function, object, trait_name, trait_args, field)
             else {
                 return Vec::new();
             };
@@ -5316,31 +5363,44 @@ fn destination_every_candidate_matches(
 ) -> Option<Type> {
     let destination = context.place_type(function, target).ok().flatten()?;
     let wanted = callable_identities_in_type(&destination, context);
-    candidates
-        .iter()
-        .all(|candidate| {
-            let found = callable_identities_in_type(&candidate.return_type, context);
-            // A candidate may hold more callables where the destination
-            // names a type parameter, as inside the source of `Map[T, U, I]`;
-            // the destination's own positions must all agree.
-            wanted.iter().all(|(want_suffix, want)| {
-                found.iter().any(|(suffix, callable)| {
-                    let mut type_params = BTreeSet::new();
-                    collect_type_params_from_type(&callable.signature, &mut type_params);
-                    let mut substitutions = HashMap::new();
-                    suffix == want_suffix
-                        && crate::sema::type_pattern_matches(
-                            &callable.signature,
-                            &want.signature,
-                            &type_params,
-                            &mut substitutions,
-                        )
-                        && substitute_type(&callable.signature, &substitutions)
-                            .identical_contract(&want.signature)
-                })
-            })
-        })
-        .then_some(destination)
+    let mut matched_any = false;
+    for candidate in candidates {
+        let found = callable_identities_in_type(&candidate.return_type, context);
+        // A candidate may hold more callables where the destination names a
+        // type parameter, as inside the source of `Map[T, U, I]`; the
+        // destination's own positions must all agree.
+        let mut instantiable = true;
+        for (want_suffix, want) in &wanted {
+            let mut instance = None;
+            for (suffix, callable) in &found {
+                let mut type_params = BTreeSet::new();
+                collect_type_params_from_type(&callable.signature, &mut type_params);
+                let mut substitutions = HashMap::new();
+                if suffix == want_suffix
+                    && crate::sema::type_pattern_matches(
+                        &callable.signature,
+                        &want.signature,
+                        &type_params,
+                        &mut substitutions,
+                    )
+                {
+                    instance = Some(substitute_type(&callable.signature, &substitutions));
+                    break;
+                }
+            }
+            match instance {
+                // An instance with another contract changes it.
+                Some(instance) if !instance.identical_contract(&want.signature) => return None,
+                Some(_) => {}
+                // No instance: this implementation's items cannot be the
+                // destination's, as `Enumerate` for an `Iterator[int64]`
+                // bound, so the call never dispatches to it.
+                None => instantiable = false,
+            }
+        }
+        matched_any |= instantiable;
+    }
+    matched_any.then_some(destination)
 }
 
 /// Whether any instruction or terminator in `function` moves a place rooted at
@@ -8091,6 +8151,7 @@ fn validate_loan_rvalue(
                         field,
                         receiver_place,
                         trait_name,
+                        ..
                     } = callee
                         .member_parts()
                         .expect("member and receiver runtime calls have member parts");
@@ -8228,13 +8289,15 @@ fn validate_loan_rvalue(
                 CallTarget::TraitMember {
                     object,
                     trait_name,
+                    trait_args,
                     field,
                     ..
                 } => {
-                    for callee in context.member_function_candidates(
+                    for callee in context.trait_member_function_candidates(
                         function,
                         object,
                         Some(trait_name),
+                        trait_args,
                         field,
                     )? {
                         context.validate_owned_call_args(function, callee, args, state)?;

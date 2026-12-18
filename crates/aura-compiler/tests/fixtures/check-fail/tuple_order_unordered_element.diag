@@ -1,0 +1,6 @@
+error[AU2003]: tuple `(int64, list[int64])` has no order: tuple ordering needs every element to be an integer, float, `str`, `Duration`, or such a tuple
+ --> crates/aura-compiler/tests/fixtures/check-fail/tuple_order_unordered_element.au:2:11
+  |
+2 |     print((1, [2]) < (1, [3]))
+  |           ^
+  = help: compare the elements explicitly, or sort with a `key` that returns an orderable value
