@@ -832,8 +832,14 @@ impl FunctionChecker<'_> {
             {
                 continue;
             }
-            // Only the standard tensor and device reads are pure.
-            if matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor" && matches!(method, "shape" | "len" | "device"))
+            // A tensor never changes, and the verifier models its shape.
+            // Inside module `tensor` the class is named `Tensor` (ADR-0290).
+            let tensor_shape = matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor"
+                || (class == "Tensor" && self.resolve_class_info(class)
+                    .is_some_and(|info| info.module_name == "tensor")))
+                && matches!(method, "shape" | "len");
+            if tensor_shape
+                || matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor" && method == "device")
                 || matches!(&ty, Type::Named(class, _) if class == "tensor.Device" && matches!(method, "name" | "is_gpu"))
                 || (method == "dtype" && tensor_dtype(&ty).is_some())
             {

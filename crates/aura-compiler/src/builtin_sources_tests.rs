@@ -366,3 +366,35 @@ fn checked_source_namespaces_follow_nested_configuration_scopes() {
     });
     assert!(cached());
 }
+
+#[test]
+fn every_library_function_without_a_contract_says_why() {
+    // The library gate (ADR-0291) allows `missing-contract` only with a
+    // `# no-contract: <reason>` comment right above the function's
+    // decorator lines, so each gap is written down where a reader sees it.
+    for module in super::source_module_names() {
+        let source = super::module_source(module).expect("a source module");
+        let lines: Vec<&str> = source.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            if !(line.trim_start().starts_with("@allow(") && line.contains("\"missing-contract\""))
+            {
+                continue;
+            }
+            let mut above = index;
+            while above > 0 && lines[above - 1].trim_start().starts_with('@') {
+                above -= 1;
+            }
+            let reason = above
+                .checked_sub(1)
+                .map(|comment| lines[comment].trim_start())
+                .and_then(|comment| comment.strip_prefix("# no-contract:"))
+                .map(str::trim)
+                .unwrap_or("");
+            assert!(
+                !reason.is_empty(),
+                "std/{module}.au line {}: `@allow(\"missing-contract\")` needs a `# no-contract: <reason>` comment above it",
+                index + 1
+            );
+        }
+    }
+}

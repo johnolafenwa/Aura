@@ -235,7 +235,7 @@ pub(super) fn tensor_parts(value: &Val) -> Option<(String, String, String)> {
 
 /// How a tensor function is called.
 #[derive(Clone, Copy)]
-enum TensorCall {
+pub(super) enum TensorCall {
     /// A method of a tensor, or an operator with a tensor on its left.
     Method,
     /// An operator with a number on its left and a tensor on its right.
@@ -266,9 +266,19 @@ fn last_member(path: &str) -> &str {
 }
 
 /// How the tensor function `function` is called, and its member name.
-fn tensor_call(function: &str) -> Option<(TensorCall, &str)> {
+pub(super) fn tensor_call(function: &str) -> Option<(TensorCall, &str)> {
     if let Some(member) = function.strip_prefix("tensor::Tensor.") {
         return Some((TensorCall::Method, bare(member)));
+    }
+    // `aura verify --std tensor` checks the module itself, where its own
+    // members are named without the module (ADR-0290).
+    if crate::verify::verifying_std_module("tensor") {
+        if let Some(member) = function.strip_prefix("Tensor.") {
+            return Some((TensorCall::Method, bare(member)));
+        }
+        if matches!(function, "rand" | "randn") {
+            return Some((TensorCall::Made, "rand"));
+        }
     }
     if matches!(function, "tensor::rand" | "tensor::randn") {
         return Some((TensorCall::Made, "rand"));
