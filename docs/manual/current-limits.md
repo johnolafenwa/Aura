@@ -108,6 +108,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - Comprehension clauses use bare-loop iteration only. There is no comprehension `mut` or `own` source form and no early `break` or `continue`.
 - Nested clauses are outer-major. A Queue comprehension receives until ordinary Queue iteration ends.
 - A generator expression takes one `for` clause, `AU2232` otherwise. A list, set, or span source is copied when the expression is created, and another builtin collection is read into a list then. A bare generator expression must be a call's only argument, `AU2005` otherwise.
+- A generator expression lends each item to its expression. Moving a `str` or another non-copy part out of a tuple item, as in `list(s for (n, s) in pairs)`, reports `AU3002`; call `.clone()` on it.
 - A generator expression works in function bodies and lambda expression bodies. Elsewhere, such as in a contract or an indented lambda body, it reports `AU2232`.
 - List and str slices accept one contiguous half-open range. A value slice returns a fresh owned copy. `view part = values[a:b]` lends a list range as a `Span[T]`.
 - Written slice endpoints use `int64`. Negative endpoints normalize once. Invalid or reversed ranges trap with `AU4003`. Endpoints are not clamped.

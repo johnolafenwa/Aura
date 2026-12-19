@@ -3548,6 +3548,20 @@ fn tuple_ordering_accepts_orderable_elements_and_rejects_the_rest() {
 }
 
 #[test]
+fn generator_expressions_read_every_kind_of_source() {
+    let source = include_str!("../tests/fixtures/run-pass/generator_expression_sources.au");
+    assert_eq!(
+        crate::run_source(source).unwrap().stdout,
+        include_str!("../tests/fixtures/run-pass/generator_expression_sources.stdout")
+    );
+    let error = crate::check_source(
+        "def main():\n    pairs = [(1, \"x\")]\n    print(list(s for (n, s) in pairs))\n",
+    )
+    .expect_err("moving a borrowed str part needs a clone");
+    assert_eq!(error.code, "AU3002");
+}
+
+#[test]
 fn everyday_feature_misuse_gets_its_teaching_diagnostic() {
     let cases = [
         (

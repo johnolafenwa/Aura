@@ -1241,7 +1241,6 @@ one value per line.
 
 Aura 0.18 expressions do not include:
 
-- generator expressions
 - assignment expressions
 - call-site capability annotations
 - non-numeric casts
@@ -1335,7 +1334,7 @@ Compile-time codes:
 | `AU2002` | A type, constructor-payload, match-result, or index-type mismatch. |
 | `AU2003` | An unsupported unary, binary, compound, membership, or cast operator. |
 | `AU2004` | Call or constructor argument binding failed. |
-| `AU2005` | An unsupported syntax or expression feature, including generator expressions and slice assignment to a list or `str`. |
+| `AU2005` | An unsupported syntax or expression feature, including a bare generator expression beside other arguments and slice assignment to a list or `str`. |
 | `AU2008` | Equality on a union that has a member without equality. |
 | `AU2010` | A value is not a direct member of its expected union. |
 | `AU2011` | A literal that more than one union member could accept. |
@@ -1400,8 +1399,8 @@ include:
 - power, `round`, and `divmod`
 - contextual `is None` and `is not None` tests with short-circuit narrowing
 
-Generator expressions, assignment expressions, nonnumeric casts, and call-site
-capability modifiers are unavailable.
+Assignment expressions, nonnumeric casts, and call-site capability modifiers
+are unavailable.
 
 Design record:
 [ADR-0025](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0025-newline-continuation-and-delimited-layout.md),
