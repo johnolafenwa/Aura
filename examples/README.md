@@ -408,6 +408,7 @@ printed-output order unless they coordinate that order explicitly.
 | File | Shows | Prints |
 | --- | --- | --- |
 | `bit_packing.au` | Hexadecimal and binary literals, fixed-width masks and shifts, wrapping and saturating shift modes, power, ties-to-even `round`, and `divmod` | `16744448`, `255`, `128`, `0`, `0`, `255`, `64`, `64`, `81`, `2`, `4`, `-4`, `3` |
+| `float_ranges.au` | A contract for clamping a finite sample before a `uint8` cast | `0`, `37`, `100` |
 | `float_sqrt.au` | `float64` values and `.sqrt()` | `9.0` |
 | `float32_values.au` | `float32` values in annotated bindings, parameters, returns, and class fields | `3.25`, `2.0`, `5.0` |
 | `numeric_casts.au` | Explicit numeric conversions with `expr as Type` | `7`, `3.0`, `1.25`, `2.0` |

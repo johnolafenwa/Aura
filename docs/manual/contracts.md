@@ -50,6 +50,8 @@ A condition has type `bool` and must not change program state. It may:
   comprehensions
 - call pure builtins such as `len`, `abs`, `min`, `max`, `sum`, `all`,
   `any`, `ord`, `chr`, `sorted`, and `range`
+- call the [math predicates](/manual/math#float-contracts) `math.is_nan`,
+  `math.is_inf`, and `math.is_finite` through the module name
 - call read-only methods such as `contains`, `find`, `count`, `keys`,
   `starts_with`, and `copy` on builtin collections, strings, and tuples
 - call `spec def` functions

@@ -22,6 +22,14 @@
 use super::exec::FloatTy;
 use std::collections::BTreeSet;
 
+/// Like MIR, keep the left operand on ties (including signed zeros)
+/// and the right operand on unordered comparisons. SMT fp.min and
+/// fp.max have different NaN and signed zero rules.
+pub(super) fn extremum(min: bool, a: &str, b: &str) -> String {
+    let op = if min { "fp.leq" } else { "fp.geq" };
+    format!("(let ((a {a}) (b {b})) (ite ({op} a b) a b))")
+}
+
 /// A float `+`, `-`, `*`, `/`, or `sqrt` result, defined by the fact at
 /// `fact`.
 #[derive(Clone, Debug)]
@@ -67,10 +75,12 @@ pub(super) fn all_literals<'t>(texts: impl IntoIterator<Item = &'t str>) -> Vec<
     values
 }
 
-/// The finite, non-negative values of `all`, smallest first, up to the
-/// number each result is related to.
+/// Distinct magnitudes, so a negative bound can also constrain a
+/// product or quotient by its absolute value.
 pub(super) fn literals(all: &[f64]) -> Vec<f64> {
-    let mut values: Vec<f64> = all.iter().copied().filter(|value| *value >= 0.0).collect();
+    let mut values: Vec<f64> = all.iter().map(|value| value.abs()).collect();
+    values.sort_by(f64::total_cmp);
+    values.dedup();
     values.truncate(MAX_LITERALS);
     values
 }
@@ -177,13 +187,10 @@ pub(super) fn axioms(rounded_op: &Rounded, literals: &[f64]) -> Vec<String> {
                     let neg_a = format!("(fp.neg {a})");
                     let neg_q = format!("(fp.neg {q})");
                     facts.push(format!(
-                        "(=> (and (fp.leq {zero} {x}) (fp.leq {x} {a}) (fp.geq {y} {c})) (fp.leq {d} {q}))"
+                        "(=> (and (fp.leq (fp.abs {x}) {a}) (fp.geq (fp.abs {y}) {c})) (fp.leq (fp.abs {d}) {q}))"
                     ));
                     facts.push(format!(
                         "(=> (and (fp.geq {x} {a}) (fp.lt {zero} {y}) (fp.leq {y} {c})) (fp.geq {d} {q}))"
-                    ));
-                    facts.push(format!(
-                        "(=> (and (fp.leq {neg_a} {x}) (fp.leq {x} {zero}) (fp.geq {y} {c})) (fp.geq {d} {neg_q}))"
                     ));
                     facts.push(format!(
                         "(=> (and (fp.leq {x} {neg_a}) (fp.lt {zero} {y}) (fp.leq {y} {c})) (fp.leq {d} {neg_q}))"
@@ -204,7 +211,12 @@ pub(super) fn axioms(rounded_op: &Rounded, literals: &[f64]) -> Vec<String> {
             // Addition is monotone in each operand.
             for (a, c) in bound_pairs(literals) {
                 let (la, lc) = (lit(a), lit(c));
+                // Rounding to nearest is monotone and symmetric in sign.
+                // Thus |round(x ± y)| <= round(a + c) for |x| <= a, |y| <= c.
                 let sum = lit(round_in(float, a, c, |a, c| a + c, |a, c| a + c));
+                facts.push(format!(
+                    "(=> (and (fp.leq (fp.abs {x}) {la}) (fp.leq (fp.abs {y}) {lc})) (fp.leq (fp.abs {d}) {sum}))"
+                ));
                 facts.push(format!(
                     "(=> (and (fp.leq {x} {la}) (fp.leq {y} {lc})) (fp.leq {d} {sum}))"
                 ));
@@ -228,6 +240,10 @@ pub(super) fn axioms(rounded_op: &Rounded, literals: &[f64]) -> Vec<String> {
             for (a, c) in bound_pairs(literals) {
                 let (la, lc) = (lit(a), lit(c));
                 let difference = lit(round_in(float, a, c, |a, c| a - c, |a, c| a - c));
+                let sum = lit(round_in(float, a, c, |a, c| a + c, |a, c| a + c));
+                facts.push(format!(
+                    "(=> (and (fp.leq (fp.abs {x}) {la}) (fp.leq (fp.abs {y}) {lc})) (fp.leq (fp.abs {d}) {sum}))"
+                ));
                 facts.push(format!(
                     "(=> (and (fp.leq {x} {la}) (fp.geq {y} {lc})) (fp.leq {d} {difference}))"
                 ));
@@ -250,7 +266,7 @@ pub(super) fn axioms(rounded_op: &Rounded, literals: &[f64]) -> Vec<String> {
                 let (la, lc) = (lit(a), lit(c));
                 let product = lit(round_in(float, a, c, |a, c| a * c, |a, c| a * c));
                 facts.push(format!(
-                    "(=> (and (fp.leq {zero} {x}) (fp.leq {x} {la}) (fp.leq {zero} {y}) (fp.leq {y} {lc})) (fp.leq {d} {product}))"
+                    "(=> (and (fp.leq (fp.abs {x}) {la}) (fp.leq (fp.abs {y}) {lc})) (fp.leq (fp.abs {d}) {product}))"
                 ));
                 if a > 0.0 && c > 0.0 {
                     facts.push(format!(
@@ -440,7 +456,7 @@ mod tests {
         );
         let all = all_literals([text.as_str(), "(fp #b0 #b01)"]);
         assert_eq!(all, vec![-2.5, 0.0, 100.0]);
-        assert_eq!(literals(&all), vec![0.0, 100.0]);
+        assert_eq!(literals(&all), vec![0.0, 2.5, 100.0]);
     }
 
     #[test]

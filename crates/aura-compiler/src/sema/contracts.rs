@@ -103,6 +103,11 @@ const PURE_METHODS: &[&str] = &[
     "is_err",
 ];
 
+/// Total predicates allowed only through the math module.
+fn math_predicate(name: &str) -> bool {
+    matches!(name, "is_nan" | "is_inf" | "is_finite")
+}
+
 impl FunctionChecker<'_> {
     /// Checks every clause of `function` against its entry scope.
     pub(super) fn check_contracts(
@@ -814,7 +819,7 @@ impl FunctionChecker<'_> {
                     .module_namespace(module_path)
                     .and_then(|namespace| namespace.functions.get(method))
                     .is_some_and(|function| function.decl.spec);
-                if spec_fn {
+                if spec_fn || (module_path == "math" && math_predicate(method)) {
                     continue;
                 }
             }
@@ -1124,6 +1129,7 @@ fn reject_impure_condition<'e>(
                     check!(object)?;
                     receivers.push((object, field.as_str()));
                     PURE_METHODS.contains(&field.as_str())
+                        || math_predicate(field)
                         || matches!(field.as_str(), "dtype" | "device" | "is_gpu" | "name")
                         || BitMethod::of(field).is_some()
                         || is_spec(&format!(".{field}"))
