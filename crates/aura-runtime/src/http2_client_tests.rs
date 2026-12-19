@@ -319,3 +319,77 @@ fn excessive_interim_responses_and_header_lists_are_invalid_data() {
         );
     }
 }
+
+#[test]
+fn invalid_authority_and_invalid_fields_are_input_errors() {
+    let url = Url::parse("https://example.test/").unwrap();
+    for name in ["host", "x-test"] {
+        let headers = vec![(name.to_owned(), "bad\nvalue".to_owned())];
+        let error =
+            super::super::multiplex::request("GET", &url, headers, &RequestBody::Buffered(&[]))
+                .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn h2c_file_upload_checks_the_declared_length() {
+    pool_test_lock::share();
+    let listener = StdListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "aura-upload-{}-{}.bin",
+        std::process::id(),
+        address.port()
+    ));
+    std::fs::write(&path, b"file").unwrap();
+    let server = thread::spawn(move || {
+        let tcp = listener.accept().unwrap().0;
+        tcp.set_nonblocking(true).unwrap();
+        http2::runtime().block_on(async {
+            let tcp = tokio::net::TcpStream::from_std(tcp).unwrap();
+            let mut connection = h2::server::handshake(tcp).await.unwrap();
+            for expected in [b"file", b"body"] {
+                let (request, mut respond) = connection.accept().await.unwrap().unwrap();
+                assert_eq!(request.headers()["content-length"], "4");
+                let mut stream = request.into_body();
+                // The connection must keep polling while the handler reads DATA.
+                tokio::spawn(async move {
+                    let mut received = Vec::new();
+                    while let Some(data) = stream.data().await {
+                        received.extend_from_slice(&data.unwrap());
+                    }
+                    assert_eq!(received, expected);
+                    respond
+                        .send_response(http::Response::new(()), true)
+                        .unwrap();
+                });
+            }
+            tokio::spawn(async move { while connection.accept().await.is_some() {} });
+        });
+    });
+    let send = |body| {
+        send_request(
+            "POST",
+            &format!("http://{address}/"),
+            Vec::new(),
+            body,
+            &options(),
+            &RequestExtras {
+                protocol: Protocol::H2c,
+                ..Default::default()
+            },
+            None,
+        )
+    };
+    let file = FileValue::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(send(RequestBody::File(&file, 4)).unwrap().status(), 200);
+    assert_eq!(send(RequestBody::Buffered(b"body")).unwrap().status(), 200);
+    assert_eq!(
+        send(RequestBody::File(&file, 1)).err().unwrap().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    drop(file);
+    std::fs::remove_file(path).unwrap();
+    server.join().unwrap();
+}

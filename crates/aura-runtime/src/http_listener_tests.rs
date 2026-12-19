@@ -147,3 +147,74 @@ fn http_listener_h2c_multiplexes_and_limits_streams() {
     });
     server.join().unwrap();
 }
+
+#[test]
+fn native_exchange_streams_chunks_and_checks_response_state() {
+    use crate::native_runtime::*;
+
+    fn check(result: *mut OpaqueValue, tag: &str) {
+        let name = "Result";
+        let matches =
+            aura_direct_variant_matches(result, name.as_ptr(), name.len(), tag.as_ptr(), tag.len());
+        assert_eq!(matches, 1, "expected Result.{tag}");
+    }
+
+    fn payload(result: *mut OpaqueValue) -> *mut OpaqueValue {
+        check(result, "Ok");
+        let value = aura_direct_variant_payload(result, 0);
+        // SAFETY: the payload has its own box.
+        unsafe { aura_direct_release_value(result) };
+        value
+    }
+
+    let bind = "127.0.0.1:0";
+    let addr = aura_direct_string_literal(bind.as_ptr(), bind.len());
+    let listener = payload(aura_direct_net_http_listen(addr));
+    let local = payload(aura_direct_http_listener_local_addr(listener));
+    // SAFETY: local owns this byte slice until the final release below.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            aura_direct_string_bytes(local),
+            aura_direct_string_byte_len(local) as usize,
+        )
+    };
+    let mut socket = StdTcpStream::connect(std::str::from_utf8(bytes).unwrap()).unwrap();
+    socket
+        .set_read_timeout(Some(StdDuration::from_secs(5)))
+        .unwrap();
+    socket
+        .write_all(b"GET / HTTP/1.1\r\nX-A: one\r\nX-A: two\r\n\r\n")
+        .unwrap();
+    let timeout = aura_direct_duration_literal(5_000_000_000, 0);
+    let exchange = payload(aura_direct_http_listener_accept(listener, timeout));
+    let items = aura_direct_http_exchange_header_items(exchange);
+    assert_eq!(aura_direct_vec_len(items), 2);
+    let status = aura_direct_box_i32(200);
+    let fields = aura_direct_vec_empty();
+    let chunk = aura_direct_vec_empty();
+    let byte = aura_direct_box_integer(65, DirectScalarKind::Uint8 as i64);
+    aura_direct_vec_push_in_place(chunk, byte);
+    let early = aura_direct_http_exchange_write_chunk(exchange, chunk);
+    check(early, "Err");
+    let invalid = aura_direct_http_exchange_start_response(exchange, status, chunk);
+    check(invalid, "Err");
+    let start = aura_direct_http_exchange_start_response(exchange, status, fields);
+    check(start, "Ok");
+    let write = aura_direct_http_exchange_write_chunk(exchange, chunk);
+    check(write, "Ok");
+    let end = aura_direct_http_exchange_finish_response(exchange);
+    check(end, "Ok");
+    let again = aura_direct_http_exchange_finish_response(exchange);
+    check(again, "Err");
+    let close = aura_direct_http_listener_close(listener);
+    let mut text = String::new();
+    socket.read_to_string(&mut text).unwrap();
+    assert!(text.ends_with("1\r\nA\r\n0\r\n\r\n"));
+    for value in [
+        addr, listener, local, timeout, exchange, items, status, fields, chunk, early, invalid,
+        start, write, end, again, close,
+    ] {
+        // SAFETY: each box is owned by this call and released once.
+        unsafe { aura_direct_release_value(value) };
+    }
+}
