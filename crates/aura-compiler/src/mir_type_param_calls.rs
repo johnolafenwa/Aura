@@ -23,6 +23,52 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const PLACEHOLDER_PREFIX: &str = "__aura_type_param_call ";
 
+/// A call to a generic helper that a receiverless method of a generic
+/// derived implementation forwards to, at concrete type arguments:
+/// `prefix module \u{1f} helper \u{1f} JSON type arguments`.
+const FORWARD_PREFIX: &str = "__aura_forwarded_call ";
+
+/// The callee of a use of a forwarding method (see
+/// `sema::delegation::forwarded_associated`) at the implementation's
+/// `substitutions`. Specialization turns it into the helper copy for those
+/// types. `None` when the forwarder's type arguments are not the
+/// implementation's own parameters.
+pub(super) fn forward_placeholder(
+    module_name: &str,
+    helper: &str,
+    type_args: &[crate::ast::TypeRef],
+    impl_params: &[String],
+    substitutions: &HashMap<String, Type>,
+) -> Option<String> {
+    if type_args.len() != impl_params.len() {
+        return None;
+    }
+    let mut args = Vec::new();
+    for (arg, param) in type_args.iter().zip(impl_params) {
+        if !matches!(&arg.kind, crate::ast::TypeRefKind::Named { name, args } if name == param && args.is_empty())
+        {
+            return None;
+        }
+        args.push((param.clone(), substitutions.get(param)?.clone()));
+    }
+    let encoded = serde_json::to_string(&args).ok()?;
+    Some(format!(
+        "{FORWARD_PREFIX}{module_name}\u{1f}{helper}\u{1f}{encoded}"
+    ))
+}
+
+/// A decoded forwarded call: module, helper, and the helper's type arguments.
+type ForwardedCall = (String, String, Vec<(String, Type)>);
+
+fn parse_forward_placeholder(name: &str) -> Option<ForwardedCall> {
+    let rest = name.strip_prefix(FORWARD_PREFIX)?;
+    let mut parts = rest.splitn(3, '\u{1f}');
+    let module_name = parts.next()?.to_string();
+    let helper = parts.next()?.to_string();
+    let args = serde_json::from_str(parts.next()?).ok()?;
+    Some((module_name, helper, args))
+}
+
 /// The most copies one program may create. Polymorphic recursion, such as
 /// `f[T]` calling `f[list[T]]`, would otherwise never finish.
 const SPECIALIZATION_LIMIT: usize = 4096;
@@ -289,8 +335,12 @@ impl Specializer<'_> {
             serde_json::Value::String(text) => {
                 if let Some(id) = parse_placeholder(text) {
                     if let Some(resolved) = self.resolve(&id, substitutions) {
-                        *text = resolved;
+                        *text = self
+                            .resolve_forward(&resolved, substitutions)
+                            .unwrap_or(resolved);
                     }
+                } else if let Some(resolved) = self.resolve_forward(text, substitutions) {
+                    *text = resolved;
                 } else if let Some((from, to)) = rename {
                     // Only the names of functions the template owns carry
                     // its prefix. A string equal to the template name may be
@@ -377,6 +427,51 @@ impl Specializer<'_> {
                 Some(name)
             }
         }
+    }
+
+    /// The helper copy a forwarded call names, with its type arguments
+    /// substituted under `substitutions`. `None` when `name` is not a
+    /// forwarded call or its types are still open.
+    fn resolve_forward(
+        &mut self,
+        name: &str,
+        substitutions: &HashMap<String, Type>,
+    ) -> Option<String> {
+        let (module_name, helper, type_args) = parse_forward_placeholder(name)?;
+        let runtime_name = runtime_function_name(self.program, &module_name, &helper);
+        if !self.specialized.contains(&(module_name, helper)) {
+            return Some(runtime_name);
+        }
+        let type_args = type_args
+            .into_iter()
+            .map(|(param, ty)| (param, substitute_type(&ty, substitutions)))
+            .collect::<Vec<_>>();
+        if type_args
+            .iter()
+            .any(|(_, ty)| has_unresolved_type_params(ty))
+        {
+            return None;
+        }
+        let copy = format!(
+            "{runtime_name}[{}]",
+            type_args
+                .iter()
+                .map(|(_, ty)| ty.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        if !self.created.contains(&copy) {
+            if self.created.len() >= SPECIALIZATION_LIMIT {
+                return None;
+            }
+            self.created.insert(copy.clone());
+            self.queue.push(Job {
+                template: runtime_name,
+                name: copy.clone(),
+                substitutions: type_args.into_iter().collect(),
+            });
+        }
+        Some(copy)
     }
 
     /// The function implementing `trait_name.method` for `ty`, chosen as

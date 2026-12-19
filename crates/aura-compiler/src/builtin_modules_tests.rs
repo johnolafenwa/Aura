@@ -2541,7 +2541,7 @@ fn a_derived_module_keeps_the_mut_rule_and_rejects_what_it_cannot_walk() {
             "",
             "Named for Net",
             "    return\n".to_string(),
-            "only `json.Codec` and `tensor.Module` can be derived; `impl Named for ...` needs a body".to_string(),
+            "only `Eq`, `Hash`, `Ord`, `Display`, `json.Codec`, and `tensor.Module` can be derived; `impl Named for ...` needs a body".to_string(),
         ),
     ];
     for (fields, target, body, expected) in cases {
