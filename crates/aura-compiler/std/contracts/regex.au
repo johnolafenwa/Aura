@@ -14,3 +14,19 @@ def __aura_split(pattern: int64, text: str) -> list[str]:
 @trusted("each match contributes its start and end offsets")
 def __aura_matches(pattern: int64, text: str) -> list[int64]:
     ensures len(result) % 2 == 0
+
+
+@trusted("a match lists each group's text and then one marker per group, group 0 included; no match gives an empty list")
+def __aura_captures(pattern: int64, text: str) -> list[str]:
+    ensures len(result) % 2 == 0
+    ensures len(result) == 0 or len(result) >= 2
+
+
+@trusted("the runtime returns the position of the named group or -1")
+def __aura_group_index(pattern: int64, text: str) -> int64:
+    ensures result >= -1
+
+
+@trusted("escaping keeps every character and adds backslashes before metacharacters")
+def __aura_escape(text: str) -> str:
+    ensures len(result) >= len(text)

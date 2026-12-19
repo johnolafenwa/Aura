@@ -54,6 +54,8 @@ def describe(kind: DecodeErrorKind) -> str:
             return message.clone()
 
 
+# no-contract: the result is whatever `T.encode` builds, and the `Codec` trait states nothing about it
+@allow("missing-contract")
 public def encode[T: Codec](value: T) -> json.Value:
     return value.encode()
 
@@ -234,6 +236,9 @@ def __decode_int_in(
     high: int64,
     type_name: own str,
 ) -> Result[int64, DecodeError]:
+    ensures match result:
+        case Result.Ok(number): low <= number and number <= high
+        case Result.Err(_): true
     match own __decode_int64(value):
         case Result.Ok(number):
             if number < low or number > high:
@@ -293,36 +298,46 @@ public def __decode_uint32(value: own json.Value) -> Result[uint32, DecodeError]
             return Result.Err(error)
 
 
-def __converts_exactly(number: int64) -> bool:
-    converted = number as float64
-    # 2**63 rounds from int64 max and has no int64 value to compare with.
-    if converted >= 9223372036854775807.0:
-        return false
-    return (converted as int64) == number
+def __fits_significand(number: int64, limit: int64) -> bool:
+    """Whether `number` converts to a float without rounding: its odd part,
+    after the trailing zero bits, is below `limit`, which is 2 to the
+    significand width. A cast that would round traps, so test first."""
+    requires limit > 0
+    ensures result or number != 0
+    if number == -9223372036854775808:
+        return true
+    mut odd = number
+    if odd < 0:
+        odd = -odd
+    while odd != 0 and odd % 2 == 0:
+        invariant odd >= 0
+        invariant number != 0 or odd == 0
+        decreases odd
+        odd = odd // 2
+    return odd < limit
 
 
+@trusted("`__fits_significand` admits only integers whose odd part fits the 53-bit significand, which convert to `float64` exactly")
 public def __decode_float64(value: own json.Value) -> Result[float64, DecodeError]:
     match value:
         case json.Value.Float(number):
             return Result.Ok(number)
         case json.Value.Int(number):
-            if __converts_exactly(number):
+            if __fits_significand(number, 9007199254740992):
                 return Result.Ok(number as float64)
             return Result.Err(__error(DecodeErrorKind.OutOfRange(type_name="float64")))
         case _:
             return Result.Err(__wrong_type("number", value))
 
 
+@trusted("`__fits_significand` admits only integers whose odd part fits the 24-bit significand, which convert to `float32` exactly")
 public def __decode_float32(value: own json.Value) -> Result[float32, DecodeError]:
     match value:
         case json.Value.Float(number):
             return Result.Ok(number as float32)
         case json.Value.Int(number):
-            narrowed = number as float32
-            if __converts_exactly(number) and (narrowed as float64) == (
-                number as float64
-            ):
-                return Result.Ok(narrowed)
+            if __fits_significand(number, 16777216):
+                return Result.Ok(number as float32)
             return Result.Err(__error(DecodeErrorKind.OutOfRange(type_name="float32")))
         case _:
             return Result.Err(__wrong_type("number", value))
@@ -402,6 +417,62 @@ public def __lift(
     return __ref(name)
 
 
+public def __inline(
+    defs: mut dict[str, json.Value],
+    schema: own json.Value,
+) -> json.Value:
+    """`schema` with its `$defs` moved into `defs`. A generic derived codec
+    inlines the schema of a type parameter, whose name it does not know."""
+    match own json.into_object(schema):
+        case dict[str, json.Value] as fields:
+            mut body = fields
+            match own body.remove("$defs"):
+                case Lookup.Found(nested):
+                    match own json.into_object(nested):
+                        case dict[str, json.Value] as entries:
+                            for key, entry in own entries.items():
+                                if not (key in defs):
+                                    defs[key] = entry
+                        case None:
+                            pass
+                case Lookup.Missing:
+                    pass
+            return json.Value.Object(body)
+        case None:
+            return json.Value.Bool(true)
+
+
+public def __def_name(base: own str, params: own list[json.Value]) -> str:
+    """The `$defs` name of a generic derived type at these type arguments,
+    from their schemas: `Tree_integer`, `Pair_string_Point`."""
+    mut name = base
+    for param in params:
+        name = name + "_" + __def_label(param)
+    return name
+
+
+def __def_label(schema: json.Value) -> str:
+    match schema:
+        case json.Value.Object(fields):
+            if fields.len() == 1 and "$ref" in fields:
+                view target = fields["$ref"]
+                match target:
+                    case json.Value.String(text):
+                        return text.replace("#/$defs/", "")
+                    case _:
+                        pass
+            if fields.len() == 1 and "type" in fields:
+                view kind = fields["type"]
+                match kind:
+                    case json.Value.String(text):
+                        return text.clone()
+                    case _:
+                        pass
+        case _:
+            pass
+    return json.dumps(schema).replace("~", "-").replace("/", ".")
+
+
 public def __copy(value: json.Value) -> json.Value:
     match value:
         case json.Value.Null:
@@ -425,3 +496,127 @@ public def __copy(value: json.Value) -> json.Value:
                 view item = fields[key]
                 copied[key.clone()] = __copy(item)
             return json.Value.Object(copied)
+
+
+# Codec for the scalar types and `str`, so a generic derived codec can be
+# used at them, as in `Page[str]`.
+
+impl Codec for bool:
+    def encode(self) -> json.Value:
+        return json.Value.Bool(self)
+
+    def decode(value: own json.Value) -> Result[bool, DecodeError]:
+        return __decode_bool(value)
+
+    def schema() -> json.Value:
+        return __type_schema("boolean")
+
+
+impl Codec for str:
+    def encode(self) -> json.Value:
+        return json.Value.String(self.clone())
+
+    def decode(value: own json.Value) -> Result[str, DecodeError]:
+        return __decode_str(value)
+
+    def schema() -> json.Value:
+        return __type_schema("string")
+
+
+impl Codec for int64:
+    def encode(self) -> json.Value:
+        return json.Value.Int(self)
+
+    def decode(value: own json.Value) -> Result[int64, DecodeError]:
+        return __decode_int64(value)
+
+    def schema() -> json.Value:
+        return __type_schema("integer")
+
+
+impl Codec for int8:
+    def encode(self) -> json.Value:
+        return json.Value.Int(self as int64)
+
+    def decode(value: own json.Value) -> Result[int8, DecodeError]:
+        return __decode_int8(value)
+
+    def schema() -> json.Value:
+        return __integer_schema(-128, 127)
+
+
+impl Codec for int16:
+    def encode(self) -> json.Value:
+        return json.Value.Int(self as int64)
+
+    def decode(value: own json.Value) -> Result[int16, DecodeError]:
+        return __decode_int16(value)
+
+    def schema() -> json.Value:
+        return __integer_schema(-32768, 32767)
+
+
+impl Codec for int32:
+    def encode(self) -> json.Value:
+        return json.Value.Int(self as int64)
+
+    def decode(value: own json.Value) -> Result[int32, DecodeError]:
+        return __decode_int32(value)
+
+    def schema() -> json.Value:
+        return __integer_schema(-2147483648, 2147483647)
+
+
+impl Codec for uint8:
+    def encode(self) -> json.Value:
+        return json.Value.Int(self as int64)
+
+    def decode(value: own json.Value) -> Result[uint8, DecodeError]:
+        return __decode_uint8(value)
+
+    def schema() -> json.Value:
+        return __integer_schema(0, 255)
+
+
+impl Codec for uint16:
+    def encode(self) -> json.Value:
+        return json.Value.Int(self as int64)
+
+    def decode(value: own json.Value) -> Result[uint16, DecodeError]:
+        return __decode_uint16(value)
+
+    def schema() -> json.Value:
+        return __integer_schema(0, 65535)
+
+
+impl Codec for uint32:
+    def encode(self) -> json.Value:
+        return json.Value.Int(self as int64)
+
+    def decode(value: own json.Value) -> Result[uint32, DecodeError]:
+        return __decode_uint32(value)
+
+    def schema() -> json.Value:
+        return __integer_schema(0, 4294967295)
+
+
+impl Codec for float64:
+    def encode(self) -> json.Value:
+        return json.Value.Float(self)
+
+    def decode(value: own json.Value) -> Result[float64, DecodeError]:
+        return __decode_float64(value)
+
+    def schema() -> json.Value:
+        return __type_schema("number")
+
+
+impl Codec for float32:
+    def encode(self) -> json.Value:
+        return json.Value.Float(self as float64)
+
+    def decode(value: own json.Value) -> Result[float32, DecodeError]:
+        return __decode_float32(value)
+
+    def schema() -> json.Value:
+        return __type_schema("number")

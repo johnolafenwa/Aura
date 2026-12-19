@@ -11,6 +11,26 @@ Last updated: 2026-12-18
   limits. [Work note](2026-12-18-proof-soundness-fixes.md)
 - Remaining: CI on the PR.
 
+## Standard library contracts (C12, phase 8a, in review)
+
+- Target: every function of the Aura-source standard library proved or
+  trusted with a reason, every public one with a contract or a written
+  reason, and a CI gate that keeps it so.
+- Done: contracts across all 23 source modules and 4 new host contract
+  files, `aura verify --std all --strict` (AU5240) and its workflow,
+  `@trusted` on impl and property methods (ADR-0290), proved library
+  `ensures` not re-checked at run time (ADR-0291), checkpoint 92, three
+  library bugs fixed. [Work note](2026-12-18-standard-library-contracts.md)
+- Remaining: CI on the PR.
+
+## Derived traits and generic JSON codecs (C15, in review)
+
+- Target: derived `Eq`, `Hash`, `Ord`, `Display`, and `json.Codec` for
+  generic types.
+- Done: prelude traits, the derive pass, generic codecs through forwarder
+  specialization, fixtures, docs. [Work note](2026-12-18-derived-traits.md)
+- Remaining: CI on the PR.
+
 ## Proved-check removal fixes (in review)
 
 - Target: fix the three findings of the proved-check differential tests.

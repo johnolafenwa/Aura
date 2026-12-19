@@ -74,6 +74,9 @@ public class Entry:
 
     public def read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] | None, Error]:
         """Reads up to `max_bytes` bytes from this entry, or `None` at EOF."""
+        requires self.handle == 0 or (1 <= max_bytes and max_bytes <= 67108864)
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, has_chunk, bytes, limit, message) = tar.__aura_entry_read_chunk(self.handle, max_bytes)
@@ -86,6 +89,7 @@ public class Entry:
     public def read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]:
         """Reads all remaining bytes of this entry up to `max_bytes`."""
         requires self.handle == 0 or max_bytes >= 0
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, bytes, limit, message) = tar.__aura_entry_read_all(self.handle, max_bytes)
@@ -96,6 +100,7 @@ public class Entry:
     public def read_string(mut self, max_bytes: int64 = 67108864) -> Result[str, Error]:
         """Reads all remaining bytes of this entry as strict UTF-8 text."""
         requires self.handle == 0 or max_bytes >= 0
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, text, limit, message) = tar.__aura_entry_read_string(self.handle, max_bytes)
@@ -105,6 +110,7 @@ public class Entry:
 
     public def close(mut self) -> None:
         """Releases this entry handle."""
+        ensures self.handle == 0
         if self.handle != 0:
             tar.__aura_entry_close(self.handle)
             self.handle = 0
@@ -119,6 +125,8 @@ public class Reader:
 
     public def next_entry(mut self) -> Result[Entry | None, Error]:
         """Advances to the next entry in the archive, or returns `None` at EOF."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, found, entry_handle, entry_path, size, flags, link_target, message) = tar.__aura_next_entry(self.handle)
@@ -139,6 +147,8 @@ public class Reader:
 
     public def entries(mut self) -> Result[list[EntryInfo], Error]:
         """Consumes the remaining archive entries and returns their metadata."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, paths, targets, meta, message) = tar.__aura_entries(self.handle)
@@ -164,10 +174,14 @@ public class Reader:
 
     public def list(mut self) -> Result[list[EntryInfo], Error]:
         """Alias for `entries()`."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         return self.entries()
 
     public def extract_all(mut self, target_dir: str, options: ExtractOptions | None = None) -> Result[ExtractReport, Error]:
         """Extracts remaining entries into `target_dir` under path, link, and size limits."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         mut max_total = 268435456
@@ -201,6 +215,7 @@ public class Reader:
 
     public def close(mut self) -> None:
         """Closes this tar reader and releases its OS handle."""
+        ensures self.handle == 0
         if self.handle != 0:
             tar.__aura_close_reader(self.handle)
             self.handle = 0
@@ -215,6 +230,8 @@ public class Writer:
 
     public def add_bytes(mut self, name: str, data: list[uint8]) -> Result[None, Error]:
         """Writes `data` as entry `name`."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, limit, message, detail) = tar.__aura_writer_add_bytes(self.handle, name, data)
@@ -224,6 +241,8 @@ public class Writer:
 
     public def add_file(mut self, archive_name: str, source_path: str) -> Result[None, Error]:
         """Streams file `source_path` into the archive as `archive_name`."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, limit, message, detail) = tar.__aura_writer_add_file(self.handle, archive_name, source_path)
@@ -233,6 +252,8 @@ public class Writer:
 
     public def add_dir(mut self, name: str) -> Result[None, Error]:
         """Adds a directory entry named `name`."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, limit, message, detail) = tar.__aura_writer_add_dir(self.handle, name)
@@ -242,6 +263,8 @@ public class Writer:
 
     public def finish(mut self) -> Result[None, Error]:
         """Writes the tar trailer, finishes compression when enabled, and closes the writer."""
+        ensures self.handle == 0
+        ensures old(self.handle) != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         handle = self.handle
@@ -253,6 +276,7 @@ public class Writer:
 
     public def close(mut self) -> None:
         """Closes the writer and releases its OS handle."""
+        ensures self.handle == 0
         if self.handle != 0:
             tar.__aura_writer_close(self.handle)
             self.handle = 0
@@ -263,6 +287,9 @@ public class Writer:
 
 public def open(path: str) -> Result[Reader, Error]:
     """Opens an uncompressed tar archive file for streaming reads."""
+    ensures match result:
+        case Result.Ok(reader): reader.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = tar.__aura_open(path, false)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -271,6 +298,9 @@ public def open(path: str) -> Result[Reader, Error]:
 
 public def open_gz(path: str) -> Result[Reader, Error]:
     """Opens a gzip-compressed tar archive file for streaming reads."""
+    ensures match result:
+        case Result.Ok(reader): reader.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = tar.__aura_open(path, true)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -279,6 +309,9 @@ public def open_gz(path: str) -> Result[Reader, Error]:
 
 public def open_bytes(data: list[uint8]) -> Result[Reader, Error]:
     """Opens an uncompressed tar archive from an in-memory byte buffer."""
+    ensures match result:
+        case Result.Ok(reader): reader.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = tar.__aura_open_bytes(data, false)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -287,6 +320,9 @@ public def open_bytes(data: list[uint8]) -> Result[Reader, Error]:
 
 public def open_gz_bytes(data: list[uint8]) -> Result[Reader, Error]:
     """Opens a gzip-compressed tar archive from an in-memory byte buffer."""
+    ensures match result:
+        case Result.Ok(reader): reader.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = tar.__aura_open_bytes(data, true)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -295,6 +331,9 @@ public def open_gz_bytes(data: list[uint8]) -> Result[Reader, Error]:
 
 public def create(path: str) -> Result[Writer, Error]:
     """Creates a streaming uncompressed tar archive writer at `path`."""
+    ensures match result:
+        case Result.Ok(writer): writer.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = tar.__aura_create(path, false, 0)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -303,6 +342,10 @@ public def create(path: str) -> Result[Writer, Error]:
 
 public def create_gz(path: str, level: int64 = 6) -> Result[Writer, Error]:
     """Creates a streaming gzip-compressed tar archive writer at `path`."""
+    requires 0 <= level and level <= 9
+    ensures match result:
+        case Result.Ok(writer): writer.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = tar.__aura_create(path, true, level)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -312,6 +355,9 @@ public def create_gz(path: str, level: int64 = 6) -> Result[Writer, Error]:
 public def open_zst(path: str, max_bytes: int64 = 268435456) -> Result[Reader, Error]:
     """Opens a Zstandard tar file with a limit on the entire decoded archive."""
     requires max_bytes >= 0
+    ensures match result:
+        case Result.Ok(reader): reader.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = tar.__aura_open_zst(path, max_bytes)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -321,6 +367,9 @@ public def open_zst(path: str, max_bytes: int64 = 268435456) -> Result[Reader, E
 public def open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Result[Reader, Error]:
     """Streams a Zstandard tar archive from bytes under a decoded size limit."""
     requires max_bytes >= 0
+    ensures match result:
+        case Result.Ok(reader): reader.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = tar.__aura_open_zst_bytes(data, max_bytes)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -330,6 +379,9 @@ public def open_zst_bytes(data: list[uint8], max_bytes: int64 = 268435456) -> Re
 public def create_zst(path: str, level: int64 = 3) -> Result[Writer, Error]:
     """Creates a streaming Zstandard tar writer."""
     requires 1 <= level and level <= 19
+    ensures match result:
+        case Result.Ok(writer): writer.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = tar.__aura_create_zst(path, level)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))

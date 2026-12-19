@@ -864,7 +864,10 @@ impl FunctionChecker<'_> {
                 continue;
             }
             // A tensor never changes, and the verifier models its shape.
-            let tensor_shape = matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor")
+            // Inside module `tensor` the class is named `Tensor` (ADR-0290).
+            let tensor_shape = matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor"
+                || (class == "Tensor" && self.resolve_class_info(class)
+                    .is_some_and(|info| info.module_name == "tensor")))
                 && matches!(method, "shape" | "len");
             if tensor_shape {
                 continue;

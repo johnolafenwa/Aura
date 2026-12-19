@@ -88,25 +88,29 @@ public class Image:
             pixels=one * (width * height * channels),
         )
 
-    @trusted("coordinate assertions, checked index arithmetic and the list bounds check guard each sample")
+    @trusted("the `requires` keep the coordinates inside the image; checked index arithmetic and the list bounds check guard each sample")
     public def get(self, x: int64, y: int64, channel: int64) -> uint8:
         """The sample of `channel` at column `x`, row `y`."""
-        assert x >= 0 and x < self.width and y >= 0 and y < self.height, "the pixel is outside the image"
-        assert channel >= 0 and channel < self.channels, "the image has no such channel"
+        requires 0 <= x and x < self.width and 0 <= y and y < self.height
+        requires 0 <= channel and channel < self.channels
         return self.pixels[(y * self.width + x) * self.channels + channel]
 
-    @trusted("coordinate assertions, checked index arithmetic and the list bounds check guard each sample")
+    @trusted("the `requires` keep the coordinates inside the image; checked index arithmetic and the list bounds check guard each sample")
     public def set(mut self, x: int64, y: int64, channel: int64, value: uint8) -> None:
         """Sets the sample of `channel` at column `x`, row `y`."""
-        assert x >= 0 and x < self.width and y >= 0 and y < self.height, "the pixel is outside the image"
-        assert channel >= 0 and channel < self.channels, "the image has no such channel"
+        requires 0 <= x and x < self.width and 0 <= y and y < self.height
+        requires 0 <= channel and channel < self.channels
         self.pixels[(y * self.width + x) * self.channels + channel] = value
 
     public def has_alpha(self) -> bool:
         """Whether the last channel is alpha."""
+        ensures result == (self.channels == 2 or self.channels == 4)
         return self.channels == 2 or self.channels == 4
 
     def with_channels(self, channels: int64) -> Image:
+        ensures result.width == self.width and result.height == self.height
+        ensures result.channels == channels
+        ensures len(result.pixels) == self.width * self.height * channels
         return Image(
             width=self.width,
             height=self.height,
@@ -117,29 +121,47 @@ public class Image:
     public def to_gray(self) -> Image:
         """The image as one gray channel. Colour is weighted 0.299 red,
         0.587 green, 0.114 blue, and alpha is dropped."""
+        ensures result.width == self.width and result.height == self.height
+        ensures result.channels == 1
+        ensures len(result.pixels) == self.width * self.height * 1
         return self.with_channels(1)
 
     public def to_gray_alpha(self) -> Image:
         """The image as gray and alpha. An image without alpha becomes
         opaque."""
+        ensures result.width == self.width and result.height == self.height
+        ensures result.channels == 2
+        ensures len(result.pixels) == self.width * self.height * 2
         return self.with_channels(2)
 
     public def to_rgb(self) -> Image:
         """The image as red, green, blue. Alpha is dropped."""
+        ensures result.width == self.width and result.height == self.height
+        ensures result.channels == 3
+        ensures len(result.pixels) == self.width * self.height * 3
         return self.with_channels(3)
 
     public def to_rgba(self) -> Image:
         """The image as red, green, blue, alpha. An image without alpha
         becomes opaque."""
+        ensures result.width == self.width and result.height == self.height
+        ensures result.channels == 4
+        ensures len(result.pixels) == self.width * self.height * 4
         return self.with_channels(4)
 
     public def resize(self, width: int64, height: int64) -> Image:
         """The image scaled to `width` by `height` with `Filter.Bilinear`."""
+        ensures result.width == width and result.height == height
+        ensures result.channels == self.channels
+        ensures len(result.pixels) == width * height * self.channels
         return self.resize_with(width, height, Filter.Bilinear)
 
     public def resize_with(self, width: int64, height: int64, filter: Filter) -> Image:
         """The image scaled to `width` by `height`. When the image shrinks,
         `Bilinear` and `Bicubic` average over every pixel they cover."""
+        ensures result.width == width and result.height == height
+        ensures result.channels == self.channels
+        ensures len(result.pixels) == width * height * self.channels
         return Image(
             width=width,
             height=height,
@@ -152,6 +174,9 @@ public class Image:
     public def crop(self, left: int64, top: int64, width: int64, height: int64) -> Image:
         """The `width` by `height` part whose top left pixel is at column
         `left`, row `top`. The part must lie inside the image."""
+        ensures result.width == width and result.height == height
+        ensures result.channels == self.channels
+        ensures len(result.pixels) == width * height * self.channels
         return Image(
             width=width,
             height=height,
@@ -163,6 +188,9 @@ public class Image:
 
     public def flip_horizontal(self) -> Image:
         """The image mirrored left to right."""
+        ensures result.width == self.width and result.height == self.height
+        ensures result.channels == self.channels
+        ensures len(result.pixels) == len(self.pixels)
         return Image(
             width=self.width,
             height=self.height,
@@ -172,6 +200,9 @@ public class Image:
 
     public def flip_vertical(self) -> Image:
         """The image mirrored top to bottom."""
+        ensures result.width == self.width and result.height == self.height
+        ensures result.channels == self.channels
+        ensures len(result.pixels) == len(self.pixels)
         return Image(
             width=self.width,
             height=self.height,
@@ -182,24 +213,37 @@ public class Image:
     public def to_array(self) -> Array[float32]:
         """The samples as numbers from 0 to 1, in an Array of shape
         `[height, width, channels]`."""
+        ensures len(result.shape()) == 3
+        ensures result.shape()[0] == self.height and result.shape()[1] == self.width
+        ensures result.shape()[2] == self.channels
         return image.__aura_to_array(self.pixels, self.width, self.height, self.channels, 0)
 
     public def to_planes(self) -> Array[float32]:
         """The samples as numbers from 0 to 1, one plane a channel, in an
         Array of shape `[channels, height, width]`: the layout convolution
         layers take."""
+        ensures len(result.shape()) == 3
+        ensures result.shape()[0] == self.channels and result.shape()[1] == self.height
+        ensures result.shape()[2] == self.width
         return image.__aura_to_array(self.pixels, self.width, self.height, self.channels, 1)
 
     public def from_array(values: Array[float32]) -> Image:
         """An image from an Array of shape `[height, width, channels]`, or
         `[height, width]` for gray. Each number is multiplied by 255,
         rounded, and kept inside 0 to 255."""
+        ensures result.width >= 1 and result.height >= 1
+        ensures 1 <= result.channels and result.channels <= 4
+        ensures len(result.pixels) == result.width * result.height * result.channels
+        ensures result.height == values.shape()[0] and result.width == values.shape()[1]
         (width, height, channels, pixels) = image.__aura_from_array(values, 0)
         return Image(width=width, height=height, channels=channels, pixels=pixels)
 
     public def from_planes(values: Array[float32]) -> Image:
         """An image from an Array of shape `[channels, height, width]`, the
         reverse of `to_planes`."""
+        ensures result.width >= 1 and result.height >= 1
+        ensures 1 <= result.channels and result.channels <= 4
+        ensures len(result.pixels) == result.width * result.height * result.channels
         (width, height, channels, pixels) = image.__aura_from_array(values, 1)
         return Image(width=width, height=height, channels=channels, pixels=pixels)
 
@@ -239,6 +283,15 @@ def __format_code(format: Format) -> int64:
 
 
 def __error(status: int64, limit_pixels: int64, message: own str) -> Error:
+    ensures match result:
+        case Error.TooLarge(limit):
+            status == 3 and limit == limit_pixels
+        case Error.Unsupported(_):
+            status == 2
+        case Error.InvalidData(_):
+            status != 2 and status != 3
+        case Error.Io(_):
+            false
     if status == 3:
         return Error.TooLarge(limit_pixels=limit_pixels)
     if status == 2:
@@ -249,6 +302,11 @@ def __error(status: int64, limit_pixels: int64, message: own str) -> Error:
 public def info(data: list[uint8]) -> Result[Info, Error]:
     """The format, size and channel count of the image in `data`, read from
     its header. No pixel is decoded."""
+    ensures match result:
+        case Result.Ok(found):
+            found.width >= 1 and found.height >= 1 and 1 <= found.channels and found.channels <= 4
+        case Result.Err(_):
+            true
     (format, width, height, channels, message) = image.__aura_info(data)
     if format < 0:
         return Result.Err(__error(-format, 0, message))
@@ -270,12 +328,37 @@ public def decode(data: list[uint8]) -> Result[Image, Error]:
     """The image in `data`, which may be PNG, JPEG, Netpbm, GIF, WebP, or
     BMP. The format is found from the first bytes. An image of more than
     2 ** 28 pixels is `Error.TooLarge`."""
+    ensures match result:
+        case Result.Ok(picture):
+            (
+                picture.width >= 1
+                and picture.height >= 1
+                and 1 <= picture.channels
+                and picture.channels <= 4
+                and len(picture.pixels) == picture.width * picture.height * picture.channels
+                and picture.width * picture.height <= 268435456
+            )
+        case Result.Err(_):
+            true
     return decode_up_to(data, 268435456)
 
 
 public def decode_up_to(data: list[uint8], max_pixels: int64) -> Result[Image, Error]:
     """The image in `data`, when it has at most `max_pixels` pixels. The
     header decides, so an image over the limit costs no memory."""
+    requires 1 <= max_pixels and max_pixels <= 536870911
+    ensures match result:
+        case Result.Ok(picture):
+            (
+                picture.width >= 1
+                and picture.height >= 1
+                and 1 <= picture.channels
+                and picture.channels <= 4
+                and len(picture.pixels) == picture.width * picture.height * picture.channels
+                and picture.width * picture.height <= max_pixels
+            )
+        case Result.Err(_):
+            true
     (status, width, height, channels, pixels, message) = image.__aura_decode(data, max_pixels)
     if status != 0:
         return Result.Err(__error(status, width, message))
@@ -285,6 +368,18 @@ public def decode_up_to(data: list[uint8], max_pixels: int64) -> Result[Image, E
 public def read(file_path: str) -> Result[Image, Error]:
     """The image in the file at `file_path`. The format is found from the
     file's first bytes, not from its name."""
+    ensures match result:
+        case Result.Ok(picture):
+            (
+                picture.width >= 1
+                and picture.height >= 1
+                and 1 <= picture.channels
+                and picture.channels <= 4
+                and len(picture.pixels) == picture.width * picture.height * picture.channels
+                and picture.width * picture.height <= 268435456
+            )
+        case Result.Err(_):
+            true
     match own fs.read_bytes(file_path):
         case Result.Ok(list[uint8] as data):
             return decode(data)
@@ -296,6 +391,11 @@ public def decode_gif_frames(data: list[uint8]) -> Result[list[Frame], Error]:
     """All composited frames of the GIF in `data`. Refuses GIFs with more
     than 1,024 frames or more than 2 ** 28 decoded pixels across all
     frames."""
+    ensures match result:
+        case Result.Ok(frames):
+            len(frames) <= 1024
+        case Result.Err(_):
+            true
     return decode_gif_frames_up_to(data, 268435456, 1024)
 
 
@@ -304,6 +404,13 @@ public def decode_gif_frames_up_to(
 ) -> Result[list[Frame], Error]:
     """All composited frames of the GIF in `data`, enforcing a cumulative
     `max_pixels` budget across all frames and at most `max_frames` frames."""
+    requires 1 <= max_pixels and max_pixels <= 536870911
+    requires 1 <= max_frames and max_frames <= 65536
+    ensures match result:
+        case Result.Ok(frames):
+            len(frames) <= max_frames
+        case Result.Err(_):
+            true
     (status, width, height, channels, delays, raw_frames, message) = image.__aura_decode_gif_frames(
         data, max_pixels, max_frames
     )
@@ -312,6 +419,8 @@ public def decode_gif_frames_up_to(
     mut frames: list[Frame] = []
     mut index: int64 = 0
     for pixels in own raw_frames:
+        invariant len(frames) == index
+        invariant index <= len(delays)
         frames.append(
             Frame(
                 image=Image(width=width, height=height, channels=channels, pixels=pixels),
@@ -319,11 +428,17 @@ public def decode_gif_frames_up_to(
             )
         )
         index += 1
+    assert len(frames) <= max_frames
     return Result.Ok(frames)
 
 
 public def read_gif_frames(file_path: str) -> Result[list[Frame], Error]:
     """All composited frames of the GIF file at `file_path`."""
+    ensures match result:
+        case Result.Ok(frames):
+            len(frames) <= 1024
+        case Result.Err(_):
+            true
     match own fs.read_bytes(file_path):
         case Result.Ok(list[uint8] as data):
             return decode_gif_frames(data)
@@ -332,6 +447,20 @@ public def read_gif_frames(file_path: str) -> Result[list[Frame], Error]:
 
 
 def __encode(picture: Image, format: int64, option: int64) -> Result[list[uint8], Error]:
+    requires format != 0 or (0 <= option and option <= 9)
+    requires format != 1 or (1 <= option and option <= 100)
+    ensures (format != 3 and format != 4) or result.is_err()
+    ensures match result:
+        case Result.Ok(data):
+            (
+                len(data) >= 2
+                and (format != 0 or (data[0] == 137 and data[1] == 80))
+                and (format != 1 or (data[0] == 255 and data[1] == 216))
+                and (format != 2 or data[0] == 80)
+                and (format != 5 or (data[0] == 66 and data[1] == 77))
+            )
+        case Result.Err(_):
+            true
     (status, data, message) = image.__aura_encode(
         picture.pixels, format, picture.width, picture.height, picture.channels, option
     )
@@ -343,6 +472,12 @@ def __encode(picture: Image, format: int64, option: int64) -> Result[list[uint8]
 public def encode_png(picture: Image, level: int64 = 6) -> Result[list[uint8], Error]:
     """`picture` as a PNG file. PNG loses nothing. `level` runs from 0,
     stored, through 1, fastest, to 9, smallest."""
+    requires 0 <= level and level <= 9
+    ensures match result:
+        case Result.Ok(data):
+            len(data) >= 2 and data[0] == 137 and data[1] == 80
+        case Result.Err(_):
+            true
     return __encode(picture, 0, level)
 
 
@@ -350,24 +485,46 @@ public def encode_jpeg(picture: Image, quality: int64 = 90) -> Result[list[uint8
     """`picture` as a JPEG file. `quality` runs from 1, smallest, to 100,
     closest to the original. JPEG holds gray and RGB only: an image with
     alpha is `Error.Unsupported`."""
+    requires 1 <= quality and quality <= 100
+    ensures match result:
+        case Result.Ok(data):
+            len(data) >= 2 and data[0] == 255 and data[1] == 216
+        case Result.Err(_):
+            true
     return __encode(picture, 1, quality)
 
 
 public def encode_ppm(picture: Image) -> Result[list[uint8], Error]:
     """`picture` as a binary Netpbm file: PGM for gray, PPM for RGB. An
     image with alpha is `Error.Unsupported`."""
+    ensures match result:
+        case Result.Ok(data):
+            len(data) >= 2 and data[0] == 80
+        case Result.Err(_):
+            true
     return __encode(picture, 2, 0)
 
 
 public def encode_bmp(picture: Image) -> Result[list[uint8], Error]:
     """`picture` as a BMP file: 24-bit BGR for gray or RGB, and 32-bit BGRA
     for gray-alpha or RGBA."""
+    ensures match result:
+        case Result.Ok(data):
+            len(data) >= 2 and data[0] == 66 and data[1] == 77
+        case Result.Err(_):
+            true
     return __encode(picture, 5, 0)
 
 
 public def encode(picture: Image, format: Format) -> Result[list[uint8], Error]:
     """`picture` in `format`, at PNG level 6 or JPEG quality 90. `Gif` and
     `Webp` are read-only and return `Error.Unsupported`."""
+    ensures (format != Format.Gif and format != Format.Webp) or result.is_err()
+    ensures match result:
+        case Result.Ok(data):
+            len(data) >= 2
+        case Result.Err(_):
+            true
     match format:
         case Format.Png:
             return encode_png(picture)
@@ -383,10 +540,12 @@ public def encode(picture: Image, format: Format) -> Result[list[uint8], Error]:
             return encode_bmp(picture)
 
 
+@trusted("path.extension has no contract yet; it returns the text after the last dot of the file name, so a named format needs a dot in the path")
 public def format_of(file_path: str) -> Format | None:
     """The format the extension of `file_path` names, in any letter case:
     `png`; `jpg` or `jpeg`; `ppm`, `pgm` or `pnm`; `gif`; `webp`; `bmp`.
     `None` for any other."""
+    ensures result is None or file_path.contains(".")
     match own path.extension(file_path):
         case str as extension:
             lower = extension.to_lower()
@@ -411,6 +570,7 @@ public def write(file_path: str, picture: Image) -> Result[None, Error]:
     """Writes `picture` to `file_path` in the format its extension names,
     replacing any file there. An extension that names no writable format is
     `Error.Unsupported`."""
+    ensures file_path.contains(".") or result.is_err()
     match format_of(file_path):
         case Format as format:
             return write_as(file_path, picture, format)
@@ -424,6 +584,7 @@ public def write(file_path: str, picture: Image) -> Result[None, Error]:
 
 public def write_as(file_path: str, picture: Image, format: Format) -> Result[None, Error]:
     """Writes `picture` to `file_path` in `format`, whatever the name."""
+    ensures (format != Format.Gif and format != Format.Webp) or result.is_err()
     data = try encode(picture, format)
     match own fs.write_bytes(file_path, data):
         case Result.Ok(None):

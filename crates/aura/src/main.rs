@@ -5170,6 +5170,37 @@ fn verify_std_modules(
         if report.count_status(aura_compiler::verify::FunctionStatus::Failed) > 0 {
             code = 1;
         }
+        // With `--strict`, the library gate (ADR-0291): every function
+        // proved or trusted with a reason, and no spec lint. A program
+        // does not check the `ensures` of a proved library function again.
+        let strict = options.spec_lints == aura_compiler::verify::SpecLints::Error;
+        let open: Vec<&aura_compiler::verify::FunctionReport> = if strict {
+            report
+                .function_reports
+                .iter()
+                .filter(|function| {
+                    function.status == aura_compiler::verify::FunctionStatus::RuntimeChecked
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !open.is_empty() || report.lint_errors() > 0 {
+            code = 1;
+        }
+        if diagnostic_format == DiagnosticFormat::Human {
+            for function in &open {
+                eprintln!(
+                    "error[AU5240]: library function `{}` in {path} is runtime-checked; prove its checks, or mark it `@trusted(\"reason\")`",
+                    function.name
+                );
+            }
+            if strict {
+                for lint in &report.lints {
+                    eprintln!("error[{}]: {path}: {}", lint.kind.code(), lint.message);
+                }
+            }
+        }
         match diagnostic_format {
             DiagnosticFormat::Human => {
                 // Only the checks of a function that breaks its contract:

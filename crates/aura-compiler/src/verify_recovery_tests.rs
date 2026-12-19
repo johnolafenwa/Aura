@@ -820,3 +820,25 @@ def main():
     )
     .expect("the shape model holds at run time");
 }
+
+#[test]
+fn the_tensor_module_names_its_own_members_without_the_module() {
+    // `aura verify --std tensor` reaches `Tensor.sum` and `rand` unqualified.
+    fn member(function: &str) -> Option<&str> {
+        recovery::tensor_call(function).map(|(_, member)| member)
+    }
+    assert_eq!(member("tensor::Tensor.sum"), Some("sum"));
+    assert_eq!(member("Tensor.sum"), None);
+    assert_eq!(member("randn"), None);
+    assert!(!verifying_std_module("tensor"));
+    crate::verify::with_std_module("tensor", || {
+        assert!(verifying_std_module("tensor"));
+        assert!(!verifying_std_module("collections"));
+        assert_eq!(member("Tensor.sum"), Some("sum"));
+        assert_eq!(member("randn"), Some("rand"));
+        assert_eq!(member("rand"), Some("rand"));
+        assert_eq!(member("zeros_like_nothing"), None);
+    });
+    assert!(!verifying_std_module("tensor"));
+    assert_eq!(member("Tensor.sum"), None);
+}

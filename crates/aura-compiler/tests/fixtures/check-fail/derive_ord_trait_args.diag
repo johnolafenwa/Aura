@@ -1,0 +1,6 @@
+error[AU2046]: a derived `Ord` compares `Point` with itself, so it takes no trait arguments
+ --> crates/aura-compiler/tests/fixtures/check-fail/derive_ord_trait_args.au:5:1
+  |
+5 | impl Ord[int64] for Point
+  | ^
+  = help: write `impl Ord for Point`
