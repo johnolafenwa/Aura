@@ -4870,9 +4870,13 @@ change the default MIR execution mode.
 Every build except a [debug build](#debug-builds) requests unused-section
 removal: `-Wl,-dead_strip` on macOS, `-Wl,--gc-sections` on Linux, and
 `/OPT:REF` with `/OPT:ICF` on Windows. After a successful link on macOS or
-Linux, Aura runs `strip -S -x` on the user executable. This removes debug and
-local symbols but keeps globals for process-global FFI. A Windows build and a
-`--target` build have no strip step.
+Linux, Aura uses `strip -S -x` for programs that use foreign functions or
+assembly. This keeps global symbols for the foreign function interface.
+A Windows build and a `--target` build have no separate strip step.
+
+On Linux, a program with an empty foreign link plan, no foreign calls
+and no inline assembly uses `strip --strip-all`. This drops the static
+symbol table and keeps the symbols that the dynamic linker needs.
 
 On macOS, a release build with default symbol retention also discards unused
 dynamic library load commands when the program has an empty foreign link
@@ -10255,8 +10259,16 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - The `http` client supports HTTP/1.1 over `http://` and validated `https://`, with streamed bodies, redirects, kept connections, gzip and deflate decoding, and a custom CA file. HTTP/2, proxies, cookies, and streamed request bodies are not implemented.
 - The high-level dictionary header model cannot preserve repeated equal field names losslessly. When the wire message repeats a header name, conversion may expose duplicate equal dictionary keys. Repeated headers are not a lossless 0.18 contract.
 -->
+- Direct HTTPS requests negotiate HTTP/2 or HTTP/1.1. Cleartext HTTP/2 needs
+  [prior knowledge](/manual/http). Proxy connections use HTTP/1.1.
+- The [HTTP listener](/manual/network#http-server) accepts cleartext HTTP/2.
+  Use `header_items()` for repeated fields. The dictionary view loses duplicates.
+- HTTP/2 allows 32 streams per connection, 64 KiB header lists and 16 KiB
+  frames. The listener accepts request bodies up to 16 MiB.
+<!--
 - The `http` client speaks HTTP/1.1. See the [HTTP client limits](/manual/http#limits).
 - The HTTP server exposes headers as a dictionary, which has no lossless representation for repeated fields. The client exposes all response values in wire order through `get_all`.
+-->
 - `WebSocketListener` has no explicit `close()` method. WebSocket cancellation and error propagation are not fully aligned with TCP and UDP.
 
 ### Time
@@ -10355,7 +10367,12 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - The workspace release profile builds the shipped compiler executable with optimization level 3, fat link-time optimization (LTO), one codegen unit, no debug data, and symbol stripping.
 - Panic unwinding stays enabled. The runtime archive keeps linkable symbols.
 - Built user executables link with `-Wl,-dead_strip` on macOS, `-Wl,--gc-sections` on Linux, or `/OPT:REF` and `/OPT:ICF` on Windows.
+- [Symbol removal](/manual/cli-and-tooling) keeps global symbols for foreign calls.
+  On Linux, a build without foreign links, foreign calls or assembly drops
+  the static symbol table.
+<!--
 - After linking on macOS or Linux, `strip -S -x` removes debug and local symbols while keeping the globals that process-global FFI needs.
+-->
 - Source locations, typed Aura call frames, and task ancestry are embedded runtime metadata and stay available. Native symbol and debugger information is reduced, except in a `aura build --debug` build, which keeps it.
 - On macOS and Linux the host toolchain must provide `strip` as well as `cc`.
 - User executables link `libaura_runtime.a`, or `aura_runtime.lib` on Windows, which contains the runtime and none of the compiler.
@@ -20299,7 +20316,7 @@ A URL starts with `http://` or `https://`. HTTPS checks the server
 certificate against the built-in roots, or against the PEM file named by
 `ca_file` when it is not empty.
 
-The client adds `Host`, `User-Agent`, `Accept`, `Accept-Encoding`,
+On HTTP/1.1 the client adds `Host`, `User-Agent`, `Accept`, `Accept-Encoding`,
 `Connection`, and the [upload framing](#streaming-an-upload). A header the caller gives replaces
 the one the client would add. A method that is not an HTTP token, a header
 with a line break, and a URL the client cannot parse all fail with
@@ -20321,7 +20338,8 @@ that no response arrived.
 | `proxy` | `""` | An explicit `http://` or `https://` proxy URL. |
 | `trust_env` | `true` | Consult proxy environment variables when no explicit proxy is set. |
 | `cookies` | `None` | An in-memory `http.CookieJar` to use for this client. |
-| `chunked` | `None` | Choose framing automatically. Use `true` to force chunks or `false` to require a known size. |
+| `chunked` | `None` | Choose framing automatically. Use `true` to omit the length or `false` to require a known size. |
+| `protocol` | `"auto"` | Negotiate HTTPS. Use `"http1"` for HTTP/1.1 only or `"h2c"` for direct cleartext HTTP/2. |
 
 ```aura
 import http
@@ -20335,6 +20353,31 @@ def fetch_status(url: str) -> Result[int64, io.Error]:
 
 A request that passes its limit fails with `io.Error.TimedOut`. A request
 in a cancelled task fails with `io.Error.Cancelled`.
+
+## HTTP/2
+
+Direct HTTPS offers HTTP/2 through TLS application-layer protocol
+negotiation (ALPN). If the server selects HTTP/1.1 or omits ALPN, the
+client uses HTTP/1.1 on the same connection. Certificate checks apply
+to both protocols.
+
+For cleartext HTTP/2, choose `"h2c"` only when the server expects HTTP/2
+from the first byte. There is no cleartext fallback. HTTPS still uses
+ALPN with this setting.
+
+```aura
+import http
+import io
+
+def health(url: str) -> Result[bool, io.Error]:
+    client = http.Client(protocol="h2c", trust_env=false, timeout=2s)
+    with response = try client.get(url):
+        return Result.Ok(response.ok())
+```
+
+The default for cleartext and all proxy routes is HTTP/1.1.
+`protocol="http1"` forces HTTP/1.1 even for direct HTTPS. Other
+protocol names give `io.Error.InvalidInput`.
 
 ## Proxies
 
@@ -20385,6 +20428,8 @@ the source. For a seekable file it sends `Content-Length` for the remaining
 bytes, including zero at end of file. Keep the file unchanged during the
 upload. Text and byte lists also use their byte length. Generators and
 files without a known size use HTTP/1.1 chunked transfer coding.
+HTTP/2 carries all uploads in DATA frames. It omits the length for
+unknown sizes and for `chunked=true`.
 
 For a server that requires a length, use `http.Client(chunked=false)`.
 An unknown size then gives `io.Error.InvalidInput` before connecting.
@@ -20401,8 +20446,9 @@ A streamed upload can follow a redirect that changes it to a bodyless
 
 `text` and `bytes` read the rest of the body. They fail with
 `io.Error.InvalidData` when the body is larger than 64 MiB. `text_up_to`
-and `bytes_up_to` take another limit, up to 256 MiB. A response that
-declares a longer body fails before any of it is read.
+and `bytes_up_to` take another limit, up to 256 MiB. An uncompressed HTTP/1.1 response
+that declares a longer body fails before any of it is read. HTTP/2
+checks the limit as DATA frames arrive.
 
 `read_chunk` returns the bytes that have arrived, at most `max_bytes`, and
 waits only when none have. `read_line` accepts `\n` and `\r\n` line
@@ -20458,14 +20504,20 @@ tool the model calls, and sends the result back.
 
 ## Connections
 
-A response owns its connection until the body has been read to its end.
+HTTP/2 tasks can send concurrent requests over one connection to the
+same scheme, host, port and `ca_file`. Each response owns a stream.
+Read, close or drop it to free its place. Closing one stream leaves other
+requests running. The process caches senders for up to 64 origins and
+expires them on lookup after 90 seconds without a request.
+
+On HTTP/1.1 a response owns its connection until the body ends.
 The connection then goes back to the client for the next request to the
 same scheme, host, port, proxy, and `ca_file`. Closing or dropping a response
 before the end of its body closes the connection, because the unread part
 cannot be skipped safely. `with` closes the response at the end of its
 block.
 
-The kept connections belong to the process and are shared by every task.
+The kept HTTP/1.1 connections belong to the process and are shared by every task.
 At most 8 are kept for one host and 64 in all, and one that has been idle
 for 90 seconds is closed. When a kept connection turns out to be closed by
 the server, the client opens a new one and sends the request again. It
@@ -20473,8 +20525,9 @@ does this only when no part of a response arrived, and only for a request
 that failed while being written or whose method is safe to repeat (`GET`,
 `HEAD`, `PUT`, `DELETE`, `OPTIONS`, `TRACE`).
 
-`keep_alive=false` sends `Connection: close` and never keeps the
-connection.
+`keep_alive=false` uses a private connection and sends `Connection: close`
+on HTTP/1.1. `idle_connections()` counts idle HTTP/1.1 connections.
+`close_idle_connections()` also clears cached HTTP/2 senders.
 
 ## Redirects
 
@@ -20497,18 +20550,20 @@ caller sets `Accept-Encoding`, the body is returned as sent.
 
 ## Limits
 
-- The client speaks HTTP/1.1. It does not speak HTTP/2 or HTTP/3.
+- An HTTP/2 connection admits up to 32 concurrent requests. Others wait
+  within their request timeout. Incoming frames are limited to 16 KiB
+  and header lists to 64 KiB. The client disables server push.
 - Proxy authentication, persistent cookies, and browser SameSite rules
   are outside the HTTP client's scope.
 - A buffered request with length framing may have one `Host` and one `Content-Length`. The
   length must match the body. The caller cannot set `Transfer-Encoding`.
 - A response may send at most 32 interim (1xx) responses and 64 KiB of
   chunked trailer fields, and a server-sent event at most 64 MiB of data.
-- A response head is limited to 256 KiB and 64 headers, and one line of a
+- An HTTP/1.1 response head is limited to 256 KiB and 64 headers, and one line of a
   body to 64 MiB.
 - Server-sent event lines that end with a lone `\r` are not supported.
 
-[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0188-http-proxies-cookies-and-uploads.md)
+[Design record](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0283-http2-client.md)
 
 ## Source: docs/manual/image.md
 
@@ -23558,7 +23613,7 @@ If cancellation or expiry happens before the pool accepts the work, the work is 
 | `net.connect_timeout` | `connect_timeout(address: str, timeout: Duration) -> Result[net.TcpStream, io.Error]` | Opens a TCP connection with a deadline. |
 | `net.listen` | `listen(address: str) -> Result[net.TcpListener, io.Error]` | Binds a TCP listener. Use `127.0.0.1:0` to ask for any free local port. |
 | `net.udp_bind` | `udp_bind(address: str) -> Result[net.UdpSocket, io.Error]` | Binds a UDP socket. |
-| `net.http_listen` | `http_listen(address: str) -> Result[net.HttpListener, io.Error]` | Binds a simple HTTP listener. |
+| `net.http_listen` | `http_listen(address: str) -> Result[net.HttpListener, io.Error]` | Binds a cleartext HTTP/1.1 and HTTP/2 listener. |
 | `net.websocket_listen` | `websocket_listen(address: str) -> Result[net.WebSocketListener, io.Error]` | Binds a WebSocket listener. |
 | `net.websocket_connect` | `websocket_connect(url: str) -> Result[net.WebSocket, io.Error]` | Connects to a WebSocket URL. |
 | `net.websocket_connect_timeout` | `websocket_connect_timeout(url: str, timeout: Duration) -> Result[net.WebSocket, io.Error]` | Connects to a WebSocket URL with a deadline. |
@@ -23643,6 +23698,21 @@ UDP preserves datagram boundaries.
 
 ## HTTP Server
 
+Use `net.http_listen` for HTTP/1.1 or cleartext HTTP/2, called h2c.
+An h2c client sends the HTTP/2 connection preface immediately.
+The listener does not support HTTP Upgrade or configure TLS.
+
+```aura fragment
+headers: list[(str, str)] = [("content-type", "text/event-stream")]
+try request.start_response(200, headers)
+try request.write_chunk("data: first\n\n".to_bytes())
+try request.write_chunk("data: second\n\n".to_bytes())
+try request.finish_response()
+```
+
+Each `accept` returns a complete request. Several exchanges can share one
+HTTP/2 connection. Respond to each exchange once.
+
 `net.HttpListener`:
 
 | API | Signature | Contract |
@@ -23657,17 +23727,37 @@ UDP preserves datagram boundaries.
 | --- | --- | --- |
 | `method` | `method() -> str` | Returns the request method. |
 | `path` | `path() -> str` | Returns the request path. |
-| `headers` | `headers() -> dict[str, str]` | Returns the request headers. |
+| `headers` | `headers() -> dict[str, str]` | Returns the first value for each exact field name. |
+| `header_items` | `header_items() -> list[(str, str)]` | Returns all request fields. Repeated values for a name stay in order. |
 | `body_text` | `body_text() -> Result[str, io.Error]` | Decodes the request body as UTF-8. |
 | `body_bytes` | `body_bytes() -> list[uint8]` | Returns the raw request body. |
 | `respond_text` | `respond_text(status: int32, text: own str, headers: own dict[str, str]) -> Result[None, io.Error]` | Consumes `text` and `headers`, and sends a text response. |
 | `respond_bytes` | `respond_bytes(status: int32, bytes: own list[uint8], headers: own dict[str, str]) -> Result[None, io.Error]` | Consumes `bytes` and `headers`, and sends a byte response. |
+| `start_response` | `start_response(status: int32, headers: list[(str, str)]) -> Result[None, io.Error]` | Sends a status and header pairs. Repeat a name to send several values. |
+| `write_chunk` | `write_chunk(bytes: list[uint8]) -> Result[None, io.Error]` | Writes response bytes. An empty list sends nothing. |
+| `finish_response` | `finish_response() -> Result[None, io.Error]` | Ends the streamed response. |
 
-The listener rejects malformed HTTP requests. A malformed request does not leave the listener permanently broken. Request bodies can use content-length or chunked framing.
+### Streaming Responses
 
-An incoming HTTP request is limited to 16 MiB of wire data and 64 headers. The listener reports an oversized or invalid request as an HTTP error where the protocol allows it.
+Use a mutable exchange. Call `start_response`, write zero or more pieces,
+then call `finish_response`. HTTP/1.1 uses chunked transfer coding.
+HTTP/2 uses DATA frames. One write can produce several frames.
+A slow reader can delay a write until the receiver grants more capacity.
+Each write has a 30-second timeout.
 
-Headers are exposed as `dict[str, str]`. That type cannot faithfully hold repeated fields, such as several `set-Cookie` lines. The current conversion can also produce duplicate equal keys internally, despite the normal `dict` rule that keys are unique. If an application needs lossless or canonical handling of repeated headers, it must not use this 0.18 high-level HTTP API.
+Omit `Content-Length`, `Transfer-Encoding` and connection-specific headers
+when streaming. They cause `io.Error.InvalidInput`. The same error applies
+to HEAD requests and statuses below 200, 204, 205 and 304.
+Writing before the start returns `io.Error.NotConnected`.
+Reusing a finished exchange returns `io.Error.BrokenPipe`.
+
+Use `header_items` to read repeated fields. HTTP/2 groups fields by
+lowercase name. Its method and path are available through `method` and
+`path`, outside the list of regular fields.
+
+A malformed request does not stop the listener. HTTP/1.1 request bodies
+can use content length or chunked framing. The listener reports oversized
+or invalid requests as HTTP errors where the protocol allows it.
 
 ## HTTP Client
 
@@ -23781,7 +23871,7 @@ The constructor and method signatures in every table above are normative.
 - Timeout parameters need a `Duration`.
 - Byte-count parameters are `int32`. Each API checks its own range at run time.
 
-Text members accept or return `str` and enforce UTF-8. Byte members accept or return `list[uint8]`. HTTP headers use `dict[str, str]`.
+Text members accept or return `str` and enforce UTF-8. Byte members accept or return `list[uint8]`. HTTP headers use `dict[str, str]` or `list[(str, str)]`.
 
 `HttpExchange.respond_text` and `respond_bytes` consume their response body and header dictionary. Other data arguments are shared for the call, unless the signature marks them `own`.
 
@@ -23800,7 +23890,7 @@ Protocol behavior:
 
 - TCP is a byte stream. UDP preserves datagrams.
 - Text reads decode strictly and remove only the line ending documented for them.
-- HTTP supports content-length, chunked, and connection-close framing, within the parser caps.
+- HTTP/1.1 supports content-length, chunked, and connection-close framing. HTTP/2 uses frames and per-stream flow control.
 - WebSocket receives whole text or binary messages. Text mode enforces UTF-8.
 - TLS verifies the named peer against the configured CA file. The high-level HTTPS client verifies against the maintained Web PKI root set instead.
 
@@ -23854,30 +23944,32 @@ Address selection, DNS answers, socket options that the host libraries choose, a
 | TCP whole text reads, TCP line reads, and single byte-count reads | 64 MiB |
 | TCP, Unix, and TLS exact counts | `1..=67108864` |
 | UDP receive counts | `1..=65535` |
-| Incoming HTTP request | 16 MiB of wire data and 64 headers |
+| HTTP/1.1 request | 16 MiB of wire data and 64 headers |
+| HTTP/2 request | 16 MiB of body data, 64 regular fields, 64 KiB header list and 16 KiB frames |
+| HTTP/2 listener | 32 connections, 32 live exchanges including queued requests, 64 MiB of request bodies in total |
 | WebSocket message | 64 MiB |
 | WebSocket frame and write buffer | 16 MiB |
 | TLS handshake | hard 10-second cap, plus any shorter caller deadline |
 
 - With a smaller receive buffer, UDP truncation follows the host.
-- The HTTP parser cap covers the start line, headers, transfer framing, trailers, and body. Outbound HTTP writers have no separate size cap.
-- The string-dictionary header type is not lossless for repeated fields. It can currently produce duplicate equal keys internally.
+- The HTTP/1.1 parser cap covers the start line, headers, transfer framing, trailers, and body. Outbound HTTP writers have no separate size cap.
+- An oversized HTTP/2 request can receive 413 or 431. The listener refuses excess streams and returns 503 if the request body budget runs out.
 - WebSocket listeners cannot be closed. WebSocket cancellation coverage is incomplete. WebSocket close discards host close errors.
 - `unix_listen` does not replace a path that is not a socket.
 
-These are absent from the HTTP server: HTTP/2 and lossless repeated-header APIs. The limits of the HTTP client are in the [`http` module](/manual/http#limits).
+The limits of the HTTP client are in the [`http` module](/manual/http#limits).
 
 ## Status
 
-Aura 0.18 implements the constructors, protocols, resources, typed errors, timeouts, cancellation behavior, scheduler integration, cleanup rules, and caps on this page.
+Aura implements the constructors, protocols, resources, typed errors, timeouts, cancellation behavior, scheduler integration, cleanup rules, and caps on this page.
 
 Nonblocking descriptors stay registered with the runtime's persistent reactor, the event loop that watches for socket readiness, across scheduler turns. Timeout deadlines share the reactor's timer heap. An idle scheduler blocks until a descriptor is ready, another runtime event arrives, or the next deadline passes. It uses no periodic tick.
 
 The fixed resource caps are an accepted design decision. So is the policy for invalid host timers.
 
-These are known current limitations: the repeated-header representation, the missing close operation on WebSocket listeners, incomplete WebSocket cancellation, and discarded WebSocket close errors. The protocol surface is exactly the API on this page.
+These are known current limitations: the missing close operation on WebSocket listeners, incomplete WebSocket cancellation, and discarded WebSocket close errors. The protocol surface is exactly the API on this page.
 
-Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md) and [ADR-0019: Duration conversion and timer policy](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0019-duration-conversion-and-timer-policy.md).
+Design records: [ADR-0284: Stream HTTP responses](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0284-http-listener-streaming.md), [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md) and [ADR-0019: Duration conversion and timer policy](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0019-duration-conversion-and-timer-policy.md).
 
 ## Source: docs/manual/numbers.md
 
@@ -63905,12 +63997,15 @@ response on every path out, including the early `return`. `text()` refuses
 a body over 64 MiB, and `text_up_to(max_bytes)` sets a smaller bound. For
 bytes there are `bytes()` and `bytes_up_to`.
 
-There is a small economy hiding here. A response owns its connection until
-its body has been read to the end. Then the connection goes back to a pool
-that the whole process shares, and the next request to the same host reuses
-it without a new TCP handshake. A response that is closed before its body
-is finished cannot be reused, so its connection is closed. Reading bodies
-to the end is polite to the server and faster for you.
+With HTTP/1.1, a response owns its connection until you read the body
+to the end. The connection then goes back to a pool that the whole process
+shares. A later request to the same host can reuse it without a new TCP
+handshake. If you close a response early, the client closes its connection.
+
+With HTTP/2, the client can send several requests over the same connection
+at once. Each response has its own stream, so closing one early leaves the
+others open. When we connect directly over HTTPS, the client offers both
+protocols during the TLS handshake.
 
 ## Sending data
 
@@ -63972,9 +64067,9 @@ response ends.
 
 The usual format for this is *server-sent events*. The body is plain text
 in which each event is a few `name: value` lines followed by a blank line.
-Our `net.http_listen` server can only send a complete body, so to produce a
-slow stream we drop down a level and write the HTTP response by hand over
-TCP. Put this in *src/ticker.au*:
+Let's send one event every 300 milliseconds. We can start a response
+as soon as we know its status and headers, then write each event when
+it's ready.
 
 *Filename: src/ticker.au*
 
@@ -63982,27 +64077,19 @@ TCP. Put this in *src/ticker.au*:
 import io
 import net
 
-def stream_events(connection: own net.TcpStream) -> Result[None, io.Error]:
-    with stream = connection:
-        while true:
-            match try stream.read_line(timeout=5s):
-                case str as line:
-                    if line == "":
-                        break
-                case None:
-                    return Result.Ok(None)
-        try stream.write_all("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n", timeout=5s)
-        for step in range(1, 4):
-            sleep(300ms)
-            try stream.write_all(f"event: progress\ndata: step {step} of 3\n\n", timeout=5s)
-        try stream.write_all("data: finished\n\n", timeout=5s)
-    return Result.Ok(None)
-
 def serve(address: str) -> Result[None, io.Error]:
-    with listener = try net.listen(address):
+    with listener = try net.http_listen(address):
         print(f"ticking on {try listener.local_addr()}")
         while true:
-            try stream_events(try listener.accept())
+            with request = try listener.accept():
+                headers: list[(str, str)] = [("content-type", "text/event-stream")]
+                try request.start_response(200, headers)
+                for step in range(1, 4):
+                    sleep(300ms)
+                    event = f"event: progress\ndata: step {step} of 3\n\n"
+                    try request.write_chunk(event.to_bytes())
+                try request.write_chunk("data: finished\n\n".to_bytes())
+                try request.finish_response()
     return Result.Ok(None)
 
 def main() -> int32:
@@ -64014,14 +64101,12 @@ def main() -> int32:
             return 1
 ```
 
-<span class="caption">Listing 16-18: A hand-written HTTP response that sends one event every 300 milliseconds</span>
+<span class="caption">Listing 16-18: Sending a progress event every 300 milliseconds</span>
 
-`stream_events` reads the request line and headers up to the blank line
-that ends them and ignores what they say. It writes a status line and two
-headers, and then three `progress` events with a pause before each, and a
-final event with no name. It is the least HTTP that a client will accept,
-which is fine for a test fixture and nothing more. Start it in a third
-terminal with `aura run src/ticker.au`.
+`write_chunk` takes bytes, so we call `to_bytes()` on each event to
+encode it as UTF-8. A blank line tells the reader where an event ends.
+After the last event, `finish_response` tells the client that the body is
+complete. Start the server in a third terminal with `aura run src/ticker.au`.
 
 The client reads events with `read_event`:
 
@@ -64185,11 +64270,24 @@ prints the cookie that the server sees on the next request.
 
 <<< ../../examples/io/http_streamed_upload.au{aura}
 
-The jar in the example lives on the client. Give another client a copy
+The client keeps the jar in memory. Give another client a copy
 of the same jar to share its cookies. Use `get_all("set-cookie")` to see
 each field the server sends. To connect through a proxy, set `proxy` or
 use the environment settings listed in the [HTTP Module](/manual/http).
-The client speaks HTTP/1.1 and keeps cookies in memory.
+
+## Streaming over HTTP/2
+
+If you control both ends of a local connection, you can use HTTP/2 over
+cleartext, called `h2c`. Set `protocol="h2c"` only when you know the server
+accepts HTTP/2. The client starts speaking it immediately, without a TLS
+handshake.
+
+Let's run both ends in one program. How can we tell that the first event
+arrived before the server finished writing? We give the two tasks a queue.
+The server waits for the client to signal that it has read the first event
+before it sends the second.
+
+<<< ../../examples/io/http2_events.au{aura}
 
 HTTP is the protocol most programs need. The last section of this chapter
 is a short visit to the other four that the `net` module provides.

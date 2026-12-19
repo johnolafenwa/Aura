@@ -4635,6 +4635,10 @@ test("compiler bridge includes builtin io/fs/net module and resource members", a
     assert.ok(exchangeNames.has("body_bytes"));
     assert.ok(exchangeNames.has("respond_text"));
     assert.ok(exchangeNames.has("respond_bytes"));
+    assert.ok(exchangeNames.has("header_items"));
+    assert.ok(exchangeNames.has("start_response"));
+    assert.ok(exchangeNames.has("write_chunk"));
+    assert.ok(exchangeNames.has("finish_response"));
 
     const responseNames = await completionsForLine("    response.");
     assert.ok(responseNames.has("status"));

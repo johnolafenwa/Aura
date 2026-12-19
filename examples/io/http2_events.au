@@ -1,0 +1,67 @@
+import http
+import io
+import net
+
+
+def serve(addresses: Queue[str], seen: Queue[bool]) -> Result[None, io.Error]:
+    with listener = try net.http_listen("127.0.0.1:0"):
+        _ = addresses.put(try listener.local_addr())
+        with request = try listener.accept(timeout=5s):
+            headers: list[(str, str)] = [("content-type", "text/event-stream")]
+            try request.start_response(200, headers)
+            try request.write_chunk("data: first\n\n".to_bytes())
+
+            # Wait for the reader so the two events cannot arrive together.
+            match seen.get(timeout=5s):
+                case QueueReceive.Item(_):
+                    try request.write_chunk("data: second\n\n".to_bytes())
+                    try request.finish_response()
+                case _:
+                    return Result.Err(io.Error.Other(message="First event went unread"))
+    return Result.Ok(None)
+
+
+def receive_address(addresses: Queue[str]) -> Result[str, io.Error]:
+    match own addresses.get(timeout=5s):
+        case QueueReceive.Item(address):
+            return Result.Ok(address)
+        case _:
+            return Result.Err(io.Error.Other(message="HTTP address unavailable"))
+
+
+def run() -> Result[None, io.Error]:
+    with TaskGroup() as group:
+        addresses = Queue[str](capacity=1)
+        seen = Queue[bool](capacity=1)
+        server = group.start(serve, addresses, seen)
+        address = try receive_address(addresses)
+        client = http.Client(protocol="h2c", trust_env=false, timeout=5s, read_timeout=5s)
+        with response = try client.get("http://" + address + "/events"):
+            first = try response.read_event()
+            if first is None:
+                return Result.Err(io.Error.Other(message="Missing first event"))
+            print(first.data)
+            _ = seen.put(true)
+            second = try response.read_event()
+            if second is None:
+                return Result.Err(io.Error.Other(message="Missing second event"))
+            print(second.data)
+            end = try response.read_event()
+            if end is not None:
+                return Result.Err(io.Error.Other(message="Unexpected third event"))
+        match own server.result():
+            case TaskResult.Ready(result):
+                return result
+            case _:
+                return Result.Err(io.Error.Other(message="HTTP server did not finish"))
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    ensures 0 <= result and result <= 1
+    match run():
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1

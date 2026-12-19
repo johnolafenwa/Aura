@@ -40,3 +40,23 @@ stream where possible. Test with loopback peers including stalled readers.
 Prior knowledge avoids the deprecated HTTP/1.1 Upgrade handshake.
 Server push, HTTP/3, proxy protocol upgrades and a new certificate
 configuration API are separate features.
+
+## Native Size
+
+Build the same two examples with the direct backend and standalone
+release runtime on Linux x86-64. Compare with f931c6fd. These measurements
+use Rust 1.95.0 and LLVM 22.1.2. Sizes depend on the linker and platform.
+
+| Example | Base bytes | With HTTP/2, original strip flags | Final bytes |
+| --- | ---: | ---: | ---: |
+| `examples/basics/hello_world.au` | 1,228,312 | 1,236,688 | 1,153,080 |
+| `examples/io/http_streamed_upload.au` | 5,657,072 | 6,875,080 | 6,561,448 |
+
+With the same strip flags, the HTTP example adds 1,218,008 bytes.
+The symbol check finds no HTTP/2 or Tokio code outside HTTP programs,
+excluding merged drop glue. Link-time optimization retains some shared
+constants and file names even after section removal. To keep the small
+program within its original size, Linux drops the static symbol table
+when the same conditions that allow macOS symbol pruning hold. Keep
+the existing policy for foreign calls, inline assembly, explicit symbol
+retention, debug builds and cross-target builds.

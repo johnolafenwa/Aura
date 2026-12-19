@@ -564,6 +564,10 @@ const ADDRESS_BYTES_TIMEOUT_PARAMS: [BuiltinParam; 3] = [
     builtin_param!(required, "bytes", ReceiverKind::Borrow),
     builtin_param!(optional, "timeout", ReceiverKind::Borrow),
 ];
+const STATUS_HEADERS_PARAMS: [BuiltinParam; 2] = [
+    builtin_param!(required, "status", ReceiverKind::Borrow),
+    builtin_param!(required, "headers", ReceiverKind::Borrow),
+];
 const STATUS_TEXT_HEADERS_PARAMS: [BuiltinParam; 3] = [
     builtin_param!(required, "status", ReceiverKind::Borrow),
     builtin_param!(required, "text", ReceiverKind::Value),
@@ -1438,6 +1442,10 @@ pub enum BuiltinMember {
     HttpExchangeBodyBytes,
     HttpExchangeRespondText,
     HttpExchangeRespondBytes,
+    HttpExchangeHeaderItems,
+    HttpExchangeStartResponse,
+    HttpExchangeWriteChunk,
+    HttpExchangeFinishResponse,
     WebSocketListenerAccept,
     WebSocketListenerLocalAddr,
     WebSocketSendText,
@@ -1838,6 +1846,10 @@ impl BuiltinMember {
             ("net.HttpExchange", "body_bytes") => Some(Self::HttpExchangeBodyBytes),
             ("net.HttpExchange", "respond_text") => Some(Self::HttpExchangeRespondText),
             ("net.HttpExchange", "respond_bytes") => Some(Self::HttpExchangeRespondBytes),
+            ("net.HttpExchange", "header_items") => Some(Self::HttpExchangeHeaderItems),
+            ("net.HttpExchange", "start_response") => Some(Self::HttpExchangeStartResponse),
+            ("net.HttpExchange", "write_chunk") => Some(Self::HttpExchangeWriteChunk),
+            ("net.HttpExchange", "finish_response") => Some(Self::HttpExchangeFinishResponse),
             ("net.WebSocketListener", "accept") => Some(Self::WebSocketListenerAccept),
             ("net.WebSocketListener", "local_addr") => Some(Self::WebSocketListenerLocalAddr),
             ("net.WebSocket", "send_text") => Some(Self::WebSocketSendText),
@@ -2100,6 +2112,10 @@ impl BuiltinMember {
             Self::HttpExchangeBodyBytes => "body_bytes",
             Self::HttpExchangeRespondText => "respond_text",
             Self::HttpExchangeRespondBytes => "respond_bytes",
+            Self::HttpExchangeHeaderItems => "header_items",
+            Self::HttpExchangeStartResponse => "start_response",
+            Self::HttpExchangeWriteChunk => "write_chunk",
+            Self::HttpExchangeFinishResponse => "finish_response",
             Self::WebSocketListenerAccept => "accept",
             Self::WebSocketListenerLocalAddr => "local_addr",
             Self::WebSocketSendText => "send_text",
@@ -2389,6 +2405,10 @@ impl BuiltinMember {
             Self::HttpExchangeBodyText => "body_text() -> Result[str, io.Error]",
             Self::HttpExchangeBodyBytes => "body_bytes() -> list[uint8]",
             Self::HttpExchangeRespondText => "respond_text(status: int32, text: own str, headers: own dict[str, str]) -> Result[None, io.Error]",
+            Self::HttpExchangeHeaderItems => "header_items() -> list[(str, str)]",
+            Self::HttpExchangeStartResponse => "start_response(status: int32, headers: list[(str, str)]) -> Result[None, io.Error]",
+            Self::HttpExchangeWriteChunk => "write_chunk(bytes: list[uint8]) -> Result[None, io.Error]",
+            Self::HttpExchangeFinishResponse => "finish_response() -> Result[None, io.Error]",
             Self::HttpExchangeRespondBytes => "respond_bytes(status: int32, bytes: own list[uint8], headers: own dict[str, str]) -> Result[None, io.Error]",
             Self::WebSocketListenerAccept => "accept(timeout: Duration = ...) -> Result[net.WebSocket, io.Error]",
             Self::WebSocketListenerLocalAddr => "local_addr() -> Result[str, io.Error]",
@@ -2885,6 +2905,10 @@ impl BuiltinMember {
             Self::HttpExchangeBodyText => "Returns the HTTP request body decoded as UTF-8.",
             Self::HttpExchangeBodyBytes => "Returns the HTTP request body as raw bytes.",
             Self::HttpExchangeRespondText => "Sends a text HTTP response for the current request.",
+            Self::HttpExchangeHeaderItems => "Returns the request header pairs, including repeated values.",
+            Self::HttpExchangeStartResponse => "Starts a streamed HTTP response.",
+            Self::HttpExchangeWriteChunk => "Writes response bytes with transport flow control.",
+            Self::HttpExchangeFinishResponse => "Ends the streamed HTTP response.",
             Self::HttpExchangeRespondBytes => "Sends a binary HTTP response for the current request.",
             Self::WebSocketListenerAccept => "Accepts the next incoming WebSocket connection.",
             Self::WebSocketListenerLocalAddr => "Returns the bound local address for the WebSocket listener.",
@@ -3054,6 +3078,8 @@ impl BuiltinMember {
             | Self::HttpExchangeHeaders
             | Self::HttpExchangeBodyText
             | Self::HttpExchangeBodyBytes
+            | Self::HttpExchangeHeaderItems
+            | Self::HttpExchangeFinishResponse
             | Self::WebSocketListenerLocalAddr
             | Self::WebSocketClose
             | Self::UnixListenerClose
@@ -3328,6 +3354,12 @@ impl BuiltinMember {
                 &STATUS_TEXT_HEADERS_PARAMS,
                 CallConvention::PositionalOrNamed,
             ),
+            Self::HttpExchangeStartResponse => {
+                BuiltinCallShape::fixed(&STATUS_HEADERS_PARAMS, CallConvention::PositionalOrNamed)
+            }
+            Self::HttpExchangeWriteChunk => {
+                BuiltinCallShape::fixed(&FILE_WRITE_BYTES_PARAMS, CallConvention::PositionalOrNamed)
+            }
             Self::HttpExchangeRespondBytes => BuiltinCallShape::fixed(
                 &STATUS_BYTES_HEADERS_PARAMS,
                 CallConvention::PositionalOrNamed,
@@ -3459,6 +3491,9 @@ impl BuiltinMember {
                 | Self::HttpListenerClose
                 | Self::HttpExchangeRespondText
                 | Self::HttpExchangeRespondBytes
+                | Self::HttpExchangeStartResponse
+                | Self::HttpExchangeWriteChunk
+                | Self::HttpExchangeFinishResponse
                 | Self::WebSocketSendText
                 | Self::WebSocketSendBytes
                 | Self::WebSocketClose

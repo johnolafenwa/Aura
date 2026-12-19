@@ -52,6 +52,11 @@
     "tungstenite": [
       "tungstenite::"
     ],
+    "http2": [
+      "h2::",
+      "tokio::",
+      "tokio_rustls::"
+    ],
     "http": [
       "http::"
     ],
@@ -92,6 +97,7 @@
     "hello_world": {
       "source": "examples/basics/hello_world.au",
       "absent": [
+        "http2",
         "class_drop",
         "recovery",
         "aws_lc",
@@ -119,6 +125,7 @@
     "reference_agent": {
       "source": "examples/agents/tool_runner/src/main.au",
       "absent": [
+        "http2",
         "class_drop",
         "aws_lc",
         "llvm",
@@ -145,6 +152,7 @@
     "json": {
       "source": "examples/json/dynamic_values.au",
       "absent": [
+        "http2",
         "class_drop",
         "aws_lc",
         "llvm",
@@ -164,6 +172,7 @@
     "tls": {
       "source": "examples/io/unix_tls_roundtrip.au",
       "absent": [
+        "http2",
         "class_drop",
         "aws_lc",
         "llvm",
@@ -186,6 +195,7 @@
     "websocket": {
       "source": "examples/io/websocket_roundtrip.au",
       "absent": [
+        "http2",
         "class_drop",
         "aws_lc",
         "llvm",

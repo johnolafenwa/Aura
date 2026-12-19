@@ -26302,3 +26302,57 @@ fn generator_search_skips_unboxed_scalar_lists() {
     assert_eq!(external_bytes_address(&bytes), None);
     assert_eq!(external_bytes_address(&Value::Unit), None);
 }
+
+#[test]
+fn http_listener_streaming_methods_bind_pairs_and_bytes() {
+    let listener = HttpListenerValue::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = std::net::TcpStream::connect(addr).unwrap();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nX-Tag: a\r\nX-Tag: b\r\n\r\n")
+        .unwrap();
+    let exchange = listener
+        .accept(Some(StdDuration::from_secs(5)), None)
+        .unwrap();
+    let mut runtime = test_runtime();
+    let mut env = Env::default();
+    let items = runtime
+        .evaluate_http_exchange_method(exchange.clone(), "header_items", &[], &mut env)
+        .unwrap();
+    let Value::Vec(pairs) = &items else {
+        panic!("expected a header list")
+    };
+    assert_eq!(pairs.elements.len(), 2);
+    env.define_typed(
+        "pairs",
+        Type::Named(
+            "list".into(),
+            vec![Type::Tuple(vec![Type::named("str"), Type::named("str")])],
+        ),
+        items,
+    );
+    env.define_typed(
+        "chunk",
+        Type::Named("list".into(), vec![Type::named("uint8")]),
+        bytes_vec_value(vec![65]),
+    );
+    let mut call = |name: &str, args: &[MirArg]| {
+        runtime
+            .evaluate_http_exchange_method(exchange.clone(), name, args, &mut env)
+            .unwrap()
+    };
+    let start = [
+        mir_arg(Some("status"), Operand::Int(200)),
+        mir_arg(Some("headers"), Operand::Place("pairs".into())),
+    ];
+    let write = [mir_arg(Some("bytes"), Operand::Place("chunk".into()))];
+    assert_result_err(call("write_chunk", &write));
+    assert_eq!(
+        result_ok_payload(call("start_response", &start)),
+        Value::Unit
+    );
+    assert_result_err(call("start_response", &start));
+    assert_eq!(result_ok_payload(call("write_chunk", &write)), Value::Unit);
+    assert_eq!(result_ok_payload(call("finish_response", &[])), Value::Unit);
+    assert_result_err(call("finish_response", &[]));
+}
