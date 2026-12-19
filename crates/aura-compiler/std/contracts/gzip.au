@@ -1,0 +1,15 @@
+import gzip
+
+
+@trusted("the encoder rejects a level outside 0 to 9 and always writes the 10-byte header and 8-byte trailer")
+def compress(data: list[uint8], level: int64 = 6) -> list[uint8]:
+    requires 0 <= level and level <= 9
+    ensures len(result) >= 18
+
+
+@trusted("the decoder rejects a limit outside 0 to 2 GiB and stops with OutputTooLarge past the limit")
+def decompress(data: list[uint8], max_bytes: int64 = 268435456) -> Result[list[uint8], gzip.Error]:
+    requires 0 <= max_bytes and max_bytes <= 2147483647
+    ensures match result:
+        case Result.Ok(output): len(output) <= max_bytes
+        case Result.Err(_): true
