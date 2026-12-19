@@ -159,6 +159,7 @@ public class Response:
                 true
         return http.__aura_read_lines(self.stream, max_lines)
 
+    @trusted("the runtime names an event without an `event` field `message`; `__aura_read_event` has no host contract, so compiled code can take its tuple apart in place")
     public def read_event(mut self) -> Result[Event | None, io.Error]:
         """The next server-sent event of a `text/event-stream` body, or
         `None` at the end."""

@@ -518,3 +518,22 @@ def main():
         "{error:?}"
     );
 }
+
+#[test]
+fn an_impl_method_takes_no_decorator_but_a_proof_marker() {
+    let source = r#"
+class Money:
+    cents: int64
+
+impl Add[Money, Money] for Money:
+    @trusted("cents stay small")
+    @inline
+    def add(self, rhs: Money) -> Money:
+        return Money(cents=self.cents + rhs.cents)
+"#;
+    let error = crate::parse_source(source).expect_err("only proof markers");
+    assert!(
+        format!("{error:?}").contains("takes only `@trusted`, `@verified` and `@allow`"),
+        "{error:?}"
+    );
+}

@@ -25,15 +25,6 @@ def __aura_read_lines(stream: http.Stream, max_lines: int64) -> Result[list[str]
             true
 
 
-@trusted("an event without an `event` field is named `message`, and a missing retry is -1")
-def __aura_read_event(stream: http.Stream) -> Result[(bool, str, str, str, int64), io.Error]:
-    ensures match result:
-        case Result.Ok((found, event, _, _, retry_ms)):
-            (not found or event != "") and retry_ms >= -1
-        case Result.Err(_):
-            true
-
-
 @trusted("the runtime refuses a limit outside 0 to 256 MiB and fails when the body is larger than the limit")
 def __aura_read_all(stream: http.Stream, max_bytes: int64) -> Result[list[uint8], io.Error]:
     ensures match result:
