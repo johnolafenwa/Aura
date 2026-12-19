@@ -81,6 +81,7 @@ mod module_state_tests;
 pub use module_state::StateImage;
 pub(crate) use program::check_with_profile;
 mod program;
+mod std_derive;
 mod tensor_derive;
 #[cfg(test)]
 pub(crate) use program::FAST_FALLBACKS;

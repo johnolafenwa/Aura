@@ -178,6 +178,18 @@ impl Lowerer<'_> {
         let mut seen = BTreeSet::new();
         loop {
             let method = owner.methods.get(name)?;
+            if let Some((helper, type_args)) =
+                crate::sema::delegation::forwarded_associated(owner, method)
+            {
+                let substitutions = self.trait_impl_substitutions(owner, &actual)?;
+                return super::type_param_calls::forward_placeholder(
+                    &owner.module_name,
+                    helper,
+                    type_args,
+                    &owner.type_params,
+                    &substitutions,
+                );
+            }
             if !crate::sema::delegation::deferred_associated(owner, method) {
                 return Some(format!(
                     "{}{} for {}.{}",
@@ -237,7 +249,7 @@ pub(super) fn associated_alias_for_bound(
             .flat_map(|namespace| &namespace.trait_impls),
     );
     if !candidates.any(|owner| {
-        owner.decl.delegation.is_some()
+        !owner.type_params.is_empty()
             && owner
                 .methods
                 .get(name)

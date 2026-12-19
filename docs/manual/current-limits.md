@@ -326,7 +326,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - YAML bounds alias expansion and rejects recursive aliases and custom tags.
 - XML reads UTF-8 XML 1.0 and rejects document type declarations and external
   entities. Tree paths follow direct children by qualified name.
-- JSON has no arbitrary-precision number, streaming codec, or schema validation. A derived `json.Codec` for a generic class or enum is not implemented.
+- JSON has no arbitrary-precision number, streaming codec, or schema validation. A list or dictionary type argument has no `json.Codec`, so a derived generic codec such as `Page[list[int64]]` needs a wrapper class for the list.
 
 ### Randomness
 

@@ -366,7 +366,9 @@ before lowercase ones in byte order.
 
 A list or key type with a built-in order sorts in the runtime. Any other type
 orders through its `Ord` implementation's `lt`, so a nominal type or a type
-parameter bounded by `Ord[T]` sorts too. Both kinds are stable merge sorts
+parameter bounded by `Ord[T]` sorts too. `impl Ord for Version` with no body
+derives an order that compares the fields in declaration order: see
+[Derived Implementations](/manual/generics-and-traits#derived-implementations). Both kinds are stable merge sorts
 that take O(n log n) comparisons. A sort through `lt` computes the new order
 before it moves any element, so an `lt` that traps leaves the list unchanged.
 

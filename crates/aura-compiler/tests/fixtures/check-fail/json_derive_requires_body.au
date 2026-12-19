@@ -1,5 +1,9 @@
+trait Named:
+    def name(self) -> str
+
+
 class Point:
     x: int64
 
 
-impl Display for Point
+impl Named for Point

@@ -485,6 +485,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "run-time format specification value",
     },
     DiagnosticCodeInfo {
+        code: "AU2250",
+        band: "names/types",
+        title: "`Eq` implementation replaces `eq`",
+    },
+    DiagnosticCodeInfo {
         code: "AU2999",
         band: "names/types",
         title: "general compile-time rejection",
