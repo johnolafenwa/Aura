@@ -6,4 +6,4 @@ enum Reply[T]:
     Missing
 
 
-impl[T] json.Codec for Reply[T]
+impl json.Codec for Reply[int64]

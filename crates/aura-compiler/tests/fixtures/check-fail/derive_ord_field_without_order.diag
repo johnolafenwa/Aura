@@ -1,0 +1,6 @@
+error[AU2046]: cannot derive `Ord` for `Labelled`: a field or payload has the type `Tag`, which does not implement `Ord`
+ --> crates/aura-compiler/tests/fixtures/check-fail/derive_ord_field_without_order.au:9:1
+  |
+9 | impl Ord for Labelled
+  | ^
+  = help: implement `Ord` for `Tag`, for example with `impl Ord for Tag`

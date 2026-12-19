@@ -1,0 +1,127 @@
+import math
+
+
+class Point:
+    y: int64
+    x: int64
+    name: str
+
+
+impl Eq for Point
+
+
+impl Hash for Point
+
+
+impl Ord for Point
+
+
+impl Display for Point
+
+
+enum Shape:
+    Circle(radius: int64)
+    Pair(int64, str)
+    Empty
+
+
+impl Eq for Shape
+
+
+impl Hash for Shape
+
+
+impl Ord for Shape
+
+
+impl Display for Shape
+
+
+class Reading:
+    value: float64
+    ok: bool
+    note: str | None
+
+
+impl Ord for Reading
+
+
+impl Display for Reading
+
+
+class Box[T]:
+    item: T
+    tags: list[T]
+    best: T | None
+    pair: (int64, str)
+
+
+impl[T] Eq for Box[T]
+
+
+impl[T] Hash for Box[T]
+
+
+impl[T] Ord for Box[T]
+
+
+impl[T] Display for Box[T]
+
+
+def same[T: Eq](a: T, b: T) -> bool:
+    return a.eq(b)
+
+
+def show[T: Display](value: T) -> str:
+    return value.display()
+
+
+def hashes_match[T: Hash](a: T, b: T) -> bool:
+    return a.hash() == b.hash()
+
+
+def main():
+    p = Point(y=2, x=1, name="a b")
+    q = Point(y=2, x=1, name="a c")
+    print(p)
+    print(p < q)
+    print(q < p)
+    print(p <= Point(y=2, x=1, name="a b"))
+    print(p.eq(q))
+    print(hashes_match(p, Point(y=2, x=1, name="a b")))
+    print(p.hash() == q.hash())
+    mut shapes = [
+        Shape.Empty,
+        Shape.Pair(1, "x"),
+        Shape.Circle(radius=2),
+        Shape.Circle(radius=1),
+    ]
+    shapes.sort()
+    print(shapes)
+    print(show(Shape.Pair(3, "y")))
+    print(Shape.Empty > Shape.Circle(radius=9))
+    print(same(3, 3))
+    print(same("a", "b"))
+    print(hashes_match(Shape.Empty, Shape.Empty))
+    nan = math.nan
+    mut readings = [
+        Reading(value=nan, ok=true, note=None),
+        Reading(value=2.0, ok=true, note="b"),
+        Reading(value=2.0, ok=false, note="z"),
+        Reading(value=2.0, ok=true, note=None),
+        Reading(value=-1.0, ok=true, note=None),
+    ]
+    readings.sort()
+    print(readings)
+    b1: Box[int64] = Box(item=1, tags=[1, 2], best=None, pair=(1, "a"))
+    b2: Box[int64] = Box(item=1, tags=[1, 2], best=5, pair=(1, "a"))
+    b3: Box[int64] = Box(item=1, tags=[1, 2, 0], best=5, pair=(1, "a"))
+    print(b1 < b2)
+    print(b2 < b3)
+    print(b1.hash() == b2.hash())
+    print(b1)
+    mut boxes = [b3, b2, b1]
+    boxes.sort()
+    print(boxes)
+    words: Box[str] = Box(item="w", tags=[], best="v", pair=(0, ""))
+    print(show(words))
