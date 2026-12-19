@@ -146,6 +146,24 @@ pub(super) fn start_tls<S: Read + Write + Send + 'static>(
     deadline: Option<Instant>,
     cancellation: Option<&CancellationContext>,
 ) -> io::Result<rustls::StreamOwned<ClientConnection, S>> {
+    let (config, name) = client_parameters(hostname, ca_path, deadline, cancellation)?;
+    run_protocol_step_before(
+        move || {
+            let session =
+                ClientConnection::new(Arc::new(config), name).map_err(io::Error::other)?;
+            Ok(rustls::StreamOwned::new(session, socket))
+        },
+        deadline,
+        cancellation,
+    )
+}
+
+pub(super) fn client_parameters(
+    hostname: &str,
+    ca_path: &str,
+    deadline: Option<Instant>,
+    cancellation: Option<&CancellationContext>,
+) -> io::Result<(ClientConfig, ServerName<'static>)> {
     let ca_pem = if ca_path.is_empty() {
         None
     } else {
@@ -166,9 +184,7 @@ pub(super) fn start_tls<S: Read + Write + Send + 'static>(
             let name = ServerName::try_from(hostname).map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid TLS server name")
             })?;
-            let session =
-                ClientConnection::new(Arc::new(config), name).map_err(io::Error::other)?;
-            Ok(rustls::StreamOwned::new(session, socket))
+            Ok((config, name))
         },
         deadline,
         cancellation,

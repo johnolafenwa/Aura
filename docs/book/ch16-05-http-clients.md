@@ -146,12 +146,15 @@ response on every path out, including the early `return`. `text()` refuses
 a body over 64 MiB, and `text_up_to(max_bytes)` sets a smaller bound. For
 bytes there are `bytes()` and `bytes_up_to`.
 
-There is a small economy hiding here. A response owns its connection until
-its body has been read to the end. Then the connection goes back to a pool
-that the whole process shares, and the next request to the same host reuses
-it without a new TCP handshake. A response that is closed before its body
-is finished cannot be reused, so its connection is closed. Reading bodies
-to the end is polite to the server and faster for you.
+With HTTP/1.1, a response owns its connection until you read the body
+to the end. The connection then goes back to a pool that the whole process
+shares. A later request to the same host can reuse it without a new TCP
+handshake. If you close a response early, the client closes its connection.
+
+With HTTP/2, the client can send several requests over the same connection
+at once. Each response has its own stream, so closing one early leaves the
+others open. When we connect directly over HTTPS, the client offers both
+protocols during the TLS handshake.
 
 ## Sending data
 
@@ -213,9 +216,9 @@ response ends.
 
 The usual format for this is *server-sent events*. The body is plain text
 in which each event is a few `name: value` lines followed by a blank line.
-Our `net.http_listen` server can only send a complete body, so to produce a
-slow stream we drop down a level and write the HTTP response by hand over
-TCP. Put this in *src/ticker.au*:
+Let's send one event every 300 milliseconds. We can start a response
+as soon as we know its status and headers, then write each event when
+it's ready.
 
 *Filename: src/ticker.au*
 
@@ -223,27 +226,19 @@ TCP. Put this in *src/ticker.au*:
 import io
 import net
 
-def stream_events(connection: own net.TcpStream) -> Result[None, io.Error]:
-    with stream = connection:
-        while true:
-            match try stream.read_line(timeout=5s):
-                case str as line:
-                    if line == "":
-                        break
-                case None:
-                    return Result.Ok(None)
-        try stream.write_all("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n", timeout=5s)
-        for step in range(1, 4):
-            sleep(300ms)
-            try stream.write_all(f"event: progress\ndata: step {step} of 3\n\n", timeout=5s)
-        try stream.write_all("data: finished\n\n", timeout=5s)
-    return Result.Ok(None)
-
 def serve(address: str) -> Result[None, io.Error]:
-    with listener = try net.listen(address):
+    with listener = try net.http_listen(address):
         print(f"ticking on {try listener.local_addr()}")
         while true:
-            try stream_events(try listener.accept())
+            with request = try listener.accept():
+                headers: list[(str, str)] = [("content-type", "text/event-stream")]
+                try request.start_response(200, headers)
+                for step in range(1, 4):
+                    sleep(300ms)
+                    event = f"event: progress\ndata: step {step} of 3\n\n"
+                    try request.write_chunk(event.to_bytes())
+                try request.write_chunk("data: finished\n\n".to_bytes())
+                try request.finish_response()
     return Result.Ok(None)
 
 def main() -> int32:
@@ -255,14 +250,12 @@ def main() -> int32:
             return 1
 ```
 
-<span class="caption">Listing 16-18: A hand-written HTTP response that sends one event every 300 milliseconds</span>
+<span class="caption">Listing 16-18: Sending a progress event every 300 milliseconds</span>
 
-`stream_events` reads the request line and headers up to the blank line
-that ends them and ignores what they say. It writes a status line and two
-headers, and then three `progress` events with a pause before each, and a
-final event with no name. It is the least HTTP that a client will accept,
-which is fine for a test fixture and nothing more. Start it in a third
-terminal with `aura run src/ticker.au`.
+`write_chunk` takes bytes, so we call `to_bytes()` on each event to
+encode it as UTF-8. A blank line tells the reader where an event ends.
+After the last event, `finish_response` tells the client that the body is
+complete. Start the server in a third terminal with `aura run src/ticker.au`.
 
 The client reads events with `read_event`:
 
@@ -426,11 +419,24 @@ prints the cookie that the server sees on the next request.
 
 <<< ../../examples/io/http_streamed_upload.au{aura}
 
-The jar in the example lives on the client. Give another client a copy
+The client keeps the jar in memory. Give another client a copy
 of the same jar to share its cookies. Use `get_all("set-cookie")` to see
 each field the server sends. To connect through a proxy, set `proxy` or
 use the environment settings listed in the [HTTP Module](/manual/http).
-The client speaks HTTP/1.1 and keeps cookies in memory.
+
+## Streaming over HTTP/2
+
+If you control both ends of a local connection, you can use HTTP/2 over
+cleartext, called `h2c`. Set `protocol="h2c"` only when you know the server
+accepts HTTP/2. The client starts speaking it immediately, without a TLS
+handshake.
+
+Let's run both ends in one program. How can we tell that the first event
+arrived before the server finished writing? We give the two tasks a queue.
+The server waits for the client to signal that it has read the first event
+before it sends the second.
+
+<<< ../../examples/io/http2_events.au{aura}
 
 HTTP is the protocol most programs need. The last section of this chapter
 is a short visit to the other four that the `net` module provides.

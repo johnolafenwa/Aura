@@ -67,3 +67,20 @@ def main() -> int32:
     );
     server.join().unwrap();
 }
+
+#[test]
+fn an_unknown_protocol_is_invalid_before_the_client_connects() {
+    let source = r#"import http
+import io
+
+def main():
+    client = http.Client(protocol="unknown", trust_env=false)
+    match own client.get("http://127.0.0.1:0/"):
+        case Result.Err(io.Error.InvalidInput):
+            print("invalid protocol")
+        case _:
+            print("unexpected result")
+"#;
+    let output = crate::run_source(source).expect("check the client setting");
+    assert_eq!(output.stdout, "invalid protocol\n");
+}
