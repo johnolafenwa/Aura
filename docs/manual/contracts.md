@@ -758,7 +758,10 @@ def main():
 The invariants are checked:
 
 - after every construction, by a field call such as `Account(balance=10)`
-  or by `__init__`, in whichever module builds the object, and
+  or by `__init__`, in whichever module builds the object,
+- before publishing the object in a [mutex](/manual/sync#verification)
+  or sending it through a [queue](/manual/concurrency#queue-element-contracts),
+  and on the default passed to `Queue.get_or`, and
 - on entry to and on every return from each `public` method that takes
   `mut self`. On entry they run after the method's `requires`; on return,
   after its `ensures`.

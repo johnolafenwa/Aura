@@ -3402,6 +3402,12 @@ impl<'a> Exec<'a> {
                         },
                     ),
                     Some(Loan::Inside(place)) => self.havoc_inside(state, &place),
+                    // A write to a field of a lock view names the projected
+                    // place. Update the guarded value, so its release check
+                    // sees the write instead of the value first acquired.
+                    None if state.loans.contains_key(root_of(loan)) => {
+                        self.write_place(state, loan, value)
+                    }
                     None => self.havoc_root(state, root_of(loan)),
                 }
             }
