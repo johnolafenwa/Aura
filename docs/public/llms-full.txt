@@ -5786,7 +5786,10 @@ describes adapters, task selection and the report.
   on Windows, and the installed Aura runtime layout described above.
 - `ast`, `ast-json`, and `mir` are inspection formats, not stable
   serialization APIs.
-- The formatter has one fixed style and no configuration.
+- The formatter has one canonical layout. An optional `[fmt]` table in
+  `Aura.toml` sets the line width, indent, quotes, trailing commas, and import
+  sorting (see [Package Settings](#package-settings)). A statement without
+  brackets cannot break, so it can exceed the line width.
 - `aura test` discovers tests by the `test_` name prefix, not by annotation.
 - A timed-out test worker cannot be forcibly stopped inside the CLI process.
 
@@ -5803,8 +5806,7 @@ repository-gate tests cover them. `analyze`, `complete`, and diagnostic schema
 version `1` are maintained tooling contracts. Internal AST and MIR layouts are
 deliberately unstable.
 
-Aura 0.18 has no package registry, no publishing and installation workflow, no
-configurable formatter, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
+Aura 0.18 has no package registry, no publishing and installation workflow, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
 native backend.
 
 Design record:
@@ -6740,7 +6742,9 @@ before lowercase ones in byte order.
 
 A list or key type with a built-in order sorts in the runtime. Any other type
 orders through its `Ord` implementation's `lt`, so a nominal type or a type
-parameter bounded by `Ord[T]` sorts too. Both kinds are stable merge sorts
+parameter bounded by `Ord[T]` sorts too. `impl Ord for Version` with no body
+derives an order that compares the fields in declaration order: see
+[Derived Implementations](/manual/generics-and-traits#derived-implementations). Both kinds are stable merge sorts
 that take O(n log n) comparisons. A sort through `lt` computes the new order
 before it moves any element, so an `lt` that traps leaves the list unchanged.
 
@@ -10319,7 +10323,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - YAML bounds alias expansion and rejects recursive aliases and custom tags.
 - XML reads UTF-8 XML 1.0 and rejects document type declarations and external
   entities. Tree paths follow direct children by qualified name.
-- JSON has no arbitrary-precision number, streaming codec, or schema validation. A derived `json.Codec` for a generic class or enum is not implemented.
+- JSON has no arbitrary-precision number, streaming codec, or schema validation. A list or dictionary type argument has no `json.Codec`, so a derived generic codec such as `Page[list[int64]]` needs a wrapper class for the list.
 
 ### Randomness
 
@@ -10358,10 +10362,8 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - The direct backend is the maintained native backend for the implemented language surface.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.
-- `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of `sum`, nested comprehensions, escaping closures, generators, most library calls, the elements of tensors, and `int128` bit operations as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
-<!-- Superseded by package formatting settings.
-- `aura fmt` has one fixed style with an 88-column width and no configuration. A statement without brackets cannot break, so it may stay longer than 88 columns.
--->
+- `aura verify` on one file proves only the functions that file defines and reads just the contracts of the modules it imports. With no path, a directory, or several files it proves every module of the package; see [Verifying a Package](/manual/verification#verifying-a-package).
+- The verifier knows nothing, or only part, about some values: comprehensions with more than one `for`, `sorted` with `key=`, values changed through a `dict` borrow, escaping closures that keep state, `sync` and `Queue` reads, the numbers in tensors, library calls without a [library contract](/manual/library-contracts), and `int128` bit operations. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
 - The formatter reflows bracketed expressions. A statement without brackets can exceed the configured line width.
 - `aura test` discovers each parameterless `def test_*()` function as a separate result. A file with no such function still runs as one file-level test.
 - Optional `setup()` and `teardown()` run for each selected case. Teardown runs even after a setup or body failure.
@@ -10514,7 +10516,7 @@ String and format-specification diagnostics are described under
 | `AU2043` | invalid Display implementation | A `Display` implementation for a type the module does not declare, a builtin, tuple, or union, a partial or bounded generic target, an overlap, or a mismatched `display` method. | Implement `def display(self) -> str` once, in the module that declares the type, for every specialization. |
 | `AU2044` | invalid property declaration | An `@property` getter outside a class, with a receiver other than `self`, with parameters, type parameters, a `None` or view result, or a name that collides with a field. | Declare `def name(self) -> Type:` in the class body. |
 | `AU2045` | invalid property use | Assignment or compound assignment to a getter without a setter, or using a property as a `mut` argument or receiver, `match mut` scrutinee, view, or callable. | Read the property without parentheses, or bind it to a local and change the local. |
-| `AU2046` | invalid derived implementation | A bodyless `impl` for a trait other than `json.Codec` and `tensor.Module`, for a type from another module, a generic class or enum, or a class with `__init__`. Also a positional enum payload, a field type with no JSON form, or a union whose members a decoder cannot tell apart. | Write the implementation by hand, or change the field to a supported type. See [Derived Codecs](/manual/json#derived-codecs). |
+| `AU2046` | invalid derived implementation | A bodyless `impl` for a trait other than `Eq`, `Hash`, `Ord`, `Display`, `json.Codec`, and `tensor.Module`, for a type from another module, a specialized generic target, or a class with `__init__`. Also a positional enum payload, a field type with no JSON form, a union whose members a decoder cannot tell apart, or a field type with no hash or order. | Write the implementation by hand, or change the field to a supported type. See [Derived Implementations](/manual/generics-and-traits#derived-implementations) and [Derived Codecs](/manual/json#derived-codecs). |
 | `AU2047` | invalid decorator | A decorator on a generic function, on `main`, on a function with a parameter default or a view result, on an initializer or a method of a generic class, or a decorator group without a function or class method definition. | Remove the decorator, or change the function so a closure can stand in for it. See [Decorators](/manual/functions#decorators). |
 | `AU2048` | invalid contract clause | A clause after the body's first statement or in the wrong body (`requires` and `ensures` belong to functions, `invariant` to loops and class bodies, `decreases` to `while` loops), `decreases` on a `for` loop or twice on one loop, a condition that calls a user function or a method of a user type, a method named `__invariant__`, an `old` outside `ensures` or around something other than a parameter path, a `spec def` whose body is not one pure `return` or that is used outside a contract, `ensures` on `__init__` or on a function with a view result, an `ensures` that reads an `own` parameter, a parameter named `result` beside `ensures`, or a clause on a trait implementation method. | Put clauses first, keep conditions to reads and pure builtins, and see [Contracts](/manual/contracts). |
 | `AU2050` | invalid trait object type | A bare trait name used as a type, `dyn` before a name that is not a trait, a trait with associated types after `dyn`, a wrong number of trait arguments, or an `impl` whose target is a trait object type. | Write `dyn Trait` for a value of any implementing type, or bound a type parameter, as `T: Trait`. See [Trait Objects](/manual/generics-and-traits#trait-objects). |
@@ -10551,6 +10553,7 @@ String and format-specification diagnostics are described under
 | `AU2151` | invalid verify section | The `[verify]` section of `Aura.toml` does not parse, has a key other than `level`, or names a level other than `contracts`, `strict` or `off`. | Write `level = "contracts"`, `"strict"` or `"off"`. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `AU2156` | invalid `@allow` line | `@allow` with no lint names, with an argument that is not a string literal, or naming a lint that does not exist. | Write `@allow("missing-contract")`, `"ensures-ignores-result"`, `"vacuous-ensures"` or `"unused-requires"`. |
 | `AU2157` | misplaced `example` clause | An `example` in a loop body or a trait method. | Write the example at the top of a module-level function or method body. |
+| `AU2250` | `Eq` implementation replaces `eq` | An `impl Eq` that defines `eq`. `eq` is the structural `==`. | Write `impl Eq for Type` with no body, or give the comparison another method name. |
 | `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
 | `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
 | `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
@@ -10728,13 +10731,19 @@ computed value, not a method, and cannot be called``.
 for a field or payload, its name and type, such as ``cannot derive `json.Codec` for
 `Bag`: field `items` has the type `set[str]`, which a derived `json.Codec`
 cannot encode``. A derived `tensor.Module` reports a field that holds
-weights in a type its `collect` cannot walk.
+weights in a type its `collect` cannot walk. A derived `Hash` or `Ord`
+reports a field type with no hash or order, such as ``cannot derive `Hash`
+for `Reading`: field `value` has the type `float64`, which has no hash``.
 
 **`AU2047` invalid decorator.** The message names the decorated function and
 the rule it breaks, such as ``decorated function `identity` cannot be
 generic``. The primary span is the first `@` line, or the parameter that has a
 default. A decorator whose type does not fit reports `AU2002` instead, and its
 message names the type the decorator must take and return.
+
+**`AU2250` `Eq` implementation replaces `eq`.** `eq` is the structural `==`
+of the type, so an `Eq` implementation keeps the default. The primary span is
+the `def eq` line. Write `impl Eq for Point` with no body.
 
 **`AU2999` general compile-time rejection.** This is the maintained catch-all
 for compile-time rejections that do not yet have a narrower public category. It
@@ -17782,7 +17791,7 @@ def build[T: shapes.Make](seed: int64) -> T:
 
 The qualified name and a `from shapes import Make` name the same trait. A module alias works too, as in `impl sh.Make for Gadget` after `import shapes as sh`.
 
-An implementation with neither a body nor a `by` field, such as `impl json.Codec for Point`, asks the compiler to derive the methods. Only `json.Codec` and `tensor.Module` can be derived, and the checker rejects any other bodyless implementation with `AU2046`. See [Derived Codecs](/manual/json#derived-codecs) and [Modules](/manual/tensors#modules).
+An implementation with neither a body nor a `by` field, such as `impl Ord for Point`, asks the compiler to derive the methods. `Eq`, `Hash`, `Ord`, `Display`, `json.Codec`, and `tensor.Module` can be derived, and the checker rejects any other bodyless implementation with `AU2046`. See [Derived Implementations](#derived-implementations), [Derived Codecs](/manual/json#derived-codecs), and [Modules](/manual/tensors#modules).
 
 Aura 0.18 imposes no separate orphan rule. An implementation must still refer to known, visible types and traits. It takes part only where it is present in the loaded module or package context.
 
@@ -18513,7 +18522,7 @@ Builtin rules come first:
 - `/` on equal integer operands is rejected with the integer-division teaching diagnostic. It is not dispatched to `Div.div`. `/` still requests `Div.div` for an applicable non-numeric user type.
 - The divisor-sign rule for `%` describes builtin numeric remainder. `Mod.mod` on a user type has the semantics of that implementation.
 
-`Ord`, `Add`, `From`, and the marker trait `Transfer` are declared in the builtin prelude, which every module sees without an import (ADR-0069). The prelude implements `Ord[t]` and `Add[t, t]` for every integer type, `float32`, `float64`, and `str`, and `From` for the lossless widenings: a narrower integer into a wider one of the same signedness, an unsigned integer into a wider signed one, and any integer of 32 bits or fewer or `float32` into `float64`. A module that declares or imports its own trait with one of these names uses its own declaration, and the prelude's is not visible in that module. The other operator traits are not predeclared; a module declares them with these shapes:
+`Ord`, `Add`, `From`, `Eq`, `Hash`, and the marker trait `Transfer` are declared in the builtin prelude, which every module sees without an import (ADR-0069). The prelude implements `Ord[t]` and `Add[t, t]` for every integer type, `float32`, `float64`, and `str`, and `From` for the lossless widenings: a narrower integer into a wider one of the same signedness, an unsigned integer into a wider signed one, and any integer of 32 bits or fewer or `float32` into `float64`. A module that declares or imports its own trait with one of these names uses its own declaration, and the prelude's is not visible in that module. The other operator traits are not predeclared; a module declares them with these shapes:
 
 ```aura
 trait Add[Rhs, Out]:
@@ -18537,7 +18546,7 @@ trait Ord[Rhs]:
 Some operators never use traits:
 
 - `and` and `or` do not dispatch through traits.
-- Builtin `==` and `!=` do not use an equality trait in Aura 0.18. This includes recursive structural tuple equality, which a trait implementation cannot override.
+- Builtin `==` and `!=` are structural and do not dispatch through a trait. This includes recursive structural tuple equality. The prelude `Eq` trait names that equality and cannot replace it: see [Derived Implementations](#derived-implementations).
 - Builtin operations take precedence wherever their concrete value rule applies.
 
 An operator that selects a trait method also enforces that method's substituted clone-safety obligations.
@@ -18577,6 +18586,9 @@ def main():
 The program prints `$12.50`, `due: $12.50`, `true`, and
 `Invoice(lines=[$12.50, $0.05], total=$12.50)`.
 
+`impl Display for Money` with no body derives `display`, which renders the
+fields in declaration order. See [Derived Implementations](#derived-implementations).
+
 `print(value)`, `str(value)`, and an f-string field without a format
 specification all call `display`. So does the rendering of a value nested
 inside a list, tuple, set, dictionary, class field, enum payload, or union. A
@@ -18606,6 +18618,112 @@ zero padding, a thousands separator, or a numeric type code is `AU2002`.
 
 A `print` call renders its whole line before it writes. If a `display` call
 traps, that `print` writes nothing.
+
+## Derived Implementations
+
+A bodyless implementation of `Eq`, `Hash`, `Ord`, or `Display` asks the
+compiler to write the methods from the type's fields:
+
+<<< ../../examples/traits/derives.au{aura}
+
+The program prints the newest version, the sorted list, and `true` three
+times.
+
+Each derived trait follows the fields of a class in declaration order, and
+the variants of an enum in declaration order before their payloads:
+
+| Trait | Methods | What the derived methods do |
+| --- | --- | --- |
+| `Eq` | `eq(self, other: Self) -> bool` | Returns `self == other`. |
+| `Hash` | `hash(self) -> uint64` | Folds the hash of every field into one value. Equal values give equal hashes. |
+| `Ord` | `lt`, `le`, `gt`, `ge` | Compares field by field, and the first difference decides. `impl Ord for T` means `impl Ord[T] for T`. |
+| `Display` | `display(self) -> str` | Renders `Name(field=value, ...)` with the fields in declaration order, and `Name.Variant(payload, ...)` for an enum. |
+
+### `Eq` And `Hash`
+
+The prelude declares both traits:
+
+```text
+trait Eq:
+    def eq(self, other: Self) -> bool:
+        return self == other
+
+trait Hash:
+    def hash(self) -> uint64
+```
+
+`==` is structural for every type that has equality, so `Eq` adds no new
+comparison. It names that equality as a bound, as in
+`def dedupe[T: Eq + Hash](items: list[T])`. An `Eq` implementation keeps the
+default `eq`. One that defines `eq` is rejected with `AU2250`.
+
+`Hash` gives a value's hash as a `uint64`, for a hash table or a shard
+number written in Aura. The hash of a value is the same on every run and
+every platform of one Aura release. It may change between releases, so do
+not store it. A hand-written `Hash` must give equal values equal hashes.
+
+The prelude implements `Eq` for the integer types, `float32`, `float64`,
+`bool`, and `str`, and `Hash` for the integer types up to 64 bits, `bool`,
+and `str`. Floats have no `Hash`, because NaN is not equal to itself.
+
+### Field Types
+
+A derived `Eq` or `Display` accepts any field type. `Eq` needs the type to
+have equality when it is used, as `==` does. A derived `Hash` or `Ord`
+accepts these field types:
+
+| Field type | `Hash` | `Ord` |
+| --- | --- | --- |
+| Integers, `bool`, `str` | yes | yes, `false` before `true` |
+| `float32`, `float64` | no | yes, NaN after every number, as in [sorting](/manual/collections#stable-sorting) |
+| `Duration` | no | yes |
+| `list[T]`, tuples | yes | yes, element by element, and a shorter list first when one is a prefix of the other |
+| `T \| None` | yes | yes, `None` first |
+| A type that implements the trait | yes | yes |
+| `dict`, `set`, other unions, callables, trait objects | no | no |
+
+A field of a class or enum without the trait reports `AU2046` and names the
+type, so `impl Ord for Labelled` with a field of type `Tag` asks for
+`impl Ord for Tag` first.
+
+### Generic Types
+
+A generic type derives for every specialization at once:
+
+```aura
+class Pair[T]:
+    left: T
+    right: T
+
+impl[T] Ord for Pair[T]
+impl[T] Display for Pair[T]
+
+def main():
+    small: Pair[int64] = Pair(left=1, right=9)
+    large: Pair[int64] = Pair(left=2, right=0)
+    print(small < large)
+    print(small)
+```
+
+The program prints `true` and `Pair(left=1, right=9)`.
+
+The compiler bounds each type parameter by the derived trait, `T: Ord[T]` or
+`T: Hash`, so `Pair[str]` has an order and `Pair[Tag]` has one only when
+`Tag` does. A specialized target such as `impl Ord for Pair[int64]` reports
+`AU2046`.
+
+### Derive Rules
+
+`AU2046` reports a derived implementation the compiler cannot write:
+
+- The target is a class or enum declared in the implementing module.
+- A generic target covers every specialization, as in `impl[T] Ord for Pair[T]`.
+- A derived `Ord` takes no trait arguments other than its own type.
+- A derived `Hash` or `Ord` has fields of the types in the table above.
+
+A module that declares or imports its own trait named `Eq`, `Hash`, `Ord`,
+or `Display` uses that trait, and a bodyless implementation of it is
+rejected with `AU2046`.
 
 ## `From` And `try`
 
@@ -21521,6 +21639,55 @@ does not declare is `UnknownVariant`. An object without a `"type"` key is
 `MissingField`. Payload keys follow the class rules, except that a payload
 has no default.
 
+#### Generic Types
+
+A generic class or enum derives a codec for every specialization:
+
+```aura
+import json
+
+class Page[T]:
+    items: list[T]
+    next: str | None = None
+
+impl[T] json.Codec for Page[T]
+
+class Point:
+    x: int64
+    y: int64
+
+impl json.Codec for Point
+
+def main():
+    page: Page[Point] = Page(items=[Point(x=1, y=2)])
+    text = json.dumps(page.encode())
+    print(text)
+    match json.decode_text[Page[int64]]("{\"items\": [1, 2]}"):
+        case Result.Ok(numbers):
+            print(numbers.items)
+        case Result.Err(error):
+            print(error)
+```
+
+This prints `{"items":[{"x":1,"y":2}],"next":null}` and `[1, 2]`.
+
+The compiler bounds each type parameter by `json.Codec`, so `Page[T]`
+implements the trait when `T` does. The `json` module implements
+`json.Codec` for `bool`, `str`, the integer types up to `int64` and
+`uint32`, `float32`, and `float64`, so `Page[str]` and `Page[int64]` work.
+A list or dictionary is not a type argument with a codec: wrap it in a class
+such as `Page[Batch]`. A specialized target, such as
+`impl json.Codec for Page[int64]`, is `AU2046`.
+
+A field whose type is a type parameter encodes, decodes, and describes
+itself through the type argument's codec. Its schema appears in place. A
+recursive generic type, such as `Tree[T]` with a field of type
+`list[Tree[T]]`, appears once under `$defs` with a name built from its type
+arguments, such as `Tree_integer` or `Tree_Point`.
+
+`json.decode[Page[T]](value)` works in a function bounded by
+`T: json.Codec`. `Page[str].decode(value)` works on a concrete type.
+
 #### Schemas
 
 The derived schema is a JSON Schema 2020-12 document that matches the
@@ -21543,9 +21710,10 @@ decoder:
 
 The checker rejects these with `AU2046`:
 
-- a bodyless implementation of a trait other than `json.Codec` and
-  `tensor.Module`
-- a type declared in another module, or a generic class or enum
+- a bodyless implementation of a trait other than `Eq`, `Hash`, `Ord`,
+  `Display`, `json.Codec`, and `tensor.Module`
+- a type declared in another module, or a specialized generic target such
+  as `Page[int64]`
 - a class that declares `__init__`. Decode a plain wire class and call the
   initializer in an explicit implementation instead.
 - a variant with a positional payload, such as `Failed(str)`. Name the
@@ -50897,6 +51065,51 @@ it, with the shape the [Manual](/manual/generics-and-traits) lists. Two
 things stay fixed: `==` and `!=` always use Aura's builtin structural equality,
 and `and` and `or` can't be overloaded.
 
+### Letting the compiler write it
+
+Many orderings and renderings just follow the fields. For those, write the
+`impl` line with no body, and the compiler writes the methods:
+
+```aura
+class Release:
+    major: int64
+    minor: int64
+    name: str
+
+impl Ord for Release
+impl Display for Release
+impl Eq for Release
+impl Hash for Release
+
+def main():
+    mut releases = [
+        Release(major=2, minor=0, name="cedar"),
+        Release(major=1, minor=4, name="birch"),
+        Release(major=1, minor=10, name="aspen"),
+    ]
+    releases.sort()
+    print(releases)
+    print(releases[0] < releases[1])
+    print(releases[0].hash() == Release(major=1, minor=4, name="birch").hash())
+```
+
+```console
+$ aura run src/main.au
+[Release(major=1, minor=4, name=birch), Release(major=1, minor=10, name=aspen), Release(major=2, minor=0, name=cedar)]
+true
+true
+```
+
+The derived `Ord` compares `major`, then `minor`, then `name`, and the first
+field that differs decides, so `1.10` sorts after `1.4`, as a version
+should. The derived `Display` prints the fields in the order we declared
+them. `Eq` and `Hash` are prelude traits too: `eq` is the same `==` we've
+used all along, and `hash` gives a `uint64` that is equal for equal values.
+A field whose type has no order, such as a `dict`, makes the derived `Ord`
+an error that names the field. The
+[Manual](/manual/generics-and-traits#derived-implementations) lists the
+field types each derive accepts.
+
 ## Fixing `largest`
 
 We now have everything `largest` needs. Its body uses `>`, and `>` on a type
@@ -63305,9 +63518,10 @@ error[AU2046]: cannot derive `json.Codec` for `Probe`: variant `File` has a posi
 ```
 
 The other types a derived codec refuses are the ones with no single JSON
-form, such as sets, `Result`, callables, and `uint64`, and generic classes
-and enums. The [JSON Module](/manual/json#derived-codecs)
-page has the full table.
+form, such as sets, `Result`, callables, and `uint64`. A generic class
+derives too, as in `impl[T] json.Codec for Page[T]`, and `Page[Check]` then
+encodes each item with `Check`'s codec. The
+[JSON Module](/manual/json#derived-codecs) page has the full table.
 
 ## Decoding the config
 

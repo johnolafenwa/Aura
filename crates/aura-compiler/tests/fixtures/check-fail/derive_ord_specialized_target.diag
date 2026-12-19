@@ -1,0 +1,6 @@
+error[AU2046]: a derived `Ord` for `Box` must cover every specialization of the type
+ --> crates/aura-compiler/tests/fixtures/check-fail/derive_ord_specialized_target.au:5:1
+  |
+5 | impl Ord for Box[int64]
+  | ^
+  = help: write `impl[T] Ord for Box[T]`

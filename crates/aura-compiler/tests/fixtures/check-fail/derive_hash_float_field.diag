@@ -1,0 +1,7 @@
+error[AU2046]: cannot derive `Hash` for `Reading`: field `value` has the type `float64`, which has no hash
+ --> crates/aura-compiler/tests/fixtures/check-fail/derive_hash_float_field.au:5:1
+  |
+5 | impl Hash for Reading
+  | ^
+  = note: NaN is not equal to itself, so floats implement `Eq` but not `Hash`
+  = help: hash an integer form of the value in a hand-written `impl Hash`
