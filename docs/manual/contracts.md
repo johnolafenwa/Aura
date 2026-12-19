@@ -50,6 +50,8 @@ A condition has type `bool` and must not change program state. It may:
   comprehensions
 - call pure builtins such as `len`, `abs`, `min`, `max`, `sum`, `all`,
   `any`, `ord`, `chr`, `sorted`, and `range`
+- call the [math predicates](/manual/math#float-contracts) `math.is_nan`,
+  `math.is_inf`, and `math.is_finite` through the module name
 - call read-only methods such as `contains`, `find`, `count`, `keys`,
   `starts_with`, and `copy` on builtin collections, strings, and tuples
 - call `spec def` functions
@@ -867,6 +869,11 @@ a.shape()[1]`, and ensures the result is `M` by `N`. A call
 with tensors of the wrong shapes fails with `AU4009` at run time, and
 `aura verify` proves the shapes at each call site. See
 [Tensor Shapes](/manual/tensors#shape-types).
+
+Shapes alone say nothing about the device. Add
+`requires a.device().name() == b.device().name()` to check that the inputs
+share a device. See [Metadata Contracts](/manual/tensors#metadata-contracts)
+for a complete example with `dtype()` and `device()`.
 
 A shape is allowed only as the whole type of a parameter or result
 (`AU2161`); inside another type, on a field, or on a local it is not

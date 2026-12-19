@@ -1,0 +1,21 @@
+from tensor import Device, Tensor
+
+
+def scores(
+    q: Tensor[float32, (T, C)],
+    k: Tensor[float32, (T, C)],
+) -> Tensor[float32, (T, T)]:
+    requires q.device().name() == k.device().name()
+    ensures result.device().name() == q.device().name()
+    ensures result.dtype() == "float32"
+    return q.matmul(k.transpose())
+
+
+def main():
+    d = Device.cpu()
+    q = Tensor[float32].zeros([2, 3], d)
+    k = Tensor[float32].full([2, 3], 1.0, d)
+    output = scores(q, k)
+    assert output.shape()[0] == 2 and output.shape()[1] == 2
+    print(output.dtype())
+    print(output.device().name())
