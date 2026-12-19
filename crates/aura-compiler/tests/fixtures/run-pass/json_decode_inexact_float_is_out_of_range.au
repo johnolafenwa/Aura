@@ -1,0 +1,26 @@
+import json
+
+
+class Reading:
+    value: float64
+    small: float32
+
+
+impl json.Codec for Reading
+
+
+def show(text: str):
+    match json.decode_text[Reading](text):
+        case Result.Ok(reading):
+            print(f"ok {reading.value}")
+        case Result.Err(error):
+            print(error)
+
+
+def main():
+    # 2^53 + 1 has no exact float64: decoding reports it, not a trap.
+    show("{\"value\": 9007199254740993, \"small\": 1}")
+    show("{\"value\": 9007199254740992, \"small\": 1}")
+    show("{\"value\": 4611686018427387904, \"small\": 1}")
+    # 2^24 + 1 has no exact float32.
+    show("{\"value\": 1, \"small\": 16777217}")

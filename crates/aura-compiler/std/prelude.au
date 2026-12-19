@@ -290,41 +290,49 @@ impl Ord[str] for str:
 
 
 impl Add[int8, int8] for int8:
+    @trusted("self + rhs is the builtin int8 +, which traps on int8 overflow by design; the trait method adds no other failure")
     def add(self, rhs: int8) -> int8:
         return self + rhs
 
 
 impl Add[int16, int16] for int16:
+    @trusted("self + rhs is the builtin int16 +, which traps on int16 overflow by design; the trait method adds no other failure")
     def add(self, rhs: int16) -> int16:
         return self + rhs
 
 
 impl Add[int32, int32] for int32:
+    @trusted("self + rhs is the builtin int32 +, which traps on int32 overflow by design; the trait method adds no other failure")
     def add(self, rhs: int32) -> int32:
         return self + rhs
 
 
 impl Add[int64, int64] for int64:
+    @trusted("self + rhs is the builtin int64 +, which traps on int64 overflow by design; the trait method adds no other failure")
     def add(self, rhs: int64) -> int64:
         return self + rhs
 
 
 impl Add[uint8, uint8] for uint8:
+    @trusted("self + rhs is the builtin uint8 +, which traps on uint8 overflow by design; the trait method adds no other failure")
     def add(self, rhs: uint8) -> uint8:
         return self + rhs
 
 
 impl Add[uint16, uint16] for uint16:
+    @trusted("self + rhs is the builtin uint16 +, which traps on uint16 overflow by design; the trait method adds no other failure")
     def add(self, rhs: uint16) -> uint16:
         return self + rhs
 
 
 impl Add[uint32, uint32] for uint32:
+    @trusted("self + rhs is the builtin uint32 +, which traps on uint32 overflow by design; the trait method adds no other failure")
     def add(self, rhs: uint32) -> uint32:
         return self + rhs
 
 
 impl Add[uint64, uint64] for uint64:
+    @trusted("self + rhs is the builtin uint64 +, which traps on uint64 overflow by design; the trait method adds no other failure")
     def add(self, rhs: uint64) -> uint64:
         return self + rhs
 

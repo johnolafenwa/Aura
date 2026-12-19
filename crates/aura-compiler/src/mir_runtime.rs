@@ -175,13 +175,16 @@ pub(crate) fn run_entry_with_stdout_sink_and_program_args_trusted(
 
 /// Runs a module `lower_implicit` just made. Lowering already resolved its
 /// runtime ops and bound their arguments, so this skips doing it again.
+/// Runs `entry` of a module that [`validate_interpreter_module`] already
+/// accepted: a checked module is validated once, when it is built, rather
+/// than again on every entry it runs (each test of a file is one entry).
 pub(crate) fn run_lowered_entry(
     module: &MirModule,
     entry: Option<&str>,
     stdout_sink: Option<StdoutSink>,
     program_args: Vec<String>,
 ) -> Result<RunOutput> {
-    run_resolved_entry(module.clone(), entry, stdout_sink, program_args, true)
+    run_validated_entry(module.clone(), entry, stdout_sink, program_args, true)
 }
 
 fn run_resolved_entry(
@@ -191,7 +194,14 @@ fn run_resolved_entry(
     program_args: Vec<String>,
     trusted_ffi: bool,
 ) -> Result<RunOutput> {
-    crate::mir::validate_for_interpreter(&module).map_err(|error| match error {
+    validate_interpreter_module(&module)?;
+    run_validated_entry(module, entry, stdout_sink, program_args, trusted_ffi)
+}
+
+/// Checks that `module` keeps the loan, ownership and check rules the
+/// interpreter relies on.
+pub(crate) fn validate_interpreter_module(module: &MirModule) -> Result<()> {
+    crate::mir::validate_for_interpreter(module).map_err(|error| match error {
         crate::mir::BoundaryError::LoanFlow(error) => {
             Diagnostic::coded("AU4001", format!("invalid MIR loan flow: {error}"))
         }
@@ -201,7 +211,16 @@ fn run_resolved_entry(
         crate::mir::BoundaryError::Checks(error) => {
             Diagnostic::coded("AU4001", format!("invalid MIR checks: {error}"))
         }
-    })?;
+    })
+}
+
+fn run_validated_entry(
+    module: MirModule,
+    entry: Option<&str>,
+    stdout_sink: Option<StdoutSink>,
+    program_args: Vec<String>,
+    trusted_ffi: bool,
+) -> Result<RunOutput> {
     crate::runtime_config::validate_runtime_configuration()?;
     load_foreign_libraries(&module.foreign_link)?;
     let entry = entry.map(|name| name.to_string());
