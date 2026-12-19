@@ -1,6 +1,14 @@
 # Task Board
 
-Last updated: 2026-12-15
+Last updated: 2026-12-18
+
+## Derived traits and generic JSON codecs (C15, in review)
+
+- Target: derived `Eq`, `Hash`, `Ord`, `Display`, and `json.Codec` for
+  generic types.
+- Done: prelude traits, the derive pass, generic codecs through forwarder
+  specialization, fixtures, docs. [Work note](2026-12-18-derived-traits.md)
+- Remaining: CI on the PR.
 
 ## Verifier coverage
 

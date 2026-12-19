@@ -141,6 +141,24 @@ impl FunctionChecker<'_> {
         }
     }
 
+    /// The owner of a use inside a receiverless method of a generic
+    /// derived implementation, which forwards to a generic helper. MIR
+    /// resolves such a method at each use, with the implementation's type
+    /// arguments (`delegation::forwarded_associated`), so a use there needs
+    /// no concrete type.
+    fn forwarder_owner(&self, span: crate::diag::Span) -> Option<String> {
+        match &self.closure_owner {
+            ClosureOwner::TraitImplMethod {
+                trait_name,
+                for_type,
+                method_name,
+            } if span.line >= super::GENERATED_LINE_OFFSET => {
+                Some(format!("{trait_name} for {for_type}.{method_name}"))
+            }
+            _ => None,
+        }
+    }
+
     fn free_function_owner(&self) -> Option<String> {
         match &self.closure_owner {
             ClosureOwner::Function(name) => Some(name.clone()),
@@ -302,7 +320,9 @@ impl FunctionChecker<'_> {
         self.type_param_calls.borrow_mut().insert(
             self.type_param_call_id(span),
             TypeParamCall::Generic {
-                owner: self.free_function_owner(),
+                owner: self
+                    .free_function_owner()
+                    .or_else(|| self.forwarder_owner(span)),
                 callee_module: function.module_name.clone(),
                 callee: function.decl.name.clone(),
                 type_args: function

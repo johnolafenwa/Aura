@@ -11986,6 +11986,7 @@ impl Value {
         }
 
         let mut rendered = String::new();
+        let mut owned: Vec<Box<Value>> = Vec::new();
         let mut actions = vec![RenderAction::Value(self)];
         while let Some(action) = actions.pop() {
             match action {
@@ -11994,7 +11995,17 @@ impl Value {
                 }
                 RenderAction::Float32(number) => rendered.push_str(&render_float32(number)),
                 RenderAction::Owned(value) => {
-                    rendered.push_str(&value.render_inner(hook.as_deref_mut(), slots)?);
+                    // Rendered in this loop, not by a nested call, so a deep
+                    // value read out of typed storage, such as a nested
+                    // `json.Value`, needs no stack per level.
+                    owned.push(Box::new(value));
+                    let value: &Value = owned.last().expect("value was just kept");
+                    // SAFETY: the value lives in a box of its own, whose heap
+                    // address stays put while `owned` grows. `owned` is never
+                    // shrunk, is declared before `actions` and so outlives
+                    // it, and no borrow of it leaves this function.
+                    let value: &Value = unsafe { &*std::ptr::from_ref(value) };
+                    actions.push(RenderAction::Value(value));
                 }
                 RenderAction::Value(value) => {
                     if let Some(hook) = hook.as_mut() {
@@ -12026,6 +12037,24 @@ impl Value {
                                     Some(ty) => typed(value, ty),
                                     None => RenderAction::Value(value),
                                 });
+                                if index > 0 {
+                                    actions.push(RenderAction::Static(", "));
+                                }
+                            }
+                        }
+                        Value::Vec(values)
+                            if matches!(
+                                values.elements,
+                                ListElements::Typed(_) | ListElements::Instances(_)
+                            ) =>
+                        {
+                            // Records kept in place are read out one by one
+                            // and rendered in this loop, however deep.
+                            rendered.push('[');
+                            actions.push(RenderAction::Static("]"));
+                            let float32 = values.holds_float32();
+                            for (index, value) in values.elements.iter().enumerate().rev() {
+                                actions.push(slot_action(value, float32));
                                 if index > 0 {
                                     actions.push(RenderAction::Static(", "));
                                 }
