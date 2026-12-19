@@ -1,0 +1,21 @@
+import sync
+
+
+def observe(counter: sync.Mutex[int64], waiting: sync.AtomicBool) -> None:
+    waiting.store(true)
+    with value = counter.lock():
+        print(value)
+
+
+def main() -> int32:
+    ensures result == 0
+    counter = sync.Mutex[int64](0)
+    waiting = sync.AtomicBool(false)
+    with TaskGroup() as group:
+        with value = counter.lock():
+            group.start_soon(observe, counter, waiting)
+            # The observer needs a turn while this task holds the lock.
+            while not waiting.load():
+                pass
+            value = 42
+    return 0
