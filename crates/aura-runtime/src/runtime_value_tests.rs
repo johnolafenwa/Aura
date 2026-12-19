@@ -10086,35 +10086,22 @@ fn p63_single_worker_infrastructure_failure_cancels_unadmitted_root_exactly_once
 }
 
 #[test]
-fn lightweight_tasks_are_pinned_across_yield_timer_and_queue_waits() {
+fn lightweight_tasks_keep_their_carrier_across_yield_timer_and_queue_waits() {
     let result = super::run_lightweight_root_task_with_worker_count(3, || {
         let channel = ChannelValue::new();
         let receiver_channel = channel.clone();
         let receiver = spawn_lightweight_task(move || {
-            let before = super::current_lightweight_worker_index()
-                .expect("a running task must know its pinned worker");
+            let thread_id = thread::current().id();
             super::yield_now_with_runtime_scheduler();
-            let after_yield = super::current_lightweight_worker_index()
-                .expect("yield must resume on the same worker");
+            assert_eq!(thread::current().id(), thread_id);
             let value = receiver_channel
                 .recv_with_cancellation(Some(StdDuration::from_secs(1)), None)
                 .map_err(|error| Diagnostic::new(error.to_string()))?
                 .expect("the sender should provide a queue item");
-            let after_queue = super::current_lightweight_worker_index()
-                .expect("queue wake must resume on the same worker");
+            assert_eq!(thread::current().id(), thread_id);
             let _ = sleep_with_runtime_scheduler(StdDuration::from_millis(2), None);
-            let after_timer = super::current_lightweight_worker_index()
-                .expect("timer wake must resume on the same worker");
-            Ok(Value::Tuple(TupleValue {
-                element_types: vec![Type::named("int64"); 5],
-                elements: vec![
-                    Value::Int(IntegerValue::from_signed(before as i128)),
-                    Value::Int(IntegerValue::from_signed(after_yield as i128)),
-                    value,
-                    Value::Int(IntegerValue::from_signed(after_queue as i128)),
-                    Value::Int(IntegerValue::from_signed(after_timer as i128)),
-                ],
-            }))
+            assert_eq!(thread::current().id(), thread_id);
+            Ok(value)
         })?;
         let sender = spawn_lightweight_task(move || {
             channel
@@ -10126,31 +10113,8 @@ fn lightweight_tasks_are_pinned_across_yield_timer_and_queue_waits() {
         let _ = wait_task_ready(&sender)?;
         Ok(receiver_value)
     })
-    .expect("the pinned-worker run should complete");
-
-    let Value::Tuple(values) = result else {
-        panic!("expected affinity tuple, got {result:?}");
-    };
-    let worker_ids = [
-        &values.elements[0],
-        &values.elements[1],
-        &values.elements[3],
-        &values.elements[4],
-    ]
-    .into_iter()
-    .map(|value| match value {
-        Value::Int(value) => value.as_i128().expect("worker index must be signed"),
-        other => panic!("expected worker index, got {other:?}"),
-    })
-    .collect::<Vec<_>>();
-    assert!(
-        worker_ids.iter().all(|worker| *worker == worker_ids[0]),
-        "one coroutine migrated across workers: {worker_ids:?}"
-    );
-    assert_eq!(
-        values.elements[2],
-        Value::Int(IntegerValue::from_signed(29))
-    );
+    .expect("the carrier should run the task to completion");
+    assert_eq!(result, Value::Int(IntegerValue::from_signed(29)));
 }
 
 #[test]
@@ -22657,4 +22621,214 @@ fn supervisor_can_stop_while_a_restart_is_in_flight() {
     })));
     assert_eq!(supervisor.try_collect_event().unwrap(), None);
     assert!(supervisor.is_empty());
+}
+
+#[test]
+fn expired_slice_takes_remote_work_before_resuming_the_spinner() {
+    let workers = super::LightweightWorkerCoordinator::new(2);
+    let mut carrier =
+        super::LightweightTaskScheduler::new_for_worker(0, workers.clone(), Default::default())
+            .unwrap();
+    let _other =
+        super::LightweightTaskScheduler::new_for_worker(1, workers.clone(), Default::default())
+            .unwrap();
+    let progress = Arc::new(AtomicUsize::new(0));
+    let counter = progress.clone();
+    let (_, mut request) = super::prepare_lightweight_task(
+        None,
+        None,
+        true,
+        Box::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(Value::Unit)
+        }),
+        None,
+    )
+    .unwrap();
+    request.spawned_at = Instant::now() - StdDuration::from_secs(1);
+    workers.push_request(1, request);
+    carrier
+        .spawn_task(None, move || {
+            super::yield_now_with_runtime_scheduler();
+            Ok(Value::Unit)
+        })
+        .unwrap();
+    age_slice(&mut carrier);
+    for _ in 0..2 {
+        let (task, reason) = carrier.ready.pop_front().unwrap();
+        carrier.resume_task(task, reason);
+    }
+    assert_eq!(progress.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn preempted_dispatch_can_be_stolen_once_and_keeps_the_stack_on_its_carrier() {
+    let workers = super::LightweightWorkerCoordinator::new(3);
+    let mut carrier =
+        super::LightweightTaskScheduler::new_for_worker(0, workers.clone(), Default::default())
+            .unwrap();
+    let mut rival =
+        super::LightweightTaskScheduler::new_for_worker(2, workers.clone(), Default::default())
+            .unwrap();
+    let (child_started, child_thread) = std::sync::mpsc::channel();
+    let resumed = Arc::new(AtomicUsize::new(0));
+    let counter = resumed.clone();
+    carrier
+        .spawn_task(None, move || {
+            let thread_id = thread::current().id();
+            let task_id = super::current_lightweight_task_id();
+            let cell = super::sync_host::SyncValue::cell(Value::Unit);
+            let held = cell.take()?;
+            assert_eq!(super::current_lightweight_worker_index(), Some(0));
+            super::yield_now_with_runtime_scheduler();
+            assert_eq!(super::current_lightweight_worker_index(), Some(1));
+            assert_eq!(super::current_lightweight_task_id(), task_id);
+            assert_eq!(thread::current().id(), thread_id);
+            cell.put(held)?;
+            assert!(!cell.is_poisoned()?);
+            spawn_lightweight_task(move || {
+                child_started.send(thread::current().id()).unwrap();
+                Ok(Value::Unit)
+            })?;
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(Value::Unit)
+        })
+        .unwrap();
+    age_slice(&mut carrier);
+    let (task, reason) = carrier.ready.pop_front().unwrap();
+    carrier.resume_task(task, reason);
+    let (claimed, claim) = std::sync::mpsc::channel();
+    let (submitted, submission) = std::sync::mpsc::channel();
+    let thief = thread::spawn(move || {
+        let mut thief =
+            super::LightweightTaskScheduler::new_for_worker(1, workers, Default::default())
+                .unwrap();
+        assert!(thief.steal_worker_requests());
+        claimed.send(()).unwrap();
+        submission.recv().unwrap();
+        assert!(thief.admit_one_worker_request());
+        let (task, reason) = thief.ready.pop_front().unwrap();
+        thief.resume_task(task, reason);
+        thread::current().id()
+    });
+    claim.recv().unwrap();
+    assert!(!rival.steal_worker_requests());
+    let (task, reason) = carrier.ready.pop_front().unwrap();
+    carrier.resume_task(task, reason);
+    assert_eq!(resumed.load(Ordering::SeqCst), 1);
+    assert!(!carrier.admit_one_worker_request());
+    submitted.send(()).unwrap();
+    let thief_thread = thief.join().unwrap();
+    assert_eq!(child_thread.recv().unwrap(), thief_thread);
+    assert_ne!(thread::current().id(), thief_thread);
+}
+
+fn age_slice(carrier: &mut super::LightweightTaskScheduler) {
+    let task_id = carrier.ready.front().unwrap().0;
+    carrier.tasks.get_mut(&task_id).unwrap().remaining = StdDuration::ZERO;
+}
+
+#[test]
+fn elapsed_slice_is_reclaimed_locally_when_no_thief_runs() {
+    let workers = super::LightweightWorkerCoordinator::new(2);
+    let mut carrier =
+        super::LightweightTaskScheduler::new_for_worker(0, workers.clone(), Default::default())
+            .unwrap();
+    let task = carrier
+        .spawn_task(None, || {
+            // No upper time bound. Wait for the full budget, then reach the
+            // same scheduler boundary used by the two backends.
+            let start = Instant::now();
+            while start.elapsed() < super::task_preemption::SLICE {
+                thread::yield_now();
+            }
+            super::yield_now_with_runtime_scheduler();
+            Ok(Value::Unit)
+        })
+        .unwrap();
+    let (id, reason) = carrier.ready.pop_front().unwrap();
+    carrier.resume_task(id, reason);
+    assert!(workers.has_stealable_work(1));
+    assert_eq!(carrier.tasks[&id].remaining, super::task_preemption::SLICE);
+    let (id, reason) = carrier.ready.pop_front().unwrap();
+    carrier.resume_task(id, reason);
+    assert!(!workers.has_stealable_work(1));
+    assert!(task.is_completed());
+}
+
+#[test]
+fn stolen_dispatch_advances_a_task_but_leaves_the_next_turn_to_fifo() {
+    let workers = super::LightweightWorkerCoordinator::new(2);
+    let mut carrier =
+        super::LightweightTaskScheduler::new_for_worker(0, workers.clone(), Default::default())
+            .unwrap();
+    let mut thief =
+        super::LightweightTaskScheduler::new_for_worker(1, workers.clone(), Default::default())
+            .unwrap();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let schedule = |carrier: &mut super::LightweightTaskScheduler, id| {
+        let observed = order.clone();
+        carrier
+            .spawn_task(None, move || {
+                if id != 3 {
+                    super::yield_now_with_runtime_scheduler();
+                }
+                lock_mutex(&observed).push(id);
+                Ok(Value::Unit)
+            })
+            .unwrap()
+    };
+    schedule(&mut carrier, 1);
+    let root = schedule(&mut carrier, 2);
+    schedule(&mut carrier, 3);
+    for _ in 0..2 {
+        age_slice(&mut carrier);
+        let (task, reason) = carrier.ready.pop_front().unwrap();
+        carrier.resume_task(task, reason);
+        assert!(thief.steal_worker_requests());
+    }
+    // The local queue is 3, 1, 2. Both 1 and 2 have remote grants.
+    // Only the first can advance past 3.
+    workers.mark_cleanup_complete(1);
+    carrier.run_worker(&root);
+    assert_eq!(*lock_mutex(&order), [1, 3, 2]);
+}
+
+#[test]
+fn expiry_keeps_a_single_worker_in_fifo_order() {
+    for peer in [false, true] {
+        let workers = super::LightweightWorkerCoordinator::new(1);
+        let mut carrier =
+            super::LightweightTaskScheduler::new_for_worker(0, workers, Default::default())
+                .unwrap();
+        let queue = ChannelValue::new();
+        let receiver = queue.clone();
+        carrier
+            .spawn_task(None, move || {
+                let _ = receiver.recv_result_with_cancellation(None, None).unwrap();
+                Ok(Value::Unit)
+            })
+            .unwrap();
+        let (waiter, reason) = carrier.ready.pop_front().unwrap();
+        carrier.resume_task(waiter, reason);
+        carrier
+            .spawn_task(None, move || {
+                queue.send(Value::Unit).unwrap();
+                super::yield_now_with_runtime_scheduler();
+                Ok(Value::Unit)
+            })
+            .unwrap();
+        if peer {
+            carrier.spawn_task(None, || Ok(Value::Unit)).unwrap();
+        }
+        age_slice(&mut carrier);
+        let (sender, reason) = carrier.ready.pop_front().unwrap();
+        carrier.resume_task(sender, reason);
+        carrier.admit_reactor_events_nonblocking().unwrap();
+        assert_eq!(carrier.ready[usize::from(peer)].0, sender);
+        assert_eq!(carrier.ready[usize::from(peer) + 1].0, waiter);
+        while let Some((task, reason)) = carrier.ready.pop_front() {
+            carrier.resume_task(task, reason);
+        }
+    }
 }
