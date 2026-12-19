@@ -229,7 +229,7 @@ fn each_operation_names_the_trap_its_operands_need() {
             "Mod DivisionByZero",
             "Neg Overflow",
             "Neg Overflow",
-            "Div DivisionByZero",
+            "Div None",
             "FloorDiv Runtime",
             "Add None",
             "Pow Runtime",

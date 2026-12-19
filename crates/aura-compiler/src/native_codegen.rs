@@ -12407,6 +12407,22 @@ impl<'a> FunctionCompiler<'a> {
                     let value = self.load_operand(value)?;
                     self.push_format_value(handle, value)?;
                 }
+                MirFormatPart::Dynamic {
+                    value,
+                    spec,
+                    value_type,
+                } => {
+                    let value = self.load_operand(value)?;
+                    let value = self.ensure_opaque(value)?;
+                    let spec = self.load_operand(spec)?;
+                    let spec = self.ensure_opaque(spec)?;
+                    let type_name = value_type.to_string();
+                    let (type_ptr, type_len) = self.string_constant(type_name.as_bytes())?;
+                    self.builder.call(
+                        self.runtime[RuntimeFn::FormatPushDynamic],
+                        &[handle, value.values[0], spec.values[0], type_ptr, type_len],
+                    );
+                }
                 MirFormatPart::Formatted {
                     value,
                     spec,
@@ -24668,7 +24684,9 @@ fn format_reserve_hint(parts: &[MirFormatPart]) -> usize {
         .map(|part| match part {
             MirFormatPart::Literal(text) => text.len(),
             MirFormatPart::Int64(_) => 20,
-            MirFormatPart::Value(_) | MirFormatPart::Formatted { .. } => 16,
+            MirFormatPart::Value(_)
+            | MirFormatPart::Formatted { .. }
+            | MirFormatPart::Dynamic { .. } => 16,
         })
         .sum()
 }
@@ -25250,7 +25268,7 @@ fn validate_rvalue(
             Ok(())
         }
         Rvalue::FormatString { parts } => {
-            for value in parts.iter().filter_map(MirFormatPart::operand) {
+            for value in parts.iter().flat_map(MirFormatPart::operands) {
                 validate_non_consuming_operand(value, "format-string interpolation")?;
             }
             Ok(())
@@ -25426,7 +25444,7 @@ fn str_append_root(instructions: &[Instruction]) -> Option<&str> {
             };
             (
                 first,
-                rest.iter().filter_map(MirFormatPart::operand).collect(),
+                rest.iter().flat_map(MirFormatPart::operands).collect(),
             )
         }
         Rvalue::Binary {
@@ -25466,8 +25484,10 @@ fn rendered_str_root(instructions: &[Instruction]) -> Option<&str> {
         return None;
     };
     let reads_root = |part: &MirFormatPart| {
-        matches!(part.operand(), Some(Operand::Place(place) | Operand::MovePlace(place))
-            if place.split('.').next() == Some(first.as_str()))
+        part.operands().into_iter().any(|operand| {
+            matches!(operand, Operand::Place(place) | Operand::MovePlace(place)
+                if place.split('.').next() == Some(first.as_str()))
+        })
     };
     (first == released && first != target && !first.contains('.') && !rest.iter().any(reads_root))
         .then_some(first.as_str())

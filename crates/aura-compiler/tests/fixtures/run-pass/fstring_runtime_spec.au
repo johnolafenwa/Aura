@@ -1,0 +1,18 @@
+def main():
+    width = 8
+    precision = 3
+    x = 3.14159
+    print(f"[{x:>{width}.{precision}f}]")
+    print(f"[{'ab':^{width}}]")
+    print(f"[{42:0{width}d}]")
+    fill = "*"
+    print(f"[{7:{fill}<{width}}]")
+    names = ["a", "bbb", "cc"]
+    w = 3
+    for n in names:
+        print(f"|{n:<{w}}|{len(n):>{w + 1}}|")
+    print(f"{true:>{6}}")
+    spec = ".2e"
+    print(f"{12345.678:{spec}}")
+    pad = lambda (n: int64): f"{n:>{width}}"
+    print(pad(3))

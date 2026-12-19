@@ -872,6 +872,11 @@ impl Exec<'_> {
                     self.operand(state, value, None);
                     None
                 }
+                MirFormatPart::Dynamic { value, spec, .. } => {
+                    self.operand(state, value, None);
+                    self.operand(state, spec, None);
+                    None
+                }
             };
             terms.push(match known {
                 Some(term) => term,

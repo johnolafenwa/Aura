@@ -627,9 +627,9 @@ impl Expr {
             }
             ExprKind::Comprehension { output, clauses } => {
                 match output {
-                    ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
-                        visit(value)
-                    }
+                    ComprehensionOutput::List(value)
+                    | ComprehensionOutput::Set(value)
+                    | ComprehensionOutput::Generator(value) => visit(value),
                     ComprehensionOutput::Map { key, value } => {
                         visit(key);
                         visit(value);
@@ -1382,7 +1382,14 @@ pub struct LambdaCapture {
 pub enum ComprehensionOutput {
     List(Box<Expr>),
     Set(Box<Expr>),
-    Map { key: Box<Expr>, value: Box<Expr> },
+    Map {
+        key: Box<Expr>,
+        value: Box<Expr>,
+    },
+    /// `(element for target in source if condition)`: a lazy iterator. The
+    /// checker rewrites it into iterator adapter calls before any later
+    /// phase sees it.
+    Generator(Box<Expr>),
 }
 
 /// One left-to-right `for target in iterable` clause and its following

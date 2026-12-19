@@ -4821,6 +4821,29 @@ pub fn string_slice_byte_range(
     Ok(first..last)
 }
 
+/// Orders two tuples of one type lexicographically, as `<`, `<=`, `>`, and
+/// `>=` do (ADR-0296). The first pair of elements that is not `==` decides,
+/// through `compare`, which applies the operator to that pair. When every
+/// pair is equal the result is `equal_result`: true for `<=` and `>=`,
+/// false for `<` and `>`. `None` when `compare` finds a pair it cannot
+/// order.
+pub fn tuple_ordering(
+    left: &[Value],
+    right: &[Value],
+    equal_result: bool,
+    compare: &mut dyn FnMut(&Value, &Value) -> Option<bool>,
+) -> Option<bool> {
+    if left.len() != right.len() {
+        return None;
+    }
+    for (left, right) in left.iter().zip(right) {
+        if left != right {
+            return compare(left, right);
+        }
+    }
+    Some(equal_result)
+}
+
 #[derive(Clone, Debug)]
 pub struct TupleValue {
     pub element_types: Vec<Type>,
@@ -13074,7 +13097,13 @@ fn format_numeric_float(number: f64, code: char, spec: &ParsedFormatSpec) -> Str
     rendered
 }
 
+/// Python's float `divmod`, except that a zero divisor follows IEEE 754:
+/// the quotient is `left / right`, an infinity or NaN, and the remainder is
+/// NaN.
 pub fn float_floor_divmod(left: f64, right: f64) -> (f64, f64) {
+    if right == 0.0 {
+        return (left / right, f64::NAN);
+    }
     let mut remainder = left % right;
     let mut quotient = (left - remainder) / right;
 
@@ -13205,12 +13234,6 @@ pub fn divmod_numeric_values(left: &Value, right: &Value, operand_type: &Type) -
                 })?;
             }
             (Value::Int(quotient), Value::Int(remainder))
-        }
-        (Value::Float(_), Value::Float(right)) if *right == 0.0 => {
-            return Err(Diagnostic::coded(
-                "AU4004",
-                "`divmod(...)` divisor cannot be zero",
-            ))
         }
         (Value::Float(left), Value::Float(right)) => {
             let (quotient, remainder) = float_floor_divmod(*left, *right);

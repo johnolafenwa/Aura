@@ -66,7 +66,7 @@ Tuple types are structural. Two tuple types are equal exactly when they have the
 
 **Equality.** Tuple `==` and `!=` require both operands to have the same static tuple type. Equality compares corresponding element values recursively. When one operand is a tuple literal and the other has a known tuple type, that exact type contextually types the literal, recursively. This rule is symmetric.
 
-`<`, `<=`, `>`, and `>=` are not defined for tuples. Aura does not infer a lexicographic ordering.
+**Ordering.** `<`, `<=`, `>`, and `>=` compare tuples lexicographically when every element is an integer, float, `str`, `Duration`, or such a tuple. The first pair of elements that differ decides. Both operands must have the same tuple type. `list.sort` and `sorted` use the same order. See [Ordering](/manual/expressions#operator-traits).
 
 **Optional tuples.** An optional tuple is the ordinary union of a complete tuple type with `None`: `(str, int64) | None`.
 
@@ -110,9 +110,9 @@ Both complete operand expressions are evaluated once, left to right. The compari
 
 A tuple value may carry runtime element-type, transport, or backend metadata. That metadata is not an additional equality component, because the checker has already required one common static tuple type.
 
-Tuple equality links follow the ordinary comparison-chain contract. For example, `first == middle != last` evaluates `first`, then `middle`, and compares the first link. It evaluates `last` only when that link is true. Each evaluated operand, including `middle`, is evaluated once. Tuple ordering is a static error.
+Tuple equality links follow the ordinary comparison-chain contract. For example, `first == middle != last` evaluates `first`, then `middle`, and compares the first link. It evaluates `last` only when that link is true. Each evaluated operand, including `middle`, is evaluated once. Tuple ordering links follow the same contract.
 
-**Rendering.** A rendered tuple uses parentheses, `, ` between elements, and one final comma for a singleton: `(1, 2)` and `(1,)`. Each element uses its ordinary Aura rendering, so a contained `str` is not quoted. `print`, f-string interpolation, and backend diagnostics all use this format. Rendering plays no part in tuple equality and does not define tuple ordering.
+**Rendering.** A rendered tuple uses parentheses, `, ` between elements, and one final comma for a singleton: `(1, 2)` and `(1,)`. Each element uses its ordinary Aura rendering, so a contained `str` is not quoted. `print`, f-string interpolation, and backend diagnostics all use this format. Rendering plays no part in tuple equality or tuple ordering.
 
 ```aura
 def make_record() -> (str, int64):
@@ -208,7 +208,6 @@ Aura 0.18 does not have these tuple features:
 - an empty tuple
 - tuple iteration
 - tuple methods
-- tuple ordering
 - named tuple elements
 - mutable tuple-target writeback
 - tuple slicing

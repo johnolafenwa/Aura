@@ -10432,16 +10432,10 @@ fn run_and_direct_backends_preserve_the_numbers_example() {
 }
 
 #[test]
-fn run_and_direct_backends_trap_float_floor_division_by_zero() {
+fn run_and_direct_backends_give_ieee_float_floor_division_by_zero() {
     let source =
-        include_str!("../../aura-compiler/tests/fixtures/run-fail/float_floor_division_by_zero.au");
-    assert_run_and_direct_source_failure_with_timeout(
-        "aura-float-floor-division-zero",
-        source,
-        std::time::Duration::from_secs(30),
-        "",
-        "division by zero",
-    );
+        include_str!("../../aura-compiler/tests/fixtures/run-pass/float_floor_division_by_zero.au");
+    assert_run_and_direct_source_stdout("aura-float-floor-division-zero", source, "inf\n");
 }
 
 #[test]
@@ -11138,6 +11132,15 @@ fn build_with_direct_backend_supports_list_polish_example() {
         "examples/collections/list_polish.au",
         "vec-polish-direct",
         "Ada\nGrace\ntrue\n4\n1\n14\n13\n12\n11\ntrue\n100\ntrue\ntrue\n",
+    );
+}
+
+#[test]
+fn build_with_direct_backend_supports_lazy_pipelines_example() {
+    assert_direct_backend_example_runs(
+        "examples/collections/lazy_pipelines.au",
+        "lazy-pipelines-direct",
+        "17\ntrue\n[pear, kiwi]\n[0, 9, 36]\n[fig, pear, kiwi, banana]\n[(1, pear), (2, fig), (2, kiwi)]\ntrue\n  1 pear  |\n  2 fig   |\n  2 kiwi  |\n",
     );
 }
 

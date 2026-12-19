@@ -650,7 +650,7 @@ fn rvalue_roles<'a>(value: &'a Rvalue, roles: &mut Vec<(&'a Operand, OperandRole
             }
         }
         Rvalue::FormatString { parts } => {
-            for operand in parts.iter().filter_map(MirFormatPart::operand) {
+            for operand in parts.iter().flat_map(MirFormatPart::operands) {
                 roles.push((operand, Borrow));
             }
         }
@@ -2467,6 +2467,10 @@ pub(crate) fn rvalue_operands_mut<'a>(value: &'a mut Rvalue, operands: &mut Vec<
                     MirFormatPart::Value(operand)
                     | MirFormatPart::Int64(operand)
                     | MirFormatPart::Formatted { value: operand, .. } => operands.push(operand),
+                    MirFormatPart::Dynamic { value, spec, .. } => {
+                        operands.push(value);
+                        operands.push(spec);
+                    }
                 }
             }
         }

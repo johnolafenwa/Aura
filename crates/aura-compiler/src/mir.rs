@@ -148,8 +148,23 @@ fn is_builtin_binary_operator(op: BinaryOp, left_ty: &Type, right_ty: &Type) -> 
         BinaryOp::Less | BinaryOp::LessEq | BinaryOp::Greater | BinaryOp::GreaterEq => {
             crate::sema::integer_type_bounds(left_ty).is_some()
                 || matches!(left_ty, Type::Named(name, _) if name == "float32" || name == "float64" || name == "str")
+                || is_builtin_ordered_tuple(left_ty)
         }
     }
+}
+
+/// Whether `ty` is a tuple whose elements all have a built-in order: an
+/// integer, `float32`, `float64`, `str`, `Duration`, or such a tuple. Two
+/// of them order lexicographically, in the runtime (ADR-0296).
+pub(crate) fn is_builtin_ordered_tuple(ty: &Type) -> bool {
+    let Type::Tuple(elements) = ty else {
+        return false;
+    };
+    !elements.is_empty()
+        && elements.iter().all(|element| {
+            *element == Type::named("Duration")
+                || is_builtin_binary_operator(BinaryOp::Less, element, element)
+        })
 }
 
 /// The arguments of a `for` loop's `range(stop)`, `range(start, stop)`, or
@@ -1488,6 +1503,9 @@ pub struct MemberCallParts<'a> {
     pub receiver_place: Option<&'a str>,
     /// The trait a `TraitMember` call selects through.
     pub trait_name: Option<&'a str>,
+    /// The trait arguments a `TraitMember` call selects, when known: the
+    /// bound of a type-parameter receiver or a trait object's arguments.
+    pub trait_args: &'a [Type],
 }
 
 impl CallTarget {
@@ -1506,10 +1524,12 @@ impl CallTarget {
                 field,
                 receiver_place: receiver_place.as_deref(),
                 trait_name: None,
+                trait_args: &[],
             }),
             CallTarget::TraitMember {
                 object,
                 trait_name,
+                trait_args,
                 field,
                 receiver_place,
                 ..
@@ -1518,6 +1538,7 @@ impl CallTarget {
                 field,
                 receiver_place: receiver_place.as_deref(),
                 trait_name: Some(trait_name),
+                trait_args,
             }),
             CallTarget::Runtime {
                 op,
@@ -1528,6 +1549,7 @@ impl CallTarget {
                 field: op.name(),
                 receiver_place: receiver_place.as_deref(),
                 trait_name: None,
+                trait_args: &[],
             }),
             CallTarget::Runtime { receiver: None, .. }
             | CallTarget::Name(_)
@@ -1616,6 +1638,13 @@ pub enum MirFormatPart {
         spec: String,
         value_type: Type,
     },
+    /// `{value:>{width}}`: the spec is a `str` operand rendered when the
+    /// program runs. The value is a number, `str`, or `bool`.
+    Dynamic {
+        value: Operand,
+        spec: Operand,
+        value_type: Type,
+    },
 }
 
 impl MirFormatPart {
@@ -1625,7 +1654,16 @@ impl MirFormatPart {
             MirFormatPart::Literal(_) => None,
             MirFormatPart::Value(value)
             | MirFormatPart::Int64(value)
-            | MirFormatPart::Formatted { value, .. } => Some(value),
+            | MirFormatPart::Formatted { value, .. }
+            | MirFormatPart::Dynamic { value, .. } => Some(value),
+        }
+    }
+
+    /// Every operand the part reads: the value, and a run-time spec.
+    pub fn operands(&self) -> Vec<&Operand> {
+        match self {
+            MirFormatPart::Dynamic { value, spec, .. } => vec![value, spec],
+            _ => self.operand().into_iter().collect(),
         }
     }
 }
@@ -3850,6 +3888,21 @@ impl<'a> MirLoanValidationContext<'a> {
         trait_name: Option<&str>,
         field: &str,
     ) -> std::result::Result<Vec<&'a MirFunction>, String> {
+        self.trait_member_function_candidates(caller, object, trait_name, &[], field)
+    }
+
+    /// As [`Self::member_function_candidates`], keeping for a type-parameter
+    /// receiver only the implementations whose trait arguments can be
+    /// `trait_args`, the receiver's bound: an `Iterator[int64]` bound never
+    /// dispatches to an implementation of `Iterator[(int64, T)]`.
+    fn trait_member_function_candidates(
+        &self,
+        caller: &MirFunction,
+        object: &Operand,
+        trait_name: Option<&str>,
+        trait_args: &[Type],
+        field: &str,
+    ) -> std::result::Result<Vec<&'a MirFunction>, String> {
         let Some(receiver_type) = self.operand_type(caller, object)? else {
             return Ok(Vec::new());
         };
@@ -3885,7 +3938,26 @@ impl<'a> MirLoanValidationContext<'a> {
                 continue;
             }
             let matches_receiver = if matches!(receiver_type, Type::TypeParam(_)) {
-                true
+                trait_args.is_empty() || trait_args.len() != trait_impl.trait_args.len() || {
+                    let mut type_params = BTreeSet::new();
+                    for arg in &trait_impl.trait_args {
+                        collect_type_params_from_type(arg, &mut type_params);
+                    }
+                    let mut substitutions = HashMap::new();
+                    trait_impl
+                        .trait_args
+                        .iter()
+                        .zip(trait_args)
+                        .all(|(pattern, actual)| {
+                            crate::sema::has_unresolved_type_params(actual)
+                                || crate::sema::type_pattern_matches(
+                                    pattern,
+                                    actual,
+                                    &type_params,
+                                    &mut substitutions,
+                                )
+                        })
+                }
             } else {
                 let mut type_params = BTreeSet::new();
                 collect_type_params_from_type(&trait_impl.for_type, &mut type_params);
@@ -4060,6 +4132,7 @@ impl<'a> MirLoanValidationContext<'a> {
             CallTarget::TraitMember {
                 object,
                 trait_name,
+                trait_args,
                 field,
                 receiver_place,
                 ..
@@ -4079,7 +4152,13 @@ impl<'a> MirLoanValidationContext<'a> {
                 }
                 (
                     format!("trait member {trait_name}.{field}"),
-                    self.member_function_candidates(caller, object, Some(trait_name), field)?,
+                    self.trait_member_function_candidates(
+                        caller,
+                        object,
+                        Some(trait_name),
+                        trait_args,
+                        field,
+                    )?,
                     object_origin,
                 )
             }
@@ -5197,13 +5276,14 @@ fn call_result_callable_identities(
                 object,
                 field,
                 trait_name,
+                trait_args,
                 ..
             }) = callee.member_parts()
             else {
                 return Vec::new();
             };
-            let Ok(candidates) =
-                context.member_function_candidates(function, object, trait_name, field)
+            let Ok(candidates) = context
+                .trait_member_function_candidates(function, object, trait_name, trait_args, field)
             else {
                 return Vec::new();
             };
@@ -5220,7 +5300,33 @@ fn call_result_callable_identities(
                     .and_then(|common| common_callable_contract(common, &candidate.return_type));
             }
             if let Some(common) = common {
-                Some(common.clone())
+                // A generic method's result, as `MapIter[T, U, Self]` from
+                // `map[U]`, takes its type arguments from the destination,
+                // which the call's inference already fixed.
+                let mut type_params = BTreeSet::new();
+                collect_type_params_from_type(common, &mut type_params);
+                let mut resolved = common.clone();
+                if !type_params.is_empty() {
+                    if let Ok(Some(destination)) = context.place_type(function, target) {
+                        let mut substitutions = HashMap::new();
+                        if crate::sema::type_pattern_matches(
+                            common,
+                            &destination,
+                            &type_params,
+                            &mut substitutions,
+                        ) {
+                            resolved = substitute_type(common, &substitutions);
+                        }
+                    }
+                }
+                Some(resolved)
+            } else if let Some(destination) =
+                destination_every_candidate_matches(function, target, context, &candidates)
+            {
+                // Generic candidates, as the `map` of each `Iterator`
+                // implementation, whose results all instantiate to the
+                // destination's type agree on it.
+                Some(destination)
             } else {
                 // Candidates disagree: every callable position any of them
                 // declares is poisoned rather than silently unknown.
@@ -5244,6 +5350,59 @@ fn call_result_callable_identities(
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The destination type of a dispatched call when every candidate's result
+/// holds callables at the same positions as the destination, each one an
+/// instance of the destination's callable there. Generic candidates, as the
+/// `map` of each `Iterator` implementation, then agree on the callables
+/// even though their results name different source types.
+fn destination_every_candidate_matches(
+    function: &MirFunction,
+    target: &str,
+    context: &MirLoanValidationContext<'_>,
+    candidates: &[&MirFunction],
+) -> Option<Type> {
+    let destination = context.place_type(function, target).ok().flatten()?;
+    let wanted = callable_identities_in_type(&destination, context);
+    let mut matched_any = false;
+    for candidate in candidates {
+        let found = callable_identities_in_type(&candidate.return_type, context);
+        // A candidate may hold more callables where the destination names a
+        // type parameter, as inside the source of `MapIter[T, U, I]`; the
+        // destination's own positions must all agree.
+        let mut instantiable = true;
+        for (want_suffix, want) in &wanted {
+            let mut instance = None;
+            for (suffix, callable) in &found {
+                let mut type_params = BTreeSet::new();
+                collect_type_params_from_type(&callable.signature, &mut type_params);
+                let mut substitutions = HashMap::new();
+                if suffix == want_suffix
+                    && crate::sema::type_pattern_matches(
+                        &callable.signature,
+                        &want.signature,
+                        &type_params,
+                        &mut substitutions,
+                    )
+                {
+                    instance = Some(substitute_type(&callable.signature, &substitutions));
+                    break;
+                }
+            }
+            match instance {
+                // An instance with another contract changes it.
+                Some(instance) if !instance.identical_contract(&want.signature) => return None,
+                Some(_) => {}
+                // No instance: this implementation's items cannot be the
+                // destination's, as `Enumerate` for an `Iterator[int64]`
+                // bound, so the call never dispatches to it.
+                None => instantiable = false,
+            }
+        }
+        matched_any |= instantiable;
+    }
+    matched_any.then_some(destination)
 }
 
 /// Whether any instruction or terminator in `function` moves a place rooted at
@@ -5293,7 +5452,7 @@ fn function_body_moves_root(function: &MirFunction, root: &str) -> bool {
                 .any(|capture| operand_moves(&capture.value, root)),
             Rvalue::FormatString { parts } => parts
                 .iter()
-                .filter_map(MirFormatPart::operand)
+                .flat_map(MirFormatPart::operands)
                 .any(|operand| operand_moves(operand, root)),
             Rvalue::StartTask {
                 stack_size,
@@ -7853,7 +8012,7 @@ fn validate_loan_rvalue(
             Ok(())
         }
         Rvalue::FormatString { parts } => {
-            for value in parts.iter().filter_map(MirFormatPart::operand) {
+            for value in parts.iter().flat_map(MirFormatPart::operands) {
                 validate_loan_operand(function, value, context, state)?;
             }
             Ok(())
@@ -7994,6 +8153,7 @@ fn validate_loan_rvalue(
                         field,
                         receiver_place,
                         trait_name,
+                        ..
                     } = callee
                         .member_parts()
                         .expect("member and receiver runtime calls have member parts");
@@ -8131,13 +8291,15 @@ fn validate_loan_rvalue(
                 CallTarget::TraitMember {
                     object,
                     trait_name,
+                    trait_args,
                     field,
                     ..
                 } => {
-                    for callee in context.member_function_candidates(
+                    for callee in context.trait_member_function_candidates(
                         function,
                         object,
                         Some(trait_name),
+                        trait_args,
                         field,
                     )? {
                         context.validate_owned_call_args(function, callee, args, state)?;
@@ -10750,7 +10912,7 @@ fn rvalue_place_mentions<'a>(value: &'a Rvalue, mentions: &mut Vec<&'a str>) {
             }
         }
         Rvalue::FormatString { parts } => {
-            for operand in parts.iter().filter_map(MirFormatPart::operand) {
+            for operand in parts.iter().flat_map(MirFormatPart::operands) {
                 operand_place_mention(operand, mentions);
             }
         }
@@ -11842,6 +12004,52 @@ pub(crate) fn trait_impl_method_name(
     )
 }
 
+/// The module that declares the trait `trait_name`, as an implementation in
+/// `module_name` spells it: a trait of the program, a trait of the
+/// implementing module, a `module.Trait` name, or the one module that
+/// declares a trait of that name.
+fn implemented_trait_module<'p>(
+    program: &'p Program,
+    module_name: &str,
+    trait_name: &str,
+) -> Option<&'p str> {
+    if let Some(info) = program.traits.get(trait_name) {
+        return Some(info.module_name.as_str());
+    }
+    let namespaces = || program.module_registry.values();
+    if let Some(info) = namespaces()
+        .filter(|namespace| namespace.path == module_name)
+        .find_map(|namespace| {
+            namespace
+                .traits
+                .get(trait_name)
+                .or_else(|| namespace.all_traits.get(trait_name))
+        })
+    {
+        return Some(info.module_name.as_str());
+    }
+    let (module, leaf) = match trait_name.rsplit_once('.') {
+        Some((module, leaf)) => (Some(module), leaf),
+        None => (None, trait_name),
+    };
+    let mut declaring = namespaces()
+        .flat_map(|namespace| {
+            namespace
+                .all_traits
+                .values()
+                .chain(namespace.traits.values())
+        })
+        .filter(|info| {
+            info.decl.name == leaf && module.is_none_or(|module| info.module_name == module)
+        })
+        .map(|info| info.module_name.as_str())
+        .collect::<BTreeSet<_>>();
+    if declaring.len() == 1 {
+        return declaring.pop_first();
+    }
+    None
+}
+
 fn lower_trait_impl(
     program: &Program,
     module_name: &str,
@@ -11863,9 +12071,12 @@ fn lower_trait_impl(
             .methods
             .iter()
             .any(|written| written.name == method.decl.name);
-        let body_module = match program.traits.get(&trait_impl.trait_name) {
-            Some(trait_info) if inherited => trait_info.module_name.as_str(),
-            _ => module_name,
+        let body_module = match inherited
+            .then(|| implemented_trait_module(program, module_name, &trait_impl.trait_name))
+            .flatten()
+        {
+            Some(trait_module) => trait_module,
+            None => module_name,
         };
         if seen_function_names.insert(qualified_name.clone()) {
             functions.extend(lower_function(
@@ -22916,18 +23127,26 @@ impl<'a> Lowerer<'a> {
 
     /// Sorts the list in `receiver_place` in place, by `key` when one is
     /// given. Every key is computed before the list changes, so a trapping
-    /// key function cannot leave the list half-sorted.
+    /// key function cannot leave the list half-sorted. `options` holds the
+    /// bound `key`, `reverse`, and `compare` arguments in that order.
     fn lower_list_sort(
         &mut self,
         receiver_place: &str,
         element_ty: &Type,
-        key: Option<&Argument>,
-        reverse: Option<&Argument>,
+        options: [Option<&Argument>; 3],
         span: Span,
         result: &str,
     ) {
+        let [key, reverse, compare] = options;
         let receiver_place = receiver_place.to_string();
         let element_ty = element_ty.clone();
+        let comparator = compare.map(|argument| {
+            let callback_ty = self
+                .infer_expr_type(&argument.value)
+                .expect("checked sort comparator should have a function type");
+            let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
+            self.vec_callback_target(&argument.value, callback)
+        });
         let callback = key.map(|argument| {
             let callback_ty = self
                 .infer_expr_type(&argument.value)
@@ -22943,7 +23162,17 @@ impl<'a> Lowerer<'a> {
             })
             .unwrap_or(Operand::Bool(false));
         let source = Operand::Place(receiver_place.clone());
-        if let Some((callback, key_ty)) = callback {
+        if let Some(comparator) = comparator {
+            self.lower_compared_vec_sort(
+                source,
+                &receiver_place,
+                &element_ty,
+                comparator,
+                reverse,
+                span,
+                result,
+            );
+        } else if let Some((callback, key_ty)) = callback {
             let keys = self.new_typed_temp(Type::Named("list".to_string(), vec![key_ty.clone()]));
             self.emit(Instruction::Assign {
                 target: keys.clone(),
@@ -23014,8 +23243,7 @@ impl<'a> Lowerer<'a> {
                 self.lower_list_sort(
                     result,
                     &element_ty,
-                    ordered[1],
-                    ordered[2],
+                    [ordered[1], ordered[2], ordered[3]],
                     expr.span,
                     &ignored,
                 );
@@ -23102,6 +23330,22 @@ impl<'a> Lowerer<'a> {
         for part in parts {
             let lowered = match part {
                 crate::ast::FormatPart::Literal(text) => MirFormatPart::Literal(text.clone()),
+                crate::ast::FormatPart::Expr(expr)
+                    if crate::sema::dynamic_format_parts(expr).is_some() =>
+                {
+                    let (value, spec) =
+                        crate::sema::dynamic_format_parts(expr).expect("matched just above");
+                    let value_type = self
+                        .infer_expr_type(value)
+                        .unwrap_or_else(|| Type::named("Unknown"));
+                    let value = self.lower_expr_at_sequence_point(value, None);
+                    let spec = self.lower_expr_at_sequence_point(spec, None);
+                    MirFormatPart::Dynamic {
+                        value,
+                        spec,
+                        value_type,
+                    }
+                }
                 crate::ast::FormatPart::Expr(expr) => {
                     let value_type = self.infer_expr_type(expr);
                     let value = self.lower_expr_at_sequence_point(expr, None);
@@ -23517,8 +23761,7 @@ impl<'a> Lowerer<'a> {
                 self.lower_list_sort(
                     &receiver_place,
                     &element_ty,
-                    ordered[0],
-                    ordered[1],
+                    [ordered[0], ordered[1], ordered[2]],
                     expr.span,
                     result,
                 );
@@ -29753,6 +29996,45 @@ impl<'a> Lowerer<'a> {
         self.infer_expr_type(expr).or_else(|| Some(hint.clone()))
     }
 
+    /// `substitutions` extended with a method's own type parameters,
+    /// inferred from the call's arguments. A method without type parameters
+    /// keeps `substitutions` as they are.
+    fn with_method_type_args(
+        &self,
+        decl: &crate::ast::FunctionDecl,
+        param_types: &[Type],
+        args: &[Argument],
+        span: Span,
+        substitutions: HashMap<String, Type>,
+    ) -> HashMap<String, Type> {
+        if decl.type_params.is_empty() {
+            return substitutions;
+        }
+        let type_params = decl.type_params.iter().cloned().collect::<BTreeSet<_>>();
+        let param_types = param_types
+            .iter()
+            .map(|ty| substitute_type(ty, &substitutions))
+            .collect::<Vec<_>>();
+        let inferred = self.infer_call_substitutions(
+            decl,
+            &param_types,
+            &type_params,
+            args,
+            span,
+            substitutions.clone(),
+        );
+        // Inside a generic body the arguments can name the caller's own type
+        // parameters; specialization resolves those calls instead.
+        if type_params.iter().any(|param| {
+            inferred
+                .get(param)
+                .is_some_and(crate::sema::has_unresolved_type_params)
+        }) {
+            return substitutions;
+        }
+        inferred
+    }
+
     /// Substitutions for a generic declaration inferred from a call's
     /// arguments the way the checker resolves them: the arguments are bound
     /// to their declaration slots, non-literal arguments are matched first,
@@ -31099,6 +31381,15 @@ impl<'a> Lowerer<'a> {
                         if let Some((method, substitutions)) =
                             self.trait_method_for_receiver(&receiver_type, field)
                         {
+                            // A method's own type parameters, as `U` in
+                            // `map[U](f: def(T) -> U)`, come from its arguments.
+                            let substitutions = self.with_method_type_args(
+                                &method.decl,
+                                &method.signature.params,
+                                args,
+                                expr.span,
+                                substitutions,
+                            );
                             return Some(substitute_type(
                                 &method.signature.return_type,
                                 &substitutions,
@@ -31106,6 +31397,13 @@ impl<'a> Lowerer<'a> {
                         }
                         self.bounded_trait_method_for_receiver(&receiver_type, field)
                             .map(|(_, _, method, substitutions)| {
+                                let substitutions = self.with_method_type_args(
+                                    &method.decl,
+                                    &method.signature.params,
+                                    args,
+                                    expr.span,
+                                    substitutions,
+                                );
                                 substitute_type(&method.signature.return_type, &substitutions)
                             })
                     }

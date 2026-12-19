@@ -1682,7 +1682,9 @@ impl<'a> AnalysisBuilder<'a> {
         scope: &mut BTreeMap<String, BindingInfo>,
     ) {
         match output {
-            ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+            ComprehensionOutput::List(value)
+            | ComprehensionOutput::Set(value)
+            | ComprehensionOutput::Generator(value) => {
                 self.extend_lambda_scope_from_expr(value, target_line, character, scope);
             }
             ComprehensionOutput::Map { key, value } => {
@@ -3815,7 +3817,9 @@ impl<'a> AnalysisBuilder<'a> {
         scope: &BTreeMap<String, BindingInfo>,
     ) {
         match output {
-            ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+            ComprehensionOutput::List(value)
+            | ComprehensionOutput::Set(value)
+            | ComprehensionOutput::Generator(value) => {
                 self.visit_expr(value, scope);
             }
             ComprehensionOutput::Map { key, value } => {
@@ -7222,9 +7226,9 @@ fn expression_end_line(expr: &Expr) -> usize {
             .fold(expr.span.line, usize::max),
         ExprKind::Comprehension { output, clauses } => {
             let output_end = match output {
-                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
-                    expression_end_line(value)
-                }
+                ComprehensionOutput::List(value)
+                | ComprehensionOutput::Set(value)
+                | ComprehensionOutput::Generator(value) => expression_end_line(value),
                 ComprehensionOutput::Map { key, value } => {
                     expression_end_line(key).max(expression_end_line(value))
                 }

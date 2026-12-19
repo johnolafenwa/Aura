@@ -23,6 +23,7 @@ pub(crate) use loans::{synthetic_returned_view_decl, SYNTHETIC_CALLABLE_DECL};
 pub(crate) use types::closure_call_kind_for;
 mod display;
 pub(crate) mod fixed_arrays;
+mod generator_exprs;
 mod generators;
 pub(crate) use display::{is_prelude_display, DISPLAY_METHOD, DISPLAY_TRAIT};
 pub(crate) use generators::is_generator_wrapper;
@@ -1347,6 +1348,25 @@ fn span_as_list_type(ty: Type) -> Type {
 /// a `Span[uint8]` (ADR-0240).
 pub(crate) fn mapped_file_type(ty: &Type) -> bool {
     matches!(ty, Type::Named(name, args) if args.is_empty() && matches!(name.as_str(), "fs.Mmap" | "fs.MmapMut"))
+}
+
+/// The value and spec of an f-string part with a run-time format
+/// specification, `{value:>{width}}`, which the parser writes as
+/// `%format(value, f">{width}")`.
+pub(crate) fn dynamic_format_parts(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    match (&callee.kind, args.as_slice()) {
+        (ExprKind::Name(name), [value, spec])
+            if name == crate::call::DYNAMIC_FORMAT_BUILTIN
+                && value.name.is_none()
+                && spec.name.is_none() =>
+        {
+            Some((&value.value, &spec.value))
+        }
+        _ => None,
+    }
 }
 
 fn reject_rendered_span(ty: &Type, span: crate::diag::Span) -> Result<()> {
@@ -4953,12 +4973,46 @@ impl<'a> FunctionChecker<'a> {
                     check_output(key, expected_output.first(), "map comprehension key")?,
                     check_output(value, expected_output.get(1), "map comprehension value")?,
                 ],
+                ComprehensionOutput::Generator(_) => {
+                    unreachable!(
+                        "generator expressions are rewritten before their clauses are typed"
+                    )
+                }
             }
         };
 
         self.reject_loop_carried_moves(&loop_baseline, &body_locals, "comprehension", clause.span)?;
         self.merge_control_flow_moves(locals, &[&loop_baseline, &body_locals]);
         Ok(result_types)
+    }
+
+    /// Checks an f-string part whose format specification is built when
+    /// the program runs. Its value is a number, `str`, or `bool`, whose
+    /// rendering the run-time spec can change; a spec that does not suit
+    /// the value stops the program.
+    fn check_dynamic_format_part(
+        &self,
+        value: &Expr,
+        spec: &Expr,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        let value_type = self.type_of_expr(value, locals)?;
+        reject_rendered_span(&value_type, value.span)?;
+        let formattable = is_numeric_type(&value_type)
+            || matches!(&value_type, Type::Named(name, args)
+                if args.is_empty() && matches!(name.as_str(), "str" | "bool"));
+        if !formattable {
+            return Err(Diagnostic::coded_at(
+                "AU2233",
+                value.span,
+                format!(
+                    "a format specification with replacement fields needs a number, `str`, or `bool` value, found `{value_type}`"
+                ),
+            )
+            .with_help("write a fixed specification, or format the value with `str(...)` first"));
+        }
+        self.type_of_expr(spec, locals)?;
+        Ok(())
     }
 
     fn type_of_comprehension(
@@ -4969,6 +5023,9 @@ impl<'a> FunctionChecker<'a> {
         locals: &mut HashMap<String, LocalBinding>,
         expected: Option<&Type>,
     ) -> Result<Type> {
+        if matches!(output, ComprehensionOutput::Generator(_)) {
+            return Err(self.discover_generator_expression(clauses, span, locals)?);
+        }
         let expected_output = match (output, expected) {
             (ComprehensionOutput::List(_), Some(Type::Named(name, args)))
                 if name == "list" && args.len() == 1 =>
@@ -5018,6 +5075,9 @@ impl<'a> FunctionChecker<'a> {
                     "dict".to_string(),
                     vec![output_types[0].clone(), output_types[1].clone()],
                 )
+            }
+            ComprehensionOutput::Generator(_) => {
+                unreachable!("generator expressions are rewritten before they are typed")
             }
         };
         let id = ComprehensionId::new(self.module_name, self.closure_owner.clone(), span);
@@ -9316,6 +9376,10 @@ impl<'a> FunctionChecker<'a> {
                 for part in parts {
                     match part {
                         crate::ast::FormatPart::Expr(expr) => {
+                            if let Some((value, spec)) = dynamic_format_parts(expr) {
+                                self.check_dynamic_format_part(value, spec, locals)?;
+                                continue;
+                            }
                             let value_type = self.type_of_expr(expr, locals)?;
                             reject_rendered_span(&value_type, expr.span)?;
                         }
@@ -11401,11 +11465,28 @@ impl<'a> FunctionChecker<'a> {
             BinaryOp::Less | BinaryOp::LessEq | BinaryOp::Greater | BinaryOp::GreaterEq
         ) && (matches!(left_ty, Type::Tuple(_)) || matches!(right_ty, Type::Tuple(_)))
         {
+            // Tuples of one type whose elements all have a built-in order
+            // compare lexicographically (ADR-0296).
+            if left_ty == right_ty && crate::mir::is_builtin_ordered_tuple(&left_ty) {
+                return Ok(Type::named("bool"));
+            }
+            if left_ty != right_ty {
+                return Err(Diagnostic::coded_at(
+                    "AU2002",
+                    span,
+                    format!(
+                        "tuple ordering operands must have the same type, found `{left_ty}` and `{right_ty}`"
+                    ),
+                ));
+            }
             return Err(Diagnostic::coded_at(
                 "AU2003",
                 span,
-                "tuple ordering is not supported; use `==` or `!=`, or compare tuple elements explicitly",
-            ));
+                format!(
+                    "tuple `{left_ty}` has no order: tuple ordering needs every element to be an integer, float, `str`, `Duration`, or such a tuple"
+                ),
+            )
+            .with_help("compare the elements explicitly, or sort with a `key` that returns an orderable value"));
         }
         if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
             && left_ty != right_ty
@@ -12884,8 +12965,20 @@ impl<'a> FunctionChecker<'a> {
                                 builtin.name()
                             ),
                         )?;
+                        if matches!(builtin, BuiltinFunction::Any | BuiltinFunction::All) {
+                            generator_exprs::note_lazy_reducer(
+                                self.module_name,
+                                &values_arg.value,
+                                builtin.name(),
+                            );
+                        }
                         let values_ty =
                             span_as_list_type(self.type_of_expr(&values_arg.value, locals)?);
+                        if let Some(collected) =
+                            self.discover_collected_iterator_argument(&values_arg.value, &values_ty)
+                        {
+                            return Err(collected);
+                        }
                         self.apply_builtin_function_argument_passing(
                             builtin, 0, values_arg, locals,
                         )?;
@@ -12964,6 +13057,11 @@ impl<'a> FunctionChecker<'a> {
                             ),
                         )?;
                         let values_ty = self.type_of_expr(&values_arg.value, locals)?;
+                        if let Some(collected) =
+                            self.discover_collected_iterator_argument(&values_arg.value, &values_ty)
+                        {
+                            return Err(collected);
+                        }
                         self.apply_builtin_function_argument_passing(
                             builtin, 0, values_arg, locals,
                         )?;
@@ -12987,7 +13085,23 @@ impl<'a> FunctionChecker<'a> {
                         };
                         self.reject_rng_duplication(builtin.name(), &element_ty, values_arg.span)?;
                         if builtin == BuiltinFunction::Sorted {
-                            if let Some(key_arg) = ordered_args[1] {
+                            if let Some(compare_arg) = ordered_args[3] {
+                                if let Some(key_arg) = ordered_args[1] {
+                                    return Err(both_key_and_compare(key_arg.span));
+                                }
+                                self.comparator_callback_return_type(
+                                    "list",
+                                    compare_arg,
+                                    &element_ty,
+                                    locals,
+                                )?;
+                                self.apply_builtin_function_argument_passing(
+                                    builtin,
+                                    3,
+                                    compare_arg,
+                                    locals,
+                                )?;
+                            } else if let Some(key_arg) = ordered_args[1] {
                                 let key_ty = self.vec_callback_return_type(
                                     "sort",
                                     key_arg,
@@ -15273,7 +15387,23 @@ impl<'a> FunctionChecker<'a> {
                                 }
                                 BuiltinMember::VecSort => {
                                     self.require_mutable_receiver(object, field, span, locals)?;
-                                    if let Some(key_arg) = ordered_args[0] {
+                                    if let Some(compare_arg) = ordered_args[2] {
+                                        if let Some(key_arg) = ordered_args[0] {
+                                            return Err(both_key_and_compare(key_arg.span));
+                                        }
+                                        self.comparator_callback_return_type(
+                                            "list",
+                                            compare_arg,
+                                            &receiver_args[0],
+                                            locals,
+                                        )?;
+                                        self.apply_builtin_argument_passing(
+                                            builtin_member,
+                                            2,
+                                            compare_arg,
+                                            locals,
+                                        )?;
+                                    } else if let Some(key_arg) = ordered_args[0] {
                                         let key_ty = self.vec_callback_return_type(
                                             "sort",
                                             key_arg,
@@ -19542,7 +19672,17 @@ impl Drop for SpecScope {
 }
 
 /// Whether a closure type captures a shared or mutable loan.
-fn closure_holds_loan(ty: &Type) -> bool {
+/// The error for a sort given both a `key` and a `compare` function.
+fn both_key_and_compare(span: crate::diag::Span) -> Diagnostic {
+    Diagnostic::coded_at(
+        "AU2231",
+        span,
+        "a sort takes a `key` or a `compare` function, not both",
+    )
+    .with_help("fold the key into the comparison, or drop `compare` and sort by the key")
+}
+
+pub(super) fn closure_holds_loan(ty: &Type) -> bool {
     matches!(ty, Type::Closure { captures, .. } if captures.iter().any(|capture| matches!(
         capture.mode,
         ClosureCaptureMode::SharedView | ClosureCaptureMode::MutableView

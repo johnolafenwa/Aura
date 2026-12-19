@@ -1656,7 +1656,7 @@ fn lower_format(
                 }
                 _ => return None,
             },
-            MirFormatPart::Formatted { .. } => return None,
+            MirFormatPart::Formatted { .. } | MirFormatPart::Dynamic { .. } => return None,
         });
     }
     let release = |address: String, fresh: &mut Fresh, out: &mut Vec<Instruction>| {
@@ -1673,7 +1673,9 @@ fn lower_format(
         let operand = match part {
             MirFormatPart::Literal(text) => Operand::String(text.clone()),
             MirFormatPart::Int64(operand) | MirFormatPart::Value(operand) => operand.clone(),
-            MirFormatPart::Formatted { value, .. } => value.clone(),
+            MirFormatPart::Formatted { value, .. } | MirFormatPart::Dynamic { value, .. } => {
+                value.clone()
+            }
         };
         let mut written = None;
         let (bytes, length) = match writer {

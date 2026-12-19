@@ -1165,7 +1165,7 @@ fn builtin_member_metadata_resolution_and_binding_surface_are_stable() {
     assert_eq!(BuiltinMember::VecLen.detail(), "len() -> int64");
     assert_eq!(
         BuiltinMember::VecSort.detail(),
-        "sort(key: def(T) -> K = ..., reverse: bool = false) -> None"
+        "sort(key: def(T) -> K = ..., reverse: bool = false, *, compare: def(T, T) -> int64 = ...) -> None"
     );
     assert_eq!(
         BuiltinMember::VecMap.detail(),

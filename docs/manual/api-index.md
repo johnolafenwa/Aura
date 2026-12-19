@@ -28,7 +28,7 @@ message evaluation, `AU4001`, cleanup, and matching behavior across backends.
 | `sum` | `sum(values: list[T]\|set[T]\|Span[T]\|Range\|Array[T]) -> T` | Adds the elements left to right with checked arithmetic. An empty collection gives zero. |
 | `any` | `any(values: list[bool]\|set[bool]\|Span[bool]) -> bool` | Whether some element is `true`. Stops at the first `true`. |
 | `all` | `all(values: list[bool]\|set[bool]\|Span[bool]) -> bool` | Whether every element is `true`. Stops at the first `false`. |
-| `sorted` | `sorted(values: list[T]\|Span[T]\|set[T]\|Range, *, key: def(T) -> K = ..., reverse: bool = false) -> list[T]` | A new list of the elements in stable sorted order, as `list.sort` orders them. The argument stays usable. |
+| `sorted` | `sorted(values: list[T]\|Span[T]\|set[T]\|Range, *, key: def(T) -> K = ..., reverse: bool = false, compare: def(T, T) -> int64 = ...) -> list[T]` | A new list of the elements in stable sorted order, as `list.sort` orders them. The argument stays usable. An iterator argument is collected first. |
 | `reversed` | `reversed(values: list[T]\|Span[T]\|Range) -> list[T]` | A new list of the elements in reverse order. |
 | `list` | `list(values: list[T]\|Span[T]\|set[T]\|Range) -> list[T]` | A new list of the elements in iteration order. |
 | `sqrt` | `sqrt(value: float32|float64) -> float32|float64` | Square root. |
@@ -530,6 +530,7 @@ time disambiguation, zone abbreviations, RFC 9557 strings, and zoned parsing.
 | `list.reverse` | `reverse() -> None` | Reverses the list in place. |
 | `list.sort` | `sort(reverse: bool = false) -> None` | Stable in-place sort by natural order. Requires `T: Ord`. |
 | `list.sort` | `sort[K](key: def(T) -> K, reverse: bool = false) -> None` | Stable sort by key. Computes each key once before changing the list. Requires `K: Ord`. |
+| `list.sort` | `sort(*, compare: def(T, T) -> int64, reverse: bool = false) -> None` | Stable sort by a comparison: negative sorts the first value first, zero ties. Decides the order before moving any element. |
 | `list.map` | `map[U](f: def(T) -> U) -> list[U]` | Traverses the list eagerly through shared access into a fresh owned result. The source stays usable. |
 | `list.filter` | `filter(f: def(T) -> bool) -> list[T]` | Traverses the list eagerly through shared access into a fresh owned result. The source stays usable. Requires clone-safe `T`. |
 | `list.reserve` | `reserve(additional: int64) -> None` | Makes room for at least `len() + additional` elements. |

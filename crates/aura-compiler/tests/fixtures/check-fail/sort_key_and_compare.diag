@@ -1,0 +1,6 @@
+error[AU2231]: a sort takes a `key` or a `compare` function, not both
+ --> crates/aura-compiler/tests/fixtures/check-fail/sort_key_and_compare.au:3:26
+  |
+3 |     print(sorted(values, key=lambda v: -v, compare=lambda a, b: a - b))
+  |                          ^
+  = help: fold the key into the comparison, or drop `compare` and sort by the key

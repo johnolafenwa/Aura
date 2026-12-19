@@ -298,7 +298,9 @@ fn walk_expr(expr: &Expr, local_function: bool, emit: &mut dyn FnMut(Site<'_>)) 
         }
         ExprKind::Comprehension { output, clauses } => {
             match output {
-                ComprehensionOutput::List(item) | ComprehensionOutput::Set(item) => {
+                ComprehensionOutput::List(item)
+                | ComprehensionOutput::Set(item)
+                | ComprehensionOutput::Generator(item) => {
                     walk_expr(item, local_function, emit);
                 }
                 ComprehensionOutput::Map { key, value } => {

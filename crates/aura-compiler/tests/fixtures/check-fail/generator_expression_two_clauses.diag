@@ -1,0 +1,6 @@
+error[AU2232]: a generator expression takes one `for` clause
+ --> crates/aura-compiler/tests/fixtures/check-fail/generator_expression_two_clauses.au:3:33
+  |
+3 |     print(sum(x for row in rows for x in row))
+  |                                 ^
+  = help: write a generator function with nested loops, or an eager list comprehension

@@ -76,7 +76,7 @@ String and format-specification diagnostics are described under
 | `AU2002` | type mismatch | A value of the wrong type, a callback with the wrong contract, a type without the ordering an operation needs, or a format specification that does not fit its value. | Make the value's type match the type the position requires. |
 | `AU2003` | unsupported operator | An operator the operand types do not define, including ordering or arithmetic on a union. | Use an operator the operand types define. |
 | `AU2004` | argument binding | Arguments that do not bind to the callee's parameters. | Match the call to the callee's parameter list. |
-| `AU2005` | unsupported syntax or feature | Python-shaped source, a generator expression, slice assignment to a list or `str`, a decorator inside a function body, or a reserved FFI contract. | Use the Aura form the message names. |
+| `AU2005` | unsupported syntax or feature | Python-shaped source, a generator expression that is not a call's only argument, slice assignment to a list or `str`, a decorator inside a function body, or a reserved FFI contract. | Use the Aura form the message names. |
 | `AU2006` | builtin method collision | A trait method whose name shadows a builtin member of its target. | Rename the trait method. |
 | `AU2007` | builtin function redefinition | A module-level function named after a builtin function. | Rename the function. |
 | `AU2008` | equality unavailable | `==`, `!=`, or an equality-based collection operation on a type without equality. | Use a type that defines equality, or avoid the equality-based operation. |
@@ -137,6 +137,10 @@ String and format-specification diagnostics are described under
 | `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
 | `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
 | `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
+| `AU2230` | compare function result | A `compare=` function for `list.sort` or `sorted` that does not return `int64`. | Return a negative number when the first value sorts first, zero for a tie, and a positive number otherwise. |
+| `AU2231` | sort key and compare together | A sort given both `key=` and `compare=`. | Fold the key into the comparison, or drop `compare`. |
+| `AU2232` | generator expression form | A generator expression with more than one `for` clause, or one outside a function body or lambda expression body. | Write a generator function, or use an eager list comprehension. |
+| `AU2233` | run-time format specification value | A format specification with replacement fields, such as `{x:>{width}}`, on a value that is not a number, `str`, or `bool`. | Use a fixed specification, or format `str(value)`. |
 | `AU2999` | general compile-time rejection | A rejection that has no narrower public category. | Follow the message. |
 
 **`AU2002` type mismatch.** List `map`, `filter`, and keyed `sort` require the
@@ -825,11 +829,11 @@ expression lambdas.
 
 ### Comprehensions
 
-Eager list, set, and dictionary comprehensions are accepted. A generator
-expression, parenthesized or used as a call argument, receives this exact
+Eager list, set, and dictionary comprehensions are accepted. A bare
+generator expression that is not a call's only argument receives this exact
 `AU2005`:
 
-    generator expressions are unavailable; use an eager owned list comprehension or an explicit loop
+    a generator expression must be the only argument of a call; put it in parentheses
 
 `mut` or `own` in a comprehension clause is malformed syntax. It receives
 `AU1101` with this exact message:
@@ -875,8 +879,10 @@ proves the error.
 | --- | --- |
 | `AU1001` | A malformed or unterminated ordinary, triple-quoted, or raw string, including a later physical line that contains an invalid escape. |
 | `AU1002` | A raw or triple-quoted f-string prefix. The guidance names the supported form. |
-| `AU1101` | Malformed static format grammar, nested fields, unsupported codes, or a width or precision above `1_000_000`. |
+| `AU1101` | Malformed static format grammar, a replacement field inside a spec with a spec of its own, unsupported codes, or a width or precision above `1_000_000`. |
 | `AU2002` | A valid specification that does not fit the interpolation's static type. |
+| `AU2233` | A spec with replacement fields on a value that is not a number, `str`, or `bool`. |
+| `AU4001` | A spec built when the program runs that is malformed or does not suit the value. |
 | `AU4003` | An empty separator in `str.split_once` or `str.rsplit_once`, an empty text in `str.count`, or a negative `str.repeat` count. |
 | `AU4005` | Constructed string output above the 64 MiB limit. The trap happens before the oversized append changes the partial result. `str.repeat` checks the full size before it allocates. |
 

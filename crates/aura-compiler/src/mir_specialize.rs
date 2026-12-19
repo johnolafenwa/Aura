@@ -738,6 +738,15 @@ impl Substitution<'_> {
                             self.operand(value);
                             self.types([value_type]);
                         }
+                        MirFormatPart::Dynamic {
+                            value,
+                            spec,
+                            value_type,
+                        } => {
+                            self.operand(value);
+                            self.operand(spec);
+                            self.types([value_type]);
+                        }
                     }
                 }
             }

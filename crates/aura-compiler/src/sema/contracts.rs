@@ -1023,9 +1023,9 @@ fn reject_impure_condition<'e>(
         }
         ExprKind::Comprehension { output, clauses } => {
             match output {
-                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
-                    check!(value)?
-                }
+                ComprehensionOutput::List(value)
+                | ComprehensionOutput::Set(value)
+                | ComprehensionOutput::Generator(value) => check!(value)?,
                 ComprehensionOutput::Map { key, value } => {
                     check!(key)?;
                     check!(value)?;

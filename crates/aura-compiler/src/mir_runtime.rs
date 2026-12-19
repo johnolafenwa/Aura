@@ -357,7 +357,7 @@ fn untrusted_ffi_in_rvalue(value: &Rvalue) -> Option<&str> {
             }),
         Rvalue::FormatString { parts } => parts
             .iter()
-            .filter_map(MirFormatPart::operand)
+            .flat_map(MirFormatPart::operands)
             .find_map(untrusted_ffi_in_operand),
         Rvalue::StartTask {
             stack_size,
@@ -679,7 +679,7 @@ fn rvalue_materializes_process_run(value: &Rvalue) -> bool {
             .any(|capture| operand_is_process_run_function(&capture.value)),
         Rvalue::FormatString { parts } => parts
             .iter()
-            .filter_map(crate::mir::MirFormatPart::operand)
+            .flat_map(crate::mir::MirFormatPart::operands)
             .any(operand_is_process_run_function),
         // `rvalue_uses_lightweight_tasks` recognizes every `StartTask` before
         // consulting this recursive materialization helper. Inspecting its
@@ -5358,6 +5358,28 @@ impl MirRuntime {
                                 &value,
                                 value_type,
                                 spec,
+                                &mut |value| self.render_display(value),
+                            )?;
+                            append_string_checked(&mut rendered, &formatted)?;
+                        }
+                        MirFormatPart::Dynamic {
+                            value,
+                            spec,
+                            value_type,
+                        } => {
+                            let value = self.evaluate_operand(value, env)?;
+                            let spec = match self.evaluate_operand(spec, env)? {
+                                Value::String(spec) => spec,
+                                other => {
+                                    return Err(Diagnostic::new(format!(
+                                        "internal error: a run-time format spec is `{other:?}`, not `str`"
+                                    )))
+                                }
+                            };
+                            let formatted = format_runtime_value_with(
+                                &value,
+                                value_type,
+                                &spec,
                                 &mut |value| self.render_display(value),
                             )?;
                             append_string_checked(&mut rendered, &formatted)?;
@@ -12008,10 +12030,6 @@ impl MirRuntime {
                     left.checked_div(right)
                         .expect("non-zero integer division is total"),
                 )),
-                (Value::Float(_left), Value::Float(0.0)) => Err(match span {
-                    Some(span) => Diagnostic::at(span, "division by zero"),
-                    None => Diagnostic::new("division by zero"),
-                }),
                 (Value::Float(left), Value::Float(right)) => Ok(Value::Float(left / right)),
                 _ => Err(Diagnostic::new(
                     "MIR binary division requires matching numeric operands",
@@ -12026,10 +12044,6 @@ impl MirRuntime {
                     left.checked_floor_div(right)
                         .expect("non-zero matching integer floor division is total"),
                 )),
-                (Value::Float(_), Value::Float(0.0)) => Err(match span {
-                    Some(span) => Diagnostic::at(span, "division by zero"),
-                    None => Diagnostic::new("division by zero"),
-                }),
                 (Value::Float(left), Value::Float(right)) => {
                     Ok(Value::Float(float_floor_divmod(left, right).0))
                 }
@@ -12057,10 +12071,6 @@ impl MirRuntime {
                     left.checked_floor_rem(right)
                         .expect("non-zero integer remainder is total"),
                 )),
-                (Value::Float(_left), Value::Float(0.0)) => Err(match span {
-                    Some(span) => Diagnostic::at(span, "division by zero"),
-                    None => Diagnostic::new("division by zero"),
-                }),
                 (Value::Float(left), Value::Float(right)) => {
                     Ok(Value::Float(float_floor_divmod(left, right).1))
                 }
@@ -14239,8 +14249,27 @@ fn eval_ordering(op: crate::ast::BinaryOp, left: Value, right: Value) -> Result<
             crate::ast::BinaryOp::GreaterEq => left >= right,
             _ => unreachable!("non-ordering op passed to eval_ordering"),
         })),
+        (Value::Tuple(left), Value::Tuple(right)) => {
+            let equal_result = matches!(
+                op,
+                crate::ast::BinaryOp::LessEq | crate::ast::BinaryOp::GreaterEq
+            );
+            crate::runtime_value::tuple_ordering(
+                &left.elements,
+                &right.elements,
+                equal_result,
+                &mut |left, right| match eval_ordering(op, left.clone(), right.clone()) {
+                    Ok(Value::Bool(result)) => Some(result),
+                    _ => None,
+                },
+            )
+            .map(Value::Bool)
+            .ok_or_else(|| {
+                Diagnostic::new("MIR tuple ordering requires elements with a built-in order")
+            })
+        }
         _ => Err(Diagnostic::new(
-            "MIR ordering comparisons require matching numeric, Duration, or str operands",
+            "MIR ordering comparisons require matching numeric, Duration, str, or tuple operands",
         )),
     }
 }

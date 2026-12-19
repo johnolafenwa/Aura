@@ -6978,6 +6978,26 @@ fn compare_value_refs(
                 )))
             }
         })),
+        (Value::Tuple(left_tuple), Value::Tuple(right_tuple)) => {
+            let equal_result = matches!(op, BinaryOp::LessEq | BinaryOp::GreaterEq);
+            crate::runtime_value::tuple_ordering(
+                &left_tuple.elements,
+                &right_tuple.elements,
+                equal_result,
+                &mut |left, right| match compare_value_refs(left, right, op) {
+                    Ok(Value::Bool(result)) => Some(result),
+                    _ => None,
+                },
+            )
+            .map(Value::Bool)
+            .ok_or_else(|| {
+                Diagnostic::new(format!(
+                    "unsupported comparison between `{}` and `{}`",
+                    value_type_name(left),
+                    value_type_name(right)
+                ))
+            })
+        }
         (left, right) => Err(Diagnostic::new(format!(
             "unsupported comparison between `{}` and `{}`",
             value_type_name(left),
@@ -7092,7 +7112,6 @@ fn eval_binary_value_with_float_width(
                 left.checked_div(right)
                     .expect("non-zero integer division is total"),
             )),
-            (Value::Float(_), Value::Float(0.0)) => Err(Diagnostic::new("division by zero")),
             (Value::Float(left), Value::Float(right)) => Ok(Value::Float(left / right)),
             (left, right) => Err(unsupported_binary_operands("/", &left, &right)),
         },
@@ -7112,7 +7131,6 @@ fn eval_binary_value_with_float_width(
                 left.checked_floor_div(right)
                     .expect("non-zero matching integer floor division is total"),
             )),
-            (Value::Float(_), Value::Float(0.0)) => Err(Diagnostic::new("division by zero")),
             (Value::Float(left), Value::Float(right)) => {
                 Ok(Value::Float(float_floor_divmod(left, right).0))
             }
@@ -7126,7 +7144,6 @@ fn eval_binary_value_with_float_width(
                 left.checked_floor_rem(right)
                     .expect("non-zero integer remainder is total"),
             )),
-            (Value::Float(_), Value::Float(0.0)) => Err(Diagnostic::new("division by zero")),
             (Value::Float(left), Value::Float(right)) => {
                 Ok(Value::Float(float_floor_divmod(left, right).1))
             }
@@ -9474,6 +9491,34 @@ pub extern "C-unwind" fn aura_direct_format_push_formatted(
     task_runtime_boundary(|| {
         let spec = decode_bytes(spec_ptr, spec_len);
         let value_type = Type::named(decode_bytes(type_ptr, type_len));
+        let value = unsafe { value_ref(value) };
+        match format_runtime_value_with(&value, &value_type, &spec, &mut |value| {
+            Ok(render_direct_display(value))
+        }) {
+            Ok(rendered) => push_format_text(builder, &rendered),
+            Err(error) => runtime_diagnostic_error(error),
+        }
+    })
+}
+
+/// Appends `{value:spec}` where the spec is a `str` built when the program
+/// runs, as in `{value:>{width}}`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_format_push_dynamic(
+    builder: *mut OpaqueValue,
+    value: *mut OpaqueValue,
+    spec: *mut OpaqueValue,
+    type_ptr: *const u8,
+    type_len: usize,
+) {
+    task_runtime_boundary(|| {
+        let value_type = Type::named(decode_bytes(type_ptr, type_len));
+        let spec = match unsafe { value_ref(spec) } {
+            Value::String(spec) => spec.to_string(),
+            other => runtime_error(format!(
+                "internal error: a run-time format spec is `{other:?}`, not `str`"
+            )),
+        };
         let value = unsafe { value_ref(value) };
         match format_runtime_value_with(&value, &value_type, &spec, &mut |value| {
             Ok(render_direct_display(value))

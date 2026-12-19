@@ -465,6 +465,26 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "misplaced `example` clause",
     },
     DiagnosticCodeInfo {
+        code: "AU2230",
+        band: "names/types",
+        title: "compare function result",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2231",
+        band: "names/types",
+        title: "sort key and compare together",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2232",
+        band: "names/types",
+        title: "generator expression form",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2233",
+        band: "names/types",
+        title: "run-time format specification value",
+    },
+    DiagnosticCodeInfo {
         code: "AU2250",
         band: "names/types",
         title: "`Eq` implementation replaces `eq`",
