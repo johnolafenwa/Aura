@@ -17270,6 +17270,52 @@ impl<'a> FunctionChecker<'a> {
                             return match builtin_member {
                                 BuiltinMember::HttpExchangeMethod
                                 | BuiltinMember::HttpExchangePath => Ok(Type::named("str")),
+                                BuiltinMember::HttpExchangeHeaderItems => Ok(Type::Named(
+                                    "list".into(),
+                                    vec![Type::Tuple(vec![Type::named("str"), Type::named("str")])],
+                                )),
+                                BuiltinMember::HttpExchangeStartResponse
+                                | BuiltinMember::HttpExchangeWriteChunk
+                                | BuiltinMember::HttpExchangeFinishResponse => {
+                                    let expected = match builtin_member {
+                                        BuiltinMember::HttpExchangeStartResponse => vec![
+                                            Type::named("int32"),
+                                            Type::Named(
+                                                "list".into(),
+                                                vec![Type::Tuple(vec![
+                                                    Type::named("str"),
+                                                    Type::named("str"),
+                                                ])],
+                                            ),
+                                        ],
+                                        BuiltinMember::HttpExchangeWriteChunk => vec![bytes_ty],
+                                        _ => Vec::new(),
+                                    };
+                                    for (index, ty) in expected.iter().enumerate() {
+                                        let arg = self.bound_argument(
+                                            &ordered_args,
+                                            index,
+                                            span,
+                                            "internal error",
+                                        )?;
+                                        self.check_builtin_argument_type(
+                                            arg,
+                                            ty,
+                                            locals,
+                                            builtin_member.name(),
+                                        )?;
+                                        self.apply_builtin_argument_passing(
+                                            builtin_member,
+                                            index,
+                                            arg,
+                                            locals,
+                                        )?;
+                                    }
+                                    Ok(Type::Named(
+                                        "Result".into(),
+                                        vec![Type::Unit, crate::builtin_modules::io_error_type()],
+                                    ))
+                                }
                                 BuiltinMember::HttpExchangeHeaders => Ok(headers_ty),
                                 BuiltinMember::HttpExchangeBodyText => Ok(Type::Named(
                                     "Result".to_string(),
