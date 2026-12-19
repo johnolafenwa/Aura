@@ -629,6 +629,7 @@ commands never report them. See [Verification](/manual/verification).
 | `AU5172` | ensures holds with the body erased | An `ensures` follows from the `requires` and the types alone. | State what the body computes. |
 | `AU5173` | requires that no check needs | Every check of a proved function stays proved without this `requires`. | Drop it, or keep a domain restriction with `@allow("unused-requires")`. |
 | `AU5174` | example contradicts the contract | No result the `ensures` allows gives the `example`. | Fix the example, or the `ensures` that rules it out. See [Examples](/manual/verification#examples). |
+| `AU5240` | library function not proved | `aura verify --std <module> --strict` found a standard library function that is runtime-checked. | Prove its checks, or mark it `@trusted("reason")`. See [Library Contracts](/manual/library-contracts#the-library-gate). |
 
 ## Diagnostic Structure
 

@@ -1,9 +1,11 @@
 import tz
 
 
-@trusted("the zone store uses zero-based indices and returns -1 for a missing zone")
+@trusted("the zone store uses zero-based indices with `UTC` at 0, and returns -1 for a missing zone and for an empty name")
 def __aura_lookup(name: str) -> int64:
     ensures result >= -1
+    ensures name != "" or result == -1
+    ensures name != "UTC" or result == 0
 
 
 @trusted("the local zone is an index into the zone store or -1 on failure")
@@ -15,3 +17,77 @@ def __aura_local(kind: int64) -> int64:
 @trusted("Jiff offsets range from minus 25:59:59 to plus 25:59:59")
 def __aura_offset_info(zone_id: int64, seconds: int64, nanos: int64) -> (int64, bool, str):
     ensures -93599 <= result[0] and result[0] <= 93599
+
+
+@trusted("a zone name is `UTC` or the canonical IANA name it was looked up by, never empty")
+def __aura_name(zone_id: int64) -> str:
+    ensures result != ""
+
+
+@trusted("the zone list is only read, so the call takes kind 0")
+def __aura_available(kind: int64) -> list[str]:
+    requires kind == 0
+
+
+@trusted("a resolved instant is checked against the years 1 to 9999 and keeps its nanoseconds; Jiff offsets stay inside 25:59:59; status 0 needs valid calendar fields")
+def __aura_resolve(
+    zone_id: int64,
+    year: int64,
+    month: int64,
+    day: int64,
+    hour: int64,
+    minute: int64,
+    second: int64,
+    nanosecond: int64,
+    mode: int64,
+) -> (int64, int64, int64, int64, bool, str):
+    ensures 0 <= result[0] and result[0] <= 3
+    ensures result[0] != 0 or (
+        -62135596800 <= result[1]
+        and result[1] <= 253402300799
+        and result[2] == nanosecond
+        and -93599 <= result[3]
+        and result[3] <= 93599
+    )
+    ensures result[0] != 0 or (
+        1 <= year
+        and year <= 9999
+        and 1 <= month
+        and month <= 12
+        and 1 <= day
+        and day <= 31
+        and 0 <= hour
+        and hour <= 23
+        and 0 <= minute
+        and minute <= 59
+        and 0 <= second
+        and second <= 59
+        and 0 <= nanosecond
+        and nanosecond <= 999999999
+    )
+
+
+@trusted("the runtime copies a pattern without `%` directives unchanged")
+def __aura_format(zone_id: int64, seconds: int64, nanos: int64, pattern: str) -> (bool, str):
+    ensures match result:
+        case (ok, text):
+            not ok or pattern.contains("%") or text == pattern
+
+
+@trusted("the runtime writes a four-digit year, five two-digit fields, a signed offset of at least six characters and the bracketed zone name")
+def __aura_iso_string(zone_id: int64, seconds: int64, nanos: int64) -> str:
+    ensures len(result) >= 28 and result.ends_with("]")
+
+
+@trusted("a parse needs a year from `%Y` or `%y`, at least two digits of text; a parsed instant is checked against the years 1 to 9999, its fraction keeps nine digits and Jiff offsets stay inside 25:59:59")
+def __aura_parse(zone_id: int64, text: str, pattern: str, mode: int64) -> (int64, int64, int64, int64, bool, str):
+    ensures 0 <= result[0] and result[0] <= 3
+    ensures result[0] != 0 or (pattern.contains("%") and len(text) >= 2)
+    ensures result[0] != 0 or (
+        -62135596800 <= result[1]
+        and result[1] <= 253402300799
+        and 0 <= result[2]
+        and result[2] <= 999999999
+        and -93599 <= result[3]
+        and result[3] <= 93599
+    )

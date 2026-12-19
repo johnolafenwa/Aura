@@ -1,9 +1,35 @@
 import sqlite
 
 
-@trusted("the SQLite adapter selects read-write, read-only or in-memory mode")
+@trusted("rusqlite reports the bundled library's version, such as `3.45.0`")
+def __aura_version(kind: int64) -> str:
+    ensures result != ""
+
+
+@trusted("the SQLite adapter selects read-write, read-only or in-memory mode; a new connection gets a handle counted up from 1")
 def __aura_open(path: str, mode: int64) -> (int64, int64, int64, int64, str):
     requires 0 <= mode and mode <= 2
+    ensures result[0] != 0 or result[3] > 0
+
+
+@trusted("SQLite's change count is never negative, and the adapter supplies zero on error")
+def __aura_changes(conn: int64, tx: int64) -> (int64, int64, int64, int64, str):
+    ensures result[3] >= 0
+
+
+@trusted("the adapter returns SQLite's non-negative change count after the statement runs, and zero on error")
+def __aura_execute(conn: int64, tx: int64, sql: str, tags: list[int64], ints: list[int64], floats: list[float64], texts: list[str], blobs: list[list[uint8]]) -> (int64, int64, int64, int64, str):
+    ensures result[3] >= 0
+
+
+@trusted("the adapter returns SQLite's non-negative change count after the statement runs, and zero on error")
+def __aura_execute_named(conn: int64, tx: int64, sql: str, names: list[str], tags: list[int64], ints: list[int64], floats: list[float64], texts: list[str], blobs: list[list[uint8]]) -> (int64, int64, int64, int64, str):
+    ensures result[3] >= 0
+
+
+@trusted("a prepared statement gets a handle counted up from 1")
+def __aura_prepare(conn: int64, tx: int64, sql: str) -> (int64, int64, int64, int64, str):
+    ensures result[0] != 0 or result[3] > 0
 
 
 @trusted("SQLite counts output columns and the adapter supplies zero on error")
@@ -14,3 +40,18 @@ def __aura_stmt_column_count(conn: int64, stmt: int64) -> (int64, int64, int64, 
 @trusted("SQLite reports the largest parameter index or zero, including zero on error")
 def __aura_stmt_parameter_count(conn: int64, stmt: int64) -> (int64, int64, int64, int64, str):
     ensures result[3] >= 0
+
+
+@trusted("the adapter returns SQLite's non-negative change count after the statement runs, and zero on error")
+def __aura_stmt_execute(conn: int64, stmt: int64, tags: list[int64], ints: list[int64], floats: list[float64], texts: list[str], blobs: list[list[uint8]]) -> (int64, int64, int64, int64, str):
+    ensures result[3] >= 0
+
+
+@trusted("the adapter returns SQLite's non-negative change count after the statement runs, and zero on error")
+def __aura_stmt_execute_named(conn: int64, stmt: int64, names: list[str], tags: list[int64], ints: list[int64], floats: list[float64], texts: list[str], blobs: list[list[uint8]]) -> (int64, int64, int64, int64, str):
+    ensures result[3] >= 0
+
+
+@trusted("a new transaction gets a handle counted up from 1")
+def __aura_tx_begin(conn: int64, mode: int64) -> (int64, int64, int64, int64, str):
+    ensures result[0] != 0 or result[3] > 0

@@ -7,3 +7,9 @@ import collections
 @trusted("the runtime reports the entry count of its ordered store")
 def __aura_len(storage: collections.__Store) -> int64:
     ensures result >= 0
+
+
+@trusted("the runtime builds a deque (0), min-heap (1), max-heap (2) or map (3) store and rejects any other kind")
+def __aura_new(kind: int64) -> collections.__Store:
+    requires 0 <= kind and kind <= 3
+

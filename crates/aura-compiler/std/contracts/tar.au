@@ -11,3 +11,69 @@ def __aura_entry_read_all(handle: int64, max_bytes: int64) -> (int64, list[uint8
 def __aura_entry_read_string(handle: int64, max_bytes: int64) -> (int64, str, int64, str):
     requires max_bytes >= 0
     ensures 0 <= result[0] and result[0] <= 9
+
+
+@trusted("the Zstandard reader rejects a negative limit; a new reader gets an id of at least 1 from the archive table")
+def __aura_open_zst(path: str, max_bytes: int64) -> (int64, int64, str, str):
+    requires max_bytes >= 0
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures result[0] != 0 or result[1] >= 1
+
+
+@trusted("the Zstandard reader rejects a negative limit; a new reader gets an id of at least 1 from the archive table")
+def __aura_open_zst_bytes(data: list[uint8], max_bytes: int64) -> (int64, int64, str, str):
+    requires max_bytes >= 0
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures result[0] != 0 or result[1] >= 1
+
+
+@trusted("the Zstandard encoder rejects a level outside 1 to 19; a new writer gets an id of at least 1 from the archive table")
+def __aura_create_zst(path: str, level: int64) -> (int64, int64, str, str):
+    requires 1 <= level and level <= 19
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures result[0] != 0 or result[1] >= 1
+
+
+@trusted("a new reader gets an id of at least 1 from the archive table")
+def __aura_open(path: str, gzip: bool) -> (int64, int64, str, str):
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures result[0] != 0 or result[1] >= 1
+
+
+@trusted("a new reader gets an id of at least 1 from the archive table")
+def __aura_open_bytes(data: list[uint8], gzip: bool) -> (int64, int64, str, str):
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures result[0] != 0 or result[1] >= 1
+
+
+@trusted("the gzip encoder rejects a level outside 0 to 9; a new writer gets an id of at least 1 from the archive table")
+def __aura_create(path: str, gzip: bool, level: int64) -> (int64, int64, str, str):
+    requires not gzip or (0 <= level and level <= 9)
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures result[0] != 0 or result[1] >= 1
+
+
+@trusted("a found entry gets an id of at least 1 from the archive table")
+def __aura_next_entry(handle: int64) -> (int64, bool, int64, str, int64, int64, str, str):
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures not result[1] or result[2] >= 1
+
+
+@trusted("the host pushes one path, one link target and two metadata words, size and flags, for each entry")
+def __aura_entries(handle: int64) -> (int64, list[str], list[str], list[int64], str):
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures match result:
+        case (_, paths, targets, meta, _): len(targets) == len(paths) and len(meta) == 2 * len(paths)
+
+
+@trusted("the archive reader rejects a chunk size outside 1 to 64 MiB")
+def __aura_entry_read_chunk(handle: int64, max_bytes: int64) -> (int64, bool, list[uint8], int64, str):
+    requires 1 <= max_bytes and max_bytes <= 67108864
+    ensures 0 <= result[0] and result[0] <= 9
+
+
+@trusted("the archive extractor reports five counts on success")
+def __aura_extract_all(handle: int64, target_dir: str, max_total_bytes: int64, max_entries: int64, max_entry_bytes: int64, allow_symlinks: bool) -> (int64, list[int64], int64, str, str):
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures match result:
+        case (status, counts, _, _, _): status != 0 or len(counts) == 5
