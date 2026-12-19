@@ -2,6 +2,16 @@
 
 Last updated: 2026-12-18
 
+## Lint command and REPL (C16, in review)
+
+- Target: `aura lint` with warning rules, settings, suppression and fixes,
+  and an interactive `aura repl`.
+- Done: ADR-0303, ADR-0304, checkpoint 96, `AU2270` to `AU2280`,
+  `AU1230`, `AU1231`, the [Linting](../docs/manual/cli-and-tooling.md#linting)
+  and [REPL](../docs/manual/cli-and-tooling.md#repl) sections, book
+  appendix D. [Work note](2026-12-18-lint-and-repl.md)
+- Remaining: CI on the PR. Lint findings in the language server.
+
 ## Derived traits and generic JSON codecs (C15, in review)
 
 - Target: derived `Eq`, `Hash`, `Ord`, `Display`, and `json.Codec` for
