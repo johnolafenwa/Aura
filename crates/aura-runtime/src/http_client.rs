@@ -1,4 +1,4 @@
-//! The HTTP/1.1 client under the `http` module.
+//! The HTTP/1.1 and HTTP/2 client under the `http` module.
 //!
 //! A request returns as soon as the response head has arrived. The body
 //! stays on the connection and is read in pieces: bytes, lines, or
@@ -9,13 +9,15 @@
 //!
 //! `std/http.au` holds the typed API. It keeps an [`HttpResponseValue`] as
 //! the private `http.Stream` field of each `http.Response`, so dropping a
-//! response closes its connection.
+//! response releases its HTTP/1.1 connection or HTTP/2 stream.
 
 use super::*;
 use flate2::write::{MultiGzDecoder, ZlibDecoder};
 
 #[path = "http_cookies.rs"]
 mod cookies;
+#[path = "http2_client.rs"]
+mod multiplex;
 #[path = "http_proxy.rs"]
 mod proxy;
 #[path = "http_upload.rs"]
@@ -63,6 +65,7 @@ const MAX_EVENT_DATA_BYTES: usize = MAX_LINE_BYTES;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PoolKey {
     tls: bool,
+    force_http1: bool,
     host: String,
     port: u16,
     ca_pem_path: String,
@@ -71,6 +74,7 @@ struct PoolKey {
 
 enum Transport {
     Plain(StdTcpStream),
+    H2(Option<Box<multiplex::Response>>),
     /// Empty only after a failed step, which loses the stream.
     Tls(Option<Box<TlsClientStream>>),
     NestedTls(Option<Box<NestedTls>>),
@@ -84,6 +88,7 @@ impl Transport {
         cancellation: Option<&CancellationContext>,
     ) -> io::Result<Option<Vec<u8>>> {
         match self {
+            Transport::H2(slot) => multiplex::read(slot, deadline, cancellation),
             Transport::Plain(stream) => {
                 read_some_with_deadline(stream, max_bytes, deadline, cancellation)
             }
@@ -119,6 +124,7 @@ impl Transport {
             Transport::Plain(stream) => {
                 write_all_with_deadline(stream, bytes, deadline, cancellation)
             }
+            Transport::H2(_) => Err(closed_resource_error()),
             Transport::Tls(slot) => {
                 let stream = slot.take().ok_or_else(closed_resource_error)?;
                 let stream = write_all_tls_client_owned(*stream, bytes, deadline, cancellation)?;
@@ -164,7 +170,7 @@ impl Transport {
             Transport::Plain(stream) => stream.as_raw_fd(),
             Transport::Tls(Some(stream)) => stream.sock.as_raw_fd(),
             Transport::NestedTls(Some(stream)) => stream.sock.sock.as_raw_fd(),
-            Transport::Tls(None) | Transport::NestedTls(None) => return true,
+            Transport::H2(_) | Transport::Tls(None) | Transport::NestedTls(None) => return true,
         };
         // A zero timeout returns at once. A poll the host refuses also
         // marks the connection stale, since it cannot be trusted.
@@ -191,7 +197,7 @@ impl Transport {
                         .process_new_packets()
                         .map_or(true, |state| state.plaintext_bytes_to_read() > 0)
             }
-            Transport::Tls(None) | Transport::NestedTls(None) => true,
+            Transport::H2(_) | Transport::Tls(None) | Transport::NestedTls(None) => true,
         }
     }
 }
@@ -331,6 +337,7 @@ pub fn http_pool_idle_connections() -> usize {
 
 /// Closes every idle connection.
 pub fn http_pool_clear() {
+    multiplex::clear();
     let dropped = std::mem::take(&mut *lock_mutex(&POOL));
     drop(dropped);
 }
@@ -447,7 +454,9 @@ fn connect_through_proxy(
             let tls = proxy::complete_nested_handshake(tls, deadline, cancellation)?;
             Transport::NestedTls(Some(Box::new(tls)))
         }
-        Transport::Tls(None) | Transport::NestedTls(_) => return Err(closed_resource_error()),
+        Transport::H2(_) | Transport::Tls(None) | Transport::NestedTls(_) => {
+            return Err(closed_resource_error())
+        }
     };
     Ok(connection)
 }
@@ -536,6 +545,8 @@ enum Framing {
     ChunkEnd,
     /// The trailer section comes next.
     Trailers,
+    /// DATA frames end with the stream, independently of the socket.
+    Data,
     /// The body runs until the server closes the connection.
     UntilClose,
     /// The whole body has been read.
@@ -753,13 +764,18 @@ impl HttpBody {
                     }
                     return Ok(true);
                 }
-                Framing::UntilClose => {
+                Framing::Data | Framing::UntilClose => {
                     if unread == 0 {
                         let more = match self.need_bytes(deadline, cancellation) {
                             Ok(more) => more,
                             // A TLS server that closes without a close
                             // notice still ended the body.
-                            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
+                            Err(error)
+                                if self.framing == Framing::UntilClose
+                                    && error.kind() == io::ErrorKind::UnexpectedEof =>
+                            {
+                                false
+                            }
                             Err(error) => return Err(error),
                         };
                         if !more {
@@ -1154,6 +1170,11 @@ impl HttpBody {
         deadline: Option<Instant>,
         cancellation: Option<&CancellationContext>,
     ) {
+        if self.framing == Framing::Data {
+            // Dropping one HTTP/2 stream does not discard its connection.
+            self.close();
+            return;
+        }
         let mut dropped = 0usize;
         loop {
             dropped += self.available();
@@ -1278,6 +1299,7 @@ fn parse_request_url(text: &str) -> io::Result<(Url, PoolKey)> {
         }
     };
     let key = PoolKey {
+        force_http1: false,
         tls: url.scheme() == "https",
         host,
         port: url.port_or_known_default().unwrap_or(80),
@@ -1394,6 +1416,8 @@ fn begin_body(
     let no_body = method == "HEAD" || matches!(head.status, 204 | 304);
     let framing = if no_body {
         Framing::Length(0)
+    } else if matches!(connection.transport, Transport::H2(_)) {
+        Framing::Data
     } else {
         match parse_http_body_framing(&head.headers, HttpBodyFraming::UntilClose)? {
             HttpBodyFraming::ContentLength(length) => Framing::Length(length as u64),
@@ -1404,7 +1428,10 @@ fn begin_body(
     let server_closes = header_has_token(&head.headers, "connection", "close")
         || (!head.persistent_by_default
             && !header_has_token(&head.headers, "connection", "keep-alive"));
-    let reusable = !asked_to_close && !server_closes && framing != Framing::UntilClose;
+    let reusable = !matches!(connection.transport, Transport::H2(_))
+        && !asked_to_close
+        && !server_closes
+        && !matches!(framing, Framing::UntilClose | Framing::Data);
     let mut headers = head.headers;
     let decoder = if decompress && !no_body {
         match header_value(&headers, "content-encoding")
@@ -1468,8 +1495,17 @@ pub fn http_send(
     )
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Protocol {
+    #[default]
+    Auto,
+    Http1,
+    H2c,
+}
+
 #[derive(Default)]
 struct RequestExtras<'a> {
+    protocol: Protocol,
     proxy: &'a str,
     trust_env: bool,
     cookies: Option<SyncValue>,
@@ -1496,6 +1532,7 @@ fn send_request(
         key.proxy = Proxy::select(extras.proxy, extras.trust_env, &key, |name| {
             std::env::var(name).ok()
         })?;
+        key.force_http1 = key.tls && key.proxy.is_none() && extras.protocol == Protocol::Http1;
         let mut request_headers = headers.clone();
         let forwards_via_proxy = key.proxy.is_some() && !key.tls;
         if !forwards_via_proxy && key.proxy.is_some() {
@@ -1527,40 +1564,70 @@ fn send_request(
         }
         let asked_to_close =
             !options.keep_alive || header_has_token(&headers, "connection", "close");
-        let request = body.render(&method, &url, request_headers, forwards_via_proxy)?;
-
-        let pooled = if options.keep_alive {
+        let negotiate = key.proxy.is_none()
+            && if key.tls {
+                extras.protocol != Protocol::Http1
+            } else {
+                extras.protocol == Protocol::H2c
+            };
+        // Preserve HTTP/1.1 framing validation when the caller supplies
+        // framing. Avoid rendering a copy of an HTTP/2 upload otherwise.
+        let mut request =
+            if !negotiate || has("content-length") || has("transfer-encoding") || has("host") {
+                Some(body.render(&method, &url, request_headers.clone(), forwards_via_proxy)?)
+            } else {
+                None
+            };
+        let mut pooled = if options.keep_alive && (!negotiate || key.tls) {
             pool_take(&key)
         } else {
             None
         };
-        let mut connection = match pooled {
-            Some(connection) => connection,
-            None => connect(&key, deadline, cancellation)?,
-        };
-        let head = match exchange(&mut connection, &request, &mut body, deadline, cancellation) {
-            Ok(head) => head,
-            Err((error, wrote_request)) => {
-                // A kept connection the server has since closed fails
-                // before any of the response arrives. Send the request
-                // again on a new connection when that cannot repeat an
-                // effect on the server.
-                let nothing_arrived = connection.buffer.is_empty();
-                let timed_out_or_cancelled = matches!(
-                    error.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
-                );
-                let retry = connection.reused
-                    && !body.streamed()
-                    && nothing_arrived
-                    && !timed_out_or_cancelled
-                    && (!wrote_request || is_idempotent(&method));
-                if !retry {
-                    return Err(error);
+        let (connection, head) = loop {
+            let mut connection = match pooled.take() {
+                Some(connection) => connection,
+                None if negotiate => {
+                    match multiplex::acquire(&key, !asked_to_close, deadline, cancellation)? {
+                        multiplex::Acquired::H2(session) => {
+                            break session.exchange(
+                                multiplex::request(&method, &url, request_headers, &body)?,
+                                &mut body,
+                                &key,
+                                deadline,
+                                cancellation,
+                            )?
+                        }
+                        multiplex::Acquired::Fallback(connection) => *connection,
+                    }
                 }
-                connection = connect(&key, deadline, cancellation)?;
-                exchange(&mut connection, &request, &mut body, deadline, cancellation)
-                    .map_err(|(error, _)| error)?
+                None => connect(&key, deadline, cancellation)?,
+            };
+            let wire = match &request {
+                Some(bytes) => bytes,
+                None => request.insert(body.render(
+                    &method,
+                    &url,
+                    request_headers.clone(),
+                    forwards_via_proxy,
+                )?),
+            };
+            match exchange(&mut connection, wire, &mut body, deadline, cancellation) {
+                Ok(head) => break (connection, head),
+                Err((error, wrote_request)) => {
+                    // Retry a stale HTTP/1.1 connection only before receiving
+                    // a response and when repeating the write is safe.
+                    if !connection.reused
+                        || body.streamed()
+                        || !connection.buffer.is_empty()
+                        || matches!(
+                            error.kind(),
+                            io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                        )
+                        || (wrote_request && !is_idempotent(&method))
+                    {
+                        return Err(error);
+                    }
+                }
             }
         };
 
@@ -1803,6 +1870,7 @@ impl HttpSnapshot {
         let mut connection = Connection {
             transport: Transport::Plain(stream.try_clone()?),
             key: PoolKey {
+                force_http1: false,
                 tls: false,
                 host: String::new(),
                 port: 0,
@@ -1929,6 +1997,7 @@ fn request_settings_arg<'a>(value: &'a Value, call: &str) -> Result<(&'a str, Re
             [Value::String(ca), Value::String(proxy), Value::Bool(trust_env), cookies] => Ok((
                 ca,
                 RequestExtras {
+                    protocol: Protocol::Auto,
                     proxy,
                     trust_env: *trust_env,
                     cookies: cookies::jar_from_value(cookies, call)?,
@@ -1985,7 +2054,12 @@ pub fn host_http_send(args: Vec<Value>, _program_args: Option<&[String]>) -> Res
     let flags = int_arg(&args, 8, name)?;
     let timeout = timeout_arg(&args, 5, flags & 4 != 0, name)?;
     let read_timeout = timeout_arg(&args, 6, flags & 8 != 0, name)?;
-    let (ca_pem_path, extras) = request_settings_arg(&args[9], name)?;
+    let (ca_pem_path, mut extras) = request_settings_arg(&args[9], name)?;
+    extras.protocol = match flags & 192 {
+        64 => Protocol::Http1,
+        128 => Protocol::H2c,
+        _ => Protocol::Auto,
+    };
     let cancellation = current_lightweight_task_cancellation();
     let send = |body: RequestBody<'_>| {
         timeout.and_then(|timeout| {
