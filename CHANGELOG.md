@@ -7,6 +7,25 @@ in this file.
 
 ## Unreleased
 
+- Every function of the standard library's Aura source is proved or
+  trusted with a reason, and public functions state what callers can rely
+  on: lengths, ranges, shapes and success conditions across `collections`,
+  `numbers`, `simd`, `tensor`, `sqlite`, `fs`, `http`, `image`, the archive
+  modules and more. `aura verify --std all --strict` checks it and reports
+  `AU5240` for a library function that is runtime-checked. Programs do not
+  re-check the `ensures` of a proved library function at run time. See
+  [Library Contracts](docs/manual/library-contracts.md#the-library-gate).
+- `@trusted`, `@verified` and `@allow` may stand on methods of `impl` blocks
+  and below `@property`.
+- Decoding a JSON integer into a derived `float64` or `float32` field that
+  cannot hold it exactly gives `DecodeErrorKind.OutOfRange` instead of
+  trapping. `numbers.Complex.sqrt` of NaN with a zero imaginary part gives
+  NaN instead of trapping, and a `Decimal` exponent past the limit reports
+  "`numbers.Decimal` exponent overflow".
+- Some library calls with arguments the runtime rejected now stop with
+  `AU4009` at the library's `requires` rather than inside the library,
+  such as an out-of-range SIMD `load` or a pooling stride below 1.
+
 - `impl Eq for T`, `impl Hash for T`, `impl Ord for T`, and
   `impl Display for T` with no body derive the methods from the fields,
   for generic types too. `Eq` and `Hash` are new prelude traits.

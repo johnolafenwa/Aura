@@ -2,6 +2,215 @@ import fs
 import io
 
 
-@trusted("the permission adapter sends zero in the mode slot when only readonly is present")
+@trusted("the permission adapter sends zero in the mode slot when only readonly is present; the runtime rejects a mode outside 0 to 0o7777")
 def __aura_set_permissions(path: str, readonly: bool, has_mode: bool, mode: int64) -> Result[None, io.Error]:
     requires has_mode or mode == 0
+    ensures match result:
+        case Result.Ok(_):
+            not has_mode or (0 <= mode and mode <= 4095)
+        case Result.Err(_):
+            true
+
+
+@trusted("the runtime rejects a negative size before touching the file, and an empty path fails to open")
+def __aura_truncate(path: str, size: int64) -> Result[None, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            (path != "" and size >= 0)
+        case Result.Err(_):
+            true
+
+
+@trusted("the size comes from a u64 checked to fit int64, and the mode is masked to 0o7777 or is -1 off Unix")
+def __aura_metadata(path: str, follow_symlinks: bool) -> Result[(int64, int64, bool, int64, bool, int64, bool, int64, bool, int64), io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            path != ""
+        case Result.Err(_):
+            true
+    ensures match result:
+        case Result.Ok(info):
+            info[0] >= 0 and -1 <= info[3] and info[3] <= 4095
+        case Result.Err(_):
+            true
+
+
+@trusted("the mode is masked to 0o7777 on Unix and is -1 elsewhere")
+def __aura_permissions(path: str) -> Result[(bool, int64), io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            path != ""
+        case Result.Err(_):
+            true
+    ensures match result:
+        case Result.Ok(info):
+            -1 <= info[1] and info[1] <= 4095
+        case Result.Err(_):
+            true
+
+
+@trusted("removing an empty path fails with not found")
+def __aura_remove_dir(path: str) -> Result[None, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            path != ""
+        case Result.Err(_):
+            true
+
+
+@trusted("the tree removal reads the metadata of `path` first, which fails for an empty path")
+def __aura_remove_dir_all(path: str) -> Result[None, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            path != ""
+        case Result.Err(_):
+            true
+
+
+@trusted("the copied byte count is a u64 checked to fit int64, and an empty source fails to open")
+def __aura_copy_file(source: str, target: str) -> Result[int64, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            source != ""
+        case Result.Err(_):
+            true
+    ensures match result:
+        case Result.Ok(count):
+            count >= 0
+        case Result.Err(_):
+            true
+
+
+@trusted("the copy reads the metadata of `source` first, which fails for an empty path")
+def __aura_copy_dir(source: str, target: str, follow_symlinks: bool) -> Result[None, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            source != ""
+        case Result.Err(_):
+            true
+
+
+@trusted("the runtime rejects max_depth below -1 and reads the root's metadata first; it pushes one item to each of the five lists per entry")
+def __aura_walk(root: str, follow_symlinks: bool, max_depth: int64) -> Result[(list[str], list[str], list[int64], list[int64], list[bool]), io.Error]:
+    ensures match result:
+        case Result.Ok((paths, names, depths, kinds, links)):
+            (
+                len(names) == len(paths)
+                and len(depths) == len(paths)
+                and len(kinds) == len(paths)
+                and len(links) == len(paths)
+            )
+        case Result.Err(_):
+            true
+    ensures match result:
+        case Result.Ok(_):
+            (root != "" and max_depth >= -1)
+        case Result.Err(_):
+            true
+
+
+@trusted("mapping handles come from a counter that starts at 1, and an empty path fails to open")
+def __aura_mmap_open(path: str, writable: bool) -> Result[int64, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            path != ""
+        case Result.Err(_):
+            true
+    ensures match result:
+        case Result.Ok(handle):
+            handle > 0
+        case Result.Err(_):
+            true
+
+
+@trusted("a length is a slice length, and a handle at or below 0 is never in the mapping table")
+def __aura_mmap_len(handle: int64) -> int64:
+    ensures result >= 0
+    ensures handle > 0 or result == 0
+
+
+@trusted("the runtime traps on an index outside the mapping, a negative one included")
+def __aura_mmap_get(handle: int64, index: int64) -> uint8:
+    requires index >= 0
+
+
+@trusted("the runtime returns an error for a closed handle and for bounds outside 0 <= start <= end <= len, and otherwise copies end - start bytes")
+def __aura_mmap_read_slice(handle: int64, start: int64, end: int64) -> Result[list[uint8], io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            (handle > 0 and 0 <= start and start <= end)
+        case Result.Err(_):
+            true
+    ensures match result:
+        case Result.Ok(bytes):
+            len(bytes) == end - start
+        case Result.Err(_):
+            true
+
+
+@trusted("a handle at or below 0 is never in the mapping table, so the copy reports a closed resource")
+def __aura_mmap_to_bytes(handle: int64) -> Result[list[uint8], io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            handle > 0
+        case Result.Err(_):
+            true
+
+
+@trusted("the runtime returns an error for a closed handle and for an index outside the mapping")
+def __aura_mmap_set(handle: int64, index: int64, value: uint8) -> Result[None, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            (handle > 0 and index >= 0)
+        case Result.Err(_):
+            true
+
+
+@trusted("the runtime returns an error for a closed handle and for a negative offset")
+def __aura_mmap_write_slice(handle: int64, offset: int64, bytes: list[uint8]) -> Result[None, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            (handle > 0 and offset >= 0)
+        case Result.Err(_):
+            true
+
+
+@trusted("a handle at or below 0 is never in the mapping table, so the flush reports a closed resource")
+def __aura_mmap_flush(handle: int64) -> Result[None, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            handle > 0
+        case Result.Err(_):
+            true
+
+
+@trusted("the runtime rejects a capacity below 1 before watching; watcher handles come from a counter that starts at 1")
+def __aura_watch(path: str, recursive: bool, capacity: int64) -> Result[int64, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            (path != "" and capacity >= 1)
+        case Result.Err(_):
+            true
+    ensures match result:
+        case Result.Ok(handle):
+            handle > 0
+        case Result.Err(_):
+            true
+
+
+@trusted("a handle at or below 0 is never in the watcher table, so the wait reports a closed resource")
+def __aura_watcher_next(handle: int64, has_timeout: bool, timeout: Duration) -> Result[(bool, int64, list[str]), io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            handle > 0
+        case Result.Err(_):
+            true
+
+
+@trusted("a handle at or below 0 is never in the watcher table, so the poll reports a closed resource")
+def __aura_watcher_try_next(handle: int64) -> Result[(bool, int64, list[str]), io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            handle > 0
+        case Result.Err(_):
+            true
