@@ -651,6 +651,7 @@ impl Display for Release
 impl Eq for Release
 impl Hash for Release
 
+@trusted("the verifier does not model sorting by a derived order yet")
 def main():
     mut releases = [
         Release(major=2, minor=0, name="cedar"),
@@ -672,7 +673,10 @@ true
 
 The derived `Ord` compares `major`, then `minor`, then `name`, and the first
 field that differs decides, so `1.10` sorts after `1.4`, as a version
-should. The derived `Display` prints the fields in the order we declared
+should. The `@trusted` line is there because the verifier can't yet
+follow a sort that uses a derived order, so it can't prove that
+`releases[1]` exists after the sort. The sort and the indexes are still
+checked when the program runs. The derived `Display` prints the fields in the order we declared
 them. `Eq` and `Hash` are prelude traits too: `eq` is the same `==` we've
 used all along, and `hash` gives a `uint64` that is equal for equal values.
 A field whose type has no order, such as a `dict`, makes the derived `Ord`
