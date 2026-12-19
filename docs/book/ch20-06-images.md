@@ -21,6 +21,8 @@ channel. There is nothing hidden behind the type, so you can loop over
 import image
 
 def sunset(width: int64, height: int64) -> image.Image:
+    requires 1 <= width and width <= 10_000
+    requires 1 <= height and height <= 10_000
     mut picture = image.Image.new(width, height, 3)
     for y in range(height):
         for x in range(width):
@@ -43,7 +45,10 @@ wrote sunset.png
 ```
 
 `Image.new` gives a black image, and `set` writes one sample after checking
-that the column, row, and channel exist. `image.write` looks at the
+that the column, row, and channel exist. The two `requires` lines on
+`sunset` say which sizes it accepts, so `aura verify --strict` (from
+[Chapter 11](/book/ch11-04-contracts-and-proofs)) can prove that `y * 255`
+and the other products stay in range and that we never divide by zero. `image.write` looks at the
 extension to choose the format: `png`, `jpg` or `jpeg`, and `ppm`, `pgm`,
 or `pnm`. Any other extension is an error and not a guess, because a file
 called `photo.dat` that silently became a PNG would surprise whoever reads
@@ -64,7 +69,9 @@ import fs
 import io
 import image
 
+@trusted("image.read returns between 1 and 268,435,456 pixels, which the verifier does not know yet")
 def thumbnail(source: str, target: str, longest: int64) -> Result[image.Info, image.Error]:
+    requires 1 <= longest and longest <= 10_000
     picture = try image.read(source)
     mut width = longest
     mut height = longest
@@ -102,7 +109,7 @@ def main():
             print(describe(failure))
     match own fs.read_bytes("sunset.png"):
         case Result.Ok(list[uint8] as data):
-            match image.decode(data[0:200]):
+            match image.decode(data[0:min(200, len(data))]):
                 case Result.Ok(image.Image as picture):
                     print(picture.width)
                 case Result.Err(image.Error as failure):
@@ -151,6 +158,15 @@ with the fine detail it could not keep. `resize_with` takes
 `image.Filter.Nearest` when you want hard edges, or `image.Filter.Bicubic`
 for a sharper result.
 
+`thumbnail` carries a `@trusted` line, the marker from
+[Chapter 11](/book/ch11-04-contracts-and-proofs) for a function whose
+checks the verifier cannot prove yet. The arithmetic that keeps the aspect
+ratio is safe because `image.read` never returns an image with no pixels or
+with more than its limit, but the `Image` type does not say so in a way the
+verifier can use. The reason in the marker records that, the checks stay in
+the running program, and the `requires` on `longest` is still proved at
+every call.
+
 ## From pixels to numbers
 
 Bytes are the right form for a file, but arithmetic wants floating-point
@@ -168,6 +184,7 @@ import image
 import tensor
 from tensor import Device, Tensor
 
+@trusted("the shape of the Array that to_planes returns is not modeled yet; the index is checked when the program runs")
 def main():
     match image.read("sunset.png"):
         case Result.Ok(image.Image as picture):
@@ -193,6 +210,11 @@ def main():
 1.0
 wrote sunset-bright.png
 ```
+
+The verifier does not model the shape of the `Array` that `to_planes`
+returns, so it cannot prove that `planes[0, 0, 0]` is inside it, and `main`
+is marked `@trusted` with that reason. You will see the same marker on many
+of the tensor programs in the next chapters, for the same kind of reason.
 
 `Image.from_planes` and `Image.from_array` go the other way. They multiply
 by 255, round, and keep each value inside 0 to 255, so the over-bright

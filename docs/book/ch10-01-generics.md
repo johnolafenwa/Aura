@@ -8,6 +8,7 @@ strings:
 
 ```aura
 def largest_int(values: own list[int64]) -> int64:
+    requires len(values) > 0
     mut rest = values
     mut best = rest.pop()
     while rest.len() > 0:
@@ -17,6 +18,7 @@ def largest_int(values: own list[int64]) -> int64:
     return best
 
 def largest_str(values: own list[str]) -> str:
+    requires len(values) > 0
     mut rest = values
     mut best = rest.pop()
     while rest.len() > 0:
@@ -41,8 +43,11 @@ plum
 The functions take the list with `own` because they pull values out of it with
 `pop`, and the result has to be an owned value we can return. An `own`
 parameter can't be mutated in place, so the first line moves it into a `mut`
-binding called `rest`. Apart from the types in the signatures, the two bodies
-are character for character the same. We'd like to write the body once. We'll
+binding called `rest`. The `requires` line is the contract from [section
+8.1](/book/ch08-01-lists#proving-list-code): an empty list has no largest
+value, so the caller must pass at least one, and the first `pop` can't trap.
+Apart from the types in the signatures, the two bodies are character for
+character the same. We'd like to write the body once. We'll
 come back to `largest` at the end of this section, because making it generic
 turns out to need one more idea. First let's look at a case that works straight
 away.
@@ -368,7 +373,7 @@ def main():
     for reply in [first, second]:
         match reply:
             case Reply.Value(number):
-                print(number + 1)
+                print(number)
             case Reply.Pending:
                 print("pending")
             case Reply.Failed(reason):
@@ -430,6 +435,7 @@ Now let's try to merge the two functions from Listing 10-1 into one:
 
 ```aura check-fail:AU2999
 def largest[T](values: own list[T]) -> T:
+    requires len(values) > 0
     mut rest = values
     mut best = rest.pop()
     while rest.len() > 0:
@@ -447,9 +453,9 @@ def main():
 ```console
 $ aura check src/main.au
 error[AU2999]: unsupported operands for binary expression: `T`
- --> src/main.au:6:12
+ --> src/main.au:7:12
   |
-6 |         if candidate > best:
+7 |         if candidate > best:
   |            ^
 ```
 

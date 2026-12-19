@@ -108,7 +108,9 @@ becomes a parameter:
 
 public def progress_bar(done: int64, total: int64, width: int64) -> str:
     """Draw `done` out of `total` as a bar `width` characters wide."""
-    filled = done * width // total
+    requires 0 < total and total <= 1_000_000_000
+    requires 0 <= width and width <= 1_000
+    filled = min(max(done, 0), total) * width // total
     return "[" + segment("#", filled) + segment("-", width - filled) + "]"
 
 def segment(mark: str, count: int64) -> str:
@@ -116,6 +118,11 @@ def segment(mark: str, count: int64) -> str:
 ```
 
 <span class="caption">Listing 7-14: The progress bar as a library module</span>
+
+The width gets a `requires` line of its own. In `shelf` it was a constant we
+controlled, but a library takes whatever its callers pass, so it says what
+it can draw: no negative widths, and nothing wider than a thousand
+characters.
 
 Back in `shelf`, we delete `src/report/progress.au` and import the bar from
 its new home. Imports from another package start with that package's name, so

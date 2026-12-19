@@ -25,11 +25,15 @@ import tensor
 from tensor import Device, Linear, Tensor
 
 def blob(count: int64, length: float64, width: float64, seed: int64, device: Device) -> Tensor[float32]:
+    requires 1 <= count and count <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000_000
     lengths = tensor.randn([count, 1], seed, device) * 0.5 + length
     widths = tensor.randn([count, 1], seed + 1, device) * 0.25 + width
     return tensor.cat([lengths, widths], 1)
 
 def flowers(each: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= each and each <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000
     # Petal length and width, in centimeters, of three species.
     x = tensor.cat([
         blob(each, 1.5, 0.3, seed, device),
@@ -43,6 +47,7 @@ def flowers(each: int64, seed: int64, device: Device) -> (Tensor[float32], Tenso
     ], 0)
     return (x, labels)
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x, labels = flowers(50, 10, device)
@@ -74,7 +79,11 @@ is `[150]`, and it is a `Tensor[int64]`: the species of each flower as 0, 1,
 or 2. The numbers are names, not amounts. Species 2 is not twice species 1,
 which is exactly why we don't ask the model to output the label as a single
 number. `tensor.cat(tensors, 0)` stacks the three groups of 50 one after
-another along axis 0, so the first 50 rows are species 0.
+another along axis 0, so the first 50 rows are species 0. The `requires`
+lines on `blob` and `flowers` bound the counts and seeds, so that `seed + 4`
+cannot overflow and no tensor is asked for a negative size, and `main` is
+`@trusted` for the same reason as in the last section: the verifier does
+not know the shape a layer returns.
 
 The model is untrained, so its scores, printed for the first two flowers,
 are meaningless small numbers. People call raw scores like these *logits*.
@@ -111,11 +120,15 @@ import tensor
 from tensor import Device, Linear, Tensor
 
 def blob(count: int64, length: float64, width: float64, seed: int64, device: Device) -> Tensor[float32]:
+    requires 1 <= count and count <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000_000
     lengths = tensor.randn([count, 1], seed, device) * 0.5 + length
     widths = tensor.randn([count, 1], seed + 1, device) * 0.25 + width
     return tensor.cat([lengths, widths], 1)
 
 def flowers(each: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= each and each <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000
     # Petal length and width, in centimeters, of three species.
     x = tensor.cat([
         blob(each, 1.5, 0.3, seed, device),
@@ -129,6 +142,7 @@ def flowers(each: int64, seed: int64, device: Device) -> (Tensor[float32], Tenso
     ], 0)
     return (x, labels)
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x, labels = flowers(50, 10, device)
@@ -186,11 +200,15 @@ import tensor
 from tensor import Device, Linear, SGD, Tensor
 
 def blob(count: int64, length: float64, width: float64, seed: int64, device: Device) -> Tensor[float32]:
+    requires 1 <= count and count <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000_000
     lengths = tensor.randn([count, 1], seed, device) * 0.5 + length
     widths = tensor.randn([count, 1], seed + 1, device) * 0.25 + width
     return tensor.cat([lengths, widths], 1)
 
 def flowers(each: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= each and each <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000
     # Petal length and width, in centimeters, of three species.
     x = tensor.cat([
         blob(each, 1.5, 0.3, seed, device),
@@ -204,10 +222,12 @@ def flowers(each: int64, seed: int64, device: Device) -> (Tensor[float32], Tenso
     ], 0)
     return (x, labels)
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def accuracy(scores: Tensor[float32], labels: Tensor[int64]) -> float32:
     right = scores.argmax().equal(labels)
     return tensor.where(right, scores.scalar(1.0), scores.scalar(0.0)).mean().item()
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x, labels = flowers(50, 10, device)
@@ -245,7 +265,8 @@ Array[float32](shape=[1, 3], values=[0.00856133, 0.46752018, 0.52391845])
 `accuracy` compares the model's pick for each flower with its label, which
 gives a mask, and turns the mask into ones and zeros so that the mean is the
 fraction that matched. Aura does not convert a `bool` tensor to floats for
-us, so `where` does it.
+us, so `where` does it. It is `@trusted` because the verifier does not model
+the shape rules of `argmax` yet.
 
 Accuracy climbs from 23% to 96%. The loss keeps falling after the accuracy
 has stopped improving, and that is normal: the model is growing more

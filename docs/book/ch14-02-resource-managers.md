@@ -280,7 +280,7 @@ index out of range, a failed assertion, an overflow. As
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 import fs
 import io
 
@@ -394,7 +394,7 @@ exit fails:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 class Section:
     name: str
 
@@ -468,7 +468,7 @@ An exit is ordinary code, so it can trap too. What happens to the exits that
 haven't run yet? Here three managers are entered and the middle one's exit
 fails an assertion:
 
-```aura
+```aura verify-fail:AU5101
 class Step:
     name: str
     fail: bool
@@ -487,8 +487,14 @@ def main():
 
 <span class="caption">Listing 14-7: A trap inside an exit</span>
 
+The `assert` fails on purpose, and `aura verify` can see that it fails for
+`b`. Since an `assert` is a check we wrote, `aura run` would refuse to start
+this program, as [Chapter 11](/book/ch11-04-contracts-and-proofs#proofs-and-run-time-checks)
+described, so we skip the proof for this one run with `--no-verify`:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 enter a
 enter b
 enter c
@@ -522,7 +528,7 @@ the one reported. You can see that in the call chain: the innermost frame is
 There is one more place a failure can happen: partway through a header with
 several items. Suppose the second item's `__enter__` traps:
 
-```aura
+```aura verify-fail:AU5101
 class Step:
     name: str
     fail: bool
@@ -539,8 +545,11 @@ def main():
         print("body")
 ```
 
+Again we pass `--no-verify`, because the failing `assert` is the point:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 enter a
 exit a
 error[AU4001]: could not start b

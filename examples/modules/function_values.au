@@ -1,7 +1,9 @@
 import helpers.math
-type Unary = def(int32) -> int32
+type Unary = def(value: int32) -> int32:
+    requires -1_000_000_000 <= value and value <= 1_000_000_000
 
-def apply(transform: def(int32) -> int32, value: int32) -> int32:
+def apply(transform: Unary, value: int32) -> int32:
+    requires -1_000_000_000 <= value and value <= 1_000_000_000
     return transform(value)
 
 def main() -> int32:

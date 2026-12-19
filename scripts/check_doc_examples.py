@@ -10,6 +10,18 @@ fence itself change that:
 - ```aura check-fail:AU3004: an example of an error. It must fail with exactly
   that diagnostic code.
 
+The book is written proof first (ADR-0293). Each compiling block in
+`docs/book` must also pass `aura verify --strict`: every check proved or
+trusted with a reason, and no spec lint. One more marker covers a block that
+shows a proof failing on purpose:
+
+- ```aura verify-fail:AU5101: the block compiles, and `aura verify --strict`
+  reports exactly that code.
+
+`--verify` (on in CI) runs the verifier on those blocks and on every program
+under `examples/`, which must pass at `strict` too; it needs an SMT solver
+(`scripts/install-z3.sh`).
+
 There is no manifest, no hash, and no expected output. Prose is never read.
 """
 
@@ -17,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import json
 import os
 import re
 import subprocess
@@ -47,6 +60,13 @@ EXCLUDED_FILES = {
 
 OPENING = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,})aura(?:[ \t]+(?P<marker>\S+))?[ \t]*$")
 EXPECTED_FAILURE = re.compile(r"check-fail:(AU\d{4})")
+EXPECTED_PROOF_FAILURE = re.compile(r"verify-fail:(AU\d{4})")
+# Documentation whose compiling blocks are verified at `strict`.
+PROVED_SOURCES = ("docs/book",)
+# Example programs that cannot be verified, with the reason.
+UNVERIFIED_EXAMPLES = {
+    "examples/freestanding/kernel": "a freestanding kernel with inline assembly; `aura verify --freestanding` covers it",
+}
 DIAGNOSTIC = re.compile(r"^error\[(AU\d{4})\]:", re.MULTILINE)
 
 
@@ -101,11 +121,52 @@ def examples(path: Path) -> list[Example]:
     return found
 
 
-def check(aura: Path, example: Example) -> str | None:
-    if example.marker not in {"check-pass", "fragment"} and not EXPECTED_FAILURE.fullmatch(
-        example.marker
+def proved_source(path: Path) -> bool:
+    relative = path.relative_to(ROOT).as_posix()
+    return any(relative == source or relative.startswith(source + "/") for source in PROVED_SOURCES)
+
+
+def verify(aura: Path, arguments: list[str], cwd: Path, source: str | None = None) -> tuple[str | None, str]:
+    """Run `aura verify --strict` and return the first code that keeps the
+    program from passing at `strict` (None when it passes), and its output."""
+    try:
+        result = subprocess.run(
+            [str(aura), "verify", "--strict", "--format", "json", *arguments],
+            cwd=cwd,
+            input=source,
+            text=True,
+            capture_output=True,
+            timeout=600,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return "timeout", "`aura verify` timed out"
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return "crash", f"`aura verify` exited {result.returncode}\n{result.stderr}"
+    files = report.get("files", [report])
+    diagnostics = [d for file in files for d in file.get("diagnostics", [])]
+    codes = [d["code"] for d in diagnostics if d.get("severity") == "error"]
+    counts = report.get("totals", report).get("status_counts", {})
+    stopped = counts.get("failed", 0) + counts.get("runtime_checked", 0)
+    text = "\n".join(
+        f"  {d['code']} line {d['primary_span']['start']['line'] if d.get('primary_span') else '?'}: "
+        f"{d['message']} ({'; '.join(d.get('notes', [])[:1])})"
+        for d in diagnostics
+    )
+    if result.returncode == 0 and not stopped and not codes:
+        return None, text
+    return (codes[0] if codes else "AU5151"), text or result.stderr
+
+
+def check(aura: Path, example: Example, prove: bool = False) -> str | None:
+    if (
+        example.marker not in {"check-pass", "fragment"}
+        and not EXPECTED_FAILURE.fullmatch(example.marker)
+        and not EXPECTED_PROOF_FAILURE.fullmatch(example.marker)
     ):
-        return f"{example.label}: unknown marker `{example.marker}`; use `fragment` or `check-fail:AUxxxx`"
+        return f"{example.label}: unknown marker `{example.marker}`; use `fragment`, `check-fail:AUxxxx` or `verify-fail:AUxxxx`"
     virtual_path = f"{example.path}#line-{example.line}.au"
     try:
         result = subprocess.run(
@@ -122,10 +183,21 @@ def check(aura: Path, example: Example) -> str | None:
     if result.returncode not in (0, 1):
         return f"{example.label}: `aura check` exited {result.returncode}\n{result.stderr}"
     actual = DIAGNOSTIC.search(result.stderr)
-    if example.marker == "check-pass":
-        if result.returncode == 0:
+    proof_failure = EXPECTED_PROOF_FAILURE.fullmatch(example.marker)
+    if example.marker == "check-pass" or proof_failure:
+        if result.returncode != 0:
+            return f"{example.label}: example does not compile\n{result.stderr}"
+        if not prove or not proved_source(example.path):
             return None
-        return f"{example.label}: example does not compile\n{result.stderr}"
+        code, text = verify(aura, ["--stdin", virtual_path], example.path.parent, example.source)
+        if proof_failure is None:
+            if code is None:
+                return None
+            return f"{example.label}: example is not proved at `strict` ({code})\n{text}"
+        if code == proof_failure.group(1):
+            return None
+        found = code or "a proof"
+        return f"{example.label}: expected `aura verify --strict` to report {proof_failure.group(1)}, found {found}\n{text}"
     if example.marker == "fragment":
         if result.returncode == 1:
             return None
@@ -137,10 +209,38 @@ def check(aura: Path, example: Example) -> str | None:
     return f"{example.label}: expected error[{expected}], found {found}\n{result.stderr}"
 
 
+def example_programs() -> list[Path]:
+    """Every program under `examples/`: a package directory (one with
+    `Aura.toml`, outermost wins) or a loose `.au` file outside any package."""
+    root = ROOT / "examples"
+    packages = sorted({path.parent for path in root.rglob("Aura.toml")})
+    outermost = [p for p in packages if not any(q != p and q in p.parents for q in packages)]
+    programs: list[Path] = list(outermost)
+    for path in sorted(root.rglob("*.au")):
+        if not any(package in path.parents for package in outermost):
+            programs.append(path)
+    return programs
+
+
+def check_program(aura: Path, program: Path) -> str | None:
+    relative = program.relative_to(ROOT).as_posix()
+    if relative in UNVERIFIED_EXAMPLES:
+        return None
+    code, text = verify(aura, [relative], ROOT)
+    if code is None:
+        return None
+    return f"{relative}: example is not proved at `strict` ({code})\n{text}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--aura", help="aura executable (default: $AURA_BIN or target/debug/aura)")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="also verify book blocks and example programs at `strict` (needs an SMT solver)",
+    )
     parser.add_argument("paths", nargs="*", help="limit the check to these Markdown files")
     args = parser.parse_args()
 
@@ -159,15 +259,19 @@ def main() -> int:
         return 1
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        failures = [failure for failure in pool.map(lambda e: check(aura, e), work) if failure]
+        failures = [failure for failure in pool.map(lambda e: check(aura, e, args.verify), work) if failure]
+        programs = example_programs() if args.verify and not args.paths else []
+        failures += [failure for failure in pool.map(lambda p: check_program(aura, p), programs) if failure]
 
     for failure in sorted(failures):
         print(failure, file=sys.stderr)
     counts: dict[str, int] = {}
     for example in work:
-        kind = "check-fail" if example.marker.startswith("check-fail:") else example.marker
+        kind = example.marker.split(":")[0]
         counts[kind] = counts.get(kind, 0) + 1
     summary = ", ".join(f"{count} {kind}" for kind, count in sorted(counts.items()))
+    if programs:
+        summary += f"; {len(programs)} example programs verified"
     if failures:
         print(f"{len(failures)} of {len(work)} documentation examples failed ({summary})", file=sys.stderr)
         return 1

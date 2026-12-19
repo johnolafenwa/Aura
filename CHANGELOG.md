@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- The book and every program under `examples/` are written proof first:
+  each listing passes `aura verify --strict`, and the Docs workflow checks
+  it with `python3 scripts/check_doc_examples.py --verify`. A listing that
+  shows a proof failing on purpose is fenced `aura verify-fail:AU5101`.
 - `impl Eq for T`, `impl Hash for T`, `impl Ord for T`, and
   `impl Display for T` with no body derive the methods from the fields,
   for generic types too. `Eq` and `Hash` are new prelude traits.

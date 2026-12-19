@@ -34,7 +34,10 @@ import random
 import tensor
 from tensor import Device, Linear, SGD, Tensor
 
+@trusted("to_int64 and cat are not in the verifier's shape model yet; shapes are checked when the program runs")
 def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[float32]):
+    requires 1 <= count and count <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000
     # Sizes from 40 to 160 square meters, 1 to 5 bedrooms, ages up to 50 years.
     size = tensor.rand([count, 1], seed, device) * 120.0 + 40.0
     rooms = (tensor.rand([count, 1], seed + 1, device) * 5.0).to_int64().to_float32() + 1.0
@@ -43,10 +46,12 @@ def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], 
     price = size * 2.1 + rooms * 14.0 - age * 0.9 + 48.0 + noise
     return (tensor.cat([size, rooms, age], 1), price)
 
-def mean_squared_error(guess: Tensor[float32], truth: Tensor[float32]) -> Tensor[float32]:
+def mean_squared_error(guess: Tensor[float32, (N, K)], truth: Tensor[float32, (N, K)]) -> Tensor[float32]:
+    requires guess.shape()[0] >= 1 and guess.shape()[1] >= 1
     error = guess - truth
     return (error * error).mean()
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     all_x, all_y = make_houses(1000, 1, device)
@@ -108,6 +113,12 @@ through the statistics, and the held-out loss would stop being an honest
 estimate. The discipline is that nothing about the held-out data touches
 training, not even its average.
 
+`mean_squared_error` states its shapes with names, as `standardize` did in
+Section 21.3: the guess and the truth must both be `N` by `K`, and the
+`requires` line asks for at least one element, which `mean()` needs. The
+verifier proves its body, while `main`, which feeds it the output of a
+layer, stays `@trusted` as in the last two sections.
+
 The shuffling uses the `random` module from
 [Chapter 20](/book/ch20-00-library-tour). `order` is a list of the row
 numbers 0 to 799, `rng.shuffle(order)` rearranges it at the start of each
@@ -144,12 +155,16 @@ import tensor
 from tensor import AdamW, Device, Linear, Tensor
 
 def curve(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[float32]):
+    requires 1 <= count and count <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000
     # Points on a wave, measured with some noise.
     x = tensor.rand([count, 1], seed, device) * 6.0 - 3.0
     y = x.sin() + tensor.randn([count, 1], seed + 1, device) * 0.2
     return (x, y)
 
+@trusted("the verifier cannot carry a tensor's shape through a loop yet; shapes are checked when the program runs")
 def powers(x: Tensor[float32], degree: int64) -> Tensor[float32]:
+    requires 1 <= degree and degree <= 64
     # Columns x, x^2, ..., x^degree, with x scaled into -1 to 1.
     scaled = x / 3.0
     mut columns: list[Tensor[float32]] = []
@@ -159,6 +174,7 @@ def powers(x: Tensor[float32], degree: int64) -> Tensor[float32]:
         power = power * scaled
     return tensor.cat(columns, 1)
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def fit(degree: int64, device: Device) -> None:
     x, y = curve(12, 5, device)
     held_x, held_y = curve(200, 50, device)
@@ -213,8 +229,10 @@ This one takes about twenty seconds, because it trains three models for
 `aura run --backend direct src/main.au`, which compiles it to machine code
 first, as [Chapter 17](/book/ch17-01-run-and-build) described. The output
 is the same and the wait is shorter, often several times shorter. The optimizer is
-`AdamW`, which we'll come to below. Read the three blocks of output as
-three stories.
+`AdamW`, which we'll come to below. `powers` is `@trusted` for a reason
+of its own: it rebinds `power` on each pass of its loop, and the verifier
+cannot yet carry a tensor's shape through a loop. Read the three blocks of
+output as three stories.
 
 The straight line, degree 1, stops improving almost at once, with a
 training loss of 0.1715 and a held-out loss of 0.22. Both are poor. A line
@@ -265,12 +283,16 @@ import tensor
 from tensor import AdamW, Device, Linear, Tensor
 
 def curve(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[float32]):
+    requires 1 <= count and count <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000
     # Points on a wave, measured with some noise.
     x = tensor.rand([count, 1], seed, device) * 6.0 - 3.0
     y = x.sin() + tensor.randn([count, 1], seed + 1, device) * 0.2
     return (x, y)
 
+@trusted("the verifier cannot carry a tensor's shape through a loop yet; shapes are checked when the program runs")
 def powers(x: Tensor[float32], degree: int64) -> Tensor[float32]:
+    requires 1 <= degree and degree <= 64
     # Columns x, x^2, ..., x^degree, with x scaled into -1 to 1.
     scaled = x / 3.0
     mut columns: list[Tensor[float32]] = []
@@ -280,6 +302,7 @@ def powers(x: Tensor[float32], degree: int64) -> Tensor[float32]:
         power = power * scaled
     return tensor.cat(columns, 1)
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def fit(decay: float64, device: Device) -> None:
     x, y = curve(12, 5, device)
     held_x, held_y = curve(200, 50, device)
@@ -345,7 +368,10 @@ digits:
 import tensor
 from tensor import AdamW, Device, Linear, SGD, Tensor
 
+@trusted("to_int64 and cat are not in the verifier's shape model yet; shapes are checked when the program runs")
 def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[float32]):
+    requires 1 <= count and count <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000
     # Sizes from 40 to 160 square meters, 1 to 5 bedrooms, ages up to 50 years.
     size = tensor.rand([count, 1], seed, device) * 120.0 + 40.0
     rooms = (tensor.rand([count, 1], seed + 1, device) * 5.0).to_int64().to_float32() + 1.0
@@ -354,10 +380,12 @@ def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], 
     price = size * 2.1 + rooms * 14.0 - age * 0.9 + 48.0 + noise
     return (tensor.cat([size, rooms, age], 1), price)
 
-def mean_squared_error(guess: Tensor[float32], truth: Tensor[float32]) -> Tensor[float32]:
+def mean_squared_error(guess: Tensor[float32, (N, K)], truth: Tensor[float32, (N, K)]) -> Tensor[float32]:
+    requires guess.shape()[0] >= 1 and guess.shape()[1] >= 1
     error = guess - truth
     return (error * error).mean()
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x, y = make_houses(800, 1, device)

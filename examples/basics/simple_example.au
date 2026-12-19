@@ -12,7 +12,8 @@ def printPerson(person: Person):
     print(person.name)
     
 def incrementAge(person: mut Person):
-    
+    requires 0 <= person.age and person.age < 150
+
     person.age += 1
     
     

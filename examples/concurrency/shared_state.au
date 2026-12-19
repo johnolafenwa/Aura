@@ -12,6 +12,7 @@ class Stats:
 
 
 def square(cache: sync.Map[int64, int64], n: int64) -> int64:
+    requires 0 <= n and n <= 1_000_000
     match cache.get(n):
         case Lookup.Found(known):
             return known
@@ -23,6 +24,7 @@ def square(cache: sync.Map[int64, int64], n: int64) -> int64:
             return computed
 
 
+@trusted("adds values read from the shared cache and the locked record, which other tasks write, so the verifier treats them as unknown")
 def handle(cache: sync.Map[int64, int64], stats: sync.Mutex[Stats]) -> int64:
     mut total = 0
     mut i = 0
@@ -39,6 +41,7 @@ def handle(cache: sync.Map[int64, int64], stats: sync.Mutex[Stats]) -> int64:
     return total
 
 
+@trusted("adds the tasks' results, which the verifier does not connect to `handle`")
 def main() -> int32:
     cache = sync.Map[int64, int64]()
     stats = sync.Mutex[Stats](Stats(served=0, largest=0))

@@ -3,6 +3,8 @@ class Profile:
     visits: int64
 
     def add_visits(mut self, amount: int64):
+        requires 0 <= amount and amount <= 1_000
+        requires 0 <= self.visits and self.visits <= 1_000_000_000
         self.visits += amount
 
 
@@ -26,9 +28,11 @@ def choose(choice: mut Choice, left: bool) -> view mut int64 from choice:
 
 
 def increment(value: mut int64):
+    requires value < 1_000_000_000
     value += 1
 
 
+@trusted("the values change through views, which the verifier does not follow yet")
 def main():
     mut profile = Profile(name="Ada", visits=1)
 

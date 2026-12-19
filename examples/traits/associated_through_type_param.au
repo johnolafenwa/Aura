@@ -33,7 +33,11 @@ def parse_all[T: Parse](texts: list[str]) -> Result[list[T], str]:
 def main() -> int32:
     match parse_all[Port](["80", "443"]):
         case Result.Ok(ports):
-            print(ports[1].number)
+            match ports.get(1):
+                case Lookup.Found(port):
+                    print(port.number)
+                case Lookup.Missing:
+                    print("no second port")
         case Result.Err(message):
             print(message)
     match parse_all[Mode](["read", "append"]):

@@ -6,6 +6,7 @@ class Team:
     members: list[str]
 
 def add_member(teams: mut list[Team], index: int64, member: own str):
+    ensures len(teams) == len(old(teams))
     match mut teams.lookup(index):
         case Lookup.Found(team):
             team.members.append(member)
@@ -25,11 +26,16 @@ def main():
 
     mut owners: dict[str, list[str]] = {"parser": ["ada"]}
     for area in own ["parser", "runtime"]:
+        invariant "parser" in owners
         match mut owners.lookup(area):
             case Lookup.Found(names):
                 names.append("barbara")
             case Lookup.Missing:
                 owners[area] = ["barbara"]
     print(owners["parser"].len())
-    print(owners["runtime"].len())
+    match owners.lookup("runtime"):
+        case Lookup.Found(names):
+            print(names.len())
+        case Lookup.Missing:
+            print("no owners for runtime")
     print(teams[1].members.len())
