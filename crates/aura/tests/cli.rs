@@ -16236,9 +16236,10 @@ fn aura_test_json_runner_failures_use_reason_and_do_not_leak_program_stdout() {
     )
     .expect("timeout source should write");
 
-    // Allow a loaded runner to start the child before testing output retention.
+    // The loop never ends, so a generous limit costs only time and keeps
+    // a loaded runner from timing out before the first print.
     let run = Command::new(aura_bin())
-        .args(["test", "--format", "json", "--timeout-ms", "1500"])
+        .args(["test", "--format", "json", "--timeout-ms", "2000"])
         .arg(&source_path)
         .output()
         .expect("JSON timeout test run should start");
@@ -16250,7 +16251,7 @@ fn aura_test_json_runner_failures_use_reason_and_do_not_leak_program_stdout() {
     assert!(report["tests"][0]["reason"]
         .as_str()
         .unwrap()
-        .contains("timed out after 1500ms"));
+        .contains("timed out after 2000ms"));
     assert!(report["tests"][0].get("diagnostic").is_none());
     assert_eq!(
         report["tests"][0]["stdout"],
@@ -16396,9 +16397,10 @@ fn aura_test_registration_timeout_retains_stdout_in_the_single_json_document() {
     )
     .expect("registration-timeout source should write");
 
-    // Allow a loaded runner to start the child before testing output retention.
+    // A generous limit keeps a loaded runner from timing out before the
+    // registration prints.
     let run = Command::new(aura_bin())
-        .args(["test", "--format", "json", "--timeout-ms", "1500"])
+        .args(["test", "--format", "json", "--timeout-ms", "2000"])
         .arg(&source_path)
         .output()
         .expect("registration-timeout test run should start");
@@ -16409,7 +16411,7 @@ fn aura_test_registration_timeout_retains_stdout_in_the_single_json_document() {
     assert!(report["tests"][0]["reason"]
         .as_str()
         .unwrap()
-        .contains("test registration timed out after 1500ms"));
+        .contains("test registration timed out after 2000ms"));
     assert_eq!(report["tests"][0]["stdout"], "registration began\n");
 }
 

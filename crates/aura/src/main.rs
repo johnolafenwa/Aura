@@ -2,7 +2,9 @@ mod bench_command;
 mod build_options;
 mod freestanding_args;
 mod library_build;
+mod lint_command;
 mod native_link_size;
+mod repl_command;
 mod test_coverage;
 mod verify_gate;
 mod wasm_build;
@@ -102,6 +104,8 @@ fn main() {
         "doc" => handle_doc_command(args.collect()),
         "test" => handle_test_command(args.collect()),
         "bench" => process::exit(bench_command::run(args.collect())),
+        "lint" => process::exit(lint_command::run(args.collect())),
+        "repl" => process::exit(repl_command::run(args.collect())),
         "verify" => handle_verify_command(args.collect()),
         "spec" => {
             let mut spec_args = vec![SPEC_ONLY_FLAG.to_string()];
@@ -7435,6 +7439,8 @@ fn usage_text() -> &'static str {
        or: aura new <project-path>\n\
        or: aura fmt [--check] [path ...]\n\
        or: aura fmt --stdin [--check]\n\
+       or: aura lint [--format human|json] [--fix] [--allow <rule>] [--warn <rule>] [--deny <rule>] [--rules] [path ...]\n\
+       or: aura repl [--load <file.au>]\n\
        or: aura doc [--out <dir>] [--json] [path ...]\n\
        or: aura doc --html <dir> [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [--coverage [--coverage-lcov <path>] [--coverage-html <dir>]] [path ...]\n\
