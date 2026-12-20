@@ -50,21 +50,33 @@ public class Element:
 public class Reader:
     handle: xml.__ReaderHandle
 
+    # no-contract: the next event comes from the host's streaming parser, which the verifier does not model
+    @allow("missing-contract")
     public def next(mut self) -> Result[xml.Event | None, xml.Error]:
         return xml.__aura_next(self.handle)
 
 
+# no-contract: the reader wraps an opaque host handle; nothing about it is visible to a contract
+@allow("missing-contract")
 public def reader(file: own fs.File) -> Reader:
     return Reader(handle=xml.__aura_reader(file))
 
 
+@trusted("a document needs a root element, so the host parser rejects empty text")
 public def parse(text: str) -> Result[xml.Element, xml.Error]:
+    ensures text != "" or result.is_err()
     return xml.__aura_parse(text)
 
 
+@trusted("a serialized element has at least its tag, such as `<a/>`")
 public def dumps(element: xml.Element) -> Result[str, xml.Error]:
+    ensures match result:
+        case Result.Ok(text): text != ""
+        case Result.Err(_): true
     return xml.__aura_dumps(element)
 
 
+@trusted("the host returns the element itself for an empty path")
 public def find(element: xml.Element, path: list[str]) -> xml.Element | None:
+    ensures len(path) > 0 or result is not None
     return xml.__aura_find(element, path)

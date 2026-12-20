@@ -1,0 +1,9 @@
+class Tag:
+    name: str
+
+
+class Labelled:
+    tag: Tag
+
+
+impl Ord for Labelled

@@ -14,6 +14,42 @@ in this file.
   another task can run.
 - Mark a [foreign declaration](docs/manual/ffi.md) with `blocking` to
   let other tasks run on the worker while the calling task waits.
+- `aura lint` reports unused imports, unused private functions,
+  unreachable code, comparisons with `true` or `false`, constant
+  conditions, plain f-strings, naming slips and more, each with a stable
+  code. `--fix` applies the safe edits, `--format json` prints one report,
+  and the `[lint]` table of `Aura.toml` sets each rule's level. See
+  [Linting](docs/manual/cli-and-tooling.md#linting).
+- `aura repl` starts an interactive session that checks and runs each input
+  and prints the value of a bare expression. See
+  [REPL](docs/manual/cli-and-tooling.md#repl).
+- Every function of the standard library's Aura source is proved or
+  trusted with a reason, and public functions state what callers can rely
+  on: lengths, ranges, shapes and success conditions across `collections`,
+  `numbers`, `simd`, `tensor`, `sqlite`, `fs`, `http`, `image`, the archive
+  modules and more. `aura verify --std all --strict` checks it and reports
+  `AU5240` for a library function that is runtime-checked. Programs do not
+  re-check the `ensures` of a proved library function at run time. See
+  [Library Contracts](docs/manual/library-contracts.md#the-library-gate).
+- `@trusted`, `@verified` and `@allow` may stand on methods of `impl` blocks
+  and below `@property`.
+- Decoding a JSON integer into a derived `float64` or `float32` field that
+  cannot hold it exactly gives `DecodeErrorKind.OutOfRange` instead of
+  trapping. `numbers.Complex.sqrt` of NaN with a zero imaginary part gives
+  NaN instead of trapping, and a `Decimal` exponent past the limit reports
+  "`numbers.Decimal` exponent overflow".
+- Some library calls with arguments the runtime rejected now stop with
+  `AU4009` at the library's `requires` rather than inside the library,
+  such as an out-of-range SIMD `load` or a pooling stride below 1.
+
+- `impl Eq for T`, `impl Hash for T`, `impl Ord for T`, and
+  `impl Display for T` with no body derive the methods from the fields,
+  for generic types too. `Eq` and `Hash` are new prelude traits.
+  `impl[T] json.Codec for Page[T]` derives a codec for a generic type. See
+  [Derived Implementations](docs/manual/generics-and-traits.md#derived-implementations).
+- Printing a deeply nested value read out of a list that keeps records in
+  place, such as a nested `json.Value`, no longer overflows a small task
+  stack in compiled programs.
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using

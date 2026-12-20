@@ -71,6 +71,7 @@ pub(crate) use contracts::RESULT_NAME as CONTRACT_RESULT_NAME;
 mod decorators;
 mod init;
 pub(crate) use decorators::{DECORATED_PREFIX, UNDECORATED_PREFIX};
+pub(crate) use init::visit_expr;
 pub(crate) mod delegation;
 mod json_derive;
 pub(crate) use json_derive::GENERATED_LINE_OFFSET;
@@ -80,6 +81,7 @@ mod module_state_tests;
 pub use module_state::StateImage;
 pub(crate) use program::check_with_profile;
 mod program;
+mod std_derive;
 mod tensor_derive;
 #[cfg(test)]
 pub(crate) use program::FAST_FALLBACKS;

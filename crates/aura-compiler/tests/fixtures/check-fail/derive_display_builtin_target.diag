@@ -1,0 +1,5 @@
+error[AU2046]: a derived `Display` must be in the module that declares the class or enum `int64`
+ --> crates/aura-compiler/tests/fixtures/check-fail/derive_display_builtin_target.au:1:1
+  |
+1 | impl Display for int64
+  | ^

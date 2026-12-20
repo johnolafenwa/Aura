@@ -5,3 +5,29 @@ import zstd
 def compress(data: list[uint8], level: int64 = 3) -> list[uint8]:
     requires 1 <= level and level <= 19
     ensures result.len() > 0
+
+
+@trusted("the decoder rejects a limit below zero or above the 2 GiB list size limit")
+def __aura_decompress(data: list[uint8], max_bytes: int64) -> (int64, list[uint8], int64, str):
+    requires 0 <= max_bytes and max_bytes <= 2147483647
+    ensures 0 <= result[0] and result[0] <= 9
+
+
+@trusted("the decoder rejects a negative limit; a new stream gets an id of at least 1 from a counter that starts at 1")
+def __aura_open(path: str, max_bytes: int64) -> (int64, int64, str, str):
+    requires max_bytes >= 0
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures result[0] != 0 or result[1] >= 1
+
+
+@trusted("the stream reader rejects a chunk size outside 1 to 64 MiB")
+def __aura_read_chunk(handle: int64, max_bytes: int64) -> (int64, bool, list[uint8], int64, str):
+    requires 1 <= max_bytes and max_bytes <= 67108864
+    ensures 0 <= result[0] and result[0] <= 9
+
+
+@trusted("the encoder rejects a level outside 1 to 19; a new stream gets an id of at least 1 from a counter that starts at 1")
+def __aura_create(path: str, level: int64) -> (int64, int64, str, str):
+    requires 1 <= level and level <= 19
+    ensures 0 <= result[0] and result[0] <= 9
+    ensures result[0] != 0 or result[1] >= 1

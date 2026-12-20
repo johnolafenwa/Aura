@@ -2,7 +2,9 @@ mod bench_command;
 mod build_options;
 mod freestanding_args;
 mod library_build;
+mod lint_command;
 mod native_link_size;
+mod repl_command;
 mod test_coverage;
 mod verify_gate;
 
@@ -101,6 +103,8 @@ fn main() {
         "doc" => handle_doc_command(args.collect()),
         "test" => handle_test_command(args.collect()),
         "bench" => process::exit(bench_command::run(args.collect())),
+        "lint" => process::exit(lint_command::run(args.collect())),
+        "repl" => process::exit(repl_command::run(args.collect())),
         "verify" => handle_verify_command(args.collect()),
         "spec" => {
             let mut spec_args = vec![SPEC_ONLY_FLAG.to_string()];
@@ -5170,6 +5174,37 @@ fn verify_std_modules(
         if report.count_status(aura_compiler::verify::FunctionStatus::Failed) > 0 {
             code = 1;
         }
+        // With `--strict`, the library gate (ADR-0291): every function
+        // proved or trusted with a reason, and no spec lint. A program
+        // does not check the `ensures` of a proved library function again.
+        let strict = options.spec_lints == aura_compiler::verify::SpecLints::Error;
+        let open: Vec<&aura_compiler::verify::FunctionReport> = if strict {
+            report
+                .function_reports
+                .iter()
+                .filter(|function| {
+                    function.status == aura_compiler::verify::FunctionStatus::RuntimeChecked
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !open.is_empty() || report.lint_errors() > 0 {
+            code = 1;
+        }
+        if diagnostic_format == DiagnosticFormat::Human {
+            for function in &open {
+                eprintln!(
+                    "error[AU5240]: library function `{}` in {path} is runtime-checked; prove its checks, or mark it `@trusted(\"reason\")`",
+                    function.name
+                );
+            }
+            if strict {
+                for lint in &report.lints {
+                    eprintln!("error[{}]: {path}: {}", lint.kind.code(), lint.message);
+                }
+            }
+        }
         match diagnostic_format {
             DiagnosticFormat::Human => {
                 // Only the checks of a function that breaks its contract:
@@ -7388,6 +7423,8 @@ fn usage_text() -> &'static str {
        or: aura new <project-path>\n\
        or: aura fmt [--check] [path ...]\n\
        or: aura fmt --stdin [--check]\n\
+       or: aura lint [--format human|json] [--fix] [--allow <rule>] [--warn <rule>] [--deny <rule>] [--rules] [path ...]\n\
+       or: aura repl [--load <file.au>]\n\
        or: aura doc [--out <dir>] [--json] [path ...]\n\
        or: aura doc --html <dir> [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [--coverage [--coverage-lcov <path>] [--coverage-html <dir>]] [path ...]\n\

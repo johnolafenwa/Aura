@@ -1,5 +1,6 @@
-error[AU2046]: a derived `json.Codec` for the generic enum `Reply` is not implemented
+error[AU2046]: a derived `json.Codec` for `Reply` must cover every specialization of the type
  --> crates/aura-compiler/tests/fixtures/check-fail/json_derive_generic_enum.au:9:1
   |
-9 | impl[T] json.Codec for Reply[T]
+9 | impl json.Codec for Reply[int64]
   | ^
+  = help: write `impl[T0] json.Codec for Reply[T0]`
