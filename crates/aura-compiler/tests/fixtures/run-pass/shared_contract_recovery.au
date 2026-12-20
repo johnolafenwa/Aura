@@ -1,0 +1,54 @@
+import control
+import sync
+
+class Count:
+    value: int64
+    invariant self.value >= 0
+
+@trusted("Exercise the runtime invariant check on early lock release.")
+def early(m: sync.Mutex[Count]) -> None:
+    with c = m.lock():
+        c.value = -1
+        return
+
+def send[T: Transfer](q: Queue[T], c: own T):
+    _ = q.try_put(c)
+
+@trusted("Send an invalid item through a generic producer to test the runtime guard.")
+def publish(q: Queue[Count]):
+    mut c = Count(value=1)
+    c.value = -1
+    send(q, c)
+
+@trusted("Exercise the runtime guard on a mutex replacement.")
+def replace(m: sync.Mutex[Count]):
+    mut c = Count(value=1)
+    c.value = -1
+    m.set(c)
+
+@trusted("Exercise the runtime guard on the initial value.")
+def initialize():
+    mut c = Count(value=1)
+    c.value = -1
+    _ = sync.Mutex[Count](c)
+
+@trusted("Exercise the runtime guard on a queue fallback.")
+def fallback(q: Queue[Count]):
+    mut c = Count(value=1)
+    c.value = -1
+    _ = q.get_or(c)
+
+def main():
+    m = sync.Mutex[Count](Count(value=1))
+    print(control.recover(early, m).is_err())
+    print(m.is_poisoned())
+    q = Queue[Count]()
+    q.close()
+    print(control.recover(publish, q).is_err())
+    other = sync.Mutex[Count](Count(value=1))
+    print(control.recover(replace, other).is_err())
+    print(control.recover(initialize).is_err())
+    print(control.recover(fallback, q).is_err())
+    words = Queue[int64]()
+    send(words, 1)
+    print(words.get_or(0))

@@ -67,6 +67,7 @@ use properties::{
 #[cfg(test)]
 use types::type_pattern_specificity;
 mod contracts;
+pub(crate) use contracts::tensor_dtype;
 pub(crate) use contracts::RESULT_NAME as CONTRACT_RESULT_NAME;
 mod decorators;
 mod init;

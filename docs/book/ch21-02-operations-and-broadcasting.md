@@ -25,6 +25,7 @@ one pair of elements at a time, and on a tensor and a plain number:
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -99,6 +100,7 @@ axis, they reduce along it:
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -170,6 +172,7 @@ the three averages as a tensor of shape `[3]`, and the table has shape
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -272,6 +275,7 @@ the center of every model in this book:
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -340,6 +344,7 @@ import tensor
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -404,6 +409,7 @@ fetched:
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
