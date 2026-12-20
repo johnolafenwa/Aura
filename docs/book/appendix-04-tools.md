@@ -1,7 +1,7 @@
 # Appendix D: Useful tools
 
 The `aura` command does more than compile and run programs. It formats code,
-runs tests, proves that a program's checks cannot fail, generates API
+lints it, runs it line by line in a REPL, runs tests, proves that a program's checks cannot fail, generates API
 documentation, and powers the editor support in VS Code. This appendix is a
 tour of those tools, in roughly the order you will want them. The
 [CLI and tooling](/manual/cli-and-tooling) page of the Manual lists every
@@ -135,6 +135,85 @@ unchanged, so a formatter bug cannot silently change what your program means.
 `aura fmt --stdin` reads source from standard input and writes the formatted
 result to standard output, for editors and scripts that want to format a
 buffer without a file.
+
+## Catching slips with `aura lint`
+
+A program that checks can still carry leftovers: an import nothing uses, a
+statement after a `return`, a comparison with `true`. `aura lint` points
+them out. Here is a file with three of them:
+
+*Filename: src/main.au*
+
+```aura
+import json
+
+def main():
+    flag = true
+    if flag == true:
+        print(f"yes")
+```
+
+```console
+$ aura lint src
+warning[AU2270]: `import json` is never used
+ --> src/main.au:1:1
+  |
+1 | import json
+  | ^
+  = note: `unused-import` is set to `warn`
+  = help: remove the import
+  = fix: replace src/main.au:1:1-2:1 with ``
+...
+3 warnings, 0 errors in 1 file
+```
+
+Each warning names its rule, here `unused-import`, and most carry a fix.
+`aura lint --fix src` applies the safe ones and lints the files again. A
+warning never fails the command, so a CI job that should fail on one runs
+`aura lint --deny warnings`.
+
+When a rule does not suit a project, turn it off in `Aura.toml`:
+
+```toml
+[lint]
+allow = ["naming-convention"]
+```
+
+For one function, write `@allow("naming-convention")` above it. For one
+line, end it with `# aura: allow(naming-convention)`.
+`aura lint --rules` lists every rule. The
+[Linting](/manual/cli-and-tooling#linting) section of the Manual says what
+each one reports.
+
+## Trying code in `aura repl`
+
+Sometimes you want to know what an expression gives without writing a file.
+`aura repl` starts a session where you type code and see the result:
+
+```console
+$ aura repl
+>>> words = "the quick brown fox".split(" ")
+>>> len(words)
+4
+>>> def shout(word: str) -> str:
+...     return word.to_upper() + "!"
+...
+>>> shout(words[1])
+QUICK!
+>>> :type words
+list[str]
+```
+
+A bare expression prints its value. A line ending in `:` opens a block,
+which an empty line closes. Each input is checked against everything typed
+before it, so a mistake shows the usual diagnostic and leaves the session as
+it was.
+
+The session is a program the REPL keeps for you, and `:show` prints it. Each
+input runs that program again with the earlier output hidden. That is how
+`words` still exists when you call `shout`, and it means a statement that
+writes a file writes it again on every input. `:undo` drops the last
+statement, and `:help` lists the other commands.
 
 ## Testing with `aura test`
 

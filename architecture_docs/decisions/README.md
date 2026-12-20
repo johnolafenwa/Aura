@@ -195,3 +195,5 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 300. [ADR-0300: Derived `Eq`, `Hash`, and `Ord`](0300-derived-eq-hash-ord.md) — Accepted; prelude `Eq` (default `eq` is `==`, not replaceable, `AU2250`) and `Hash` (deterministic `uint64`); bodyless impls derive field-by-field, generic types get `T: Ord[T]`/`T: Hash` bounds
 301. [ADR-0301: Derived `Display`](0301-derived-display.md) — Accepted; `Name(field=value, ...)` in declaration order, `Name.Variant(...)` for enums
 302. [ADR-0302: Derived `json.Codec` for generic types](0302-generic-derived-json-codec.md) — Accepted; generic helpers with explicit type arguments; receiverless forwarders resolved per type by MIR specialization; `json.Codec` for scalars and `str`
+303. [ADR-0303: `aura lint` reports warnings from checked programs](0303-lint-command.md) — Accepted; rules in `aura_compiler::lint`, codes `AU2270`-`AU2289`, `[lint]` levels, `@allow` and `# aura: allow(...)`, confirmed unused imports, `--fix`
+304. [ADR-0304: The REPL replays one session program](0304-repl.md) — Accepted; session kept as source, output marker hides replayed output, bare expressions print, `AU1231`
