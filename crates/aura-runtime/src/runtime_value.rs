@@ -6876,6 +6876,7 @@ struct FdWaitRegistration {
 mod task_preemption;
 
 struct LightweightTaskContext {
+    foreign_borrow: Cell<Option<blocking_foreign::ForeignBorrow>>,
     spawn_target: LightweightTaskSpawnTarget,
     task_id: u64,
     /// Worker that owns the latest dispatch. The stack stays on its carrier.
@@ -9426,6 +9427,10 @@ where
     }
 }
 
+#[path = "blocking_foreign.rs"]
+mod blocking_foreign;
+pub use blocking_foreign::run_blocking_foreign;
+
 pub fn run_blocking_io<T, F>(
     operation: F,
     cancellation: Option<&CancellationContext>,
@@ -10610,6 +10615,7 @@ impl LightweightTaskScheduler {
         };
 
         let context = Rc::new(LightweightTaskContext {
+            foreign_borrow: Cell::new(None),
             spawn_target,
             task_id,
             worker_index: Cell::new(self.worker_index),
@@ -11235,6 +11241,9 @@ impl LightweightTaskScheduler {
     }
 
     fn cancel_task_record(&mut self, task_id: u64, mut record: LightweightTaskRecord) {
+        // Revoke a queued C call or join a running call before freeing
+        // its arguments, including frames inside a suspended generator.
+        drop(record.context.foreign_borrow.take());
         record
             .state
             .waits_without_deadline

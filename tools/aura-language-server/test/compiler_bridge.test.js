@@ -1255,6 +1255,17 @@ test("compiler bridge exposes extern C symbols, hover, definitions, and completi
     const getpid = completions.find((item) => item.name === "getpid");
     assert.equal(getpid?.kind, "function");
     assert.match(getpid?.detail || "", /extern "C".*int32/);
+
+    const blocking = source.replace("getpid() -> int32", "getpid() -> int32 blocking");
+    const marked = await analyzeWithCompiler(mainUri, blocking);
+    assert.deepEqual(marked.diagnostics, []);
+    assert.match(
+      compilerHoverAtPosition(marked, 4, callCharacter)?.value || "",
+      /extern "C" function getpid\(\) -> int32 blocking/
+    );
+    const invalid = blocking.replace("getpid()", "getpid(cb: def(x: int32) -> None)");
+    const rejected = await analyzeWithCompiler(mainUri, invalid);
+    assert.ok(rejected.diagnostics.some((item) => item.code === "AU4100"));
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
