@@ -26,7 +26,11 @@ built-in proof engine found, each with a regression test.
 - An owned `for x in own xs:` loop reverses the list and takes index -1
   each step. The verifier read -1 as a plain index, never in range, so the
   loop body looked dead. It now counts a negative index from the end, as
-  the runtime does.
+  the runtime does. Each pass makes the private list one shorter, so a
+  counter stepped once a pass grows by at most the list's length; that
+  keeps `n += 1` in owned loops (book listings, derived JSON decoders)
+  proved. `examples/collections/list_iteration.au` no longer sums `int32`
+  values in an owned loop, which nothing bounds.
 - A build keeps the checks that evaluate a function's own `requires`.
   The walk assumes the clause on entry, which also says its arithmetic
   does not overflow, so those checks were proved by what they help
@@ -44,6 +48,7 @@ built-in proof engine found, each with a regression test.
   `verify_classes_tests.rs::a_field_write_through_a_view_reaches_what_the_view_borrows`,
   `verify_recovery_tests.rs::a_lock_block_hands_back_an_object_that_keeps_its_invariants`,
   `verify_soundness_tests.rs::an_owned_for_loop_runs_its_body`,
+  `verify_soundness_tests.rs::an_owned_for_loop_runs_at_most_once_per_element`,
   `verify_status_tests.rs::a_build_keeps_the_checks_that_evaluate_a_requires`,
   `aura-proof` tests for the real `ite` and the `i128` limits.
 - `cargo test -p aura-compiler --lib` verify and sema tests,

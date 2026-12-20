@@ -2504,6 +2504,7 @@ impl<'a> Exec<'a> {
                 self.assume(&havoc.pc.clone(), fact);
             }
         }
+        self.owned_loop_facts(cfg, lp, &state, &mut havoc);
         self.loop_facts(
             (&lp.body, lp.header),
             &lp.bounds,
@@ -2550,6 +2551,109 @@ impl<'a> Exec<'a> {
             self.loop_checks(cfg, lp, back);
         }
         exits
+    }
+
+    /// What an owned `for x in own xs:` loop over a list keeps: the header
+    /// takes the last element of a private list, the only write of that
+    /// list in the loop, and runs the body only when it finds one. Each
+    /// pass so makes the list one shorter, so it is never longer than on
+    /// entry, and a counter whose only write is one `c = c + 1` outside
+    /// any nested loop has grown by at most what the list lost.
+    fn owned_loop_facts(&mut self, cfg: &Cfg, lp: &Loop, entry: &State, havoc: &mut State) {
+        let blocks = &self.function.blocks;
+        let header = &blocks[lp.header];
+        let Terminator::Match {
+            scrutinee: Operand::Place(scrutinee),
+            ..
+        } = &header.terminator
+        else {
+            return;
+        };
+        let Some(Instruction::Assign {
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Runtime {
+                            op: RuntimeOp::List(ListOp::TakeIndexOption),
+                            receiver_place: Some(receiver),
+                            ..
+                        },
+                    ..
+                },
+            ..
+        }) = header.instructions.iter().rev().find(
+            |instruction| matches!(instruction, Instruction::Assign { target, .. } if target == scrutinee),
+        )
+        else {
+            return;
+        };
+        if !receiver.starts_with('%') || receiver.contains('.') {
+            return;
+        }
+        // The take is the list's only write in the loop.
+        let loan_roots = loan_roots(blocks);
+        let takes = lp
+            .body
+            .iter()
+            .flat_map(|&block| &blocks[block].instructions)
+            .filter(|instruction| {
+                let mut written = BTreeSet::new();
+                collect_instruction_writes(instruction, &loan_roots, true, &mut written);
+                written.contains(receiver)
+            })
+            .count();
+        if takes != 1 || loan_roots.values().any(|roots| roots.contains(receiver)) {
+            return;
+        }
+        let (Some(Val::List { len: before, .. }), Some(Val::List { len: now, .. })) =
+            (entry.env.get(receiver), havoc.env.get(receiver))
+        else {
+            return;
+        };
+        let (before, now) = (before.clone(), now.clone());
+        let pc = havoc.pc.clone();
+        self.assume(&pc, format!("(<= {now} {before})"));
+        let inner: Vec<&Loop> = cfg
+            .loops
+            .values()
+            .filter(|other| other.header != lp.header && lp.body.contains(&other.header))
+            .collect();
+        for (counter, step) in &lp.counters {
+            if *step != Step::Up {
+                continue;
+            }
+            let writes: Vec<(usize, usize)> = lp
+                .body
+                .iter()
+                .flat_map(|&block| {
+                    blocks[block]
+                        .instructions
+                        .iter()
+                        .enumerate()
+                        .map(move |(pos, instruction)| (block, pos, instruction))
+                })
+                .filter_map(|(block, pos, instruction)| match instruction {
+                    Instruction::Assign { target, .. } if target == counter => Some((block, pos)),
+                    _ => None,
+                })
+                .collect();
+            let [(block, pos)] = writes.as_slice() else {
+                continue;
+            };
+            let unit = adds_one(&blocks[*block].instructions[..=*pos], counter);
+            if !unit || *block == lp.header || inner.iter().any(|other| other.body.contains(block))
+            {
+                continue;
+            }
+            if let (Some(Val::Int(start, _)), Some(Val::Int(current, _))) =
+                (entry.env.get(counter), havoc.env.get(counter))
+            {
+                self.assume(
+                    &pc,
+                    format!("(<= (- {current} {start}) (- {before} {now}))"),
+                );
+            }
+        }
     }
 
     /// Whether a block outside the loop `lp` reads the local `root`: what
@@ -5586,7 +5690,21 @@ impl<'a> Exec<'a> {
                         );
                         if list_op == ListOp::TakeIndexOption {
                             if let Some(place) = receiver_place {
-                                self.havoc_place(state, place);
+                                // A take that finds the element removes it:
+                                // the list is one shorter, and what the
+                                // other positions hold is not modeled.
+                                let after = match self.fresh_local(place) {
+                                    Val::List { data, elem, .. } => {
+                                        let len = self.define(
+                                            "Int",
+                                            "len",
+                                            format!("(ite (= {tag} 0) (- {len} 1) {len})"),
+                                        );
+                                        Val::List { len, data, elem }
+                                    }
+                                    other => other,
+                                };
+                                self.write_place(state, place, after);
                             }
                         }
                         Some(Val::Enum(
@@ -7699,6 +7817,93 @@ pub(super) fn loan_roots(blocks: &[BasicBlock]) -> BTreeMap<String, BTreeSet<Str
 /// dominating same-block assignment, so a chain of temporaries such as
 /// `t = i; k = 1; s = t + k; i = s` counts only when every temporary was defined
 /// in the same block strictly before its use.
+/// Whether the last of `instructions`, an assignment to `counter`, sets
+/// it to its old value plus 1, through temporaries the same instructions
+/// assign: `%t1 = counter; %t2 = 1; %t3 = %t1 + %t2; counter = %t3`.
+fn adds_one(instructions: &[Instruction], counter: &str) -> bool {
+    // The value `operand` holds just before position `end`.
+    fn resolve<'i>(
+        instructions: &'i [Instruction],
+        operand: &'i Operand,
+        counter: &str,
+        end: usize,
+        depth: usize,
+    ) -> Option<(&'i Operand, usize)> {
+        let (Operand::Place(place) | Operand::MovePlace(place)) = operand else {
+            return Some((operand, end));
+        };
+        if !place.starts_with('%') || place == counter || depth > 8 {
+            return Some((operand, end));
+        }
+        let (pos, value) =
+            instructions[..end]
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(pos, instruction)| match instruction {
+                    Instruction::Assign { target, value } if target == place => Some((pos, value)),
+                    _ => None,
+                })?;
+        match value {
+            Rvalue::Use(inner) => resolve(instructions, inner, counter, pos, depth + 1),
+            _ => None,
+        }
+    }
+    let Some((Instruction::Assign { target, value }, before)) = instructions.split_last() else {
+        return false;
+    };
+    if target != counter {
+        return false;
+    }
+    let end = before.len();
+    let binary = match value {
+        Rvalue::Use(Operand::Place(temp) | Operand::MovePlace(temp))
+            if temp.starts_with('%') && temp != counter =>
+        {
+            before
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(pos, instruction)| match instruction {
+                    Instruction::Assign { target, value } if target == temp => Some((pos, value)),
+                    _ => None,
+                })
+        }
+        other => Some((end, other)),
+    };
+    let Some((
+        at,
+        Rvalue::Binary {
+            op: BinaryOp::Add,
+            left,
+            right,
+            ..
+        },
+    )) = binary
+    else {
+        return false;
+    };
+    // `counter` itself must not change between the read and the write.
+    let unchanged = |from: usize| {
+        !before[from..].iter().any(|instruction| {
+            matches!(instruction, Instruction::Assign { target, .. } if target == counter)
+        })
+    };
+    let reads_counter = |operand: &Operand| match resolve(before, operand, counter, at, 0) {
+        Some((Operand::Place(place) | Operand::MovePlace(place), from)) => {
+            place == counter && unchanged(from)
+        }
+        _ => false,
+    };
+    let is_one = |operand: &Operand| {
+        matches!(
+            resolve(before, operand, counter, at, 0),
+            Some((Operand::Int(1), _))
+        )
+    };
+    (reads_counter(left) && is_one(right)) || (is_one(left) && reads_counter(right))
+}
+
 fn counter_step(
     target: &str,
     value: &Rvalue,

@@ -273,8 +273,7 @@ def g(a: own list[int64]) -> int64:
     return 0
 "#,
         &[
-            "6 index in range failed",
-            "7 overflow failed",
+            "6 index in range unsupported",
             "12 assert failed",
         ],
     );
@@ -290,5 +289,43 @@ def first(a: own list[int64]) -> int64:
             seen = true
     return t
 "#,
+    );
+}
+
+#[test]
+fn an_owned_for_loop_runs_at_most_once_per_element() {
+    // Each pass takes one element, so a counter stepped once a pass grows
+    // by at most the list's length. Two steps a pass, or a count the loop
+    // does not take, prove nothing more.
+    assert_proved(
+        r#"
+def count(a: own list[int64]) -> int64:
+    mut n: int64 = 0
+    for x in own a:
+        n += 1
+    return n
+
+def bounded(a: own list[int64]) -> int64:
+    requires len(a) == 2
+    mut n: int64 = 0
+    for x in own a:
+        if x > 0:
+            n += 1
+    assert n <= 2
+    return n
+"#,
+    );
+    assert_open(
+        r#"
+def twice(a: own list[int64]) -> int64:
+    requires len(a) == 2
+    mut n: int64 = 0
+    for x in own a:
+        n += 1
+        n += 1
+    assert n <= 2
+    return n
+"#,
+        &["6 overflow failed", "7 overflow failed", "8 assert failed"],
     );
 }
