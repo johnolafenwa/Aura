@@ -344,7 +344,7 @@ def build[T: shapes.Make](seed: int64) -> T:
 
 The qualified name and a `from shapes import Make` name the same trait. A module alias works too, as in `impl sh.Make for Gadget` after `import shapes as sh`.
 
-An implementation with neither a body nor a `by` field, such as `impl json.Codec for Point`, asks the compiler to derive the methods. Only `json.Codec` and `tensor.Module` can be derived, and the checker rejects any other bodyless implementation with `AU2046`. See [Derived Codecs](/manual/json#derived-codecs) and [Modules](/manual/tensors#modules).
+An implementation with neither a body nor a `by` field, such as `impl Ord for Point`, asks the compiler to derive the methods. `Eq`, `Hash`, `Ord`, `Display`, `json.Codec`, and `tensor.Module` can be derived, and the checker rejects any other bodyless implementation with `AU2046`. See [Derived Implementations](#derived-implementations), [Derived Codecs](/manual/json#derived-codecs), and [Modules](/manual/tensors#modules).
 
 Aura 0.18 imposes no separate orphan rule. An implementation must still refer to known, visible types and traits. It takes part only where it is present in the loaded module or package context.
 
@@ -1103,7 +1103,7 @@ Builtin rules come first:
 - `/` on equal integer operands is rejected with the integer-division teaching diagnostic. It is not dispatched to `Div.div`. `/` still requests `Div.div` for an applicable non-numeric user type.
 - The divisor-sign rule for `%` describes builtin numeric remainder. `Mod.mod` on a user type has the semantics of that implementation.
 
-`Ord`, `Add`, `From`, and the marker trait `Transfer` are declared in the builtin prelude, which every module sees without an import (ADR-0069). The prelude implements `Ord[t]` and `Add[t, t]` for every integer type, `float32`, `float64`, and `str`, and `From` for the lossless widenings: a narrower integer into a wider one of the same signedness, an unsigned integer into a wider signed one, and any integer of 32 bits or fewer or `float32` into `float64`. A module that declares or imports its own trait with one of these names uses its own declaration, and the prelude's is not visible in that module. The other operator traits are not predeclared; a module declares them with these shapes:
+`Ord`, `Add`, `From`, `Eq`, `Hash`, and the marker trait `Transfer` are declared in the builtin prelude, which every module sees without an import (ADR-0069). The prelude implements `Ord[t]` and `Add[t, t]` for every integer type, `float32`, `float64`, and `str`, and `From` for the lossless widenings: a narrower integer into a wider one of the same signedness, an unsigned integer into a wider signed one, and any integer of 32 bits or fewer or `float32` into `float64`. A module that declares or imports its own trait with one of these names uses its own declaration, and the prelude's is not visible in that module. The other operator traits are not predeclared; a module declares them with these shapes:
 
 ```aura
 trait Add[Rhs, Out]:
@@ -1127,7 +1127,7 @@ trait Ord[Rhs]:
 Some operators never use traits:
 
 - `and` and `or` do not dispatch through traits.
-- Builtin `==` and `!=` do not use an equality trait in Aura 0.18. This includes recursive structural tuple equality, which a trait implementation cannot override.
+- Builtin `==` and `!=` are structural and do not dispatch through a trait. This includes recursive structural tuple equality. The prelude `Eq` trait names that equality and cannot replace it: see [Derived Implementations](#derived-implementations).
 - Builtin operations take precedence wherever their concrete value rule applies.
 
 An operator that selects a trait method also enforces that method's substituted clone-safety obligations.
@@ -1167,6 +1167,9 @@ def main():
 The program prints `$12.50`, `due: $12.50`, `true`, and
 `Invoice(lines=[$12.50, $0.05], total=$12.50)`.
 
+`impl Display for Money` with no body derives `display`, which renders the
+fields in declaration order. See [Derived Implementations](#derived-implementations).
+
 `print(value)`, `str(value)`, and an f-string field without a format
 specification all call `display`. So does the rendering of a value nested
 inside a list, tuple, set, dictionary, class field, enum payload, or union. A
@@ -1196,6 +1199,112 @@ zero padding, a thousands separator, or a numeric type code is `AU2002`.
 
 A `print` call renders its whole line before it writes. If a `display` call
 traps, that `print` writes nothing.
+
+## Derived Implementations
+
+A bodyless implementation of `Eq`, `Hash`, `Ord`, or `Display` asks the
+compiler to write the methods from the type's fields:
+
+<<< ../../examples/traits/derives.au{aura}
+
+The program prints the newest version, the sorted list, and `true` three
+times.
+
+Each derived trait follows the fields of a class in declaration order, and
+the variants of an enum in declaration order before their payloads:
+
+| Trait | Methods | What the derived methods do |
+| --- | --- | --- |
+| `Eq` | `eq(self, other: Self) -> bool` | Returns `self == other`. |
+| `Hash` | `hash(self) -> uint64` | Folds the hash of every field into one value. Equal values give equal hashes. |
+| `Ord` | `lt`, `le`, `gt`, `ge` | Compares field by field, and the first difference decides. `impl Ord for T` means `impl Ord[T] for T`. |
+| `Display` | `display(self) -> str` | Renders `Name(field=value, ...)` with the fields in declaration order, and `Name.Variant(payload, ...)` for an enum. |
+
+### `Eq` And `Hash`
+
+The prelude declares both traits:
+
+```text
+trait Eq:
+    def eq(self, other: Self) -> bool:
+        return self == other
+
+trait Hash:
+    def hash(self) -> uint64
+```
+
+`==` is structural for every type that has equality, so `Eq` adds no new
+comparison. It names that equality as a bound, as in
+`def dedupe[T: Eq + Hash](items: list[T])`. An `Eq` implementation keeps the
+default `eq`. One that defines `eq` is rejected with `AU2250`.
+
+`Hash` gives a value's hash as a `uint64`, for a hash table or a shard
+number written in Aura. The hash of a value is the same on every run and
+every platform of one Aura release. It may change between releases, so do
+not store it. A hand-written `Hash` must give equal values equal hashes.
+
+The prelude implements `Eq` for the integer types, `float32`, `float64`,
+`bool`, and `str`, and `Hash` for the integer types up to 64 bits, `bool`,
+and `str`. Floats have no `Hash`, because NaN is not equal to itself.
+
+### Field Types
+
+A derived `Eq` or `Display` accepts any field type. `Eq` needs the type to
+have equality when it is used, as `==` does. A derived `Hash` or `Ord`
+accepts these field types:
+
+| Field type | `Hash` | `Ord` |
+| --- | --- | --- |
+| Integers, `bool`, `str` | yes | yes, `false` before `true` |
+| `float32`, `float64` | no | yes, NaN after every number, as in [sorting](/manual/collections#stable-sorting) |
+| `Duration` | no | yes |
+| `list[T]`, tuples | yes | yes, element by element, and a shorter list first when one is a prefix of the other |
+| `T \| None` | yes | yes, `None` first |
+| A type that implements the trait | yes | yes |
+| `dict`, `set`, other unions, callables, trait objects | no | no |
+
+A field of a class or enum without the trait reports `AU2046` and names the
+type, so `impl Ord for Labelled` with a field of type `Tag` asks for
+`impl Ord for Tag` first.
+
+### Generic Types
+
+A generic type derives for every specialization at once:
+
+```aura
+class Pair[T]:
+    left: T
+    right: T
+
+impl[T] Ord for Pair[T]
+impl[T] Display for Pair[T]
+
+def main():
+    small: Pair[int64] = Pair(left=1, right=9)
+    large: Pair[int64] = Pair(left=2, right=0)
+    print(small < large)
+    print(small)
+```
+
+The program prints `true` and `Pair(left=1, right=9)`.
+
+The compiler bounds each type parameter by the derived trait, `T: Ord[T]` or
+`T: Hash`, so `Pair[str]` has an order and `Pair[Tag]` has one only when
+`Tag` does. A specialized target such as `impl Ord for Pair[int64]` reports
+`AU2046`.
+
+### Derive Rules
+
+`AU2046` reports a derived implementation the compiler cannot write:
+
+- The target is a class or enum declared in the implementing module.
+- A generic target covers every specialization, as in `impl[T] Ord for Pair[T]`.
+- A derived `Ord` takes no trait arguments other than its own type.
+- A derived `Hash` or `Ord` has fields of the types in the table above.
+
+A module that declares or imports its own trait named `Eq`, `Hash`, `Ord`,
+or `Display` uses that trait, and a bodyless implementation of it is
+rejected with `AU2046`.
 
 ## `From` And `try`
 

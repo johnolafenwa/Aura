@@ -13,7 +13,7 @@ use crate::ast::{ImportDecl, ImportKind, ImportName, Item, Module};
 pub(crate) const PRELUDE_MODULE_NAME: &str = "prelude";
 
 /// The prelude traits a module names directly.
-const PRELUDE_TRAITS: &[&str] = &["Ord", "Add", "From", "Transfer"];
+const PRELUDE_TRAITS: &[&str] = &["Ord", "Add", "From", "Transfer", "Eq", "Hash"];
 
 /// The trait that gives `Result` its methods, and the methods.
 const RESULT_METHODS_TRAIT: &str = "ResultMethods";

@@ -1,0 +1,6 @@
+import path
+
+
+@trusted("joining keeps the whole child: an absolute child replaces the base, and a relative one follows it")
+def join(base: str, child: str) -> str:
+    ensures len(result) >= len(child)

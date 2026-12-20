@@ -1,5 +1,6 @@
-error[AU2046]: a derived `json.Codec` for the generic class `Box` is not implemented
+error[AU2046]: a derived `json.Codec` for `Box` must cover every specialization of the type
  --> crates/aura-compiler/tests/fixtures/check-fail/json_derive_generic_class.au:8:1
   |
 8 | impl json.Codec for Box
   | ^
+  = help: write `impl[T0] json.Codec for Box[T0]`

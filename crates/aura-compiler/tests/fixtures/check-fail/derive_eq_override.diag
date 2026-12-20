@@ -1,0 +1,7 @@
+error[AU2250]: `Eq` cannot define `eq`: `eq` is the structural `==` of `Point`
+ --> crates/aura-compiler/tests/fixtures/check-fail/derive_eq_override.au:6:5
+  |
+6 |     def eq(self, other: Point) -> bool:
+  |     ^
+  = note: `==`, `in`, sets, and dictionary keys compare values structurally, and `eq` agrees with them
+  = help: write `impl Eq for Type` with no body, or put a differently named comparison method on the type

@@ -1,0 +1,5 @@
+class Reading:
+    value: float64
+
+
+impl Hash for Reading

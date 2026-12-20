@@ -1,0 +1,48 @@
+name: Standard library proofs
+
+# The library gate (ADR-0291): every function of the Aura-source standard
+# library is proved or `@trusted("reason")`, with no spec lint. Programs do
+# not check the `ensures` of a proved library function again at run time,
+# so this gate is what keeps those clauses true.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: std-proofs-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      # A release build verifies the library about ten times faster than a
+      # debug one; fat LTO would only slow the build down.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: 1.95.0
+      - name: Install LLVM's system libraries
+        # The Linux llvm-config names a static libzstd and libxml2.
+        run: sudo apt-get update && sudo apt-get install -y libzstd-dev libxml2-dev
+      - name: Cache LLVM
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/aura/llvm/22.1.2
+          key: llvm-22.1.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-llvm.sh') }}
+      - run: bash scripts/install-llvm.sh
+      - run: bash scripts/install-z3.sh
+      - run: cargo build --locked --release -p aura
+      - name: Prove the standard library
+        run: target/release/aura verify --std all --strict --no-cache --report
