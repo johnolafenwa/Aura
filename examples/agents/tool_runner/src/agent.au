@@ -25,6 +25,7 @@ public type Fn[A, R] = Callable[def(args: A) -> R]
 public type Decorator[A, R] = Callable[def(f: own Fn[A, R]) -> Fn[A, R]]
 
 
+@allow("missing-contract")
 public def traced[A, R](name: own str) -> Decorator[A, R]:
     """Builds a decorator that prints a line each time the tool runs."""
     return Decorator[A, R](lambda [own name] own f: trace(name.clone(), f))

@@ -10,4 +10,6 @@ public class Square:
 
 public def area(shape: Square) -> int64:
   """Return the square's area."""
+  requires 0 <= shape.side and shape.side <= 1_000_000_000
+  ensures result == shape.side * shape.side
   return shape.side * shape.side

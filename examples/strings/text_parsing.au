@@ -19,6 +19,7 @@ def file_extension(path: str) -> str:
     _, extension = pair
     return extension
 
+@trusted("`bytes.find` is not modeled yet, so the verifier cannot bound the slice after the terminator it finds")
 def main():
     log = "GET /index.html 200\u{d}\nPOST /api/items 201\n  broken\nGET /logo.png   404\n"
     title = "Requests"

@@ -22,6 +22,7 @@ BALL_RADIUS: float32 = 9.0
 
 def brick(index: int64) -> raylib.Rectangle:
     """The place of the brick `index`, counted along the rows."""
+    requires 0 <= index and index < COLUMNS * ROWS
     column = (index % COLUMNS) as float32
     row = (index // COLUMNS) as float32
     return raylib.Rectangle(
@@ -63,6 +64,7 @@ def move_paddle(x: float32, seconds: float32) -> float32:
     return moved
 
 
+@trusted("the frame loop runs until the window closes, so the verifier cannot bound the frame count or the score")
 def main() -> int32:
     raylib.SetTraceLogLevel(raylib.LOG_WARNING)
     raylib.InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "Aura and raylib: bricks")

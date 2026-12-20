@@ -46,6 +46,7 @@ def newest(versions: list[Version]) -> int64:
     return best
 
 
+@trusted("the verifier does not model sorting by a derived order yet; the sort's own steps are checked when it runs")
 def main():
     versions = [
         Version(major=1, minor=4, label=None),

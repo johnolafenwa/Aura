@@ -23,7 +23,9 @@ class Total:
     sum: int64
 
     def add(mut self, amount: int64) -> int64:
-        self.sum = self.sum + amount
+        # The closure in `running_total` passes any amount, so clamp
+        # instead of overflowing.
+        self.sum = self.sum.saturating_add(amount)
         return self.sum
 
 

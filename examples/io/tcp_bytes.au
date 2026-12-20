@@ -11,6 +11,7 @@ def serve(addresses: Queue[str]) -> Result[None, io.Error]:
             try server_stream.write_bytes(payload, timeout=5s)
             return Result.Ok(None)
 
+@trusted("reads the first byte of the server's echo; the verifier does not model network data")
 def run() -> Result[None, io.Error]:
     with TaskGroup() as group:
         addresses = Queue[str](capacity=1)

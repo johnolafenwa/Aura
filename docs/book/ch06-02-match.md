@@ -345,7 +345,7 @@ last page:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 enum Command:
     Read(title: str, pages: int64)
     Finish(str)
@@ -370,7 +370,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 143
 412
 103
@@ -381,22 +382,24 @@ error[AU5101]: cannot prove `ensures` clause `pages_read <= result and result <=
 9 |     ensures pages_read <= result and result <= total
   |             ^
   = note: in `pages_after` (ensures check)
-  = note: counterexample: variant of command = 3, command.Finish[0] = "", command.Read[0] = "", command.Read[1] = -1, pages_read = 9223372036854775807, total = 9223372036854775807
+  = note: counterexample: variant of command = Read, command.Finish[0] = "", command.Read[0] = "", command.Read[1] = -1, pages_read = 9223372036854775807, total = 9223372036854775807
 error[AU5101]: cannot prove integer result in range
  --> src/main.au:12:24
    |
 12 |             return min(pages_read + pages, total)
    |                        ^
   = note: in `pages_after` (overflow check)
-  = note: counterexample: variant of command = 3, command.Finish[0] = "", command.Read[0] = "", command.Read[1] = 9223372036854775807, pages_read = 1, total = 1
+  = note: counterexample: variant of command = Read, command.Finish[0] = "", command.Read[0] = "", command.Read[1] = 9223372036854775807, pages_read = 1, total = 1
 verified src/main.au: 3 of 5 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-The program prints what we expected, and the verifier still found two
-inputs we didn't think of. A counterexample for an enum takes a moment to
-read. It numbers the variants in alphabetical order from 0, so variant 3 of
-`Finish`, `List`, `Quit`, and `Read` is `Read`, and `command.Read[1]` is that
-variant's second payload, the page count. The payloads listed for other
+We ran the program with `--no-verify` here, which skips the proof for one
+command, because a plain `aura run` proves the `ensures` clause before it
+starts and would refuse to run this one. Skipping the proof, the program
+prints what we expected, and yet the verifier found two inputs we didn't
+think of. A counterexample for an enum takes a moment to read. `variant of
+command = Read` says which variant the bad input is, and `command.Read[1]`
+is that variant's second payload, the page count. The payloads listed for other
 variants are filler. So the first counterexample is a `Read` command with
 `pages` of -1, which moves the position backwards and breaks the `ensures`
 clause. The second is a `Read` with an enormous page count, which overflows
@@ -469,6 +472,7 @@ enum Expr:
     Add(Expr, Expr)
     Multiply(Expr, Expr)
 
+@trusted("a tree can hold any numbers, so no contract bounds the sum or product; overflow stays a run-time check")
 def evaluate(expr: Expr) -> int64:
     return match expr:
         case Expr.Number(value): value
@@ -496,6 +500,13 @@ and `right` are borrowed sub-trees, and nothing is copied or consumed as the
 function walks down. `main` can still print `expr` afterwards. If someone adds
 a `Subtract` variant to `Expr`, `evaluate` stops compiling until it learns
 what to do with one.
+
+The `@trusted` line is for `aura verify`. A tree can hold any numbers, and
+any number of them, so there is no `requires` that bounds what
+`evaluate(left) + evaluate(right)` adds up to, and the verifier can't prove
+the arithmetic in range. The line says we know that and accept it: the overflow checks stay
+in the program, and an expression whose value doesn't fit in an `int64`
+stops it with `AU4002` rather than giving a wrong answer.
 
 Patterns can nest, too: `case Expr.Add(Expr.Number(0), right):` would match
 only additions whose left operand is the number zero. Aura also has patterns

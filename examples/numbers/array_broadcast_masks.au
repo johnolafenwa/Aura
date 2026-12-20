@@ -1,10 +1,13 @@
+@trusted("a column whose values are all equal has a spread of 0, and the verifier does not model the elements of `sqrt` to rule that out")
 def standardize(samples: Array[float64]) -> Array[float64]:
+    requires len(samples.shape()) == 2 and samples.shape()[0] > 0
     # Each column minus its mean, over its spread.
     centered = samples - samples.mean(0)
     spread = (centered * centered).mean(0).sqrt()
     return centered / spread
 
 
+@trusted("Array slices such as `scaled[:, 0]`, and `choose`, are not modeled yet")
 def main() -> int32:
     samples = Array[float64].from_list(
         [1.0, 10.0, 100.0, 3.0, 30.0, 300.0, 5.0, 50.0, 500.0, 7.0, 70.0, 700.0],

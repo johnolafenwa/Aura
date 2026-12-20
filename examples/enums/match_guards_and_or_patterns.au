@@ -10,6 +10,7 @@ def describe(reading: Reading) -> str:
         case Missing: "missing"
 
 def magnitude(value: int64) -> int64:
+    requires value > -1_000_000_000
     return match value:
         case whole if whole >= 0: whole
         case whole: 0 - whole

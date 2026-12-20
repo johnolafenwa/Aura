@@ -11,6 +11,10 @@ in this file.
   together. Use `--max-errors N` to set the limit and `--deny-warnings` to
   reject warnings. Apply [suggested edits](docs/manual/diagnostics.md)
   with `aura check --fix` or an editor quick fix.
+- The book and every program under `examples/` are written proof first:
+  each listing passes `aura verify --strict`, and the Docs workflow checks
+  it with `python3 scripts/check_doc_examples.py --verify`. A listing that
+  shows a proof failing on purpose is fenced `aura verify-fail:AU5101`.
 - `aura lint` reports unused imports, unused private functions,
   unreachable code, comparisons with `true` or `false`, constant
   conditions, plain f-strings, naming slips and more, each with a stable

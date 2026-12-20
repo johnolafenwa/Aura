@@ -3,10 +3,12 @@ class Score:
 
     @property
     def total(self) -> int64:
+        ensures result == self.points
         return self.points
 
     @total.setter
     def total(mut self, value: int64):
+        ensures self.points == max(value, 0)
         self.points = value if value >= 0 else 0
 
 

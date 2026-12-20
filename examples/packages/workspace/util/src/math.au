@@ -1,2 +1,4 @@
 public def double(value: int32) -> int32:
+    requires -1_000_000_000 <= value and value <= 1_000_000_000
+    ensures result == value * 2
     return value * 2
