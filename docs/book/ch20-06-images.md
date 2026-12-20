@@ -25,7 +25,9 @@ def sunset(width: int64, height: int64) -> image.Image:
     requires 1 <= height and height <= 10_000
     mut picture = image.Image.new(width, height, 3)
     for y in range(height):
+        invariant picture.width == width and picture.height == height and picture.channels == 3
         for x in range(width):
+            invariant picture.width == width and picture.height == height and picture.channels == 3
             picture.set(x, y, 0, (255 - y * 255 // height) as uint8)
             picture.set(x, y, 1, (x * 120 // width) as uint8)
             picture.set(x, y, 2, (y * 200 // height) as uint8)
@@ -48,7 +50,11 @@ wrote sunset.png
 that the column, row, and channel exist. The two `requires` lines on
 `sunset` say which sizes it accepts, so `aura verify --strict` (from
 [Chapter 11](/book/ch11-04-contracts-and-proofs)) can prove that `y * 255`
-and the other products stay in range and that we never divide by zero. `image.write` looks at the
+and the other products stay in range and that we never divide by zero.
+`set` has a `requires` of its own, that the coordinates are inside the
+picture, and the two loop `invariant` lines are what let the verifier prove
+it on every pass: `set` promises not to change the picture's size, so the
+size `Image.new` gave us still holds. `image.write` looks at the
 extension to choose the format: `png`, `jpg` or `jpeg`, and `ppm`, `pgm`,
 or `pnm`. Any other extension is an error and not a guess, because a file
 called `photo.dat` that silently became a PNG would surprise whoever reads

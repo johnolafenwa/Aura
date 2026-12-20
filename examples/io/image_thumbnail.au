@@ -9,7 +9,9 @@ def gradient(width: int64, height: int64) -> image.Image:
     requires 2 <= height and height <= 10_000
     mut picture = image.Image.new(width, height, 3)
     for y in range(height):
+        invariant picture.width == width and picture.height == height and picture.channels == 3
         for x in range(width):
+            invariant picture.width == width and picture.height == height and picture.channels == 3
             picture.set(x, y, 0, (x * 255 // (width - 1)) as uint8)
             picture.set(x, y, 1, (y * 255 // (height - 1)) as uint8)
             picture.set(x, y, 2, 128)

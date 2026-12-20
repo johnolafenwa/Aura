@@ -27,6 +27,7 @@ def accuracy(scores: Tensor[float32], labels: Tensor[int64]) -> float32:
     right = scores.argmax().equal(labels)
     return tensor.where(right, scores.scalar(1.0), scores.scalar(0.0)).mean().item()
 
+@trusted("Linear output shapes are not modeled yet; the shape checks run when the program runs")
 def main():
     device = Device.cpu()
     x, labels = ring(400, 1, device)

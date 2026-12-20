@@ -200,6 +200,8 @@ impl Module for Transformer
 
 def build(words: int64, context: int64, width: int64, heads: int64, layers: int64, device: Device) -> Transformer:
     requires 1 <= width and width <= 4096
+    requires 1 <= words and words <= 1_000_000
+    requires 1 <= context and context <= 100_000
     requires 0 <= layers and layers <= 100
     mut blocks: list[Block] = []
     for layer in range(layers):
