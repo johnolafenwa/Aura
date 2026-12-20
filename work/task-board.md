@@ -1,11 +1,13 @@
 # Task Board
 
 Last updated: 2026-12-15
-## HTTP/2 (in progress)
 
-- Add negotiated HTTP/2 requests and streamed listener responses.
-- Track transport checks and integration in the [work note](2026-12-17-http2.md).
+## HTTP/2 (in review)
 
+- Direct clients negotiate HTTP/2 and share connections across tasks.
+- The listener accepts cleartext HTTP/2 and streams HTTP/1.1 and HTTP/2 responses.
+- The combined example and platform checks passed. See the
+  [work note](2026-12-17-http2.md) for verification and limits.
 
 ## Proved-check removal fixes (in review)
 

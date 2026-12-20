@@ -394,7 +394,12 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - The workspace release profile builds the shipped compiler executable with optimization level 3, fat link-time optimization (LTO), one codegen unit, no debug data, and symbol stripping.
 - Panic unwinding stays enabled. The runtime archive keeps linkable symbols.
 - Built user executables link with `-Wl,-dead_strip` on macOS, `-Wl,--gc-sections` on Linux, or `/OPT:REF` and `/OPT:ICF` on Windows.
+- [Symbol removal](/manual/cli-and-tooling) keeps global symbols for foreign calls.
+  On Linux, a build without foreign links, foreign calls or assembly drops
+  the static symbol table.
+<!--
 - After linking on macOS or Linux, `strip -S -x` removes debug and local symbols while keeping the globals that process-global FFI needs.
+-->
 - Source locations, typed Aura call frames, and task ancestry are embedded runtime metadata and stay available. Native symbol and debugger information is reduced, except in a `aura build --debug` build, which keeps it.
 - On macOS and Linux the host toolchain must provide `strip` as well as `cc`.
 - User executables link `libaura_runtime.a`, or `aura_runtime.lib` on Windows, which contains the runtime and none of the compiler.

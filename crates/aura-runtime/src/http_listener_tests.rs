@@ -141,6 +141,10 @@ fn http_listener_h2c_multiplexes_and_limits_streams() {
             }
             assert_eq!(total, 400_000);
             assert_eq!(body.data().await.unwrap().unwrap(), "second");
+            // Keep the receiver alive until finish_response sends END_STREAM.
+            while let Some(data) = body.data().await {
+                assert!(data.unwrap().is_empty());
+            }
         })
         .await
         .unwrap()

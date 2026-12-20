@@ -120,4 +120,51 @@ mod tests {
             io::ErrorKind::InvalidData
         );
     }
+
+    #[test]
+    fn data_waits_for_window_updates_and_stops_at_end_stream() {
+        runtime().block_on(async {
+            let (client, server) = tokio::io::duplex(4096);
+            let peer = tokio::spawn(async {
+                let mut connection = h2::server::Builder::new()
+                    .initial_window_size(1024)
+                    .handshake::<_, Bytes>(server)
+                    .await
+                    .unwrap();
+                let (request, mut reply) = connection.accept().await.unwrap().unwrap();
+                tokio::spawn(async move { while connection.accept().await.is_some() {} });
+                let mut body = request.into_body();
+                let mut total = 0;
+                while let Some(data) = body.data().await {
+                    let data = data.unwrap();
+                    total += data.len();
+                    body.flow_control().release_capacity(data.len()).unwrap();
+                }
+                assert_eq!(total, 128 * 1024);
+                reply.send_response(http::Response::new(()), true).unwrap();
+            });
+            let (mut sender, connection) = h2::client::handshake(client).await.unwrap();
+            tokio::spawn(connection);
+            let request = http::Request::post("http://example.test/")
+                .body(())
+                .unwrap();
+            let (response, mut stream) = sender.send_request(request, false).unwrap();
+            send_data(&mut stream, Bytes::from(vec![42; 128 * 1024]), false)
+                .await
+                .unwrap();
+            send_data(&mut stream, Bytes::new(), true).await.unwrap();
+            assert_eq!(response.await.unwrap().status(), 200);
+            peer.await.unwrap();
+            let error = send_data(&mut stream, Bytes::from_static(b"late"), true)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        });
+    }
+
+    #[test]
+    fn aborted_worker_releases_the_waiter() {
+        let result = wait::<()>(async { panic!("worker stopped") }, None, None);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Other);
+    }
 }
