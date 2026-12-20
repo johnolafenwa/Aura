@@ -2,6 +2,8 @@ def greet(name: str = "world"):
     print("hello " + name)
 
 def scale(value: int32, factor: int32 = 2) -> int32:
+    requires 0 <= value and value <= 10_000
+    requires 0 <= factor and factor <= 100
     return value * factor
 
 def main() -> int32:

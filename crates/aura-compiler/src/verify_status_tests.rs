@@ -141,6 +141,32 @@ fn a_trusted_body_holds_no_checks_of_its_own() {
 }
 
 #[test]
+fn a_lambda_in_a_trusted_body_shares_its_trust() {
+    let source = r#"
+@trusted("the values are small")
+def doubled(values: list[int64]) -> int64:
+    return sum(v * 2 for v in values)
+
+def tripled(values: list[int64]) -> int64:
+    return sum(v * 3 for v in values)
+
+def main():
+    print(doubled([1, 2]))
+    print(tripled([1, 2]))
+"#;
+    let Some(report) = verify(source) else {
+        return;
+    };
+    let open = |function: &str| {
+        report.obligations.iter().any(|obligation| {
+            obligation.function.starts_with(function) && obligation.status != Status::Proved
+        })
+    };
+    assert!(!open("doubled"), "{report:#?}");
+    assert!(open("tripled::__lambda_"), "{report:#?}");
+}
+
+#[test]
 fn a_todo_stub_is_reported_and_ends_its_path() {
     let Some(report) = verify(STATUSES) else {
         return;

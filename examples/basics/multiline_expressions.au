@@ -2,6 +2,9 @@ def weighted_total(
     values: list[int64],
     weights: list[int64],
 ) -> int64:
+    requires len(values) == 2 and len(weights) == 2
+    requires forall(v in values, 0 <= v and v <= 1_000_000)
+    requires forall(w in weights, 0 <= w and w <= 1_000_000)
     return (
         values[0] * weights[0]
         + values[1] * weights[1]

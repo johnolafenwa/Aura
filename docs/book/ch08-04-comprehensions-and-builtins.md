@@ -143,6 +143,7 @@ scores)`, and you get a *generator expression* instead. It produces values one
 at a time rather than building a list first:
 
 ```aura
+@trusted("two small scores, so doubling and summing them cannot overflow")
 def main():
     scores = [72, 95]
     print(sum(s * 2 for s in scores))
@@ -166,6 +167,7 @@ Five builtins take a collection and boil it down to a single answer:
 *Filename: src/main.au*
 
 ```aura
+@trusted("the verifier does not model what `sum` adds up to")
 def main():
     scores = [72, 95, 64, 88, 91]
     print(sum(scores))
@@ -206,21 +208,49 @@ The average shows a step you'll write often. `sum(scores)` and `len(scores)`
 are both integers, and Aura doesn't do integer `/`, so we convert each to a
 `float64` with `.to_float()` before dividing. Python's `/` silently turns two
 integers into a float; Aura makes you say so, for the reasons we saw in
-[Chapter 3](/book/ch03-00-common-concepts).
+[Chapter 3](/book/ch03-00-common-concepts). The `@trusted` line above
+`main` is for `aura verify`: it can't yet prove that this total converts to a
+float exactly, because it doesn't know what `sum` adds up to, and we'll come
+back to that limit at the end of this section. The checks themselves still
+run.
 
 Each builtin has a defined answer for an empty collection where one makes
 sense. `sum` of nothing is zero, `any` of nothing is `false`, and `all` of
 nothing is `true`. There's no sensible minimum or maximum of nothing, so
 `min` and `max` trap:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     empty: list[int64] = []
     print(max(empty))
 ```
 
+This one doesn't get as far as running. `aura run` proves the program's
+contracts before it starts, and a non-empty collection is part of the
+contract of `max`, so the build stops:
+
 ```console
 $ aura run src/main.au
+error[AU5101]: cannot prove `assert` condition (`max(...)` of an empty collection)
+ --> src/main.au:3:11
+  |
+3 |     print(max(empty))
+  |           ^
+  = note: in `main` (assert check)
+error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+ --> src/main.au:1:1
+  |
+1 | def main():
+  | ^
+  = note: function: `main` (failed)
+  = note: `aura verify --report` lists each open check; prove it, mark the function `@trusted("reason")`, or pass `--no-verify` for one command
+```
+
+Skip the proof with `aura run --no-verify` and you see the trap itself:
+
+```console
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4001]: `max(...)` of an empty collection
  --> src/main.au:3:11
   |
@@ -326,7 +356,9 @@ average, find who needs help, and report the best single score.
 *Filename: src/main.au*
 
 ```aura
+@trusted("the verifier does not model what `sum` adds up to")
 def average(values: list[int64]) -> float64:
+    requires len(values) > 0
     return sum(values).to_float() / len(values).to_float()
 
 def main():
@@ -381,6 +413,13 @@ The rest is the builtins at work: a set comprehension with a filter for the
 students who scored below 70 at least once, `sorted` to print them in a
 predictable order, and `max` used twice, once inside a comprehension for each
 student's best and once over those bests.
+
+`average` carries the two markers from earlier in the chapter. Its
+`requires` says it needs at least one value, because dividing by a length of
+zero makes no sense, and the verifier proves that every student in `main` has
+some marks. Its `@trusted` line gives the same reason as before: what `sum`
+adds up to isn't modeled yet, so the body can't be proved, and saying so in
+the source is more honest than leaving it for the reader to discover.
 
 Everything in this section has worked on general-purpose collections, where
 each element can be any type. For tables of numbers there's one more type,

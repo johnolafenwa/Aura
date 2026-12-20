@@ -26,7 +26,9 @@ million with the longest Collatz sequence, a classic integer-heavy loop:
 *Filename: collatz.au*
 
 ```aura
+@trusted("below one million every sequence peaks under 57 billion, far inside int64; that is known from computation, not proof")
 def steps(start: int64) -> int64:
+    requires 1 <= start and start < 1_000_000
     mut n = start
     mut count: int64 = 0
     while n != 1:
@@ -50,10 +52,17 @@ def main():
 
 <span class="caption">Listing 17-3: An integer loop to time</span>
 
+Whether `3 * n + 1` can overflow is a question about the Collatz sequence
+itself, and nobody can prove much about that, the verifier included. For
+starting values below one million, though, every sequence has been computed,
+and none climbs higher than about 57 billion. So `steps` requires a start in
+that range and is marked `@trusted`, with that fact as its reason.
+
 Build it and time it with the shell's `time`:
 
 ```console
 $ aura build -o collatz collatz.au
+aura: proved 1 of 1 checks at level `contracts`
 aura: built `collatz` with direct backend
 $ time ./collatz
 837799 takes 524 steps
@@ -160,10 +169,13 @@ dictionaries, and JSON are where Aura is furthest from Rust. You can see
 allocations directly: set `AURA_RUNTIME_STATS=1` and the runtime prints its
 own counters on standard error when the program ends. Here is a loop that
 formats a thousand numbers into strings and parses them back through a
-`int64 | None` union:
+`int64 | None` union. The `ensures` on `parse` says what a number it
+returns can be, which lets `aura verify` prove that the total doesn't
+overflow:
 
 ```aura
 def parse(text: str) -> int64 | None:
+    ensures result is None or (0 < result and result <= len(text))
     if text == "":
         return None
     return text.len()
@@ -181,6 +193,7 @@ def main():
 
 ```console
 $ aura build -o boxes boxes.au
+aura: proved 1 of 1 checks at level `contracts`
 aura: built `boxes` with direct backend
 $ AURA_RUNTIME_STATS=1 ./boxes
 2890
@@ -227,6 +240,7 @@ skipped:
 
 ```console
 $ AURA_NATIVE_KEEP_SYMBOLS=1 aura build -o collatz-prof collatz.au
+aura: proved 1 of 1 checks at level `contracts`
 aura: built `collatz-prof` with direct backend
 ```
 

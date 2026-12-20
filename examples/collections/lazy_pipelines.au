@@ -13,6 +13,7 @@ def earlier(a: (int64, int64), b: (int64, int64)) -> bool:
     return a < b
 
 
+@trusted("four short words and the first few squares below 10^18, so the sums and products stay far below 2^63")
 def main():
     words = ["pear", "fig", "banana", "kiwi"]
     print(sum(len(w) for w in words))

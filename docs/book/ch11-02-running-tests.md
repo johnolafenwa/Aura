@@ -15,10 +15,13 @@ Let's add one more function to the cart: the average price of an item, which a
 
 ```aura fragment
 public def average_cents(prices: list[int64]) -> int64:
+    requires len(prices) <= 10_000
+    requires forall(price in prices, 0 <= price and price <= 1_000_000)
     return subtotal(prices) // prices.len()
 ```
 
-Add it to the end of `src/cart.au`, add `average_cents` to the import line at
+It passes its list straight to `subtotal`, so it asks its own callers for
+what `subtotal` requires. Add it to the end of `src/cart.au`, add `average_cents` to the import line at
 the top of `tests/cart_test.au`, and add two tests at the end of that file:
 
 *Filename: tests/cart_test.au*
@@ -42,11 +45,11 @@ ok tests/cart_test.au::test_formats_refunds
 ok tests/cart_test.au::test_average_price
 FAILED tests/cart_test.au::test_average_of_empty_cart
 error[AU4004]: division by zero
- --> src/cart.au:18:12
+ --> src/cart.au:26:12
    |
-18 |     return subtotal(prices) // prices.len()
+26 |     return subtotal(prices) // prices.len()
    |            ^
-  = note: Aura call chain (innermost first): cart::average_cents at 17:8 -> test_average_of_empty_cart at 28:1
+  = note: Aura call chain (innermost first): cart::average_cents at 23:8 -> test_average_of_empty_cart at 28:1
 ok tests/smoke.au
 8 passed; 1 failed
 ```
@@ -58,7 +61,7 @@ stopped. The runner reports a trapped test exactly like a failed assertion:
 special to find bugs that trap; every trap in a test is a failure.
 
 The call chain is the line to read here. It says the trap happened in
-`cart::average_cents`, which is declared at line 17 of the `cart` module,
+`cart::average_cents`, which is declared at line 23 of the `cart` module,
 called from `test_average_of_empty_cart`. Functions from other modules are
 shown with their module name, so you can tell your test code from the code
 under test at a glance.
@@ -79,6 +82,8 @@ Chapter 9's rules of thumb, the function should return `int64 | None`:
 
 ```aura fragment
 public def average_cents(prices: list[int64]) -> int64 | None:
+    requires len(prices) <= 10_000
+    requires forall(price in prices, 0 <= price and price <= 1_000_000)
     if prices.len() == 0:
         return None
     return subtotal(prices) // prices.len()
@@ -200,11 +205,11 @@ $ aura test -k average
 ok tests/cart_test.au::test_average_price
 FAILED tests/cart_test.au::test_average_of_empty_cart
 error[AU4004]: division by zero
- --> src/cart.au:18:12
+ --> src/cart.au:26:12
    |
-18 |     return subtotal(prices) // prices.len()
+26 |     return subtotal(prices) // prices.len()
    |            ^
-  = note: Aura call chain (innermost first): cart::average_cents at 17:8 -> test_average_of_empty_cart at 28:1
+  = note: Aura call chain (innermost first): cart::average_cents at 23:8 -> test_average_of_empty_cart at 28:1
 1 passed; 1 failed
 ```
 

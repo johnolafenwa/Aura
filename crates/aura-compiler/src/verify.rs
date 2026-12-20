@@ -1985,9 +1985,20 @@ pub fn verify_module(
             None => workflow::reported_name(&function.name),
         };
         let reported_span = |span: Span| if is_copy { span.written() } else { span };
+        // A lambda written in a trusted function, including one a generator
+        // expression there becomes, shares the function's trust.
         let marker = cx
             .entry_decl(&function.name)
-            .and_then(|decl| decl.proof.as_ref());
+            .and_then(|decl| decl.proof.as_ref())
+            .or_else(|| {
+                let (outer, _) = function
+                    .name
+                    .split_once("::__lambda_")
+                    .or_else(|| function.name.split_once("::__bound_"))?;
+                cx.entry_decl(outer)
+                    .and_then(|decl| decl.proof.as_ref())
+                    .filter(|marker| marker.is_trusted())
+            });
         if is_primary && !is_copy {
             report.functions += usize::from(!is_example_function(&function.name));
             function_spans

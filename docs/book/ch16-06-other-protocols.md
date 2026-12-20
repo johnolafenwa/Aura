@@ -101,6 +101,7 @@ you use when the other end is a web page.
 import io
 import net
 
+@trusted("`handled` goes up by one per message received, so it stays far below the int64 limit")
 def serve(addresses: Queue[str]) -> Result[int64, io.Error]:
     listener = try net.websocket_listen("127.0.0.1:0")
     _ = addresses.put(try listener.local_addr())
@@ -157,7 +158,9 @@ UDP, it is reliable and ordered, because TCP is underneath.
 `recv_text` returns `None` when the other side closes. That is how the
 server's loop ends: the client's `with` block closes its socket after the
 second reply, the server sees `None`, and reports that it handled two
-messages.
+messages. The loop runs for as long as the client keeps talking, so the
+verifier can't bound `handled`, and `serve` is marked `@trusted` with the
+reason it can't overflow.
 
 One line of `serve` breaks our pattern. The listener is bound to a plain
 name, not with `with`. In Aura 0.18 a `net.WebSocketListener` has no

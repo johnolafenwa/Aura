@@ -58,7 +58,10 @@ lambda expression body also reports `AU2232`.
 
 The rewritten code is ordinary closures and method calls, so ownership,
 both backends, and the verifier need no new forms. The verifier reports the
-adapter calls it does not model as not modeled.
+adapter calls it does not model as not modeled. A lambda written in a
+`@trusted` function, including one a generator expression becomes, shares
+that function's trust, so a trusted function's reason covers every line
+written inside it.
 
 ## Tests
 
@@ -67,3 +70,6 @@ adapter calls it does not model as not modeled.
 - `tests/fixtures/check-fail/generator_expression_two_clauses.au`.
 - `tests/fixtures/parse-fail/comprehension_generator.au`.
 - `parser_tests.rs`: generator expression parsing.
+- `tests/fixtures/run-pass/generator_expression_sources.au`: every kind of
+  source on both backends.
+- `verify_status_tests.rs`: a lambda in a trusted body shares its trust.

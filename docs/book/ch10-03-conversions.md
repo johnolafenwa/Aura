@@ -72,6 +72,7 @@ To convert between numeric types, write `value as Type`:
 
 ```aura
 def scale(value: int64) -> int64:
+    requires -1_000_000_000 <= value and value <= 1_000_000_000
     return value * 2
 
 def main():
@@ -79,7 +80,9 @@ def main():
     print(scale(reading as int64))
 ```
 
-`as` works between any two numeric types, and it follows one rule: the result
+`scale` requires a value within a billion either way, so that doubling it
+can't overflow, and `aura verify` checks that the widened `reading` meets
+that. `as` works between any two numeric types, and it follows one rule: the result
 is exact, or the program traps. Widening is always exact. Narrowing is exact
 when the value fits, and traps when it doesn't:
 
@@ -108,7 +111,7 @@ and `-3.9` becomes `-3`. That's the only kind of loss `as` allows, and it's the
 one you'd expect from the operation's name. Now let's narrow a value that
 doesn't fit:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     count: int64 = 300
     as_byte = count as uint8
@@ -135,7 +138,7 @@ Integer to float conversion follows the same rule, which is less obvious. A
 `float64` has 53 bits of precision, so not every `int64` has an exact
 `float64`:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     n: int64 = 9007199254740993
     f = n as float64
@@ -169,8 +172,11 @@ instead of trapping:
 
 ```aura
 def average(prices: list[int64]) -> float64:
+    requires 0 < len(prices) and len(prices) <= 10_000
+    requires forall(price in prices, 0 <= price and price <= 1_000_000)
     mut total = 0
-    for price in prices:
+    for position, price in enumerate(prices):
+        invariant 0 <= total and total <= position * 1_000_000
         total += price
     return total.to_float() / prices.len().to_float()
 
@@ -185,6 +191,12 @@ $ aura run src/main.au
 1150.0
 9007199254740992.0
 ```
+
+The contract on `average` is the cart-total pattern from
+[Listing 10-8](/book/ch10-02-traits#contracts-on-trait-methods): at most ten
+thousand prices of at most a million cents each, and an invariant that
+bounds the running total, so the addition can't overflow. The first
+`requires` also rules out an empty list, which has no average.
 
 `average` shows the other reason you'll meet `.to_float()` often. Aura doesn't
 define `/` on two integers:
@@ -242,7 +254,7 @@ Going the other direction always succeeds, so it returns a plain `str`. Use
 def main():
     count: int64 = 42
     print(str(count) + " items")
-    ratio = 1300.to_float() / 3.to_float()
+    ratio = 1300.0 / 3.0
     print(f"{ratio:.2f}")
 ```
 
@@ -281,9 +293,9 @@ impl Display for Money:
     def display(self) -> str:
         return f"${self.cents // 100}.{self.cents % 100:02}"
 
-impl From[int64] for Money:
-    def from(value: own int64) -> Money:
-        return Money(cents=value * 100)
+impl From[int32] for Money:
+    def from(value: own int32) -> Money:
+        return Money(cents=(value as int64) * 100)
 
 impl Parse for Money:
     def parse(text: str) -> Result[Money, str]:
@@ -291,13 +303,13 @@ impl Parse for Money:
             return Result.Err(f"`{text}`: a price cannot be negative")
         parts = text.split(".")
         if parts.len() == 1:
-            dollars = try parse_int64(parts[0])
+            dollars = try parse_int32(parts[0])
             return Result.Ok(Money.from(dollars))
         if parts.len() != 2 or parts[1].len() != 2:
             return Result.Err(f"`{text}` is not a price like 12.50")
-        dollars = try parse_int64(parts[0])
-        cents = try parse_int64(parts[1])
-        return Result.Ok(Money(cents=dollars * 100 + cents))
+        dollars = try parse_int32(parts[0])
+        cents = try parse_int32(parts[1])
+        return Result.Ok(Money(cents=(dollars as int64) * 100 + (cents as int64)))
 
 def parse_all[T: Parse](texts: list[str]) -> Result[list[T], str]:
     mut values: list[T] = []
@@ -306,10 +318,11 @@ def parse_all[T: Parse](texts: list[str]) -> Result[list[T], str]:
     return Result.Ok(values)
 
 def average_dollars(prices: list[Money]) -> float64:
-    mut total = 0
+    # An empty list would give NaN, so `main` checks the length first.
+    mut total = 0.0
     for price in prices:
-        total += price.cents
-    return total.to_float() / prices.len().to_float() / 100.0
+        total += price.cents.to_float()
+    return total / prices.len().to_float() / 100.0
 
 def main():
     print(Money.from(12))
@@ -319,7 +332,8 @@ def main():
     match parse_all[Money](["12.50", "3", "0.99"]):
         case Result.Ok(prices):
             print(prices)
-            print(f"average: {average_dollars(prices):.2f}")
+            if prices.len() > 0:
+                print(f"average: {average_dollars(prices):.2f}")
         case Result.Err(message):
             print(message)
 ```
@@ -337,12 +351,16 @@ average: 5.50
 ```
 
 `Money.from(12)` reads as what it does: make a `Money` from the integer `12`,
-meaning twelve dollars. Because `From` is a trait, the conversion has a
+meaning twelve dollars. We implemented `From[int32]` rather than
+`From[int64]` on purpose. Multiplying any `int32` by 100 fits easily in an
+`int64`, so the conversion can never overflow, and `aura verify` proves it.
+A `From[int64]` would need a precondition on the dollar amount, and an
+implementation can't add one that the trait's `from` doesn't have. Because `From` is a trait, the conversion has a
 predictable name that every reader of the code will recognize, and it's the
 same name `try` looks for when it has to convert an error.
 
 `Money.parse` shows how conversions and errors fit together. Every way the text
-can be wrong becomes a `Result.Err`, and the two `try parse_int64(...)` calls
+can be wrong becomes a `Result.Err`, and the `try parse_int32(...)` calls
 pass the parser's own message up unchanged, because `parse` returns the same
 `str` error type.
 
@@ -354,6 +372,11 @@ own. We have to specialize the call explicitly, as in `parse_all[Money](...)`,
 because a list of strings says nothing about which type to parse into. As with
 `Ord` in the previous section, builtin types don't come with our trait:
 `parse_all[int64]` is rejected until someone writes `impl Parse for int64`.
+
+`average_dollars` adds the cents up as floats, which can't overflow, and
+requires at least one price, since there's no average of nothing. The
+`if prices.len() > 0` in `main` is what proves that `requires`: the verifier
+knows the list came out of `parse_all`, but not how long it is.
 
 Calling an associated method through a type parameter has a few restrictions in
 Aura 0.16. The call has to be in a module-level function, not in a method, and

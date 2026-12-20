@@ -2,6 +2,7 @@ public class Counter:
     public value: int32
 
     public def read(self) -> int32:
+        ensures result == self.value
         return self.value
 
 public enum Status:

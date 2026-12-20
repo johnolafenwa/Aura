@@ -103,7 +103,7 @@ clusters, which is also what Python's `len` does.
 A string slice that goes past the end doesn't quietly stop at the end the way
 Python's does. Like a list slice, it traps:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     word = "café"
     print(word[1:9])
@@ -507,6 +507,7 @@ strings promises about the result:
 def report_line(name: str, mark: str) -> str:
     requires len(name) > 0 and not name.contains(":")
     ensures result.starts_with(name)
+    ensures not result[0:len(name)].contains(":")
     ensures len(result) == len(name) + len(mark) + 2
     return name + ": " + mark
 
@@ -520,13 +521,14 @@ def main():
 $ aura run src/main.au
 Ada Lovelace: B+
 $ aura verify src/main.au
-verified src/main.au: 4 of 4 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 6 of 6 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
 The `requires` clause says what a usable name is: not empty, and free of the
 colon we're about to use as a separator. The verifier proves that `main`'s
 literal meets it, and that every line `report_line` returns starts with the
-name and has exactly the length the pieces add up to. It knows `len`, `+`,
+name, has no colon before the separator (so splitting the line at its first
+colon gives the name back), and has exactly the length the pieces add up to. It knows `len`, `+`,
 `==` and the ordering comparisons, `in`, `contains`, `starts_with`,
 `ends_with`, indexing and slicing, `split`, `find`, and the text an f-string
 builds. For `trim`, `replace`, `to_upper`, and `to_lower` it knows only how

@@ -21,15 +21,18 @@ class Book:
     pages_read: int64 = 0
 
     def percent_read(self) -> float64:
+        requires self.pages > 0 and self.pages_read >= 0
+        ensures result >= 0.0
         return self.pages_read.to_float() / self.pages.to_float() * 100.0
 
     def is_finished(self) -> bool:
         return self.pages_read == self.pages
 
     def read(mut self, count: int64):
-        self.pages_read += count
-        if self.pages_read > self.pages:
-            self.pages_read = self.pages
+        requires count >= 0
+        requires 0 <= self.pages_read and self.pages_read <= self.pages
+        ensures 0 <= self.pages_read and self.pages_read <= self.pages
+        self.pages_read += min(count, self.pages - self.pages_read)
 
 def main():
     mut dune = Book(title="Dune", pages=412)
@@ -47,8 +50,8 @@ Dune: 25.0%
 true
 ```
 
-Each method's body is the free function's body with `book` renamed to
-`self`. What changed is the first parameter. `percent_read(book: Book)`
+Each method's body and contract are the free function's, with `book`
+renamed to `self`. What changed is the first parameter. `percent_read(book: Book)`
 became `percent_read(self)`, and `read_pages(book: mut Book, count: int64)`
 became `read(mut self, count: int64)`. The receiver has no type annotation,
 because it is always the class the method is declared in.
@@ -270,10 +273,12 @@ class Book:
     pages_read: int64 = 0
 
     def started(title: own str, pages: int64, pages_read: int64) -> Book:
+        ensures result.pages == pages and result.pages_read == pages_read
         return Book(title=title, pages=pages, pages_read=pages_read)
 
     @property
     def pages_left(self) -> int64:
+        requires 0 <= self.pages_read and self.pages_read <= self.pages
         return self.pages - self.pages_read
 
 def main():
@@ -290,7 +295,11 @@ $ aura run src/main.au
 
 `dune.pages_left` has no parentheses. Each read calls the getter once and
 gives back a fresh value. A property getter must take bare `self` and no
-other parameters, since reading a property shouldn't change anything.
+other parameters, since reading a property shouldn't change anything. Like
+`read`, `pages_left` requires a book whose pages read are from 0 to its page
+count, since otherwise the subtraction could go wrong. For `main` to prove
+that about `dune`, `started` now promises, in an `ensures` line, that the
+book it builds has the numbers it was given.
 
 So far `pages_left` has only a getter. If we try to set it, the checker tells us where the write would go:
 
@@ -332,14 +341,15 @@ Now `dune.pages_left = 0` records that we've read all 412 pages. Aura calls the 
 ## Invariants: what is always true of a book
 
 `pages_left` subtracts `pages_read` from `pages`, and the answer only makes
-sense if `pages_read` is somewhere from 0 to `pages`. Every method we've
-written assumes that, and none of them says it. Let's put `pages_left`
-together with the `read` method from Listing 5-11 and ask `aura verify`, the
-command that proves a file's run-time checks can't fail (see
-[Contracts and proofs](/book/ch11-04-contracts-and-proofs)), what it makes of
-the class:
+sense if `pages_read` is somewhere from 0 to `pages`. `read` says so in its
+contract, and so does `pages_left`, and every method we add will need the
+same line. Worse, a `requires` is the caller's job, so it only catches a bad
+book where it's used, not where it was made. Here is a book that should not
+exist, and what `aura verify`, the command that proves a file's checks can't
+fail (see [Contracts and proofs](/book/ch11-04-contracts-and-proofs)),
+makes of it:
 
-```aura
+```aura verify-fail:AU5101
 class Book:
     title: str
     pages: int64
@@ -347,44 +357,31 @@ class Book:
 
     @property
     def pages_left(self) -> int64:
+        requires 0 <= self.pages_read and self.pages_read <= self.pages
         return self.pages - self.pages_read
 
-    def read(mut self, count: int64):
-        self.pages_read += count
-        if self.pages_read > self.pages:
-            self.pages_read = self.pages
-
 def main():
-    mut dune = Book(title="Dune", pages=412)
-    dune.read(103)
-    print(f"{dune.pages_left} pages to go in {dune.title}")
+    torn = Book(title="Torn", pages=90, pages_read=120)
+    print(f"{torn.pages_left} pages to go in {torn.title}")
 ```
 
 ```console
 $ aura verify src/main.au
-error[AU5101]: cannot prove integer result in range
- --> src/main.au:8:21
-  |
-8 |         return self.pages - self.pages_read
-  |                     ^
-  = note: in `Book.pages_left` (overflow check)
-  = note: counterexample: self.title = "", self.pages = 9223372036854775807, self.pages_read = -1
-error[AU5101]: cannot prove integer result in range
- --> src/main.au:11:9
+error[AU5101]: cannot prove `requires` of `Book.pages_left` holds: `0 <= self.pages_read and self.pages_read <= self.pages`
+ --> src/main.au:13:5
    |
-11 |         self.pages_read += count
-   |         ^
-  = note: in `Book.read` (overflow check)
-  = note: counterexample: self.title = "", self.pages = 0, self.pages_read = 9223372036854775807, count = 1
-verified src/main.au: 0 of 2 checks proved in 3 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+13 |     print(f"{torn.pages_left} pages to go in {torn.title}")
+   |     ^
+  = note: in `main` (requires check)
+verified src/main.au: 1 of 2 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-Each method is checked for every `Book` it could be called on, and the
-counterexamples are books that should not exist: one with -1 pages read, and
-one with no pages and nine quintillion of them read. The types allow both,
-because the fields are plain `int64` values. What rules them out is a fact
-about books that we know and haven't written down. A class states such a
-fact with an `invariant` line in its body, as we did for the initializer in
+The verifier is right, but it points at line 13, where we read
+`pages_left`, while the mistake is on line 12, where we built a book with
+120 of its 90 pages read. The types allow that book, because the fields are
+plain `int64` values. What rules it out is a fact about every book, not
+about one call, and a class states such a fact with an `invariant` line in
+its body, as we did for the initializer in
 [Defining and building classes](/book/ch05-01-defining-classes):
 
 *Filename: src/main.au*
@@ -423,8 +420,9 @@ $ aura verify src/main.au
 verified src/main.au: 13 of 13 checks proved in 3 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-Three things changed. The first is the `invariant` line. The second is the
-word `public` on both methods. `public` is what lets code in other modules
+Three things changed. The first is the `invariant` line, which replaces the
+`requires` and `ensures` lines about `pages_read` on both methods. The
+second is the word `public` on both methods. `public` is what lets code in other modules
 call a method, which is the subject of
 [Chapter 7](/book/ch07-00-modules-and-packages), and it also marks where the
 invariant applies. A public method may assume the invariant when it starts,
@@ -433,24 +431,24 @@ without `public` is a helper inside the class. It gets neither the
 assumption nor the duty, so it may pass through a state that breaks the rule
 as long as the public method that called it puts things right.
 
-The third change is to `read`. With the invariant stated, the verifier
-reported that the old body could break it: `read(-1)` on an unread book
-walks `pages_read` below zero, and a huge `count` overflows the addition
-before the `if` can cap it. So `read` now requires a count that isn't
-negative, and adds no more than the pages that are left. The verifier proves
-that this body keeps the invariant for every book and every allowed `count`,
-and that `pages_left` keeps its own promise, a result from 0 to `pages`.
+The third change is to the promises. `read` keeps only `requires count >= 0`:
+it no longer has to promise anything about `pages_read`, because keeping
+the invariant is now its duty as a public `mut self` method, and the
+verifier proves that it does for every book and every allowed `count`.
+`pages_left` gains an `ensures`, a result from 0 to `pages`, which tells its
+callers something useful now that the input is always sound.
 
-The invariant guards construction too. A book built as
-`Book(title="Torn", pages=90, pages_read=120)` stops the program with
-`AU4009` and the text of the invariant, and `aura verify` reports "cannot
-prove class invariant holds" on that line without running it.
+The invariant guards construction too, which is where the torn book should
+have been caught. Build `Book(title="Torn", pages=90, pages_read=120)` with
+this class and `aura run` doesn't start: it reports "cannot prove class
+invariant holds" on the line that builds the book, the line with the
+mistake.
 
-Two limits are worth knowing now. The verifier assumes the invariant in the
+One limit is worth knowing now. The verifier assumes the invariant in the
 class's own public methods, but not yet in the methods of an `impl` block,
-such as the `display` method below, and not for instances it reads out of a
-list. Calls made from those places are reported as unproved, and they stay
-checked when the program runs.
+such as the `display` method below. A call from there to a public method is
+reported as unproved, so code in an `impl` block has to check what it needs
+for itself.
 
 ## Choosing how an instance prints
 
@@ -523,17 +521,19 @@ class Book:
     title: str
     pages: int64
     pages_read: int64 = 0
-    invariant self.pages > 0
+    invariant 0 < self.pages and self.pages <= 100_000
     invariant 0 <= self.pages_read and self.pages_read <= self.pages
 
     def unread(title: own str, pages: int64) -> Book:
-        requires pages > 0
+        requires 0 < pages and pages <= 100_000
         return Book(title=title, pages=pages)
 
     public def percent_read(self) -> float64:
+        ensures result >= 0.0
         return self.pages_read.to_float() / self.pages.to_float() * 100.0
 
     public def is_finished(self) -> bool:
+        ensures result == (self.pages_read == self.pages)
         return self.pages_read == self.pages
 
     @property
@@ -547,7 +547,10 @@ class Book:
 
 impl Display for Book:
     def display(self) -> str:
-        return f"{self.title:<10} {self.percent_read():>5.1f}%"
+        if self.pages <= 0:
+            return f"{self.title:<10}     ?"
+        percent = self.pages_read.to_float() / self.pages.to_float() * 100.0
+        return f"{self.title:<10} {percent:>5.1f}%"
 
 def main():
     mut shelf = [
@@ -583,14 +586,23 @@ change lands in the list, as it did when we passed `shelf[1]` to
 `read_pages`. The second loop no longer builds a list of finished titles, so
 it no longer needs to clone them: it reads each title in place.
 
-The class now carries a second invariant, `self.pages > 0`, because
-`percent_read` divides by the page count. `aura verify` proves every check
-inside `Book` from the two invariants, the division included, and proves
-that `unread` and the two constructions in `main` build books that satisfy
-them. It reports the calls in `display` and the calls on `shelf` elements
-as unproved, for the two reasons given above, along with the running total,
-which has no bound yet. Those checks still run: build a book with no pages,
-or call `read` with a negative count, and the program stops with `AU4009`.
+The class now carries a second invariant. `0 < self.pages` is there because
+`percent_read` divides by the page count, and the upper limit of 100,000
+pages, more than any real book, is what lets the verifier bound
+`total_left` in `main`. Every public method now has a contract too: a
+public method is part of what the class offers other code, so Aura asks it
+to say what it promises. `aura verify` proves every check inside `Book`
+from the two invariants, the division included, proves that `unread` and
+the two constructions in `main` build books that satisfy them, and proves
+that the total can't overflow.
+
+`display` is the one place that can't lean on the invariant, because of the
+limit above. Rather than call `percent_read`, it computes the percentage
+itself and checks the page count first. With the invariant in place that
+`?` branch never runs, but it lets the verifier prove the division safe,
+and it means `display` never traps. Break the rules elsewhere, by building
+a book with no pages or calling `read` with a negative count, and `aura run`
+refuses to start, pointing at the line.
 The [Manual](/manual/classes) has the full rules for methods, properties, and
 initializers, and its [Contracts](/manual/contracts#class-invariants) page
 has the rules for invariants.

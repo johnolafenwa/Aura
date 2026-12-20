@@ -16,7 +16,7 @@ the same number of steps:
 ```aura
 from tensor import Device, Linear, SGD, Tensor
 
-def houses(device: Device) -> Tensor[float32]:
+def houses(device: Device) -> Tensor[float32, (6, 3)]:
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -29,10 +29,12 @@ def houses(device: Device) -> Tensor[float32]:
     )
     return Tensor[float32].from_array(table, device)
 
-def standardize(x: Tensor[float32]) -> Tensor[float32]:
+def standardize(x: Tensor[float32, (N, C)]) -> Tensor[float32, (N, C)]:
+    requires x.shape()[0] >= 1
     centered = x - x.mean(0)
     return centered / (centered * centered).mean(0).sqrt()
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x = standardize(houses(device))
@@ -72,6 +74,12 @@ weights began as small random numbers, not zeros. Otherwise this is the same
 computation. The names are PyTorch's, and
 if you have trained a model there, the loop reads exactly as you would
 expect. Let's go through the new pieces.
+
+Two lines are about proofs and not about learning. `houses` and
+`standardize` keep the shape types they had in Section 21.3, and `main` is
+marked `@trusted`, because the verifier does not yet know the shape of what
+a layer's `forward` returns, so it cannot check the arithmetic on it. The
+reason in the marker says that, and the shape checks run with the program.
 
 `Linear(3, 1, 7, device)` is a *layer*: a small class that owns some weights
 and knows what to do with them. This one takes rows of 3 numbers in and
@@ -189,7 +197,10 @@ three columns don't capture.
 import tensor
 from tensor import Device, Linear, SGD, Tensor
 
+@trusted("to_int64 and cat are not in the verifier's shape model yet; shapes are checked when the program runs")
 def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[float32]):
+    requires 1 <= count and count <= 1_000_000
+    requires 0 <= seed and seed <= 1_000_000
     # Sizes from 40 to 160 square meters, 1 to 5 bedrooms, ages up to 50 years.
     size = tensor.rand([count, 1], seed, device) * 120.0 + 40.0
     rooms = (tensor.rand([count, 1], seed + 1, device) * 5.0).to_int64().to_float32() + 1.0
@@ -198,6 +209,7 @@ def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], 
     price = size * 2.1 + rooms * 14.0 - age * 0.9 + 48.0 + noise
     return (tensor.cat([size, rooms, age], 1), price)
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x, prices = make_houses(200, 1, device)
@@ -246,6 +258,9 @@ bedroom column goes through `to_int64()` to cut off its fraction, which
 turns it into whole numbers from 1 to 5. `tensor.cat(tensors, 1)` joins the
 three columns side by side along axis 1, giving the `[200, 3]` table. The
 function returns the table and the prices as a tuple, and `main` unpacks it.
+Its `requires` lines keep the count and the seed in a sensible range, which
+the verifier proves at the call. The function itself is `@trusted`, because
+`to_int64()` and `tensor.cat` are not in the verifier's model of shapes yet.
 
 The last four lines of `main` undo the standardizing. The model learned
 weights for the scaled columns, and dividing each by its column's spread

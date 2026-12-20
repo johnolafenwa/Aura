@@ -5,12 +5,18 @@ from simd import F32x8, F64x4
 # four running sums, so the result can differ in its last bits from a
 # sum taken left to right.
 def dot(xs: list[float64], ys: list[float64]) -> float64:
+    requires len(xs) == len(ys)
     mut acc = F64x4.splat(0.0)
-    for i in range(0, len(xs) - 3, 4):
+    mut i = 0
+    while i <= len(xs) - 4:
+        invariant 0 <= i and i <= len(xs)
         acc = acc + F64x4.load(xs, i) * F64x4.load(ys, i)
+        i += 4
     mut total = acc.sum()
-    for i in range(len(xs) - len(xs) % 4, len(xs)):
+    while i < len(xs):
+        invariant 0 <= i and i <= len(xs)
         total += xs[i] * ys[i]
+        i += 1
     return total
 
 
@@ -18,11 +24,16 @@ def dot(xs: list[float64], ys: list[float64]) -> float64:
 def clamp(samples: mut list[float32], low: float32, high: float32):
     lo = F32x8.splat(low)
     hi = F32x8.splat(high)
-    for i in range(0, len(samples) - 7, 8):
+    mut i = 0
+    while i <= len(samples) - 8:
+        invariant 0 <= i and i <= len(samples)
         F32x8.load(samples, i).max(lo).min(hi).store(samples, i)
-    for i in range(len(samples) - len(samples) % 8, len(samples)):
+        i += 8
+    while i < len(samples):
+        invariant 0 <= i and i <= len(samples)
         sample = samples[i]
         samples[i] = max(low, min(high, sample))
+        i += 1
 
 
 def main() -> int32:

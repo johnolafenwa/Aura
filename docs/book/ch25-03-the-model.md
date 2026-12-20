@@ -28,12 +28,13 @@ is.
 import tensor
 from tensor import Device, Embedding, LayerNorm, Linear, Module, Tensor
 
-def gelu_new(x: Tensor[float32]) -> Tensor[float32]:
+def gelu_new(x: Tensor[float32, (B, T, C)]) -> Tensor[float32, (B, T, C)]:
     # The approximation of gelu that GPT-2 was trained with.
     inner = (x + x * x * x * 0.044715) * 0.7978845608028654
     return x * 0.5 * (inner.tanh() + 1.0)
 
-def split_heads(x: Tensor[float32], heads: int64) -> Tensor[float32]:
+def split_heads(x: Tensor[float32, (R, L, W)], heads: int64) -> Tensor[float32]:
+    requires 1 <= heads and x.shape()[2] % heads == 0
     shape = x.shape()
     return x.reshape([shape[0], shape[1], heads, shape[2] // heads]).permute([0, 2, 1, 3])
 
@@ -42,6 +43,7 @@ class Attention:
     c_proj: Linear
     heads: int64
 
+    @trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
     def forward(self, x: Tensor[float32]) -> Tensor[float32]:
         shape = x.shape()
         width = shape[2]
@@ -58,6 +60,7 @@ class Mlp:
     c_fc: Linear
     c_proj: Linear
 
+    @trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
     def forward(self, x: Tensor[float32]) -> Tensor[float32]:
         return self.c_proj.forward(gelu_new(self.c_fc.forward(x)))
 
@@ -69,6 +72,7 @@ class Block:
     ln_2: LayerNorm
     mlp: Mlp
 
+    @trusted("the shapes layers return are not modeled yet; they are checked when the program runs")
     def forward(self, x: Tensor[float32]) -> Tensor[float32]:
         attended = x + self.attn.forward(self.ln_1.forward(x))
         return attended + self.mlp.forward(self.ln_2.forward(attended))
@@ -81,7 +85,9 @@ class Gpt2:
     h: list[Block]
     ln_f: LayerNorm
 
+    @trusted("the shapes Embedding and LayerNorm layers return are not modeled yet; they are checked when the program runs")
     def next_scores(self, tokens: list[int64], device: Device) -> Tensor[float32]:
+        requires 1 <= tokens.len() and tokens.len() <= 1024
         # A score for each of the 50,257 tokens that could come next.
         length = tokens.len()
         ids = Tensor[int64].from_array(Array[int64].from_list(tokens, [1, length]), device)
@@ -118,6 +124,7 @@ def load_weights(model: mut Gpt2, path: str, device: Device) -> Result[int64, st
         state[name.clone()] = try tensor.load_float32(path, name, device)
     return model.load_state_dict(state)
 
+@trusted("top_indices, argmax, and the scores of the model are not in the verifier's shape model yet; these checks run with the program")
 def main() -> int32:
     device = Device.cpu()
     mut model = build(device)
@@ -183,7 +190,9 @@ built from `tanh`. The exact function, which `x.gelu()` computes, differs
 from it by less than a thousandth, but the weights were trained
 with the approximation, so we use it too. `gelu_new` is that formula
 written with tensor arithmetic. This is a general point about running
-someone else's model: small numerical choices are part of the model.
+someone else's model: small numerical choices are part of the model. Its
+shape type, three named axes in and the same three out, lets the verifier
+prove that every operation in the formula broadcasts.
 
 The fourth is the missing head. The last line of `next_scores` multiplies the final vector
 by `self.wte.weight.value().transpose()`: the token embedding table,
@@ -192,7 +201,16 @@ possible here because we are not training. The model computes a vector
 for every position, but only the last position predicts the token we
 want. So we `slice` out the last position before the final layer norm,
 and do the large multiplication against 50,257 token vectors for one
-position where training would need all of them.
+position where training would need all of them. Its `requires` line keeps
+the list of tokens between one and the 1,024 positions that `wpe` has rows
+for.
+
+The proof markers are the ones from Chapter 24. `split_heads` is the
+`split` method from there as a function, with the same shape type and
+`requires`, and is proved. The `forward` methods, `next_scores`, and
+`main` are `@trusted`, because they work with what layers return, and
+`main` also uses `top_indices` and `argmax`, which the verifier does not
+model.
 
 ## Building and loading
 

@@ -1,4 +1,5 @@
 def divide(a: int32, b: int32) -> Result[int32, str]:
+    requires 0 <= a and a <= 1_000_000
     if b == 0:
         return Result.Err("division by zero")
     return Result.Ok(a // b)

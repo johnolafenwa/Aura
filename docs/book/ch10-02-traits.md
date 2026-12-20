@@ -18,7 +18,7 @@ Here's a trait for things with a price, and two classes that implement it:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 trait Priced:
     def name(self) -> str
     def price_cents(self) -> int64
@@ -84,6 +84,12 @@ method: `novel.label()`.
 `self`, so it can't hand out the title it doesn't own; `clone` makes an
 independent owned `str` to return.
 
+The program runs, but `aura verify` doesn't accept it yet: it reports the
+arithmetic in both `price_cents` methods as unproved. That's a real gap in
+the code, not a quirk of the tool, and we'll see what it is and fix it in
+[Contracts on trait methods](#contracts-on-trait-methods) below. Until then,
+the listings in this section share it.
+
 The compiler holds implementations to the trait's contract. Leave out a
 required method and the `impl` block is rejected where it starts:
 
@@ -143,7 +149,7 @@ Now for the payoff. A generic function can require that its type parameter
 implements a trait by writing a *bound* after the parameter: `T: Priced`.
 Inside the function, any method of `Priced` can be called on a `T`:
 
-```aura
+```aura verify-fail:AU5101
 trait Priced:
     def name(self) -> str
     def price_cents(self) -> int64
@@ -304,7 +310,7 @@ list, and the argument must implement all of them. We'll use that form shortly.
 A trait can also require another trait. If every priced thing needs a name, we
 can split `name` into its own trait and make `Priced` depend on it:
 
-```aura
+```aura verify-fail:AU5101
 trait Named:
     def name(self) -> str
 
@@ -368,7 +374,7 @@ about its `result`, and see how `Book` does:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 trait Priced:
     def price_cents(self) -> int64:
         ensures 0 <= result and result <= 1_000_000
@@ -577,7 +583,7 @@ When no builtin rule applies, Aura turns `a + b` into a call to the `add`
 method of a trait named `Add`. Like `Display`, `Add` is in the prelude, so we
 only have to implement it:
 
-```aura
+```aura verify-fail:AU5101
 copy class Money:
     cents: int64
 
@@ -612,6 +618,15 @@ and the type of the result. `impl Add[Money, Money] for Money` says "a `Money`
 plus a `Money` is a `Money`". Once that exists, `book + coffee` calls our
 `add`, and `total += price` works too.
 
+`aura verify` reports one open check here, the `+` inside `add`. Two
+arbitrary amounts can add up to more than an `int64` holds, and the usual
+fix, a `requires` that bounds the sum, isn't available: an implementation
+can't demand more of its callers than the trait method does, and the
+prelude's `Add` promises nothing about its operands. Nor can an `impl`
+method be marked `@trusted` yet. So this listing stays unproved for now. The
+addition is still checked when it runs, and a sum that overflows traps with
+`AU4002` rather than wrapping around to a negative amount.
+
 The other operators follow the same pattern: `Sub`, `Mul`, `Div`, `FloorDiv`,
 and `Mod` for `-`, `*`, `/`, `//`, and `%`, `Neg` and `Not` for unary `-` and
 `not`, and `Ord` for the comparisons `<`, `<=`, `>`, and `>=`. Only `Add`
@@ -636,6 +651,7 @@ impl Display for Release
 impl Eq for Release
 impl Hash for Release
 
+@trusted("the verifier does not model sorting by a derived order yet")
 def main():
     mut releases = [
         Release(major=2, minor=0, name="cedar"),
@@ -657,7 +673,10 @@ true
 
 The derived `Ord` compares `major`, then `minor`, then `name`, and the first
 field that differs decides, so `1.10` sorts after `1.4`, as a version
-should. The derived `Display` prints the fields in the order we declared
+should. The `@trusted` line is there because the verifier can't yet
+follow a sort that uses a derived order, so it can't prove that
+`releases[1]` exists after the sort. The sort and the indexes are still
+checked when the program runs. The derived `Display` prints the fields in the order we declared
 them. `Eq` and `Hash` are prelude traits too: `eq` is the same `==` we've
 used all along, and `hash` gives a `uint64` that is equal for equal values.
 A field whose type has no order, such as a `dict`, makes the derived `Ord`

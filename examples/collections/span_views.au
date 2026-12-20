@@ -1,16 +1,21 @@
 def total(values: Span[int64]) -> int64:
+    requires len(values) <= 1_000
+    requires forall(value in values, 0 <= value and value <= 1_000_000)
     mut sum = 0
-    for value in values:
-        sum += value
+    for i in range(len(values)):
+        invariant 0 <= sum and sum <= i * 1_000_000
+        sum += values[i]
     return sum
 
 def scale(values: mut Span[int64], factor: int64):
     for value in mut values:
-        value *= factor
+        value = value.saturating_mul(factor)
 
 def middle(values: list[int64]) -> view Span[int64] from values:
+    requires len(values) >= 2
     return view values[1:-1]
 
+@trusted("reads the view that `middle` returns, which the verifier does not model yet")
 def main():
     mut scores = [4, 9, 2, 7, 5]
 

@@ -175,7 +175,7 @@ the value `None`, which prints as `None`.
 To return several values, return a tuple. The return type lists the types of
 its elements, and the caller unpacks it:
 
-```aura
+```aura verify-fail:AU5101
 def min_max(readings: list[float64]) -> (float64, float64):
     mut low = readings[0]
     mut high = readings[0]
@@ -255,9 +255,7 @@ the obligation to the caller. Inside `min_max`, the verifier now assumes the
 list is not empty, so both index reads are proved. At each call it proves the
 clause instead, which is the third check: `main` passes a list of four
 readings. Pass an empty list and `aura verify` reports "cannot prove
-`requires` of `min_max` holds" at that call, without running anything. The
-clause is also checked when the program runs, so a caller that slips through
-stops at the call with `AU4009` and the text of the clause.
+`requires` of `min_max` holds" at that call, without running anything.
 
 The other half of a contract is `ensures`, a promise about the value the
 function returns, which the clause calls `result`. Our sensor reports tenths
@@ -289,11 +287,68 @@ A caller knows what the `ensures` clause says and nothing more, which is the
 same idea as the typed signature, taken one step further: the types say what
 kind of value goes in and comes out, and the contract says which values.
 
-Contracts are a normal part of writing an Aura function, and we'll use them
-through the rest of the book wherever a function has a real requirement or
-promise. [Contracts and proofs](/book/ch11-04-contracts-and-proofs) walks
-through a longer example and the solver setup, and the
-[Manual](/manual/contracts) has every clause.
+### Reading a contract
+
+Contracts are a normal part of writing an Aura function, and from here on
+many listings in the book carry them, so it helps to read them the same way
+every time. A `requires` line is the caller's job: a condition on the
+arguments that every call must keep true. An `ensures` line is the
+function's promise: a condition on `result` that holds whenever the function
+returns. Both sit at the top of the body, after the docstring if there is one, and a
+function can have as many of each as it needs. Here is a small one with both:
+
+```aura
+def to_kelvin(celsius: float64) -> float64:
+    requires celsius >= -273.15
+    ensures result >= 0.0
+    return celsius + 273.15
+
+def main():
+    print(to_kelvin(21.5))
+    print(to_kelvin(-273.15))
+```
+
+```console
+$ aura run src/main.au
+294.65
+0.0
+```
+
+Read it as a deal. Nothing is colder than absolute zero, so `to_kelvin`
+asks its callers never to pass a temperature below -273.15, and in return it
+promises a result that is never negative. The verifier proves both sides:
+the promise inside `to_kelvin`, using the `requires` as a given, and the
+`requires` at each call in `main`.
+
+You don't have to run `aura verify` yourself for written contracts to be
+checked. `aura run`, `aura build`, and `aura test` prove every `requires`
+and `ensures` in the program before they start, and stop with an error if one
+doesn't hold. Add `print(to_kelvin(-300.0))` to `main` and the program never
+starts:
+
+```console
+$ aura run src/main.au
+error[AU5101]: cannot prove `requires` of `to_kelvin` holds: `celsius >= -273.15`
+ --> src/main.au:9:5
+  |
+9 |     print(to_kelvin(-300.0))
+  |     ^
+  = note: in `main` (requires check)
+error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+ --> src/main.au:6:1
+  |
+6 | def main():
+  | ^
+  = note: function: `main` (failed)
+  = note: `aura verify --report` lists each open check; prove it, mark the function `@trusted("reason")`, or pass `--no-verify` for one command
+```
+
+We'll use contracts through the rest of the book wherever a function has a
+real requirement or promise, often a plain range such as a page count or a
+percentage. [Contracts and proofs](/book/ch11-04-contracts-and-proofs) in
+Chapter 11 is the full story: how the verifier works, how to prove loops,
+and how to set up the solver. The [Manual](/manual/contracts) has every
+clause.
 
 ## Calling with names and defaults
 
@@ -410,7 +465,7 @@ signature tells you what a function takes and also what it does to it.
 
 A function can call itself:
 
-```aura
+```aura verify-fail:AU5101
 def factorial(n: int64) -> int64:
     if n <= 1:
         return 1
