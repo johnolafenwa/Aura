@@ -650,6 +650,7 @@ pub(super) fn check_pipeline(
     let generators = super::generators::expand(&mut module, &mut context)?;
     let decorated = super::decorators::expand(&mut module)?;
     let modules = super::tensor_derive::expand(&mut module, &mut context)?;
+    let traits = super::std_derive::expand(&mut module, &mut context)?;
     let derived = super::json_derive::expand(&mut module, &mut context)?;
     super::assoc_bounds::expand(&mut module, &mut context);
     let result =
@@ -662,7 +663,9 @@ pub(super) fn check_pipeline(
             })
         });
     let map = |error| {
-        generators.map_error(decorated.map_error(derived.map_error(modules.map_error(error))))
+        generators.map_error(
+            decorated.map_error(traits.map_error(derived.map_error(modules.map_error(error)))),
+        )
     };
     if let Some(recovery) = recovery {
         recovery.map_errors(map);

@@ -19038,3 +19038,24 @@ fn diagnostics_example_runs() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
     assert!(!String::from_utf8_lossy(&run.stderr).contains("AU5001"));
 }
+
+#[test]
+fn verify_std_strict_is_the_library_gate() {
+    // ADR-0291: every library function is proved or trusted, with no lint.
+    // `control` is small enough to run here; CI runs `--std all`.
+    if !smt_solver_available() {
+        eprintln!("skipping: no SMT solver on PATH");
+        return;
+    }
+    let temp = TempDir::new("aura-verify-std-gate");
+    let output = Command::new(aura_bin())
+        .env("AURA_CACHE_DIR", temp.path().join("cache"))
+        .args(["verify", "--std", "control", "--strict", "--report"])
+        .output()
+        .expect("run aura verify --std");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(!stderr.contains("AU5240"), "{stderr}");
+    assert!(stdout.contains("0 runtime-checked"), "{stdout}");
+}

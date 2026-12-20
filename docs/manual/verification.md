@@ -775,6 +775,32 @@ A function carries at most one marker: it is either `@verified` or
 `@trusted`. Markers mix with ordinary decorators in any order, and they are
 not calls, so they change nothing at run time.
 
+A method of an `impl` block takes markers and `@allow` too. An
+implementation cannot add a `requires` its trait lacks, so `@trusted` is how
+such a method says that a check in its body stays at run time. A
+`@property` method takes them on the lines below `@property`:
+
+```aura
+class Money:
+    cents: int64
+
+    @property
+    @allow("missing-contract")
+    public def doubled(self) -> int64:
+        return self.cents * 2
+
+impl Add[Money, Money] for Money:
+    @trusted("cents of one ledger stay far below the int64 limit")
+    def add(self, rhs: Money) -> Money:
+        return Money(cents=self.cents + rhs.cents)
+
+def main():
+    total = Money(cents=1) + Money(cents=2)
+    print(total.cents + total.doubled)
+```
+
+No other decorator may stand on an `impl` method.
+
 ### Options
 
 | Option | Meaning |

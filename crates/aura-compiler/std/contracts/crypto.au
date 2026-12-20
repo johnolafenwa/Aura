@@ -114,7 +114,7 @@ def __aura_aes256_gcm_encrypt(
     ensures result.len() == data.len() + 16
 
 
-@trusted("the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag")
+@trusted("the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag; an opened message drops the tag")
 def __aura_aes256_gcm_decrypt(
     key: list[uint8],
     nonce: list[uint8],
@@ -123,6 +123,8 @@ def __aura_aes256_gcm_decrypt(
 ) -> (bool, list[uint8]):
     requires key.len() == 32
     requires nonce.len() == 12
+    ensures match result:
+        case (valid, plaintext): not valid or len(plaintext) + 16 == data.len()
 
 
 @trusted("the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag")
@@ -137,7 +139,7 @@ def __aura_chacha20_poly1305_encrypt(
     ensures result.len() == data.len() + 16
 
 
-@trusted("the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag")
+@trusted("the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag; an opened message drops the tag")
 def __aura_chacha20_poly1305_decrypt(
     key: list[uint8],
     nonce: list[uint8],
@@ -146,6 +148,8 @@ def __aura_chacha20_poly1305_decrypt(
 ) -> (bool, list[uint8]):
     requires key.len() == 32
     requires nonce.len() == 12
+    ensures match result:
+        case (valid, plaintext): not valid or len(plaintext) + 16 == data.len()
 
 
 @trusted("Ed25519 derives a 32-byte public key from a seed")

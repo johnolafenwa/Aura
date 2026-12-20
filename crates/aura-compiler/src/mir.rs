@@ -11504,9 +11504,53 @@ fn push_imported_module_functions(
     functions: &mut Vec<MirFunction>,
     seen: &mut BTreeSet<String>,
 ) {
+    let used = modules_the_program_uses(program);
     for namespace in program.module_registry.values() {
-        push_imported_module_functions_from_namespace(program, namespace, functions, seen);
+        push_imported_module_functions_from_namespace(program, namespace, &used, functions, seen);
     }
+}
+
+/// The builtin modules any module of `program` imports or calls into,
+/// counted generously: a module counts if any loaded module, or any
+/// module they import, names it.
+fn modules_the_program_uses(program: &Program) -> BTreeSet<String> {
+    fn walk(namespace: &ModuleNamespace, used: &mut BTreeSet<String>) {
+        used.insert(namespace.path.clone());
+        for function in namespace.all_functions.values() {
+            used.insert(function.module_name.clone());
+        }
+        for child in namespace.modules.values() {
+            walk(child, used);
+        }
+        for imported in namespace.imported_modules.values() {
+            if !used.contains(&imported.path) {
+                walk(imported, used);
+            }
+        }
+    }
+    let mut used = BTreeSet::new();
+    for function in program.functions.values() {
+        used.insert(function.module_name.clone());
+    }
+    for imported in program.imported_modules.values() {
+        walk(imported, &mut used);
+    }
+    for namespace in program.module_registry.values() {
+        // A registry entry stands for the module itself, so it counts only
+        // the other modules it names, not its own path.
+        for function in namespace.all_functions.values() {
+            if function.module_name != namespace.path {
+                used.insert(function.module_name.clone());
+            }
+        }
+        for child in namespace.modules.values() {
+            walk(child, &mut used);
+        }
+        for imported in namespace.imported_modules.values() {
+            walk(imported, &mut used);
+        }
+    }
+    used
 }
 
 fn namespace_imports_control_retry(namespace: &ModuleNamespace) -> bool {
@@ -11934,6 +11978,7 @@ fn format_trait_args(args: &[Type]) -> String {
 fn push_imported_module_functions_from_namespace(
     program: &Program,
     namespace: &ModuleNamespace,
+    used: &BTreeSet<String>,
     functions: &mut Vec<MirFunction>,
     seen: &mut BTreeSet<String>,
 ) {
@@ -11954,6 +11999,24 @@ fn push_imported_module_functions_from_namespace(
             continue;
         }
         if seen.insert(qualified_name.clone()) {
+            // A host function's contract wrapper checks its clauses on every
+            // call. No program code can call a host function of a module it
+            // never imports, so that wrapper lowers without them: lowering
+            // the clauses of every library module cost each program more
+            // than checking it.
+            let unchecked;
+            let decl = if function.decl.body.is_empty()
+                && !function.decl.contracts.is_empty()
+                && !used.contains(&function.module_name)
+            {
+                unchecked = crate::ast::FunctionDecl {
+                    contracts: Vec::new(),
+                    ..function.decl.clone()
+                };
+                &unchecked
+            } else {
+                &function.decl
+            };
             functions.extend(lower_function(
                 program,
                 &qualified_name,
@@ -11961,7 +12024,7 @@ fn push_imported_module_functions_from_namespace(
                 ClosureOwner::Function(function.decl.name.clone()),
                 function.decl.receiver,
                 None,
-                &function.decl,
+                decl,
                 &function.signature.params,
                 &function.signature.param_passings,
                 &function.signature.return_type,
@@ -11970,7 +12033,7 @@ fn push_imported_module_functions_from_namespace(
         }
     }
     for child in namespace.modules.values() {
-        push_imported_module_functions_from_namespace(program, child, functions, seen);
+        push_imported_module_functions_from_namespace(program, child, used, functions, seen);
     }
 }
 
@@ -15431,7 +15494,32 @@ impl<'a> Lowerer<'a> {
             self.lower_body_with_ensures(&[], &function.body, guarded.as_ref());
             return;
         }
+        if self.ensures_proved_by_std_gate(function) {
+            let requires_only: Vec<crate::ast::ContractClause> = function
+                .contracts
+                .iter()
+                .filter(|clause| clause.kind != crate::ast::ContractKind::Ensures)
+                .cloned()
+                .collect();
+            self.lower_body_with_ensures(&requires_only, &function.body, guarded.as_ref());
+            return;
+        }
         self.lower_body_with_ensures(&function.contracts, &function.body, guarded.as_ref());
+    }
+
+    /// Whether `function` is a standard library function whose `ensures`
+    /// the standard library gate proves (ADR-0291): a function of an
+    /// Aura-source builtin module that is not `@trusted`. `aura verify
+    /// --std all --strict` fails in CI unless every such function is
+    /// proved, so a program does not check these clauses again at run
+    /// time. The verifier's own lowering keeps them, since it proves them.
+    fn ensures_proved_by_std_gate(&self, function: &crate::ast::FunctionDecl) -> bool {
+        !VERIFICATION.with(|enabled| enabled.get())
+            && !function
+                .proof
+                .as_ref()
+                .is_some_and(|marker| marker.is_trusted())
+            && crate::builtin_sources::has_source_part(&[self.module_name.to_string()])
     }
 
     /// Lowers a local function's body with its `requires` checked on

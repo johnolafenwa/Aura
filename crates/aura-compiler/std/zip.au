@@ -97,6 +97,9 @@ public class EntryReader:
 
     public def read_chunk(mut self, max_bytes: int64 = 65536) -> Result[list[uint8] | None, Error]:
         """Reads up to `max_bytes` decompressed bytes, or `None` at EOF."""
+        requires self.handle == 0 or (1 <= max_bytes and max_bytes <= 67108864)
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, has_chunk, bytes, limit, message) = zip.__aura_entry_read_chunk(self.handle, max_bytes)
@@ -109,6 +112,7 @@ public class EntryReader:
     public def read_all(mut self, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]:
         """Reads all remaining decompressed bytes up to `max_bytes`."""
         requires self.handle == 0 or max_bytes >= 0
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, bytes, limit, message) = zip.__aura_entry_read_all(self.handle, max_bytes)
@@ -118,6 +122,7 @@ public class EntryReader:
 
     public def close(mut self) -> None:
         """Closes this entry stream and releases its runtime state."""
+        ensures self.handle == 0
         if self.handle != 0:
             zip.__aura_entry_close(self.handle)
             self.handle = 0
@@ -132,6 +137,7 @@ public class Reader:
 
     public def entries(self) -> Result[list[EntryInfo], Error]:
         """Returns metadata for every entry in the archive."""
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, names, meta, message) = zip.__aura_entries(self.handle)
@@ -160,11 +166,13 @@ public class Reader:
 
     public def list(self) -> Result[list[EntryInfo], Error]:
         """Alias for `entries()`."""
+        ensures self.handle != 0 or result.is_err()
         return self.entries()
 
     public def read_entry(self, name: str, max_bytes: int64 = 67108864) -> Result[list[uint8], Error]:
         """Reads the decompressed bytes of entry `name`, bounded by `max_bytes`."""
         requires self.handle == 0 or max_bytes >= 0
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, bytes, limit, message) = zip.__aura_read_entry(self.handle, name, max_bytes)
@@ -175,6 +183,7 @@ public class Reader:
     public def read_entry_string(self, name: str, max_bytes: int64 = 67108864) -> Result[str, Error]:
         """Reads entry `name` as strict UTF-8 text, bounded by `max_bytes`."""
         requires self.handle == 0 or max_bytes >= 0
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, text, limit, message) = zip.__aura_read_entry_string(self.handle, name, max_bytes)
@@ -184,6 +193,9 @@ public class Reader:
 
     public def open_entry(self, name: str) -> Result[EntryReader, Error]:
         """Opens entry `name` for streaming chunk reads."""
+        ensures match result:
+            case Result.Ok(entry): self.handle != 0 and entry.handle >= 1
+            case Result.Err(_): true
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, entry_handle, message, detail) = zip.__aura_open_entry(self.handle, name)
@@ -193,6 +205,7 @@ public class Reader:
 
     public def extract_all(self, target_dir: str, options: ExtractOptions | None = None) -> Result[ExtractReport, Error]:
         """Extracts all entries into `target_dir` under path, link, and size limits."""
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         mut max_total = 268435456
@@ -226,6 +239,7 @@ public class Reader:
 
     public def close(mut self) -> None:
         """Closes this archive reader and releases its OS handle."""
+        ensures self.handle == 0
         if self.handle != 0:
             zip.__aura_close_reader(self.handle)
             self.handle = 0
@@ -240,6 +254,8 @@ public class Writer:
 
     public def add_bytes(mut self, name: str, data: list[uint8], method: Method | None = None) -> Result[None, Error]:
         """Writes `data` as entry `name` using `method` (defaults to `Method.Deflate`)."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         mut chosen = Method.Deflate
@@ -257,6 +273,8 @@ public class Writer:
 
     public def add_file(mut self, archive_name: str, source_path: str, method: Method | None = None) -> Result[None, Error]:
         """Streams file `source_path` into the archive as `archive_name`."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         mut chosen = Method.Deflate
@@ -274,6 +292,8 @@ public class Writer:
 
     public def add_dir(mut self, name: str) -> Result[None, Error]:
         """Adds a directory entry named `name`."""
+        ensures self.handle == old(self.handle)
+        ensures self.handle != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         (status, limit, message, detail) = zip.__aura_writer_add_dir(self.handle, name)
@@ -283,6 +303,8 @@ public class Writer:
 
     public def finish(mut self) -> Result[None, Error]:
         """Writes the central directory, flushes the file, and closes the writer."""
+        ensures self.handle == 0
+        ensures old(self.handle) != 0 or result.is_err()
         if self.handle == 0:
             return Result.Err(Error.Closed)
         handle = self.handle
@@ -294,6 +316,7 @@ public class Writer:
 
     public def close(mut self) -> None:
         """Closes the writer and releases its OS handle."""
+        ensures self.handle == 0
         if self.handle != 0:
             zip.__aura_writer_close(self.handle)
             self.handle = 0
@@ -304,6 +327,9 @@ public class Writer:
 
 public def open(path: str) -> Result[Reader, Error]:
     """Opens a zip archive file without loading entry payloads into memory."""
+    ensures match result:
+        case Result.Ok(reader): reader.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = zip.__aura_open(path)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -312,6 +338,9 @@ public def open(path: str) -> Result[Reader, Error]:
 
 public def open_bytes(data: list[uint8]) -> Result[Reader, Error]:
     """Opens a zip archive from an in-memory byte buffer."""
+    ensures match result:
+        case Result.Ok(reader): reader.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = zip.__aura_open_bytes(data)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))
@@ -320,6 +349,9 @@ public def open_bytes(data: list[uint8]) -> Result[Reader, Error]:
 
 public def create(path: str) -> Result[Writer, Error]:
     """Creates a streaming zip archive writer at `path`."""
+    ensures match result:
+        case Result.Ok(writer): writer.handle >= 1
+        case Result.Err(_): true
     (status, handle, message, detail) = zip.__aura_create(path)
     if status != 0:
         return Result.Err(__error(status, handle, message, detail))

@@ -16,6 +16,10 @@ public def aes256_gcm_encrypt(
     aad: list[uint8],
 ) -> Result[list[uint8], Error]:
     """Encrypts data and appends the tag. Never reuse a nonce with a key."""
+    ensures result.is_ok() == (key.len() == 32 and nonce.len() == 12)
+    ensures match result:
+        case Result.Ok(sealed): len(sealed) == len(data) + 16
+        case Result.Err(_): true
     if key.len() != 32:
         return Result.Err(Error.KeyLength)
     if nonce.len() != 12:
@@ -30,6 +34,10 @@ public def aes256_gcm_decrypt(
     aad: list[uint8],
 ) -> Result[list[uint8], Error]:
     """Checks the tag before returning any plaintext."""
+    ensures (key.len() == 32 and nonce.len() == 12) or result.is_err()
+    ensures match result:
+        case Result.Ok(opened): len(opened) + 16 == len(data)
+        case Result.Err(_): true
     if key.len() != 32:
         return Result.Err(Error.KeyLength)
     if nonce.len() != 12:
@@ -47,6 +55,10 @@ public def chacha20_poly1305_encrypt(
     aad: list[uint8],
 ) -> Result[list[uint8], Error]:
     """Encrypts data and appends the tag. Never reuse a nonce with a key."""
+    ensures result.is_ok() == (key.len() == 32 and nonce.len() == 12)
+    ensures match result:
+        case Result.Ok(sealed): len(sealed) == len(data) + 16
+        case Result.Err(_): true
     if key.len() != 32:
         return Result.Err(Error.KeyLength)
     if nonce.len() != 12:
@@ -61,6 +73,10 @@ public def chacha20_poly1305_decrypt(
     aad: list[uint8],
 ) -> Result[list[uint8], Error]:
     """Checks the tag before returning any plaintext."""
+    ensures (key.len() == 32 and nonce.len() == 12) or result.is_err()
+    ensures match result:
+        case Result.Ok(opened): len(opened) + 16 == len(data)
+        case Result.Err(_): true
     if key.len() != 32:
         return Result.Err(Error.KeyLength)
     if nonce.len() != 12:
@@ -79,6 +95,10 @@ public def ed25519_generate() -> list[uint8]:
 
 public def ed25519_public_key(seed: list[uint8]) -> Result[list[uint8], Error]:
     """Derives a public key from a 32-byte secret seed."""
+    ensures result.is_ok() == (seed.len() == 32)
+    ensures match result:
+        case Result.Ok(public_key): len(public_key) == 32
+        case Result.Err(_): true
     if seed.len() != 32:
         return Result.Err(Error.KeyLength)
     return Result.Ok(crypto.__aura_ed25519_public_key(seed))
@@ -86,6 +106,10 @@ public def ed25519_public_key(seed: list[uint8]) -> Result[list[uint8], Error]:
 
 public def ed25519_sign(seed: list[uint8], message: list[uint8]) -> Result[list[uint8], Error]:
     """Returns a detached Ed25519 signature."""
+    ensures result.is_ok() == (seed.len() == 32)
+    ensures match result:
+        case Result.Ok(signature): len(signature) == 64
+        case Result.Err(_): true
     if seed.len() != 32:
         return Result.Err(Error.KeyLength)
     return Result.Ok(crypto.__aura_ed25519_sign(seed, message))
@@ -97,6 +121,7 @@ public def ed25519_verify(
     signature: list[uint8],
 ) -> Result[bool, Error]:
     """Checks a detached signature against the public key."""
+    ensures result.is_ok() == (key.len() == 32 and signature.len() == 64)
     if key.len() != 32:
         return Result.Err(Error.KeyLength)
     if signature.len() != 64:

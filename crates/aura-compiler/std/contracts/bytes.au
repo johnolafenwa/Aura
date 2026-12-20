@@ -1,0 +1,48 @@
+import bytes
+
+
+@trusted("each byte becomes two hex digits")
+def hex_encode(value: list[uint8]) -> str:
+    ensures len(result) == 2 * len(value)
+
+
+@trusted("the decoder rejects odd-length text and non-hex digits, and turns each pair of digits into one byte")
+def hex_decode(text: str) -> Result[list[uint8], bytes.Error]:
+    ensures match result:
+        case Result.Ok(decoded): 2 * len(decoded) == len(text)
+        case Result.Err(_): true
+
+
+@trusted("standard padded base64 writes four characters for each started group of three bytes")
+def base64_encode(value: list[uint8]) -> str:
+    ensures len(result) == 4 * ((len(value) + 2) // 3)
+
+
+@trusted("SHA-256 returns a 32-byte digest")
+def sha256(value: list[uint8]) -> list[uint8]:
+    ensures len(result) == 32
+
+
+@trusted("SHA-256 returns a 32-byte digest")
+def sha256_string(text: str) -> list[uint8]:
+    ensures len(result) == 32
+
+
+@trusted("a list starts with a prefix only when the prefix is no longer than the list")
+def starts_with(value: list[uint8], prefix: list[uint8]) -> bool:
+    ensures not result or len(prefix) <= len(value)
+
+
+@trusted("a list ends with a suffix only when the suffix is no longer than the list")
+def ends_with(value: list[uint8], suffix: list[uint8]) -> bool:
+    ensures not result or len(suffix) <= len(value)
+
+
+@trusted("HMAC-SHA-256 returns a 32-byte tag")
+def hmac_sha256(key: list[uint8], message: list[uint8]) -> list[uint8]:
+    ensures len(result) == 32
+
+
+@trusted("lists of different lengths never compare equal")
+def constant_time_eq(left: list[uint8], right: list[uint8]) -> bool:
+    ensures not result or len(left) == len(right)

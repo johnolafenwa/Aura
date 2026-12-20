@@ -109,9 +109,10 @@ error[AU2046]: cannot derive `json.Codec` for `Probe`: variant `File` has a posi
 ```
 
 The other types a derived codec refuses are the ones with no single JSON
-form, such as sets, `Result`, callables, and `uint64`, and generic classes
-and enums. The [JSON Module](/manual/json#derived-codecs)
-page has the full table.
+form, such as sets, `Result`, callables, and `uint64`. A generic class
+derives too, as in `impl[T] json.Codec for Page[T]`, and `Page[Check]` then
+encodes each item with `Check`'s codec. The
+[JSON Module](/manual/json#derived-codecs) page has the full table.
 
 ## Decoding the config
 
