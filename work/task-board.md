@@ -40,6 +40,13 @@ Last updated: 2026-12-18
   specialization, fixtures, docs. [Work note](2026-12-18-derived-traits.md)
 - Remaining: CI on the PR.
 
+## Verifier coverage
+
+- Target: shared payload invariants, float ranges and tensor metadata.
+- Scope and proof boundaries are in [checkpoint 86](../architecture_docs/86-verifier-coverage-phase6-design-checkpoint.md).
+- Completed the three models and their negative tests. The differential
+  sample passed all 29 programs. [Verification results](2026-12-17-verifier-coverage.md)
+
 ## Proved-check removal fixes (in review)
 
 - Target: fix the three findings of the proved-check differential tests.

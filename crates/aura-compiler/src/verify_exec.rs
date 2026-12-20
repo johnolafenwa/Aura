@@ -1151,6 +1151,21 @@ impl<'a> Exec<'a> {
 
     // ----- Types and fresh values ------------------------------------------
 
+    /// A float divisor is not zero of either sign, when the MIR asks for
+    /// the check. Float division follows IEEE 754 and lowers with no trap,
+    /// so only MIR built with a checking policy has this obligation.
+    fn oblige_float_divisor(&mut self, pc: &str, span: Span, divisor: &str, trap: ArithmeticTrap) {
+        if trap.checks_divisor() {
+            self.oblige(
+                ObligationKind::DivisionByZero,
+                span,
+                "divisor is not zero",
+                pc,
+                Goal::Holds(format!("(not (fp.isZero {divisor}))")),
+            );
+        }
+    }
+
     /// A fresh length and key set of a `dict` or `set` whose keys have
     /// `sort`: an empty one holds no key.
     /// The position of the key `key`, of SMT sort `sort`, in the list
@@ -1356,7 +1371,10 @@ impl<'a> Exec<'a> {
                             (field, value)
                         })
                         .collect();
-                    let record = Val::Record(name.clone(), fields);
+                    let mut record = Val::Record(name.clone(), fields);
+                    if name == "tensor.Tensor" {
+                        super::tensor::attach(&mut record, ty, self.fresh_device(hint));
+                    }
                     self.assume_library_invariants(&record);
                     return record;
                 }
@@ -3385,6 +3403,12 @@ impl<'a> Exec<'a> {
                         },
                     ),
                     Some(Loan::Inside(place)) => self.havoc_inside(state, &place),
+                    // A write to a field of a lock view names the projected
+                    // place. Update the guarded value, so its release check
+                    // sees the write instead of the value first acquired.
+                    None if state.loans.contains_key(root_of(loan)) => {
+                        self.write_place(state, loan, value)
+                    }
                     None => self.havoc_root(state, root_of(loan)),
                 }
             }
@@ -4524,8 +4548,9 @@ impl<'a> Exec<'a> {
                     BinaryOp::NotEq => Val::Bool(format!("(not (fp.eq {a} {b}))")),
                     BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
                         // A float division by zero gives an infinity or
-                        // NaN (IEEE 754), so it has no obligation.
+                        // NaN (IEEE 754); its MIR carries no divisor check.
                         let result = if op == BinaryOp::Div {
+                            self.oblige_float_divisor(&pc, span, &b, trap);
                             self.define_rounded(float, super::float::RoundedOp::Div(a, b))
                         } else {
                             let op = match op {
@@ -4537,6 +4562,7 @@ impl<'a> Exec<'a> {
                         };
                         Val::Float(result, float)
                     }
+                    // A float `//` or `%` by zero gives an infinity or NaN.
                     BinaryOp::FloorDiv | BinaryOp::Mod => fresh(self),
                     _ => {
                         self.oblige(
@@ -6729,6 +6755,22 @@ impl<'a> Exec<'a> {
                             );
                         }
                         None
+                    }
+                    (
+                        FunctionOp::Min | FunctionOp::Max,
+                        [Val::Float(a, aty), Val::Float(b, bty)],
+                    ) => {
+                        let ty = if *aty == FloatTy::F32 || *bty == FloatTy::F32 {
+                            FloatTy::F32
+                        } else {
+                            FloatTy::F64
+                        };
+                        let term = super::float::extremum(
+                            function == FunctionOp::Min,
+                            &ty.convert(a, *aty),
+                            &ty.convert(b, *bty),
+                        );
+                        Some(Val::Float(self.define(ty.sort(), "minmax", term), ty))
                     }
                     (FunctionOp::Min | FunctionOp::Max, [Val::Int(a, aty), Val::Int(b, bty)]) => {
                         let op = if function == FunctionOp::Min {

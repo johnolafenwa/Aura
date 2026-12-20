@@ -73,6 +73,12 @@ and the numbers a model learns are not known to seven digits anyway. We will
 use `int64` tensors for things that count or name, such as "this row is
 class 2", and `bool` tensors for yes-or-no answers about each element.
 
+You can read the name of the dtype with `houses.dtype()`. Try
+`assert houses.dtype() == "float32"` in the first example. The verifier
+can prove that assertion from the type. It also knows that
+`houses.device().name() == "cpu"` because we passed `Device.cpu()` to
+`from_array`. You can use both reads in a function's contract.
+
 In PyTorch the dtype is a property a tensor has while the program runs. In
 Aura it is part of the type, like the `int64` in `list[int64]`, so mixing
 dtypes is caught before the program starts:

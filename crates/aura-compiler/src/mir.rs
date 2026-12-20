@@ -1,4 +1,6 @@
 mod module_state;
+#[path = "mir_shared.rs"]
+mod shared;
 use crate::ast::{
     Argument, AssignStmt, AssignTarget, BinaryOp, BindingTarget, CompareLink, CompareOp,
     ComprehensionClause, ComprehensionOutput, DestructureStmt, Expr, ExprKind, IfStmt,
@@ -3438,6 +3440,9 @@ impl<'a> MirLoanValidationContext<'a> {
         let Some(receiver_type) = self.operand_type(function, object)? else {
             return Ok(None);
         };
+        if trait_name.is_none() && shared::erased_guard(&receiver_type, field) {
+            return Ok(Some(MirReceiverKind::Borrow));
+        }
         if trait_name.is_none() {
             if let Type::Named(name, _) = &receiver_type {
                 if let Some(method) = self
@@ -3906,6 +3911,9 @@ impl<'a> MirLoanValidationContext<'a> {
         let Some(receiver_type) = self.operand_type(caller, object)? else {
             return Ok(Vec::new());
         };
+        if trait_name.is_none() && shared::erased_guard(&receiver_type, field) {
+            return shared::guard_candidates(self);
+        }
         if matches!(receiver_type, Type::TypeParam(_)) && trait_name.is_none() {
             return Err(format!(
                 "invalid MIR generic member call `{field}` in `{}` requires an authoritative trait identity",
@@ -11467,6 +11475,7 @@ fn resolve_runtime_ops_and_unions(program: &Program, module: &mut MirModule) {
     // From here on a trait object is a value of an erased type.
     trait_objects::erase_trait_objects(module);
     runtime_ops::resolve_runtime_ops(module);
+    shared::guard_publications(module);
     // Every union the module holds or operates on gets one explicit-tag
     // layout and drop plan (ADR-0052 A9).
     crate::union_layout::plan_module_unions(module, |member| {

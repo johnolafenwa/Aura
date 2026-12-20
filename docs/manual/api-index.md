@@ -334,6 +334,8 @@ and how results compare across devices. `E` is the element type.
 | `tensor.Device.default` | `default() -> Device` |
 | `tensor.Tensor[E].from_array` | `from_array(values: Array[E], device: Device) -> Tensor[E]` |
 | `tensor.Tensor[E].full` | `full(shape: list[int64], value: E, device: Device) -> Tensor[E]` |
+| `tensor.Tensor[E].dtype` | `dtype(self) -> str` |
+| `tensor.Tensor[E].device` | `device(self) -> Device` |
 | `tensor.Tensor[E].zeros` | `zeros(shape: list[int64], device: Device) -> Tensor[E]` |
 | `to_array` | `to_array(self) -> Array[E]` |
 | `item` | `item(self) -> E` |

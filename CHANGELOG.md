@@ -63,6 +63,10 @@ in this file.
 - Printing a deeply nested value read out of a list that keeps records in
   place, such as a nested `json.Value`, no longer overflows a small task
   stack in compiled programs.
+- Verification checks class invariants at mutex and queue boundaries,
+  proves signed float ranges and checks tensor dtype and device contracts
+  alongside shapes.
+
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using
