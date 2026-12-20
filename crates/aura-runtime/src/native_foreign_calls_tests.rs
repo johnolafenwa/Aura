@@ -1801,3 +1801,16 @@ fn wide_pointer_reads_and_writes_move_all_128_bits() {
     assert_eq!(diagnostic.message, "wide memory write needs an integer");
     drop(unsafe { Box::from_raw(target as *mut u128) });
 }
+
+#[test]
+fn blocking_thunk_writes_to_the_callers_frame() {
+    unsafe extern "C" fn thunk(frame: usize) {
+        // SAFETY: the caller below lends this initialized word.
+        unsafe { *(frame as *mut u64) += 2 };
+    }
+    let mut slot = 40_u64;
+    let frame = std::ptr::from_mut(&mut slot) as usize;
+    // SAFETY: the entry accepts the exclusive word above until it returns.
+    unsafe { super::aura_direct_ffi_blocking(thunk, frame) };
+    assert_eq!(slot, 42);
+}

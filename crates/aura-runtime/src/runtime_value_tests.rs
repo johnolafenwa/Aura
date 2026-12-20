@@ -22832,3 +22832,62 @@ fn expiry_keeps_a_single_worker_in_fifo_order() {
         }
     }
 }
+
+#[test]
+fn blocking_foreign_call_lends_its_worker_until_the_borrow_ends() {
+    super::run_lightweight_root_task_with_worker_count(1, move || {
+        let (release, wait) = std::sync::mpsc::channel();
+        let child = spawn_lightweight_task(move || {
+            release.send(()).unwrap();
+            Ok(Value::Unit)
+        })?;
+        let mut out = 0;
+        let caller = std::thread::current().id();
+        let result = &mut out;
+        // SAFETY: all captured values permit exclusive use on another thread.
+        unsafe {
+            super::run_blocking_foreign(move || {
+                assert_ne!(caller, std::thread::current().id());
+                wait.recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap();
+                *result = 42;
+            })
+        }
+        .unwrap();
+        assert_eq!(out, 42);
+        wait_task_ready(&child)
+    })
+    .unwrap();
+}
+
+#[test]
+fn blocking_foreign_call_finishes_writeback_despite_cancellation() {
+    super::run_lightweight_root_task_with_worker_count(1, || {
+        let group = TaskGroupValue::new(&CancellationContext::default());
+        let (send, receive) = std::sync::mpsc::channel();
+        let child = super::spawn_lightweight_task_with_cancellation(
+            group.child_cancellation(),
+            move || {
+                let mut output = 0;
+                let word = &mut output;
+                // SAFETY: the operation owns its receiver and borrows the word exclusively.
+                unsafe {
+                    super::run_blocking_foreign(move || {
+                        *word = receive.recv_timeout(StdDuration::from_secs(30)).unwrap();
+                    })
+                }
+                .unwrap();
+                Ok(Value::Int(IntegerValue::from_signed(output)))
+            },
+        )?;
+        super::yield_now_with_runtime_scheduler();
+        group.cancel();
+        send.send(41).unwrap();
+        assert_eq!(
+            wait_task_ready(&child)?,
+            Value::Int(IntegerValue::from_signed(41))
+        );
+        Ok(Value::Unit)
+    })
+    .unwrap();
+}

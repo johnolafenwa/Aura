@@ -315,7 +315,7 @@ pub fn api_module_from_program(module_name: &str, program: &Program) -> ApiModul
                     "extern function",
                     &function.name,
                     format!(
-                        "extern \"{}\" def {}({}) -> {}",
+                        "extern \"{}\" def {}({}) -> {}{}",
                         function.abi,
                         function.name,
                         function
@@ -324,7 +324,8 @@ pub fn api_module_from_program(module_name: &str, program: &Program) -> ApiModul
                             .map(format_param_decl)
                             .collect::<Vec<_>>()
                             .join(", "),
-                        lower_type_ref(&function.return_type)
+                        lower_type_ref(&function.return_type),
+                        function.blocking_suffix()
                     ),
                     None,
                 ));
