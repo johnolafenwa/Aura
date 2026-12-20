@@ -10,7 +10,8 @@ findings as ordinary `Diagnostic` values with severity `warning`, or
 `aura_compiler::lint`, so the language server can reuse them.
 
 - Each rule has a stable code, a kebab-case name and a default level
-  (`allow`, `warn`, `deny`). Lint codes are `AU2270` to `AU2289`.
+  (`allow`, `warn`, `deny`). Lint codes are `AU2271` to `AU2289`, plus
+  the compiler warnings below.
   `AU5001`, the editor's unused-local warning, is also the
   `unused-variable` rule. `AU1230` reports invalid settings.
 - Levels come from the defaults, then the `[lint]` table of the nearest
@@ -41,3 +42,18 @@ duplicates should keep one code.
 The rules are deliberately conservative: a false warning teaches people to
 ignore the tool. Rules that need type information beyond the analysis,
 such as an always-true comparison of unsigned values, are left for later.
+
+## Amendment (2026-12-20): one code per finding
+
+Multi-error reporting (ADR-0260 to 0264) gave the compiler the warnings
+`AU2200` (unused import) and `AU2201` (unreachable statement), which
+overlapped the lint rules first numbered `AU2270` and `AU2273`. Those two
+lint codes are withdrawn before any release used them. The
+`unused-import` and `unreachable-code` rules now use `AU2200` and
+`AU2201`, and `aura lint` takes the compiler's findings for them (and for
+`AU5001`) instead of finding them again. Lint still confirms an unused
+import by re-checking the file without it, and still attaches its fix.
+In the other direction, the compiler honours the lint's suppressions for
+these three rules: `@allow`, `# aura: allow(...)`, and `allow` in the
+package's `[lint]` table. `aura lint` honours the compiler's
+`# allow(CODE)` comment for every rule.

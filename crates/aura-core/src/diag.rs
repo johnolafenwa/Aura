@@ -497,11 +497,6 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "unreachable statement",
     },
     DiagnosticCodeInfo {
-        code: "AU2270",
-        band: "lint",
-        title: "unused import",
-    },
-    DiagnosticCodeInfo {
         code: "AU2271",
         band: "lint",
         title: "unused private function",
@@ -510,11 +505,6 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU2272",
         band: "lint",
         title: "unused parameter",
-    },
-    DiagnosticCodeInfo {
-        code: "AU2273",
-        band: "lint",
-        title: "unreachable code",
     },
     DiagnosticCodeInfo {
         code: "AU2274",

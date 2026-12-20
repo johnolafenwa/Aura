@@ -78,7 +78,7 @@ fn lint_reports_warnings_and_succeeds() {
     let text = stdout(&output);
     assert_eq!(output.status.code(), Some(0), "{text}{}", stderr(&output));
     assert!(
-        text.contains("warning[AU2270]: `import json` is never used"),
+        text.contains("warning[AU2200]: `import json` is never used"),
         "{text}"
     );
     assert!(text.contains("warning[AU2274]"), "{text}");
@@ -102,7 +102,7 @@ fn deny_makes_a_rule_fail_the_command() {
     let output = aura(&dir.path, &["lint", "--deny", "unused-import", "main.au"]);
     let text = stdout(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
-    assert!(text.contains("error[AU2270]"), "{text}");
+    assert!(text.contains("error[AU2200]"), "{text}");
     let output = aura(
         &dir.path,
         &["lint", "-A", "all", "-W", "plain-fstring", "main.au"],
@@ -120,7 +120,7 @@ fn json_output_is_one_document_with_rule_names() {
     assert_eq!(report["summary"]["warnings"], 3);
     assert_eq!(report["summary"]["files"], 1);
     let first = &report["diagnostics"][0];
-    assert_eq!(first["code"], "AU2270");
+    assert_eq!(first["code"], "AU2200");
     assert_eq!(first["rule"], "unused-import");
     assert_eq!(first["severity"], "warning");
     assert_eq!(first["edits"][0]["applicability"], "machine-applicable");
@@ -201,7 +201,7 @@ fn lint_rules_lists_every_rule() {
     let dir = TempDir::new("aura-lint-rules");
     let output = aura(&dir.path, &["lint", "--rules"]);
     let text = stdout(&output);
-    assert!(text.contains("AU2270  unused-import"), "{text}");
+    assert!(text.contains("AU2200  unused-import"), "{text}");
     assert!(
         text.contains("AU2272  unused-parameter         allow"),
         "{text}"

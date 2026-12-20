@@ -45,7 +45,7 @@ fn a_program_that_does_not_check_reports_its_error_only() {
 fn unused_imports_are_reported_and_removed() {
     let source = "import math\nimport json\nfrom math import sqrt, floor\n\ndef main():\n    print(math.pi)\n    print(sqrt(4.0))\n";
     let findings = lint(source);
-    assert_eq!(codes(&findings), ["AU2270 2:1", "AU2270 3:24"]);
+    assert_eq!(codes(&findings), ["AU2200 2:1", "AU2200 3:24"]);
     assert_eq!(findings[0].message, "`import json` is never used");
     assert_eq!(
         findings[1].message,
@@ -63,7 +63,7 @@ fn unused_imports_are_reported_and_removed() {
 fn a_wholly_unused_from_import_is_removed_and_aliases_count() {
     let source = "from math import sqrt as root\nfrom math import floor\n\ndef main():\n    print(root(9.0))\n";
     let findings = lint(source);
-    assert_eq!(codes(&findings), ["AU2270 2:18"]);
+    assert_eq!(codes(&findings), ["AU2200 2:18"]);
     assert_eq!(findings[0].help, ["remove the import"]);
     assert_eq!(
         fixed(source, &[]),
@@ -82,7 +82,7 @@ fn a_multi_line_import_is_confirmed_before_it_is_reported() {
     let source =
         "from math import (\n    sqrt,\n    floor,\n)\n\ndef main():\n    print(sqrt(4.0))\n";
     let findings = lint(source);
-    assert_eq!(codes(&findings), ["AU2270 3:5"]);
+    assert_eq!(codes(&findings), ["AU2200 3:5"]);
 }
 
 #[test]
@@ -143,21 +143,12 @@ fn unreachable_code_points_at_the_first_dead_statement() {
     let findings = lint(source);
     assert_eq!(
         codes(&findings),
-        ["AU2273 5:13", "AU2273 7:9", "AU2273 9:5"]
+        ["AU2201 5:13", "AU2201 7:9", "AU2201 9:5"]
     );
-    assert_eq!(
-        findings[0].message,
-        "this code never runs: it follows a `break`"
-    );
-    assert_eq!(
-        findings[1].message,
-        "this code never runs: it follows a `continue`"
-    );
-    assert_eq!(
-        findings[2].message,
-        "this code never runs: it follows a `return`"
-    );
-    assert_eq!(findings[2].secondary_spans[0].label, "`return` is here");
+    // The compiler finds these; `aura check` reports the same code.
+    assert!(findings
+        .iter()
+        .all(|finding| finding.message == "unreachable statement"));
 }
 
 #[test]
@@ -339,7 +330,7 @@ fn rules_inside_local_functions_and_lambdas_run() {
 #[test]
 fn levels_turn_rules_off_and_make_them_errors() {
     let source = "import json\n\ndef main():\n    print(f\"x\")\n";
-    assert_eq!(codes(&lint(source)), ["AU2270 1:1", "AU2277 4:11"]);
+    assert_eq!(codes(&lint(source)), ["AU2200 1:1", "AU2277 4:11"]);
     let allowed = lint_with(source, &[("unused-import", LintLevel::Allow)]);
     assert_eq!(codes(&allowed), ["AU2277 4:11"]);
     let denied = lint_with(source, &[("AU2277", LintLevel::Deny)]);
@@ -411,7 +402,7 @@ fn the_manifest_lint_section_sets_levels() {
     let manifest = Path::new("Aura.toml");
     let settings = LintSettings::from_manifest(
         manifest,
-        "[package]\nname = \"demo\"\n\n[lint]\nallow = [\"naming-convention\"]\nwarn = [\"unused-parameter\"]\ndeny = [\"AU2270\"]\n",
+        "[package]\nname = \"demo\"\n\n[lint]\nallow = [\"naming-convention\"]\nwarn = [\"unused-parameter\"]\ndeny = [\"AU2200\"]\n",
     )
     .expect("valid section");
     assert_eq!(settings.level(NAMING_CONVENTION), LintLevel::Allow);
@@ -483,7 +474,7 @@ fn fixes_skip_overlaps_bad_places_and_suggestions() {
 fn rule_lookup_and_name_helpers() {
     assert_eq!(
         lint_rule("unused-import").map(|rule| rule.code),
-        Some("AU2270")
+        Some("AU2200")
     );
     assert_eq!(lint_rule("AU2280").map(|rule| rule.name), Some("todo-stub"));
     assert!(lint_rule("nope").is_none());
@@ -523,10 +514,7 @@ fn every_rule_has_a_registered_code() {
 fn the_parsed_module_entry_point_runs_the_fixed_rules() {
     let source = "import json\n\ndef main():\n    print(f\"x\")\n";
     let module = crate::parse_source(source).expect("parses");
-    assert_eq!(
-        codes(&lint_parsed_module(source, &module)),
-        ["AU2270 1:1", "AU2277 4:11"]
-    );
+    assert_eq!(codes(&lint_parsed_module(source, &module)), ["AU2277 4:11"]);
 }
 
 #[test]
@@ -606,7 +594,7 @@ fn a_real_file_is_linted_with_its_package_settings() {
     let settings = LintSettings::for_path(&path).expect("settings");
     assert_eq!(
         codes(&lint_path_source(&path, source, &settings)),
-        ["AU2270 1:1"]
+        ["AU2200 1:1"]
     );
     fs::remove_dir_all(&root).expect("cleanup");
 }
@@ -632,5 +620,86 @@ fn with_blocks_and_aliased_imports_are_handled() {
         "            print(root(4.0))\n",
     );
     let findings = lint(source);
-    assert_eq!(codes(&findings), ["AU2270 1:32", "AU2275 5:12"]);
+    assert_eq!(codes(&findings), ["AU2200 1:32", "AU2275 5:12"]);
+}
+
+#[test]
+fn compiler_warnings_appear_once_under_the_compiler_codes() {
+    let source = concat!(
+        "import json\n",
+        "from math import sqrt, floor\n\n",
+        "def sign(value: int64) -> int64:\n",
+        "    if value < 0:\n",
+        "        return -1\n",
+        "    else:\n",
+        "        return 1\n",
+        "    print(value)\n\n",
+        "def main():\n",
+        "    unused = 3\n",
+        "    print(sqrt(4.0))\n",
+        "    print(sign(2))\n",
+    );
+    let findings = lint(source);
+    assert_eq!(
+        codes(&findings),
+        ["AU2200 1:1", "AU2200 2:24", "AU2201 9:5", "AU5001 12:5"]
+    );
+    // `aura check` reports the same findings with the same codes, so a
+    // tool that reads both sees each finding under one code.
+    let mut compiler = crate::warnings::source_warnings(Path::new("__dup__.au"), source)
+        .iter()
+        .map(|warning| {
+            let span = warning.span.unwrap();
+            format!("{} {}:{}", warning.code, span.line, span.column)
+        })
+        .collect::<Vec<_>>();
+    compiler.sort();
+    assert_eq!(compiler, codes(&findings));
+}
+
+#[test]
+fn one_comment_silences_a_warning_in_check_and_lint() {
+    let source = concat!(
+        "import json  # aura: allow(unused-import)\n",
+        "import fs  # allow(AU2200)\n",
+        "# aura: allow(AU5001)\n",
+        "def main():\n",
+        "    flag = true\n",
+        "    unused = 3\n",
+        "    if flag == true:  # allow(AU2274)\n",
+        "        print(stop())\n",
+        "\n",
+        "@allow(\"unreachable-code\")\n",
+        "def stop() -> int64:\n",
+        "    return 1\n",
+        "    print(2)\n",
+    );
+    let findings = lint(source);
+    assert_eq!(codes(&findings), ["AU5001 6:5"]);
+    let compiler = crate::warnings::source_warnings(Path::new("__allow__.au"), source)
+        .iter()
+        .map(|warning| warning.code.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(compiler, ["AU5001"]);
+}
+
+#[test]
+fn a_package_lint_table_turns_compiler_warnings_off() {
+    let root = std::env::temp_dir().join(format!("aura-lint-allow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Aura.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[lint]\nallow = [\"unused-import\"]\n",
+    )
+    .unwrap();
+    let entry = root.join("src").join("main.au");
+    let source = "import json\n\ndef main():\n    unused = 1\n";
+    std::fs::write(&entry, source).unwrap();
+    let codes = crate::warnings::source_warnings(&entry, source)
+        .iter()
+        .map(|warning| warning.code.clone())
+        .collect::<Vec<_>>();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(codes, ["AU5001"]);
 }
