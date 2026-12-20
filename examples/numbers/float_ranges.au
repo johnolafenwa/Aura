@@ -1,0 +1,11 @@
+import math
+
+def level(sample: float64) -> uint8:
+    requires math.is_finite(sample)
+    ensures result <= 100
+    return min(100.0, max(0.0, sample)) as uint8
+
+def main():
+    print(level(-0.25))
+    print(level(37.9))
+    print(level(112.0))

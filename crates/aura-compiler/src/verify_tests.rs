@@ -6899,3 +6899,159 @@ def main():
         }
     }
 }
+
+#[test]
+fn float_range_proofs() {
+    assert_proved(include_str!(
+        "../tests/fixtures/run-pass/verified_float_ranges.au"
+    ));
+}
+
+#[test]
+fn float_range_refutations() {
+    assert_open(
+        include_str!("../tests/fixtures/verify-fail/float_ranges.au"),
+        &[
+            "5 ensures failed",
+            "10 ensures failed",
+            "15 ensures failed",
+            "20 overflow failed",
+        ],
+    );
+}
+
+#[test]
+fn float_range_predicates_only_admit_the_math_module() {
+    let bad = r#"
+class Counter:
+    value: int64
+
+    def is_finite(self) -> bool:
+        return self.value > 0
+
+def inspect(c: Counter) -> bool:
+    requires c.is_finite()
+    return true
+"#;
+    assert_eq!(
+        crate::check_source(bad)
+            .expect_err("impure")
+            .code
+            .to_string(),
+        "AU2048"
+    );
+}
+
+#[test]
+fn float_range_signed_arithmetic() {
+    assert_proved(
+        r#"
+def sum_bound(x: float64, y: float64) -> float64:
+    requires x >= -2.0 and x <= 2.0
+    requires y >= -5.0 and y <= 5.0
+    ensures result >= -7.0 and result <= 7.0
+    return x + y
+
+def difference(x: float32, y: float32) -> float32:
+    requires x >= -2.0 and x <= 2.0
+    requires y >= -5.0 and y <= 5.0
+    ensures result >= -7.0 and result <= 7.0
+    return x - y
+
+def main():
+    print(sum_bound(-2.0, 1.0))
+    print(difference(0.0, -1.0))
+"#,
+    );
+}
+
+#[test]
+fn float_range_unordered_selection_and_signed_zero() {
+    assert_proved(
+        r#"
+import math as m
+
+def choose(x: float64) -> float64:
+    requires m.is_nan(x)
+    ensures m.is_nan(result)
+    return min(0.0, x)
+
+def zero(x: float32) -> float32:
+    requires x == 0.0
+    ensures result == 0.0
+    return max(x, 0.0)
+
+def main():
+    print(choose(sqrt(-1.0)))
+    print(zero(-0.0))
+"#,
+    );
+}
+
+#[test]
+fn float_range_example() {
+    assert_proved(include_str!("../../../examples/numbers/float_ranges.au"));
+}
+
+#[test]
+fn float_range_division_uses_the_mir_trap_policy() {
+    use crate::ast::BinaryOp;
+    use crate::mir::{ArithmeticTrap, Instruction, Rvalue};
+
+    if smt::SolverCommand::find(None).is_err() {
+        return;
+    }
+    let source = r#"
+import math
+
+def reciprocal() -> float64:
+    ensures math.is_inf(result) and result < 0.0
+    return 1.0 / min(-0.0, 0.0)
+
+def ratio(x: float64) -> float64:
+    requires x == 0.0
+    ensures math.is_nan(result)
+    return x / x
+
+def main():
+    pass
+"#;
+    let program = crate::check_source(source).expect("checks");
+    for policy in [ArithmeticTrap::DivisionByZero, ArithmeticTrap::None] {
+        let mut module = crate::mir::lower_for_verification(&program);
+        for instruction in module
+            .functions
+            .iter_mut()
+            .flat_map(|f| &mut f.blocks)
+            .flat_map(|b| &mut b.instructions)
+        {
+            if let Instruction::Assign {
+                value:
+                    Rvalue::Binary {
+                        op: BinaryOp::Div,
+                        trap,
+                        ..
+                    },
+                ..
+            } = instruction
+            {
+                *trap = policy;
+            }
+        }
+        let report = verify_module(&program, &module, &Options::default()).expect("verifies");
+        let failed = report
+            .obligations
+            .iter()
+            .filter(|o| o.status != Status::Proved)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            failed.len(),
+            if policy.checks_divisor() { 2 } else { 0 },
+            "{report:#?}"
+        );
+        assert!(failed
+            .iter()
+            .all(|o| o.kind == ObligationKind::DivisionByZero
+                && matches!(o.status, Status::Failed { .. })));
+    }
+}

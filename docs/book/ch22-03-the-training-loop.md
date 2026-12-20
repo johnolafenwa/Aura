@@ -48,6 +48,7 @@ def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], 
 
 def mean_squared_error(guess: Tensor[float32, (N, K)], truth: Tensor[float32, (N, K)]) -> Tensor[float32]:
     requires guess.shape()[0] >= 1 and guess.shape()[1] >= 1
+    requires guess.device().name() == truth.device().name()
     error = guess - truth
     return (error * error).mean()
 
@@ -382,6 +383,7 @@ def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], 
 
 def mean_squared_error(guess: Tensor[float32, (N, K)], truth: Tensor[float32, (N, K)]) -> Tensor[float32]:
     requires guess.shape()[0] >= 1 and guess.shape()[1] >= 1
+    requires guess.device().name() == truth.device().name()
     error = guess - truth
     return (error * error).mean()
 

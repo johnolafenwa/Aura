@@ -124,6 +124,25 @@ class DifferentialTests(unittest.TestCase):
             row = diff.check("aura", "generated", Path("trap_overflow.au"))
         self.assertEqual(row["status"], "passed")
 
+    def test_sample_exercises_verifier_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = {path.name for kind, path in diff.corpus(Path(tmp), True)
+                      if kind == "fixture"}
+        for name in ("verified_shared_state", "verified_float_ranges", "verified_tensor_metadata",
+                     "shared_contract_recovery"):
+            with self.subTest(name=name):
+                self.assertIn(f"{name}.au", sample)
+
+    def test_sample_runs_contract_examples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "examples"
+            examples = {path.relative_to(root).as_posix()
+                        for kind, path in diff.corpus(Path(tmp), True) if kind == "example"}
+        for name in ("concurrency/shared_contracts.au", "numbers/tensor_metadata.au",
+                     "numbers/float_ranges.au"):
+            with self.subTest(name=name):
+                self.assertIn(name, examples)
+
     def test_fixed_sample_is_present_and_includes_generated_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
             files = list(diff.corpus(Path(tmp), True))
