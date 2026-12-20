@@ -17,7 +17,7 @@ while the program runs. `dyn` is short for dynamic.
 Let's write the discounts. A discount has a name for the receipt and decides
 how many cents to take off a subtotal:
 
-```aura
+```aura verify-fail:AU5101
 trait Discount:
     def name(self) -> str
     def cut_cents(self, subtotal: int64) -> int64
@@ -81,6 +81,12 @@ Notice what `checkout` does not mention: `PercentOff` and `Coupon`. A module
 written next year can define a `LoyaltyReward`, implement `Discount` for it,
 and append one to the list. `checkout` runs it without being touched.
 
+The program runs, but `aura verify` doesn't accept it: it can't prove the
+arithmetic in `PercentOff.cut_cents` or the subtraction in `checkout`. Those
+are real holes, not quirks of the tool, and we'll close them in [What a
+trait object keeps](#what-a-trait-object-keeps). Until then, the listings
+here share them.
+
 ## Where a value becomes a trait object
 
 In `main`, each element was written as an ordinary constructor call and ended
@@ -141,7 +147,7 @@ like that would hide a real mistake just as often. Instead you say it. Either
 annotate the binding, or convert one element with `as` and let the rest
 follow:
 
-```aura
+```aura verify-fail:AU5101
 trait Discount:
     def name(self) -> str
     def cut_cents(self, subtotal: int64) -> int64
@@ -346,7 +352,9 @@ on a union:
 ```aura check-fail:AU2013
 trait Discount:
     def name(self) -> str
-    def cut_cents(self, subtotal: int64) -> int64
+    def cut_cents(self, subtotal: int64) -> int64:
+        requires 0 <= subtotal and subtotal <= 1_000_000_000
+        ensures 0 <= result and result <= subtotal
 
 class PercentOff:
     percent: int64
@@ -361,7 +369,7 @@ impl Discount for PercentOff:
         return f"{self.percent}% off"
 
     def cut_cents(self, subtotal: int64) -> int64:
-        return subtotal * self.percent // 100
+        return subtotal * min(max(self.percent, 0), 100) // 100
 
 impl Discount for Coupon:
     def name(self) -> str:
@@ -370,7 +378,7 @@ impl Discount for Coupon:
     def cut_cents(self, subtotal: int64) -> int64:
         if self.used:
             return 0
-        return min(self.cents, subtotal)
+        return min(max(self.cents, 0), subtotal)
 def describe(discount: dyn Discount) -> str:
     match discount:
         case Coupon as coupon:
@@ -380,9 +388,9 @@ def describe(discount: dyn Discount) -> str:
 ```console
 $ aura check src/main.au
 error[AU2013]: match on `dyn Discount` needs a final `case _:`, because a trait object can hold any type that implements its trait
- --> src/main.au:30:5
+ --> src/main.au:32:5
    |
-30 |     match discount:
+32 |     match discount:
    |     ^
   = help: add `case _:` after the type arms
 ```
@@ -395,7 +403,9 @@ compiler asks for a catch-all. With it, the function compiles, and inside the
 ```aura
 trait Discount:
     def name(self) -> str
-    def cut_cents(self, subtotal: int64) -> int64
+    def cut_cents(self, subtotal: int64) -> int64:
+        requires 0 <= subtotal and subtotal <= 1_000_000_000
+        ensures 0 <= result and result <= subtotal
 
 class PercentOff:
     percent: int64
@@ -410,7 +420,7 @@ impl Discount for PercentOff:
         return f"{self.percent}% off"
 
     def cut_cents(self, subtotal: int64) -> int64:
-        return subtotal * self.percent // 100
+        return subtotal * min(max(self.percent, 0), 100) // 100
 
 impl Discount for Coupon:
     def name(self) -> str:
@@ -419,7 +429,7 @@ impl Discount for Coupon:
     def cut_cents(self, subtotal: int64) -> int64:
         if self.used:
             return 0
-        return min(self.cents, subtotal)
+        return min(max(self.cents, 0), subtotal)
 def describe(discount: dyn Discount) -> str:
     match discount:
         case Coupon as coupon:
@@ -435,6 +445,7 @@ def redeem(discounts: mut list[dyn Discount]):
             case _:
                 pass
 
+@trusted("the verifier loses the length of a list of trait objects after a loop over it")
 def main():
     mut discounts: list[dyn Discount] = [
         PercentOff(percent=10),
@@ -462,6 +473,12 @@ A plain `match` lends the value, so `describe` only reads the coupon.
 `match mut` gives the arm a binding it can change, and the change lands in the
 list, which is how `redeem` marks every coupon as used. `match own` moves the
 value out of the trait object for good.
+
+The trait and its implementations are the proved ones from Listing 10-13.
+`main` carries a `@trusted` line because of a limit in today's verifier:
+after a loop over a list of trait objects, it no longer knows how long the
+list is, so it can't prove `discounts[1]` in range. The index is still
+checked when the program runs.
 
 Reach for a type arm sparingly. Each one is a place that knows about a
 specific type, and the more of them you write, the less open your list is.

@@ -5,16 +5,16 @@ type Walk = Callable[def(depth: int64) -> int64]
 def counter(start: int64) -> Counter:
     mut count = start
     def bump() -> int64:
-        count += 1
+        count = count.saturating_add(1)
         return count
     return bump
 
 
 def walker(base: int64) -> Walk:
     def walk(depth: int64) -> int64:
-        if depth == 0:
+        if depth <= 0:
             return base
-        return 1 + walk(depth - 1)
+        return walk(depth - 1).saturating_add(1)
     return walk
 
 
@@ -25,6 +25,8 @@ def main() -> None:
     walk = walker(11)
     print(walk(3))
     def factorial(value: int64) -> int64:
+        requires 0 <= value and value <= 15
+        ensures 1 <= result and result <= 16 ** value
         if value <= 1:
             return 1
         return value * factorial(value - 1)

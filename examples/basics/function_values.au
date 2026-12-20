@@ -13,20 +13,22 @@ class CapabilityPipeline:
     mutate: def(mut Counter) -> None
     consume: def(own str) -> str
 
+# These functions travel as plain function values, which carry no contract,
+# so each one must be safe for every int32: they clamp instead of overflowing.
 def increment(value: int32) -> int32:
-    return value + 1
+    return value.saturating_add(1)
 
 def double(value: int32) -> int32:
-    return value * 2
+    return value.saturating_mul(2)
 
 def bump(counter: mut Counter) -> None:
-    counter.value += 1
+    counter.value = counter.value.saturating_add(1)
 
 def take(value: own str) -> str:
     return value
 
 def offset(value: int32 = 10) -> int32:
-    return value + 1
+    return value.saturating_add(1)
 
 def apply(transform: def(int32) -> int32, value: int32) -> int32:
     return transform(value)

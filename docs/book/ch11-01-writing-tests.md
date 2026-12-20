@@ -54,6 +54,9 @@ with one function:
 
 ```aura
 public def subtotal(prices: list[int64]) -> int64:
+    requires len(prices) <= 10_000
+    requires forall(price in prices, 0 <= price and price <= 1_000_000)
+    ensures result >= 0
     mut total = 0
     for price in prices:
         total += price
@@ -65,6 +68,18 @@ public def subtotal(prices: list[int64]) -> int64:
 The function is `public` because the tests live in a different module and can
 only import public names, as [Chapter 7](/book/ch07-00-modules-and-packages)
 explained.
+
+The three lines at the top of the body are the function's *contract*. The
+`requires` lines say what a caller must pass: at most ten thousand prices,
+each from 0 to a million cents (`forall(price in prices, ...)` reads "for
+every price in the list"). The `ensures` line is what the function promises
+in return, a total that is never negative. Those limits are also what keep
+the running total from overflowing `int64`. Aura proves the contract before
+the program runs, as part of `aura build`, `aura run`, and `aura test`, and
+checks it again while the program runs. Tests and contracts work together,
+and [Contracts and proofs](/book/ch11-04-contracts-and-proofs), later in this
+chapter, tells the whole story. Until then, read them as documentation that
+the compiler holds us to.
 
 ## Your first test function
 
@@ -113,19 +128,25 @@ run in the order they're written.
 A test that has never failed hasn't proved much. It might not be testing what
 you think, or it might not be running at all. So before trusting
 `test_adds_prices`, let's break `subtotal` on purpose and watch the test catch
-it. Change `+=` to `=` in the loop:
+it. Change `total += price` to `total += 1` in the loop, as if we'd slipped
+and counted the prices instead of adding them up:
 
 *Filename: src/cart.au*
 
 ```aura
 public def subtotal(prices: list[int64]) -> int64:
+    requires len(prices) <= 10_000
+    requires forall(price in prices, 0 <= price and price <= 1_000_000)
+    ensures result >= 0
     mut total = 0
     for price in prices:
-        total = price
+        total += 1
     return total
 ```
 
-The function now returns the last price instead of the sum. Run the tests again:
+The function now returns how many prices there are instead of their sum. Its
+contract is still kept, since a count is never negative either, so this is a
+bug for the tests to catch. Run them again:
 
 ```console
 $ aura test
@@ -135,7 +156,7 @@ error[AU4001]: assertion failed
   |
 4 |     assert subtotal([250, 125]) == 375
   |     ^
-  = note: left = 125
+  = note: left = 2
   = note: right = 375
   = note: Aura call chain (innermost first): test_adds_prices at 3:1
 ok tests/cart_test.au::test_empty_cart_is_zero
@@ -144,7 +165,7 @@ ok tests/smoke.au
 ```
 
 The failing case is marked `FAILED` and followed by the assertion's diagnostic.
-Two lines in it do most of the work: `left = 125` is what `subtotal` returned,
+Two lines in it do most of the work: `left = 2` is what `subtotal` returned,
 and `right = 375` is what we expected. Because the assertion's condition is a
 single `==` comparison, Aura captured both operands when the comparison failed
 and printed them. You don't need to add a `print` and run again to find out
@@ -153,7 +174,8 @@ what the function actually returned.
 Notice too that `test_empty_cart_is_zero` still passed. The broken function
 returns 0 for an empty list, the same as the correct one. That's a useful
 reminder that each test checks one specific behavior, and a suite needs enough
-cases to pin the function down. Change `=` back to `+=` before moving on.
+cases to pin the function down. Change `total += 1` back to `total += price`
+before moving on.
 
 ## Testing a `Result`
 
@@ -167,21 +189,31 @@ cents.
 
 ```aura
 public def subtotal(prices: list[int64]) -> int64:
+    requires len(prices) <= 10_000
+    requires forall(price in prices, 0 <= price and price <= 1_000_000)
+    ensures result >= 0
     mut total = 0
     for price in prices:
         total += price
     return total
 
 public def apply_discount(total: int64, percent: int64) -> Result[int64, str]:
+    requires 0 <= total and total <= 10_000_000_000
     if percent < 0 or percent > 100:
         return Result.Err(f"discount must be between 0 and 100, got {percent}")
     return Result.Ok(total - total * percent // 100)
 
 public def format_cents(cents: int64) -> str:
+    ensures result.contains(".")
     return f"${cents // 100}.{cents % 100:02}"
 ```
 
 <span class="caption">Listing 11-3: Adding `apply_discount` and `format_cents`</span>
+
+`apply_discount` requires a total from 0 to ten billion cents, the most ten
+thousand prices of a million cents can add up to, because a larger total
+could overflow when it's multiplied by the percentage. `format_cents`
+promises that what it returns always has a decimal point in it.
 
 There are two ways to test a function that returns a `Result`. When you know
 exactly which value to expect, compare the whole `Result` with `==`, since
@@ -264,10 +296,17 @@ The fix is to format the absolute value and put the sign in front:
 
 ```aura
 public def format_cents(cents: int64) -> str:
+    requires -1_000_000_000_000 <= cents and cents <= 1_000_000_000_000
+    ensures result.contains(".")
     if cents < 0:
         return "-" + format_cents(-cents)
     return f"${cents // 100}.{cents % 100:02}"
 ```
+
+The new `requires` is there because negating a number can overflow: the most
+negative `int64` has no positive partner. So the fixed version says how
+large an amount it formats, up to ten billion dollars either way, which is
+far more than any cart will hold.
 
 ```console
 $ aura test

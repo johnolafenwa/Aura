@@ -360,6 +360,7 @@ as in Listing 2-4.
 ```aura
 import io
 
+@trusted("a count never exceeds the number of words read, which the verifier does not track")
 def main() -> int32:
     mut counts: dict[str, int64] = {}
     while true:
@@ -385,7 +386,15 @@ def main() -> int32:
 The loop now borrows each piece as `raw`, and `word = raw.to_lower()` makes a
 new lowercase string owned by the binding `word`. When we store it with
 `counts[word] = 1`, ownership moves from `word` to the dictionary. That's
-allowed, because `word` was ours to give. Run it:
+allowed, because `word` was ours to give.
+
+The line above `main` is for `aura verify`, the prover we met in Chapter 1.
+`counts[word] += 1` could in principle overflow an `int64`, and the verifier
+can't see why it won't: a count is never larger than the number of words we
+have read, but nothing in the code states that. `@trusted("reason")` marks
+the function as one we vouch for ourselves and records why. The overflow
+check stays in the program, so a count that somehow got that large would
+still stop it rather than wrap around. Run it:
 
 ```console
 $ aura run src/main.au < poem.txt
@@ -421,6 +430,7 @@ import io
 
 TOP: int64 = 5
 
+@trusted("a count never exceeds the number of words read, which the verifier does not track")
 def main() -> int32:
     mut counts: dict[str, int64] = {}
     while true:
@@ -489,21 +499,21 @@ Let's try a different input, a famous line with fewer distinct words:
 ```console
 $ echo "to be or not to be" | aura run src/main.au
 error[AU4003]: slice end `5` is outside `0..=4`
- --> src/main.au:24:32
+ --> src/main.au:25:32
    |
-24 |     for word, count in entries[:TOP]:
+25 |     for word, count in entries[:TOP]:
    |                                ^
-  = note: Aura call chain (innermost first): main at 5:1
+  = note: Aura call chain (innermost first): main at 6:1
 ```
 
 This time the program passed every compile-time check and started running.
-The error happened at run time, on line 24, and stopped the program. Aura
+The error happened at run time, on line 25, and stopped the program. Aura
 calls this kind of failure a *trap*, and
 [Chapter 9](/book/ch09-01-traps) has the full story. The message is precise: we asked for a
 slice ending at position `5`, but the list only has four entries
 (`to`, `be`, `or`, `not`), so valid end positions run from `0` to `4`. The
 note gives the call chain, the functions that were running when it happened;
-here it was `main`, defined at line 5.
+here it was `main`, defined at line 6.
 
 If you know Python, this may be a surprise, because Python quietly shortens a
 slice that runs past the end of a list. Aura does not, on purpose. A slice
@@ -557,11 +567,14 @@ def clean(word: str) -> str:
     mut start: int64 = 0
     mut stop = word.len()
     while start < stop and word[start:start + 1] in punctuation:
+        invariant 0 <= start and start <= stop and stop <= word.len()
         start += 1
     while stop > start and word[stop - 1:stop] in punctuation:
+        invariant 0 <= start and start <= stop and stop <= word.len()
         stop -= 1
     return word[start:stop].to_lower()
 
+@trusted("a count never exceeds the number of words read, which the verifier does not track")
 def count_words(line: str, counts: mut dict[str, int64]):
     for raw in line.split_whitespace():
         word = clean(raw)
@@ -615,6 +628,13 @@ conditions stop the loops from crossing, which matters for a "word" made
 entirely of punctuation, such as `--` or `...`. Finally, we slice out the
 middle and lowercase it.
 
+Each loop starts with an `invariant` line. It states a fact that is true
+every time the loop is about to run its body: both positions stay inside the
+word, and `start` never passes `stop`. Aura checks it, and `aura verify` uses
+it to prove that the final `word[start:stop]` slice is always in range.
+[Chapter 11](/book/ch11-05-proving-loops-and-collections) explains
+invariants properly.
+
 We wrote `mut start: int64 = 0` with a type, while `mut stop = word.len()`
 needed none. The two mean the same kind of thing; `int64` is what `0` would
 have been anyway. Writing it here only makes the two loop positions look
@@ -639,7 +659,9 @@ what kind of access it gets.
 Inside `count_words`, a word that was nothing but punctuation is now an empty
 string, and `continue` skips it and moves on to the next one. And because
 `clean` returns a new string, `word` is owned, and storing it in `counts` is
-allowed for the same reason as before.
+allowed for the same reason as before. The `@trusted` line moved with the
+counting, from `main` to `count_words`, so `aura verify` now proves
+everything in `main`, including that `entries[:shown]` stays in range.
 
 Let's run the finished program:
 

@@ -1,9 +1,14 @@
+@trusted("Array slices such as `grid[first, :]` are not modeled yet")
 def swap_rows(grid: mut Array[float64], first: int64, second: int64) -> None:
+    requires len(grid.shape()) == 2
+    requires 0 <= first and first < grid.shape()[0]
+    requires 0 <= second and second < grid.shape()[0]
     saved = grid[first, :].clone()
     grid[first, :] = grid[second, :]
     grid[second, :] = saved
 
 
+@trusted("Array slices such as `grid[1, :]` are not modeled yet")
 def main() -> int32:
     mut grid = Array[float64].from_list(
         [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0],

@@ -1,9 +1,14 @@
 def divide(a: int32, b: int32) -> Result[int32, str]:
+    requires 0 <= a and a <= 1_000_000
+    ensures match result:
+        case Result.Ok(quotient): -a <= quotient and quotient <= a
+        case Result.Err(_): b == 0
     if b == 0:
         return Result.Err("division by zero")
     return Result.Ok(a // b)
 
 def add_one_after_divide(a: int32, b: int32) -> Result[int32, str]:
+    requires 0 <= a and a <= 1_000_000
     value = try divide(a, b)
     return Result.Ok(value + 1)
 

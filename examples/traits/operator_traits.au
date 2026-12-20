@@ -10,11 +10,14 @@ class Point:
 
 impl Add[Point, Point] for Point:
     def add(self, rhs: Point) -> Point:
-        return Point(x=self.x + rhs.x, y=self.y + rhs.y)
+        # A trait method with no contract must accept any Point, so the
+        # coordinates clamp at the int32 limits instead of overflowing.
+        return Point(x=self.x.saturating_add(rhs.x), y=self.y.saturating_add(rhs.y))
 
 impl Neg[Point] for Point:
     def neg(self) -> Point:
-        return Point(x=0 - self.x, y=0 - self.y)
+        zero: int32 = 0
+        return Point(x=zero.saturating_sub(self.x), y=zero.saturating_sub(self.y))
 
 def add_all[T: Add[T, T]](left: T, right: T) -> T:
     return left + right

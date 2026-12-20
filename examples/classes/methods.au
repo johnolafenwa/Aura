@@ -5,6 +5,7 @@ class Counter:
         return self.value
 
     def doubled(self) -> int32:
+        requires -1_000_000_000 <= self.value and self.value <= 1_000_000_000
         return self.value + self.value
 
     def zero() -> Counter:
