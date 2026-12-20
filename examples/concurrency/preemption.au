@@ -1,0 +1,31 @@
+# Run with AURA_WORKERS=1 to see four tasks share a worker.
+# This demonstration spins to exercise scheduling checks. Use a Queue
+# to wait for messages without spending CPU time in an application.
+import sync
+
+
+def participate(arrivals: sync.AtomicInt, rounds: int64) -> int64:
+    requires 1 <= rounds and rounds <= 100
+    ensures result == rounds
+    mut completed = 0
+    while completed < rounds:
+        invariant 0 <= completed and completed <= rounds
+        decreases rounds - completed
+        goal = (completed + 1) * 4
+        _ = arrivals.add(1)
+        # Nobody can start the next round until all four have arrived.
+        while arrivals.load() < goal:
+            invariant 0 <= completed and completed < rounds
+            pass
+        completed += 1
+    return completed
+
+
+def main() -> int32:
+    ensures result == 0
+    arrivals = sync.AtomicInt(0)
+    with TaskGroup() as group:
+        for _ in range(4):
+            group.start_soon(participate, arrivals, 4)
+    print(arrivals.load())
+    return 0
