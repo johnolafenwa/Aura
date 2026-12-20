@@ -510,7 +510,11 @@ def numbered(xs: list[int64]) -> int64:
     ) else {
         return;
     };
-    assert!(open_checks(&report).is_empty(), "{:#?}", open_checks(&report));
+    assert!(
+        open_checks(&report).is_empty(),
+        "{:#?}",
+        open_checks(&report)
+    );
 }
 
 /// The bound a stepped `range` gives is no wider than the truth: reading
@@ -535,6 +539,12 @@ def ahead(xs: list[int64]) -> int64:
         return;
     };
     let open = open_checks(&report);
-    assert!(open.contains(&"5 index in range failed".to_string()), "{open:#?}");
-    assert!(open.contains(&"11 index in range failed".to_string()), "{open:#?}");
+    assert!(
+        open.contains(&"5 index in range failed".to_string()),
+        "{open:#?}"
+    );
+    assert!(
+        open.contains(&"11 index in range failed".to_string()),
+        "{open:#?}"
+    );
 }

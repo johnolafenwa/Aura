@@ -2259,10 +2259,7 @@ def shifted(xs: list[int64]) -> int64:
 def main():
     print(kw(Box(n=1)))
 "#,
-        &[
-            "8 assert failed",
-            "25 requires unsupported",
-        ],
+        &["8 assert failed", "25 requires unsupported"],
     );
 }
 
