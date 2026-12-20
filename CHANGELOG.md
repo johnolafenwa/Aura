@@ -7,6 +7,12 @@ in this file.
 
 ## Unreleased
 
+- `aura verify` checks each lane of `+`, `-`, `*` and unary `-` on
+  `simd.I64x2` and `simd.I64x4` for overflow. These calls were reported
+  proved with no checks even though a lane could overflow and trap.
+- `aura verify` proves indexing in a stepped `for i in range(0, n, 4)`,
+  in `range(stop=n)` and in `range(0, stop=n)`, and the count of
+  `enumerate(xs, start=1)`, which it used to report as failed.
 - The book and every program under `examples/` are written proof first:
   each listing passes `aura verify --strict`, and the Docs workflow checks
   it with `python3 scripts/check_doc_examples.py --verify`. A listing that

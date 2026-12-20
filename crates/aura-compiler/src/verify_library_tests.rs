@@ -553,3 +553,38 @@ def main():
     let mut module = crate::mir::lower_implicit(&program);
     crate::mir::validate_at_boundary(&mut module).expect("the data module contracts lower");
 }
+
+#[test]
+fn simd_integer_lane_operators_check_each_lane_for_overflow() {
+    // ADR-0285: an unbounded lane add stays a run-time check (it was
+    // "proved 0 of 0"); bounded lanes prove, and the result lanes are exact.
+    let Some(report) = verify(
+        r#"
+import simd
+
+def add_lanes(a: simd.I64x4, b: simd.I64x4) -> simd.I64x4:
+    return a + b
+
+def small_sum(a: simd.I64x2, b: simd.I64x2) -> int64:
+    requires 0 <= a.l0 and a.l0 <= 10 and 0 <= b.l0 and b.l0 <= 10
+    requires 0 <= a.l1 and a.l1 <= 10 and 0 <= b.l1 and b.l1 <= 10
+    ensures result == a.l0 + b.l0
+    return (a + b).l0
+
+def flipped(a: simd.I64x2) -> simd.I64x2:
+    return -a
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        statuses(&report),
+        [
+            "add_lanes runtime-checked 0/1",
+            "small_sum proved 3/3",
+            "flipped runtime-checked 0/1",
+        ],
+        "{:#?}",
+        report.obligations
+    );
+}

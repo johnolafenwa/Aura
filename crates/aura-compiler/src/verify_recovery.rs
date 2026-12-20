@@ -370,6 +370,11 @@ impl<'a> Exec<'a> {
             } => (function, Some(object)),
             _ => return None,
         };
+        if let Some(receiver) = object {
+            if let Some(value) = self.simd_lane_call(state, function, receiver, args, ty) {
+                return Some(value);
+            }
+        }
         if let Some(method) = function.strip_prefix("tensor::Device.") {
             return match object {
                 Some(receiver) => super::tensor::read(&self.operand(state, receiver, None), method),

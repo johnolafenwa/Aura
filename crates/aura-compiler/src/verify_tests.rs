@@ -1251,7 +1251,6 @@ def main():
     assert_eq!(
         open_checks(&report),
         [
-            "27 overflow failed",
             "32 requires unsupported",
             "33 requires unsupported",
             "34 requires unsupported",
@@ -2262,8 +2261,6 @@ def main():
 "#,
         &[
             "8 assert failed",
-            "17 overflow failed",
-            "21 overflow failed",
             "25 requires unsupported",
         ],
     );
