@@ -714,10 +714,11 @@ observation-claim failures also stay `AU4001`.
 
 ## Verification
 
-`aura verify` proves the `requires` clauses of a task's function at
-`group.start(...)`, on the arguments the child receives. The value of
-`TaskResult.Ready` from `result()`, `poll()`, or `result_or(...)` has the
-function's `ensures`.
+For a named task function, `aura verify` checks its `requires` at
+`group.start(...)` on the arguments the child receives. Its `ensures`
+hold for `TaskResult.Ready` from `result()` and `Poll.Ready` from `poll()`.
+A call to `result_or(...)` may also return the default, so any conclusion
+about the result must hold for that value too.
 
 ```aura
 def work(n: int64) -> int64:
@@ -739,9 +740,22 @@ def main():
 
 `aura verify` proves all 5 checks, including `assert value == 8`.
 
-The verifier knows nothing about a value read from a `Queue`, and nothing
-about the order in which tasks run. [`sync`](/manual/sync#verification)
-values are unknown each time they are read.
+### Queue Element Contracts
+
+Put a [class invariant](/manual/contracts#class-invariants) on the element
+of a queue to give every producer the same obligation. In this example
+the consumer can prove an upper bound even if another producer sends first.
+
+<<< ../../examples/concurrency/shared_contracts.au{aura}
+
+`put` and `try_put` check the element before the send attempt, even if the
+queue is closed. A `QueueReceive.Item`, a `Poll.Ready` and each item of a
+queue loop satisfy the invariant. `get_or` checks its default too, so the
+result satisfies the same invariant.
+
+Only the direct payload class supplies this contract. The verifier does
+not infer which send supplied an item or in what order tasks run. See
+[mutex invariants](/manual/sync#verification) for shared state.
 
 
 ## Backend Support

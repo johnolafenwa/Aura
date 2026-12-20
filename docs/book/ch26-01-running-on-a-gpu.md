@@ -115,6 +115,7 @@ def timed(device: Device, size: int64, passes: int64) -> int64:
     mut total = 0.0
     for round in range(passes):
         invariant x.shape() == y.shape()
+        invariant x.device().name() == y.device().name()
         total += (x * y).sum().item() as float64
     finish = sys.monotonic_time_ms()
     if start < 0 or finish < start:

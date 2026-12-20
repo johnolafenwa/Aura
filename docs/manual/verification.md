@@ -1003,8 +1003,8 @@ booleans, with each integer type's range as a check:
   of them
 - `float32` and `float64` as IEEE-754 values, rounding each `+`, `-`, `*`,
   `/`, and `sqrt` to nearest, ties to even, with NaN, infinities, and signed
-  zeros; comparisons, `abs`, `to_float`, and casts between floats and
-  integers
+  zeros. The verifier models comparisons, `abs`, two-argument `min` and
+  `max`, `to_float`, and casts between floats and integers
 - `str`, as a sequence of characters: literals, `+`, `==`, `<` and the other
   comparisons, `len`, `in`, `contains`, `starts_with`, and `ends_with`
 - `dict` and `set` with integer or `str` keys: which keys they hold, their
@@ -1080,12 +1080,11 @@ booleans, with each integer type's range as a check:
   verifier never assumes the call
   returns `Ok`, since even a call free of checks can run out of stack. The
   caller's own values are unchanged on both paths
-- state that tasks share: the value a `with m.lock():` block starts with,
-  every receive from a `Queue`, `cancelled()`, and the result of every
-  atomic and `sync.Map` call are each any value of their type, because
-  another task may change them at any time. Inside the block the guarded
-  value is a local that only this task changes, so facts about it hold
-  until the block ends
+- shared state protected by a [mutex](/manual/concurrency) or sent through
+  a `Queue`. Give the payload class an `invariant`. Restore it before
+  releasing the lock or sending the value. The next holder or recipient
+  can use the invariant. Each acquisition or receive starts with a fresh
+  value, since another task may have written it
 - the shapes of `tensor.Tensor` values, not their elements: `shape()` and
   `len()` in code and in contracts. `zeros`, `full`, `rand`, `randn`, and
   `from_array` make a tensor of the given shape. `matmul` checks the
@@ -1097,7 +1096,10 @@ booleans, with each integer type's range as a check:
   functions such as `relu` keep or rearrange the shape. A matrix product
   of parameters needs their ranks, as in
   `requires len(a.shape()) == 2 and len(b.shape()) == 2 and a.shape()[1] == b.shape()[0]`.
-  Other tensor members, and the device and dtype checks, are not modeled
+  Combine shape constraints with [metadata contracts](/manual/tensors#metadata-contracts).
+  For example, `requires a.device().name() == b.device().name()` puts
+  both operands on the same device. Use `ensures result.dtype() == "float32"`
+  to state the result's element type
 - calls through a function value that names one function, such as
   `g = inc` then `g(5)`: the call proves `inc`'s `requires` and assumes its
   `ensures`
@@ -1190,6 +1192,21 @@ A float contract is about IEEE-754 values, so `x == x` fails for NaN, and a
 contract that needs `x / y` to be a number says so, as `requires y > 0.0`
 does about the divisor.
 
+Use `math.is_finite` to rule out both infinities and NaN.
+A pair of finite lower and upper bounds also rules them out.
+For example, this contract bounds a product even when either input is negative.
+
+```aura
+import math
+
+def scale(x: float32, y: float32) -> float32:
+    requires x >= -3.0 and x <= 3.0
+    requires y >= -4.0 and y <= 4.0
+    ensures result >= -12.0 and result <= 12.0
+    ensures math.is_finite(result as float64)
+    return x * y
+```
+
 An exact float division or square root is slow for the solver, so a check
 that reads one is first tried with what is known about the rounded result:
 its sign, when it is NaN, zero, or infinite, how its size compares with its
@@ -1256,9 +1273,10 @@ relies on it.
 | Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104`. |
 | Generator functions | A `for` loop learns the generator's `ensures` for each item only when the loop's generator comes straight from a call. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
-| `sync` values, `Queue` items, atomics, and `mem` reads | Unknown each time they are read, since another task or a device may change them. Inside a held lock, the guarded value keeps what is known about it. |
+| Task scheduling, queue order and shared reads | A lock protects facts until release. A payload invariant can survive a handoff. The verifier does not predict which value a receive returns. Atomic, `sync.Map`, `cancelled()` and `mem` reads can change each time. |
+| Float `//`, `%` and `**` | The result is unknown. Bounds on the inputs alone do not establish a bound on that result. |
 | The elements of `Array` `transpose`, `matmul`, `dot`, comparisons, and elementwise functions, and slices along later axes | The result's shape only. A quantifier over `Array` elements in a contract, such as `forall(i in range(n), a[i] >= 0)`, is checked at run time only: state each element, or use a `list`. |
-| `tensor` values, and tensor operations such as `permute`, `slice`, `cat`, `where`, and `softmax` | The numbers are not modeled. Shapes are: `matmul`, elementwise operators with broadcasting, `reshape`, `transpose`, reductions along an axis, and `item` check their shape rules and give the result's shape. Device and dtype mismatches stay runtime failures. |
+| `tensor` values, and tensor operations such as `permute`, `slice`, `cat`, `where`, and `softmax` | The numbers are not modeled. Shapes are: `matmul`, elementwise operators with broadcasting, `reshape`, `transpose`, reductions along an axis, and `item` check their shape rules and give the result's shape. The verifier tracks [dtype and device](/manual/tensors#metadata-contracts) for supported operations. It cannot prove a GPU is available. |
 | Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result, unless the function has a [library contract](/manual/library-contracts). Calls of `random.secure_int`, `random.secure_bytes`, and functions of `numbers`, `collections`, `simd`, and the prelude get their `ensures`. |
 | Recursive spec functions | Unfolded eight levels deep. A check that needs more is reported as `AU5104`. |
 
