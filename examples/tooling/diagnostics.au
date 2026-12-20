@@ -1,0 +1,9 @@
+# Remove the comment on the previous reading to see warning AU5001.
+def reading(value: int64) -> int64:
+    ensures result == value
+    return value
+
+def main():
+    previous = reading(41)  # allow(AU5001)
+    current = reading(42)
+    print(current)

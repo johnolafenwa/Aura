@@ -55,6 +55,8 @@ pub struct AnalysisOutput {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AnalysisDiagnostic {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
     pub code: String,
     pub line: usize,
     pub start_character: usize,
@@ -79,6 +81,8 @@ pub struct AnalysisDiagnosticSpan {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AnalysisDiagnosticEdit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<usize>,
     pub line: usize,
     pub start_character: usize,
     pub end_character: usize,
@@ -185,9 +189,31 @@ pub fn analyze_path_source(path: &Path, source: &str) -> AnalysisOutput {
             .is_none_or(|rendered| crate::absolutize(Path::new(rendered)) == analyzed)
     };
     let (mut output, reads) = crate::with_source_reads(|| {
-        analyze_with_checker(Some(path), source, is_local, |candidate| {
+        let mut output = analyze_with_checker(Some(path), source, is_local, |candidate| {
             profile::check(path, candidate)
-        })
+        });
+        // Recovery for completions can replace statements. Report only
+        // diagnostics from the original editor buffer and its package.
+        let diagnostics = crate::source_diagnostics(path, source, 50, false);
+        if !diagnostics.is_empty() {
+            let mut reports = diagnostics
+                .iter()
+                .map(analysis_diagnostic)
+                .collect::<Vec<_>>();
+            for report in &mut reports {
+                if report.code == "AU5001" {
+                    if let Some(local) = output.diagnostics.iter().find(|d| {
+                        d.code == report.code
+                            && d.line == report.line
+                            && d.start_character == report.start_character
+                    }) {
+                        report.end_character = local.end_character;
+                    }
+                }
+            }
+            output.diagnostics = reports;
+        }
+        output
     });
     output.dependencies = reads
         .into_iter()
@@ -340,82 +366,30 @@ where
                             .filter(|error| is_local(error))
                             .map(analysis_diagnostic),
                     );
-                    output
-                        .diagnostics
-                        .extend(unused_binding_warnings(source, &output.occurrences));
+                    output.diagnostics.extend(
+                        crate::warnings::checked_warnings(source, &program, &output.occurrences)
+                            .iter()
+                            .map(|warning| {
+                                let mut diagnostic = analysis_diagnostic(warning);
+                                if warning.code == "AU5001" {
+                                    if let Some(binding) =
+                                        output.occurrences.iter().find(|occurrence| {
+                                            occurrence.line == diagnostic.line
+                                                && occurrence.start_character
+                                                    == diagnostic.start_character
+                                        })
+                                    {
+                                        diagnostic.end_character = binding.end_character;
+                                    }
+                                }
+                                diagnostic
+                            }),
+                    );
                     output
                 }
             }
         }
     }
-}
-
-/// `AU5001` warnings for locals that nothing reads. They are computed only
-/// for a program that checks, since a replaced statement hides its uses. A
-/// name that starts with `_` is unused on purpose, and a `with` binding holds
-/// its resource open.
-fn unused_binding_warnings(
-    source: &str,
-    occurrences: &[AnalysisOccurrence],
-) -> Vec<AnalysisDiagnostic> {
-    let same_place = |occurrence: &AnalysisOccurrence, range: &AnalysisRange| {
-        occurrence.line == range.line
-            && occurrence.start_character == range.start_character
-            && occurrence.end_character == range.end_character
-    };
-    let lines = source.lines().collect::<Vec<_>>();
-    let mut warnings = Vec::new();
-    let mut reported = BTreeSet::new();
-    for occurrence in occurrences {
-        let Some(definition) = &occurrence.definition else {
-            continue;
-        };
-        let local = occurrence.hover.starts_with("```aura\nbinding ")
-            || occurrence.hover.starts_with("```aura\nlocal ");
-        if !local
-            || !same_place(occurrence, definition)
-            || !reported.insert((
-                definition.file_path.clone(),
-                definition.line,
-                definition.start_character,
-            ))
-        {
-            continue;
-        }
-        let name = lines
-            .get(occurrence.line)
-            .and_then(|text| text.get(occurrence.start_character..occurrence.end_character))
-            .unwrap_or("");
-        // A `with` binding keeps its resource open for the block even unread.
-        let with_binding = lines
-            .get(occurrence.line)
-            .is_some_and(|text| text.trim_start().starts_with("with "));
-        if name.is_empty() || name.starts_with('_') || with_binding {
-            continue;
-        }
-        let used = occurrences.iter().any(|other| {
-            other.definition.as_ref() == Some(definition) && !same_place(other, definition)
-        });
-        if !used {
-            warnings.push(AnalysisDiagnostic {
-                code: "AU5001".to_string(),
-                line: occurrence.line,
-                start_character: occurrence.start_character,
-                end_character: occurrence.end_character,
-                message: format!("local `{name}` is never read"),
-                severity: 2,
-                secondary_spans: Vec::new(),
-                notes: Vec::new(),
-                help: vec![format!(
-                    "remove it, or rename it to `_{name}` if it is unused on purpose"
-                )],
-                edits: Vec::new(),
-                call_frames: Vec::new(),
-                task_ancestry: Vec::new(),
-            });
-        }
-    }
-    warnings
 }
 
 fn complete_with_checker<L, F>(
@@ -2835,6 +2809,9 @@ impl<'a> AnalysisBuilder<'a> {
                 if let Some(message) = &assert_stmt.message {
                     self.visit_expr(message, scope);
                 }
+                if let Some(hints) = &assert_stmt.by {
+                    self.visit_stmts(hints, &mut scope.clone());
+                }
             }
             Stmt::If(if_stmt) => {
                 for branch in &if_stmt.branches {
@@ -2873,6 +2850,9 @@ impl<'a> AnalysisBuilder<'a> {
                     "local",
                     &mut body_scope,
                 );
+                for clause in &for_stmt.contracts {
+                    self.visit_expr(&clause.condition, &body_scope);
+                }
                 self.visit_stmts(&for_stmt.body, &mut body_scope);
             }
             Stmt::Destructure(destructure) => {
@@ -2908,6 +2888,9 @@ impl<'a> AnalysisBuilder<'a> {
             }
             Stmt::While(while_stmt) => {
                 self.visit_expr(&while_stmt.condition, scope);
+                for clause in &while_stmt.contracts {
+                    self.visit_expr(&clause.condition, scope);
+                }
                 let mut loop_scope = scope.clone();
                 self.visit_stmts(&while_stmt.body, &mut loop_scope);
             }
@@ -6864,12 +6847,18 @@ fn analysis_diagnostic(error: &Diagnostic) -> AnalysisDiagnostic {
         .map(|span| (span.line.saturating_sub(1), span.column.saturating_sub(1)))
         .unwrap_or((0, 0));
     AnalysisDiagnostic {
+        file_path: error.render_path.clone(),
         code: error.code.clone(),
         line,
         start_character,
         end_character: start_character + 1,
         message: error.message.clone(),
-        severity: 1,
+        severity: match error.severity {
+            crate::diag::DiagnosticSeverity::Error => 1,
+            crate::diag::DiagnosticSeverity::Warning => 2,
+            crate::diag::DiagnosticSeverity::Information => 3,
+            crate::diag::DiagnosticSeverity::Hint => 4,
+        },
         secondary_spans: error
             .secondary_spans
             .iter()
@@ -6886,6 +6875,8 @@ fn analysis_diagnostic(error: &Diagnostic) -> AnalysisDiagnostic {
             .edits
             .iter()
             .map(|edit| AnalysisDiagnosticEdit {
+                end_line: (edit.start.line != edit.end.line)
+                    .then(|| edit.end.line.saturating_sub(1)),
                 line: edit.start.line.saturating_sub(1),
                 start_character: edit.start.column.saturating_sub(1),
                 end_character: edit.end.column.saturating_sub(1),

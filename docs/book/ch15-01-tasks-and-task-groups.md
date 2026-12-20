@@ -666,7 +666,7 @@ so we could ask for it repeatedly. A task that returns a `str` is different:
 
 ```aura check-fail:AU3001
 def shout(text: str) -> str:
-    return text.upper()
+    return text + "!"
 
 def main():
     with group = TaskGroup():
