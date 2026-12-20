@@ -301,6 +301,7 @@ pub fn rename_path_source(
             .into_iter()
             .map(|range| editor_range(source, range))
             .map(|range| AnalysisDiagnosticEdit {
+                end_line: None,
                 line: range.line,
                 start_character: range.start_character,
                 end_character: range.end_character,

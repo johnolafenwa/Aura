@@ -2464,12 +2464,7 @@ impl<'a> FunctionChecker<'a> {
                     .chain(self.functions.keys().map(String::as_str))
                     .chain(self.extern_functions.keys().map(String::as_str))
                     .chain(self.classes.keys().map(String::as_str));
-                match closest_name(name, candidates) {
-                    Some(suggestion) => {
-                        diagnostic.with_help(format!("did you mean `{suggestion}`?"))
-                    }
-                    None => diagnostic,
-                }
+                suggest_name(diagnostic, name, candidates, true)
             }
             _ => Diagnostic::at(span, "unsupported call target"),
         }
@@ -4135,18 +4130,31 @@ impl FunctionChecker<'_> {
 
 /// The candidate closest to a misspelled name, when it is close enough to be
 /// a likely typo: at most one edit for short names, two for longer ones.
-pub(super) fn closest_name<'n>(
+pub(super) fn suggest_name<'n>(
+    mut diagnostic: Diagnostic,
     name: &str,
     candidates: impl IntoIterator<Item = &'n str>,
-) -> Option<&'n str> {
+    show_help: bool,
+) -> Diagnostic {
     let limit = if name.chars().count() <= 4 { 1 } else { 2 };
-    candidates
+    let mut choices = candidates
         .into_iter()
-        .filter(|candidate| *candidate != name && !candidate.contains('.'))
+        .filter(|candidate| *candidate != name && !candidate.contains(['.', '#']))
+        .filter(|candidate| candidate.len().abs_diff(name.len()) <= 4 * limit)
         .map(|candidate| (edit_distance(name, candidate), candidate))
         .filter(|(distance, _)| *distance <= limit)
-        .min()
-        .map(|(_, candidate)| candidate)
+        .collect::<BTreeSet<_>>()
+        .into_iter();
+    let mut replacement = None;
+    if let Some((distance, suggestion)) = choices.next() {
+        if show_help {
+            diagnostic = diagnostic.with_help(format!("did you mean `{suggestion}`?"));
+        }
+        if name.len() >= 3 && choices.next().is_none_or(|(second, _)| second > distance) {
+            replacement = Some(suggestion.to_owned());
+        }
+    }
+    diagnostic.with_pending_fix(crate::diag::PendingFix::Name(name.to_owned(), replacement))
 }
 
 fn edit_distance(left: &str, right: &str) -> usize {

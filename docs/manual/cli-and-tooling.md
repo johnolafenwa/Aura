@@ -22,6 +22,7 @@ aura check app.au
 | Command | Purpose |
 | --- | --- |
 | `aura check file.au` | Parse and type-check without executing. |
+| `aura check --fix file.au` | Apply automatic edits and check the result again. |
 | `aura run file.au` | Execute through the MIR runtime, which is the default backend. |
 | `aura run --backend mir\|direct\|auto file.au` | Choose the execution backend explicitly. |
 | `aura run file.au -- args...` | Execute with program arguments available through `sys.args()`. |
@@ -70,14 +71,25 @@ described in [Signature Help, References, And Rename](#signature-help-references
 
 ## Checking
 
-`check` is the fastest way to validate syntax, types, imports, ownership, and
-package resolution:
+`check` validates syntax, types, imports, ownership and package resolution.
+It reports independent errors in file and position order.
 
 ```bash
-cargo run -p aura -- check examples/collections/list_basics.au
+aura check --max-errors 10 app.au
+aura check --format json app.au
+aura check --fix app.au
+aura check --deny-warnings app.au
 ```
 
-Use `check` before `run` when you edit a package or diagnose type errors.
+| Option | Commands | Effect |
+| --- | --- | --- |
+| `--max-errors N` | `check`, `run`, `build` | Report up to `N` source errors. Use a positive integer. The default is 50. |
+| `--deny-warnings` | `check`, `run`, `build`, `verify` | Treat source warnings as errors. In `verify`, this makes spec lints errors like `--strict`. For a package, set `deny_warnings = true` under `[build]` in `Aura.toml`. |
+| `--format json` | `check`, `run`, `build` | Include all reported diagnostics and suggested edits in a structured report. |
+| `--fix` | `check` | Apply [automatic fixes](/manual/diagnostics#automatic-fixes) to the file and checked modules in its package. Choose one target and a file on disk. The exit status reflects the check after editing. |
+
+Use [Diagnostics](/manual/diagnostics) to interpret the report, silence a
+warning on one line or apply an edit in your editor.
 
 Use `aura check --all-targets main.au` to check target-dependent declarations across supported hosted and freestanding configurations. This command needs no cross linker. Pass `--cfg name` or `--cfg name=value` to `build`, `run`, `check` and `test`. Each configuration has its own native cache identity. [Compile-Time Evaluation And Conditional Compilation](/manual/compile-time)
 
@@ -466,8 +478,9 @@ Each response is one line. It contains the same `id`,
 | --- | --- |
 | help/version | `0`; result on stdout |
 | malformed command usage | `2`; usage on stderr |
-| `check` success | `0`; exactly `ok` plus a newline on stdout |
-| compile, build, or runtime failure | `1`; rendered diagnostic on stderr |
+| successful human `check` | `0` with `ok` and a newline on stdout and any warnings on stderr |
+| successful JSON `check` | `0` with one report on stdout, including any warnings |
+| compile, build, or runtime failure | `1` with diagnostics on stderr |
 | `run` with `main() -> None` | `0` |
 | `run` with `main() -> int32` | the returned integer requested as the host process status |
 | successful `analyze` containing source diagnostics | `0`; JSON on stdout |
@@ -1137,10 +1150,9 @@ zero-based source position. Inspection commands expose intermediate compiler
 data but do not define additional source types.
 
 For `check`, `run`, and `build`, JSON diagnostic mode has schema version `1`
-and contains a `diagnostics` array. The compile pipeline stops at its first
-failure. So a failed invocation contains exactly one diagnostic, and a
-successful `check` contains none. Tools must not treat that cap as proof that
-the rest of an invalid source file has no errors.
+and contains a `diagnostics` array. Inspect the `severity` of each entry.
+A warning has severity `warning` unless denied, when it has severity `error`
+and the same code.
 
 Each diagnostic carries its stable code, severity, message, optional primary
 span, secondary spans, notes, help, machine-applicable edits, `call_frames`,
@@ -1163,10 +1175,8 @@ arguments after `--` to `sys.args()`. `build` emits a standalone host
 executable with the direct backend. A failure to emit directly is an error.
 The built program keeps the checked language semantics.
 
-Human-format `check` success writes exactly `ok` followed by a newline.
-JSON-format success writes a schema-version-1 object with an empty diagnostic
-array. [Output And Exit Status](#output-and-exit-status) gives the complete
-stream and status rules.
+See [Output And Exit Status](#output-and-exit-status) for the stream and
+status rules.
 
 ## Ownership And Evaluation Order
 
@@ -1176,7 +1186,7 @@ the same resource cleanup rules.
 
 Tool-side writes are explicit:
 
-- `fmt` without `--check`, `deps update`, and successful lockfile-producing
+- `check --fix`, `fmt` without `--check`, `deps update`, and successful lockfile-producing
   package commands may write files.
 - `analyze --stdin` and `complete --stdin` do not write a lockfile.
 
@@ -1210,6 +1220,8 @@ code's precise rules.
 | `AU2014` | invalidated narrowing |
 | `AU2015` | callable contract mismatch |
 | `AU2017` | context manager protocol |
+| `AU2200` | unused import |
+| `AU2201` | unreachable statement |
 | `AU2999` | general compile-time rejection without a narrower code |
 | `AU3001` | use of a moved value |
 | `AU3002` | borrow violation |
@@ -1229,9 +1241,10 @@ code's precise rules.
 | `AU4005` | resource, allocation, or I/O failure |
 | `AU4006` | invalid runtime configuration |
 | `AU4007` | numeric Array shape or reduction violation |
+| `AU5001` | unused local binding |
 
-Human diagnostics render as `error[AU####]`, with source context when a span
-is available. After the ordinary notes come readable call-chain and task-entry
+Human diagnostics start with `error[AU####]` or `warning[AU####]`.
+The compiler shows source context when a span is available. After the ordinary notes come readable call-chain and task-entry
 notes, built from the typed frame arrays. These generated lines are not
 repeated in the structured `notes` field.
 

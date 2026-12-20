@@ -12,9 +12,11 @@ pub use aura_core::diag;
 pub use aura_core::host_path;
 pub use aura_runtime::c_layout;
 pub use aura_runtime::ffi;
+mod fixes;
 pub mod format;
 pub use aura_core::integer;
 pub(crate) use aura_runtime::json_codec;
+pub use fixes::{apply_fixes, suggest_fixes};
 mod freestanding_mode;
 mod hardware;
 pub(crate) mod inline_asm;
@@ -34,13 +36,16 @@ pub mod runtime_ops;
 use aura_runtime::native_runtime;
 mod package;
 pub mod parser;
+pub use parser::parse_recovering;
 mod proof_markers;
 pub(crate) use aura_runtime::list_sort;
 use aura_runtime::randomness;
 pub(crate) use aura_runtime::runtime_config;
 pub use aura_runtime::runtime_value;
 pub mod sema;
+mod semantic_diagnostics;
 pub(crate) use aura_runtime::text_methods;
+pub use semantic_diagnostics::{fix_source_root, semantic_diagnostics, source_diagnostics};
 pub mod union_layout;
 pub mod verify;
 pub(crate) use aura_runtime::union_runtime;
@@ -759,6 +764,7 @@ struct LoadedModule {
 }
 
 struct ModuleLoader {
+    diagnostics: Option<semantic_diagnostics::Reports>,
     verifying: bool,
     freestanding: bool,
     package_root: PathBuf,
@@ -784,6 +790,7 @@ impl ModuleLoader {
             infer_package_root(&absolute_entry, source_override)?
         };
         Ok(Self {
+            diagnostics: None,
             verifying: false,
             freestanding: current_build_config().freestanding,
             package_root,
@@ -840,14 +847,59 @@ impl ModuleLoader {
         };
         let display_path = path.display().to_string();
         let declaration_module = self.freestanding || !is_entry_module;
-        let module =
+        let mut poisoned = BTreeSet::new();
+        let mut failed_locals = Vec::new();
+        let mut syntax_failure = None;
+        let module = if let Some(limit) = self.diagnostics.as_ref().map(|reports| reports.limit) {
+            let (module, errors) = parser::parse_for_path_recovering(
+                &source,
+                Some((self, &path)),
+                declaration_module,
+                limit,
+            );
+            for (span, name) in parser::failed_bindings(&source, &errors) {
+                let line = source.lines().nth(span.line - 1).unwrap_or_default();
+                let indent = line.len() - line.trim_start().len();
+                if indent == 0 {
+                    poisoned.insert(name);
+                    continue;
+                }
+                // Only later statements within the same suite can read a
+                // failed local. The same spelling elsewhere is independent.
+                let end = source
+                    .lines()
+                    .enumerate()
+                    .skip(span.line)
+                    .find(|(_, text)| {
+                        let trimmed = text.trim_start();
+                        !trimmed.is_empty()
+                            && !trimmed.starts_with('#')
+                            && text.len() - trimmed.len() < indent
+                    })
+                    .map_or(usize::MAX, |(index, _)| index + 1);
+                failed_locals.push((span.line + 1..end, name));
+            }
+            let reports = self.diagnostics.as_mut().unwrap();
+            for error in &errors {
+                reports.push(error.clone(), &path, &source);
+            }
+            syntax_failure = errors
+                .into_iter()
+                .next()
+                .map(|error| error.with_render_context(display_path.clone(), source.clone()));
+            match module {
+                Some(module) => module,
+                None => return Err(syntax_failure.expect("failed parsing has a diagnostic")),
+            }
+        } else {
             parser::parse_for_path(&source, self, &path, declaration_module).map_err(|error| {
                 if error.render_path.is_some() {
                     error
                 } else {
                     error.with_render_context(display_path.clone(), source.clone())
                 }
-            })?;
+            })?
+        };
         if self.verifying {
             if let Some(span) = module.asm_span {
                 return Err(
@@ -870,19 +922,42 @@ impl ModuleLoader {
             }
         }
         let module_name = self.module_name_for_path(&path);
-        let imported_bindings = self.resolve_imports(&module, &path)?;
-        let module_registry = self.build_module_registry();
-        let program = sema::check_with_profile(
-            module,
-            ModuleContext {
-                module_name,
-                imported_bindings,
-                module_registry,
-                is_entry_module,
-            },
-            self.freestanding,
-        )
+        let imported_bindings = if self.diagnostics.is_some() {
+            self.collect_imports(&module, &path, &source, &mut poisoned)
+        } else {
+            self.resolve_imports(&module, &path)?
+        };
+        let context = ModuleContext {
+            module_name,
+            imported_bindings,
+            module_registry: self.build_module_registry(),
+            is_entry_module,
+        };
+        let program = if let Some(reports) = &mut self.diagnostics {
+            let mut errors = Vec::new();
+            let result = sema::diagnostics::collect(
+                module,
+                context,
+                self.freestanding,
+                poisoned,
+                failed_locals,
+                &mut errors,
+                reports.limit,
+            );
+            for error in errors {
+                reports.push(error, &path, &source);
+            }
+            result
+        } else {
+            sema::check_with_profile(module, context, self.freestanding)
+        }
         .map_err(|error| error.with_render_context(display_path, source.clone()))?;
+        // A recovered module can contribute local errors. Publishing its
+        // partial namespace would turn dropped declarations into bogus
+        // missing members at each import site.
+        if let Some(error) = syntax_failure {
+            return Err(error);
+        }
         let mut program = program;
         if program.type_definitions.uses_raw_pointer.get() {
             match &self.package_graph {
@@ -902,17 +977,8 @@ impl ModuleLoader {
                 program: program.clone(),
             },
         );
-        if is_entry_module {
-            if let Some(graph) = &self.package_graph {
-                program.foreign_link = graph.foreign_link_plan();
-            }
-            program.constant_init_plan =
-                self.build_constant_init_plan(&path, &mut |import, dependency| {
-                    if import != path {
-                        inline_asm::append_module(dependency, &mut program.foreign_link);
-                    }
-                })?;
-            const_eval::evaluate(&mut program)?;
+        if is_entry_module && self.diagnostics.is_none() {
+            self.prepare_entry(&path, &mut program)?;
             self.cache.insert(
                 path.clone(),
                 LoadedModule {
@@ -922,6 +988,19 @@ impl ModuleLoader {
         }
         self.stack.pop();
         Ok(program)
+    }
+
+    fn prepare_entry(&self, path: &Path, program: &mut Program) -> Result<()> {
+        if let Some(graph) = &self.package_graph {
+            program.foreign_link = graph.foreign_link_plan();
+        }
+        program.constant_init_plan =
+            self.build_constant_init_plan(path, &mut |import, dependency| {
+                if import != path {
+                    inline_asm::append_module(dependency, &mut program.foreign_link);
+                }
+            })?;
+        const_eval::evaluate(program)
     }
 
     fn build_constant_init_plan(
@@ -1009,7 +1088,17 @@ impl ModuleLoader {
         current_path: &Path,
     ) -> Result<BTreeMap<String, ImportedBinding>> {
         let mut bindings = BTreeMap::new();
-        for import in &module.imports {
+        self.resolve_import_set(&module.imports, current_path, &mut bindings)?;
+        Ok(bindings)
+    }
+
+    fn resolve_import_set(
+        &mut self,
+        imports: &[ast::ImportDecl],
+        current_path: &Path,
+        bindings: &mut BTreeMap<String, ImportedBinding>,
+    ) -> Result<()> {
+        for import in imports {
             match &import.kind {
                 ImportKind::From { module_path, names } => {
                     if builtin_modules::builtin_module_namespace(module_path).is_some() {
@@ -1073,28 +1162,23 @@ impl ModuleLoader {
                             self.source_parts.insert(path[0].clone());
                         }
                         if let Some(alias) = alias {
-                            insert_aliased_namespace_import(
-                                &mut bindings,
-                                alias,
-                                leaf,
-                                import.span,
-                            )?;
+                            insert_aliased_namespace_import(bindings, alias, leaf, import.span)?;
                         } else {
-                            insert_namespace_import(&mut bindings, path, leaf, import.span)?;
+                            insert_namespace_import(bindings, path, leaf, import.span)?;
                         }
                         continue;
                     }
                     let imported = self.load_imported_module(current_path, path, import.span)?;
                     let leaf = exported_namespace(path, &imported);
                     if let Some(alias) = alias {
-                        insert_aliased_namespace_import(&mut bindings, alias, leaf, import.span)?;
+                        insert_aliased_namespace_import(bindings, alias, leaf, import.span)?;
                     } else {
-                        insert_namespace_import(&mut bindings, path, leaf, import.span)?;
+                        insert_namespace_import(bindings, path, leaf, import.span)?;
                     }
                 }
             }
         }
-        Ok(bindings)
+        Ok(())
     }
 
     fn build_module_registry(&self) -> BTreeMap<String, ModuleNamespace> {
@@ -2356,3 +2440,10 @@ mod inline_asm_tests;
 
 #[cfg(test)]
 mod hardware_tests;
+
+pub(crate) mod warnings;
+pub use package::deny_warnings;
+pub use warnings::source_warnings;
+
+#[cfg(test)]
+mod warning_cases;
