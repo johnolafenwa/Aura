@@ -22,6 +22,7 @@ mod hardware;
 pub(crate) mod inline_asm;
 pub mod lexer;
 pub mod limits;
+pub mod lint;
 mod machine_attributes;
 mod machine_data;
 pub mod mir;

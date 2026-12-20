@@ -132,6 +132,16 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "invalid syntax",
     },
     DiagnosticCodeInfo {
+        code: "AU1230",
+        band: "lint",
+        title: "invalid lint settings",
+    },
+    DiagnosticCodeInfo {
+        code: "AU1231",
+        band: "parse",
+        title: "invalid REPL input",
+    },
+    DiagnosticCodeInfo {
         code: "AU2001",
         band: "names/types",
         title: "name resolution",
@@ -485,6 +495,61 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU2201",
         band: "lint",
         title: "unreachable statement",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2270",
+        band: "lint",
+        title: "unused import",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2271",
+        band: "lint",
+        title: "unused private function",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2272",
+        band: "lint",
+        title: "unused parameter",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2273",
+        band: "lint",
+        title: "unreachable code",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2274",
+        band: "lint",
+        title: "comparison with a bool literal",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2275",
+        band: "lint",
+        title: "constant condition",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2276",
+        band: "lint",
+        title: "self-assignment",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2277",
+        band: "lint",
+        title: "f-string with nothing to interpolate",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2278",
+        band: "lint",
+        title: "redundant pass",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2279",
+        band: "lint",
+        title: "name breaks the naming style",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2280",
+        band: "lint",
+        title: "todo stub left in the code",
     },
     DiagnosticCodeInfo {
         code: "AU2250",
