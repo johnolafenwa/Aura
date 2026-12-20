@@ -24,11 +24,10 @@ or `None` if there isn't one:
 
 ```aura
 def find(titles: list[str], wanted: str) -> int64 | None:
-    mut index: int64 = 0
-    for title in titles:
-        if title == wanted:
+    ensures result is None or (0 <= result and result < len(titles))
+    for index in range(len(titles)):
+        if titles[index] == wanted:
             return index
-        index += 1
     return None
 
 def main():
@@ -47,7 +46,10 @@ None
 
 Both `return index` and `return None` are allowed, because each one is a
 member of the declared return type. You don't wrap the integer in anything:
-an `int64` is already an `int64 | None`.
+an `int64` is already an `int64 | None`. The `ensures` line uses the same
+union in a promise: either there is no result, or it is a real position in
+the list. We'll see what that buys the caller at the end of
+[Narrowing in proofs](#narrowing-in-proofs).
 
 If you know Python's type hints, this is the same idea as
 `Optional[int]`, which Python also lets you write as `int | None`. The
@@ -60,11 +62,10 @@ Let's try to use the result as if it were a number:
 
 ```aura check-fail:AU2003
 def find(titles: list[str], wanted: str) -> int64 | None:
-    mut index: int64 = 0
-    for title in titles:
-        if title == wanted:
+    ensures result is None or (0 <= result and result < len(titles))
+    for index in range(len(titles)):
+        if titles[index] == wanted:
             return index
-        index += 1
     return None
 
 def main():
@@ -76,9 +77,9 @@ def main():
 ```console
 $ aura check src/main.au
 error[AU2003]: operator `+` is not supported for union `int64 | None`: unions have no ordering or arithmetic
- --> src/main.au:12:11
+ --> src/main.au:11:11
    |
-12 |     print(position + 1)
+11 |     print(position + 1)
    |           ^
   = help: select one member with a type pattern before comparing or computing
 ```
@@ -124,11 +125,10 @@ compiler knows which member it has:
 
 ```aura
 def find(titles: list[str], wanted: str) -> int64 | None:
-    mut index: int64 = 0
-    for title in titles:
-        if title == wanted:
+    ensures result is None or (0 <= result and result < len(titles))
+    for index in range(len(titles)):
+        if titles[index] == wanted:
             return index
-        index += 1
     return None
 
 def report(titles: list[str], wanted: str):
@@ -249,10 +249,12 @@ whether a value is there. A contract says which values the function has to
 be right for. A `match` with `case int64 as page:` and `case None:` arms is
 proved the same way.
 
-A clause that talks about an optional value, such as
-`ensures result is None or result < len(titles)` on `find`, also reaches the
-caller. Once the caller has tested `index is not None`, the verifier knows
-`index < len(titles)`, and `titles[index]` is proved in range.
+A clause that talks about an optional value, such as the
+`ensures result is None or (0 <= result and result < len(titles))` on
+`find`, also reaches the caller. Once the caller has tested
+`index is not None`, the verifier knows the index is inside the list, so
+`titles[index]` is proved in range, and so is the `position + 1` in
+`report`, since a position below `len(titles)` can't overflow.
 
 ## No `Option`, no `T?`
 
@@ -315,11 +317,10 @@ enum Command:
     Quit
 
 def find(titles: list[str], wanted: str) -> int64 | None:
-    mut index: int64 = 0
-    for title in titles:
-        if title == wanted:
+    ensures result is None or (0 <= result and result < len(titles))
+    for index in range(len(titles)):
+        if titles[index] == wanted:
             return index
-        index += 1
     return None
 
 def parse_command(line: str) -> Command | None:

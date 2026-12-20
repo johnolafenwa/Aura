@@ -82,7 +82,7 @@ every integer operation.
 Aura checks instead. Here two values that each fit comfortably in an `int32`
 add up to one that doesn't:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     a: int32 = 2_000_000_000
     b: int32 = 2_000_000_000
@@ -152,7 +152,7 @@ converts seconds to milliseconds:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 def to_millis(seconds: int32) -> int32:
     return seconds * 1000
 
@@ -636,7 +636,7 @@ are three, and each is for a different job.
 
 `value as Type` converts a number to another numeric type:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     small: int32 = 7
     wide = small as int64
@@ -673,7 +673,7 @@ when it runs.
 The same goes for integers that are too precise for a `float64`, which has
 only 53 bits for the digits of a number:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     n: int64 = 9_007_199_254_740_993
     print(n.to_float())
@@ -733,12 +733,12 @@ def main():
     print(count.to_string())
     match parse_int64("123"):
         case Result.Ok(value):
-            print(value + 1)
+            print(value.saturating_add(1))
         case Result.Err(message):
             print(message)
     match parse_int64("12x"):
         case Result.Ok(value):
-            print(value + 1)
+            print(value.saturating_add(1))
         case Result.Err(message):
             print(message)
 ```
@@ -751,6 +751,10 @@ count: 42
 124
 invalid digit found in string
 ```
+
+We add one with `saturating_add`, from earlier in this chapter, because the
+parsed number could be the largest `int64` there is, and then a plain `+ 1`
+would trap; `aura verify` points that out if you write `value + 1`.
 
 Notice that `"count: " + count` without the `str(...)` would be an error, for
 the same reason as `price * quantity`: `+` needs two values of the same type.

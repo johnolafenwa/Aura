@@ -701,6 +701,18 @@ how far the counter can go: `attempts` never passes `limit`, which
 `allowed_restarts` now promises is at most ten, and `failed` never passes
 `finished`, which never passes `total`.
 
+`aura verify --strict` asks for one thing more. A `Duration` counts
+nanoseconds in an `int64`, so building one can overflow too. Two places in
+the runner build durations from numbers that nothing limits:
+`Duration.seconds(job.timeout_s)` takes whatever the job file said, and
+`backoff * 2` doubles a `Duration`, which the verifier does not model yet.
+The timeout gets the same clamp as the deadline, to at most a day. The
+backoff moves into a plain `backoff_ms` counter that becomes a `Duration`
+only when we sleep, and doubling it stops at a minute. With at most ten
+restarts the longest wait is 51.2 seconds, so the cap never changes what the
+runner does, but it gives the loop a third `invariant`:
+`backoff_ms` stays between 0 and 60,000.
+
 ## The complete runner
 
 Here is the whole program, with every change from this section in place:
@@ -778,7 +790,7 @@ def parse_jobs(text: str) -> Result[list[Job], str]:
 
 def run_once(job: Job) -> Result[str, str]:
     command = ["/bin/sh", "-c", job.command.clone()]
-    timeout = Duration.seconds(job.timeout_s)
+    timeout = Duration.seconds(min(max(job.timeout_s, 0), 86_400))
     match process.run(command, timeout=timeout, group=true):
         case Result.Ok(completed):
             if completed.success():
@@ -824,10 +836,11 @@ def run_job(job: Job) -> Report:
     started = sys.monotonic_time_ms()
     limit = allowed_restarts(job.restart)
     mut attempts: int32 = 0
-    mut backoff = 100ms
+    mut backoff_ms: int64 = 100
     mut last_error = ""
     while true:
         invariant 0 <= attempts and attempts <= limit
+        invariant 0 <= backoff_ms and backoff_ms <= 60_000
         attempts += 1
         match own run_once(job):
             case Result.Ok(output):
@@ -843,11 +856,12 @@ def run_job(job: Job) -> Report:
                 last_error = message
         if attempts > limit or cancelled():
             break
+        backoff = Duration.ms(backoff_ms)
         print(
             f"  {job.name}: attempt {attempts} failed ({last_error}), retrying in {backoff}"
         )
         sleep(backoff)
-        backoff = backoff * 2
+        backoff_ms = min(backoff_ms * 2, 60_000)
     elapsed = elapsed_ms(started, sys.monotonic_time_ms())
     return Report(
         name=job.name.clone(),
@@ -965,11 +979,11 @@ Every check in it is now proved:
 
 ```console
 $ aura verify src/main.au
-verified src/main.au: 28 of 28 checks proved in 14 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 34 of 34 checks proved in 14 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-It is worth being exact about what those 28 checks are. They are the
-arithmetic, the list indexes, the contracts on our four helpers, and the two
+It is worth being exact about what those 34 checks are. They are the
+arithmetic, the list indexes, the contracts on our four helpers, and the three
 loop invariants: the parts of the runner that are plain computation. The
 proof says that none of them can trap, whatever the job file, the command
 line, and the clock hand us. It does not say that the runner is correct.
@@ -986,7 +1000,7 @@ With every check proved, we can ask the build to leave the proved ones out:
 
 ```console
 $ aura build --remove-proved-checks -o target/jobrunner src/main.au
-aura: 25 checks proved and removed (2 bounds, 17 arithmetic, 6 assertion)
+aura: 27 checks proved and removed (2 bounds, 18 arithmetic, 7 assertion)
 aura: built `target/jobrunner` with direct backend
 $ rm -f .flaky-count
 $ ./target/jobrunner --workers 2
@@ -1024,7 +1038,15 @@ import process
 import sys
 
 
+def elapsed_ms(started: int64, now: int64) -> int64:
+    ensures result >= 0
+    if started < 0 or now < started:
+        return 0
+    return now - started
+
+
 def supervise(seconds: int64) -> Result[None, process.Error]:
+    requires 0 <= seconds and seconds <= 86_400
     with supervisor = process.supervisor():
         try supervisor.start(
             name="ticker",
@@ -1037,13 +1059,12 @@ def supervise(seconds: int64) -> Result[None, process.Error]:
             backoff=200ms,
             max_restarts=3,
         )
-        deadline = sys.monotonic_time_ms() + seconds * 1000
-        while sys.monotonic_time_ms() < deadline:
+        started = sys.monotonic_time_ms()
+        while elapsed_ms(started, sys.monotonic_time_ms()) < seconds * 1000:
             match own supervisor.wait_or_none(timeout=500ms):
-                case Result.Ok(process.SupervisorEvent as event):
-                    print(event)
-                case Result.Ok(None):
-                    pass
+                case Result.Ok(event):
+                    if event is not None:
+                        print(event)
                 case Result.Err(error):
                     return Result.Err(error)
         print("time is up, stopping services")
@@ -1102,9 +1123,11 @@ only turns one clear failure into an endless stream of them.
 
 We used `wait_or_none` here, which returns `Result.Ok(None)` when the timeout
 passes with no event, so that "nothing happened" and "something happened"
-share one `match`. `match own` consumes the returned `Result`, and the nested
-type pattern `process.SupervisorEvent as event` binds the event when there is
-one. The [process manual page](/manual/process) has the full supervisor API,
+share one `match`. `match own` consumes the returned `Result`, and the
+`Result.Ok` case holds a `process.SupervisorEvent | None` that we print when
+there is an event. The clock is measured the way the runner measures it,
+with the same `elapsed_ms` helper and a `requires` that keeps `seconds * 1000`
+small, so `aura verify --strict` proves this program as well. The [process manual page](/manual/process) has the full supervisor API,
 including `stop()`, `is_empty()`, and the `wait` variant that returns a
 `process.SupervisorWait` enum.
 

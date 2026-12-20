@@ -5,6 +5,7 @@ def print_bool(value: bool):
         case false:
             print("false")
 
+@trusted("the verifier does not model the length after `insert` and `extend`, which the indexes below rely on")
 def main() -> int32:
     mut names: list[str] = ["Ada", "Grace"]
     match names.get(-2):

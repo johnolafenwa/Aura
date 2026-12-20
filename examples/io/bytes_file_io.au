@@ -1,6 +1,7 @@
 import fs
 import io
 
+@trusted("indexes bytes read back from a file it just wrote; the verifier does not model file contents")
 def run() -> Result[None, io.Error]:
     path = "/tmp/aura-bytes-file-io-example.bin"
     seed: list[uint8] = [65 as uint8, 66 as uint8]

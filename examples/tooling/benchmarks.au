@@ -1,5 +1,8 @@
 def bench_checksum(seed: int64) -> int64:
+    requires 0 <= seed and seed < 1000003
+    ensures 0 <= result and result < 1000003
     mut state = seed
     for step in range(64):
+        invariant 0 <= state and state < 1000003
         state = ((state * 31) + step) % 1000003
     return state

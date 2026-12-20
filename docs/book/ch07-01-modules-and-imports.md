@@ -35,12 +35,16 @@ class Book:
     author: str
     pages: int64
     read: bool
+    invariant 0 < self.pages and self.pages <= 100_000
 
 def pages_left(books: list[Book]) -> int64:
+    requires len(books) <= 10_000
+    ensures 0 <= result and result <= len(books) * 100_000
     mut total: int64 = 0
-    for book in books:
-        if not book.read:
-            total += book.pages
+    for i in range(len(books)):
+        invariant 0 <= total and total <= i * 100_000
+        if not books[i].read:
+            total += books[i].pages
     return total
 
 def main() -> int32:
@@ -62,7 +66,13 @@ $ aura run src/main.au
 ```
 
 Nothing here is new. A `Book` class, a function that adds up the pages we
-haven't read yet, and a `main` that builds a list and prints a line. But you
+haven't read yet, and a `main` that builds a list and prints a line. The
+contract lines come from earlier chapters too. The class `invariant` says a
+book has between one and 100,000 pages, and `pages_left` loops over
+positions with an `invariant` of its own, like `total` in
+[Chapter 4](/book/ch04-02-shared-and-mutable-access). Together they let
+`aura verify` prove that the sum can't overflow, and the `ensures` line
+tells callers how large the answer can be. But you
 can already see where this is heading. The class and its helpers are the part
 of the program that knows what a book *is*, and `main` is the part that
 decides what to *do* with books today. As the program grows, those two parts
@@ -81,12 +91,16 @@ class Book:
     author: str
     pages: int64
     read: bool
+    invariant 0 < self.pages and self.pages <= 100_000
 
 def pages_left(books: list[Book]) -> int64:
+    requires len(books) <= 10_000
+    ensures 0 <= result and result <= len(books) * 100_000
     mut total: int64 = 0
-    for book in books:
-        if not book.read:
-            total += book.pages
+    for i in range(len(books)):
+        invariant 0 <= total and total <= i * 100_000
+        if not books[i].read:
+            total += books[i].pages
     return total
 ```
 
@@ -179,12 +193,16 @@ public class Book:
     public author: str
     public pages: int64
     public read: bool
+    invariant 0 < self.pages and self.pages <= 100_000
 
 public def pages_left(books: list[Book]) -> int64:
+    requires len(books) <= 10_000
+    ensures 0 <= result and result <= len(books) * 100_000
     mut total: int64 = 0
-    for book in books:
-        if not book.read:
-            total += book.pages
+    for i in range(len(books)):
+        invariant 0 <= total and total <= i * 100_000
+        if not books[i].read:
+            total += books[i].pages
     return total
 ```
 
@@ -256,12 +274,18 @@ code to join it later:
 
 ```aura
 public def progress_bar(done: int64, total: int64) -> str:
+    requires 0 < total and total <= 1_000_000_000
     width: int64 = 20
-    filled = done * width // total
+    filled = min(max(done, 0), total) * width // total
     return "[" + "#".repeat(filled) + "-".repeat(width - filled) + "]"
 ```
 
 <span class="caption">Listing 7-6: A progress bar module in a subdirectory</span>
+
+The `requires` line asks for a total the bar can divide by, with room to
+spare for the multiplication. Rather than ask callers to keep `done` inside
+`0` to `total` as well, the bar clamps it with `min` and `max`, so a count
+that runs past the end draws a full bar instead of failing.
 
 We'll also add a `total_pages` function to `src/books.au`, so `main` can work
 out how much we've read:
@@ -270,11 +294,18 @@ out how much we've read:
 
 ```aura fragment
 public def total_pages(books: list[Book]) -> int64:
+    requires len(books) <= 10_000
+    ensures len(books) <= result and result <= len(books) * 100_000
     mut total: int64 = 0
-    for book in books:
-        total += book.pages
+    for i in range(len(books)):
+        invariant i <= total and total <= i * 100_000
+        total += books[i].pages
     return total
 ```
+
+Its `ensures` line gives a lower bound as well as an upper one. Every book
+has at least one page, so the total of a list that isn't empty is above
+zero, which is exactly what `progress_bar` asks of its `total`.
 
 The project now looks like this:
 
@@ -512,8 +543,9 @@ bottom of `src/report/progress.au`:
 
 ```aura
 public def progress_bar(done: int64, total: int64) -> str:
+    requires 0 < total and total <= 1_000_000_000
     width: int64 = 20
-    filled = done * width // total
+    filled = min(max(done, 0), total) * width // total
     return "[" + "#".repeat(filled) + "-".repeat(width - filled) + "]"
 
 print("loading report.progress")

@@ -29,7 +29,11 @@ def run() -> Result[None, image.Error]:
     gif_frames = try image.decode_gif_frames(gif_bytes)
     print(f"gif {gif_info.format == image.Format.Gif} {gif_first.width}x{gif_first.height}x{gif_first.channels} frames={gif_frames.len()}")
     for frame in gif_frames:
-        print(f"frame delay={frame.delay_ms} rgb={frame.image.get(0, 0, 0)},{frame.image.get(0, 0, 1)},{frame.image.get(0, 0, 2)}")
+        # A decoded frame is never empty and has three or four channels,
+        # but the list of frames does not say so; the check lets the
+        # verifier prove the reads.
+        if frame.image.width >= 1 and frame.image.height >= 1 and frame.image.channels >= 3:
+            print(f"frame delay={frame.delay_ms} rgb={frame.image.get(0, 0, 0)},{frame.image.get(0, 0, 1)},{frame.image.get(0, 0, 2)}")
 
     # 3. Decode a 2x2 lossless VP8L WebP and a 4x4 lossy VP8 WebP.
     webp_lossless: list[uint8] = [

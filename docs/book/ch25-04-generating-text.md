@@ -26,6 +26,7 @@ from tensor import Device, Embedding, LayerNorm, Linear, Module, Tensor
 Then add a function to choose the next token, and a new `main`:
 
 ```aura fragment
+@trusted("top_indices, index_select, and the Arrays that to_array returns are not in the verifier's shape model yet; these checks run with the program")
 def pick(scores: Tensor[float32], top: int64, temperature: float64, rng: mut random.Rng) -> int64:
     # Draws among the `top` best-scoring tokens only.
     best = tensor.top_indices(scores, top)
@@ -42,6 +43,7 @@ def pick(scores: Tensor[float32], top: int64, temperature: float64, rng: mut ran
 <span class="caption">Listing 25-4: Choosing the next token from the 40 best</span>
 
 ```aura fragment
+@trusted("the tokens come from the command line and from files, and the model's scores are not in the verifier's shape model yet; these checks run with the program")
 def main() -> int32:
     device = Device.cpu()
     args = sys.args()

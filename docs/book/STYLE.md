@@ -133,7 +133,14 @@ suggests, and why that rule exists. Never invent output.
 Code blocks fenced as `aura` are compiled in CI by
 `scripts/check_doc_examples.py`:
 
-- ```` ```aura ```` must pass `aura check`.
+- ```` ```aura ```` must pass `aura check`, and in the book also
+  `aura verify --strict`: every check proved, or trusted with a reason, and
+  no spec lint. The book is written proof first: give a function the
+  `requires`, `ensures` and loop `invariant`s it needs, and explain a
+  contract the first time a chapter shows one.
+- ```` ```aura verify-fail:AU5101 ```` compiles, and `aura verify --strict`
+  must report exactly that code. Use it only for a listing that shows a
+  proof failing or a program trapping on purpose.
 - ```` ```aura check-fail:AU3004 ```` must fail with exactly that code. Use
   it for every "this won't compile" listing.
 - ```` ```aura fragment ```` is a partial snippet that must not compile alone.
@@ -143,8 +150,10 @@ Code blocks fenced as `aura` are compiled in CI by
 Run the checker on your files before you finish:
 
 ```console
-$ python3 scripts/check_doc_examples.py docs/book/ch04-*.md
+$ python3 scripts/check_doc_examples.py --verify docs/book/ch04-*.md
 ```
+
+`--verify` needs Z3 on `PATH` (`bash scripts/install-z3.sh`).
 
 ### Endings
 

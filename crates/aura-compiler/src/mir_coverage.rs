@@ -585,14 +585,15 @@ mod tests {
             .iter()
             .find(|file| file.path.ends_with("subject.au"))
             .unwrap();
-        assert_eq!(subject.lines, BTreeMap::from([(2, 3), (3, 2), (4, 1)]));
+        assert_eq!(subject.lines, BTreeMap::from([(3, 3), (4, 2), (5, 1)]));
         assert_eq!(
             subject
                 .branches
                 .iter()
                 .map(|edge| edge.hits)
                 .collect::<Vec<_>>(),
-            [2, 1]
+            // The `if`, then the `ensures` check, which always holds.
+            [2, 1, 3, 0]
         );
     }
 

@@ -44,12 +44,14 @@ class Vocabulary:
     letters: list[str]
     numbers: dict[str, int64]
 
+    @trusted("the verifier cannot know that every letter of the text is in the vocabulary; the lookup is checked when the program runs")
     def encode(self, text: str) -> list[int64]:
         mut ids: list[int64] = []
         for letter in text.chars():
             ids.append(self.numbers[letter])
         return ids
 
+    @trusted("the verifier cannot know that every id names a letter of the vocabulary; the index is checked when the program runs")
     def decode(self, ids: list[int64]) -> str:
         mut text = ""
         for id in ids:
@@ -66,6 +68,7 @@ def build_vocabulary(text: str) -> Vocabulary:
         numbers[letters[at].clone()] = at
     return Vocabulary(letters=letters, numbers=numbers)
 
+@trusted("the size of the vocabulary depends on the file the program reads; the slice is checked when the program runs")
 def main() -> int32:
     match own fs.read_to_string("input.txt"):
         case Err(error):
@@ -98,6 +101,15 @@ into a list of their numbers, and `decode` turns a list of numbers back
 into a string. `F` is 18, `i` is 47, and both of the `i`s in `Citizen` are
 47 again. The numbers mean nothing in themselves. They are positions in a
 sorted list.
+
+Three functions in the listing carry `@trusted`, and each reason says what
+the verifier cannot see. `encode` looks every letter up in `numbers`, and
+nothing in the types says that the letters of an arbitrary string are all
+in the vocabulary: `encode("Ω")` would stop the program. `decode` indexes
+`letters` with numbers that the types do not tie to the vocabulary either.
+And `main` slices `letters[13:23]`, which is fine for this file and would
+not be for a file with fewer than 23 different characters. The checks stay
+in the program, where they stop it if a run ever breaks one.
 
 Notice how we ran the program. The loops in this chapter go over a million
 characters, and the default way `aura run` executes a program is built for
@@ -134,7 +146,11 @@ row, and a second table of the same shape for the targets. We'll pick the
 windows at random places in the text:
 
 ```aura fragment
+@trusted("the shape checks of index_select are not modeled yet; they are checked when the program runs")
 def batch(data: Tensor[int64], rows: int64, context: int64, rng: mut random.Rng) -> (Tensor[int64], Tensor[int64]):
+    requires 1 <= rows and rows <= 4096
+    requires 1 <= context and context <= 4096
+    requires data.len() >= context + 2
     # `rows` windows of `context` characters, and the same windows one step later.
     mut starts: list[int64] = []
     for row in range(rows):
@@ -153,6 +169,12 @@ from its start. `index_select` with a table of places returns a table of
 the values at those places, so the first call reads the windows and the
 second, with every place moved up by one, reads the targets. No loop
 touches the characters one at a time.
+
+The `requires` lines say what `batch` needs: a sensible number of rows and
+a sensible context, and a text at least two characters longer than the
+context, so that `rng.next_int` has somewhere to choose a start from. The
+function is `@trusted` because the verifier does not model the shape rules
+of `index_select` yet.
 
 ## The simplest model: a table of what follows what
 
@@ -179,12 +201,14 @@ class Vocabulary:
     letters: list[str]
     numbers: dict[str, int64]
 
+    @trusted("the verifier cannot know that every letter of the text is in the vocabulary; the lookup is checked when the program runs")
     def encode(self, text: str) -> list[int64]:
         mut ids: list[int64] = []
         for letter in text.chars():
             ids.append(self.numbers[letter])
         return ids
 
+    @trusted("the verifier cannot know that every id names a letter of the vocabulary; the index is checked when the program runs")
     def decode(self, ids: list[int64]) -> str:
         mut text = ""
         for id in ids:
@@ -204,7 +228,11 @@ def build_vocabulary(text: str) -> Vocabulary:
 def as_tensor(ids: list[int64], device: Device) -> Tensor[int64]:
     return Tensor[int64].from_array(Array[int64].from_list(ids, [ids.len()]), device)
 
+@trusted("the shape checks of index_select are not modeled yet; they are checked when the program runs")
 def batch(data: Tensor[int64], rows: int64, context: int64, rng: mut random.Rng) -> (Tensor[int64], Tensor[int64]):
+    requires 1 <= rows and rows <= 4096
+    requires 1 <= context and context <= 4096
+    requires data.len() >= context + 2
     # `rows` windows of `context` characters, and the same windows one step later.
     mut starts: list[int64] = []
     for row in range(rows):
@@ -214,10 +242,11 @@ def batch(data: Tensor[int64], rows: int64, context: int64, rng: mut random.Rng)
     places = first + tensor.arange(context, device).reshape([1, context])
     return (data.index_select(0, places), data.index_select(0, places + 1))
 
-def loss_of(scores: Tensor[float32], targets: Tensor[int64]) -> Tensor[float32]:
+def loss_of(scores: Tensor[float32, (B, T, C)], targets: Tensor[int64, (B, T)]) -> Tensor[float32]:
     shape = scores.shape()
     return tensor.cross_entropy(scores.reshape([shape[0] * shape[1], shape[2]]), targets.reshape([shape[0] * shape[1]]))
 
+@trusted("the shape of the Array that to_array returns is not modeled yet; the index is checked when the program runs")
 def pick(scores: Tensor[float32], rng: mut random.Rng) -> int64:
     # Draws one character number, each with the chance the scores give it.
     chances = scores.softmax().to_array()
@@ -228,6 +257,7 @@ def pick(scores: Tensor[float32], rng: mut random.Rng) -> int64:
             return at
     return chances.len() - 1
 
+@trusted("the shapes an Embedding layer returns are not modeled yet, and the text comes from a file; these checks run with the program")
 def main() -> int32:
     device = Device.cpu()
     match own fs.read_to_string("input.txt"):
@@ -291,7 +321,12 @@ held out, as in Chapter 22.
 every window, so its shape is `[32, 64, 65]`. `cross_entropy` wants a table
 of scores with one row per example and a list of targets, so `loss_of`
 flattens the batch and the positions together: 2,048 rows of 65 scores, and
-2,048 targets. Every position of every window is one example.
+2,048 targets. Every position of every window is one example. The shape
+types on `loss_of` name the three axes of the scores, `B`, `T`, and `C`, and
+say that the targets are `B` by `T`, so the verifier proves both `reshape`
+calls keep their element counts. `main` is `@trusted`, because it works
+with the output of an `Embedding` and with a text read from a file, and
+`pick` is too, because it indexes the `Array` that `to_array()` returns.
 
 Look at the first loss. Before any training the scores are small random
 numbers, the model gives every character about the same chance, and

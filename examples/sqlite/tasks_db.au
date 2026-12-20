@@ -125,8 +125,8 @@ def run_tasks() -> Result[None, sqlite.Error]:
             [sqlite.Value.Int(1)],
         )
         for record in records:
-            match record["title"]:
-                case sqlite.Value.Text(title):
+            match record.get("title"):
+                case Lookup.Found(sqlite.Value.Text(title)):
                     print(f"done dict: {title}")
                 case _:
                     pass

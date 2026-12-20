@@ -185,6 +185,7 @@ Lists are not the only things with places. A view can name a field, a
 dictionary entry, or another view:
 
 ```aura
+@trusted("the verifier does not follow a view into a dictionary entry yet")
 def main():
     mut absences = {"Ada": 1, "Grace": 0}
     view mut count = absences["Ada"]
@@ -198,7 +199,9 @@ $ aura run src/main.au
 ```
 
 A key that is not in the dictionary traps when the view is created, as
-indexing with it would.
+indexing with it would. The `@trusted` line is for `aura verify`, which
+doesn't yet follow a view into a dictionary entry, so it can't prove that
+`count += 2` stays in range; the overflow check still runs.
 
 ## Returning a view
 
@@ -248,19 +251,24 @@ class Student:
     points: int64
 
 def leader(students: list[Student]) -> view Student from students:
+    requires len(students) > 0
     mut best = 0
     for i in range(students.len()):
+        invariant 0 <= best and best < len(students)
         if students[i].points > students[best].points:
             best = i
     return view students[best]
 
 def leader_mut(students: mut list[Student]) -> view mut Student from students:
+    requires len(students) > 0
     mut best = 0
     for i in range(students.len()):
+        invariant 0 <= best and best < len(students)
         if students[i].points > students[best].points:
             best = i
     return view mut students[best]
 
+@trusted("the verifier does not follow the fields of a view a function returns yet")
 def main():
     mut students = [Student(name="Ada", points=70), Student(name="Grace", points=85)]
     view top = leader(students)
@@ -286,6 +294,14 @@ the caller's checker can apply the rules from the last section without
 looking inside `leader`. While `top` is live, `students` is on loan, and
 appending to it is refused exactly as before. A `view mut` result needs a
 `mut` parameter to come from, so `leader_mut` takes `mut list[Student]`.
+
+The contracts are the ones from [section 8.1](/book/ch08-01-lists#proving-list-code).
+There's no leader of an empty class, so both functions require at least one
+student, and the invariant says `best` is always a valid position, which
+lets `aura verify` prove every index in range. `main` is marked `@trusted`
+because the verifier doesn't yet follow the fields of a returned view, so it
+can't prove `winner.points += 5` stays in range. That addition is still
+checked when it runs.
 
 The compiler checks the body against the promise. Every `return view` must
 name the declared origin or something inside it. A view of a local would
@@ -330,6 +346,7 @@ class Course:
     students: list[str]
 
     def representative(self) -> view str from self:
+        requires len(self.students) > 0
         return view self.students[0]
 
 def main():
@@ -342,6 +359,9 @@ def main():
 $ aura run src/main.au
 Grace
 ```
+
+A course with nobody enrolled has no representative, so the method requires
+at least one student, and the verifier checks that `main`'s course has one.
 
 ## Spans: a view of a range
 
@@ -359,6 +379,7 @@ of a contiguous range of a list.
 
 ```aura
 def average(values: Span[float64]) -> float64:
+    requires 0 < values.len() and values.len() <= 1_000_000
     return sum(values) / (values.len() as float64)
 
 def main():
@@ -387,7 +408,9 @@ $ aura run src/main.au
 
 `average` takes a `Span[float64]`. A span parameter accepts a slice, a whole
 list, or another span, so `average(temps[1:4])` and `average(temps)` both
-work and neither copies a float. Inside the function a span reads like a
+work and neither copies a float. Its `requires` rules out an empty span,
+which has no average, and a span so long that its length wouldn't convert
+to a `float64` exactly. Inside the function a span reads like a
 list: it has `len()`, indexing, `for` loops, `in`, and the builtins `sum`,
 `min`, `max`, and `sorted`.
 
@@ -419,10 +442,13 @@ lists. With spans, the whole sort happens inside the caller's list:
 
 ```aura
 def partition(values: mut Span[int64]) -> int64:
+    requires values.len() > 0
+    ensures 0 <= result and result < values.len()
     last = values.len() - 1
     pivot = values[last]
     mut boundary = 0
     for i in range(last):
+        invariant 0 <= boundary and boundary <= i
         if values[i] < pivot:
             values.swap(i, boundary)
             boundary += 1
@@ -460,7 +486,15 @@ the pivot and the part after it. Slicing a span gives a narrower span of the
 same list, with positions counted from the start of the span being sliced,
 so each recursive call sees a small list that starts at index 0 and has no
 idea where it sits in `readings`. The second call in `main` sorts only the
-back half of `partly`. You would not write a sort yourself in a real
+back half of `partly`.
+
+The contract on `partition` is what lets `aura verify` prove the whole sort.
+It needs a span with at least one element, because it reads the last one,
+and it promises a position inside the span. The invariant says `boundary`
+never passes `i`, so every `swap` is in range. `quicksort` calls `partition`
+only after checking for at least two elements, and the promise is what
+proves both slices `values[:middle]` and `values[middle + 1:]` stay inside
+the span. You would not write a sort yourself in a real
 program, since `list.sort` and `Span.sort` exist, but the same shape serves
 binary search, merging, and any other divide-and-conquer work.
 
@@ -479,8 +513,10 @@ of a list parameter, declared like any other returned view:
 
 ```aura
 def without_ends(values: list[int64]) -> view Span[int64] from values:
+    requires len(values) >= 2
     return view values[1:-1]
 
+@trusted("the verifier does not model the range of a span a function returns yet")
 def main():
     scores = [4, 9, 2, 7]
     view inner = without_ends(scores)
@@ -491,6 +527,11 @@ def main():
 $ aura run src/main.au
 [9, 2]
 ```
+
+`without_ends` requires at least two elements, so that there are ends to
+drop. `main` is trusted for the same reason as `main` in Listing 8-31: the
+verifier doesn't yet follow what a returned span covers, so it can't prove
+the copy that `to_list()` makes.
 
 Spans cover `list[T]` only. There is no span of a `str` or of an `Array` in
 Aura 0.18 (an `Array` slice already shares memory with its array, as the

@@ -9,6 +9,8 @@ trait Job: Transfer:
 
 class Sum:
     values: list[int64]
+    invariant len(self.values) <= 1_000
+    invariant forall(value in self.values, 0 <= value and value <= 1_000_000)
 
 
 class Count:

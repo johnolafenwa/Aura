@@ -171,7 +171,7 @@ Sooner or later a computation ends in a single number we care about, such as
 the average error of a model. `item()` reads the one element of a
 one-element tensor as an ordinary Aura value:
 
-```aura
+```aura verify-fail:AU5101
 from tensor import Device, Tensor
 
 def main():
@@ -207,11 +207,30 @@ innermost first; the first entry is inside the `tensor` module's own source,
 and the last is our `main`.
 
 Earlier chapters would reach for `aura verify` at this point, to prove that
-the mistake cannot happen. It cannot help us here yet: the verifier does not
-model tensors, so it checks no shapes, and a shape mistake is found by
-running the program. The plain integer code around a model, such as the
-arithmetic that sizes a batch or indexes a vocabulary list, is proved as it
-is anywhere else.
+the mistake cannot happen, and it does help here. The verifier knows the
+shapes of tensors, though not the numbers in them: it knows `from_array`
+made a tensor of shape `[6]` and that `max()` gives shape `[1]`, so it
+proves the first `item()` and reports the second one without running the
+program:
+
+```console
+$ aura verify --strict src/main.au
+error[AU5101]: cannot prove `item` of a tensor of one element
+ --> src/main.au:12:5
+```
+
+The model covers the common operations: `matmul`, elementwise arithmetic
+and comparisons with broadcasting, `reshape` to a written shape, reductions,
+and `item()`. It does not cover every member of `Tensor` yet, and it cannot
+know the shape of a tensor whose size comes from data the program reads or
+computes. A function whose shape checks depend on those carries
+`@trusted("...")` with the reason, the marker from
+[Chapter 11](/book/ch11-04-contracts-and-proofs), and its shape checks run
+when the program does, as `item()` did above. You will see that marker on
+many functions in the next chapters. The plain integer code around a model,
+such as the arithmetic that sizes a batch or indexes a vocabulary list, is
+proved as it is anywhere else, with `requires` lines where a function needs
+its inputs in range.
 
 ## Devices
 

@@ -33,6 +33,7 @@ Before writing any model code, let's ask the file what it contains.
 import tensor
 from tensor import Device
 
+@trusted("the tensors come from a file the program reads; the running total is checked when the program runs")
 def main() -> int32:
     device = Device.cpu()
     path = "model.safetensors"
@@ -84,7 +85,8 @@ wte.weight [50257, 768]
 
 The file has 160 tensors. We print the ones whose names don't start with
 `h.`, and of those that do, only the ones for `h.0`, because `h.1` to
-`h.11` repeat the same names.
+`h.11` repeat the same names. `main` is `@trusted` because its running
+total adds up sizes read from a file, which the verifier cannot bound.
 
 If you have read Chapter 24, you can read this list. It is a description
 of a model, and we have built every part of it:
