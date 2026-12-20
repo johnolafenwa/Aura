@@ -272,10 +272,7 @@ def g(a: own list[int64]) -> int64:
         assert false
     return 0
 "#,
-        &[
-            "6 index in range unsupported",
-            "12 assert failed",
-        ],
+        &["6 index in range unsupported", "12 assert failed"],
     );
     assert_proved(
         r#"
