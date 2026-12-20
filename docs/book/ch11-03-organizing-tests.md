@@ -244,6 +244,8 @@ whole-dollar part becomes `{cents // 100:,d}`:
 
 ```aura
 public def format_cents(cents: int64) -> str:
+    requires -1_000_000_000_000 <= cents and cents <= 1_000_000_000_000
+    ensures result.contains(".")
     if cents < 0:
         return "-" + format_cents(-cents)
     return f"${cents // 100:,d}.{cents % 100:02}"
@@ -267,34 +269,55 @@ and hands its text to `parse_prices`. Here is the finished `cart` module, with
 import fs
 
 public def subtotal(prices: list[int64]) -> int64:
+    requires len(prices) <= 10_000
+    requires forall(price in prices, 0 <= price and price <= 1_000_000)
+    ensures result >= 0
     mut total = 0
     for price in prices:
         total += price
     return total
 
 public def apply_discount(total: int64, percent: int64) -> Result[int64, str]:
+    requires 0 <= total and total <= 10_000_000_000
     if percent < 0 or percent > 100:
         return Result.Err(f"discount must be between 0 and 100, got {percent}")
     return Result.Ok(total - total * percent // 100)
 
 public def format_cents(cents: int64) -> str:
+    requires -1_000_000_000_000 <= cents and cents <= 1_000_000_000_000
+    ensures result.contains(".")
     if cents < 0:
         return "-" + format_cents(-cents)
     return f"${cents // 100:,d}.{cents % 100:02}"
 
 public def average_cents(prices: list[int64]) -> int64 | None:
+    requires len(prices) <= 10_000
+    requires forall(price in prices, 0 <= price and price <= 1_000_000)
     if prices.len() == 0:
         return None
     return subtotal(prices) // prices.len()
 
 public def parse_prices(text: str) -> Result[list[int64], str]:
+    ensures match result:
+        case Result.Ok(prices): len(prices) <= 10_000 and forall(p in prices, 0 <= p and p <= 1_000_000)
+        case Result.Err(_): true
     mut prices: list[int64] = []
     for line in text.split("\n"):
+        invariant len(prices) <= 10_000
+        invariant forall(p in prices, 0 <= p and p <= 1_000_000)
         if line.len() > 0:
-            prices.append(try parse_int64(line))
+            price = try parse_int64(line)
+            if price < 0 or price > 1_000_000:
+                return Result.Err(f"price out of range: {price}")
+            if prices.len() == 10_000:
+                return Result.Err("more than 10000 prices")
+            prices.append(price)
     return Result.Ok(prices)
 
 public def load_prices(path: str) -> Result[list[int64], str]:
+    ensures match result:
+        case Result.Ok(prices): len(prices) <= 10_000 and forall(p in prices, 0 <= p and p <= 1_000_000)
+        case Result.Err(_): true
     match own fs.read_to_string(path):
         case Result.Ok(text):
             return parse_prices(text)
@@ -303,6 +326,18 @@ public def load_prices(path: str) -> Result[list[int64], str]:
 ```
 
 <span class="caption">Listing 11-6: The finished `cart` module</span>
+
+`average_cents` passes its list to `subtotal`, so it repeats `subtotal`'s
+`requires`. The parser is where prices come in from outside, so it is also
+where they're checked: `parse_prices` returns an error for a price outside
+`subtotal`'s range or for more than ten thousand prices. Its `ensures`
+promises exactly that, with a `match` on the result. When the result is `Ok`,
+every price meets `subtotal`'s contract, and when it's `Err` there's nothing
+to promise. `load_prices` passes the same promise on. The two `invariant`
+lines in the loop say what stays true of `prices` while it is built, which
+is how Aura proves the promise;
+[Proving loops and collections](/book/ch11-05-proving-loops-and-collections)
+explains them.
 
 Splitting the function this way is a testing decision as much as a design one.
 `parse_prices` is pure, so `tests/parse_test.au` from the start of this section
@@ -402,7 +437,7 @@ first. Here's a small file where both go wrong:
 
 *Filename: tests/teardown_test.au*
 
-```aura
+```aura verify-fail:AU5101
 def teardown():
     assert false, "could not remove the fixture"
 

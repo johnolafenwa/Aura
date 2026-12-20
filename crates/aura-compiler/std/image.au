@@ -100,6 +100,7 @@ public class Image:
         """Sets the sample of `channel` at column `x`, row `y`."""
         requires 0 <= x and x < self.width and 0 <= y and y < self.height
         requires 0 <= channel and channel < self.channels
+        ensures self.width == old(self.width) and self.height == old(self.height) and self.channels == old(self.channels)
         self.pixels[(y * self.width + x) * self.channels + channel] = value
 
     public def has_alpha(self) -> bool:

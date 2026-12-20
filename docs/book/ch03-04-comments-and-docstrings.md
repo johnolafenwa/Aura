@@ -73,14 +73,19 @@ public def to_fahrenheit(celsius: float64) -> float64:
     Args:
         celsius: The temperature in degrees Celsius.
     """
+    requires celsius >= -273.15
+    ensures result >= -459.67
     return celsius * 9.0 / 5.0 + FREEZING_F
 
 public def to_celsius(fahrenheit: float64) -> float64:
     """Convert a Fahrenheit reading to Celsius."""
+    requires fahrenheit >= -459.67
+    ensures result >= -273.15
     return (fahrenheit - FREEZING_F) * 5.0 / 9.0
 
 def round_trip(celsius: float64) -> float64:
     """Not public, so `aura doc` leaves it out."""
+    requires celsius >= -273.15
     return to_celsius(to_fahrenheit(celsius))
 ```
 
@@ -92,7 +97,9 @@ convention, as in Python, is a one-line summary, followed for anything
 non-obvious by a blank line and more detail. To describe the parameters, list
 them under an `Args:` heading, one `name: description` per line, indented
 under the heading. Docstrings can use Markdown, so backticks around code work
-as you would expect.
+as you would expect. The docstring comes first, and the contract lines follow
+it: each public function states the same absolute-zero deal as `to_kelvin`
+in the last section, in its own units.
 
 A docstring has no effect on what the program does. The compiler doesn't turn
 it into a value, it doesn't allocate anything, and it doesn't change the

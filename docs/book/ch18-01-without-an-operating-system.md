@@ -15,7 +15,7 @@ runs: a bootloader, an interrupt, or a C program that links it in. So the
 program's entry points are ordinary functions that the outside world can
 call by name. You mark one with `export "C"`:
 
-```aura
+```aura verify-fail:AU5101
 export "C" def checksum(seed: uint32, count: uint32) -> uint32:
     mut total = seed
     mut i: uint32 = 0

@@ -5,7 +5,10 @@ def print_bool(value: bool):
         case false:
             print("false")
 
+@trusted("the verifier does not count the iterations of a loop over a set, so it cannot bound the total")
 def sum_set(values: set[int32]) -> int32:
+    requires len(values) <= 1_000
+    requires forall(value in values, 0 <= value and value <= 1_000_000)
     mut total: int32 = 0
     for value in values:
         total += value

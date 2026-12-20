@@ -11,6 +11,9 @@ def serve(addresses: Queue[str]) -> Result[int32, io.Error]:
         mut total_requests: int32 = 0
 
         while total_requests < 7:
+            invariant 0 <= total_requests and total_requests <= 7
+            invariant 0 <= recover_requests and recover_requests <= total_requests
+            invariant 0 <= rate_requests and rate_requests <= total_requests
             exchange = try server.accept(timeout=5s)
             with request = exchange:
                 path = request.path()
@@ -36,6 +39,7 @@ def serve(addresses: Queue[str]) -> Result[int32, io.Error]:
 
         return Result.Ok(total_requests)
 
+@trusted("Duration arithmetic is not modeled yet, and the status code comes from the HTTP response")
 def request_with_retry(address: str, path: str, name: str, max_attempts: int32, initial_backoff: Duration, rng: mut random.Rng) -> Result[int32, io.Error]:
     mut attempt: int32 = 1
     mut backoff = initial_backoff

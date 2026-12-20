@@ -1,7 +1,9 @@
 def double(value: int32) -> int32:
+    requires -1_000_000 <= value and value <= 1_000_000
     return value * 2
 
 
+@trusted("`Array.map` and the coordinates of `Array.set` are not modeled yet")
 def main() -> int32:
     source: list[int32] = [1, 2, 3, 4]
     matrix = Array[int32].from_list(source, [2, 2])

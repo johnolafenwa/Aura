@@ -136,6 +136,7 @@ class Section:
     def __exit__(mut self) -> None:
         print("exit " + self.name)
 
+@trusted("one tick every 100ms cannot bring the count near the int64 limit")
 def ticker(name: own str):
     with section = Section(name=name.clone()):
         mut ticks = 0
@@ -167,12 +168,18 @@ The ticker's fourth `sleep` is cut short by the cancellation, the loop
 condition sees `cancelled()`, and the function leaves its `with` block, running
 the exit on the way. The group then finishes joining and `main` carries on.
 
+The `@trusted` line is there because the loop has no bound the verifier could
+use: it runs until someone cancels it, so nothing limits `ticks`, and
+`aura verify` can't prove that `ticks += 1` never overflows. At one tick every
+100 milliseconds it would take billions of years, which is the reason the
+marker gives.
+
 ### The loop that never stops
 
 The `while not cancelled()` in Listing 15-7 isn't decoration. Let's see what
 happens without it:
 
-```aura
+```aura verify-fail:AU5101
 def ticker():
     mut ticks = 0
     while true:
@@ -205,6 +212,10 @@ more pour out as fast as the machine can print, and `group closed` never
 appears, because the group is waiting for a task that never returns. (We piped
 the output through `head` to keep it short.)
 
+`aura verify --strict` has a complaint about this ticker too, the overflow of
+`ticks`, and this time we don't mark it trusted. A loop that never ends is
+the bug here, and an unbounded count is one more symptom of it.
+
 So "cooperative" has a cost: a task that ignores cancellation won't stop. The
 rule of thumb is that any loop that may run for a long time should either
 receive from a queue (whose loop ends on cancellation by itself) or check
@@ -224,6 +235,8 @@ def crunch():
     mut total = 0
     mut i = 0
     while i < 20000:
+        invariant 0 <= i and i <= 20000
+        invariant 0 <= total and total <= i * 6
         if cancelled():
             print(f"crunch stopped early at {i}")
             return
@@ -245,8 +258,13 @@ crunch stopped early at 122
 group closed
 ```
 
-The number will differ from run to run. Without the `if cancelled()` check, the
-same program prints `crunch finished: 59997` after running the whole loop,
+The two invariants are the kind
+[Chapter 11](/book/ch11-04-contracts-and-proofs#loops-need-invariants) taught:
+they bound `i` and the running total, which proves that `total += i % 7` can't
+overflow.
+
+The number will differ from run to run. Without the `if cancelled()` check,
+the same program prints `crunch finished: 59997` after running the whole loop,
 cancellation or not. There's also a `yield_now()` builtin, which gives other
 tasks on the same worker a chance to run, but it doesn't check cancellation
 either.
@@ -301,9 +319,11 @@ Timeouts and sleeps take a `Duration`. Literals like `10ms`, `2s`, and `1m` are
 enough for fixed values. For delays computed at runtime, such as a retry
 backoff that grows with each attempt, a `Duration` can be multiplied by an
 integer, added, and compared, and there are constructors like `Duration.ms(n)`
-and `Duration.seconds(n)`:
+and `Duration.seconds(n)`. The verifier doesn't model `Duration` arithmetic
+yet, so this `main` is marked `@trusted`, with that as its reason:
 
 ```aura
+@trusted("the verifier does not model `Duration` arithmetic yet; three short delays cannot overflow")
 def main():
     base = 10ms
     for attempt in range(1, 4):

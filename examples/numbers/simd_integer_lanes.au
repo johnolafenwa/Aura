@@ -3,7 +3,10 @@
 from simd import I64x4
 
 
+@trusted("the verifier does not model the lanes of an I64x4, so it cannot bound `acc.sum()`")
 def total(xs: list[int64]) -> int64:
+    requires len(xs) <= 1_000_000
+    requires forall(x in xs, -1_000_000 <= x and x <= 1_000_000)
     mut acc = I64x4.splat(0)
     for i in range(0, len(xs) - 3, 4):
         acc = acc + I64x4.load(xs, i)
@@ -13,7 +16,10 @@ def total(xs: list[int64]) -> int64:
     return sum
 
 
+@trusted("the verifier does not model what an I64x4 store writes into the list")
 def shift(xs: mut list[int64], by: int64):
+    requires -1_000_000 <= by and by <= 1_000_000
+    requires forall(x in xs, -1_000_000 <= x and x <= 1_000_000)
     step = I64x4.splat(by)
     for i in range(0, len(xs) - 3, 4):
         (I64x4.load(xs, i) + step).store(xs, i)

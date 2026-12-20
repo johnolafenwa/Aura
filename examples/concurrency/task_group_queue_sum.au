@@ -8,16 +8,20 @@ def worker(out: Queue[int32]):
 
 def main() -> int32:
     out = Queue[int32]()
-    mut total: int32 = 0
+    # Queue items are unknown until they arrive; three int32 items always
+    # fit in an int64 total.
+    mut total: int64 = 0
 
     with TaskGroup() as group:
         group.start(worker, out)
         mut seen: int32 = 0
 
         while seen < 3:
+            invariant 0 <= seen and seen <= 3
+            invariant (seen as int64) * -2_147_483_648 <= total and total <= (seen as int64) * 2_147_483_647
             match out.get(timeout=5ms):
                 case QueueReceive.Item(next):
-                    total += next
+                    total += next as int64
                     seen += 1
                 case QueueReceive.Closed:
                     break

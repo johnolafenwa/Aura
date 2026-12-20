@@ -324,7 +324,7 @@ job file taken from the command line:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5104
 import fs
 import process
 import sys
@@ -427,6 +427,15 @@ the useful message is. A child that could not start at all becomes a failed
 report too, with the `process.Error` as its detail. Everything that can go
 wrong with a job ends up as a `Report`, so the caller has one kind of value to
 deal with.
+
+The subtraction that computes `elapsed` is the one line of this listing
+that `aura verify --strict` (from
+[Chapter 11](/book/ch11-04-contracts-and-proofs)) cannot prove. To the
+verifier, `sys.monotonic_time_ms()` could return any `int64`, and one
+unknown minus another might overflow. The program runs fine, because a real
+clock never gives such a pair, and in
+[Section 19.3](/book/ch19-03-supervision-and-shutdown) we will make it
+provably correct too.
 
 `jobs_path` reads the program's arguments. `sys.args()` returns the arguments
 after `--` on the `aura run` command line (or after the program name, for a
