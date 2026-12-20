@@ -353,7 +353,7 @@ A task can trap, like any code. What happens next depends on whether anybody is
 looking at its result. Let's put an assertion in `count_words` and give it an
 empty document:
 
-```aura
+```aura verify-fail:AU5101
 def count_words(text: str) -> int64:
     assert len(text) > 0, "empty document"
     return len(text.split(" "))
@@ -376,8 +376,15 @@ def main():
     print("after the group")
 ```
 
+The assertion is meant to fail, and `aura verify` sees that it can, so
+`aura run` would refuse to start the program. The examples in this part pass
+`--no-verify`, which skips the proof for one run, as
+[Chapter 11](/book/ch11-04-contracts-and-proofs#proofs-and-run-time-checks)
+described:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 document 1 failed: empty document
 after the group
 ```
@@ -389,7 +396,7 @@ and because we observed the failure, it's handled: the group closes normally.
 Now the same failure with `start_soon`, where there is no handle to observe it
 through:
 
-```aura
+```aura verify-fail:AU5101
 def report(text: str):
     assert len(text) > 0, "empty document"
     print(f"{len(text.split(" "))} words")
@@ -403,7 +410,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 4 words
 2 words
 error[AU4001]: empty document
@@ -435,7 +443,7 @@ task.
 There's one more detail worth testing. When one child fails, what happens to
 its siblings?
 
-```aura
+```aura verify-fail:AU5101
 def slow():
     sleep(2s)
     if cancelled():
@@ -454,7 +462,8 @@ def main():
 ```
 
 ```console
-$ time aura run src/main.au
+$ time aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 slow child cancelled
 error[AU4001]: bad child
  --> src/main.au:9:5

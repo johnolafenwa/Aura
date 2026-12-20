@@ -14,6 +14,10 @@ in this file.
   another task can run.
 - Mark a [foreign declaration](docs/manual/ffi.md) with `blocking` to
   let other tasks run on the worker while the calling task waits.
+- The book and every program under `examples/` are written proof first:
+  each listing passes `aura verify --strict`, and the Docs workflow checks
+  it with `python3 scripts/check_doc_examples.py --verify`. A listing that
+  shows a proof failing on purpose is fenced `aura verify-fail:AU5101`.
 - `aura lint` reports unused imports, unused private functions,
   unreachable code, comparisons with `true` or `false`, constant
   conditions, plain f-strings, naming slips and more, each with a stable

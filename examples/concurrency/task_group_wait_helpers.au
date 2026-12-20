@@ -1,8 +1,10 @@
 def worker_fast(value: int32) -> int32:
+    requires 0 <= value and value <= 1_000
     sleep(1ms)
     return value * 2
 
 def worker_slow(value: int32) -> int32:
+    requires 0 <= value and value <= 1_000
     sleep(50ms)
     return value * 2
 

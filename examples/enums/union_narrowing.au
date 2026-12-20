@@ -13,6 +13,7 @@ def describe(value: str | None):
     print(value.len())
 
 def length(point: Point | None) -> int64:
+    requires point is None or (0 <= point.x and point.x <= 1_000_000_000 and 0 <= point.y and point.y <= 1_000_000_000)
     if point is None:
         return 0
     return point.x + point.y

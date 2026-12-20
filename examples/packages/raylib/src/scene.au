@@ -13,16 +13,21 @@ import raylib
 SIDE: int64 = 5
 
 
+@trusted("the solver cannot decide that `phase` stays finite from these float bounds in time")
 def height(column: int64, row: int64, time: float64) -> float32:
     """The height of one column of the field at `time` seconds."""
+    requires 0 <= column and column < SIDE and 0 <= row and row < SIDE
+    requires 0.0 <= time and time <= 1000000000.0
     phase = column.to_float() * 0.9 + row.to_float() * 0.6 + time * 2.0
     return (1.5 + math.sin(phase)) as float32
 
 
 def tint(column: int64, row: int64) -> raylib.Color:
+    requires 0 <= column and column < SIDE and 0 <= row and row < SIDE
     return raylib.ColorFromHSV(((column * SIDE + row) * 14) as float32, 0.65, 0.9)
 
 
+@trusted("the frame loop runs until the window closes, so the verifier cannot bound the frame count")
 def main() -> int32:
     raylib.SetTraceLogLevel(raylib.LOG_WARNING)
     raylib.InitWindow(800, 450, "Aura and raylib: a 3D scene")

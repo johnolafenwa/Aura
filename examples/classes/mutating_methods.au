@@ -2,9 +2,12 @@ class Counter:
     value: int32
 
     def bump(mut self):
+        requires self.value < 1_000_000
+        ensures self.value == old(self.value) + 1
         self.value += 1
 
     def reset(mut self):
+        ensures self.value == 0
         self.value = 0
 
 def main() -> int32:

@@ -12,9 +12,11 @@ def contacts() -> Result[None, csv.Error]:
     while true:
         match own try rows.read_dict(header):
             case dict[str, str] as row:
-                view name = row["name"]
-                view note = row["note"]
-                print(f"{name}: {note}")
+                # A record shorter than the header lacks some names.
+                if "name" in row and "note" in row:
+                    view name = row["name"]
+                    view note = row["note"]
+                    print(f"{name}: {note}")
             case None:
                 break
     return Result.Ok(None)

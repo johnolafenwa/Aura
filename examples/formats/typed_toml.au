@@ -1,6 +1,7 @@
 import toml
 
 
+@trusted("the verifier does not model the keys of a parsed TOML document; the text parsed here holds every key read below")
 def parse_config() -> Result[None, str]:
     settings = try toml.parse("workers = 4\nstart = 2026-12-03\nweights = [0.5, 1.5]\n[cache]\nenabled = true\n")
     match settings["workers"]:

@@ -103,6 +103,7 @@ def energy(samples: list[float64]) -> float64:
         total += samples[i] * samples[i]
     return total
 
+@trusted("the verifier does not model the index of a stepped range, so it cannot prove the loads in range")
 def energy_lanes(samples: list[float64]) -> float64:
     mut acc = F64x4.splat(0.0)
     for i in range(0, len(samples) - 3, 4):
@@ -143,6 +144,12 @@ two left over, and `load` cannot read a group that hangs off the end of the
 list: like any index, that traps with `AU4003`. `len(samples) - len(samples)
 % 4` is where the main loop stopped, and the tail finishes the remaining
 zero to three samples one at a time.
+
+The `@trusted` line above `energy_lanes` is the one from Listing 8-27.
+`aura verify` proves the plain `energy` loop, but it doesn't yet track the
+index of a loop over a stepped `range`, so it can't show that each `load`
+reads four elements inside the list. The trap described above is still
+there to catch a mistake.
 
 The two functions printed the same number here because every value involved
 is exact in binary. On real data they agree to about fifteen digits and can
@@ -233,6 +240,7 @@ not wrap around:
 ```aura
 from simd import F64x4
 
+@trusted("the verifier does not model the index of a stepped range, so it cannot prove the loads in range")
 def normalize(samples: mut list[float64], gain: float64):
     scale = F64x4.splat(gain)
     low = F64x4.splat(-1.0)
@@ -280,6 +288,7 @@ checks and do them a whole lane value at a time:
 ```aura
 from simd import I64x4
 
+@trusted("the verifier does not model lane values or the index of a stepped range")
 def total(values: list[int64]) -> int64:
     mut acc = I64x4.splat(0)
     for i in range(0, len(values) - 3, 4):
@@ -301,7 +310,7 @@ $ aura run src/main.au
 45
 error[AU4002]: integer value `9223372036854775808` does not fit in `int64`
  --> <std>/simd.au:756:30
-  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 755:5 -> total at 3:1 -> main at 12:1
+  = note: Aura call chain (innermost first): Add for simd.I64x4.add at 755:5 -> total at 4:1 -> main at 13:1
 ```
 
 The second call puts the largest `int64` in lane 0 and then adds 1 to that
@@ -312,8 +321,9 @@ to `total` and `main`. Integer sums have no rounding, so when nothing
 overflows the lane loop and the plain loop always agree exactly.
 
 Those checks stay run-time checks. `aura verify` doesn't model lane values
-today, so it reports the loads and sums of a lane loop as unproved, where the
-plain loop with an `invariant` can be proved.
+today, so it can't prove the loads and sums of a lane loop, and every lane
+function in this section is marked `@trusted` with that reason. A plain loop
+with an `invariant` can be proved.
 
 There are no `int32` lanes. Aura computes an `int32` in a 64-bit register
 and checks its range afterward, and when the project measured eight `int32`

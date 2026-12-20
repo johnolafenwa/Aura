@@ -25,6 +25,7 @@ to a function:
 
 ```aura
 def percent_read(pages: int64, pages_read: int64) -> float64:
+    requires pages > 0
     return pages_read.to_float() / pages.to_float() * 100.0
 
 def main():
@@ -45,7 +46,11 @@ because Aura never converts between integer and float types for you, and `/`
 isn't defined on two `int64` values at all (that was the `AU2003` error in
 [Data types](/book/ch03-02-data-types)). A percentage is a ratio, so the
 rounding `.to_float()` allows is fine here. The `:.1f` in the f-string prints
-the result with one decimal place, as it would in Python.
+the result with one decimal place, as it would in Python. The `requires` line
+is the kind of contract we met in [Functions](/book/ch03-03-functions): a
+book with no pages would make the division meaningless, so every caller must
+pass a page count above zero, and `aura run` proves that `main` does before
+it starts.
 
 The program works, but look at the signature: `percent_read(pages: int64,
 pages_read: int64)`. Both parameters have the same type, so nothing stops us
@@ -56,8 +61,9 @@ $ aura run src/main.au
 You have read 400.0% of the book.
 ```
 
-The compiler had no reason to object. As far as it knows, any two `int64`
-values will do. The connection between `pages` and `pages_read` (that they
+The compiler had no reason to object, and neither did the proof: 103 is
+above zero. As far as either knows, any two `int64` values will do, as long
+as the first is positive. The connection between `pages` and `pages_read` (that they
 describe the same book, and which is which) exists only in our heads and in
 the parameter names.
 
@@ -69,6 +75,7 @@ A tuple lets us carry the two numbers as one value:
 
 ```aura
 def percent_read(progress: (int64, int64)) -> float64:
+    requires progress[0] > 0
     return progress[1].to_float() / progress[0].to_float() * 100.0
 
 def main():
@@ -105,6 +112,7 @@ class Book:
     pages_read: int64 = 0
 
 def percent_read(book: Book) -> float64:
+    requires book.pages > 0
     return book.pages_read.to_float() / book.pages.to_float() * 100.0
 
 def main():
@@ -144,12 +152,14 @@ class Book:
     pages_read: int64 = 0
 
 def percent_read(book: Book) -> float64:
+    requires book.pages > 0
     return book.pages_read.to_float() / book.pages.to_float() * 100.0
 
 def read_pages(book: mut Book, count: int64):
-    book.pages_read += count
-    if book.pages_read > book.pages:
-        book.pages_read = book.pages
+    requires count >= 0
+    requires 0 <= book.pages_read and book.pages_read <= book.pages
+    ensures 0 <= book.pages_read and book.pages_read <= book.pages
+    book.pages_read += min(count, book.pages - book.pages_read)
 
 def main():
     mut shelf = [
@@ -177,7 +187,15 @@ The call `read_pages(shelf[1], 50)` lends the second element of the list to
 the function for the length of the call, and the change lands in the list.
 That only works because `shelf` is a `mut` binding. `Emma` used the default
 `pages_read` of 0, so after fifty pages it's at 10.5%. `Beloved` would have
-gone past its last page, and the clamp in `read_pages` stopped it at 324.
+gone past its last page, but `read_pages` adds at most the pages that are
+left, `book.pages - book.pages_read`, so it stopped at 324.
+
+The contract on `read_pages` says what it expects and what it keeps. It
+needs a count that isn't negative and a book whose pages read are somewhere
+from 0 to its page count, and it promises the book is still in that state
+afterwards. That promise is what lets `aura verify` prove that the later
+calls in `main` pass sensible books, and adding with `min` instead of adding
+first and capping afterwards means the addition can never overflow.
 
 The format specifications line the report up: `:<10` pads the title on the
 right to ten characters, and `:>5.1f` right-aligns the percentage in five.
@@ -200,13 +218,13 @@ When we add this function to Listing 5-9, after `read_pages`, and print
 ```console
 $ aura check src/main.au
 error[AU3002]: cannot move non-copy field `title` out of borrowed value `book`
- --> src/main.au:18:32
+ --> src/main.au:20:32
    |
-18 |             titles.append(book.title)
+20 |             titles.append(book.title)
    |                                ^
-  = related src/main.au:16:9: `book` is borrowed here
+  = related src/main.au:18:9: `book` is borrowed here
   = help: take `book` as `own Book` when the field should be moved, or call `.clone()` on the field to return an independent value
-  = fix: replace src/main.au:18:37-18:37 with `.clone()`
+  = fix: replace src/main.au:20:37-20:37 with `.clone()`
 ```
 
 This is the borrowed-field rule from
@@ -226,12 +244,14 @@ class Book:
     pages_read: int64 = 0
 
 def percent_read(book: Book) -> float64:
+    requires book.pages > 0
     return book.pages_read.to_float() / book.pages.to_float() * 100.0
 
 def read_pages(book: mut Book, count: int64):
-    book.pages_read += count
-    if book.pages_read > book.pages:
-        book.pages_read = book.pages
+    requires count >= 0
+    requires 0 <= book.pages_read and book.pages_read <= book.pages
+    ensures 0 <= book.pages_read and book.pages_read <= book.pages
+    book.pages_read += min(count, book.pages - book.pages_read)
 
 def finished(books: list[Book]) -> list[str]:
     mut titles = list[str]()

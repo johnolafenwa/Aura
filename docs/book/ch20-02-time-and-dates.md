@@ -10,6 +10,7 @@ calendar. "How long did that take?" is a question for a stopwatch. The
 ```aura
 import time
 
+@trusted("subtracting two Durations is not modeled by the verifier yet; it is checked when the program runs")
 def main():
     now = time.now()
     print(now)
@@ -49,6 +50,11 @@ forward and is never adjusted. A single reading means nothing on its own,
 but the difference between two is a trustworthy `Duration`. Use
 `time.now()` when you need a date, and `time.monotonic()` when you need a
 length of time.
+
+The `@trusted` line above `main` is there for `aura verify --strict` from
+[Chapter 11](/book/ch11-04-contracts-and-proofs). Subtracting one `Duration`
+from another is checked arithmetic, but the verifier does not model it yet,
+so we say so in the source and the check stays in the running program.
 
 ## Instants and offsets
 
@@ -194,7 +200,9 @@ that the date exists:
 import time
 
 def month_later(day: time.DateTime) -> Result[time.DateTime, time.Error]:
-    (year, month, date) = day.date()
+    year = day.year()
+    month = day.month()
+    date = day.day()
     if month == 12:
         return time.utc(year + 1, 1, date)
     return time.utc(year, month + 1, date)

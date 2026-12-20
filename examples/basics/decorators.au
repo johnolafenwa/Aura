@@ -22,19 +22,19 @@ def offset(by: own int64) -> StepDecorator:
 
 def add_after(f: own Step, by: own int64) -> Step:
     print(f"apply offset({by})")
-    return Step(lambda [own f, own by] n: f(n) + by)
+    return Step(lambda [own f, own by] n: f(n).saturating_add(by))
 
 
 @offset(100)
 @offset(10)
 def double(n: int64) -> int64:
-    return n * 2
+    return n.saturating_mul(2)
 
 
 @logged
 def countdown(n: int64) -> int64:
     """Counts down to zero through the decorated binding."""
-    if n == 0:
+    if n <= 0:
         return 0
     return countdown(n - 1)
 

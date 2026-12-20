@@ -268,11 +268,11 @@ def show(label: str, f: Step, n: int64) -> int64:
 
 @tag("outer")
 @tag("inner")
-def double(n: int64) -> int64:
-    return n * 2
+def half(n: int64) -> int64:
+    return n // 2
 
 def main():
-    print(double(21))
+    print(half(84))
 ```
 
 <span class="caption">Listing 13-10: A decorator factory, stacked twice</span>
@@ -290,9 +290,9 @@ call inner
 
 `tag` is a *decorator factory*: it takes a label and returns a `Wrapper`, a
 callable that takes a `Step` and returns a `Step`. Both `tag` calls run first,
-in source order. Then the inner wrapper is applied to `double` and the outer
+in source order. Then the inner wrapper is applied to `half` and the outer
 wrapper to that result. At call time, the outermost wrapper runs first, so the
-trace reads `call outer`, then `call inner`, then the real `double`.
+trace reads `call outer`, then `call inner`, then the real `half`.
 
 The lambda inside `tag` is worth reading slowly:
 `lambda [own label] own f: wrap(label.clone(), f)`. It captures `label`, and it
@@ -328,13 +328,13 @@ def call_traced[A, R](name: str, f: Tool[A, R], args: A) -> R:
 def field_count(args: str) -> int64:
     return args.split_whitespace().len()
 
-@traced("double")
-def double(args: int64) -> int64:
-    return args * 2
+@traced("half")
+def half(args: int64) -> int64:
+    return args // 2
 
 def main():
     print(field_count("connection pool exhausted"))
-    print(double(21))
+    print(half(84))
 ```
 
 <span class="caption">Listing 13-11: A generic decorator factory that fits any one-argument tool</span>
@@ -343,13 +343,13 @@ def main():
 $ aura run tools.au
 call fields
 3
-call double
+call half
 42
 ```
 
 `traced("fields")` can't work out `A` and `R` from its own argument, a string.
 The function under it supplies them: for `field_count`, `A` is `str` and `R` is
-`int64`; for `double`, both are `int64`. Each use is inferred on its own.
+`int64`; for `half`, both are `int64`. Each use is inferred on its own.
 
 A type parameter stands for a type, never for a whole parameter list, so
 `Tool[A, R]` still fixes the shape of the function: exactly one parameter,
@@ -358,10 +358,10 @@ names it anything else gets the same `AU2015` we saw earlier:
 
 ```console
 $ aura check tools.au
-error[AU2015]: decorator on `double` must take and return `Callable[def(n: int64) -> int64]`: callable contract mismatch: parameter `n` would be renamed to `args`; renaming requires an explicit wrapper
+error[AU2015]: decorator on `half` must take and return `Callable[def(n: int64) -> int64]`: callable contract mismatch: parameter `n` would be renamed to `args`; renaming requires an explicit wrapper
  --> tools.au:18:1
    |
-18 | @traced("double")
+18 | @traced("half")
    | ^
   = help: a decorator's callable type names each parameter, so the decorated function must use the same names
 ```
@@ -622,13 +622,15 @@ def sample() -> list[Record]:
 
 @traced("count")
 def count(args: CountArgs) -> Count:
+    records = sample()
     mut matched = 0
-    for record in sample():
-        if record.level != args.level:
+    for i in range(len(records)):
+        invariant 0 <= matched and matched <= i
+        if records[i].level != args.level:
             continue
         match args.service:
             case str as wanted:
-                if record.service == wanted:
+                if records[i].service == wanted:
                     matched += 1
             case None:
                 matched += 1
@@ -709,6 +711,11 @@ arguments as exactly the class `count` expects, and
 `json.encode(f(decoded))` encodes whatever the tool returned. The callable
 holds the decorated `count`, so a call through it still runs `traced` and
 still checks the contract of `count`.
+
+`count` walks the records by index, with the loop invariant from
+[Chapter 11](/book/ch11-05-proving-loops-and-collections): `matched` is never
+more than the number of records looked at so far. That is what lets
+`aura verify` prove that neither `matched += 1` can overflow.
 
 Each successful call prints `call count` or `call services` before its result.
 Those lines come from `traced`, and neither tool contains any tracing code. The

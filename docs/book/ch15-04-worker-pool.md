@@ -50,6 +50,7 @@ def run_workers(count: int64, jobs: Queue[Job], results: Queue[Count]):
             workers.start_soon(work, f"worker-{n}", jobs, results)
     results.close()
 
+@trusted("the word counts come from a queue, whose contents the verifier does not model; a few short documents cannot overflow the total")
 def main():
     documents = [
         "the quick brown fox",
@@ -85,6 +86,10 @@ total: 25 words
 Your output will probably differ in which worker handled which document, and
 possibly in the order of the lines, because both depend on scheduling. The
 total is always 25.
+
+The `@trusted` line on `main` is the one from
+[Section 15.2](/book/ch15-02-queues): the word counts arrive through a
+queue, so the verifier can't bound them or the total.
 
 `Job` and `Count` are ordinary classes. Both are made of integers and strings,
 so the compiler derives `Transfer` for them, and they can travel through queues.
@@ -246,6 +251,7 @@ def run_workers(count: int64, jobs: Queue[Job], results: Queue[Count]):
             workers.start_soon(work, f"worker-{n}", jobs, results)
     results.close()
 
+@trusted("the word counts come from a queue, whose contents the verifier does not model; a few short documents cannot overflow the total")
 def collect(results: Queue[Count], group: TaskGroup) -> int64:
     mut total = 0
     while true:
@@ -308,6 +314,8 @@ the group still belongs to `main`'s block.
 `collect` needs no `return` after its `while true` loop: the loop has no
 `break`, so the compiler knows it only ends through one of the `return`
 statements inside it.
+Like `main` in Listing 15-8, it carries a `@trusted` line, because the
+counts it adds up arrive through a queue.
 
 The workers check `cancelled()` after each job, so a worker whose job was cut
 short by cancellation doesn't send a meaningless result.

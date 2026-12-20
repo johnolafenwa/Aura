@@ -6,7 +6,8 @@ class Counter:
 
 impl Combine for Counter:
     def combine(self, other: Self) -> Self:
-        return Counter(value=self.value + other.value)
+        # The trait has no contract, so any two Counters may meet here.
+        return Counter(value=self.value.saturating_add(other.value))
 
 def main() -> int32:
     left = Counter(value=4)
