@@ -573,7 +573,8 @@ impl Resolver<'_, '_> {
             }
         }
         let candidates = self.candidate_types(call.field, call.trait_name, call.trait_args);
-        let erased = matches!(receiver, Type::TypeParam(_));
+        let erased = matches!(receiver, Type::TypeParam(_))
+            || super::shared::erased_guard(receiver, call.field);
         if candidates.len() == 1 && !erased {
             let ty = &candidates[0];
             let Type::Named(name, _) = ty else {
@@ -746,6 +747,9 @@ impl Resolver<'_, '_> {
                     candidates.push((usize::MAX, Type::named(&class.name)));
                 }
             }
+        }
+        if trait_name.is_none() && field == crate::ast::CLASS_INVARIANT_METHOD {
+            return candidates.into_iter().map(|(_, ty)| ty).collect();
         }
         for trait_impl in self.context.trait_impls {
             if trait_name.is_some_and(|name| trait_impl.trait_name != name) {

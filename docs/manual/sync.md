@@ -197,10 +197,36 @@ through these names. A hosted module declaration such as `mut NEXT_ID = sync.Ato
 
 ## Verification
 
-`aura verify` treats the value a lock block sees, and the result of every
-atomic and map operation, as an unknown value of its type. Another task
-may have changed it, so a fact proved about the value in one block does
-not hold in the next.
+Give the guarded class an invariant. The verifier assumes it when a
+`with` block takes the lock and checks it when the block releases the lock,
+including on early return.
+
+```aura
+import sync
+
+class Stock:
+    units: int64 where self >= 0
+
+def take_one(stock: sync.Mutex[Stock]) -> bool:
+    with s = stock.lock():
+        assert s.units >= 0
+        if s.units == 0:
+            return false
+        s.units -= 1
+        return true
+
+def main():
+    stock = sync.Mutex[Stock](Stock(units=2))
+    print(take_one(stock))
+```
+
+Construction, `set` and `replace` also check the incoming value. The
+program checks the invariant before it gives up the lock. A failed
+check while holding the lock poisons it.
+
+A later block gets a fresh value satisfying the invariant. Another task
+may have changed the number of units between blocks. Results of atomic
+and map operations remain unknown each time they are read.
 
 ## Backend Support
 

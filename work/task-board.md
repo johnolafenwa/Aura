@@ -39,6 +39,12 @@ Last updated: 2026-12-18
 - [Work note](2026-12-17-task-preemption.md) covers scheduling, foreign
   calls, backend tests and documentation.
 - Integration checks and benchmark results are pending.
+## Verifier coverage
+
+- Target: shared payload invariants, float ranges and tensor metadata.
+- Scope and proof boundaries are in [checkpoint 86](../architecture_docs/86-verifier-coverage-phase6-design-checkpoint.md).
+- Completed the three models and their negative tests. The differential
+  sample passed all 29 programs. [Verification results](2026-12-17-verifier-coverage.md)
 
 ## Proved-check removal fixes (in review)
 
