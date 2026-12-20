@@ -8,6 +8,8 @@ class Greeter:
         return Greeter(prefix=prefix)
 
 def subtract(left: int32, right: int32) -> int32:
+    requires 0 <= left and left <= 1_000_000
+    requires 0 <= right and right <= 1_000_000
     return left - right
 
 def main() -> int32:

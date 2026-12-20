@@ -15,11 +15,17 @@ small statistics library and save it as *stats.au*:
 ```aura
 export "C" def mean(total: float64, count: int64) -> float64:
     requires count > 0
+    requires count <= 9_007_199_254_740_992
     return total / (count as float64)
 
 export "C" def greet(name: str) -> str:
     return f"Hello, {name}!"
 ```
+
+The two `requires` clauses are the contract from
+[Chapter 11](/book/ch11-04-contracts-and-proofs): the count must be positive,
+and no larger than 2^53, the largest count a `float64` holds exactly, so
+the conversion `count as float64` loses nothing.
 
 Because this is a hosted build, the functions have the whole runtime behind
 them. `greet` takes and returns text, which a freestanding export cannot do.

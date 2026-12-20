@@ -24,7 +24,7 @@ class Countdown:
 
 impl Iterator[int64] for Countdown:
     def next(mut self) -> Step[int64]:
-        if self.n == 0:
+        if self.n <= 0:
             return Step.End
         self.n -= 1
         return Step.Item(self.n + 1)
@@ -43,7 +43,10 @@ $ aura run countdown.au
 ```
 
 `next` takes `mut self` because it changes the iterator: each call moves the
-countdown one step. The loop calls `next` until it gets `End`, binds each
+countdown one step. It ends on `self.n <= 0` rather than `== 0`, so that a
+countdown started below zero ends at once instead of counting down until
+`self.n -= 1` overflows; that's also what lets `aura verify` prove the
+subtraction safe. The loop calls `next` until it gets `End`, binds each
 `Item` value to `x`, and runs the body. It also consumes the `Countdown`. Once
 the loop has used the iterator up there's nothing sensible left to do with it,
 so Aura doesn't let you try.
@@ -62,7 +65,7 @@ class Countdown:
 
 impl Iterator[int64] for Countdown:
     def next(mut self) -> Step[int64]:
-        if self.n == 0:
+        if self.n <= 0:
             return Step.End
         self.n -= 1
         return Step.Item(self.n + 1)
@@ -104,6 +107,7 @@ from iter import Generator
 
 
 def evens(limit: int64) -> Generator[int64]:
+    requires 0 <= limit and limit <= 1000
     mut n = 0
     while n < limit:
         yield n
@@ -126,7 +130,8 @@ $ aura run evens.au
 Calling `evens(7)` doesn't run any of its body. It returns a generator, and
 each time the loop asks for the next item, the body runs until it reaches the
 next `yield`, hands over `n`, and pauses there with its local variables
-intact. When the body finishes, the loop gets `End`. `Generator[T]` implements
+intact. A generator takes `requires` clauses like any other function. This
+one caps the limit at a thousand, which keeps `n += 2` far from overflow. When the body finishes, the loop gets `End`. `Generator[T]` implements
 `Iterator[T]`, so everything in the previous section works on it, including
 `for x in mut gen:`.
 
@@ -143,7 +148,7 @@ from iter import Generator
 
 def evens(limit: int64) -> Generator[int64]:
     requires 0 <= limit and limit <= 1000
-    ensures result % 2 == 0 and result < limit
+    ensures 0 <= result and result < limit and result % 2 == 0
     mut n = 0
     while n < limit:
         invariant n % 2 == 0 and n >= 0
@@ -158,7 +163,7 @@ def main():
 ```
 
 The loop never sees the body, but the `ensures` tells it that each `x` is
-even and below the limit, so the `assert` is proved.
+even, not negative, and below the limit, so the `assert` is proved.
 
 Because nothing runs until it's asked for, a generator can describe a sequence
 that never ends. Let's number some words by zipping an endless counter with a
@@ -195,6 +200,7 @@ iterators. A list becomes an iterator through a small generator, and
 from iter import Generator
 
 
+@trusted("counts without end by design; a run that asked for 2**63 numbers would overflow, and the check stays")
 def naturals() -> Generator[int64]:
     mut n = 0
     while true:
@@ -220,7 +226,11 @@ $ aura run zip.au
 ```
 
 `zip` stops at the shorter source, so the endless `naturals()` is asked for
-exactly three numbers.
+exactly three numbers. "Endless" has one honest limit, which the `@trusted`
+line above `naturals` records: an `int64` counter can't count forever, and
+no `requires` can rule out a caller that keeps asking. The verifier can't
+prove `n += 1` safe, so we say why in the source, and the overflow check
+stays in the program.
 
 There's one rule about generator parameters that surprises people coming from
 Python. The body runs after the call has returned, so it can't hold a borrow
@@ -252,12 +262,16 @@ from iter import Generator
 
 
 def evens(limit: int64) -> Generator[int64]:
+    requires 0 <= limit and limit <= 1000
+    ensures 0 <= result and result < limit and result % 2 == 0
     mut n = 0
     while n < limit:
+        invariant n % 2 == 0 and n >= 0
         yield n
         n += 2
 
 
+@trusted("the verifier does not carry a generator's `ensures` into a comprehension yet")
 def main():
     print([x * x for x in evens(7)])
     print(evens(5).collect())
@@ -268,6 +282,12 @@ $ aura run collect.au
 [0, 4, 16, 36]
 [0, 2, 4]
 ```
+
+`evens` is the contracted version from earlier. A `for` loop over it knows
+each `x` is between 0 and the limit, but a comprehension doesn't pick up the
+generator's `ensures` yet, so the verifier can't prove that `x * x` fits.
+The `@trusted` line on `main` says so, and the multiplication is still
+checked when it runs.
 
 A generator that is paused at a `yield` might be holding a file open inside a
 `with` block. If the loop stops early, the generator is closed: its paused

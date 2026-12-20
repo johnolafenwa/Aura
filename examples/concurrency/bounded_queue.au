@@ -1,11 +1,12 @@
-def consumer(inbox: Queue[int32]) -> int32:
+def consumer(inbox: Queue[int32]) -> int64:
     sleep(5ms)
 
-    mut total: int32 = 0
-    total += inbox.get_or(0, timeout=2s)
+    # Two int32 items always fit in an int64 total.
+    mut total: int64 = 0
+    total += inbox.get_or(0, timeout=2s) as int64
 
     sleep(5ms)
-    total += inbox.get_or(0, timeout=2s)
+    total += inbox.get_or(0, timeout=2s) as int64
 
     return total
 

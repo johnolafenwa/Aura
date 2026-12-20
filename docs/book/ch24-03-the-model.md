@@ -31,6 +31,7 @@ class Block:
     wide: Linear
     narrow: Linear
 
+    @trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
     def forward(self, x: Tensor[float32]) -> Tensor[float32]:
         attended = x + self.attention.forward(self.norm1.forward(x))
         return attended + self.narrow.forward(self.wide.forward(self.norm2.forward(attended)).gelu())
@@ -71,6 +72,7 @@ class Transformer:
     norm: LayerNorm
     head: Linear
 
+    @trusted("the shapes Embedding and Linear layers return are not modeled yet; they are checked when the program runs")
     def forward(self, ids: Tensor[int64]) -> Tensor[float32]:
         length = ids.shape()[1]
         mut hidden = self.tokens.forward(ids) + self.places.forward(tensor.arange(length, ids.device()))
@@ -111,12 +113,14 @@ class Vocabulary:
     letters: list[str]
     numbers: dict[str, int64]
 
+    @trusted("the verifier cannot know that every letter of the text is in the vocabulary; the lookup is checked when the program runs")
     def encode(self, text: str) -> list[int64]:
         mut ids: list[int64] = []
         for letter in text.chars():
             ids.append(self.numbers[letter])
         return ids
 
+    @trusted("the verifier cannot know that every id names a letter of the vocabulary; the index is checked when the program runs")
     def decode(self, ids: list[int64]) -> str:
         mut text = ""
         for id in ids:
@@ -140,11 +144,13 @@ class Attention:
     output: Linear
     heads: int64
 
-    def split(self, x: Tensor[float32]) -> Tensor[float32]:
+    def split(self, x: Tensor[float32, (R, L, W)]) -> Tensor[float32]:
+        requires 1 <= self.heads and x.shape()[2] % self.heads == 0
         # [rows, length, width] to [rows, heads, length, width / heads]
         shape = x.shape()
         return x.reshape([shape[0], shape[1], self.heads, shape[2] // self.heads]).permute([0, 2, 1, 3])
 
+    @trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
     def forward(self, x: Tensor[float32]) -> Tensor[float32]:
         shape = x.shape()
         length = shape[1]
@@ -168,6 +174,7 @@ class Block:
     wide: Linear
     narrow: Linear
 
+    @trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
     def forward(self, x: Tensor[float32]) -> Tensor[float32]:
         attended = x + self.attention.forward(self.norm1.forward(x))
         return attended + self.narrow.forward(self.wide.forward(self.norm2.forward(attended)).gelu())
@@ -181,6 +188,7 @@ class Transformer:
     norm: LayerNorm
     head: Linear
 
+    @trusted("the shapes Embedding and Linear layers return are not modeled yet; they are checked when the program runs")
     def forward(self, ids: Tensor[int64]) -> Tensor[float32]:
         length = ids.shape()[1]
         mut hidden = self.tokens.forward(ids) + self.places.forward(tensor.arange(length, ids.device()))
@@ -191,6 +199,10 @@ class Transformer:
 impl Module for Transformer
 
 def build(words: int64, context: int64, width: int64, heads: int64, layers: int64, device: Device) -> Transformer:
+    requires 1 <= width and width <= 4096
+    requires 1 <= words and words <= 1_000_000
+    requires 1 <= context and context <= 100_000
+    requires 0 <= layers and layers <= 100
     mut blocks: list[Block] = []
     for layer in range(layers):
         seed = 100 + layer * 20
@@ -215,7 +227,11 @@ def build(words: int64, context: int64, width: int64, heads: int64, layers: int6
         head=Linear(width, words, 3, device),
     )
 
+@trusted("the shape checks of index_select are not modeled yet; they are checked when the program runs")
 def batch(data: Tensor[int64], rows: int64, context: int64, rng: mut random.Rng) -> (Tensor[int64], Tensor[int64]):
+    requires 1 <= rows and rows <= 4096
+    requires 1 <= context and context <= 4096
+    requires data.len() >= context + 2
     # `rows` windows of `context` characters, and the same windows one step later.
     mut starts: list[int64] = []
     for row in range(rows):
@@ -225,14 +241,17 @@ def batch(data: Tensor[int64], rows: int64, context: int64, rng: mut random.Rng)
     places = first + tensor.arange(context, device).reshape([1, context])
     return (data.index_select(0, places), data.index_select(0, places + 1))
 
-def loss_of(scores: Tensor[float32], targets: Tensor[int64]) -> Tensor[float32]:
+def loss_of(scores: Tensor[float32, (B, T, C)], targets: Tensor[int64, (B, T)]) -> Tensor[float32]:
     shape = scores.shape()
     return tensor.cross_entropy(scores.reshape([shape[0] * shape[1], shape[2]]), targets.reshape([shape[0] * shape[1]]))
 
 def as_tensor(ids: list[int64], device: Device) -> Tensor[int64]:
     return Tensor[int64].from_array(Array[int64].from_list(ids, [ids.len()]), device)
 
+@trusted("the shapes a Transformer returns are not modeled yet; they are checked when the program runs")
 def train(model: mut Transformer, data: Tensor[int64], held: Tensor[int64], context: int64, steps: int64) -> None:
+    requires 1 <= context and context <= 4096
+    requires 0 <= steps and steps <= 1_000_000
     mut optimizer = AdamW(model.parameters(), lr=0.003)
     mut rng = random.Rng(1)
     mut held_rng = random.Rng(2)
@@ -249,6 +268,7 @@ def train(model: mut Transformer, data: Tensor[int64], held: Tensor[int64], cont
             tensor.set_grad_enabled(true)
             print(f"step {step}: training {loss.item():.3f} held-out {held_loss.item():.3f}")
 
+@trusted("the verifier does not yet know that each key from state.keys() is in state; the lookup is checked when the program runs")
 def save_model(model: Transformer, path: str) -> Result[int64, str]:
     state = model.state_dict()
     mut names: list[str] = []
@@ -259,6 +279,7 @@ def save_model(model: Transformer, path: str) -> Result[int64, str]:
         names.append(name.clone())
     return tensor.save(path, names, tensors)
 
+@trusted("the number of parameters and the size of the text are not known to the verifier; these checks run with the program")
 def main() -> int32:
     device = Device.cpu()
     context = 64
@@ -305,7 +326,16 @@ saved 453604 bytes
 
 `build` makes the model: two blocks, vectors of 64 numbers, four heads. It
 gives every layer its own seed, as we have done since Chapter 21, so that
-the run is repeatable. You will get the numbers above.
+the run is repeatable. You will get the numbers above. Its `requires`
+lines bound the width and the number of layers, which keeps `4 * width`
+and each seed in range.
+
+The `@trusted` markers follow the pattern of the last two chapters. Every
+`forward` that passes tensors through layers, and `train` and `main`,
+which use their results, are trusted because the verifier does not know
+the shapes layers return; `save_model` is trusted for the dictionary
+lookup we met in Chapter 23. `split`, `loss_of`, and `as_tensor` are
+proved.
 
 The model has 112,577 parameters. It is worth being able to account for a
 number like that. The two embeddings are 65 × 64 and 64 × 64, which is

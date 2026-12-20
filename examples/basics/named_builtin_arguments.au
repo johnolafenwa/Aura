@@ -1,3 +1,4 @@
+@trusted("the verifier does not yet bound the loop target of `range` called with named arguments")
 def main() -> int32:
     mut total: int64 = 0
 

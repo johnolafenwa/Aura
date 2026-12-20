@@ -1,5 +1,6 @@
 class Worker:
     def run(value: int32) -> int32:
+        requires 0 <= value and value <= 1_000
         return value + 1
 
 def main() -> int32:

@@ -14,12 +14,14 @@ import tensor
 from tensor import AdamW, Device, Linear, Module, Tensor
 
 def ring(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= count and count <= 1_000_000
     # Points in a square, labeled 1 inside the circle of radius 1 and 0 outside.
     x = tensor.rand([count, 2], seed, device) * 3.0 - 1.5
     inside = (x * x).sum(1).less(Tensor[float32].full([1], 1.0, device))
     labels = tensor.where(inside, Tensor[int64].full([1], 1, device), Tensor[int64].full([1], 0, device))
     return (x, labels)
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def accuracy(scores: Tensor[float32], labels: Tensor[int64]) -> float32:
     right = scores.argmax().equal(labels)
     return tensor.where(right, scores.scalar(1.0), scores.scalar(0.0)).mean().item()
@@ -33,6 +35,7 @@ class Net:
 
 impl Module for Net
 
+@trusted("the number of parameters a model holds is not known to the verifier; the running total is checked when the program runs")
 def main():
     device = Device.cpu()
     x, labels = ring(400, 1, device)
@@ -94,7 +97,9 @@ by hand, which the [Manual](/manual/tensors#modules) shows.
 
 `named_parameters()` gives each parameter with a name built from the field
 names: `hidden.weight` is the `weight` of the layer in the field `hidden`.
-The loop adds up `len()` over all of them: 82 numbers. That is the entire
+The loop adds up `len()` over all of them: 82 numbers. (The verifier has no
+way to know how many parameters a model holds, so it cannot prove that this
+running total stays in range, and `main` is `@trusted` with that reason.) That is the entire
 model that found the circle. The count of parameters is the usual measure
 of a model's size, and you will see it quoted in millions and billions.
 
@@ -115,16 +120,19 @@ import tensor
 from tensor import AdamW, Device, Layer, Linear, ReLU, Sequential, Tensor
 
 def ring(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= count and count <= 1_000_000
     # Points in a square, labeled 1 inside the circle of radius 1 and 0 outside.
     x = tensor.rand([count, 2], seed, device) * 3.0 - 1.5
     inside = (x * x).sum(1).less(Tensor[float32].full([1], 1.0, device))
     labels = tensor.where(inside, Tensor[int64].full([1], 1, device), Tensor[int64].full([1], 0, device))
     return (x, labels)
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def accuracy(scores: Tensor[float32], labels: Tensor[int64]) -> float32:
     right = scores.argmax().equal(labels)
     return tensor.where(right, scores.scalar(1.0), scores.scalar(0.0)).mean().item()
 
+@trusted("Linear output shapes are not modeled yet; the shape checks run when the program runs")
 def main():
     device = Device.cpu()
     x, labels = ring(400, 1, device)
@@ -189,6 +197,7 @@ import tensor
 from tensor import AdamW, Device, Linear, Module, Tensor
 
 def ring(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= count and count <= 1_000_000
     # Points in a square, labeled 1 inside the circle of radius 1 and 0 outside.
     x = tensor.rand([count, 2], seed, device) * 3.0 - 1.5
     inside = (x * x).sum(1).less(Tensor[float32].full([1], 1.0, device))
@@ -204,6 +213,7 @@ class Net:
 
 impl Module for Net
 
+@trusted("the verifier does not yet know that each key from state.keys() is in state; the lookup is checked when the program runs")
 def save_model(model: Net, path: str) -> Result[int64, str]:
     state = model.state_dict()
     mut names: list[str] = []
@@ -214,6 +224,7 @@ def save_model(model: Net, path: str) -> Result[int64, str]:
         names.append(name.clone())
     return tensor.save(path, names, tensors)
 
+@trusted("Linear output shapes are not modeled yet; the shape checks run when the program runs")
 def main():
     device = Device.cpu()
     x, labels = ring(400, 1, device)
@@ -257,7 +268,9 @@ have to duplicate every tensor in the dictionary to build its list of
 pairs, and the compiler will not duplicate a resource behind our backs. So
 we walk the keys, borrow each tensor in place with `view`, and ask for a
 second handle explicitly with `clone()`, which, as we saw in Chapter 21,
-copies no numbers.
+copies no numbers. The verifier cannot yet see that every key the loop gets
+from `state.keys()` is in `state`, so `save_model` is `@trusted` with that
+reason, and the lookup is checked as the program runs.
 
 Notice also that `save_model` takes the model as a plain parameter, with no
 `mut`. Saving reads the weights and cannot change them, and the signature
