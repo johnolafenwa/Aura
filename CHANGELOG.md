@@ -22,6 +22,15 @@ in this file.
 - Float `/`, `//` and `%` by zero give infinity or NaN, as IEEE 754
   specifies, instead of stopping the program. Integer division by zero
   still stops it.
+- `aura lint` reports unused imports, unused private functions,
+  unreachable code, comparisons with `true` or `false`, constant
+  conditions, plain f-strings, naming slips and more, each with a stable
+  code. `--fix` applies the safe edits, `--format json` prints one report,
+  and the `[lint]` table of `Aura.toml` sets each rule's level. See
+  [Linting](docs/manual/cli-and-tooling.md#linting).
+- `aura repl` starts an interactive session that checks and runs each input
+  and prints the value of a bare expression. See
+  [REPL](docs/manual/cli-and-tooling.md#repl).
 - Every function of the standard library's Aura source is proved or
   trusted with a reason, and public functions state what callers can rely
   on: lengths, ranges, shapes and success conditions across `collections`,

@@ -507,7 +507,7 @@ fn expr_mentions_self(expr: &Expr) -> bool {
     found
 }
 
-pub(super) fn visit_expr(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
+pub(crate) fn visit_expr<'e>(expr: &'e Expr, visit: &mut dyn FnMut(&'e Expr)) {
     visit(expr);
     match &expr.kind {
         ExprKind::Name(_)

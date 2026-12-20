@@ -11389,6 +11389,26 @@ fn analysis_warns_about_locals_nothing_reads() {
 }
 
 #[test]
+fn generator_expression_targets_are_read_where_they_are_written() {
+    let source = [
+        "def main():",
+        "    pairs = [(1, \"a\")]",
+        "    print(list(f\"{k}{v}\" for k, v in pairs if k > 0))",
+        "    print(list(n for n, _ in pairs))",
+        "    print(sum(1 for n, _ in pairs))",
+        "",
+    ]
+    .join("\n");
+    let warnings = analyze_source(&source)
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code == "AU5001")
+        .map(|diagnostic| (diagnostic.line, diagnostic.message))
+        .collect::<Vec<_>>();
+    assert_eq!(warnings, vec![(4, "local `n` is never read".to_string())]);
+}
+
+#[test]
 fn member_completion_works_without_the_dot_trigger() {
     let names_at = |source: &str, line: usize, needle: &str, trigger: Option<char>| {
         let text = source.lines().nth(line).unwrap();
