@@ -4673,7 +4673,7 @@ impl<'a> Exec<'a> {
         self.oblige_range_at(&pc, span, term, ty);
     }
 
-    fn oblige_range_at(&mut self, pc: &str, span: Span, term: &str, ty: IntTy) {
+    pub(super) fn oblige_range_at(&mut self, pc: &str, span: Span, term: &str, ty: IntTy) {
         self.oblige(
             ObligationKind::Overflow,
             span,
