@@ -465,6 +465,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "misplaced `example` clause",
     },
     DiagnosticCodeInfo {
+        code: "AU2250",
+        band: "names/types",
+        title: "`Eq` implementation replaces `eq`",
+    },
+    DiagnosticCodeInfo {
         code: "AU2999",
         band: "names/types",
         title: "general compile-time rejection",

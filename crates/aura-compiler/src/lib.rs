@@ -93,6 +93,15 @@ pub use runtime_value::{RunOutput, Value};
 /// promoted into the trusted runtime route.
 pub struct CheckedMirModule(MirModule);
 
+impl CheckedMirModule {
+    /// Wraps `module` once the interpreter's MIR rules accept it, so its
+    /// entries run without validating the whole module again each time.
+    fn validated(module: MirModule) -> Result<Self> {
+        mir_runtime::validate_interpreter_module(&module)?;
+        Ok(Self(module))
+    }
+}
+
 #[cfg(test)]
 fn timing_limit_for_hosted_ci(
     local_limit: std::time::Duration,
@@ -487,7 +496,10 @@ pub fn std_module_source(name: &str) -> Option<&'static str> {
 /// Aura-source part.
 pub fn verify_std_module(name: &str, options: &verify::Options) -> Option<Result<verify::Report>> {
     let mut program = builtin_sources::checked_source_program(name)?;
-    Some(const_eval::evaluate(&mut program).and_then(|()| verify_program(&program, options)))
+    Some(
+        const_eval::evaluate(&mut program)
+            .and_then(|()| verify::with_std_module(name, || verify_program(&program, options))),
+    )
 }
 
 pub fn verify_program(program: &Program, options: &verify::Options) -> Result<verify::Report> {
@@ -708,7 +720,7 @@ pub fn run_checked_mir_entry_with_stdout_sink_and_program_args(
 /// MIR that is eligible for repeated trusted entry execution.
 pub fn lower_path_to_checked_mir(path: &Path) -> Result<CheckedMirModule> {
     let program = check_path(path)?;
-    Ok(CheckedMirModule(mir::lower_implicit(&program)))
+    CheckedMirModule::validated(mir::lower_implicit(&program))
 }
 
 pub fn lower_path_to_mir(path: &Path) -> Result<MirModule> {

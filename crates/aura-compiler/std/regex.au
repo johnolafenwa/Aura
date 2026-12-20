@@ -27,14 +27,17 @@ public class Captures:
     groups: list[str]
     count: int64
     pattern: int64
+    invariant self.count >= 1
+    invariant len(self.groups) == 2 * self.count
 
-    public def len(self) -> int64:
+    public spec def len(self) -> int64:
         """The number of groups, the whole match included."""
         return self.count
 
     public def get(self, index: int64) -> str | None:
         """The text group `index` matched, or `None` when the group took no
         part in the match or the pattern has no such group."""
+        ensures result is None or (0 <= index and index < self.len())
         if index < 0 or index >= self.count:
             return None
         if self.groups[self.count + index].len() == 0:
@@ -44,6 +47,7 @@ public class Captures:
     public def name(self, name: str) -> str | None:
         """The text the group named `name` matched, or `None` when it took
         no part in the match or the pattern has no group of that name."""
+        ensures name != "" or result is None
         if name == "":
             return None
         return self.get(regex.__aura_group_index(self.pattern, name))
@@ -53,20 +57,27 @@ public copy class Regex:
     """A compiled regular expression. Build one with `regex.compile`."""
     number: int64
 
+    # no-contract: the stored pattern text is an opaque host string; nothing about it is cheaper to state than the text itself
+    @allow("missing-contract")
     public def pattern(self) -> str:
         """The pattern text this was compiled from."""
         return regex.__aura_pattern(self.number)
 
+    # no-contract: a match depends on the regex engine, which the verifier does not model
+    @allow("missing-contract")
     public def is_match(self, text: str) -> bool:
         """Whether the pattern matches anywhere in `text`."""
         return regex.__aura_is_match(self.number, text)
 
     public def count(self, text: str) -> int64:
         """The number of non-overlapping matches in `text`."""
+        ensures result >= 0
         return regex.__aura_count(self.number, text)
 
+    @trusted("the host converts the match's byte offsets to scalar offsets inside `text`, and a match ends at or after its start")
     public def find(self, text: str) -> Match | None:
         """The leftmost match in `text`, or `None`."""
+        ensures result is None or (0 <= result.start and result.start <= result.end and result.end <= len(text))
         match own regex.__aura_find(self.number, text):
             case (str, int64, int64) as found:
                 (matched, start, end) = found
@@ -74,13 +85,17 @@ public copy class Regex:
             case None:
                 return None
 
+    # no-contract: the match texts and their number depend on the regex engine; no bound is cheap and certain for empty matches
+    @allow("missing-contract")
     public def find_all(self, text: str) -> list[str]:
         """The text of every non-overlapping match in `text`, in order."""
         return regex.__aura_find_all(self.number, text)
 
+    @trusted("the host returns a start and an end scalar offset for each match, with 0 <= start <= end <= len(text), so each slice is in range")
     public def matches(self, text: str) -> list[Match]:
         """Every non-overlapping match in `text`, in order, with its
         position."""
+        ensures forall(m in result, 0 <= m.start and m.start <= m.end and m.end <= len(text))
         # The host returns each match's start and end.
         spans = regex.__aura_matches(self.number, text)
         mut found: list[Match] = []
@@ -94,17 +109,22 @@ public copy class Regex:
 
     public def captures(self, text: str) -> Captures | None:
         """The groups of the leftmost match in `text`, or `None`."""
+        ensures result is None or result.pattern == self.number
         groups = regex.__aura_captures(self.number, text)
         if groups.len() == 0:
             return None
         count = groups.len() // 2
         return Captures(groups=groups, count=count, pattern=self.number)
 
+    # no-contract: the result depends on the regex engine and group expansion, which the verifier does not model
+    @allow("missing-contract")
     public def replace(self, text: str, replacement: str) -> str:
         """`text` with the leftmost match replaced. In `replacement`, `$1`
         or `${name}` stands for a group and `$$` for a dollar sign."""
         return regex.__aura_replace(self.number, text, replacement)
 
+    # no-contract: the result depends on the regex engine and group expansion, which the verifier does not model
+    @allow("missing-contract")
     public def replace_all(self, text: str, replacement: str) -> str:
         """`text` with every match replaced. In `replacement`, `$1` or
         `${name}` stands for a group and `$$` for a dollar sign."""
@@ -112,6 +132,7 @@ public copy class Regex:
 
     public def split(self, text: str) -> list[str]:
         """The pieces of `text` between the matches."""
+        ensures len(result) >= 1
         return regex.__aura_split(self.number, text)
 
 
@@ -122,6 +143,9 @@ impl Display for Regex:
 
 public def compile(pattern: str) -> Result[Regex, Error]:
     """Compiles `pattern`, or says why it is not a valid pattern."""
+    ensures match result:
+        case Result.Ok(compiled): compiled.number >= 0
+        case Result.Err(_): true
     (number, message) = regex.__aura_compile(pattern.clone())
     if number < 0:
         return Result.Err(Error.Invalid(message=message))
@@ -131,4 +155,5 @@ public def compile(pattern: str) -> Result[Regex, Error]:
 public def escape(text: str) -> str:
     """`text` with every pattern metacharacter escaped, so that as a pattern
     it matches exactly `text`."""
+    ensures len(result) >= len(text)
     return regex.__aura_escape(text.clone())

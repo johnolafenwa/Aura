@@ -9588,6 +9588,7 @@ def leaf_helper() -> int32:
     push_imported_module_functions_from_namespace(
         &program,
         &helpers,
+        &modules_the_program_uses(&program),
         &mut imported_functions,
         &mut seen_imported_functions,
     );
@@ -16837,4 +16838,79 @@ def gathered(a: int64) -> list[int64]:
     assert_eq!(literals("built"), (4, 1));
     // So does a comprehension's clause.
     assert_eq!(literals("gathered").1, 0);
+}
+
+#[test]
+fn proved_library_ensures_are_not_checked_again_at_run_time() {
+    // `aura verify --std all --strict` proves every library function that
+    // is not `@trusted` (ADR-0291), so a program checks only the `ensures`
+    // of trusted ones. The verifier's own lowering keeps them all.
+    let source = r#"
+import collections
+
+def main():
+    mut queue = collections.Deque[int64]()
+    queue.push_back(1)
+    print(queue.get(0))
+"#;
+    let ensures_in = |module: &MirModule, name: &str| {
+        module
+            .functions
+            .iter()
+            .filter(|function| function.name.starts_with(name))
+            .flat_map(|function| function.blocks.iter())
+            .filter(|block| {
+                matches!(
+                    block.terminator,
+                    Terminator::AssertFail {
+                        kind: AssertKind::Ensures,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let module = crate::lower_source_to_mir(source).expect("the program lowers");
+    // `push_back` is proved; `get` is trusted and keeps its clause.
+    assert_eq!(ensures_in(&module, "collections::Deque.push_back"), 0);
+    assert!(ensures_in(&module, "collections::Deque.get") > 0);
+    let program = crate::check_source(source).expect("the program checks");
+    let verified = crate::mir::lower_for_verification(&program);
+    assert!(ensures_in(&verified, "collections::Deque.push_back") > 0);
+}
+
+#[test]
+fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
+    // Every builtin module's host wrappers are lowered, but a program can
+    // call one only through an import, so the clauses stay out of the
+    // wrappers of modules it never names.
+    let clauses_in = |module: &MirModule, name: &str| {
+        module
+            .functions
+            .iter()
+            .filter(|function| function.name == name)
+            .flat_map(|function| function.blocks.iter())
+            .filter(|block| {
+                matches!(
+                    block.terminator,
+                    Terminator::AssertFail {
+                        kind: AssertKind::Requires | AssertKind::Ensures,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let without =
+        crate::lower_source_to_mir("def main():\n    print(1)\n").expect("the program lowers");
+    assert!(without
+        .functions
+        .iter()
+        .any(|function| function.name == "image::__aura_encode"));
+    assert_eq!(clauses_in(&without, "image::__aura_encode"), 0);
+    let with = crate::lower_source_to_mir(
+        "import image\n\ndef main():\n    picture = image.Image.new(2, 2, 3)\n    print(image.encode_ppm(picture).is_ok())\n",
+    )
+    .expect("the program lowers");
+    assert!(clauses_in(&with, "image::__aura_encode") > 0);
 }

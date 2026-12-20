@@ -1,6 +1,43 @@
 import http
+import io
 
 
 @trusted("the pool drops its oldest connection before exceeding 64 entries")
 def __aura_idle_connections() -> int64:
     ensures 0 <= result and result <= 64
+
+
+@trusted("the runtime refuses a byte count outside 1 to 256 MiB")
+def __aura_read_chunk(stream: http.Stream, max_bytes: int64) -> Result[list[uint8] | None, io.Error]:
+    ensures match result:
+        case Result.Ok(_):
+            1 <= max_bytes and max_bytes <= 268435456
+        case Result.Err(_):
+            true
+
+
+@trusted("the runtime refuses a count outside 1 to 2^20 and stops at the count")
+def __aura_read_lines(stream: http.Stream, max_lines: int64) -> Result[list[str], io.Error]:
+    ensures match result:
+        case Result.Ok(lines):
+            1 <= max_lines and max_lines <= 1048576 and len(lines) <= max_lines
+        case Result.Err(_):
+            true
+
+
+@trusted("the runtime refuses a limit outside 0 to 256 MiB and fails when the body is larger than the limit")
+def __aura_read_all(stream: http.Stream, max_bytes: int64) -> Result[list[uint8], io.Error]:
+    ensures match result:
+        case Result.Ok(bytes):
+            0 <= max_bytes and max_bytes <= 268435456 and len(bytes) <= max_bytes
+        case Result.Err(_):
+            true
+
+
+@trusted("the text is the body read by the whole-body read, which refuses a limit outside 0 to 256 MiB and a larger body")
+def __aura_read_text(stream: http.Stream, max_bytes: int64) -> Result[str, io.Error]:
+    ensures match result:
+        case Result.Ok(text):
+            0 <= max_bytes and max_bytes <= 268435456 and len(text) <= max_bytes
+        case Result.Err(_):
+            true

@@ -98,7 +98,7 @@ String and format-specification diagnostics are described under
 | `AU2043` | invalid Display implementation | A `Display` implementation for a type the module does not declare, a builtin, tuple, or union, a partial or bounded generic target, an overlap, or a mismatched `display` method. | Implement `def display(self) -> str` once, in the module that declares the type, for every specialization. |
 | `AU2044` | invalid property declaration | An `@property` getter outside a class, with a receiver other than `self`, with parameters, type parameters, a `None` or view result, or a name that collides with a field. | Declare `def name(self) -> Type:` in the class body. |
 | `AU2045` | invalid property use | Assignment or compound assignment to a getter without a setter, or using a property as a `mut` argument or receiver, `match mut` scrutinee, view, or callable. | Read the property without parentheses, or bind it to a local and change the local. |
-| `AU2046` | invalid derived implementation | A bodyless `impl` for a trait other than `json.Codec` and `tensor.Module`, for a type from another module, a generic class or enum, or a class with `__init__`. Also a positional enum payload, a field type with no JSON form, or a union whose members a decoder cannot tell apart. | Write the implementation by hand, or change the field to a supported type. See [Derived Codecs](/manual/json#derived-codecs). |
+| `AU2046` | invalid derived implementation | A bodyless `impl` for a trait other than `Eq`, `Hash`, `Ord`, `Display`, `json.Codec`, and `tensor.Module`, for a type from another module, a specialized generic target, or a class with `__init__`. Also a positional enum payload, a field type with no JSON form, a union whose members a decoder cannot tell apart, or a field type with no hash or order. | Write the implementation by hand, or change the field to a supported type. See [Derived Implementations](/manual/generics-and-traits#derived-implementations) and [Derived Codecs](/manual/json#derived-codecs). |
 | `AU2047` | invalid decorator | A decorator on a generic function, on `main`, on a function with a parameter default or a view result, on an initializer or a method of a generic class, or a decorator group without a function or class method definition. | Remove the decorator, or change the function so a closure can stand in for it. See [Decorators](/manual/functions#decorators). |
 | `AU2048` | invalid contract clause | A clause after the body's first statement or in the wrong body (`requires` and `ensures` belong to functions, `invariant` to loops and class bodies, `decreases` to `while` loops), `decreases` on a `for` loop or twice on one loop, a condition that calls a user function or a method of a user type, a method named `__invariant__`, an `old` outside `ensures` or around something other than a parameter path, a `spec def` whose body is not one pure `return` or that is used outside a contract, `ensures` on `__init__` or on a function with a view result, an `ensures` that reads an `own` parameter, a parameter named `result` beside `ensures`, or a clause on a trait implementation method. | Put clauses first, keep conditions to reads and pure builtins, and see [Contracts](/manual/contracts). |
 | `AU2050` | invalid trait object type | A bare trait name used as a type, `dyn` before a name that is not a trait, a trait with associated types after `dyn`, a wrong number of trait arguments, or an `impl` whose target is a trait object type. | Write `dyn Trait` for a value of any implementing type, or bound a type parameter, as `T: Trait`. See [Trait Objects](/manual/generics-and-traits#trait-objects). |
@@ -135,6 +135,7 @@ String and format-specification diagnostics are described under
 | `AU2151` | invalid verify section | The `[verify]` section of `Aura.toml` does not parse, has a key other than `level`, or names a level other than `contracts`, `strict` or `off`. | Write `level = "contracts"`, `"strict"` or `"off"`. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `AU2156` | invalid `@allow` line | `@allow` with no lint names, with an argument that is not a string literal, or naming a lint that does not exist. | Write `@allow("missing-contract")`, `"ensures-ignores-result"`, `"vacuous-ensures"` or `"unused-requires"`. |
 | `AU2157` | misplaced `example` clause | An `example` in a loop body or a trait method. | Write the example at the top of a module-level function or method body. |
+| `AU2250` | `Eq` implementation replaces `eq` | An `impl Eq` that defines `eq`. `eq` is the structural `==`. | Write `impl Eq for Type` with no body, or give the comparison another method name. |
 | `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
 | `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
 | `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
@@ -312,13 +313,19 @@ computed value, not a method, and cannot be called``.
 for a field or payload, its name and type, such as ``cannot derive `json.Codec` for
 `Bag`: field `items` has the type `set[str]`, which a derived `json.Codec`
 cannot encode``. A derived `tensor.Module` reports a field that holds
-weights in a type its `collect` cannot walk.
+weights in a type its `collect` cannot walk. A derived `Hash` or `Ord`
+reports a field type with no hash or order, such as ``cannot derive `Hash`
+for `Reading`: field `value` has the type `float64`, which has no hash``.
 
 **`AU2047` invalid decorator.** The message names the decorated function and
 the rule it breaks, such as ``decorated function `identity` cannot be
 generic``. The primary span is the first `@` line, or the parameter that has a
 default. A decorator whose type does not fit reports `AU2002` instead, and its
 message names the type the decorator must take and return.
+
+**`AU2250` `Eq` implementation replaces `eq`.** `eq` is the structural `==`
+of the type, so an `Eq` implementation keeps the default. The primary span is
+the `def eq` line. Write `impl Eq for Point` with no body.
 
 **`AU2999` general compile-time rejection.** This is the maintained catch-all
 for compile-time rejections that do not yet have a narrower public category. It
@@ -605,6 +612,7 @@ commands never report them. See [Verification](/manual/verification).
 | `AU5172` | ensures holds with the body erased | An `ensures` follows from the `requires` and the types alone. | State what the body computes. |
 | `AU5173` | requires that no check needs | Every check of a proved function stays proved without this `requires`. | Drop it, or keep a domain restriction with `@allow("unused-requires")`. |
 | `AU5174` | example contradicts the contract | No result the `ensures` allows gives the `example`. | Fix the example, or the `ensures` that rules it out. See [Examples](/manual/verification#examples). |
+| `AU5240` | library function not proved | `aura verify --std <module> --strict` found a standard library function that is runtime-checked. | Prove its checks, or mark it `@trusted("reason")`. See [Library Contracts](/manual/library-contracts#the-library-gate). |
 
 ## Diagnostic Structure
 

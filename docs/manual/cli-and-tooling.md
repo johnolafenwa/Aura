@@ -1250,7 +1250,10 @@ describes adapters, task selection and the report.
   on Windows, and the installed Aura runtime layout described above.
 - `ast`, `ast-json`, and `mir` are inspection formats, not stable
   serialization APIs.
-- The formatter has one fixed style and no configuration.
+- The formatter has one canonical layout. An optional `[fmt]` table in
+  `Aura.toml` sets the line width, indent, quotes, trailing commas, and import
+  sorting (see [Package Settings](#package-settings)). A statement without
+  brackets cannot break, so it can exceed the line width.
 - `aura test` discovers tests by the `test_` name prefix, not by annotation.
 - A timed-out test worker cannot be forcibly stopped inside the CLI process.
 
@@ -1267,8 +1270,7 @@ repository-gate tests cover them. `analyze`, `complete`, and diagnostic schema
 version `1` are maintained tooling contracts. Internal AST and MIR layouts are
 deliberately unstable.
 
-Aura 0.18 has no package registry, no publishing and installation workflow, no
-configurable formatter, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
+Aura 0.18 has no package registry, no publishing and installation workflow, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
 native backend.
 
 Design record:

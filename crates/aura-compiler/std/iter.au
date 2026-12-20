@@ -68,6 +68,8 @@ public class Generator[T]:
     """
     handle: iter.GeneratorHandle
 
+    # no-contract: the only state is an opaque host handle (not comparable, not copyable into `old`); closing changes host state only
+    @allow("missing-contract")
     public def close(mut self):
         """Stops the generator. A suspended body runs its cleanup as if it
         returned at its `yield`. Closing an ended generator does nothing."""

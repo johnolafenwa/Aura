@@ -620,6 +620,51 @@ it, with the shape the [Manual](/manual/generics-and-traits) lists. Two
 things stay fixed: `==` and `!=` always use Aura's builtin structural equality,
 and `and` and `or` can't be overloaded.
 
+### Letting the compiler write it
+
+Many orderings and renderings just follow the fields. For those, write the
+`impl` line with no body, and the compiler writes the methods:
+
+```aura
+class Release:
+    major: int64
+    minor: int64
+    name: str
+
+impl Ord for Release
+impl Display for Release
+impl Eq for Release
+impl Hash for Release
+
+def main():
+    mut releases = [
+        Release(major=2, minor=0, name="cedar"),
+        Release(major=1, minor=4, name="birch"),
+        Release(major=1, minor=10, name="aspen"),
+    ]
+    releases.sort()
+    print(releases)
+    print(releases[0] < releases[1])
+    print(releases[0].hash() == Release(major=1, minor=4, name="birch").hash())
+```
+
+```console
+$ aura run src/main.au
+[Release(major=1, minor=4, name=birch), Release(major=1, minor=10, name=aspen), Release(major=2, minor=0, name=cedar)]
+true
+true
+```
+
+The derived `Ord` compares `major`, then `minor`, then `name`, and the first
+field that differs decides, so `1.10` sorts after `1.4`, as a version
+should. The derived `Display` prints the fields in the order we declared
+them. `Eq` and `Hash` are prelude traits too: `eq` is the same `==` we've
+used all along, and `hash` gives a `uint64` that is equal for equal values.
+A field whose type has no order, such as a `dict`, makes the derived `Ord`
+an error that names the field. The
+[Manual](/manual/generics-and-traits#derived-implementations) lists the
+field types each derive accepts.
+
 ## Fixing `largest`
 
 We now have everything `largest` needs. Its body uses `>`, and `>` on a type
