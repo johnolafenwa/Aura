@@ -362,6 +362,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Spec mutation testing selects source edits with known syntax and skips unresolved call signatures. Survivors can be equivalent to the original function.
 - `build` requires a host C compiler, or on Windows the Microsoft linker from the Visual Studio C++ build tools. On Windows `run --backend direct` needs that linker too; plain `run` does not. Source-checkout builds may use Cargo to refresh the native runtime. Release archives carry that runtime and do not require Rust or the source checkout.
 - Native `run` cache entries larger than 512 MiB are not retained. The just-built program still runs, but a later invocation rebuilds it instead of using the cache.
+- [Verification](/manual/verification#what-it-does-not-model) leaves task scheduling, the results of float `//`, `%` and `**`, tensor contents and GPU availability unknown. It can use shared payload invariants, rounded float bounds and tensor metadata.
 - The direct backend is the maintained native backend for the implemented language surface.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.

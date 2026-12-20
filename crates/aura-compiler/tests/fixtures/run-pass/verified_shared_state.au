@@ -1,0 +1,21 @@
+import sync
+
+class Permit:
+    count: int64 where self >= 0
+
+def transfer(m: sync.Mutex[Permit], q: Queue[Permit]) -> None:
+    with p = m.lock():
+        assert p.count >= 0
+        _ = q.put(Permit(count=p.count))
+        p.count = 0
+
+def main():
+    inbox = Queue[Permit]()
+    m = sync.Mutex[Permit](Permit(count=3))
+    transfer(m, inbox)
+    match inbox.get():
+        case QueueReceive.Item(item):
+            assert item.count >= 0
+            print(item.count)
+        case _:
+            pass

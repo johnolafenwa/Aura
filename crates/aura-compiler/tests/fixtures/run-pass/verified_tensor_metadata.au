@@ -1,0 +1,28 @@
+from tensor import Device, Tensor
+
+
+def product(
+    a: Tensor[float32, (M, K)],
+    b: Tensor[float32, (K, N)],
+) -> Tensor[float32, (M, N)]:
+    requires a.device().name() == b.device().name()
+    ensures result.device().name() == a.device().name()
+    ensures result.dtype() == "float32"
+    return a.matmul(b)
+
+
+def on_cpu(x: Tensor[float32] where x.device().name() == "cpu") -> Tensor[bool]:
+    ensures result.dtype() == "bool"
+    ensures result.device().name() == "cpu"
+    return x.greater(x.scalar(0.0))
+
+
+def main():
+    d = Device.cpu()
+    a = Tensor[float32].zeros([2, 3], d)
+    b = Tensor[float32].full([3, 4], 1.0, d)
+    c = product(a, b)
+    assert c.shape()[1] == 4
+    mask = on_cpu(c)
+    print(mask.dtype())
+    print(mask.device().name())

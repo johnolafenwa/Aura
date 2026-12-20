@@ -39,6 +39,12 @@ Last updated: 2026-12-18
 - [Design](../architecture_docs/85-multi-error-diagnostics-design-checkpoint.md)
   and [verification notes](2026-12-17-diagnostics.md).
 - Remaining checks include the hosted Linux, macOS and Windows suites.
+## Verifier coverage
+
+- Target: shared payload invariants, float ranges and tensor metadata.
+- Scope and proof boundaries are in [checkpoint 86](../architecture_docs/86-verifier-coverage-phase6-design-checkpoint.md).
+- Completed the three models and their negative tests. The differential
+  sample passed all 29 programs. [Verification results](2026-12-17-verifier-coverage.md)
 
 ## Proved-check removal fixes (in review)
 

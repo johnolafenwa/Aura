@@ -412,6 +412,7 @@ printed-output order unless they coordinate that order explicitly.
 | File | Shows | Prints |
 | --- | --- | --- |
 | `bit_packing.au` | Hexadecimal and binary literals, fixed-width masks and shifts, wrapping and saturating shift modes, power, ties-to-even `round`, and `divmod` | `16744448`, `255`, `128`, `0`, `0`, `255`, `64`, `64`, `81`, `2`, `4`, `-4`, `3` |
+| `float_ranges.au` | A contract for clamping a finite sample before a `uint8` cast | `0`, `37`, `100` |
 | `float_sqrt.au` | `float64` values and `.sqrt()` | `9.0` |
 | `float32_values.au` | `float32` values in annotated bindings, parameters, returns, and class fields | `3.25`, `2.0`, `5.0` |
 | `numeric_casts.au` | Explicit numeric conversions with `expr as Type` | `7`, `3.0`, `1.25`, `2.0` |
@@ -424,6 +425,7 @@ printed-output order unless they coordinate that order explicitly.
 | `array_views.au` | Array selections with a coordinate or a slice on each axis, `transpose`, `reshape`, `flatten`, and `permute` over shared storage, slice assignment, and a view that keeps its elements after the source is written | `Array[float64](shape=[4], values=[4.0, 5.0, 6.0, 7.0])`, `[4, 3]`, `Array[float64](shape=[4], values=[0.0, 1.0, 2.0, 3.0])`, `Array[int64](shape=[5], values=[1, 1, 2, 3, 4])`, `Array[float64](shape=[4], values=[8.5, 9.5, 10.0, 90.0])` |
 | `array_broadcast_masks.au` | Broadcasting between a table and a row, reductions along an axis, elementwise `sqrt`, `maximum`, `log10`, and `floor`, comparison masks with `count`, `choose`, and `logical_and`, a checked `as Array[int32]` conversion, and in-place updates through a selection | `Array[float64](shape=[3], values=[16.0, 160.0, 1600.0])`, `6`, `Array[float64](shape=[4], values=[100.0, 300.0, 550.0, 770.0])`, `true`, `Array[int32](shape=[3], values=[0, 4, 8])` |
 | `simd_lanes.au` | The `simd` module's lane values: a dot product on `F64x4` with `splat`, `load`, `+`, `*`, and `sum`, a clamp on `F32x8` with `max`, `min`, and `store`, and `sqrt`, `mul_add`, and `to_list` | `29.0`, `[0.0, 0.25, 1.0, 0.75, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]`, `[2.0, 3.0, 4.0, 5.0]`, `32.0` |
+| `tensor_metadata.au` | Tensor shape, dtype and device contracts on a matrix product | `float32`, `cpu` |
 | `simd_integer_lanes.au` | The `simd` module's `int64` lane values: a checked sum and an in-place shift on `I64x4`, with unary `-`, `abs`, and `max` | `45`, `[101, 102, 103, 104, 105, 106, 107, 108, 109]`, `[3, -4, 5, -6]`, `[5, 5, 5, 6]` |
 | `uint128_values.au` | Full-range `uint128` literals and arithmetic through the runtimes and the direct backend | `340282366920938463463374607431768211455`, `340282366920938463463374607431768211455` |
 | `unary_minus.au` | Unary minus for integer and floating-point expressions | `-5`, `-3.5`, `2` |
