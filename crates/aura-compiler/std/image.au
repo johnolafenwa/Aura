@@ -421,13 +421,15 @@ public def decode_gif_frames_up_to(
     for pixels in own raw_frames:
         invariant len(frames) == index
         invariant index <= len(delays)
-        frames.append(
-            Frame(
-                image=Image(width=width, height=height, channels=channels, pixels=pixels),
-                delay_ms=delays[index],
+        # The runtime pushes one delay with each frame, so this always holds.
+        if index < len(delays):
+            frames.append(
+                Frame(
+                    image=Image(width=width, height=height, channels=channels, pixels=pixels),
+                    delay_ms=delays[index],
+                )
             )
-        )
-        index += 1
+            index += 1
     assert len(frames) <= max_frames
     return Result.Ok(frames)
 
