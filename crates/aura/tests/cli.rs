@@ -11146,7 +11146,7 @@ fn build_with_direct_backend_supports_list_iteration_example() {
     assert_direct_backend_example_runs(
         "examples/collections/list_iteration.au",
         "vec-iteration-direct",
-        "Ada\nGrace\n2\n9\n",
+        "Ada\nGrace\n2\n4\n5\n2\n",
     );
 }
 
@@ -11458,7 +11458,7 @@ fn default_build_supports_list_iteration_example() {
     assert_default_backend_example_runs(
         "examples/collections/list_iteration.au",
         "vec-iteration-auto",
-        "Ada\nGrace\n2\n9\n",
+        "Ada\nGrace\n2\n4\n5\n2\n",
     );
 }
 
@@ -12221,7 +12221,7 @@ fn run_executes_list_iteration_example() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "Ada\nGrace\n2\n9\n"
+        "Ada\nGrace\n2\n4\n5\n2\n"
     );
 }
 
