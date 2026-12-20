@@ -192,6 +192,7 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 243. [ADR-0243: Quantifier triggers](0243-quantifier-triggers.md) — Accepted; `trigger=` third argument becomes an SMT `:pattern`; a call, index or field read naming every bound variable
 244. [ADR-0244: The proof stability report](0244-proof-stability-report.md) — Accepted; `aura verify --stability` asks each solver-proved check again with seeds 1-3 and half the limit; `AU5165` warning
 285. [ADR-0285: SIMD integer lane operators in the verifier](0285-simd-integer-lane-operators-in-the-verifier.md) — Accepted; each lane exact, the caller proves every lane stays in `int64`
+286. [ADR-0286: Stepped and named range loops and enumerate counts](0286-stepped-and-named-range-loops-and-enumerate-counts.md) — Accepted; stepped counters keep a bound, named `range` arguments in place count, `enumerate` counts after the lookup
 300. [ADR-0300: Derived `Eq`, `Hash`, and `Ord`](0300-derived-eq-hash-ord.md) — Accepted; prelude `Eq` (default `eq` is `==`, not replaceable, `AU2250`) and `Hash` (deterministic `uint64`); bodyless impls derive field-by-field, generic types get `T: Ord[T]`/`T: Hash` bounds
 301. [ADR-0301: Derived `Display`](0301-derived-display.md) — Accepted; `Name(field=value, ...)` in declaration order, `Name.Variant(...)` for enums
 302. [ADR-0302: Derived `json.Codec` for generic types](0302-generic-derived-json-codec.md) — Accepted; generic helpers with explicit type arguments; receiverless forwarders resolved per type by MIR specialization; `json.Codec` for scalars and `str`

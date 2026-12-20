@@ -10,6 +10,9 @@ in this file.
 - `aura verify` checks each lane of `+`, `-`, `*` and unary `-` on
   `simd.I64x2` and `simd.I64x4` for overflow. These calls were reported
   proved with no checks even though a lane could overflow and trap.
+- `aura verify` proves indexing in a stepped `for i in range(0, n, 4)`,
+  in `range(stop=n)` and in `range(0, stop=n)`, and the count of
+  `enumerate(xs, start=1)`, which it used to report as failed.
 - Every function of the standard library's Aura source is proved or
   trusted with a reason, and public functions state what callers can rely
   on: lengths, ranges, shapes and success conditions across `collections`,
