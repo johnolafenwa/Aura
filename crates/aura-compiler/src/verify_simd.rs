@@ -35,9 +35,12 @@ fn lane_operator(function: &str) -> Option<(&'static str, bool)> {
     None
 }
 
+/// A vector's class name and its lanes: each field name, SMT term and type.
+type Lanes = (String, Vec<(String, String, super::exec::IntTy)>);
+
 /// The `int64` lanes of a vector value, in field order, when the encoding
 /// knows them.
-fn lanes(value: &Val) -> Option<(String, Vec<(String, String, super::exec::IntTy)>)> {
+fn lanes(value: &Val) -> Option<Lanes> {
     let Val::Record(class, fields) = value else {
         return None;
     };
