@@ -27,6 +27,10 @@ built-in proof engine found, each with a regression test.
   each step. The verifier read -1 as a plain index, never in range, so the
   loop body looked dead. It now counts a negative index from the end, as
   the runtime does.
+- A build keeps the checks that evaluate a function's own `requires`.
+  The walk assumes the clause on entry, which also says its arithmetic
+  does not overflow, so those checks were proved by what they help
+  evaluate. A call from a trusted function relies on the run-time check.
 - The proof engine computes `gcd` on magnitudes and divides with checks, so
   coefficients near `-2^127` make it give up instead of panicking. Comparing
   two large fractions uses their continued fractions and always ends. An
@@ -40,6 +44,7 @@ built-in proof engine found, each with a regression test.
   `verify_classes_tests.rs::a_field_write_through_a_view_reaches_what_the_view_borrows`,
   `verify_recovery_tests.rs::a_lock_block_hands_back_an_object_that_keeps_its_invariants`,
   `verify_soundness_tests.rs::an_owned_for_loop_runs_its_body`,
+  `verify_status_tests.rs::a_build_keeps_the_checks_that_evaluate_a_requires`,
   `aura-proof` tests for the real `ite` and the `i128` limits.
 - `cargo test -p aura-compiler --lib` verify and sema tests,
   `cargo test -p aura-proof`, documentation examples for the pages that

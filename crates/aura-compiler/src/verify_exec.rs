@@ -601,6 +601,9 @@ pub(super) struct Exec<'a> {
     pub(super) prove_sites: bool,
     /// The block and position of the instruction being executed.
     position: (usize, usize),
+    /// The blocks that evaluate the function's own `requires`, found on
+    /// first use. See [`Exec::evaluates_requires`].
+    requires_blocks: std::cell::OnceCell<BTreeSet<usize>>,
     /// Each float `/` and `sqrt` result, for the cheaper first query.
     pub(super) rounded: Vec<super::float::Rounded>,
     /// How many of `facts` hold on entry, before the body runs: the
@@ -740,6 +743,7 @@ impl<'a> Exec<'a> {
             defined: BTreeMap::new(),
             prove_sites: false,
             position: (0, 0),
+            requires_blocks: std::cell::OnceCell::new(),
             proving: true,
             spec_module: function.module_name.clone(),
             library_call: false,
@@ -1098,8 +1102,55 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// Whether `block` evaluates the function's own `requires`: a block
+    /// from which the failure of one is reachable. The walk assumes the
+    /// `requires` on entry, since each verified call proves it, but a call
+    /// the verifier did not check, such as from a trusted function, relies
+    /// on the run-time check. So a check made while evaluating a `requires`
+    /// keeps its place in a build: proved only by assuming the clause it
+    /// helps evaluate, it could otherwise let a wrapped value pass.
+    fn evaluates_requires(&self, block: usize) -> bool {
+        self.requires_blocks
+            .get_or_init(|| {
+                let blocks = &self.function.blocks;
+                let mut preds = vec![Vec::new(); blocks.len()];
+                for (index, block) in blocks.iter().enumerate() {
+                    for label in terminator_targets(&block.terminator) {
+                        if let Some(&target) = self.labels.get(label) {
+                            preds[target].push(index);
+                        }
+                    }
+                }
+                let mut region = BTreeSet::new();
+                let mut work: Vec<usize> = blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, block)| {
+                        matches!(
+                            block.terminator,
+                            Terminator::AssertFail {
+                                kind: AssertKind::Requires,
+                                ..
+                            }
+                        )
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                while let Some(block) = work.pop() {
+                    if region.insert(block) {
+                        work.extend(preds[block].iter().copied());
+                    }
+                }
+                region
+            })
+            .contains(&block)
+    }
+
     /// Copies the obligation just made as one for the build site `site`.
     pub(super) fn copy_as_site(&mut self, site: (usize, usize)) {
+        if self.evaluates_requires(site.0) {
+            return;
+        }
         if let Some(last) = self.obligations.last() {
             let mut copy = last.clone();
             copy.site = Some(site);
@@ -3787,7 +3838,7 @@ impl<'a> Exec<'a> {
     /// position may skip its bounds check: the index is in range and not
     /// negative, since an unchecked access does not count from the end.
     fn oblige_site(&mut self, state: &State, span: Span, len: &str, index: &str) {
-        if !self.prove_sites {
+        if !self.prove_sites || self.evaluates_requires(self.position.0) {
             return;
         }
         self.obligations.push(Obligation {

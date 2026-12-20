@@ -16,6 +16,9 @@ in this file.
   block proves the class invariants of the value it puts back.
 - `aura verify` reads the index an owned `for x in own xs:` loop takes as
   counting from the end, as it does at run time, so it checks the loop body.
+- `aura build --remove-proved-checks` keeps the checks that evaluate a
+  function's own `requires`. They were proved by assuming the clause itself,
+  so a call from unverified code could pass with a wrapped value.
 - Every function of the standard library's Aura source is proved or
   trusted with a reason, and public functions state what callers can rely
   on: lengths, ranges, shapes and success conditions across `collections`,
