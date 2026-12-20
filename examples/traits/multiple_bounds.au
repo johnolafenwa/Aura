@@ -1,11 +1,14 @@
 trait A:
-    def a(self) -> int32
+    def a(self) -> int32:
+        ensures -1_000_000 <= result and result <= 1_000_000
 
 trait B:
-    def b(self) -> int32
+    def b(self) -> int32:
+        ensures -1_000_000 <= result and result <= 1_000_000
 
 class Both:
     value: int32
+    invariant -1_000_000 <= self.value and self.value < 1_000_000
 
 impl A for Both:
     def a(self) -> int32:

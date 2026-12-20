@@ -15,6 +15,7 @@ on:
       - 'crates/**'
       - 'Cargo.lock'
       - 'scripts/check_doc_examples.py'
+      - 'examples/**'
       - 'scripts/generate_llms.py'
   pull_request:
     paths:
@@ -29,6 +30,7 @@ on:
       - 'crates/**'
       - 'Cargo.lock'
       - 'scripts/check_doc_examples.py'
+      - 'examples/**'
       - 'scripts/generate_llms.py'
   workflow_dispatch:
 
@@ -116,7 +118,8 @@ jobs:
   examples:
     name: Compile documentation examples
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Proving the book and examples at strict takes most of the time.
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -140,11 +143,14 @@ jobs:
       - name: Install LLVM
         run: bash scripts/install-llvm.sh
 
+      - name: Install Z3
+        run: bash scripts/install-z3.sh
+
       - name: Build Aura
         run: cargo build --locked -p aura
 
-      - name: Check every aura code block
-        run: python3 scripts/check_doc_examples.py
+      - name: Check every aura code block, and prove the book and examples at strict
+        run: python3 scripts/check_doc_examples.py --verify
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

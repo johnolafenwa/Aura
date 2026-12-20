@@ -107,6 +107,7 @@ returns the next batch of lines:
 import fs
 import io
 
+@trusted("each counted line takes up bytes of the file, so the count stays far below the int64 limit")
 def count_errors(path: str) -> Result[int64, io.Error]:
     mut errors = 0
     with file = try fs.open(path):
@@ -132,6 +133,13 @@ empty list once the file has run out. The loop never holds more than one
 batch, so it uses the same memory on a 10 KiB file and a 10 GiB one. The
 `with` block closes the file on every way out of the function, including the
 early return hidden in each `try`.
+
+The `@trusted` line, which
+[Chapter 11](/book/ch11-04-contracts-and-proofs#every-function-has-a-status)
+introduced, covers `errors += 1`. The verifier has no idea how many lines a
+file holds, so it can't prove the count stays in range. We know that every
+counted line occupies bytes on a disk, which puts the count nowhere near the
+`int64` limit, and the marker records that reason.
 
 Two relatives cover the other cases. `read_line()` returns one line, or `None`
 at the end, which is handy for a header before the body. `read_chunk(max_bytes)`
@@ -666,7 +674,7 @@ def ask(prompt: str) -> Result[str | None, io.Error]:
     return io.read_line()
 
 def main() -> int32:
-    match own ask("your name> "):
+    match ask("your name> "):
         case Result.Ok(str as name):
             print(f"hello, {name.trim()}")
             return 0

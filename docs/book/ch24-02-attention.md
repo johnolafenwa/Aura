@@ -29,6 +29,7 @@ five positions with vectors of eight numbers, and print the tables.
 import tensor
 from tensor import Device, Linear, Tensor
 
+@trusted("the shape of the Array that to_array returns is not modeled yet; the index is checked when the program runs")
 def show(table: Tensor[float32]) -> None:
     values = table.to_array()
     for row in range(table.shape()[0]):
@@ -37,6 +38,7 @@ def show(table: Tensor[float32]) -> None:
             line += f" {values[row, column]:5.2f}"
         print(line)
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     length = 5
@@ -91,6 +93,10 @@ by the square root of the width keeps the scores at a moderate size
 however wide the vectors are, which keeps `softmax` from putting all its
 weight on one entry early in training.
 
+Both functions are `@trusted`, for reasons we have met: `show` indexes the
+`Array` that `to_array()` returns, and `main` works with the outputs of
+`Linear` layers, whose shapes the verifier does not know yet.
+
 ## No looking ahead
 
 The next three lines matter more than they look. Our model is trained to
@@ -136,11 +142,13 @@ class Attention:
     output: Linear
     heads: int64
 
-    def split(self, x: Tensor[float32]) -> Tensor[float32]:
+    def split(self, x: Tensor[float32, (R, L, W)]) -> Tensor[float32]:
+        requires 1 <= self.heads and x.shape()[2] % self.heads == 0
         # [rows, length, width] to [rows, heads, length, width / heads]
         shape = x.shape()
         return x.reshape([shape[0], shape[1], self.heads, shape[2] // self.heads]).permute([0, 2, 1, 3])
 
+    @trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
     def forward(self, x: Tensor[float32]) -> Tensor[float32]:
         shape = x.shape()
         length = shape[1]
@@ -165,6 +173,12 @@ into heads with `reshape` and then moves the heads axis forward with
 batch, so one call computes the scores for every row and every head. The
 mask has the shape `[length, length]` and broadcasts across both. At the
 end, `permute` and `reshape` undo the split.
+
+`split` is the one method here the verifier can prove. Its shape type says
+`x` has three axes, and its `requires` line says there is at least one head
+and that the width divides evenly among the heads, which is what makes the
+`reshape` keep its element count and the `//` safe. `forward` is
+`@trusted`, as every function that works with a layer's output has been.
 
 If the reshapes are hard to follow, print `shape()` after each step with a
 small input. The shapes are the best guide to this code, and getting them

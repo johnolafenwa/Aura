@@ -7,6 +7,7 @@ public class Port:
         self.label = f"port-{number}"
 
     public def checked(number: int64) -> Result[Port, str]:
+        ensures result.is_ok() == (1 <= number and number <= 65535)
         if number < 1 or number > 65535:
             return Result.Err(f"port {number} is out of range")
         return Result.Ok(Port(number))

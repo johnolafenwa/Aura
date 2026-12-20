@@ -3,12 +3,14 @@ class Job:
     priority: int32
 
 def doubled(value: int32) -> int32:
+    requires -1_000_000 <= value and value <= 1_000_000
     return value * 2
 
 def is_even(value: int32) -> bool:
     return value % 2 == 0
 
 def descending_key(value: int32) -> int32:
+    requires -1_000_000 <= value and value <= 1_000_000
     return -value
 
 def job_priority(job: Job) -> int32:

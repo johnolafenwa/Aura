@@ -109,7 +109,7 @@ built program report a trap with the same source-located diagnostic that
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 def average(values: list[int64]) -> int64:
     mut total: int64 = 0
     for value in values:

@@ -29,9 +29,12 @@ Let's take `own` off `total` and run the loop that failed before:
 
 ```aura
 def total(values: list[int64]) -> int64:
+    requires len(values) <= 1000
+    requires forall(value in values, 0 <= value and value <= 100)
     mut sum: int64 = 0
-    for value in values:
-        sum += value
+    for i in range(len(values)):
+        invariant 0 <= sum and sum <= i * 100
+        sum += values[i]
     return sum
 
 def main():
@@ -50,6 +53,15 @@ $ aura run src/main.au
 60
 [10, 20, 30]
 ```
+
+We also gave `total` a contract while we were here. The two `requires`
+lines say what a caller must pass: at most a thousand scores, each from 0 to
+100. The loop now walks the positions with `range`, so that its `invariant`
+can say how large the sum can be after `i` scores, which is what lets
+`aura verify` prove that `sum += values[i]` never overflows. None of that
+changes how the list is passed, which is the point of this section.
+[Chapter 11](/book/ch11-05-proving-loops-and-collections) explains this
+loop pattern in full.
 
 The call site did not change at all. It is still `total(scores)`, with no
 marker to say "borrow this". In Aura the callee decides how it receives an
@@ -400,8 +412,12 @@ class Scoreboard:
         self.scores.append(value)
 
     def curve(mut self, points: int64):
+        requires 0 <= points and points <= 100
         for value in mut self.scores:
-            value += points
+            if value <= 100 - points:
+                value += points
+            else:
+                value = 100
 
     def into_scores(own self) -> list[int64]:
         return self.scores
@@ -423,6 +439,11 @@ $ aura run src/main.au
 [75, 90, 97]
 ```
 
+`curve` adds the same number of points to every score, but never lifts a
+score above 100, and its `requires` keeps the points themselves in that
+range too. Those two limits are what let `aura verify` prove that
+`value += points` can't overflow.
+
 `best` only reads, so it takes `self`. `record` and `curve` change the list,
 so they take `mut self`, and the instance has to live in a mutable place:
 drop the `mut` from `mut board` and the call to `record` fails the same way
@@ -431,9 +452,9 @@ drop the `mut` from `mut board` and the call to `record` fails the same way
 ```console
 $ aura check src/main.au
 error[AU3003]: method `record` requires a mutable receiver
- --> src/main.au:23:11
+ --> src/main.au:27:11
    |
-23 |     board.record(92)
+27 |     board.record(92)
    |           ^
   = help: declare the receiver place with `mut` before calling a mutating method
 ```
@@ -445,11 +466,11 @@ use and the call that moved it:
 ```console
 $ aura check src/main.au
 error[AU3001]: use of moved value `board`
- --> src/main.au:28:11
+ --> src/main.au:32:11
    |
-28 |     print(board.best())
+32 |     print(board.best())
    |           ^
-  = related src/main.au:26:14: value moved here
+  = related src/main.au:30:14: value moved here
   = help: pass shared access when ownership is not needed, or transfer this non-cloneable value only once
 ```
 
@@ -490,6 +511,7 @@ owned value:
 *Filename: src/main.au*
 
 ```aura
+@trusted("the verifier does not yet follow a list's values into a `for ... in mut` loop")
 def main():
     mut scores = [10, 20, 30]
     for value in mut scores:
@@ -510,7 +532,9 @@ $ aura run src/main.au
 ```
 
 The `mut` loop needs a mutable list, for the same reason a `mut` parameter
-does. After the `own` loop, `scores` has moved into the loop and can't be
+does. (The `@trusted` line is there because `aura verify` doesn't yet carry
+the three known scores into a `for ... in mut` loop, so it can't prove that
+doubling them stays in range. The overflow check still runs.) After the `own` loop, `scores` has moved into the loop and can't be
 used again. Notice where the keyword goes. On a parameter it sits in the type,
 as in `values: mut list[int64]`, because a parameter has a type position. A
 loop has no type to annotate, so the keyword goes in front of the thing being

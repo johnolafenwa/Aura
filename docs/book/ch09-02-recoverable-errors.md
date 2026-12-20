@@ -271,7 +271,7 @@ def main():
     print(port.is_ok())
     print(parse_int64("nine").is_err())
     print(parse_int64("nine").unwrap_or(8080))
-    print(parse_int64("21").map(lambda n: n * 2))
+    print(parse_int64("42").map(lambda n: n // 2))
     print(parse_int64("nine").map_err(lambda message: message.len()))
 ```
 
@@ -280,7 +280,7 @@ $ aura run src/main.au
 true
 true
 8080
-Result.Ok(42)
+Result.Ok(21)
 Result.Err(29)
 ```
 
@@ -293,7 +293,12 @@ consume the `Result`, because its value moves out.
 There's no `unwrap` that stops the program on an `Err`. If an error really
 should end the program, write the `match` and trap in the `Err` arm with an
 `assert`, as in [the previous section](/book/ch09-01-traps). The
-place where the program can stop is then visible in the code.
+place where the program can stop is then visible in the code. Remember that
+`aura run` proves every `assert` before it starts the program, and an
+`assert` in an `Err` arm can't be proved when the error really can happen.
+So the function also needs `@trusted("reason")` above its `def`, with a
+reason such as "the port comes from the command line", which states in the
+source that you chose a trap there on purpose.
 
 ## An error type of our own
 

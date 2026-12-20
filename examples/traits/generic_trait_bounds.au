@@ -6,7 +6,9 @@ class Doubler:
 
 impl Mapper[int32] for Doubler:
     def map(self, value: own int32) -> int32:
-        return value * self.factor
+        # The trait has no contract, so `map` must accept any int32 and
+        # clamps instead of overflowing.
+        return value.saturating_mul(self.factor)
 
 def apply[T: Mapper[int32]](mapper: T, value: int32) -> int32:
     return mapper.map(value=value)

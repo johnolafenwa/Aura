@@ -28,7 +28,7 @@ impl Tool for Counter:
     def name(self) -> str:
         return "counter"
     def run(mut self, input: str) -> str:
-        self.calls += 1
+        self.calls = self.calls.saturating_add(1)
         return f"call {self.calls} with {len(input)} characters"
     def describe(self) -> str:
         return f"tool counter, called {self.calls} times"
@@ -47,7 +47,8 @@ def pick(loud: bool) -> dyn Tool:
     return Echo(prefix="> ")
 
 
-def run_all(tools: mut list[dyn Tool], input: str) -> None:
+# A `mut Span` lets `run_all` change each tool, but not how many there are.
+def run_all(tools: mut Span[dyn Tool], input: str) -> None:
     for tool in mut tools:
         print(f"{tool.name()}: {tool.run(input)}")
 
@@ -75,7 +76,7 @@ def main() -> None:
 
     mut total = 0
     for tool in tools:
-        total += calls(tool)
+        total = total.saturating_add(calls(tool))
     print(f"{total} counted calls")
 
     mut registry: dict[str, dyn Tool] = {}

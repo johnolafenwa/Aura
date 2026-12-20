@@ -1,4 +1,5 @@
 public def display(value: int64) -> str:
+    ensures len(result) > 0
     if value > 0:
         return "positive <value>"
     return "non-positive & value"

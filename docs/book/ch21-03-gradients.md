@@ -41,6 +41,7 @@ for one step of learning. Aura finds all the slopes at once:
 ```aura
 from tensor import Device, Tensor
 
+@trusted("the shape checks of gradient are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x = Tensor[float32].full([1], 3.0, device).requires_grad()
@@ -66,10 +67,15 @@ exact slope. Walking backwards is why the technique is called
 *backpropagation*. There is nothing approximate about it. It is the chain
 rule from a calculus course, applied by a program that does not get bored.
 
+The `@trusted` line above `main` is for the verifier. It knows the shapes
+of most tensor operations, but not yet the shape of what `gradient` returns,
+so it cannot prove that `item()` gets one element. The marker says so, with
+the reason, and the check runs when the program does.
+
 The record costs a little memory, which is why we have to ask for it. A
 tensor that was never marked can't be asked about:
 
-```aura
+```aura verify-fail:AU5104
 from tensor import Device, Tensor
 
 def main():
@@ -97,7 +103,7 @@ price of zero for every house:
 ```aura
 from tensor import Device, Tensor
 
-def houses(device: Device) -> Tensor[float32]:
+def houses(device: Device) -> Tensor[float32, (6, 3)]:
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -110,10 +116,12 @@ def houses(device: Device) -> Tensor[float32]:
     )
     return Tensor[float32].from_array(table, device)
 
-def standardize(x: Tensor[float32]) -> Tensor[float32]:
+def standardize(x: Tensor[float32, (N, C)]) -> Tensor[float32, (N, C)]:
+    requires x.shape()[0] >= 1
     centered = x - x.mean(0)
     return centered / (centered * centered).mean(0).sqrt()
 
+@trusted("the shape checks of gradient are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x = standardize(houses(device))
@@ -153,6 +161,14 @@ at once.
 Only `x` and `prices` were not marked, because they are the data and we have
 no intention of changing them.
 
+The standardizing from Listing 21-7 is now a function, and its shape type
+uses names in place of sizes: `Tensor[float32, (N, C)]` means a tensor with
+two axes of any sizes, `N` rows and `C` columns, and the same names on the
+result promise that standardizing keeps the shape. The `requires` line asks
+for at least one row, because `mean(0)` of no rows has nothing to average.
+With those, the verifier proves every shape rule inside `standardize`, for
+any table it is given.
+
 ## Walking downhill
 
 A gradient points uphill, toward a larger loss. So we take a small step the
@@ -164,7 +180,7 @@ every large model you have heard of, was trained.
 ```aura
 from tensor import Device, Tensor
 
-def houses(device: Device) -> Tensor[float32]:
+def houses(device: Device) -> Tensor[float32, (6, 3)]:
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -177,10 +193,12 @@ def houses(device: Device) -> Tensor[float32]:
     )
     return Tensor[float32].from_array(table, device)
 
-def standardize(x: Tensor[float32]) -> Tensor[float32]:
+def standardize(x: Tensor[float32, (N, C)]) -> Tensor[float32, (N, C)]:
+    requires x.shape()[0] >= 1
     centered = x - x.mean(0)
     return centered / (centered * centered).mean(0).sqrt()
 
+@trusted("the shape checks of gradient are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x = standardize(houses(device))

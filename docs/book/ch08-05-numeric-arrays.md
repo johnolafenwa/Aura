@@ -81,7 +81,7 @@ The shape is a runtime value, not part of the type. A 3-by-3 array and a
 1-by-100 array are both `Array[float64]`, so the compiler can't check that a
 shape matches its data. That check happens when the array is built:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     a = Array[float64].from_list([1.0, 2.0, 3.0], [2, 2])
 ```
@@ -103,7 +103,7 @@ count from the end of their own axis, as with lists. The number of
 coordinates has to match the number of dimensions, and since the shape is
 only known at run time, so is this check:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     a = Array[float64].zeros([2, 2])
     print(a[1])
@@ -125,8 +125,14 @@ might be bad, `get` takes them as a list and returns `T | None`, so
 a number, never `None`, so a plain optional is enough here; there's no need
 for the `Lookup` type that lists and dictionaries use.
 
-Shape and coordinate checks stay run-time checks. `aura verify` doesn't model
-arrays today, so it neither proves nor reports them.
+`aura verify` proves some of these checks, such as the number of values
+`from_list` needs for a shape it can see, and it reports the two traps above
+before the program runs. But it doesn't model coordinates, slices, or the
+values inside an array yet, so in most array code it reports those checks as
+not modeled. The listings in the rest of this section mark `main` with
+`@trusted`, which we met in [section 8.1](/book/ch08-01-lists), and its
+reason says what the verifier can't see. The checks themselves stay in the
+program and run as usual.
 
 ## Changing an array
 
@@ -136,6 +142,7 @@ mutable binding.
 *Filename: src/main.au*
 
 ```aura
+@trusted("the verifier does not model Array coordinates and slices yet")
 def main():
     mut grid = Array[int64].zeros([2, 3])
     grid[0, 1] = 7
@@ -287,7 +294,7 @@ every column on zero. If you know NumPy, these are its rules.
 
 Shapes that don't line up are still an error:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     a = Array[float64].zeros([2, 2])
     b = Array[float64].zeros([2, 3])
@@ -387,7 +394,7 @@ and related methods as integer scalars.
 Last, a reduction needs something to reduce. `sum` of an empty array is
 zero, but there's no mean of nothing:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     a = Array[float64].zeros([2, 0])
     print(a.len())
@@ -417,6 +424,7 @@ along that dimension:
 *Filename: src/main.au*
 
 ```aura
+@trusted("the verifier does not model Array coordinates and slices yet")
 def main():
     scores = Array[float64].from_list(
         [72.0, 88.0, 95.0,
@@ -462,6 +470,7 @@ a column:
 *Filename: src/main.au*
 
 ```aura
+@trusted("the verifier does not model Array coordinates and slices yet")
 def main():
     names = ["ada", "grace", "alan", "kathy"]
     scores = Array[float64].from_list(
@@ -516,6 +525,7 @@ list, and nothing you do to one array changes another:
 *Filename: src/main.au*
 
 ```aura
+@trusted("the verifier does not model Array coordinates and slices yet")
 def main():
     mut scores = Array[float64].from_list(
         [72.0, 88.0, 95.0,
@@ -565,6 +575,7 @@ out under a new shape. Like slices, they share memory with the original:
 *Filename: src/main.au*
 
 ```aura
+@trusted("the verifier does not model Array coordinates and slices yet")
 def main():
     scores = Array[float64].from_list(
         [72.0, 88.0, 95.0,
@@ -660,7 +671,9 @@ hold a few floats side by side, and one `+` or `*` works on all of them.
 ```aura
 from simd import F64x4
 
+@trusted("the verifier does not model the index of a stepped range, so it cannot prove the loads in range")
 def dot(xs: list[float64], ys: list[float64]) -> float64:
+    requires len(xs) == len(ys)
     mut acc = F64x4.splat(0.0)
     for i in range(0, len(xs) - 3, 4):
         acc = acc + F64x4.load(xs, i) * F64x4.load(ys, i)
@@ -688,6 +701,12 @@ four elements are still left, so `acc` ends up holding four separate
 running sums. `acc.sum()` adds them together, and the second loop picks up
 the one to three elements at the end.
 
+The `requires` line says the two lists must be the same length, which the
+loads and indexes into `ys` rely on. The `@trusted` line is there because
+`aura verify` doesn't yet track the index of a loop over a stepped
+`range(start, stop, step)`, so it can't prove the loads stay inside the
+lists. The loads are still checked when the program runs.
+
 In a native build each lane value lives in the CPU's vector registers, and
 this loop runs about three times as fast as the one-at-a-time version. The
 answer is the same on every machine and in `aura run`, because every
@@ -710,6 +729,7 @@ array with that axis removed:
 *Filename: src/main.au*
 
 ```aura
+@trusted("the verifier does not model the values an Array reduction returns")
 def main():
     scores = Array[float64].from_list([72.0, 88.0, 95.0, 64.0, 80.0, 91.0], [2, 3])
     print(scores.sum(0))
@@ -743,6 +763,7 @@ are members that do the whole array in one call:
 *Filename: src/main.au*
 
 ```aura
+@trusted("Array casts and elementwise math are not modeled by the verifier yet")
 def main():
     scores = Array[float64].from_list([72.0, 88.0, 95.0, 64.0, 80.0, 91.0], [2, 3])
     passed = scores.greater_equal(75.0)
