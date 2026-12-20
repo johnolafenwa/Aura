@@ -16239,6 +16239,8 @@ fn aura_test_json_runner_failures_use_reason_and_do_not_leak_program_stdout() {
     )
     .expect("timeout source should write");
 
+    // The loop never ends, so a generous limit costs only time and keeps
+    // a loaded runner from timing out before the first print.
     let run = Command::new(aura_bin())
         .args(["test", "--format", "json", "--timeout-ms", "2000"])
         .arg(&source_path)
@@ -16398,6 +16400,8 @@ fn aura_test_registration_timeout_retains_stdout_in_the_single_json_document() {
     )
     .expect("registration-timeout source should write");
 
+    // A generous limit keeps a loaded runner from timing out before the
+    // registration prints.
     let run = Command::new(aura_bin())
         .args(["test", "--format", "json", "--timeout-ms", "2000"])
         .arg(&source_path)
