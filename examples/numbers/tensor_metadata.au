@@ -7,7 +7,6 @@ def scores(
 ) -> Tensor[float32, (T, T)]:
     requires q.device().name() == k.device().name()
     ensures result.device().name() == q.device().name()
-    ensures result.dtype() == "float32"
     return q.matmul(k.transpose())
 
 
