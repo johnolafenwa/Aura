@@ -73132,6 +73132,7 @@ one pair of elements at a time, and on a tensor and a plain number:
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -73206,6 +73207,7 @@ axis, they reduce along it:
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -73277,6 +73279,7 @@ the three averages as a tensor of shape `[3]`, and the table has shape
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -73379,6 +73382,7 @@ the center of every model in this book:
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -73447,6 +73451,7 @@ import tensor
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -73511,6 +73516,7 @@ fetched:
 from tensor import Device, Tensor
 
 def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -74523,6 +74529,7 @@ def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], 
 
 def mean_squared_error(guess: Tensor[float32, (N, K)], truth: Tensor[float32, (N, K)]) -> Tensor[float32]:
     requires guess.shape()[0] >= 1 and guess.shape()[1] >= 1
+    requires guess.device().name() == truth.device().name()
     error = guess - truth
     return (error * error).mean()
 
@@ -74857,6 +74864,7 @@ def make_houses(count: int64, seed: int64, device: Device) -> (Tensor[float32], 
 
 def mean_squared_error(guess: Tensor[float32, (N, K)], truth: Tensor[float32, (N, K)]) -> Tensor[float32]:
     requires guess.shape()[0] >= 1 and guess.shape()[1] >= 1
+    requires guess.device().name() == truth.device().name()
     error = guess - truth
     return (error * error).mean()
 
@@ -78276,6 +78284,7 @@ def timed(device: Device, size: int64, passes: int64) -> int64:
     mut total = 0.0
     for round in range(passes):
         invariant x.shape() == y.shape()
+        invariant x.device().name() == y.device().name()
         total += (x * y).sum().item() as float64
     finish = sys.monotonic_time_ms()
     if start < 0 or finish < start:
