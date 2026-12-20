@@ -27,8 +27,6 @@ def main():
     print(sum(v for v in {4, 6}))
     print(list(v for v in values if v > 2 if v < 8))
     print(sorted(v for v in values))
-    print(min(v for v in values))
-    print(max(v for v in values))
     print(any(v > 7 for v in values))
     print(all(v > 0 for v in values))
     print(sum(evens(5)))

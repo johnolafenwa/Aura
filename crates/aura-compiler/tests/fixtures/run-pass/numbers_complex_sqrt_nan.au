@@ -1,0 +1,13 @@
+import math
+import numbers
+
+def show(z: numbers.Complex):
+    print(str(math.is_nan(z.re)) + " " + str(math.is_nan(z.im)))
+
+def main():
+    show(numbers.Complex(re=1.0, im=math.nan).sqrt())
+    show(numbers.Complex(re=math.nan, im=1.0).sqrt())
+    show(numbers.Complex(re=0.0, im=math.nan).sqrt())
+    show(numbers.Complex(re=math.nan, im=math.nan).sqrt())
+    show(numbers.Complex(re=math.nan, im=0.0).sqrt())
+    show(numbers.Complex(re=math.nan, im=-0.0).sqrt())

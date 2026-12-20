@@ -10,6 +10,18 @@ Last updated: 2026-12-18
 - Done: all five, ADR-0296 to ADR-0299, checkpoint 94, AU2230 to AU2233,
   manual, book and changelog. [Work note](2026-12-18-everyday-language-features.md)
 
+## Standard library contracts (C12, phase 8a, in review)
+
+- Target: every function of the Aura-source standard library proved or
+  trusted with a reason, every public one with a contract or a written
+  reason, and a CI gate that keeps it so.
+- Done: contracts across all 23 source modules and 4 new host contract
+  files, `aura verify --std all --strict` (AU5240) and its workflow,
+  `@trusted` on impl and property methods (ADR-0290), proved library
+  `ensures` not re-checked at run time (ADR-0291), checkpoint 92, three
+  library bugs fixed. [Work note](2026-12-18-standard-library-contracts.md)
+- Remaining: CI on the PR.
+
 ## Derived traits and generic JSON codecs (C15, in review)
 
 - Target: derived `Eq`, `Hash`, `Ord`, `Display`, and `json.Codec` for

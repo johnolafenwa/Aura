@@ -134,7 +134,7 @@ impl Coverage {
             };
             instrument_function(function, &self.session, sites);
         }
-        Ok(CheckedMirModule(module))
+        CheckedMirModule::validated(module)
     }
 
     pub fn report(&self) -> Vec<FileReport> {

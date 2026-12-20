@@ -28,9 +28,9 @@ public copy class DateTime:
     invariant 0 <= self.subsecond_nanos and self.subsecond_nanos <= 999999999
     invariant -1439 <= self.utc_offset_minutes and self.utc_offset_minutes <= 1439
 
-    public def unix(self) -> int64:
-        """Whole seconds since 1970-01-01T00:00:00Z, rounded down."""
-        ensures -62135596800 <= result and result <= 253402300799
+    public spec def unix(self) -> int64:
+        """Whole seconds since 1970-01-01T00:00:00Z, rounded down, from
+        -62135596800 to 253402300799."""
         return self.unix_seconds
 
     public def unix_ms(self) -> int64:
@@ -38,14 +38,13 @@ public copy class DateTime:
         ensures -62135596800000 <= result and result <= 253402300799999
         return self.unix_seconds * 1000 + self.subsecond_nanos // 1000000
 
-    public def nanosecond(self) -> int64:
+    public spec def nanosecond(self) -> int64:
         """The nanoseconds past the whole second, from 0 to 999,999,999."""
-        ensures 0 <= result and result <= 999999999
         return self.subsecond_nanos
 
-    public def offset_minutes(self) -> int64:
-        """Minutes east of UTC at which the calendar fields are read."""
-        ensures -1439 <= result and result <= 1439
+    public spec def offset_minutes(self) -> int64:
+        """Minutes east of UTC at which the calendar fields are read, from
+        -1439 to 1439."""
         return self.utc_offset_minutes
 
     def local_seconds(self) -> int64:
@@ -77,6 +76,9 @@ public copy class DateTime:
 
     public def date(self) -> (int64, int64, int64):
         """The year, month, and day together."""
+        ensures 0 <= result[0] and result[0] <= 10000
+        ensures 1 <= result[1] and result[1] <= 12
+        ensures 1 <= result[2] and result[2] <= 31
         days = self.local_days()
         return (civil_year(days), civil_month(days), civil_day(days))
 
@@ -114,6 +116,9 @@ public copy class DateTime:
 
     public def to_utc(self) -> DateTime:
         """The same instant read at UTC."""
+        ensures result.unix() == self.unix()
+        ensures result.nanosecond() == self.nanosecond()
+        ensures result.offset_minutes() == 0
         return DateTime(
             unix_seconds=self.unix_seconds,
             subsecond_nanos=self.subsecond_nanos,
@@ -122,6 +127,16 @@ public copy class DateTime:
 
     public def to_offset(self, minutes: int64) -> Result[DateTime, Error]:
         """The same instant read `minutes` east of UTC."""
+        ensures result.is_ok() == (-1439 <= minutes and minutes <= 1439)
+        ensures match result:
+            case Result.Ok(dt):
+                (
+                    dt.unix_seconds == self.unix()
+                    and dt.subsecond_nanos == self.nanosecond()
+                    and dt.utc_offset_minutes == minutes
+                )
+            case Result.Err(_):
+                true
         if minutes < -1439 or minutes > 1439:
             return Result.Err(
                 Error.Invalid(message=f"offset of {minutes} minutes is a day or more")
@@ -137,6 +152,8 @@ public copy class DateTime:
     public def to_local(self) -> DateTime:
         """The same instant read at the offset the system's time zone has at
         that instant."""
+        ensures result.unix() == self.unix()
+        ensures result.nanosecond() == self.nanosecond()
         return DateTime(
             unix_seconds=self.unix_seconds,
             subsecond_nanos=self.subsecond_nanos,
@@ -147,6 +164,7 @@ public copy class DateTime:
     public def add(self, amount: Duration) -> DateTime:
         """The instant `amount` later, at the same offset. Traps when the
         result leaves the years 1 to 9999."""
+        ensures result.offset_minutes() == self.offset_minutes()
         mut total_seconds = self.unix_seconds + time.__aura_duration_seconds(amount)
         mut total_nanos = self.subsecond_nanos + time.__aura_duration_nanos(amount)
         if total_nanos >= 1000000000:
@@ -161,11 +179,15 @@ public copy class DateTime:
             utc_offset_minutes=self.utc_offset_minutes,
         )
 
+    @trusted("Duration * -1 is checked i128 arithmetic the verifier does not model; it traps only for the minimum Duration, and add keeps the offset")
     public def sub(self, amount: Duration) -> DateTime:
         """The instant `amount` earlier, at the same offset. Traps when the
         result leaves the years 1 to 9999."""
+        ensures result.offset_minutes() == self.offset_minutes()
         return self.add(amount * -1)
 
+    # no-contract: the result is a Duration, which the verifier does not model
+    @allow("missing-contract")
     public def since(self, earlier: DateTime) -> Duration:
         """The time from `earlier` to this instant. It is negative when
         `earlier` is the later of the two."""
@@ -177,6 +199,13 @@ public copy class DateTime:
     public def is_before(self, other: DateTime) -> bool:
         """Whether this instant is earlier than `other`, whatever their
         offsets."""
+        ensures result == (
+            self.unix() < other.unix()
+            or (
+                self.unix() == other.unix()
+                and self.nanosecond() < other.nanosecond()
+            )
+        )
         if self.unix_seconds != other.unix_seconds:
             return self.unix_seconds < other.unix_seconds
         return self.subsecond_nanos < other.subsecond_nanos
@@ -184,10 +213,21 @@ public copy class DateTime:
     public def is_after(self, other: DateTime) -> bool:
         """Whether this instant is later than `other`, whatever their
         offsets."""
+        ensures result == (
+            other.unix() < self.unix()
+            or (
+                other.unix() == self.unix()
+                and other.nanosecond() < self.nanosecond()
+            )
+        )
         return other.is_before(self)
 
     public def same_instant(self, other: DateTime) -> bool:
         """Whether both are the same instant, whatever their offsets."""
+        ensures result == (
+            self.unix() == other.unix()
+            and self.nanosecond() == other.nanosecond()
+        )
         return (
             self.unix_seconds == other.unix_seconds
             and self.subsecond_nanos == other.subsecond_nanos
@@ -196,6 +236,7 @@ public copy class DateTime:
     public def to_rfc3339(self) -> str:
         """The date and time as RFC 3339 text, such as
         `2026-11-10T20:14:38Z` or `2026-11-10T21:14:38.250+01:00`."""
+        ensures len(result) >= 20
         return time.__aura_rfc3339(
             self.unix_seconds, self.subsecond_nanos, self.utc_offset_minutes
         )
@@ -204,6 +245,11 @@ public copy class DateTime:
         """The date and time written as `pattern` directs, where `%Y`,
         `%m`, `%d`, `%H`, `%M`, `%S` and the other directives stand for
         fields."""
+        ensures match result:
+            case Result.Ok(text):
+                pattern.contains("%") or text == pattern or text == ""
+            case Result.Err(_):
+                true
         text = time.__aura_format(
             self.unix_seconds, self.subsecond_nanos, self.utc_offset_minutes, pattern
         )
@@ -309,6 +355,16 @@ def days_in_month(year: int64, month: int64) -> int64:
 def checked(seconds: int64, nanos: int64, offset: int64) -> Result[DateTime, Error]:
     requires 0 <= nanos and nanos <= 999999999
     requires -1439 <= offset and offset <= 1439
+    ensures result.is_ok() == (-62135596800 <= seconds and seconds <= 253402300799)
+    ensures match result:
+        case Result.Ok(dt):
+            (
+                dt.unix_seconds == seconds
+                and dt.subsecond_nanos == nanos
+                and dt.utc_offset_minutes == offset
+            )
+        case Result.Err(_):
+            true
     if seconds < -62135596800 or seconds > 253402300799:
         return Result.Err(Error.Invalid(message="the year is outside 1 to 9999"))
     return Result.Ok(
@@ -318,15 +374,20 @@ def checked(seconds: int64, nanos: int64, offset: int64) -> Result[DateTime, Err
 
 public def now() -> DateTime:
     """The current instant from the system clock, read at UTC."""
+    ensures result.unix() >= 0
+    ensures result.offset_minutes() == 0
     (seconds, nanos) = time.__aura_now()
     return DateTime(unix_seconds=seconds, subsecond_nanos=nanos, utc_offset_minutes=0)
 
 
 public def now_local() -> DateTime:
     """The current instant, read at the system time zone's current offset."""
+    ensures result.unix() >= 0
     return now().to_local()
 
 
+# no-contract: the result is a Duration, which the verifier does not model
+@allow("missing-contract")
 public def monotonic() -> Duration:
     """The time since an arbitrary fixed point in the past, from a clock
     that never goes backward. Subtract two readings to time something."""
@@ -336,6 +397,21 @@ public def monotonic() -> Duration:
 public def from_unix(seconds: int64, nanosecond: int64 = 0) -> Result[DateTime, Error]:
     """The instant `seconds` and `nanosecond` after 1970-01-01T00:00:00Z,
     read at UTC."""
+    ensures result.is_ok() == (
+        0 <= nanosecond
+        and nanosecond <= 999999999
+        and -62135596800 <= seconds
+        and seconds <= 253402300799
+    )
+    ensures match result:
+        case Result.Ok(dt):
+            (
+                dt.unix_seconds == seconds
+                and dt.subsecond_nanos == nanosecond
+                and dt.utc_offset_minutes == 0
+            )
+        case Result.Err(_):
+            true
     if nanosecond < 0 or nanosecond > 999999999:
         return Result.Err(
             Error.Invalid(message=f"nanosecond {nanosecond} is outside 0 to 999999999")
@@ -345,6 +421,18 @@ public def from_unix(seconds: int64, nanosecond: int64 = 0) -> Result[DateTime, 
 
 public def from_unix_ms(milliseconds: int64) -> Result[DateTime, Error]:
     """The instant `milliseconds` after 1970-01-01T00:00:00Z, read at UTC."""
+    ensures result.is_ok() == (
+        -62135596800000 <= milliseconds and milliseconds <= 253402300799999
+    )
+    ensures match result:
+        case Result.Ok(dt):
+            (
+                dt.unix_seconds == milliseconds // 1000
+                and dt.subsecond_nanos == milliseconds % 1000 * 1000000
+                and dt.utc_offset_minutes == 0
+            )
+        case Result.Err(_):
+            true
     # `%` rounds toward negative infinity, as `//` does, so the remainder is
     # from 0 to 999 and nothing overflows near the smallest int64.
     return checked(milliseconds // 1000, milliseconds % 1000 * 1000000, 0)
@@ -360,6 +448,27 @@ public def utc(
     nanosecond: int64 = 0,
 ) -> Result[DateTime, Error]:
     """The instant with these calendar fields at UTC."""
+    ensures result.is_err() or (
+        1 <= year
+        and year <= 9999
+        and 1 <= month
+        and month <= 12
+        and 1 <= day
+        and day <= 31
+        and 0 <= hour
+        and hour <= 23
+        and 0 <= minute
+        and minute <= 59
+        and 0 <= second
+        and second <= 59
+        and 0 <= nanosecond
+        and nanosecond <= 999999999
+    )
+    ensures match result:
+        case Result.Ok(dt):
+            dt.subsecond_nanos == nanosecond and dt.utc_offset_minutes == 0
+        case Result.Err(_):
+            true
     if year < 1 or year > 9999:
         return Result.Err(Error.Invalid(message=f"year {year} is outside 1 to 9999"))
     if month < 1 or month > 12:
@@ -386,6 +495,7 @@ public def utc(
 
 def parsed(ok: bool) -> Result[DateTime, Error]:
     # The host keeps the instant or the failure of the parse just made.
+    ensures ok or result.is_err()
     if not ok:
         return Result.Err(Error.Invalid(message=time.__aura_error()))
     return checked(
@@ -398,10 +508,12 @@ def parsed(ok: bool) -> Result[DateTime, Error]:
 public def parse_rfc3339(text: str) -> Result[DateTime, Error]:
     """Parses RFC 3339 text such as `2026-11-10T20:14:38Z` or
     `2026-11-10T21:14:38.25+01:00`. The result keeps the text's offset."""
+    ensures len(text) >= 20 or result.is_err()
     return parsed(time.__aura_parse_rfc3339(text))
 
 
 public def parse(text: str, pattern: str) -> Result[DateTime, Error]:
     """Parses `text` written as `pattern` directs, with the directives of
     `DateTime.format`. A pattern without `%z` reads the fields at UTC."""
+    ensures (pattern.contains("%") and len(text) >= 2) or result.is_err()
     return parsed(time.__aura_parse(text, pattern))

@@ -65,7 +65,7 @@ public trait Iterator[T]:
         while true:
             match own source.next():
                 case Item(_):
-                    total += 1
+                    total = total.saturating_add(1)
                 case _:
                     return total
 
@@ -147,6 +147,7 @@ impl[T] IntoIterator[T] for list[T]:
 
 public def list_iter[T](values: own list[T]) -> ListIter[T]:
     """A lazy iterator that yields the items of `values` in order."""
+    ensures len(result.rest) == len(old(values))
     mut rest = values
     rest.reverse()
     return ListIter[T](rest=rest)
@@ -163,6 +164,8 @@ public class Generator[T]:
     """
     handle: iter.GeneratorHandle
 
+    # no-contract: the only state is an opaque host handle (not comparable, not copyable into `old`); closing changes host state only
+    @allow("missing-contract")
     public def close(mut self):
         """Stops the generator. A suspended body runs its cleanup as if it
         returned at its `yield`. Closing an ended generator does nothing."""
@@ -294,6 +297,7 @@ public class EnumerateIter[I]:
 
 
 impl[Item, I: Iterator[Item]] Iterator[(int64, Item)] for EnumerateIter[I]:
+    @trusted("the position grows by one per item yielded, so it stays far below 2^63")
     def next(mut self) -> Step[(int64, Item)]:
         match own self.source.next():
             case Item(value):
@@ -331,21 +335,25 @@ public class RangeIter:
 
 
 impl Iterator[int64] for RangeIter:
+    @trusted("the differences are taken in int128, where two int64 values cannot overflow, and the next value lies between the current one and the stop")
     def next(mut self) -> Step[int64]:
         if self.step > 0 and self.current >= self.stop:
             return Step.End
         if self.step < 0 and self.current <= self.stop:
             return Step.End
         value = self.current
-        if (self.step > 0 and self.stop - value <= self.step) or (self.step < 0 and self.stop - value >= self.step):
+        left = (self.stop as int128) - (value as int128)
+        if (self.step > 0 and left <= (self.step as int128)) or (self.step < 0 and left >= (self.step as int128)):
             self.current = self.stop
         else:
             self.current = value + self.step
         return Step.Item(value)
 
 
+@trusted("a zero step stops at the `assert`, as `range` does, so callers need not prove it")
 public def range_iter(start: int64, stop: int64, step: int64) -> RangeIter:
     """A lazy iterator over `range(start, stop, step)`: it yields each value
     when asked instead of building a list."""
+    ensures result.current == start and result.step == step
     assert step != 0, "range step must not be zero"
     return RangeIter(current=start, stop=stop, step=step)
