@@ -3,6 +3,9 @@ pub(crate) use conditional::root_imports;
 pub(crate) const CONDITION_RESULT: &str = "conditional predicate";
 mod module_state;
 mod proof_steps;
+mod recovery;
+pub(crate) use recovery::parse_for_path_recovering;
+pub use recovery::{failed_bindings, parse_recovering};
 mod property_setters;
 mod refinements;
 mod tensor_shapes;
@@ -584,6 +587,7 @@ fn parse_expression_with_recursion_depth(source: &str, recursion_depth: usize) -
 mod layout_controls;
 
 struct Parser {
+    recovery: Option<recovery::Recovery>,
     tokens: Vec<Token>,
     declaration_ifs: Vec<conditional::Suite>,
     projected: bool,
@@ -634,6 +638,7 @@ impl Parser {
 
     fn with_recursion_depth(tokens: Vec<Token>, recursion_depth: usize) -> Self {
         Self {
+            recovery: None,
             tokens,
             declaration_ifs: Vec::new(),
             projected: false,
@@ -712,74 +717,81 @@ impl Parser {
         self.skip_newlines();
 
         while !(self.at_eof() || nested && self.at_simple(&TokenKind::Dedent)) {
-            let suite = (self.at_simple(&TokenKind::KwIf) && !self.projected)
-                .then(|| self.declaration_kind(&imports, &constants, seen_statement))
-                .flatten();
-            if let Some(required) = suite {
-                for mut branch in
-                    self.parse_declaration_arms(required, |parser| parser.parse_module_suite(true))?
-                {
-                    imports.append(&mut branch.imports);
-                    constants.append(&mut branch.constants);
-                    items.append(&mut branch.items);
-                    top_level_stmts.append(&mut branch.top_level_stmts);
-                    module_asm.append(&mut branch.module_asm);
-                }
-            } else if matches!(self.current_kind(), TokenKind::Identifier(n) if n == "module_asm")
-                && matches!(self.peek_kind(1), Some(TokenKind::LParen))
-            {
-                let expr = self.parse_expr()?;
-                module_asm.push(crate::inline_asm::module_template(&expr)?.to_string());
-                self.asm_spans.push(expr.span);
-                self.expect_statement_terminator()?;
-            } else if self.at_keyword_import() || self.at_from_import_start() {
-                imports.push(self.parse_import()?);
-            } else if self.at_type_alias_start() {
-                items.push(self.parse_item()?);
-            } else if self.at_module_constant_start() && !seen_statement {
-                constants.push(self.parse_module_constant()?);
-            } else if seen_statement
-                && self.at_simple(&TokenKind::KwPublic)
-                && matches!(self.peek_kind(1), Some(TokenKind::Identifier(_)))
-                && !matches!(self.peek_kind(2), Some(TokenKind::StringLiteral(_)))
-            {
-                return Err(Diagnostic::coded_at(
-                    "AU1101",
-                    self.current_span(),
-                    "a public module constant must come before the first top-level statement",
-                ));
-            } else if self.at_simple(&TokenKind::At)
-                && !matches!(self.peek_kind(1), Some(TokenKind::Identifier(name)) if name == "property")
-            {
-                self.parse_decorated_declaration(&mut items, &mut constants, seen_statement)?;
-            } else if self.at_simple(&TokenKind::KwPublic)
-                || self.at_simple(&TokenKind::At)
-                || self.at_copy_class_start()
-                || self.at_keyword_class()
-                || self.at_keyword_enum()
-                || self.at_keyword_extern()
-                || self.at_keyword_def()
-                || self.at_spec_def_start()
-                || self.at_opaque_spec_def_start()
-                || self.at_lemma_def_start()
-                || self.at_export_def_start()
-                || self.at_keyword_trait()
-                || self.at_keyword_impl()
-            {
-                items.push(self.parse_item()?);
-            } else {
-                let statement = self.parse_stmt()?;
-                if let Stmt::Expr(stmt) = &statement {
-                    if crate::inline_asm::is_asm(&stmt.expr) {
-                        return Err(Diagnostic::coded_at(
-                            "AU2093",
-                            stmt.span,
-                            "use module_asm at module scope",
-                        ));
+            let start = self.index;
+            let result = (|| {
+                let suite = (self.at_simple(&TokenKind::KwIf) && !self.projected)
+                    .then(|| self.declaration_kind(&imports, &constants, seen_statement))
+                    .flatten();
+                if let Some(required) = suite {
+                    for mut branch in self.parse_declaration_arms(required, |parser| {
+                        parser.parse_module_suite(true)
+                    })? {
+                        imports.append(&mut branch.imports);
+                        constants.append(&mut branch.constants);
+                        items.append(&mut branch.items);
+                        top_level_stmts.append(&mut branch.top_level_stmts);
+                        module_asm.append(&mut branch.module_asm);
                     }
+                } else if matches!(self.current_kind(), TokenKind::Identifier(n) if n == "module_asm")
+                    && matches!(self.peek_kind(1), Some(TokenKind::LParen))
+                {
+                    let expr = self.parse_expr()?;
+                    module_asm.push(crate::inline_asm::module_template(&expr)?.to_string());
+                    self.asm_spans.push(expr.span);
+                    self.expect_statement_terminator()?;
+                } else if self.at_keyword_import() || self.at_from_import_start() {
+                    imports.push(self.parse_import()?);
+                } else if self.at_type_alias_start() {
+                    items.push(self.parse_item()?);
+                } else if self.at_module_constant_start() && !seen_statement {
+                    constants.push(self.parse_module_constant()?);
+                } else if seen_statement
+                    && self.at_simple(&TokenKind::KwPublic)
+                    && matches!(self.peek_kind(1), Some(TokenKind::Identifier(_)))
+                    && !matches!(self.peek_kind(2), Some(TokenKind::StringLiteral(_)))
+                {
+                    return Err(Diagnostic::coded_at(
+                        "AU1101",
+                        self.current_span(),
+                        "a public module constant must come before the first top-level statement",
+                    ));
+                } else if self.at_simple(&TokenKind::At)
+                    && !matches!(self.peek_kind(1), Some(TokenKind::Identifier(name)) if name == "property")
+                {
+                    self.parse_decorated_declaration(&mut items, &mut constants, seen_statement)?;
+                } else if self.at_simple(&TokenKind::KwPublic)
+                    || self.at_simple(&TokenKind::At)
+                    || self.at_copy_class_start()
+                    || self.at_keyword_class()
+                    || self.at_keyword_enum()
+                    || self.at_keyword_extern()
+                    || self.at_keyword_def()
+                    || self.at_spec_def_start()
+                    || self.at_opaque_spec_def_start()
+                    || self.at_lemma_def_start()
+                    || self.at_export_def_start()
+                    || self.at_keyword_trait()
+                    || self.at_keyword_impl()
+                {
+                    items.push(self.parse_item()?);
+                } else {
+                    let statement = self.parse_stmt()?;
+                    if let Stmt::Expr(stmt) = &statement {
+                        if crate::inline_asm::is_asm(&stmt.expr) {
+                            return Err(Diagnostic::coded_at(
+                                "AU2093",
+                                stmt.span,
+                                "use module_asm at module scope",
+                            ));
+                        }
+                    }
+                    seen_statement = true;
+                    top_level_stmts.push(statement);
                 }
-                seen_statement = true;
-                top_level_stmts.push(statement);
+                Ok(())
+            })();
+            if let Err(error) = result {
+                self.synchronize(start, error)?;
             }
             self.skip_newlines();
         }
@@ -3540,7 +3552,11 @@ impl Parser {
                 self.bump();
                 continue;
             }
-            body.push(self.parse_stmt()?);
+            let start = self.index;
+            match self.parse_stmt() {
+                Ok(statement) => body.push(statement),
+                Err(error) => self.synchronize(start, error)?,
+            }
         }
         self.expect_simple(TokenKind::Dedent)?;
         Ok((doc, contracts, body))
@@ -3865,7 +3881,11 @@ impl Parser {
                 self.bump();
                 continue;
             }
-            body.push(self.parse_stmt()?);
+            let start = self.index;
+            match self.parse_stmt() {
+                Ok(statement) => body.push(statement),
+                Err(error) => self.synchronize(start, error)?,
+            }
         }
         if body.is_empty() {
             body.push(Stmt::Pass(crate::ast::PassStmt {
@@ -3887,7 +3907,11 @@ impl Parser {
                 self.bump();
                 continue;
             }
-            body.push(self.parse_stmt()?);
+            let start = self.index;
+            match self.parse_stmt() {
+                Ok(statement) => body.push(statement),
+                Err(error) => self.synchronize(start, error)?,
+            }
         }
 
         self.expect_simple(TokenKind::Dedent)?;
@@ -4454,7 +4478,11 @@ impl Parser {
                 self.bump();
                 continue;
             }
-            body.push(self.parse_stmt()?);
+            let start = self.index;
+            match self.parse_stmt() {
+                Ok(statement) => body.push(statement),
+                Err(error) => self.synchronize(start, error)?,
+            }
         }
         self.expect_simple(TokenKind::Dedent)?;
         Ok((contracts, body))

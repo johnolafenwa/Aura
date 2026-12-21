@@ -206,8 +206,16 @@ Many Aura diagnostics have related lines like this, and they are often the
 part that tells you where to look. Add the `)` back, and `aura check` is happy
 again.
 
-`aura check` is fast, and it is the command you will run most while you
-write code. Editors run the same check on every keystroke, which we will set
+If we make two independent mistakes, `aura check` reports both. When the
+list is long, try `aura check --max-errors 5 broken.au`. A warning lets us
+keep running the program. An error stops us until we fix it.
+
+Look for a `fix` line under a diagnostic. Run `aura check --fix broken.au`
+to apply the automatic edits and check the file again. Review the changes
+before you commit them. The [Manual](/manual/diagnostics) explains which
+edits the compiler can make.
+
+Editors run the same check on every keystroke, which we will set
 up in the [next section](/book/ch01-03-hello-packages).
 
 ## Compiling a native executable

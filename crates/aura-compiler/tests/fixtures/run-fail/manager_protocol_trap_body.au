@@ -17,7 +17,7 @@ def work(items: list[int64]) -> int64:
     with outer = Tracer(name="outer"), legacy = Closer(name="legacy"):
         with inner = Tracer(name="inner"):
             return items[3]
-    return 0
+    return 0  # allow(AU2201)
 
 def main():
     print(work([1, 2]))

@@ -365,6 +365,8 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ## Tooling
 
+- `check`, `run` and `build` report up to 50 source errors by default. Set `--max-errors N` to change the limit. An invalid declaration can hide errors that depend on it.
+- [Automatic fixes](/manual/diagnostics#automatic-fixes) require a file and a single target. They can edit checked files under the package source root. Without a manifest, they edit only the named file.
 - Spec mutation testing selects source edits with known syntax and skips unresolved call signatures. Survivors can be equivalent to the original function.
 - `build` requires a host C compiler, or on Windows the Microsoft linker from the Visual Studio C++ build tools. On Windows `run --backend direct` needs that linker too; plain `run` does not. Source-checkout builds may use Cargo to refresh the native runtime. Release archives carry that runtime and do not require Rust or the source checkout.
 - Native `run` cache entries larger than 512 MiB are not retained. The just-built program still runs, but a later invocation rebuilds it instead of using the cache.

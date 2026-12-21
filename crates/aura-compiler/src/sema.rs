@@ -1,4 +1,5 @@
 mod capabilities;
+pub(crate) mod diagnostics;
 mod drop_hooks;
 use capabilities::resolve_param_passings;
 pub(crate) use capabilities::{assertion_dispatch_is_non_consuming, resolve_param_passing};
@@ -1851,6 +1852,7 @@ type RecursionMeasure = (String, Vec<Option<String>>);
 
 #[derive(Clone)]
 struct FunctionChecker<'a> {
+    recovery: Option<Rc<diagnostics::Recovery>>,
     root_module_name: &'a str,
     module_name: &'a str,
     type_names: &'a TypeDefinitions,
@@ -3146,6 +3148,7 @@ impl<'a> FunctionChecker<'a> {
             std::sync::OnceLock::new();
         Self {
             root_module_name: module_name,
+            recovery: None,
             module_name,
             type_names,
             type_arities,
@@ -3204,6 +3207,7 @@ impl<'a> FunctionChecker<'a> {
     fn with_return_type(&self, return_type: Type) -> Self {
         Self {
             root_module_name: self.root_module_name,
+            recovery: self.recovery.clone(),
             module_name: self.module_name,
             type_names: self.type_names,
             type_arities: self.type_arities,
@@ -3256,6 +3260,7 @@ impl<'a> FunctionChecker<'a> {
     ) -> Self {
         Self {
             root_module_name: self.root_module_name,
+            recovery: self.recovery.clone(),
             module_name: self.module_name,
             type_names: self.type_names,
             type_arities: self.type_arities,
@@ -3304,6 +3309,7 @@ impl<'a> FunctionChecker<'a> {
     fn with_module_name(&self, module_name: &'a str) -> Self {
         Self {
             root_module_name: self.root_module_name,
+            recovery: self.recovery.clone(),
             module_name,
             type_names: self.type_names,
             type_arities: self.type_arities,
@@ -3352,6 +3358,7 @@ impl<'a> FunctionChecker<'a> {
     fn with_rng_clone_obligation_sink(&self, sink: Rc<RefCell<BTreeSet<String>>>) -> Self {
         Self {
             root_module_name: self.root_module_name,
+            recovery: self.recovery.clone(),
             module_name: self.module_name,
             type_names: self.type_names,
             type_arities: self.type_arities,
@@ -4287,7 +4294,7 @@ impl<'a> FunctionChecker<'a> {
         if function.lemma {
             return checker.check_lemma(function, &mut locals, &return_type);
         }
-        checker.check_contracts(function, &locals, &return_type)?;
+        checker.report(checker.check_contracts(function, &locals, &return_type))?;
         if contracts_only {
             return Ok(());
         }
@@ -4458,7 +4465,7 @@ impl<'a> FunctionChecker<'a> {
             *checker.recursion_measure.borrow_mut() = None;
             return checker.check_spec_function(method, &mut locals, &return_type);
         }
-        checker.check_contracts(method, &locals, &return_type)?;
+        checker.report(checker.check_contracts(method, &locals, &return_type))?;
         let flow = checker.check_block(&method.body, &mut locals, &return_type, 0, true)?;
         if return_type != Type::Unit && flow != BlockFlow::AlwaysReturns {
             return Err(Diagnostic::at(
@@ -5212,18 +5219,22 @@ impl<'a> FunctionChecker<'a> {
         )
     }
 
-    fn check_block(
+    fn check_statements(
         &self,
         body: &[Stmt],
         locals: &mut HashMap<String, LocalBinding>,
         return_type: &Type,
         loop_depth: usize,
         allow_return: bool,
+        mut cursor: Option<&mut diagnostics::Cursor>,
     ) -> Result<BlockFlow> {
         let mut flow = BlockFlow::FallsThrough;
         let mut diverges = false;
 
         for (stmt_index, stmt) in body.iter().enumerate() {
+            if let Some(cursor) = &mut cursor {
+                cursor.save(stmt_index, locals);
+            }
             self.expire_views_before(statement_span(stmt), locals);
             // `ghost` code, which only the verifier reads, may use `spec def`s.
             let _ghost_spec = is_ghost_stmt(stmt).then(|| SpecScope::enter(&self.in_spec));
@@ -5807,7 +5818,7 @@ impl<'a> FunctionChecker<'a> {
                         ));
                     }
                     if &ty != return_type {
-                        return Err(self.with_trait_object_mismatch_help(
+                        let mut error = self.with_trait_object_mismatch_help(
                             Diagnostic::at(
                                 return_stmt.span,
                                 format!(
@@ -5817,7 +5828,17 @@ impl<'a> FunctionChecker<'a> {
                             ),
                             return_type,
                             &ty,
-                        ));
+                        );
+                        if *return_type == Type::Unit
+                            && (is_integer_type(&ty)
+                                || is_float_type(&ty)
+                                || ty == Type::named("bool")
+                                || ty == Type::named("str"))
+                        {
+                            error.pending_fix =
+                                Some(crate::diag::PendingFix::ReturnType(ty.to_string()));
+                        }
+                        return Err(error);
                     }
                     if view_contract.is_none() {
                         if let Some(value) = &return_stmt.value {
@@ -7084,7 +7105,7 @@ impl<'a> FunctionChecker<'a> {
                         "cannot assign to immutable binding `{}`; declare it with `mut` to rebind it",
                         binding_name
                     ),
-                ));
+                ).with_pending_fix(crate::diag::PendingFix::Rebind(binding_name.clone())));
             }
 
             if existing.moved && assign.op.is_some() {
@@ -9283,12 +9304,12 @@ impl<'a> FunctionChecker<'a> {
                         "AU2005",
                         expr.span,
                         "unknown name `True`; did you mean `true`?",
-                    )),
+                    ).with_pending_fix(crate::diag::PendingFix::Name(name.clone(), Some(name.to_ascii_lowercase())))),
                     "False" => Err(Diagnostic::coded_at(
                         "AU2005",
                         expr.span,
                         "unknown name `False`; did you mean `false`?",
-                    )),
+                    ).with_pending_fix(crate::diag::PendingFix::Name(name.clone(), Some(name.to_ascii_lowercase())))),
                     _ if locals.contains_key(&crate::parser::ghost_name(name)) => {
                         Err(Diagnostic::coded_at(
                             "AU2048",
@@ -9298,10 +9319,10 @@ impl<'a> FunctionChecker<'a> {
                             ),
                         ))
                     }
-                    _ => Err(Diagnostic::at(
-                        expr.span,
-                        format!("unknown name `{}`", name),
-                    )),
+                    _ => {
+                        let candidates = locals.iter().filter(|(_, binding)| !binding.moved).map(|(key, _)| key.as_str());
+                        Err(callables::suggest_name(Diagnostic::at(expr.span, format!("unknown name `{}`", name)), name, candidates, false))
+                    }
                 }
             }
             ExprKind::Int(value) => {
@@ -19030,9 +19051,10 @@ impl<'a> FunctionChecker<'a> {
     ) -> Result<Type> {
         match &expr.kind {
             ExprKind::Name(name) => {
-                let binding = locals
-                    .get(name)
-                    .ok_or_else(|| Diagnostic::at(expr.span, format!("unknown name `{}`", name)))?;
+                let binding = locals.get(name).ok_or_else(|| {
+                    Diagnostic::at(expr.span, format!("unknown name `{}`", name))
+                        .with_pending_fix(crate::diag::PendingFix::Name(name.clone(), None))
+                })?;
                 self.ensure_pattern_binding_not_stale(name, expr.span, binding)?;
                 if binding.moved {
                     return Err(self.moved_value_diagnostic(name, expr.span, binding));

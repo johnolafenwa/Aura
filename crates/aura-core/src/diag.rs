@@ -59,6 +59,7 @@ pub struct DiagnosticDetails {
     pub assertion_operands: Vec<AssertionOperand>,
     pub help: Vec<String>,
     pub edits: Vec<DiagnosticEdit>,
+    pub pending_fix: Option<PendingFix>,
     pub call_frames: Vec<RuntimeCallFrame>,
     /// The calls left out of the middle of a deep call chain: how many of
     /// `call_frames` come before the gap, and how many calls the gap holds.
@@ -69,6 +70,17 @@ pub struct DiagnosticDetails {
     pub partial_stdout: Option<String>,
     runtime_frames_captured: bool,
     compile_time_capacity: bool,
+}
+
+/// Checker facts that need the original source before they can become edits.
+/// Only completed edits appear in the wire format.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PendingFix {
+    Name(String, Option<String>),
+    Rebind(String),
+    ReturnType(String),
+    MatchArms(Vec<String>),
+    ExtraArgument(Span),
 }
 
 impl Deref for Diagnostic {
@@ -473,6 +485,16 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU2157",
         band: "names/types",
         title: "misplaced `example` clause",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2200",
+        band: "lint",
+        title: "unused import",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2201",
+        band: "lint",
+        title: "unreachable statement",
     },
     DiagnosticCodeInfo {
         code: "AU2270",
@@ -1339,6 +1361,7 @@ impl Diagnostic {
                 assertion_operands: Vec::new(),
                 help: Vec::new(),
                 edits: Vec::new(),
+                pending_fix: None,
                 call_frames: Vec::new(),
                 omitted_call_frames: None,
                 task_ancestry: Vec::new(),
@@ -1431,6 +1454,11 @@ impl Diagnostic {
 
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help.push(help.into());
+        self
+    }
+
+    pub fn with_pending_fix(mut self, fix: PendingFix) -> Self {
+        self.pending_fix = Some(fix);
         self
     }
 

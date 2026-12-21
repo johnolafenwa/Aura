@@ -222,9 +222,8 @@ pub(super) fn verify_or_exit(
                 .map(|(path, _, diagnostic)| diagnostic.structured(path))
                 .collect();
             structured.push(summary.structured(first_path));
-            eprintln!(
-                "{}",
-                serde_json::json!({ "schema_version": 1, "diagnostics": structured })
+            super::source_diagnostics::json_outcome(
+                serde_json::json!({ "schema_version": 1, "diagnostics": structured }),
             );
         }
     }
