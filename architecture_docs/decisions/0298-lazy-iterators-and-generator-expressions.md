@@ -63,6 +63,15 @@ adapter calls it does not model as not modeled. A lambda written in a
 that function's trust, so a trusted function's reason covers every line
 written inside it.
 
+Lowering adds the adapter classes and their `Iterator` methods, and the
+default methods' copies on `iter.Generator`, to every program that imports
+`iter` directly or through another library module. Before native code
+generation, `native_codegen_reachability` drops each such library method
+that no kept function names, by function name, by a specialized copy's
+name, or by the method name of a member call the emitter resolves itself.
+Without that pass a program that never maps or filters spent about 10%
+longer in native code generation.
+
 ## Tests
 
 - `tests/fixtures/run-pass/generator_expressions.au`,
@@ -73,3 +82,5 @@ written inside it.
 - `tests/fixtures/run-pass/generator_expression_sources.au`: every kind of
   source on both backends.
 - `verify_status_tests.rs`: a lambda in a trusted body shares its trust.
+- `native_codegen_tests.rs`: an unused adapter method is not emitted, and
+  a used one keeps its specialized copy and generic method.
