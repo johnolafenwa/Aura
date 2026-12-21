@@ -10,6 +10,17 @@ in this file.
 - Build [WebAssembly](docs/manual/webassembly.md) commands for Wasmtime with
   `--target wasm32-wasip1`. Use `--target wasm32-unknown-unknown --lib` to
   call exported functions from JavaScript.
+- A `lemma def` that calls itself, directly or through other lemmas, needs
+  a `decreases` measure, and so does a `while` loop in a lemma body or a
+  `by` block. Such erased proofs never run, so the verifier must know they
+  end. Missing one is `AU2048`.
+- `aura verify` reads the index an owned `for x in own xs:` loop takes as
+  counting from the end, as it does at run time, so it checks the loop body.
+  Each pass takes one element, so a counter the loop steps once a pass,
+  such as `n += 1`, stays within the list's length.
+- `aura build --remove-proved-checks` keeps the checks that evaluate a
+  function's own `requires`. They were proved by assuming the clause itself,
+  so a call from unverified code could pass with a wrapped value.
 - `aura verify` checks each lane of `+`, `-`, `*` and unary `-` on
   `simd.I64x2` and `simd.I64x4` for overflow. These calls were reported
   proved with no checks even though a lane could overflow and trap.

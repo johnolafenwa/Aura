@@ -361,6 +361,57 @@ def main():
 }
 
 #[test]
+fn a_lock_block_hands_back_an_object_that_keeps_its_invariants() {
+    // A lock block can change the guarded object freely, but what it puts
+    // back is what `replace` and the next block return, and those results
+    // are assumed to keep the class invariants. So leaving the block
+    // proves them, as passing the object to a function would.
+    let Some(report) = verify(
+        r#"
+import sync
+
+class Acc:
+    n: int64
+    invariant 0 <= self.n and self.n < 3
+
+def use(a: Acc) -> int64:
+    xs = [1, 2, 3]
+    return xs[a.n]
+
+def broken(m: sync.Mutex[Acc]) -> int64:
+    with a = m.lock():
+        a.n = 100
+    old = m.replace(Acc(n=2))
+    return use(old)
+
+def kept(m: sync.Mutex[Acc]) -> None:
+    with a = m.lock():
+        a.n = 2
+
+class Pair:
+    n: int64
+    m: int64
+    invariant 0 <= self.n and self.n < 3
+
+def untouched(p: sync.Mutex[Pair]) -> int64:
+    xs = [1, 2, 3]
+    mut r = 0
+    with q = p.lock():
+        q.m = 5
+        r = xs[q.n]
+    return r
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        open_checks(&report),
+        ["14 class invariant in broken"],
+        "{report:#?}"
+    );
+}
+
+#[test]
 fn a_value_inside_a_held_lock_is_stable() {
     // No other task can change the guarded value while the block holds
     // the lock, even across a call that may let another task run.

@@ -653,7 +653,7 @@ const ADDITIONAL_EXAMPLE_CASES: &[(&str, &str, &str)] = &[
     (
         "examples/collections/list_iteration.au",
         include_str!("../../../examples/collections/list_iteration.au"),
-        "Ada\nGrace\n2\n9\n",
+        "Ada\nGrace\n2\n4\n5\n2\n",
     ),
     (
         "examples/collections/list_polish.au",

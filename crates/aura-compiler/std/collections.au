@@ -778,8 +778,10 @@ public class SortedSet[T: Ord[T]]:
     public def range(self, low: T, high: T) -> list[T]:
         ensures self.map.may_hold() or len(result) == 0
         mut keys: list[T] = []
+        # A map that holds nothing has no range to copy.
+        if not self.map.may_hold():
+            return keys
         for key, _ in own self.map.range(low, high):
-            invariant self.map.may_hold() or len(keys) == 0
             keys.append(key)
         return keys
 

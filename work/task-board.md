@@ -2,6 +2,15 @@
 
 Last updated: 2026-12-18
 
+## Proof soundness fixes (in review)
+
+- Target: fix what a soundness review of the verifier and the built-in
+  proof engine found.
+- Done: erased proofs must end, writes through a view reach their target,
+  lock blocks keep class invariants, engine arithmetic near the `i128`
+  limits. [Work note](2026-12-18-proof-soundness-fixes.md)
+- Remaining: CI on the PR.
+
 ## Lint command and REPL (C16, in review)
 
 - Target: `aura lint` with warning rules, settings, suppression and fixes,
