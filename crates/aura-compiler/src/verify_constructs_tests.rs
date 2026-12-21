@@ -472,3 +472,79 @@ def main():
         ],
     );
 }
+
+/// A stepped `range` bounds its target below the stop, `range(stop=n)`
+/// counts like `range(n)`, and `enumerate(xs, start=1)` proves its count
+/// fits: three false failures found making the book strict (ADR-0286).
+#[test]
+fn stepped_and_named_ranges_and_an_enumerate_start_prove() {
+    let Some(report) = verify(
+        r#"
+def every_fourth(xs: list[int64]) -> int64:
+    mut total = 0
+    for i in range(0, len(xs), 4):
+        total = xs[i]
+    return total
+
+def lanes_ahead(xs: list[int64]) -> int64:
+    mut total = 0
+    for i in range(0, len(xs) - 3, 4):
+        total = xs[i + 3]
+    return total
+
+def first_three(xs: list[int64]) -> int64:
+    requires len(xs) >= 3
+    mut total = 0
+    for i in range(stop=3):
+        total = xs[i]
+    for i in range(1, stop=3):
+        total = xs[i]
+    return total
+
+def numbered(xs: list[int64]) -> int64:
+    mut last = 0
+    for n, x in enumerate(xs, start=1):
+        last = n
+    return last
+"#,
+    ) else {
+        return;
+    };
+    assert!(
+        open_checks(&report).is_empty(),
+        "{:#?}",
+        open_checks(&report)
+    );
+}
+
+/// The bound a stepped `range` gives is no wider than the truth: reading
+/// past the stop, or a stop past the list, still fails.
+#[test]
+fn a_stepped_range_still_refutes_reads_past_its_stop() {
+    let Some(report) = verify(
+        r#"
+def past_stop(xs: list[int64]) -> int64:
+    mut total = 0
+    for i in range(0, len(xs) + 4, 4):
+        total = xs[i]
+    return total
+
+def ahead(xs: list[int64]) -> int64:
+    mut total = 0
+    for i in range(0, len(xs), 4):
+        total = xs[i + 3]
+    return total
+"#,
+    ) else {
+        return;
+    };
+    let open = open_checks(&report);
+    assert!(
+        open.contains(&"5 index in range failed".to_string()),
+        "{open:#?}"
+    );
+    assert!(
+        open.contains(&"11 index in range failed".to_string()),
+        "{open:#?}"
+    );
+}

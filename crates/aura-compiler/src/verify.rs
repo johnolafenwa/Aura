@@ -53,6 +53,8 @@ mod raw_memory;
 mod recovery;
 #[path = "verify_shapes.rs"]
 mod shapes;
+#[path = "verify_simd.rs"]
+mod simd;
 #[path = "verify_smt.rs"]
 pub mod smt;
 #[path = "verify_spec.rs"]
