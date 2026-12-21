@@ -11910,6 +11910,20 @@ fn assembly_form_completion_uses_statement_scope_and_target() {
 }
 
 #[test]
+fn blocking_ffi_preserves_the_marker_in_tooling() {
+    let source = "public extern \"C\" def read_byte() -> int32 blocking\n";
+    let module = crate::parser::parse(source).unwrap();
+    let Item::ExternFunction(function) = &module.items[0] else {
+        panic!()
+    };
+    assert!(super::format_extern_function_hover(function).contains("int32 blocking"));
+    assert!(super::format_extern_function_detail(function).contains("int32 blocking"));
+    assert!(symbols_from_module(&module, source)[0]
+        .detail
+        .ends_with("int32 blocking"));
+}
+
+#[test]
 fn editor_diagnostic_retains_module_and_multiline_replacement() {
     let error = Diagnostic::coded_at("AU2001", Span::new(2, 3), "unknown name")
         .with_render_context("module.au", "\n  missing\n")

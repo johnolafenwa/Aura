@@ -41,6 +41,14 @@ Last updated: 2026-12-18
 - Both examples verify and run under their hosts. See the
   [work note](2026-12-17-webassembly.md) for checks and limits.
 
+## Task preemption (in review)
+
+- Give tasks a 5 ms slice on both backends. Let idle workers schedule
+  preempted tasks and keep workers available during blocking waits.
+- [Work note](2026-12-17-task-preemption.md) covers scheduling, foreign
+  calls, backend tests and documentation.
+- Integration checks and benchmark results are pending.
+
 ## Compiler diagnostics (in review)
 
 - Collect independent errors, warn about unused code, and offer fixes in

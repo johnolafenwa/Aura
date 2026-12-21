@@ -730,6 +730,9 @@ pub(crate) trait ModuleBackend {
         attrs: crate::machine_attributes::MachineAttributes,
     );
     fn set_module_asm(&mut self, fragments: &[String]);
+    /// Gives a generated helper a fresh local name in this object.
+    fn declare_private_entry(&mut self, signature: &Signature) -> Result<FuncHandle, String>;
+
     fn declare_function(
         &mut self,
         name: &str,

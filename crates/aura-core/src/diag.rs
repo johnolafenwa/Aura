@@ -777,6 +777,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "test coverage source read failed",
     },
     DiagnosticCodeInfo {
+        code: "AU4100",
+        band: "names/types",
+        title: "invalid blocking foreign declaration",
+    },
+    DiagnosticCodeInfo {
         code: "AU4110",
         band: "runtime",
         title: "WebAssembly toolchain or linker failure",

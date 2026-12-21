@@ -1,0 +1,11 @@
+import build
+
+if build.os == "windows":
+    extern "C" def accessible(path: cstr, mode: int32) -> int32 symbol "_access" blocking
+else:
+    extern "C" def accessible(path: cstr, mode: int32) -> int32 symbol "access" blocking
+
+def main() -> int32:
+    ensures result == 0
+    print(accessible(".", 0) == 0)
+    return 0
