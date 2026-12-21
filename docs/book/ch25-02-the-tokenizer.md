@@ -71,6 +71,8 @@ class Tokenizer:
     bytes: dict[str, int64]
     pattern: regex.Regex
 
+    invariant len(self.letters) == 256
+
     def split(self, text: str) -> list[str]:
         # Cuts text into words with their leading space, numbers,
         # punctuation, and runs of whitespace.
@@ -85,11 +87,14 @@ class Tokenizer:
                     if piece.len() > 1 and piece.len() < rest.len() and piece.trim() == "":
                         # Leave the last space of a run for the word after it.
                         piece = piece[:piece.len() - 1]
+                    if piece.len() == 0 or piece.len() > rest.len():
+                        break
                     rest = rest[piece.len():]
                     pieces.append(piece)
         return pieces
 
     def merge(self, piece: str) -> list[str]:
+        requires len(self.letters) == 256
         # Starts from single bytes and joins the best-ranked pair until
         # no pair of neighbors is in the table.
         mut parts: list[str] = []
@@ -99,6 +104,7 @@ class Tokenizer:
             mut best = -1
             mut best_rank = self.ranks.len()
             for at in range(parts.len() - 1):
+                invariant -1 <= best and best < parts.len() - 1
                 pair = parts[at] + " " + parts[at + 1]
                 if pair in self.ranks:
                     rank = self.ranks[pair]
@@ -121,6 +127,7 @@ class Tokenizer:
             parts = merged
         return parts
 
+    @trusted("every part merge returns is in the vocabulary when vocab.json and merges.txt belong together, which the verifier cannot know; the lookup is checked when the program runs")
     def encode(self, text: str) -> list[int64]:
         mut out: list[int64] = []
         for piece in self.split(text):
@@ -128,6 +135,7 @@ class Tokenizer:
                 out.append(self.ids[part])
         return out
 
+    @trusted("the verifier cannot know that every token names an entry of the vocabulary; the lookups are checked when the program runs")
     def decode(self, tokens: list[int64]) -> str:
         mut raw: list[uint8] = []
         for token in tokens:
@@ -140,10 +148,12 @@ class Tokenizer:
                 return "?"
 
 def byte_letters() -> list[str]:
+    ensures len(result) == 256
     # GPT-2 writes each of the 256 byte values as one printable character.
     mut letters: list[str] = []
     mut spare = 256
     for byte in range(256):
+        invariant len(letters) == byte and spare - 256 <= byte
         printable = (byte >= 33 and byte <= 126) or (byte >= 161 and byte <= 172) or byte >= 174
         if printable:
             letters.append(chr(byte))
@@ -175,7 +185,10 @@ def load_tokenizer(vocab_path: str, merges_path: str) -> Result[Tokenizer, str]:
                                         ids[name.clone()] = id
     mut texts = [""] * ids.len()
     for text in ids.keys():
-        texts[ids[text]] = text.clone()
+        id = ids[text]
+        if id < 0 or id >= texts.len():
+            return Err(f"{vocab_path} has a token number out of range")
+        texts[id] = text.clone()
     mut ranks = dict[str, int64]()
     match own fs.read_to_string(merges_path):
         case Err(error):
@@ -196,6 +209,7 @@ def load_tokenizer(vocab_path: str, merges_path: str) -> Result[Tokenizer, str]:
         case Ok(pattern):
             return Ok(Tokenizer(ids=ids, texts=texts, ranks=ranks, letters=letters, bytes=bytes, pattern=pattern))
 
+@trusted("the tokens come from tables read from files; the index is checked when the program runs")
 def main() -> int32:
     match own load_tokenizer("vocab.json", "merges.txt"):
         case Err(message):
@@ -247,24 +261,41 @@ gives all but the last to a whitespace token and leaves the last attached
 to the word. It does that with a feature of regular expressions called
 lookahead, which Aura's `regex` module doesn't have, so we do it with an
 `if`: a whitespace match of more than one character that is not at the end
-of the text gives back its last character.
+of the text gives back its last character. The check that the match is
+neither empty nor longer than the rest of the text never fails, since every
+branch of the pattern matches at least one character of `rest`, but it lets
+the verifier prove the slice after it, and it would stop the loop rather
+than spin forever if the pattern were ever changed to one that can match
+nothing.
 
 `merge` is the heart of the scheme, and it is the procedure we described.
 It turns a word into its bytes, written as their printable characters, and
 then loops. Each time around it looks at every neighboring pair, finds the
 one with the lowest rank, and joins every occurrence of that pair. When no
-pair has a rank, it stops.
+pair has a rank, it stops. The `invariant` on the inner loop says that
+`best` is either -1 or the position of a pair, so `parts[best + 1]` is in
+range. The class invariant says `letters` always has 256 entries, one for
+each byte, but `merge` is not `public`, and the verifier assumes a class
+invariant only on entry to a public method
+([Section 11.6](/book/ch11-06-proving-types)). So `merge` states what it
+needs with a `requires` of its own.
 
 `encode` is then two lines: split, merge each word, and look up each part
 in `ids`. `decode` goes backward. It writes out the text of every token,
 turns the printable characters back into bytes, and reads the bytes as
-UTF-8.
+UTF-8. Both are `@trusted`: their lookups succeed when the two files belong
+together, which is a fact about the files and not about the program, so the
+verifier cannot prove it. `main` is trusted for the same reason, since it
+indexes `texts` with the tokens `encode` returned.
 
 `load_tokenizer` reads the two files. The vocabulary is a JSON object from
 token text to number, which we walk with the `json` module of [Chapter
 16](/book/ch16-04-json). The rank of a merge is the number of
 merges read before it. The pattern is the regular expression described
-above.
+above. One check is new: a token number outside the table is reported as
+an error, which is what lets the verifier prove that `texts[id]` is in
+range. `byte_letters` promises with its `ensures` line that it returns 256
+letters, so building the `Tokenizer` proves the class invariant.
 
 ## Reading the output
 

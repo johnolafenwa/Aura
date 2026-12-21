@@ -48,11 +48,31 @@ public trait Neg[Out]:
 
 # The least `int64`, which has no positive counterpart.
 def least_int() -> int64:
+    ensures result == -9223372036854775807 - 1
     return -9223372036854775807 - 1
+
+
+# What every wire list from the host holds (numbers_host.rs): four header
+# words and at least one magnitude word, a sign flag of 0 or 1, a decimal
+# exponent of at most 2^62 in magnitude, and, when word 0 says the value fits
+# `int64`, a magnitude that fits it with that sign.
+spec def wire_ok(wire: list[uint64]) -> bool:
+    return len(wire) >= 5 and wire[1] <= 1 and wire[3] <= 4611686018427387904 and (wire[0] != 0 or wire[4] <= 9223372036854775807 or (wire[1] == 1 and wire[4] == 9223372036854775808))
+
+
+# A float that is neither infinity: a finite number or NaN.
+spec def not_infinite(x: float64) -> bool:
+    return x != x or x - x == 0.0
+
+
+# A float that is neither NaN nor an infinity.
+spec def finite(x: float64) -> bool:
+    return x - x == 0.0
 
 
 # The `int64` a wire list holds when its first word is 0.
 def wire_small(wire: list[uint64]) -> int64:
+    requires wire_ok(wire) and wire[0] == 0
     magnitude = wire[4]
     if wire[1] == 0:
         return magnitude as int64
@@ -63,12 +83,15 @@ def wire_small(wire: list[uint64]) -> int64:
 
 # The decimal exponent a wire list holds.
 def wire_exponent(wire: list[uint64]) -> int64:
+    requires len(wire) >= 4 and wire[3] <= 4611686018427387904
+    ensures -4611686018427387904 <= result and result <= 4611686018427387904
     if wire[2] == 0:
         return wire[3] as int64
     return -(wire[3] as int64)
 
 
 def big_of(wire: own list[uint64]) -> BigInt:
+    requires wire_ok(wire)
     if wire[0] == 0:
         return BigInt(storage=wire_small(wire))
     return BigInt(storage=wire)
@@ -78,6 +101,11 @@ public class BigInt:
     """An integer of any size. Arithmetic never overflows: a result grows
     to the size it needs."""
     storage: int64 | list[uint64]
+
+    spec def holds_int(self, value: int64) -> bool:
+        """Whether this is the `int64` `value`. A value that fits `int64`
+        is always kept in the scalar member."""
+        return self.storage == value
 
     def is_small(self) -> bool:
         match self.storage:
@@ -102,6 +130,7 @@ public class BigInt:
 
     public def copy(self) -> BigInt:
         """Another `BigInt` with the same value."""
+        ensures result.storage == self.storage
         match self.storage:
             case int64 as n:
                 return BigInt(storage=n)
@@ -110,11 +139,13 @@ public class BigInt:
 
     public def from_int(value: int64) -> BigInt:
         """The `BigInt` equal to `value`."""
+        ensures result.holds_int(value)
         return BigInt(storage=value)
 
     public def from_float(value: float64) -> BigInt | None:
         """`value` with its fraction dropped, or `None` for NaN or an
         infinity."""
+        ensures (result is None) == (not finite(value))
         wire = numbers.__aura_big_from_float(value)
         if wire.len() == 0:
             return None
@@ -123,18 +154,22 @@ public class BigInt:
     public def parse(text: str) -> BigInt | None:
         """The integer `text` writes in decimal, with an optional sign, or
         `None` when `text` is anything else."""
+        ensures len(text) > 0 or result is None
         return BigInt.parse_radix(text, 10)
 
     public def parse_radix(text: str, radix: int64) -> BigInt | None:
         """The integer `text` writes in base `radix`, from 2 to 36, with an
         optional sign and no prefix. Letters stand for the digits from ten,
         in either case."""
+        requires 2 <= radix and radix <= 36
+        ensures len(text) > 0 or result is None
         wire = numbers.__aura_big_parse(text, radix)
         if wire.len() == 0:
             return None
         return big_of(wire)
 
     def binary(self, op: int64, rhs: BigInt) -> BigInt:
+        requires op != 6 and op != 7 and op != 8
         return big_of(
             numbers.__aura_big_binary(
                 op,
@@ -146,6 +181,8 @@ public class BigInt:
         )
 
     def binary_int(self, op: int64, rhs: int64) -> BigInt:
+        requires op != 6 or rhs >= 0
+        requires (op != 7 and op != 8) or rhs >= 0
         return big_of(
             numbers.__aura_big_binary(
                 op,
@@ -158,11 +195,18 @@ public class BigInt:
 
     public def is_zero(self) -> bool:
         """Whether this is 0."""
-        return self.small() == 0 and self.is_small()
+        ensures result == self.holds_int(0)
+        match self.storage:
+            case int64 as n:
+                return n == 0
+            case list[uint64] as _words:
+                return false
 
+    @trusted("a list storage is always a host wire of at least five words whose word 1 is the sign flag (numbers_host.rs), and zero is always the scalar 0; the verifier does not follow the int64 | list[uint64] storage union")
     public def sign(self) -> int64:
         """-1, 0, or 1 as this is negative, zero, or positive."""
         ensures -1 <= result and result <= 1
+        ensures (result == 0) == self.holds_int(0)
         if self.is_small():
             if self.small() > 0:
                 return 1
@@ -175,6 +219,7 @@ public class BigInt:
 
     public def abs(self) -> BigInt:
         """The absolute value."""
+        ensures not self.holds_int(0) or result.holds_int(0)
         if self.sign() < 0:
             return self.neg()
         return self.copy()
@@ -201,6 +246,8 @@ public class BigInt:
         requires exponent >= 0
         return self.binary_int(6, exponent)
 
+    # no-contract: the BigInt comes from a host kernel; a contract can compare a BigInt only for equality with an int64 (the verifier does not order the int64 | list[uint64] storage or test its member), so no fact about this result can be stated
+    @allow("missing-contract")
     public def pow_mod(self, exponent: BigInt, modulus: BigInt) -> BigInt:
         """This raised to `exponent`, modulo `modulus`, without building the
         full power. The result has the sign of `modulus`."""
@@ -223,19 +270,27 @@ public class BigInt:
             )
         )
 
+    # no-contract: the BigInt comes from a host kernel; a contract can compare a BigInt only for equality with an int64 (the verifier does not order the int64 | list[uint64] storage or test its member), so no fact about this result can be stated
+    @allow("missing-contract")
     public def gcd(self, rhs: BigInt) -> BigInt:
         """The greatest common divisor, never negative."""
         return self.binary(5, rhs)
 
+    # no-contract: the BigInt comes from a host kernel; a contract can compare a BigInt only for equality with an int64 (the verifier does not order the int64 | list[uint64] storage or test its member), so no fact about this result can be stated
+    @allow("missing-contract")
     public def lcm(self, rhs: BigInt) -> BigInt:
         """The least common multiple, never negative."""
         return self.binary(12, rhs)
 
+    # no-contract: the BigInt comes from a host kernel; a contract can compare a BigInt only for equality with an int64 (the verifier does not order the int64 | list[uint64] storage or test its member), so no fact about this result can be stated
+    @allow("missing-contract")
     public def divmod(self, rhs: BigInt) -> (BigInt, BigInt):
         """The floor quotient and its remainder, as `//` and `%` give
         them."""
         return (self.binary(3, rhs), self.binary(4, rhs))
 
+    # no-contract: the BigInt comes from a host kernel; a contract can compare a BigInt only for equality with an int64 (the verifier does not order the int64 | list[uint64] storage or test its member), so no fact about this result can be stated
+    @allow("missing-contract")
     public def sqrt(self) -> BigInt:
         """The greatest integer whose square is at most this. This must not
         be negative."""
@@ -248,42 +303,56 @@ public class BigInt:
 
     public def shift_left(self, count: int64) -> BigInt:
         """This times two to the power `count`."""
+        requires count >= 0
         return self.binary_int(7, count)
 
     public def shift_right(self, count: int64) -> BigInt:
         """This divided by two to the power `count`, rounded toward negative
         infinity."""
+        requires count >= 0
         return self.binary_int(8, count)
 
+    # no-contract: the BigInt comes from a host kernel; a contract can compare a BigInt only for equality with an int64 (the verifier does not order the int64 | list[uint64] storage or test its member), so no fact about this result can be stated
+    @allow("missing-contract")
     public def bit_and(self, rhs: BigInt) -> BigInt:
         """The bitwise AND, with a negative value read in two's
         complement."""
         return self.binary(9, rhs)
 
+    # no-contract: the BigInt comes from a host kernel; a contract can compare a BigInt only for equality with an int64 (the verifier does not order the int64 | list[uint64] storage or test its member), so no fact about this result can be stated
+    @allow("missing-contract")
     public def bit_or(self, rhs: BigInt) -> BigInt:
         """The bitwise OR, with a negative value read in two's complement."""
         return self.binary(10, rhs)
 
+    # no-contract: the BigInt comes from a host kernel; a contract can compare a BigInt only for equality with an int64 (the verifier does not order the int64 | list[uint64] storage or test its member), so no fact about this result can be stated
+    @allow("missing-contract")
     public def bit_xor(self, rhs: BigInt) -> BigInt:
         """The bitwise XOR, with a negative value read in two's
         complement."""
         return self.binary(11, rhs)
 
+    @trusted("a list storage is always a host wire of at least five words whose word 4 is the lowest magnitude word (numbers_host.rs); the verifier does not follow the int64 | list[uint64] storage union")
     public def is_even(self) -> bool:
         """Whether two divides this."""
+        ensures not self.holds_int(0) or result
         if self.is_small():
             return self.small() % 2 == 0
         return self.words()[4] % 2 == 0
 
     public def to_int(self) -> int64 | None:
         """This as an `int64`, or `None` when it does not fit."""
-        if self.is_small():
-            return self.small()
-        return None
+        ensures result is None or self.holds_int(result)
+        match self.storage:
+            case int64 as n:
+                return n
+            case list[uint64] as _words:
+                return None
 
     public def to_float(self) -> float64:
         """The nearest `float64`. A value beyond the range of `float64` gives
         an infinity."""
+        ensures result == result
         if self.is_small():
             return self.small().to_float()
         return numbers.__aura_big_to_float(self.small(), self.words())
@@ -291,6 +360,8 @@ public class BigInt:
     public def to_radix(self, radix: int64) -> str:
         """The text of this in base `radix`, from 2 to 36, with lowercase
         letters and a leading `-` when negative."""
+        requires 2 <= radix and radix <= 36
+        ensures len(result) > 0
         return numbers.__aura_big_format(self.small(), self.words(), radix)
 
 
@@ -339,22 +410,28 @@ impl Mul[BigInt, BigInt] for BigInt:
 
 impl FloorDiv[BigInt, BigInt] for BigInt:
     def floor_div(self, rhs: BigInt) -> BigInt:
-        if self.is_small() and rhs.is_small() and rhs.small() > 0:
-            return BigInt(storage=self.small() // rhs.small())
+        if self.is_small() and rhs.is_small():
+            divisor = rhs.small()
+            if divisor > 0:
+                return BigInt(storage=self.small() // divisor)
         return self.binary(3, rhs)
 
 
 impl Mod[BigInt, BigInt] for BigInt:
     def mod(self, rhs: BigInt) -> BigInt:
-        if self.is_small() and rhs.is_small() and rhs.small() > 0:
-            return BigInt(storage=self.small() % rhs.small())
+        if self.is_small() and rhs.is_small():
+            divisor = rhs.small()
+            if divisor > 0:
+                return BigInt(storage=self.small() % divisor)
         return self.binary(4, rhs)
 
 
 impl Neg[BigInt] for BigInt:
     def neg(self) -> BigInt:
-        if self.is_small() and self.small() != least_int():
-            return BigInt(storage=-self.small())
+        if self.is_small():
+            value = self.small()
+            if value != least_int():
+                return BigInt(storage=-value)
         return BigInt.from_int(0).binary(1, self)
 
 
@@ -408,6 +485,7 @@ def rounding_code(rounding: Rounding) -> int64:
 
 
 def decimal_of(wire: own list[uint64]) -> Decimal:
+    requires wire_ok(wire)
     exponent = wire_exponent(wire)
     if wire[0] == 0:
         return Decimal(storage=SmallDecimal(number=wire_small(wire), exponent=exponent))
@@ -421,7 +499,9 @@ def small_decimal(coefficient: int64, exponent: int64) -> Decimal:
         return Decimal(storage=SmallDecimal(number=0, exponent=0))
     mut value = coefficient
     mut power = exponent
-    while value % 10 == 0:
+    # Stop past the exponent limit, so `power` cannot overflow; the runtime
+    # strips the remaining zeros and reports the overflow.
+    while value % 10 == 0 and power <= 4611686018427387904:
         value = value // 10
         power += 1
     if power > 4611686018427387904 or power < -4611686018427387904:
@@ -482,7 +562,9 @@ def decimal_product(left: Decimal, small: int64, exponent: int64) -> Decimal:
     if left.is_small():
         product = left.small().wrapping_mul(small)
         if product == left.small().saturating_mul(small):
-            return small_decimal(product, left.power() + exponent)
+            # A saturated sum is past the exponent limit just as the true sum
+            # is, so small_decimal reports the same overflow.
+            return small_decimal(product, left.power().saturating_add(exponent))
     return decimal_of(
         numbers.__aura_dec_binary(
             2,
@@ -546,7 +628,9 @@ public class Decimal:
             case list[uint64] as _words:
                 return 0
 
+    @trusted("a small decimal's exponent is kept within 2^62 in magnitude by small_decimal, and a list storage is a host wire whose exponent the host keeps within MAX_EXPONENT = 2^62 (numbers_host.rs); the verifier does not follow the SmallDecimal | list[uint64] storage union")
     def power(self) -> int64:
+        ensures -4611686018427387904 <= result and result <= 4611686018427387904
         match self.storage:
             case SmallDecimal as value:
                 return value.exponent
@@ -562,20 +646,27 @@ public class Decimal:
 
     public def copy(self) -> Decimal:
         """Another `Decimal` with the same value."""
+        ensures result == self
         match self.storage:
             case SmallDecimal as value:
                 return Decimal(storage=value)
             case list[uint64] as digits:
                 return Decimal(storage=digits.copy())
 
+    # no-contract: a contract cannot state a Decimal's value: the verifier compares the SmallDecimal | list[uint64] storage only for equality, and a clause cannot build a SmallDecimal to compare with
+    @allow("missing-contract")
     public def from_int(value: int64) -> Decimal:
         """The `Decimal` equal to `value`."""
         return small_decimal(value, 0)
 
+    # no-contract: a contract cannot state a Decimal's value: the verifier compares the SmallDecimal | list[uint64] storage only for equality, and a clause cannot build a SmallDecimal to compare with
+    @allow("missing-contract")
     public def from_big(value: BigInt) -> Decimal:
         """The `Decimal` equal to `value`."""
         return Decimal.from_parts(value, 0)
 
+    # no-contract: a contract cannot state a Decimal's value: the verifier compares the SmallDecimal | list[uint64] storage only for equality, and a clause cannot build a SmallDecimal to compare with
+    @allow("missing-contract")
     public def from_parts(coefficient: BigInt, exponent: int64) -> Decimal:
         """`coefficient` times ten to the power `exponent`."""
         if coefficient.is_small():
@@ -591,6 +682,7 @@ public class Decimal:
     public def from_float(value: float64) -> Decimal | None:
         """The exact value of `value`, every binary digit kept, or `None`
         for NaN or an infinity. `from_float(0.1)` is not `0.1`."""
+        ensures (result is None) == (not finite(value))
         wire = numbers.__aura_dec_from_float(value)
         if wire.len() == 0:
             return None
@@ -600,15 +692,19 @@ public class Decimal:
         """The number `text` writes: an optional sign, digits with an
         optional point, and an optional exponent such as `e-3`. `None` when
         `text` is anything else."""
+        ensures len(text) > 0 or result is None
         wire = numbers.__aura_dec_parse(text)
         if wire.len() == 0:
             return None
         return decimal_of(wire)
 
+    # no-contract: a contract cannot state a Decimal's value: the verifier compares the SmallDecimal | list[uint64] storage only for equality, and a clause cannot build a SmallDecimal to compare with
+    @allow("missing-contract")
     public def is_zero(self) -> bool:
         """Whether this is 0."""
         return self.small() == 0 and self.is_small()
 
+    @trusted("a list storage is always a host wire of at least five words whose word 1 is the sign flag (numbers_host.rs); the verifier does not follow the SmallDecimal | list[uint64] storage union")
     public def sign(self) -> int64:
         """-1, 0, or 1 as this is negative, zero, or positive."""
         ensures -1 <= result and result <= 1
@@ -622,12 +718,16 @@ public class Decimal:
             return -1
         return 1
 
+    # no-contract: a contract cannot state a Decimal's value: the verifier compares the SmallDecimal | list[uint64] storage only for equality, and a clause cannot build a SmallDecimal to compare with
+    @allow("missing-contract")
     public def abs(self) -> Decimal:
         """The absolute value."""
         if self.sign() < 0:
             return self.neg()
         return self.copy()
 
+    # no-contract: the BigInt comes from a host rounding kernel; a contract can compare a BigInt only for equality with an int64, and a clause cannot name this Decimal's value to relate it
+    @allow("missing-contract")
     public def coefficient(self) -> BigInt:
         """The integer coefficient. It has no trailing zeros."""
         if self.is_small():
@@ -638,6 +738,7 @@ public class Decimal:
 
     public def exponent(self) -> int64:
         """The power of ten that scales the coefficient."""
+        ensures -4611686018427387904 <= result and result <= 4611686018427387904
         return self.power()
 
     public def compare(self, rhs: Decimal) -> int64:
@@ -661,6 +762,7 @@ public class Decimal:
 
     public def divide(self, rhs: Decimal, digits: int64, rounding: Rounding) -> Decimal:
         """This divided by `rhs`, rounded to `digits` significant digits."""
+        requires 1 <= digits and digits <= 1000000
         return decimal_of(
             numbers.__aura_dec_binary(
                 3,
@@ -678,6 +780,7 @@ public class Decimal:
     public def round(self, places: int64, rounding: Rounding) -> Decimal:
         """This rounded to `places` digits after the point. A negative
         `places` rounds to tens, hundreds, and so on."""
+        requires places > -9223372036854775808
         if places > -4611686018427387904 and self.power() >= -places:
             return self.copy()
         return decimal_of(
@@ -690,6 +793,8 @@ public class Decimal:
             )
         )
 
+    # no-contract: the BigInt comes from a host rounding kernel; a contract can compare a BigInt only for equality with an int64, and a clause cannot name this Decimal's value to relate it
+    @allow("missing-contract")
     public def to_big(self, rounding: Rounding) -> BigInt:
         """This rounded to an integer."""
         return big_of(
@@ -701,14 +806,20 @@ public class Decimal:
             )
         )
 
+    # no-contract: the BigInt comes from a host rounding kernel; a contract can compare a BigInt only for equality with an int64, and a clause cannot name this Decimal's value to relate it
+    @allow("missing-contract")
     public def trunc(self) -> BigInt:
         """The integer left after dropping the fraction."""
         return self.to_big(Rounding.Down)
 
+    # no-contract: the BigInt comes from a host rounding kernel; a contract can compare a BigInt only for equality with an int64, and a clause cannot name this Decimal's value to relate it
+    @allow("missing-contract")
     public def floor(self) -> BigInt:
         """The greatest integer that is not greater than this."""
         return self.to_big(Rounding.Floor)
 
+    # no-contract: the BigInt comes from a host rounding kernel; a contract can compare a BigInt only for equality with an int64, and a clause cannot name this Decimal's value to relate it
+    @allow("missing-contract")
     public def ceil(self) -> BigInt:
         """The least integer that is not less than this."""
         return self.to_big(Rounding.Ceiling)
@@ -734,6 +845,7 @@ public class Decimal:
     public def sqrt(self, digits: int64) -> Decimal:
         """The square root to `digits` significant digits, rounded half to
         even. This must not be negative."""
+        requires 1 <= digits and digits <= 1000000
         return decimal_of(
             numbers.__aura_dec_sqrt(self.small(), self.words(), self.power(), digits)
         )
@@ -741,12 +853,15 @@ public class Decimal:
     public def to_float(self) -> float64:
         """The nearest `float64`. A value beyond the range of `float64`
         gives an infinity."""
+        ensures result == result
         return numbers.__aura_dec_to_float(self.small(), self.words(), self.power())
 
     public def to_fixed(self, places: int64) -> str:
         """The text of this with exactly `places` digits after the point,
         rounded half to even. A negative value keeps its minus sign when
         rounding gives zero. `places` must not be negative."""
+        requires places >= 0
+        ensures len(result) > 0
         if places < 0:
             # The runtime reports the bad argument.
             return numbers.__aura_dec_format(
@@ -764,6 +879,7 @@ public class Decimal:
 
     public def to_plain(self) -> str:
         """The text of this with every digit written out and no exponent."""
+        ensures len(result) > 0
         return numbers.__aura_dec_format(self.small(), self.words(), self.power(), -2)
 
 
@@ -795,8 +911,10 @@ impl Add[Decimal, Decimal] for Decimal:
 
 impl Sub[Decimal, Decimal] for Decimal:
     def sub(self, rhs: Decimal) -> Decimal:
-        if rhs.is_small() and rhs.small() != least_int():
-            return decimal_sum(self, -rhs.small(), rhs.power())
+        if rhs.is_small():
+            value = rhs.small()
+            if value != least_int():
+                return decimal_sum(self, -value, rhs.power())
         return decimal_of(
             numbers.__aura_dec_binary(
                 1,
@@ -852,10 +970,12 @@ impl Div[Decimal, Decimal] for Decimal:
 
 impl Neg[Decimal] for Decimal:
     def neg(self) -> Decimal:
-        if self.is_small() and self.small() != least_int():
-            return Decimal(
-                storage=SmallDecimal(number=-self.small(), exponent=self.power())
-            )
+        if self.is_small():
+            value = self.small()
+            if value != least_int():
+                return Decimal(
+                    storage=SmallDecimal(number=-value, exponent=self.power())
+                )
         return decimal_of(
             numbers.__aura_dec_binary(
                 1,
@@ -891,34 +1011,47 @@ public copy class Complex:
     public im: float64
 
     public def from_polar(radius: float64, angle: float64) -> Complex:
-        """The number `radius` from the origin at `angle` radians."""
+        """The number `radius` from the origin at `angle` radians. An
+        infinite `angle` has no sine or cosine."""
+        requires not_infinite(angle)
         return Complex(re=radius * math.cos(angle), im=radius * math.sin(angle))
 
+    @trusted("math.hypot is not modeled by the verifier; an IEEE hypot is never negative")
     public def abs(self) -> float64:
         """The distance from the origin."""
+        ensures not (result < 0.0)
         return math.hypot(self.re, self.im)
 
+    @trusted("math.atan2 is not modeled by the verifier; an IEEE atan2 lies in [-pi, pi] or is NaN")
     public def arg(self) -> float64:
         """The angle from the positive real axis, in `[-pi, pi]`."""
+        ensures not (result < -3.141592653589793 or result > 3.141592653589793)
         return math.atan2(self.im, self.re)
 
     public def conj(self) -> Complex:
         """The conjugate: the imaginary part negated."""
+        ensures result.re == self.re or self.re != self.re
+        ensures result.im == -self.im or self.im != self.im
         return Complex(re=self.re, im=-self.im)
 
     public def exp(self) -> Complex:
-        """e raised to this."""
+        """e raised to this. An infinite imaginary part has no sine or
+        cosine."""
+        requires not_infinite(self.im)
         size = math.exp(self.re)
         return Complex(re=size * math.cos(self.im), im=size * math.sin(self.im))
 
     public def log(self) -> Complex:
         """The principal natural logarithm. Its imaginary part lies in
         `[-pi, pi]`. Zero has none."""
+        ensures not (result.im < -3.141592653589793 or result.im > 3.141592653589793)
         return Complex(re=math.log(self.abs()), im=self.arg())
 
+    @trusted("the divisions by x and y are proved; the last two divide by 2 * root, where root = sqrt(max(x, y)) * sqrt(a factor of at least 1/2) is positive or NaN once the both-zero and infinite inputs have returned, which the verifier cannot show without a model of math.sqrt")
     public def sqrt(self) -> Complex:
         """The principal square root, the one whose real part is not
         negative."""
+        ensures not (result.re < 0.0)
         if self.re == 0.0 and self.im == 0.0:
             return Complex(re=0.0, im=self.im)
         x = abs(self.re)
@@ -934,8 +1067,9 @@ public copy class Complex:
                 return Complex(re=self.im, im=math.copysign(x, self.im))
             return Complex(re=0.0, im=math.copysign(x, self.im))
         # Factor the larger component out of the sum before taking its root.
+        # A NaN `x` takes the first branch, so `y / x` never divides a NaN by zero.
         mut root = 0.0
-        if x >= y:
+        if x >= y or math.is_nan(x):
             ratio = y / x
             root = math.sqrt(x) * math.sqrt(
                 (1.0 + math.sqrt(1.0 + ratio * ratio)) / 2.0
@@ -949,9 +1083,12 @@ public copy class Complex:
             return Complex(re=root, im=self.im / (2.0 * root))
         return Complex(re=y / (2.0 * root), im=math.copysign(root, self.im))
 
+    @trusted("the zero cases return before any math; the other path passes exp the product of log(self) and exponent, whose finite imaginary part the verifier cannot show without a model of math.log and math.atan2, and exp checks it when it runs")
     public def pow(self, exponent: Complex) -> Complex:
         """This raised to `exponent`, by the principal logarithm. Zero to
         the power zero is one, and zero to any other power is zero."""
+        ensures not (self.re == 0.0 and self.im == 0.0) or result.im == 0.0
+        ensures not (self.re == 0.0 and self.im == 0.0) or result.re == (1.0 if exponent.re == 0.0 and exponent.im == 0.0 else 0.0)
         if self.re == 0.0 and self.im == 0.0:
             if exponent.re == 0.0 and exponent.im == 0.0:
                 return Complex(re=1.0, im=0.0)
@@ -960,6 +1097,7 @@ public copy class Complex:
 
     public def is_finite(self) -> bool:
         """Whether neither part is NaN or an infinity."""
+        ensures result == (finite(self.re) and finite(self.im))
         return math.is_finite(self.re) and math.is_finite(self.im)
 
 
@@ -989,6 +1127,7 @@ impl Mul[Complex, Complex] for Complex:
 
 
 impl Div[Complex, Complex] for Complex:
+    @trusted("float division traps on a zero divisor, and so does this: the scaled path divides by norm = x^2 + y^2 >= 1 and by scale > 0, which the verifier cannot show without a model of max and abs; the fallback runs only for a zero or nonfinite divisor, where it divides by a divisor part exactly as scalar / would, trapping for a zero divisor (and also for NaN + 0i, whose real/imaginary ratio divides by the zero part)")
     def div(self, rhs: Complex) -> Complex:
         scale = max(abs(rhs.re), abs(rhs.im))
         if math.is_finite(scale) and scale > 0.0:

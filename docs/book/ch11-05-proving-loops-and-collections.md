@@ -20,7 +20,7 @@ drop the clamp:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 def cart_total(prices: list[int64]) -> int64:
     requires len(prices) <= 10_000
     requires forall(p in prices, 0 <= p and p <= 1_000_000)
@@ -39,9 +39,11 @@ def main():
 <span class="caption">Listing 11-11: A total that requires every price to be in range</span>
 
 Inside the function the verifier assumes the `forall`, so `prices[i]` is
-known to be between 0 and a million and the invariant from Listing 11-10
-still carries the proof. At each call it has to prove the `forall` instead,
-and the second call in `main` can't:
+known to be between 0 and a million and the bound on `total` from Listing
+11-10 still carries the proof. (We've also gone back to a `range` loop,
+which doesn't need the invariant about `i`; more on that below.) At each
+call the verifier has to prove the `forall` instead, and the second call in
+`main` can't:
 
 ```console
 $ aura verify src/main.au
@@ -55,10 +57,11 @@ verified src/main.au: 11 of 12 checks proved in 2 functions (/usr/bin/z3 (Z3 ver
 ```
 
 The negative price is now an error at the place that produced it, before
-the program runs. If we run it anyway, the same clause stops the program at
-the same call, because a quantifier is checked at run time like any other
-condition: it evaluates the condition for each element. Delete the second
-call and all 9 remaining checks are proved.
+the program runs, and `aura run` refuses to start it. If we skip the proof
+with `--no-verify`, the same clause stops the program at the same call,
+because a quantifier is checked at run time like any other condition: it
+evaluates the condition for each element. Delete the second call and all 9
+remaining checks are proved.
 
 We wrote the loop as `for i in range(len(prices))` and not
 `for price in prices` on purpose. The verifier tracks a `range` loop's
@@ -73,7 +76,7 @@ the indexes.
 A sale takes a percentage off every item. Let's write `discount_all`, which
 builds the list of sale prices, and total the result:
 
-```aura
+```aura verify-fail:AU5101
 def cart_total(prices: list[int64]) -> int64:
     requires len(prices) <= 10_000
     requires forall(p in prices, 0 <= p and p <= 1_000_000)
@@ -98,8 +101,9 @@ def main():
     print(cart_total(sale))
 ```
 
-The program prints `[1125, 450, 1800]` and `3375`, and every check inside
-`discount_all` is proved. The call that follows it is not:
+Every check inside `discount_all` is proved, and run with `--no-verify` the
+program prints `[1125, 450, 1800]` and `3375`. But `aura run` on its own
+won't start it, because the call that follows is not proved:
 
 ```console
 $ aura verify src/main.au
@@ -286,11 +290,12 @@ $ aura run src/main.au
 2
 ```
 
-Like every contract, `decreases` is also checked while the program runs. If
-you run the broken version with the clause in place, it stops at the stuck
-iteration with `AU4009` and the message "`hi - lo` did not get smaller in
-the last iteration", which is a much better afternoon than a program that
-hangs.
+Like every contract, `decreases` is also checked while the program runs.
+`aura run` won't start the broken version with the clause in place, since
+the clause isn't proved, but if you skip the proof with `--no-verify`, it
+stops at the stuck iteration with `AU4009` and the message "`hi - lo` did
+not get smaller in the last iteration", which is a much better afternoon
+than a program that hangs.
 
 A `for` loop always ends, so it takes no `decreases`. A function that calls
 itself can state one at the top of its body, next to `requires`, and the
@@ -345,7 +350,7 @@ can fail too, when the key isn't there, and the verifier treats it the same
 way: every `prices[item]` is a check to prove. Here's a subtotal that looks
 up each item of an order in a price table:
 
-```aura
+```aura verify-fail:AU5101
 def subtotal(prices: dict[str, int64], items: list[str]) -> int64:
     mut total = 0
     for i in range(len(items)):

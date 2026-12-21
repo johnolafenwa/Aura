@@ -38,11 +38,18 @@ impl json.Codec for Answer
 
 @traced("double")
 def double(args: DoubleArgs) -> Result[Answer, ToolError]:
+    # The arguments come from the model, so check them before the math.
+    if args.value < -1_000_000_000 or args.value > 1_000_000_000:
+        return Err(ToolError.InvalidRequest(reason="value is out of range"))
     return Ok(Answer(tool="double", value=args.value * 2))
 
 
 @traced("increment")
 def increment(args: IncrementArgs) -> Result[Answer, ToolError]:
+    if args.value < -1_000_000_000 or args.value > 1_000_000_000:
+        return Err(ToolError.InvalidRequest(reason="value is out of range"))
+    if args.step < -1_000_000_000 or args.step > 1_000_000_000:
+        return Err(ToolError.InvalidRequest(reason="step is out of range"))
     return Ok(Answer(tool="increment", value=args.value + args.step))
 
 
@@ -84,6 +91,7 @@ def stream_events(events: Queue[str]) -> None:
     events.close()
 
 
+@trusted("the verifier reports an overflow inside the retry loop that `control.retry` expands to, which no contract here can reach")
 def run_tools() -> Result[int32, ToolError]:
     for spec in [
         agent.tool[DoubleArgs]("double"),

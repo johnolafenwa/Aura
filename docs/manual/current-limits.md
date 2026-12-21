@@ -332,7 +332,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - YAML bounds alias expansion and rejects recursive aliases and custom tags.
 - XML reads UTF-8 XML 1.0 and rejects document type declarations and external
   entities. Tree paths follow direct children by qualified name.
-- JSON has no arbitrary-precision number, streaming codec, or schema validation. A derived `json.Codec` for a generic class or enum is not implemented.
+- JSON has no arbitrary-precision number, streaming codec, or schema validation. A list or dictionary type argument has no `json.Codec`, so a derived generic codec such as `Page[list[int64]]` needs a wrapper class for the list.
 
 ### Randomness
 
@@ -365,16 +365,17 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ## Tooling
 
+- `check`, `run` and `build` report up to 50 source errors by default. Set `--max-errors N` to change the limit. An invalid declaration can hide errors that depend on it.
+- [Automatic fixes](/manual/diagnostics#automatic-fixes) require a file and a single target. They can edit checked files under the package source root. Without a manifest, they edit only the named file.
 - Spec mutation testing selects source edits with known syntax and skips unresolved call signatures. Survivors can be equivalent to the original function.
 - `build` requires a host C compiler, or on Windows the Microsoft linker from the Visual Studio C++ build tools. On Windows `run --backend direct` needs that linker too; plain `run` does not. Source-checkout builds may use Cargo to refresh the native runtime. Release archives carry that runtime and do not require Rust or the source checkout.
 - Native `run` cache entries larger than 512 MiB are not retained. The just-built program still runs, but a later invocation rebuilds it instead of using the cache.
+- [Verification](/manual/verification#what-it-does-not-model) leaves task scheduling, the results of float `//`, `%` and `**`, tensor contents and GPU availability unknown. It can use shared payload invariants, rounded float bounds and tensor metadata.
 - The direct backend is the maintained native backend for the implemented language surface.
 - `aura build` always emits directly. A file with no entry point fails with `AU2999` instead of producing an executable.
 - Editor tooling uses a persistent compiler service. If that process is unavailable, recovery is lexical only, with no semantic diagnostics or member inference.
-- `aura verify` takes one file and verifies only the functions that file defines. It has no package or workspace mode. It treats the results of `sum`, nested comprehensions, escaping closures, generators, most library calls, the elements of tensors, and `int128` bit operations as unknown values. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
-<!-- Superseded by package formatting settings.
-- `aura fmt` has one fixed style with an 88-column width and no configuration. A statement without brackets cannot break, so it may stay longer than 88 columns.
--->
+- `aura verify` on one file proves only the functions that file defines and reads just the contracts of the modules it imports. With no path, a directory, or several files it proves every module of the package; see [Verifying a Package](/manual/verification#verifying-a-package).
+- The verifier knows nothing, or only part, about some values: comprehensions with more than one `for`, `sorted` with `key=`, values changed through a `dict` borrow, escaping closures that keep state, `sync` and `Queue` reads, the numbers in tensors, library calls without a [library contract](/manual/library-contracts), and `int128` bit operations. [What It Does Not Model](/manual/verification#what-it-does-not-model) has the full list.
 - The formatter reflows bracketed expressions. A statement without brackets can exceed the configured line width.
 - `aura test` discovers each parameterless `def test_*()` function as a separate result. A file with no such function still runs as one file-level test.
 - Optional `setup()` and `teardown()` run for each selected case. Teardown runs even after a setup or body failure.

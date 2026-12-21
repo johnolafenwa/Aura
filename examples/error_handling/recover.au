@@ -1,6 +1,7 @@
 import control
 
 
+@trusted("a line without `=` traps here on purpose; `main` recovers from the trap")
 def parse_line(line: str) -> (str, str):
     parts = line.split("=")
     return (parts[0].trim(), parts[1].trim())

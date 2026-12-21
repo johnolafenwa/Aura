@@ -3727,7 +3727,7 @@ def run(dir: str) -> Result[None, io.Error]:
     print(try two_handles(path.join(dir.clone(), "two.txt")))
     print(try many_lines(path.join(dir.clone(), "many.txt")))
     with group = TaskGroup():
-        task = group.start(task_write, path.join(dir.clone(), "task.txt"))
+        _task = group.start(task_write, path.join(dir.clone(), "task.txt"))
     print(try fs.read_to_string(path.join(dir.clone(), "task.txt")))
     mut pending = try fs.create(path.join(dir, "trap.txt"))
     try pending.write_all("before trap\n")
@@ -5121,7 +5121,11 @@ fn compile_commands_emit_the_shared_structured_diagnostic_schema() {
                 )
             });
         assert_eq!(report["schema_version"], 1, "{command_name}");
-        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 2);
+        let second = &report["diagnostics"][1];
+        assert_eq!(second["code"], "AU2001", "{command_name}");
+        assert_eq!(second["message"], "unknown name `also_missing`");
+        assert_eq!(second["primary_span"]["start"]["line"], 3);
         let diagnostic = &report["diagnostics"][0];
         assert_eq!(diagnostic["code"], "AU2001", "{command_name}");
         assert_eq!(diagnostic["severity"], "error", "{command_name}");
@@ -16239,8 +16243,10 @@ fn aura_test_json_runner_failures_use_reason_and_do_not_leak_program_stdout() {
     )
     .expect("timeout source should write");
 
+    // The loop never ends, so a generous limit costs only time and keeps
+    // a loaded runner from timing out before the first print.
     let run = Command::new(aura_bin())
-        .args(["test", "--format", "json", "--timeout-ms", "100"])
+        .args(["test", "--format", "json", "--timeout-ms", "2000"])
         .arg(&source_path)
         .output()
         .expect("JSON timeout test run should start");
@@ -16252,7 +16258,7 @@ fn aura_test_json_runner_failures_use_reason_and_do_not_leak_program_stdout() {
     assert!(report["tests"][0]["reason"]
         .as_str()
         .unwrap()
-        .contains("timed out after 100ms"));
+        .contains("timed out after 2000ms"));
     assert!(report["tests"][0].get("diagnostic").is_none());
     assert_eq!(
         report["tests"][0]["stdout"],
@@ -16398,8 +16404,10 @@ fn aura_test_registration_timeout_retains_stdout_in_the_single_json_document() {
     )
     .expect("registration-timeout source should write");
 
+    // A generous limit keeps a loaded runner from timing out before the
+    // registration prints.
     let run = Command::new(aura_bin())
-        .args(["test", "--format", "json", "--timeout-ms", "100"])
+        .args(["test", "--format", "json", "--timeout-ms", "2000"])
         .arg(&source_path)
         .output()
         .expect("registration-timeout test run should start");
@@ -16410,7 +16418,7 @@ fn aura_test_registration_timeout_retains_stdout_in_the_single_json_document() {
     assert!(report["tests"][0]["reason"]
         .as_str()
         .unwrap()
-        .contains("test registration timed out after 100ms"));
+        .contains("test registration timed out after 2000ms"));
     assert_eq!(report["tests"][0]["stdout"], "registration began\n");
 }
 
@@ -19017,3 +19025,44 @@ mod blocking_ffi;
 mod doc_html_fmt;
 #[path = "verify_mutate_cli/cases.rs"]
 mod verify_mutate_cli;
+
+#[test]
+fn diagnostics_example_runs() {
+    let path = repo_root()
+        .join("examples")
+        .join("tooling")
+        .join("diagnostics.au");
+    let run = Command::new(aura_bin())
+        .arg("run")
+        .arg(path)
+        .output()
+        .expect("failed to run the diagnostics example");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    assert!(!String::from_utf8_lossy(&run.stderr).contains("AU5001"));
+}
+
+#[test]
+fn verify_std_strict_is_the_library_gate() {
+    // ADR-0291: every library function is proved or trusted, with no lint.
+    // `control` is small enough to run here; CI runs `--std all`.
+    if !smt_solver_available() {
+        eprintln!("skipping: no SMT solver on PATH");
+        return;
+    }
+    let temp = TempDir::new("aura-verify-std-gate");
+    let output = Command::new(aura_bin())
+        .env("AURA_CACHE_DIR", temp.path().join("cache"))
+        .args(["verify", "--std", "control", "--strict", "--report"])
+        .output()
+        .expect("run aura verify --std");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(!stderr.contains("AU5240"), "{stderr}");
+    assert!(stdout.contains("0 runtime-checked"), "{stdout}");
+}

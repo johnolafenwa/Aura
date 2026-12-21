@@ -1,0 +1,62 @@
+# Derived `Eq`, `Hash`, `Ord`, and `Display`: a bodyless `impl` asks the
+# compiler to write the methods from the type's fields.
+
+
+class Version:
+    major: int64
+    minor: int64
+    label: str | None
+
+
+impl Eq for Version
+
+
+impl Hash for Version
+
+
+impl Ord for Version
+
+
+impl Display for Version
+
+
+enum Priority:
+    Low
+    High(reason: str)
+
+
+impl Ord for Priority
+
+
+impl Display for Priority
+
+
+def newest(versions: list[Version]) -> int64:
+    """The index of the greatest version."""
+    requires versions.len() > 0
+    ensures 0 <= result and result < versions.len()
+    mut best = 0
+    mut index = 1
+    while index < versions.len():
+        invariant 0 <= best and best < versions.len()
+        invariant 1 <= index
+        if versions[best] < versions[index]:
+            best = index
+        index += 1
+    return best
+
+
+@trusted("the verifier does not model sorting by a derived order yet; the sort's own steps are checked when it runs")
+def main():
+    versions = [
+        Version(major=1, minor=4, label=None),
+        Version(major=1, minor=2, label="beta"),
+        Version(major=0, minor=9, label=None),
+    ]
+    print(versions[newest(versions)])
+    print(sorted(versions))
+    same = Version(major=0, minor=9, label=None)
+    oldest = Version(major=0, minor=9, label=None)
+    print(same.eq(oldest))
+    print(same.hash() == oldest.hash())
+    print(Priority.Low < Priority.High(reason="outage"))

@@ -96,11 +96,17 @@ word counter used to read lines until the end of the input:
 def main():
     mut tries = 0
     while true:
+        invariant 0 <= tries and tries < 3
         tries += 1
         if tries == 3:
             break
     print(tries)
 ```
+
+The `invariant` line is for `aura verify`. It states that `tries` is between
+0 and 2 each time the loop starts a pass, which is what proves that
+`tries += 1` can't overflow. We'll look at invariants properly at the end of
+the chapter.
 
 ## Looping over a collection with `for`
 
@@ -124,6 +130,9 @@ def main():
             break
         total += reading
         count += 1
+    if count == 0:
+        print("no readings")
+        return
     print(f"{count} readings, average {total / count.to_float():.2f}")
 ```
 
@@ -140,7 +149,9 @@ element. `120.0` is impossible for this sensor, so `break` leaves the loop
 altogether, and the last reading, `18.0`, is never seen. Three readings were
 counted: `21.5`, `19.0`, and `22.5`. Notice the `count.to_float()` in the
 last line. `count` is an integer and `total` is a float, so they can't be
-divided directly.
+divided directly. The `if count == 0` check before it means the
+program never divides by zero, even when every reading is bad, and the
+verifier can see that for itself.
 
 The loop binding, `reading` here, is new on each pass and belongs to the
 loop's block, so it doesn't exist after the loop ends. The loop borrows each
@@ -155,6 +166,7 @@ When you need the position as well as the element, use `enumerate`, as in
 Python:
 
 ```aura
+@trusted("the verifier cannot yet bound the counter of an enumerate with a start")
 def main():
     cities = ["Oslo", "Lagos", "Lima"]
     for index, city in enumerate(cities):
@@ -174,7 +186,9 @@ $ aura run src/main.au
 ```
 
 `enumerate` counts from 0 unless you give it a `start`, as the second loop
-does.
+does. (The `@trusted` line, which we met in the word counter, is there because
+`aura verify` can't yet prove that a counter with a `start` stays in range,
+even over three cities. The check still runs, so nothing is lost.)
 
 `zip(first, second)` walks two lists side by side in the same way.
 
@@ -300,7 +314,7 @@ what this chapter has covered.
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 def to_fahrenheit(celsius: float64) -> float64:
     """Convert a Celsius reading to Fahrenheit."""
     return celsius * 9.0 / 5.0 + 32.0
@@ -415,8 +429,8 @@ condition and the invariants. Without `start <= celsius` it can't rule out a
 `celsius` far below `start`, and it reports that `stop - celsius` might
 overflow. With it, all twelve checks are proved: the arithmetic, the
 invariant, the `decreases` measure, and both `requires` clauses at both calls
-in `main`. The program prints the same two tables as before, with every
-clause checked as it runs.
+in `main`. The program prints the same two tables as before, and `aura run`
+proves every clause before it starts.
 [Contracts and proofs](/book/ch11-04-contracts-and-proofs) has more on
 invariants, including a loop that needs one to bound a running total.
 

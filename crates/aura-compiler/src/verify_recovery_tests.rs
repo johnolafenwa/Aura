@@ -437,6 +437,8 @@ from tensor import Device, Tensor
 def mm(a: Tensor[float32], b: Tensor[float32]) -> Tensor[float32]:
     requires len(a.shape()) == 2 and len(b.shape()) == 2
     requires a.shape()[1] == b.shape()[0]
+    requires a.device().name() == b.device().name()
+    ensures result.device().name() == a.device().name()
     ensures len(result.shape()) == 2
     ensures result.shape()[0] == a.shape()[0]
     ensures result.shape()[1] == b.shape()[1]
@@ -450,6 +452,7 @@ fn a_matrix_product_proves_from_its_shapes() {
 def chain(a: Tensor[float32], b: Tensor[float32], c: Tensor[float32]) -> int64:
     requires len(a.shape()) == 2 and len(b.shape()) == 2 and len(c.shape()) == 2
     requires a.shape()[1] == b.shape()[0] and b.shape()[1] == c.shape()[0]
+    requires a.device().name() == b.device().name() and b.device().name() == c.device().name()
     ensures result == a.shape()[0]
     return mm(mm(a, b), c).shape()[0]
 
@@ -473,16 +476,19 @@ from tensor import Device, Tensor
 
 def no_rank(a: Tensor[float32], b: Tensor[float32]) -> Tensor[float32]:
     requires a.shape()[1] == b.shape()[0]
+    requires a.device().name() == b.device().name()
     return a.matmul(b)
 
 def wrong_axis(a: Tensor[float32], b: Tensor[float32]) -> Tensor[float32]:
     requires len(a.shape()) == 2 and len(b.shape()) == 2
     requires a.shape()[0] == b.shape()[0]
+    requires a.device().name() == b.device().name()
     return a.matmul(b)
 
 def vectors(a: Tensor[float32], b: Tensor[float32]) -> Tensor[float32]:
     requires len(a.shape()) == 1 and len(b.shape()) == 1
     requires a.shape()[0] == b.shape()[0]
+    requires a.device().name() == b.device().name()
     return a.matmul(b)
 
 def literal() -> None:
@@ -493,10 +499,10 @@ def main():
     literal()
 "#,
         &[
-            "6 requires in no_rank",
-            "11 requires in wrong_axis",
-            "16 requires in vectors",
-            "20 requires in literal",
+            "7 requires in no_rank",
+            "13 requires in wrong_axis",
+            "19 requires in vectors",
+            "23 requires in literal",
         ],
     );
 }
@@ -509,6 +515,7 @@ fn a_wrong_shape_after_a_matrix_product_fails() {
 def wrong(a: Tensor[float32], b: Tensor[float32]) -> int64:
     requires len(a.shape()) == 2 and len(b.shape()) == 2
     requires a.shape()[1] == b.shape()[0]
+    requires a.device().name() == b.device().name()
     ensures result == a.shape()[1]
     return mm(a, b).shape()[1]
 
@@ -517,7 +524,139 @@ def main():
     print(wrong(Tensor[float32].zeros([2, 2], d), Tensor[float32].zeros([2, 2], d)))
 "#
         ),
-        &["15 ensures in wrong"],
+        &["18 ensures in wrong"],
+    );
+}
+
+#[test]
+fn tensor_metadata_follows_shapes() {
+    assert_proved(include_str!(
+        "../tests/fixtures/run-pass/verified_tensor_metadata.au"
+    ));
+}
+
+#[test]
+fn tensor_metadata_rejects_mismatches() {
+    assert_open(
+        include_str!("../tests/fixtures/verify/tensor_metadata_mismatch.au"),
+        &["5 ensures in wrong_dtype", "12 requires in wrong_device"],
+    );
+}
+
+#[test]
+fn tensor_metadata_tracks_casts_transfers_and_merges() {
+    assert_proved(
+        r#"
+from tensor import Device, Tensor, float16
+
+def converted(x: Tensor[float16], d: Device, flag: bool) -> Tensor[float64]:
+    requires d.name() == "cpu"
+    ensures result.device().name() == d.name()
+    ensures result.dtype() == "float64"
+    mut y = x.to(d).to_float32()
+    if flag:
+        y = y.relu()
+    return y.to_float64()
+
+def main():
+    d = Device.cpu()
+    assert not d.is_gpu()
+    a = Tensor[float16].zeros([2, 3], d)
+    assert a.dtype() == "float16"
+    b = converted(a, d, true)
+    assert b.dtype() == "float64"
+    assert Tensor[int32].zeros([3], d).dtype() == "int32"
+    assert Tensor[int64].zeros([3], d).dtype() == "int64"
+    g = Device.cuda()
+    if g is not None:
+        assert g.name() == "cuda"
+    m = Device.metal()
+    if m is not None:
+        assert m.name() == "metal"
+    default = Device.default()
+    assert default.is_gpu() or default.name() == "cpu"
+"#,
+    );
+}
+
+#[test]
+fn tensor_metadata_does_not_infer_the_device_from_shape() {
+    assert_open(
+        r#"
+from tensor import Tensor
+
+def combine(a: Tensor[float32, (2,)], b: Tensor[float32, (2,)]) -> Tensor[float32]:
+    return a + b
+
+def main():
+    pass
+"#,
+        &["5 requires in combine"],
+    );
+}
+
+#[test]
+fn tensor_metadata_rejects_float64_on_metal() {
+    assert_open(
+        r#"
+from tensor import Device, Tensor
+
+def unsupported(d: Device, t: Tensor[float64], f: Tensor[float32]):
+    requires d.name() == "metal" and f.device().name() == "metal"
+    a = Tensor[float64].zeros([1], d)
+    b = t.to(d)
+    c = f.to_float64()
+    print((a.len(), b.len(), c.len()))
+
+def main():
+    pass
+"#,
+        &[
+            "6 requires in unsupported",
+            "7 requires in unsupported",
+            "8 requires in unsupported",
+        ],
+    );
+}
+
+#[test]
+fn tensor_metadata_does_not_make_user_methods_pure() {
+    let source = r#"
+class Label:
+    text: str
+    public def name(self) -> str:
+        return self.text
+
+def read(x: Label):
+    requires x.name() == "cpu"
+    pass
+"#;
+    assert_eq!(crate::check_source(source).unwrap_err().code, "AU2048");
+}
+
+#[test]
+fn tensor_metadata_checks_scalar_dtypes_and_fallible_casts() {
+    assert_open(
+        r#"
+from tensor import Device, Tensor
+
+def bad(x: Tensor[int32], y: Tensor[bool], z: Tensor[float32], n: int64):
+    a = x + 0.5
+    b = y.to_float32()
+    c = z.to_int32()
+    d = x + n
+    e = x + 5
+    assert c.dtype() == "int32"
+
+def main():
+    pass
+"#,
+        &[
+            "5 requires in bad",
+            "6 requires in bad",
+            "7 requires in bad",
+            "8 requires in bad",
+        ],
     );
 }
 
@@ -768,4 +907,191 @@ def main():
 "#,
     )
     .expect("the shape model holds at run time");
+}
+
+#[test]
+fn the_tensor_module_names_its_own_members_without_the_module() {
+    // `aura verify --std tensor` reaches `Tensor.sum` and `rand` unqualified.
+    fn member(function: &str) -> Option<&str> {
+        recovery::tensor_call(function).map(|(_, member)| member)
+    }
+    assert_eq!(member("tensor::Tensor.sum"), Some("sum"));
+    assert_eq!(member("Tensor.sum"), None);
+    assert_eq!(member("randn"), None);
+    assert!(!verifying_std_module("tensor"));
+    crate::verify::with_std_module("tensor", || {
+        assert!(verifying_std_module("tensor"));
+        assert!(!verifying_std_module("collections"));
+        assert_eq!(member("Tensor.sum"), Some("sum"));
+        assert_eq!(member("randn"), Some("rand"));
+        assert_eq!(member("rand"), Some("rand"));
+        assert_eq!(member("zeros_like_nothing"), None);
+    });
+    assert!(!verifying_std_module("tensor"));
+    assert_eq!(member("Tensor.sum"), None);
+}
+
+#[test]
+fn shared_contract_holds_on_receive_and_acquire() {
+    assert_proved(include_str!(
+        "../../../examples/concurrency/shared_contracts.au"
+    ));
+}
+
+#[test]
+fn shared_contract_is_required_on_send_and_release() {
+    let source = include_str!("../tests/fixtures/verify/shared_contract_fail.au");
+    let Some(report) = verify(source) else {
+        return;
+    };
+    for name in ["break_lock", "break_queue"] {
+        assert!(
+            report.obligations.iter().any(|o| o.function == name
+                && o.kind == ObligationKind::ClassInvariant
+                && matches!(o.status, Status::Failed { .. })),
+            "{report:#?}"
+        );
+    }
+    let error = crate::run_source(source).expect_err("invalid lock release must trap");
+    assert_eq!(error.code, "AU4009", "{error:?}");
+}
+
+#[test]
+fn shared_contract_field_refinement() {
+    assert_proved(include_str!(
+        "../tests/fixtures/run-pass/verified_shared_state.au"
+    ));
+}
+
+#[test]
+fn shared_contract_unknown_values_do_not_cross_boundaries() {
+    assert_open(
+        r#"import sync
+
+class Count:
+    value: int64
+    invariant self.value >= 0
+
+def receive(q: Queue[Count], m: sync.Mutex[Count]):
+    with c = m.lock():
+        c.value = 6
+    with c = m.lock():
+        assert c.value == 6
+    _ = q.try_put(Count(value=8))
+    match q.poll():
+        case Poll.Ready(x):
+            assert x.value >= 0
+            assert x.value == 8
+        case _:
+            pass
+
+def main():
+    pass
+"#,
+        &["11 assert in receive", "16 assert in receive"],
+    );
+}
+
+#[test]
+fn shared_contract_traps_before_publication() {
+    let source = include_str!("../tests/fixtures/run-pass/shared_contract_recovery.au");
+    let output = crate::run_source(source).expect("recovery catches the publication traps");
+    assert_eq!(
+        output.stdout,
+        include_str!("../tests/fixtures/run-pass/shared_contract_recovery.stdout")
+            .replace("\r\n", "\n")
+    );
+}
+
+#[test]
+fn shared_contract_can_be_checked_by_native_and_generic_code() {
+    let source = include_str!("../tests/fixtures/run-pass/verified_shared_state.au");
+    let program = crate::check_source(source).expect("the shared value checks");
+    for module in [
+        crate::mir::lower(&program),
+        crate::mir::lower_unspecialized(&program),
+    ] {
+        crate::native_codegen::emit_host_object(&module).expect("the publication guards compile");
+    }
+}
+
+#[test]
+fn shared_contract_only_guards_received_items() {
+    assert_open(
+        r#"class Empty:
+    n: int64
+    invariant self.n < 0 and self.n >= 0
+
+def closed(q: Queue[Empty]):
+    match q.get(timeout=1ms):
+        case QueueReceive.Item(e):
+            pass
+        case _:
+            assert false
+
+def main():
+    pass
+"#,
+        &["10 assert in closed"],
+    );
+}
+
+#[test]
+fn shared_contract_covers_fallbacks_and_timeout_calls() {
+    assert_proved(
+        r#"class Count:
+    value: int64
+    invariant self.value >= 0
+
+def main():
+    q = Queue[Count]()
+    _ = q.put(timeout=1ms, value=Count(value=2))
+    c = q.get_or(Count(value=1), timeout=1ms)
+    assert c.value >= 0
+    match q.poll(timeout=1ms):
+        case Poll.Ready(x):
+            assert x.value >= 0
+        case _:
+            pass
+"#,
+    );
+}
+
+#[test]
+fn shared_contract_tracks_projected_loan_writes() {
+    assert_open(
+        r#"import sync
+
+class Cell:
+    n: int64
+    invariant self.n >= 0
+
+def change(m: sync.Mutex[Cell]):
+    with c = m.lock():
+        c.n = -1
+        assert c.n == -1
+        c.n = 0
+        assert c.n == 0
+        assert c.n > 0
+
+def main():
+    pass
+"#,
+        &["13 assert in change"],
+    );
+}
+
+#[test]
+fn shared_contract_requires_read_only_guard_candidates() {
+    let source = include_str!("../tests/fixtures/run-pass/verified_shared_state.au");
+    let program = crate::check_source(source).expect("the shared value checks");
+    let mut module = crate::mir::lower_unspecialized(&program);
+    let guard = module
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "Permit.__invariant__")
+        .unwrap();
+    guard.receiver = Some(crate::mir::MirReceiverKind::BorrowMut);
+    crate::mir::validate_loan_flow(&module)
+        .expect_err("an erased invariant must only read its payload");
 }

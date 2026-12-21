@@ -183,6 +183,7 @@ and in a test we would like them to be predictable:
 import random
 
 def backoff(rng: mut random.Rng, attempt: int64) -> Duration:
+    requires 0 <= attempt and attempt <= 20
     base = 100 * (1 << attempt)
     return Duration.ms(base + rng.next_int(0, base))
 
@@ -209,7 +210,10 @@ $ aura run src/main.au
 ```
 
 `backoff` doubles a base delay on each attempt, 100, 200, 400, and 800
-milliseconds, and adds a random amount up to the base again. Two clients
+milliseconds, and adds a random amount up to the base again. Its
+`requires` line keeps `attempt` between 0 and 20, so the shift and the
+multiplication can never overflow (a twentieth retry already waits more
+than a day), and `aura verify --strict` proves it. Two clients
 with different seeds get different schedules. One seed always gets the same
 schedule, so a test can assert on the exact delays. In production each
 process would pick its seed once at startup, and this is the one place

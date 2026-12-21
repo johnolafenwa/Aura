@@ -33,3 +33,23 @@ def __aura_parsed_nanos() -> int64:
 @trusted("a parse keeps only offsets inside one day, and the thread starts at 0")
 def __aura_parsed_offset() -> int64:
     ensures -1439 <= result and result <= 1439
+
+
+@trusted("the runtime writes four year digits, five two-digit fields and their separators, and an offset of at least `Z`")
+def __aura_rfc3339(seconds: int64, nanos: int64, offset: int64) -> str:
+    ensures len(result) >= 20
+
+
+@trusted("the runtime copies a pattern without `%` directives unchanged, and gives empty text on failure")
+def __aura_format(seconds: int64, nanos: int64, offset: int64, pattern: str) -> str:
+    ensures pattern.contains("%") or result == pattern or result == ""
+
+
+@trusted("RFC 3339 text needs a date, a `T`, a time and an offset, at least 20 characters")
+def __aura_parse_rfc3339(text: str) -> bool:
+    ensures not result or len(text) >= 20
+
+
+@trusted("a pattern parses only when it reads a year with `%Y` or `%y`, which takes at least two digits of text")
+def __aura_parse(text: str, pattern: str) -> bool:
+    ensures not result or (pattern.contains("%") and len(text) >= 2)

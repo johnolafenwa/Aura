@@ -59,6 +59,8 @@ pub mod smt;
 mod spec;
 #[path = "verify_stability.rs"]
 mod stability;
+#[path = "verify_tensor.rs"]
+mod tensor;
 #[path = "verify_text.rs"]
 mod text;
 #[path = "verify_totals.rs"]
@@ -628,6 +630,26 @@ impl Report {
         ))
         .with_help("make the proof plain with an `assert ... by`, a `calc` chain, a lemma call, or a quantifier `trigger`")
     }
+}
+
+thread_local! {
+    /// The standard library module `aura verify --std` is checking on
+    /// this thread, if any.
+    static STD_MODULE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `body` while module `name` of the standard library is the one
+/// being verified, so its own members get the models callers get.
+pub(crate) fn with_std_module<R>(name: &str, body: impl FnOnce() -> R) -> R {
+    let previous = STD_MODULE.with(|module| module.replace(Some(name.to_string())));
+    let result = body();
+    STD_MODULE.with(|module| *module.borrow_mut() = previous);
+    result
+}
+
+/// Whether `aura verify --std` is checking module `name` on this thread.
+pub(crate) fn verifying_std_module(name: &str) -> bool {
+    STD_MODULE.with(|module| module.borrow().as_deref() == Some(name))
 }
 
 /// How to run the verifier.

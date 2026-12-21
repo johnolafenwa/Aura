@@ -22,6 +22,7 @@ aura check app.au
 | Command | Purpose |
 | --- | --- |
 | `aura check file.au` | Parse and type-check without executing. |
+| `aura check --fix file.au` | Apply automatic edits and check the result again. |
 | `aura run file.au` | Execute through the MIR runtime, which is the default backend. |
 | `aura run --backend mir\|direct\|auto file.au` | Choose the execution backend explicitly. |
 | `aura run file.au -- args...` | Execute with program arguments available through `sys.args()`. |
@@ -46,6 +47,9 @@ aura check app.au
 | `aura new path` | Create `Aura.toml` and `src/main.au` without overwriting an existing path. |
 | `aura fmt [--check] [paths...]` | Format Aura source files in place, or report files that would change. |
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
+| `aura lint [--fix] [--format json] [--allow rule] [--warn rule] [--deny rule] [paths...]` | Report code that checks but is probably wrong or dead, such as unused imports and unreachable statements. `--fix` applies the safe edits. See [Linting](#linting). |
+| `aura lint --rules` | List the lint rules with their codes and default levels. |
+| `aura repl [--load file.au]` | Start an interactive session that checks and runs each input. See [REPL](#repl). |
 | `aura doc [--out DIR] [--json] [paths...]` | Check each source and write one API page per module, in Markdown or JSON. See [Docstrings And API Docs](/manual/docstrings#generated-api-docs). |
 | `aura doc --html DIR [paths...]` | [Write a static HTML API site](#html-api-docs). |
 | `aura test [-k substring] [--format json] [--timeout-ms N] [--verify] [paths...]` | Discover package-aware `.au` tests, select canonical case names, and report one result per case. Defaults to `tests/` and a 30-second per-case timeout. `--verify` proves the package's checks first. |
@@ -67,14 +71,25 @@ described in [Signature Help, References, And Rename](#signature-help-references
 
 ## Checking
 
-`check` is the fastest way to validate syntax, types, imports, ownership, and
-package resolution:
+`check` validates syntax, types, imports, ownership and package resolution.
+It reports independent errors in file and position order.
 
 ```bash
-cargo run -p aura -- check examples/collections/list_basics.au
+aura check --max-errors 10 app.au
+aura check --format json app.au
+aura check --fix app.au
+aura check --deny-warnings app.au
 ```
 
-Use `check` before `run` when you edit a package or diagnose type errors.
+| Option | Commands | Effect |
+| --- | --- | --- |
+| `--max-errors N` | `check`, `run`, `build` | Report up to `N` source errors. Use a positive integer. The default is 50. |
+| `--deny-warnings` | `check`, `run`, `build`, `verify` | Treat source warnings as errors. In `verify`, this makes spec lints errors like `--strict`. For a package, set `deny_warnings = true` under `[build]` in `Aura.toml`. |
+| `--format json` | `check`, `run`, `build` | Include all reported diagnostics and suggested edits in a structured report. |
+| `--fix` | `check` | Apply [automatic fixes](/manual/diagnostics#automatic-fixes) to the file and checked modules in its package. Choose one target and a file on disk. The exit status reflects the check after editing. |
+
+Use [Diagnostics](/manual/diagnostics) to interpret the report, silence a
+warning on one line or apply an edit in your editor.
 
 Use `aura check --all-targets main.au` to check target-dependent declarations across supported hosted and freestanding configurations. This command needs no cross linker. Pass `--cfg name` or `--cfg name=value` to `build`, `run`, `check` and `test`. Each configuration has its own native cache identity. [Compile-Time Evaluation And Conditional Compilation](/manual/compile-time)
 
@@ -463,8 +478,9 @@ Each response is one line. It contains the same `id`,
 | --- | --- |
 | help/version | `0`; result on stdout |
 | malformed command usage | `2`; usage on stderr |
-| `check` success | `0`; exactly `ok` plus a newline on stdout |
-| compile, build, or runtime failure | `1`; rendered diagnostic on stderr |
+| successful human `check` | `0` with `ok` and a newline on stdout and any warnings on stderr |
+| successful JSON `check` | `0` with one report on stdout, including any warnings |
+| compile, build, or runtime failure | `1` with diagnostics on stderr |
 | `run` with `main() -> None` | `0` |
 | `run` with `main() -> int32` | the returned integer requested as the host process status |
 | successful `analyze` containing source diagnostics | `0`; JSON on stdout |
@@ -565,6 +581,187 @@ order for initialization.
 For each file, `aura fmt` and editor formatting use the nearest package
 manifest. `aura fmt --stdin` finds the package from the working directory.
 Invalid settings produce `AU2116`. Correct the manifest before retrying.
+
+## Linting
+
+`aura lint` reports code that checks but is probably a mistake, dead, or
+harder to read than it needs to be. Each finding is a warning with a stable
+code and a rule name. A warning never fails the command. A rule set to
+`deny` reports an error, and the command exits with status 1.
+
+```bash
+aura lint                 # every .au file under the current directory
+aura lint src tests       # the given files and directories
+aura lint --fix src       # apply the safe edits, then report what is left
+aura lint --format json   # one JSON document on standard output
+```
+
+Given this file:
+
+```aura
+import json
+
+def main():
+    flag = true
+    if flag == true:
+        print(f"yes")
+```
+
+`aura lint` reports three warnings: `import json` is never used, comparing
+with `true` is redundant, and the f-string has nothing to interpolate.
+`aura lint --fix` removes the import, rewrites the test to `if flag:`, and
+drops the `f`.
+
+A file that does not check reports its check error instead of lint findings,
+and the command exits with status 1. Lint reads ordinary hosted programs. Use
+[`aura check --freestanding`](#checking) for freestanding modules.
+
+### Lint Rules
+
+| Code | Rule | Default | Reports |
+| --- | --- | --- | --- |
+| `AU5001` | `unused-variable` | warn | A local or loop variable that nothing reads. |
+| `AU2270` | `unused-import` | warn | An import whose name the module never uses. A from-import reports each unused name. |
+| `AU2271` | `unused-private-function` | warn | A module function that is not `public` and that nothing in the file calls. `main`, `test_*`, `bench_*`, `setup`, `teardown`, decorated, lemma, and `export "C"` functions are exempt. |
+| `AU2272` | `unused-parameter` | allow | A parameter of a module function or class method that the body never reads. Trait and implementation methods are exempt. |
+| `AU2273` | `unreachable-code` | warn | A statement after `return`, `break`, or `continue` in the same block. |
+| `AU2274` | `bool-comparison` | warn | `x == true`, `x != false`, and the like. The fix writes `x` or `not x`. |
+| `AU2275` | `constant-condition` | warn | An `if`, `elif`, or `while` whose condition is `true` or `false`. `while true` is not reported. |
+| `AU2276` | `self-assignment` | warn | `x = x`. |
+| `AU2277` | `plain-fstring` | warn | An f-string with no `{}` placeholder. The fix drops the `f`. |
+| `AU2278` | `redundant-pass` | warn | A `pass` in a block that has other statements. |
+| `AU2279` | `naming-convention` | warn | A function, parameter, local, or loop variable not in `snake_case`, or a class, enum, variant, trait, or type alias not in `PascalCase`. A local in `UPPER_SNAKE_CASE` is accepted. |
+| `AU2280` | `todo-stub` | warn | A `todo` stub. |
+
+`unused-import` removes an import only when the file still checks without
+it, so an import that matters in a way the source does not show is never
+reported.
+
+### Choosing Levels
+
+Each rule has a level: `allow` turns it off, `warn` reports a warning, and
+`deny` reports an error. A package sets levels in the `[lint]` table of
+`Aura.toml`. Each key takes rule names or codes:
+
+```toml
+[lint]
+allow = ["naming-convention"]
+warn = ["unused-parameter"]
+deny = ["unused-import", "unreachable-code"]
+```
+
+`allow` applies first, then `warn`, then `deny`. Command-line flags apply
+after the manifest, in the order written. `--allow`, `--warn`, and `--deny`
+take a rule name, a code, or a comma-separated list. Two names select
+several rules: `all` selects every rule, and `warnings` selects every rule
+that is at `warn` at that point. `aura lint --deny warnings` fails on any
+warning, which suits a CI job. An unknown rule name or an invalid `[lint]`
+table reports `AU1230`.
+
+### Turning A Rule Off In Code
+
+`@allow("rule")` above a function turns the rule off in that function. It
+takes the same names as the [spec lints](/manual/verification#spec-lints):
+
+```aura
+@allow("naming-convention")
+def toJSON() -> str:
+    return "{}"
+
+def main():
+    print(toJSON())
+```
+
+A `# aura: allow(rule, ...)` comment turns rules off for its own line. On a
+line by itself, it covers the next line too. `# aura: allow(all)` covers every
+rule.
+
+```aura
+def main():
+    answerValue = 42  # aura: allow(naming-convention)
+    print(answerValue)
+```
+
+### Fixes And JSON Output
+
+A finding can carry an edit, as compiler diagnostics do. `--fix` applies the
+edits marked `machine-applicable`, writes each changed file, and lints it
+again. An edit that would make the file stop checking is not applied. The
+rename that `unused-variable` suggests is marked `maybe-incorrect` and is
+never applied.
+
+`--format json` prints one document on standard output:
+
+```json
+{
+  "schema_version": 1,
+  "diagnostics": [
+    {"code": "AU2270", "rule": "unused-import", "severity": "warning", "message": "`import json` is never used", "...": "..."}
+  ],
+  "summary": {"files": 1, "warnings": 1, "errors": 0, "fixed": 0}
+}
+```
+
+Each entry has the fields of a [compiler diagnostic](#diagnostics), plus
+`rule`. A check error in the report has no `rule`. The human form prints the
+findings on standard output, followed by a count such as
+`3 warnings, 0 errors in 1 file`, or `ok` when there is nothing to report.
+
+## REPL
+
+`aura repl` starts an interactive session. Type Aura code at the `>>>`
+prompt. Each input is checked against everything typed before it and run
+through the MIR runtime. A bare expression prints its value.
+
+```console
+$ aura repl
+>>> prices = [3, 5, 8]
+>>> sum(prices)
+16
+>>> def with_tax(cents: int64) -> int64:
+...     return cents * 6 // 5
+...
+>>> with_tax(sum(prices))
+19
+```
+
+A line that ends with `:` opens a block. Finish it with an empty line. An
+open bracket or triple-quoted string also continues onto the next line, at
+the `...` prompt.
+
+**How the session works.** The session is one program kept in memory: its
+imports, then its declarations, then the statements that ran without error,
+in the order typed. A new declaration replaces an earlier one with the same
+name. Each input runs the whole program again with the earlier output
+hidden, so bindings carry over and only the new output shows. Earlier
+statements repeat their side effects, such as writing a file, on every input.
+Keep slow or external work in a function and call it once.
+
+An input that fails to check or traps leaves the session as it was. The
+error names a line of the session program, which `:show` prints. Bindings
+follow the ordinary rules: a name bound without `mut` cannot be bound again.
+
+| Command | Effect |
+| --- | --- |
+| `:help` | List the commands. |
+| `:show` | Print the session as one source file. |
+| `:type expr` | Print the type of an expression without running it. |
+| `:undo` | Drop the last declaration or statement. |
+| `:reset` | Start an empty session. |
+| `:load file.au` | Add a file's imports, declarations, and statements. |
+| `:quit` | Leave. `:q`, `:exit`, and the end of input also leave. |
+
+An unknown command reports `AU1231`. `aura repl --load file.au` starts from a
+file. Imports resolve from the working directory, as for a file saved there,
+so a package's modules import as usual.
+
+With standard input from a pipe or file, the REPL prints no banner or
+prompts, and exits with status 1 if any input failed. This runs a short
+script one input at a time:
+
+```bash
+printf 'x = 20\nx * 2 + 2\n' | aura repl
+```
 
 ## HTML API Docs
 
@@ -953,10 +1150,9 @@ zero-based source position. Inspection commands expose intermediate compiler
 data but do not define additional source types.
 
 For `check`, `run`, and `build`, JSON diagnostic mode has schema version `1`
-and contains a `diagnostics` array. The compile pipeline stops at its first
-failure. So a failed invocation contains exactly one diagnostic, and a
-successful `check` contains none. Tools must not treat that cap as proof that
-the rest of an invalid source file has no errors.
+and contains a `diagnostics` array. Inspect the `severity` of each entry.
+A warning has severity `warning` unless denied, when it has severity `error`
+and the same code.
 
 Each diagnostic carries its stable code, severity, message, optional primary
 span, secondary spans, notes, help, machine-applicable edits, `call_frames`,
@@ -979,10 +1175,8 @@ arguments after `--` to `sys.args()`. `build` emits a standalone host
 executable with the direct backend. A failure to emit directly is an error.
 The built program keeps the checked language semantics.
 
-Human-format `check` success writes exactly `ok` followed by a newline.
-JSON-format success writes a schema-version-1 object with an empty diagnostic
-array. [Output And Exit Status](#output-and-exit-status) gives the complete
-stream and status rules.
+See [Output And Exit Status](#output-and-exit-status) for the stream and
+status rules.
 
 ## Ownership And Evaluation Order
 
@@ -992,7 +1186,7 @@ the same resource cleanup rules.
 
 Tool-side writes are explicit:
 
-- `fmt` without `--check`, `deps update`, and successful lockfile-producing
+- `check --fix`, `fmt` without `--check`, `deps update`, and successful lockfile-producing
   package commands may write files.
 - `analyze --stdin` and `complete --stdin` do not write a lockfile.
 
@@ -1026,6 +1220,8 @@ code's precise rules.
 | `AU2014` | invalidated narrowing |
 | `AU2015` | callable contract mismatch |
 | `AU2017` | context manager protocol |
+| `AU2200` | unused import |
+| `AU2201` | unreachable statement |
 | `AU2999` | general compile-time rejection without a narrower code |
 | `AU3001` | use of a moved value |
 | `AU3002` | borrow violation |
@@ -1045,9 +1241,10 @@ code's precise rules.
 | `AU4005` | resource, allocation, or I/O failure |
 | `AU4006` | invalid runtime configuration |
 | `AU4007` | numeric Array shape or reduction violation |
+| `AU5001` | unused local binding |
 
-Human diagnostics render as `error[AU####]`, with source context when a span
-is available. After the ordinary notes come readable call-chain and task-entry
+Human diagnostics start with `error[AU####]` or `warning[AU####]`.
+The compiler shows source context when a span is available. After the ordinary notes come readable call-chain and task-entry
 notes, built from the typed frame arrays. These generated lines are not
 repeated in the structured `notes` field.
 
@@ -1239,7 +1436,10 @@ describes adapters, task selection and the report.
   on Windows, and the installed Aura runtime layout described above.
 - `ast`, `ast-json`, and `mir` are inspection formats, not stable
   serialization APIs.
-- The formatter has one fixed style and no configuration.
+- The formatter has one canonical layout. An optional `[fmt]` table in
+  `Aura.toml` sets the line width, indent, quotes, trailing commas, and import
+  sorting (see [Package Settings](#package-settings)). A statement without
+  brackets cannot break, so it can exceed the line width.
 - `aura test` discovers tests by the `test_` name prefix, not by annotation.
 - A timed-out test worker cannot be forcibly stopped inside the CLI process.
 
@@ -1256,8 +1456,7 @@ repository-gate tests cover them. `analyze`, `complete`, and diagnostic schema
 version `1` are maintained tooling contracts. Internal AST and MIR layouts are
 deliberately unstable.
 
-Aura 0.18 has no package registry, no publishing and installation workflow, no
-configurable formatter, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
+Aura 0.18 has no package registry, no publishing and installation workflow, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
 native backend.
 
 Design record:

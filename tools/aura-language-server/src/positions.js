@@ -68,11 +68,10 @@ function createPositionMapper(source) {
     toEditorColumn(line, column) {
       return byteToUtf16Column(lineText(line), column);
     },
-    range(line, startColumn, endColumn) {
-      const text = lineText(line);
+    range(line, startColumn, endColumn, endLine = line) {
       return {
-        start: { line, character: byteToUtf16Column(text, startColumn) },
-        end: { line, character: byteToUtf16Column(text, endColumn) }
+        start: { line, character: byteToUtf16Column(lineText(line), startColumn) },
+        end: { line: endLine, character: byteToUtf16Column(lineText(endLine), endColumn) }
       };
     }
   };

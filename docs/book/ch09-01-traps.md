@@ -8,7 +8,7 @@ anywhere you like) and type this in:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5104
 def parse_line(line: str) -> (str, str):
     parts = line.split("=")
     return (parts[0].trim(), parts[1].trim())
@@ -91,7 +91,7 @@ produces a diagnostic. An unhandled trap ends the current task.
 Integer arithmetic is checked. If a result doesn't fit its type, Aura traps
 with `AU4002` instead of wrapping around:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     mut retries: int8 = 125
     for attempt in range(5):
@@ -115,7 +115,7 @@ bug that surfaces far from where it happened.
 
 Dividing by zero traps with `AU4004`:
 
-```aura
+```aura verify-fail:AU5101
 def share(budget: int64, workers: int64) -> int64:
     return budget // workers
 
@@ -151,7 +151,7 @@ continue. If the condition is `false`, the task traps at the `assert`. Let's
 say `share` should never be called with zero workers, and we want the program
 to say so clearly rather than failing inside the division:
 
-```aura
+```aura verify-fail:AU5101
 def share(budget: int64, workers: int64) -> int64:
     assert workers > 0, f"share() needs at least one worker, got {workers}"
     return budget // workers
@@ -160,8 +160,15 @@ def main():
     print(share(1000, 0))
 ```
 
+If you run this with a plain `aura run`, the program doesn't start: before it
+runs anything, `aura run` asks the verifier to prove every `assert`, and it
+refuses a program whose `assert` can be false. We'll meet the verifier
+properly [at the end of this section](#proving-a-trap-cannot-happen). To
+watch the assertion trap, we skip that step for one run with `--no-verify`:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4001]: share() needs at least one worker, got 0
  --> src/main.au:2:5
   |
@@ -219,9 +226,12 @@ error[AU2002]: `assert` condition must have type `bool`, found `int64`
 Aura has no truthiness anywhere in the language, so `assert` is no exception.
 Write the comparison you mean.
 
-One more property of assertions matters a great deal: Aura never removes them.
-There's no release mode, optimization flag, or environment variable that strips
-assertions out, the way `python -O` does. An `assert` you write runs in every
+One more property of assertions matters a great deal: Aura never removes one
+that might fail. There's no release mode, optimization flag, or environment
+variable that strips assertions out, the way `python -O` does. The only way
+an `assert` leaves a program is `aura build --remove-proved-checks`, and it
+removes only the ones the verifier has proved can never be false, which could
+never have trapped anyway. Every other `assert` you write runs in every
 build. That makes assertions trustworthy for checking your own program's logic,
 and it also means they are the wrong tool for checking input from the outside
 world, as we'll see in [To trap or not to trap](/book/ch09-03-to-trap-or-not).
@@ -237,7 +247,7 @@ check it can't prove. [Section 11.4](/book/ch11-04-contracts-and-proofs)
 covers it in full. Let's point it at the first version of `share`, the one
 with no assertion:
 
-```aura
+```aura verify-fail:AU5101
 def share(budget: int64, workers: int64) -> int64:
     return budget // workers
 
@@ -278,7 +288,7 @@ states a condition every caller must meet:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 def share(budget: int64, workers: int64) -> int64:
     requires workers > 0
     return budget // workers
@@ -312,8 +322,10 @@ $ aura verify src/main.au
 verified src/main.au: 3 of 3 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-A `requires` clause is also checked when the program runs. A caller the
-verifier never saw, in another program that imports `share`, stops with
+This report is also why `aura run` refuses to start Listing 9-2: it runs the
+verifier first, and a `requires` that isn't proved at some call stops the
+build, as the unproved `assert` did earlier. A `requires` clause is also
+checked when the program runs. A caller the verifier never saw, in another program that imports `share`, stops with
 `AU4009` at the clause instead of `AU4004` inside the division. Compare this
 with the `assert` version above. The assertion finds a bad call when it
 happens. The proof shows there is no bad call to find.
@@ -331,7 +343,7 @@ By default a trap stops the task it happens in. It doesn't stop instantly, thoug
 the task ends, Aura runs any cleanup that the task had registered with `with`.
 Here's a lock file that has to be removed however the block ends:
 
-```aura
+```aura verify-fail:AU5104
 class Lockfile:
     path: str
 
@@ -370,7 +382,7 @@ When `main` is the task that traps, the whole program ends. A task started
 inside a task group is different. A trap ends that task only, and the task that
 started it finds out by looking at the result:
 
-```aura
+```aura verify-fail:AU5104
 def value_of(line: str) -> str:
     parts = line.split("=")
     return parts[1].trim()

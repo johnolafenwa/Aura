@@ -23,7 +23,10 @@ from tensor import AdamW, Device, Linear, Tensor
 def lit(mask: Tensor[bool], device: Device) -> Tensor[float32]:
     return tensor.where(mask, Tensor[float32].full([1], 1.0, device), Tensor[float32].full([1], 0.0, device))
 
+@trusted("to_int64 is not in the verifier's shape model yet; shapes are checked when the program runs")
 def stripes(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= count and count <= 100_000
+    requires 0 <= seed and seed <= 1_000_000
     # 8 by 8 images with one bright line: across (0), down (1), or diagonal (2).
     kind = (tensor.rand([count, 1, 1], seed, device) * 3.0).to_int64()
     place = (tensor.rand([count, 1, 1], seed + 1, device) * 8.0).to_int64()
@@ -42,7 +45,8 @@ def stripes(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tens
     images = clean + tensor.randn(full, seed + 2, device) * 0.3
     return (images.reshape([count, 1, 8, 8]), kind.reshape([count]))
 
-def show(image: Tensor[float32]) -> None:
+@trusted("the shape of the Array that to_array returns is not modeled yet; the index is checked when the program runs")
+def show(image: Tensor[float32, (1, 1, 8, 8)]) -> None:
     pixels = image.reshape([8, 8]).to_array()
     for row in range(8):
         mut line = ""
@@ -53,10 +57,12 @@ def show(image: Tensor[float32]) -> None:
                 line += "."
         print(line)
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def accuracy(scores: Tensor[float32], labels: Tensor[int64]) -> float32:
     right = scores.argmax().equal(labels)
     return tensor.where(right, scores.scalar(1.0), scores.scalar(0.0)).mean().item()
 
+@trusted("the shapes a Linear layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x, labels = stripes(512, 8, device)
@@ -124,14 +130,21 @@ broadcasts to a mask that is true along one whole row of each image, which
 is a line running across. The diagonal compares `column - row` with the
 place, with a second term so that a diagonal that runs off one edge comes
 back on the other. Multiplying each pattern by "is this image of that
-kind" keeps exactly one of the three, and `randn` adds the noise.
+kind" keeps exactly one of the three, and `randn` adds the noise. The
+`requires` lines bound the count and the seed, and `stripes` is `@trusted`
+because `to_int64()` is not in the verifier's model of shapes yet.
 
 The result has shape `[512, 1, 8, 8]`. This is the layout the image layers
 expect: images, then *channels*, then rows, then columns. A grayscale image
 has one channel, and a color image has three, for red, green, and blue.
 `show` prints one image, with `#` for every pixel brighter than 0.5. The
 first three are a line across, a line down, and a diagonal, and you can see
-the noise knocking out a pixel here and adding one there.
+the noise knocking out a pixel here and adding one there. Its parameter
+type, `Tensor[float32, (1, 1, 8, 8)]`, says it takes exactly one image of
+one channel, 8 by 8, which is what makes `reshape([8, 8])` safe. It is
+still `@trusted`, because the verifier does not know the shape of the
+`Array` that `to_array()` gives back, so it cannot prove `pixels[row,
+column]` in range.
 
 Then we try the obvious thing: flatten each image into a row of 64 numbers
 and train the classifier from Chapter 22 on it. It gets about half of the
@@ -175,6 +188,7 @@ Let's follow an image through the layers to see what happens to its shape:
 import tensor
 from tensor import Conv2d, Device, Tensor
 
+@trusted("the shapes a Conv2d layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     images = tensor.randn([64, 1, 8, 8], 1, device)
@@ -212,7 +226,10 @@ kernels, each one channel deep. The *stride* is how far the kernel moves at
 each step, and 1 means it visits every position. The *padding* is a border
 of zeros added around the image so the kernel can be centered on the edge
 pixels. With a 3 by 3 kernel, a padding of 1 keeps the output the same size
-as the input, which is why `strokes` is still 8 by 8.
+as the input, which is why `strokes` is still 8 by 8. The verifier does
+not know the shapes a convolution returns yet, so this `main` is
+`@trusted`, and so is every function from here on that passes a tensor
+through a `Conv2d`.
 
 `tensor.max_pool2d(strokes, 2, 2)` is *pooling*. It divides each grid into
 2 by 2 blocks and keeps the largest value in each, halving the height and
@@ -242,7 +259,10 @@ from tensor import AdamW, BatchNorm2d, Conv2d, Device, Linear, Module, Tensor
 def lit(mask: Tensor[bool], device: Device) -> Tensor[float32]:
     return tensor.where(mask, Tensor[float32].full([1], 1.0, device), Tensor[float32].full([1], 0.0, device))
 
+@trusted("to_int64 is not in the verifier's shape model yet; shapes are checked when the program runs")
 def stripes(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tensor[int64]):
+    requires 1 <= count and count <= 100_000
+    requires 0 <= seed and seed <= 1_000_000
     # 8 by 8 images with one bright line: across (0), down (1), or diagonal (2).
     kind = (tensor.rand([count, 1, 1], seed, device) * 3.0).to_int64()
     place = (tensor.rand([count, 1, 1], seed + 1, device) * 8.0).to_int64()
@@ -261,6 +281,7 @@ def stripes(count: int64, seed: int64, device: Device) -> (Tensor[float32], Tens
     images = clean + tensor.randn(full, seed + 2, device) * 0.3
     return (images.reshape([count, 1, 8, 8]), kind.reshape([count]))
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def accuracy(scores: Tensor[float32], labels: Tensor[int64]) -> float32:
     right = scores.argmax().equal(labels)
     return tensor.where(right, scores.scalar(1.0), scores.scalar(0.0)).mean().item()
@@ -271,6 +292,7 @@ class Cnn:
     norm: BatchNorm2d
     head: Linear
 
+    @trusted("the shapes a Conv2d layer returns are not modeled yet; they are checked when the program runs")
     def forward(self, x: Tensor[float32]) -> Tensor[float32]:
         strokes = tensor.max_pool2d(self.first.forward(x).relu(), 2, 2)
         shapes = self.norm.forward(self.second.forward(strokes)).relu()
@@ -280,6 +302,7 @@ class Cnn:
 
 impl Module for Cnn
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def one_at_a_time(model: Cnn, x: Tensor[float32], labels: Tensor[int64]) -> int64:
     mut right = 0
     for at in range(50):
@@ -288,6 +311,7 @@ def one_at_a_time(model: Cnn, x: Tensor[float32], labels: Tensor[int64]) -> int6
             right += 1
     return right
 
+@trusted("the shapes a Conv2d layer returns are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x, labels = stripes(512, 8, device)

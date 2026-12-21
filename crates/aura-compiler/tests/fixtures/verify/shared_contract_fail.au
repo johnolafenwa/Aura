@@ -1,0 +1,17 @@
+import sync
+
+class Count:
+    value: int64
+    invariant self.value >= 0
+
+def break_lock(m: sync.Mutex[Count]):
+    with c = m.lock():
+        c.value = -1
+
+def break_queue(q: Queue[Count]):
+    mut c = Count(value=1)
+    c.value = -1
+    _ = q.put(c)
+
+def main():
+    break_lock(sync.Mutex[Count](Count(value=0)))

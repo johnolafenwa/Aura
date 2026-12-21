@@ -21,6 +21,7 @@ def load_model(model: mut Transformer, path: str, device: Device) -> Result[int6
         state[name.clone()] = try tensor.load_float32(path, name, device)
     return model.load_state_dict(state)
 
+@trusted("the shape of the Array that to_array returns is not modeled yet; the index is checked when the program runs")
 def pick(scores: Tensor[float32], rng: mut random.Rng) -> int64:
     # Draws one character number, each with the chance the scores give it.
     chances = scores.softmax().to_array()
@@ -31,6 +32,7 @@ def pick(scores: Tensor[float32], rng: mut random.Rng) -> int64:
             return at
     return chances.len() - 1
 
+@trusted("the shapes a Transformer returns are not modeled yet; they are checked when the program runs")
 def generate(model: Transformer, start: list[int64], count: int64, context: int64, temperature: float64, rng: mut random.Rng, device: Device) -> list[int64]:
     mut ids = start.copy()
     for step in range(count):

@@ -1,2 +1,4 @@
 public def triple(value: int32) -> int32:
+    requires -100_000_000 <= value and value <= 100_000_000
+    ensures result == value * 3
     return value * 3

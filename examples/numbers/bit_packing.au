@@ -1,4 +1,5 @@
 def pack_rgb(red: uint32, green: uint32, blue: uint32) -> uint32:
+    requires red <= 0xFF and green <= 0xFF and blue <= 0xFF
     sixteen: uint32 = 16
     eight: uint32 = 8
     return (red << sixteen) | (green << eight) | blue

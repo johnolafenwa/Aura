@@ -750,11 +750,18 @@ impl FunctionChecker<'_> {
                     .collect::<Vec<_>>();
                 let missing = self.missing_patterns_for_type(&pattern_refs, &scrutinee_ty);
                 if wildcard_span.is_none() && !missing.is_empty() {
-                    return Err(enum_match_not_exhaustive(
-                        match_stmt.span,
-                        enum_name,
-                        &missing,
-                    ));
+                    let mut error = enum_match_not_exhaustive(match_stmt.span, enum_name, &missing);
+                    if *return_type == Type::Unit
+                        && missing.iter().all(|name| suggestable_case(name))
+                    {
+                        error.pending_fix = Some(crate::diag::PendingFix::MatchArms(
+                            missing
+                                .iter()
+                                .map(|name| format!("{enum_name}.{name}"))
+                                .collect(),
+                        ));
+                    }
+                    return Err(error);
                 }
 
                 return if all_return {
@@ -966,13 +973,22 @@ impl FunctionChecker<'_> {
                         .map(|value| format!("`{}`", value))
                         .collect::<Vec<_>>();
                     if !missing.is_empty() {
-                        return Err(Diagnostic::at(
+                        let mut error = Diagnostic::at(
                             match_stmt.span,
                             format!(
                                 "non-exhaustive match over `bool`: missing {}",
                                 missing.join(", ")
                             ),
-                        ));
+                        );
+                        if *return_type == Type::Unit {
+                            error.pending_fix = Some(crate::diag::PendingFix::MatchArms(
+                                missing
+                                    .iter()
+                                    .map(|name| name.trim_matches('`').to_owned())
+                                    .collect(),
+                            ));
+                        }
+                        return Err(error);
                     }
                 } else if matches!(scrutinee_ty, Type::Tuple(_)) {
                     let patterns = match_stmt

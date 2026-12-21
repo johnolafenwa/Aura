@@ -131,6 +131,7 @@ function createDocumentStateCache(analyzeDocument, dependenciesForAnalysis = () 
   }
 
   return {
+    isCurrent: (uri, state) => documentStates.get(uri)?.state === state,
     deleteDocument,
     get,
     invalidate,
@@ -143,7 +144,34 @@ async function validateOpenDocuments(documents, validateDocument) {
   await Promise.all(documents.all().map((document) => validateDocument(document)));
 }
 
+// LSP publication replaces a file's full list. An open buffer owns its
+// diagnostics. For closed imports combine the reports of the open roots.
+function createDiagnosticPublisher(send) {
+  const reports = new Map();
+  return (owner, groups) => {
+    const previous = reports.get(owner);
+    if (groups) {
+      reports.set(owner, groups);
+    } else {
+      reports.delete(owner);
+    }
+    send({ uri: owner, diagnostics: groups?.get(owner) ?? [] });
+    const affected = new Set([...(previous?.keys() ?? []), ...(groups?.keys() ?? [])]);
+    for (const uri of affected) {
+      if (uri === owner || reports.has(uri)) continue;
+      const unique = new Map();
+      for (const report of reports.values()) {
+        for (const diagnostic of report.get(uri) ?? []) {
+          unique.set(JSON.stringify(diagnostic), diagnostic);
+        }
+      }
+      send({ uri, diagnostics: [...unique.values()] });
+    }
+  };
+}
+
 module.exports = {
+  createDiagnosticPublisher,
   createDocumentStateCache,
   validateOpenDocuments
 };

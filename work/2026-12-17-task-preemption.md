@@ -33,13 +33,21 @@ to 7.3.8. This patch changes the documentation build dependency only.
 The manual and book describe scheduling, cancellation, worker limits
 and lock ownership. The site build, 11 documentation site tests, 12
 identity tests, generated documentation check and diff check passed.
-The example check and integration gates are in progress.
+The combined local run passed 3,206 compiler library tests, 1,928 runtime
+unit tests and 1,268 documentation examples. Clippy, formatting, audit and
+the native binary size checks passed. The compiler library coverage run
+also passed. The item PRs passed hosted Linux, macOS and Windows checks.
 
 Runtime tests use forced slice expiry and counters. The one-worker
-starvation example expects 16 arrivals over four rounds. Compare
+starvation example expects 16 arrivals over four rounds. Checkpoint 88 compares
 Callgrind instruction counts and wall time on identical inputs against
 `f931c6fd7db444ad5b09c62fc466c4499b2ffe69`.
 
 ## Follow-Up
 
-Check the integration branch on Linux, macOS and Windows.
+Stealing changes dispatch ownership and child routing. Two suspended
+stacks on one carrier cannot run in parallel. Moving those frames would
+require a representation that preserves thread-local references.
+
+The CLI registration timeout test missed its first print on loaded Linux
+runners. Keep its assertion and track the 100 ms startup budget separately.

@@ -146,10 +146,17 @@ To offer `greet`, mark it `public`:
 
 ```aura
 public def greet(name: str) -> str:
+    ensures len(result) > len(name)
     return f"Hello, {name}!"
 ```
 
 <span class="caption">Listing 1-7: Making `greet` public</span>
+
+We also gave `greet` a second line, `ensures len(result) > len(name)`. It is
+a promise about what the function returns: the greeting is always longer
+than the name it wraps. Aura asks public functions to say what they promise,
+because other modules rely on them, and it can check that the promise holds.
+We will come back to these lines at the end of this chapter.
 
 Now the check passes and the program runs:
 
@@ -257,7 +264,7 @@ line of text. Create `src/layout.au`:
 
 *Filename: src/layout.au*
 
-```aura
+```aura verify-fail:AU5101
 public def padding(text: str, width: int64) -> int64:
     ensures result >= 0
     return (width - len(text)) // 2
@@ -266,10 +273,11 @@ public def padding(text: str, width: int64) -> int64:
 <span class="caption">Listing 1-9: A function with a promise it cannot keep yet</span>
 
 `padding` returns how many spaces to put in front of `text` to center it in a
-line `width` characters wide. The `ensures` line is new. It is a *contract*:
-a promise about `result`, the value the function returns, written as an
-ordinary `bool` expression at the top of the body. A quick test agrees with
-it:
+line `width` characters wide. The `ensures` line is the same kind of line we
+gave `greet`. It is a *contract*: a promise about `result`, the value the
+function returns, written as an
+ordinary `bool` expression at the top of the body. Let's write a quick test
+for it:
 
 *Filename: tests/layout_test.au*
 
@@ -281,13 +289,32 @@ def test_centers_a_short_line():
     assert padding("Hello, Ada!", 41) == 15
 ```
 
+The test is right: centering an 11-character line in 41 columns leaves 15
+spaces in front. But `aura test` does not run it:
+
 ```console
 $ aura test -k centers
-ok tests/layout_test.au::test_centers_a_short_line
-1 passed; 0 failed
+error[AU5101]: cannot prove `ensures` clause `result >= 0`
+ --> src/layout.au:2:13
+  |
+2 |     ensures result >= 0
+  |             ^
+  = note: in `padding` (ensures check)
+  = note: counterexample: text = "", width = -1
+error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+ --> src/layout.au:1:8
+  |
+1 | public def padding(text: str, width: int64) -> int64:
+  |        ^
+  = note: function: `padding` (failed)
+  = note: `aura verify --report` lists each open check; prove it, mark the function `@trusted("reason")`, or pass `--no-verify` for one command
 ```
 
-Now let's ask about every input instead of one:
+Before `aura test`, `aura run`, or `aura build` runs anything, it tries to
+prove every contract written in the package, and it stops when one does not
+hold. Here it found a call that breaks our promise. `aura verify` is the
+tool that asks about every input and every check, so let's see the whole
+picture:
 
 ```console
 $ aura verify src/layout.au
@@ -315,8 +342,8 @@ about: with the most negative `int64` there is, the subtraction overflows,
 which would stop the program. `aura verify` looks for every way a function
 can trap, whether or not we wrote a contract about it.
 
-Our test passed because we never thought to center text in a line narrower
-than the text. The fix is to say so. A `requires` line states what the caller
+Our test would have passed, because we never thought to center text in a
+line narrower than the text. The fix is to say so. A `requires` line states what the caller
 must provide:
 
 *Filename: src/layout.au*
@@ -333,14 +360,17 @@ public def padding(text: str, width: int64) -> int64:
 ```console
 $ aura verify src/layout.au
 verified src/layout.au: 4 of 4 checks proved in 1 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+$ aura test -k centers
+ok tests/layout_test.au::test_centers_a_short_line
+1 passed; 0 failed
 ```
 
 All four checks are proved. For every `text` and `width` that meet the
 `requires` clause, the subtraction stays in range and the result is never
 negative. That is a statement about all the inputs there are, which no number
-of tests can make. Contracts are also checked while a program runs, so a
-caller that breaks the `requires` clause is stopped with an `AU4009` error
-instead of printing a badly placed line.
+of tests can make. `aura run` and `aura build` prove written contracts too,
+before the program starts, so a caller that breaks the `requires` clause is
+reported before anything runs instead of printing a badly placed line.
 
 Contracts sit beside types and ownership as things Aura checks about your
 code, and the rest of the book uses all three together. We introduce `requires`

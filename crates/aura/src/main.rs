@@ -2,7 +2,10 @@ mod bench_command;
 mod build_options;
 mod freestanding_args;
 mod library_build;
+mod lint_command;
 mod native_link_size;
+mod repl_command;
+mod source_diagnostics;
 mod test_coverage;
 mod verify_gate;
 
@@ -91,6 +94,13 @@ fn main() {
         args
     };
     let _config = config.enter();
+    let diagnostic_options;
+    (diagnostic_options, args) = if matches!(command.as_str(), "check" | "build" | "run") {
+        let (options, remaining) = source_diagnostics::Options::take(&command, args.collect());
+        (Some(options), remaining.into_iter())
+    } else {
+        (None, args)
+    };
     match command.as_str() {
         "help" | "--help" | "-h" => print_usage_and_exit(0),
         "version" | "--version" | "-V" => print_version_and_exit(),
@@ -101,6 +111,8 @@ fn main() {
         "doc" => handle_doc_command(args.collect()),
         "test" => handle_test_command(args.collect()),
         "bench" => process::exit(bench_command::run(args.collect())),
+        "lint" => process::exit(lint_command::run(args.collect())),
+        "repl" => process::exit(repl_command::run(args.collect())),
         "verify" => handle_verify_command(args.collect()),
         "spec" => {
             let mut spec_args = vec![SPEC_ONLY_FLAG.to_string()];
@@ -125,38 +137,28 @@ fn main() {
             } else {
                 (None, input_args)
             };
-            let input = read_input(&mut input_args.into_iter());
+            let mut input = read_input(&mut input_args.into_iter());
+            let options = diagnostic_options.unwrap();
             if all_targets {
-                check_all_targets::check(&input, diagnostic_format);
+                check_all_targets::check(&input, diagnostic_format, &options);
                 return;
             }
+            let warnings = options.check(&mut input, diagnostic_format);
             if freestanding {
                 checked_freestanding_program(&input, diagnostic_format);
-                match diagnostic_format {
-                    DiagnosticFormat::Human => write_stdout("ok\n"),
-                    DiagnosticFormat::Json => {
-                        write_stdout("{\"schema_version\":1,\"diagnostics\":[]}\n")
-                    }
-                }
-                return;
-            }
-            let result = if input.from_stdin {
-                check_path_with_source(Path::new(&input.path), &input.source)
             } else {
-                check_path(Path::new(&input.path))
-            };
-            match result {
-                Ok(_) => match diagnostic_format {
-                    DiagnosticFormat::Human => write_stdout("ok\n"),
-                    DiagnosticFormat::Json => {
-                        write_stdout("{\"schema_version\":1,\"diagnostics\":[]}\n")
-                    }
-                },
-                Err(error) => {
+                // The diagnostic pass never publishes a program or a lockfile.
+                let result = if input.from_stdin {
+                    check_path_with_source(Path::new(&input.path), &input.source)
+                } else {
+                    check_path(Path::new(&input.path))
+                };
+                if let Err(error) = result {
                     emit_diagnostic(diagnostic_format, &input.path, &input.source, &error);
                     process::exit(1);
                 }
             }
+            source_diagnostics::success(&input, diagnostic_format, warnings);
         }
         "run" => {
             let remaining = args.collect::<Vec<_>>();
@@ -172,6 +174,9 @@ fn main() {
             let input = read_input(&mut input_args.into_iter());
             let _package = (run_backend != RunBackend::Mir)
                 .then(|| build_options::package_scope(Path::new(&input.path), diagnostic_format));
+            diagnostic_options
+                .unwrap()
+                .before_build(&input, diagnostic_format);
             verify_gate::verify_or_exit(&input.gate_entry(), diagnostic_format, no_verify);
             let mut json_native_fallback = None;
             if run_backend != RunBackend::Mir {
@@ -185,16 +190,12 @@ fn main() {
                     &mut native_progress,
                 ) {
                     NativeRunOutcome::Ran(code) => {
-                        if diagnostic_format == DiagnosticFormat::Json
-                            && !native_progress.is_empty()
-                        {
-                            eprintln!(
-                                "{}",
-                                serde_json::json!({
-                                    "schema_version": 1,
-                                    "progress": native_progress,
-                                })
-                            );
+                        if diagnostic_format == DiagnosticFormat::Json {
+                            source_diagnostics::json_outcome(if native_progress.is_empty() {
+                                JsonValue::Null
+                            } else {
+                                serde_json::json!({"schema_version":1,"progress":native_progress})
+                            });
                         }
                         process::exit(code);
                     }
@@ -253,18 +254,12 @@ fn main() {
             match result {
                 Ok(output) => {
                     if let Some((progress, reason)) = json_native_fallback {
-                        eprintln!(
-                            "{}",
-                            serde_json::json!({
-                                "schema_version": 1,
-                                "progress": progress,
-                                "fallback": {
-                                    "from": "direct",
-                                    "to": "mir",
-                                    "reason": reason,
-                                },
-                            })
-                        );
+                        source_diagnostics::json_outcome(serde_json::json!({
+                            "schema_version":1,"progress":progress,
+                            "fallback":{"from":"direct","to":"mir","reason":reason}
+                        }));
+                    } else {
+                        source_diagnostics::json_outcome(JsonValue::Null);
                     }
                     if let Value::Int(code) = output.value {
                         process::exit(code.as_i128().unwrap_or(1) as i32);
@@ -305,7 +300,7 @@ fn main() {
                 }
             }
             if remaining.iter().any(|arg| arg == "--freestanding") {
-                build_freestanding(remaining);
+                build_freestanding(remaining, diagnostic_options.unwrap());
                 return;
             }
             let (diagnostic_format, remaining) = parse_diagnostic_format(remaining);
@@ -345,6 +340,9 @@ fn main() {
                 aura_compiler::hosted_target().map(|target| target.name()),
                 debug,
             );
+            diagnostic_options
+                .unwrap()
+                .before_build(&input, diagnostic_format);
             let verified =
                 verify_gate::verify_or_exit(&input.gate_entry(), diagnostic_format, no_verify);
             if diagnostic_format == DiagnosticFormat::Human {
@@ -417,6 +415,10 @@ fn main() {
                     };
                     match build {
                         Ok(()) => {
+                            if diagnostic_format == DiagnosticFormat::Json {
+                                source_diagnostics::json_outcome(JsonValue::Null);
+                                return;
+                            }
                             eprintln!(
                                 "aura: built `{}` with direct backend{}{}",
                                 output_path.display(),
@@ -4984,7 +4986,7 @@ fn handle_verify_command(args: Vec<String>) {
                 options.cache_dir = None;
                 index += 1;
             }
-            "--strict" => {
+            "--strict" | "--deny-warnings" => {
                 options.spec_lints = aura_compiler::verify::SpecLints::Error;
                 index += 1;
             }
@@ -5030,6 +5032,11 @@ fn handle_verify_command(args: Vec<String>) {
             diagnostic_format,
             per_function,
         ));
+    }
+    if options.spec_lints == aura_compiler::verify::SpecLints::Warn
+        && aura_compiler::deny_warnings(Path::new(rest.last().map_or(".", String::as_str)))
+    {
+        options.spec_lints = aura_compiler::verify::SpecLints::Error;
     }
     let single = match rest.as_slice() {
         [first, ..] if first == "--stdin" => true,
@@ -5169,6 +5176,37 @@ fn verify_std_modules(
         };
         if report.count_status(aura_compiler::verify::FunctionStatus::Failed) > 0 {
             code = 1;
+        }
+        // With `--strict`, the library gate (ADR-0291): every function
+        // proved or trusted with a reason, and no spec lint. A program
+        // does not check the `ensures` of a proved library function again.
+        let strict = options.spec_lints == aura_compiler::verify::SpecLints::Error;
+        let open: Vec<&aura_compiler::verify::FunctionReport> = if strict {
+            report
+                .function_reports
+                .iter()
+                .filter(|function| {
+                    function.status == aura_compiler::verify::FunctionStatus::RuntimeChecked
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !open.is_empty() || report.lint_errors() > 0 {
+            code = 1;
+        }
+        if diagnostic_format == DiagnosticFormat::Human {
+            for function in &open {
+                eprintln!(
+                    "error[AU5240]: library function `{}` in {path} is runtime-checked; prove its checks, or mark it `@trusted(\"reason\")`",
+                    function.name
+                );
+            }
+            if strict {
+                for lint in &report.lints {
+                    eprintln!("error[{}]: {path}: {}", lint.kind.code(), lint.message);
+                }
+            }
         }
         match diagnostic_format {
             DiagnosticFormat::Human => {
@@ -5923,7 +5961,7 @@ fn emit_diagnostic(format: DiagnosticFormat, path: &str, source: &str, error: &D
                 "schema_version": 1,
                 "diagnostics": [error.structured(path)],
             });
-            eprintln!("{}", report);
+            source_diagnostics::json_outcome(report);
         }
     }
 }
@@ -5982,7 +6020,7 @@ fn emit_diagnostics(format: DiagnosticFormat, path: &str, source: &str, errors: 
                     .map(|error| error.structured(path))
                     .collect::<Vec<_>>(),
             });
-            eprintln!("{}", report);
+            source_diagnostics::json_outcome(report);
         }
     }
 }
@@ -6043,7 +6081,7 @@ fn build_library_or_exit(
 
 /// `aura build --freestanding`: writes one relocatable object for a
 /// machine with no operating system, and links nothing (ADR-0094).
-fn build_freestanding(args: Vec<String>) {
+fn build_freestanding(args: Vec<String>, diagnostics: source_diagnostics::Options) {
     let (diagnostic_format, args) = parse_diagnostic_format(args);
     let (target, args) = freestanding_args::take_target(args);
     let _target_scope = build_options::bare_target_scope(target);
@@ -6058,6 +6096,7 @@ fn build_freestanding(args: Vec<String>) {
         process::exit(2);
     }
     let input = read_input(&mut input_args.into_iter());
+    diagnostics.before_build(&input, diagnostic_format);
     let program = checked_freestanding_program(&input, diagnostic_format);
     let lowered = if remove_proved_checks {
         let options = aura_compiler::verify::Options {
@@ -6111,7 +6150,7 @@ fn emit_structured_diagnostic(error: StructuredDiagnostic) {
         "schema_version": 1,
         "diagnostics": [error],
     });
-    eprintln!("{}", report);
+    source_diagnostics::json_outcome(report);
 }
 
 fn render_error(path: &str, source: &str, error: &Diagnostic) -> String {
@@ -7372,15 +7411,15 @@ fn write_stdout(text: &str) {
 }
 
 fn usage_text() -> &'static str {
-    "usage: aura <check|run> [--offline] [--cfg name[=value]] [--format human|json] <file.au>\n\
+    "usage: aura <check|run> [--max-errors N] [--deny-warnings] [--offline] [--cfg name[=value]] [--format human|json] <file.au>\n\
        or: aura <ast|ast-json|mir|analyze> <file.au>\n\
        or: aura <check|run|ast|ast-json|mir|analyze> --stdin <virtual-path>\n\
        or: aura run [--cfg name[=value]] [--backend mir|direct|auto] [--target-cpu <name>] [--offline] <file.au> [-- <program-args>...]\n\
-       or: aura build -o <output> [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] <file.au>\n\
-       or: aura build -o <output> [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] --stdin <virtual-path>\n\
+       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] <file.au>\n\
+       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] --stdin <virtual-path>\n\
        or: aura build -o <output> --lib [--name <c-name>] [--header <file.h>] [--cfg name[=value]] [--remove-proved-checks] [--offline] [--format human|json] <file.au>\n\
-       or: aura build -o <output> [--cfg name[=value]] --freestanding [--target <name>] [--kernel] [--remove-proved-checks] [--format human|json] <file.au>\n\
-       or: aura check [--all-targets | --freestanding [--target <name>] [--kernel]] [--format human|json] <file.au>\n\
+       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] --freestanding [--target <name>] [--kernel] [--remove-proved-checks] [--format human|json] <file.au>\n\
+       or: aura check [--fix] [--all-targets | --freestanding [--target <name>] [--kernel]] [--format human|json] <file.au>\n\
        or: aura complete --line <n> --character <n> [--trigger .] <file.au>\n\
        or: aura complete --line <n> --character <n> [--trigger .] --stdin <virtual-path>\n\
        or: aura <signature-help|references|prepare-rename|rename> --line <n> --character <n> [--new-name <name>] [--include-declaration] [--stdin] <path>\n\
@@ -7388,6 +7427,8 @@ fn usage_text() -> &'static str {
        or: aura new <project-path>\n\
        or: aura fmt [--check] [path ...]\n\
        or: aura fmt --stdin [--check]\n\
+       or: aura lint [--format human|json] [--fix] [--allow <rule>] [--warn <rule>] [--deny <rule>] [--rules] [path ...]\n\
+       or: aura repl [--load <file.au>]\n\
        or: aura doc [--out <dir>] [--json] [path ...]\n\
        or: aura doc --html <dir> [path ...]\n\
        or: aura test [--cfg name[=value]] [-k <substring>] [--format json] [--timeout-ms <n>] [--verify] [--coverage [--coverage-lcov <path>] [--coverage-html <dir>]] [path ...]\n\

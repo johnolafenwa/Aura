@@ -4,6 +4,7 @@ import io
 
 # Count a file's lines and words a batch of lines at a time. The loop holds
 # one batch in memory, however large the file is.
+@trusted("counts the lines and words of a file, which the verifier cannot bound; an int64 count does not overflow for a real file")
 def count(path: str) -> Result[None, io.Error]:
     mut lines = 0
     mut words = 0
@@ -34,6 +35,7 @@ def header_and_body(path: str) -> Result[None, io.Error]:
 
 
 # Copy a file in fixed-size chunks. Every chunk is full except the last.
+@trusted("counts the chunks of a file, which the verifier cannot bound; an int64 count does not overflow for a real file")
 def copy(source: str, target: str) -> Result[int64, io.Error]:
     mut chunks = 0
     with reader = try fs.open(source):

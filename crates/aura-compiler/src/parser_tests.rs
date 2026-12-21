@@ -6309,3 +6309,81 @@ fn blocking_is_contextual_after_an_extern_result_or_symbol() {
     assert_eq!(declarations[1]["symbol"], "abs");
     assert!(declarations[2].get("blocking").is_none());
 }
+
+#[test]
+fn recovering_parser_reports_ten_independent_errors() {
+    let source = include_str!("../tests/fixtures/diagnostics/ten-syntax-errors.au");
+    let (module, errors) = crate::parse_recovering(source, 50);
+    let lines: Vec<_> = errors.iter().map(|e| e.span.unwrap().line).collect();
+    assert_eq!(lines, [2, 4, 5, 6, 7, 9, 12, 13, 14, 15], "{errors:#?}");
+    assert_eq!(module.unwrap().items.len(), 2);
+    assert_eq!(crate::parse_recovering(source, 3).1, errors[..3]);
+}
+
+#[test]
+fn recovering_parser_keeps_valid_suites_and_ignores_broken_headers() {
+    let source =
+        "def broken(x:):\n    x =\ndef other():\n    if true:\n        print(2)\n    value =\n";
+    let (module, errors) = crate::parse_recovering(&source.replace('\n', "\r\n"), 50);
+    assert_eq!(errors.len(), 2, "{errors:#?}");
+    assert_eq!(errors[0], parse(source).unwrap_err());
+    assert_eq!(module.unwrap().items.len(), 1);
+}
+
+#[test]
+fn recovering_lexer_preserves_delimiter_diagnostics_without_hiding_next_suite() {
+    for failure in ["x = (1]", "x = (", "x = \"oops", "x = $"] {
+        let source = format!("def bad():\n    {failure}\ndef good():\n    pass\n");
+        let (module, errors) = crate::parse_recovering(&source, 50);
+        assert_eq!(errors, [parse(&source).unwrap_err()], "{source}");
+        assert_eq!(module.unwrap().items.len(), 2);
+    }
+    let source = "def main():\n    print(\n        2\n    )\n";
+    let (module, errors) = crate::parse_recovering(source, 50);
+    assert!(errors.is_empty());
+    assert_eq!(
+        shape_of(&module.unwrap()),
+        shape_of(&parse(source).unwrap())
+    );
+}
+
+#[test]
+fn parser_identifies_bindings_invalidated_by_bad_syntax() {
+    let source = "def main():\n    mut name: int =\n    other = ]\n    print(@)\n";
+    let (_, errors) = crate::parse_recovering(source, 50);
+    assert_eq!(
+        failed_bindings(source, &errors),
+        [
+            (Span::new(2, 9), "name".into()),
+            (Span::new(3, 5), "other".into())
+        ]
+    );
+}
+
+#[test]
+fn recovery_skips_continuations_and_branches_of_a_bad_statement() {
+    let source = concat!(
+        "def main():\n",
+        "    print(\n",
+        "        $\n",
+        "    )\n",
+        "    if true\n",
+        "        pass\n",
+        "    else:\n",
+        "        pass\n",
+        "    value =\n",
+    );
+    let (_, errors) = crate::parse_recovering(source, 50);
+    let lines: Vec<_> = errors.iter().map(|e| e.span.unwrap().line).collect();
+    assert_eq!(lines, [3, 5, 9], "{errors:#?}");
+}
+
+#[test]
+fn recovery_respects_indentation_and_the_lexical_limit() {
+    let source = "def main():\n    pass\n  pass\n    value =\n#\t\n$\n";
+    let (_, errors) = crate::parse_recovering(source, 50);
+    let lines: Vec<_> = errors.iter().map(|e| e.span.unwrap().line).collect();
+    assert_eq!(lines, [3, 4, 5, 6], "{errors:#?}");
+    assert_eq!(crate::parse_recovering(source, 2).1, errors[..2]);
+    assert_eq!(crate::parse_recovering(source, 0).1, errors[..1]);
+}

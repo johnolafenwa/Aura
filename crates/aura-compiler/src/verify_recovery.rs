@@ -51,7 +51,12 @@ impl<'a> Exec<'a> {
     /// task was cancelled. Another task may have changed it at any time,
     /// so it is any value of its type, which the program does not know
     /// either. `None` for every other call.
-    pub(super) fn shared_value(&mut self, callee: &CallTarget, ty: Option<&Type>) -> Option<Val> {
+    pub(super) fn shared_value(
+        &mut self,
+        state: &mut State,
+        callee: &CallTarget,
+        ty: Option<&Type>,
+    ) -> Option<Val> {
         let shared = match callee {
             CallTarget::Runtime {
                 op: RuntimeOp::Queue(op),
@@ -73,7 +78,38 @@ impl<'a> Exec<'a> {
         if !shared {
             return None;
         }
-        Some(self.fresh(ty?, "shared"))
+        // Only the payload's own invariant survives publication. In
+        // particular, an impossible invariant must not rule out a closed
+        // queue. Apply it to the successful variant under its tag.
+        let value = self.fresh(ty?, "shared");
+        match (&value, callee) {
+            (
+                Val::Enum(name, tag, payloads),
+                CallTarget::Runtime {
+                    op: RuntimeOp::Queue(op),
+                    ..
+                },
+            ) => {
+                let variant = match op {
+                    QueueOp::Poll | QueueOp::PollTimeout => "Ready",
+                    QueueOp::Get
+                    | QueueOp::GetTimeout
+                    | QueueOp::GetInTaskGroup
+                    | QueueOp::GetWithRegisteredProducers => "Item",
+                    _ => return Some(value),
+                };
+                if let Some(index) = self.cx.variant_index(name, variant) {
+                    let outer = state.pc.clone();
+                    state.pc = and(&outer, &format!("(= {tag} {index})"));
+                    self.assume_record_invariants(state, &payloads[index]);
+                    state.pc = outer;
+                }
+            }
+            // The cell value or get_or result. The latter's fallback is
+            // checked by the same guard as a send.
+            _ => self.assume_record_invariants(state, [&value]),
+        }
+        Some(value)
     }
 }
 
@@ -199,7 +235,7 @@ pub(super) fn tensor_parts(value: &Val) -> Option<(String, String, String)> {
 
 /// How a tensor function is called.
 #[derive(Clone, Copy)]
-enum TensorCall {
+pub(super) enum TensorCall {
     /// A method of a tensor, or an operator with a tensor on its left.
     Method,
     /// An operator with a number on its left and a tensor on its right.
@@ -230,9 +266,19 @@ fn last_member(path: &str) -> &str {
 }
 
 /// How the tensor function `function` is called, and its member name.
-fn tensor_call(function: &str) -> Option<(TensorCall, &str)> {
+pub(super) fn tensor_call(function: &str) -> Option<(TensorCall, &str)> {
     if let Some(member) = function.strip_prefix("tensor::Tensor.") {
         return Some((TensorCall::Method, bare(member)));
+    }
+    // `aura verify --std tensor` checks the module itself, where its own
+    // members are named without the module (ADR-0290).
+    if crate::verify::verifying_std_module("tensor") {
+        if let Some(member) = function.strip_prefix("Tensor.") {
+            return Some((TensorCall::Method, bare(member)));
+        }
+        if matches!(function, "rand" | "randn") {
+            return Some((TensorCall::Made, "rand"));
+        }
     }
     if matches!(function, "tensor::rand" | "tensor::randn") {
         return Some((TensorCall::Made, "rand"));
@@ -267,6 +313,11 @@ const SAME_SHAPE: &[&str] = &[
     "neg",
     "clone",
     "to",
+    "to_int32",
+    "to_int64",
+    "to_float16",
+    "to_float32",
+    "to_float64",
     "detach",
     "requires_grad",
     "powf",
@@ -302,7 +353,7 @@ impl<'a> Exec<'a> {
         args: &[MirArg],
         ty: Option<&Type>,
     ) -> Option<Val> {
-        if let Some(value) = self.shared_value(callee, ty) {
+        if let Some(value) = self.shared_value(state, callee, ty) {
             return Some(value);
         }
         let (function, object) = match callee {
@@ -319,8 +370,20 @@ impl<'a> Exec<'a> {
             } => (function, Some(object)),
             _ => return None,
         };
+        if let Some(method) = function.strip_prefix("tensor::Device.") {
+            return match object {
+                Some(receiver) => super::tensor::read(&self.operand(state, receiver, None), method),
+                None => self.device_call(method, ty),
+            };
+        }
         let (call, member) = tensor_call(function)?;
         let receiver = object.map(|object| self.operand(state, object, None));
+        if let Some(value) = receiver
+            .as_ref()
+            .and_then(|v| super::tensor::read(v, member))
+        {
+            return Some(value);
+        }
         let values: Vec<Val> = args
             .iter()
             .map(|arg| self.operand(state, &arg.value, None))
@@ -334,8 +397,48 @@ impl<'a> Exec<'a> {
             TensorCall::Reversed => values.first().and_then(tensor_shape).map(Shape::tensor),
             TensorCall::Made => self.made_tensor(&pc, member, &values),
         };
-        if modeled.is_some() {
-            return modeled;
+        if let Some(mut result) = modeled {
+            let source = match call {
+                TensorCall::Made => values.last().cloned(),
+                TensorCall::Reversed => values
+                    .first()
+                    .and_then(|v| super::tensor::read(v, "device")),
+                TensorCall::Method if member == "to" => values.first().cloned(),
+                TensorCall::Method => receiver
+                    .as_ref()
+                    .and_then(|v| super::tensor::read(v, "device")),
+            }
+            .unwrap_or(Val::Opaque);
+            if (member == "matmul" || ELEMENTWISE.contains(&member))
+                && matches!(call, TensorCall::Method)
+            {
+                if let Some(other) = values
+                    .first()
+                    .and_then(|v| super::tensor::read(v, "device"))
+                {
+                    self.check_devices(&pc, member, &source, &other);
+                } else if let (Some(ty), Some(scalar)) = (ty, values.first()) {
+                    self.check_tensor_scalar(&pc, ty, scalar);
+                }
+            }
+            if let Some(ty) = ty {
+                if let (TensorCall::Reversed, Some(scalar)) = (call, &receiver) {
+                    self.check_tensor_scalar(&pc, ty, scalar);
+                }
+                if let Some(target) = member.strip_prefix("to_") {
+                    let from = object.and_then(|operand| self.operand_type(operand));
+                    self.check_tensor_cast(
+                        &pc,
+                        from.as_ref().and_then(crate::sema::tensor_dtype),
+                        target,
+                    );
+                }
+                if matches!(call, TensorCall::Made) || matches!(member, "to" | "to_float64") {
+                    self.check_dtype_device(&pc, ty, &source);
+                }
+                super::tensor::attach(&mut result, ty, source);
+            }
+            return Some(result);
         }
         // Any other member that gives a tensor is a step the encoding
         // does not model; one that gives something else keeps the
@@ -458,8 +561,11 @@ impl<'a> Exec<'a> {
             _ if SAME_SHAPE.contains(&member) => Some(shape.tensor()),
             _ if ELEMENTWISE.contains(&member) => match tensor_shape(values.first()?) {
                 Some(other) => Some(self.broadcast(pc, member, &shape, &other).tensor()),
-                // A number is one element of the tensor's dtype.
-                None => Some(shape.tensor()),
+                // An opaque tensor must not be treated as a scalar.
+                None if matches!(values.first(), Some(Val::Int(..) | Val::Float(..))) => {
+                    Some(shape.tensor())
+                }
+                None => None,
             },
             _ => self
                 .more_tensor_member(pc, member, &shape, values)

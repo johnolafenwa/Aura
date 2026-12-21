@@ -1,0 +1,16 @@
+from tensor import Tensor
+
+
+def wrong_dtype(x: Tensor[int32]) -> Tensor[int64]:
+    ensures result.dtype() == "float32"
+    return x.to_int64()
+
+
+def wrong_device(a: Tensor[float32, (2,)], b: Tensor[float32, (2,)]):
+    requires a.device().name() == "cpu"
+    requires b.device().name() == "cuda"
+    print((a + b).shape())
+
+
+def main():
+    pass

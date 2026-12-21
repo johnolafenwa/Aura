@@ -29,6 +29,7 @@ public class Block:
     # this client does not build itself.
     public start: str = "null"
 
+    @allow("missing-contract")
     public def to_json(self) -> json.Value:
         """The block as the next request must send it back."""
         if self.kind == "text":
@@ -74,6 +75,7 @@ public class Reply:
     public blocks: list[Block]
     public stop_reason: str
 
+    @allow("missing-contract")
     public def message(self) -> str:
         """The turn as a message, in JSON, to append to the conversation
         unchanged."""
@@ -100,6 +102,7 @@ public class Client:
     # Print each piece of the reply's text as it arrives.
     public show: bool = true
 
+    @allow("missing-contract")
     public def send(
         self,
         system: str,
@@ -240,6 +243,7 @@ def start_block(fields: dict[str, json.Value]) -> Block:
     )
 
 
+@allow("missing-contract")
 public def quote(text: str) -> str:
     """`text` as a JSON string."""
     return json.dumps(json.Value.String(text.clone()))

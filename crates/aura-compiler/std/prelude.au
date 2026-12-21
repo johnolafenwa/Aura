@@ -12,6 +12,20 @@ public trait Ord[Rhs]:
     def ge(self, rhs: Rhs) -> bool
 
 
+public trait Eq:
+    """Value equality. `eq` is the structural `==` and cannot be replaced.
+    `impl Eq for Point` with no body derives it (ADR-0300)."""
+    def eq(self, other: Self) -> bool:
+        return self == other
+
+
+public trait Hash:
+    """A hash that agrees with `==`: equal values give equal hashes. The
+    hash is the same on every run and platform of one Aura release.
+    `impl Hash for Point` with no body derives it (ADR-0300)."""
+    def hash(self) -> uint64
+
+
 public trait Add[Rhs, Out]:
     """Addition with `Rhs`, producing `Out`. `+` and `+=` call `add` when no
     builtin addition applies."""
@@ -276,41 +290,49 @@ impl Ord[str] for str:
 
 
 impl Add[int8, int8] for int8:
+    @trusted("self + rhs is the builtin int8 +, which traps on int8 overflow by design; the trait method adds no other failure")
     def add(self, rhs: int8) -> int8:
         return self + rhs
 
 
 impl Add[int16, int16] for int16:
+    @trusted("self + rhs is the builtin int16 +, which traps on int16 overflow by design; the trait method adds no other failure")
     def add(self, rhs: int16) -> int16:
         return self + rhs
 
 
 impl Add[int32, int32] for int32:
+    @trusted("self + rhs is the builtin int32 +, which traps on int32 overflow by design; the trait method adds no other failure")
     def add(self, rhs: int32) -> int32:
         return self + rhs
 
 
 impl Add[int64, int64] for int64:
+    @trusted("self + rhs is the builtin int64 +, which traps on int64 overflow by design; the trait method adds no other failure")
     def add(self, rhs: int64) -> int64:
         return self + rhs
 
 
 impl Add[uint8, uint8] for uint8:
+    @trusted("self + rhs is the builtin uint8 +, which traps on uint8 overflow by design; the trait method adds no other failure")
     def add(self, rhs: uint8) -> uint8:
         return self + rhs
 
 
 impl Add[uint16, uint16] for uint16:
+    @trusted("self + rhs is the builtin uint16 +, which traps on uint16 overflow by design; the trait method adds no other failure")
     def add(self, rhs: uint16) -> uint16:
         return self + rhs
 
 
 impl Add[uint32, uint32] for uint32:
+    @trusted("self + rhs is the builtin uint32 +, which traps on uint32 overflow by design; the trait method adds no other failure")
     def add(self, rhs: uint32) -> uint32:
         return self + rhs
 
 
 impl Add[uint64, uint64] for uint64:
+    @trusted("self + rhs is the builtin uint64 +, which traps on uint64 overflow by design; the trait method adds no other failure")
     def add(self, rhs: uint64) -> uint64:
         return self + rhs
 
@@ -471,3 +493,146 @@ impl From[uint32] for float64:
 impl From[float32] for float64:
     def from(value: own float32) -> float64:
         return value as float64
+
+
+# Eq for the builtin scalar types and `str` (ADR-0300).
+
+impl Eq for int8:
+    pass
+
+
+impl Eq for int16:
+    pass
+
+
+impl Eq for int32:
+    pass
+
+
+impl Eq for int64:
+    pass
+
+
+impl Eq for intsize:
+    pass
+
+
+impl Eq for uint8:
+    pass
+
+
+impl Eq for uint16:
+    pass
+
+
+impl Eq for uint32:
+    pass
+
+
+impl Eq for uint64:
+    pass
+
+
+impl Eq for uintsize:
+    pass
+
+
+impl Eq for float32:
+    pass
+
+
+impl Eq for float64:
+    pass
+
+
+impl Eq for bool:
+    pass
+
+
+impl Eq for str:
+    pass
+
+
+# Hash for the builtin integer types, `bool`, and `str` (ADR-0300). The
+# integer hash is the splitmix64 finalizer of the two's-complement bits; the
+# `str` hash is 64-bit FNV-1a of the UTF-8 bytes, finalized the same way.
+
+def __hash_bits(value: uint64) -> uint64:
+    m1: uint64 = 0xbf58476d1ce4e5b9
+    m2: uint64 = 0x94d049bb133111eb
+    mut bits = (value ^ (value >> 30)).wrapping_mul(m1)
+    bits = (bits ^ (bits >> 27)).wrapping_mul(m2)
+    return bits ^ (bits >> 31)
+
+
+def __signed_bits(value: int64) -> uint64:
+    if value < 0:
+        ones: uint64 = 0xffffffffffffffff
+        return ((-(value + 1)) as uint64) ^ ones
+    return value as uint64
+
+
+impl Hash for int8:
+    def hash(self) -> uint64:
+        return __hash_bits(__signed_bits(self as int64))
+
+
+impl Hash for int16:
+    def hash(self) -> uint64:
+        return __hash_bits(__signed_bits(self as int64))
+
+
+impl Hash for int32:
+    def hash(self) -> uint64:
+        return __hash_bits(__signed_bits(self as int64))
+
+
+impl Hash for int64:
+    def hash(self) -> uint64:
+        return __hash_bits(__signed_bits(self))
+
+
+impl Hash for intsize:
+    def hash(self) -> uint64:
+        return __hash_bits(__signed_bits(self as int64))
+
+
+impl Hash for uint8:
+    def hash(self) -> uint64:
+        return __hash_bits(self as uint64)
+
+
+impl Hash for uint16:
+    def hash(self) -> uint64:
+        return __hash_bits(self as uint64)
+
+
+impl Hash for uint32:
+    def hash(self) -> uint64:
+        return __hash_bits(self as uint64)
+
+
+impl Hash for uint64:
+    def hash(self) -> uint64:
+        return __hash_bits(self)
+
+
+impl Hash for uintsize:
+    def hash(self) -> uint64:
+        return __hash_bits(self as uint64)
+
+
+impl Hash for bool:
+    def hash(self) -> uint64:
+        if self:
+            return __hash_bits(1)
+        return __hash_bits(0)
+
+
+impl Hash for str:
+    def hash(self) -> uint64:
+        prime: uint64 = 0x100000001b3
+        mut bits: uint64 = 0xcbf29ce484222325
+        for byte in self.to_bytes():
+            bits = (bits ^ (byte as uint64)).wrapping_mul(prime)
+        return __hash_bits(bits)

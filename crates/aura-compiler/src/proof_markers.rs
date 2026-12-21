@@ -34,7 +34,12 @@ fn allowed_lints(decorator: &Decorator) -> Option<Result<Vec<String>>> {
         },
         _ => return None,
     };
-    let known = crate::ast::SPEC_LINT_NAMES.join("`, `");
+    let known = crate::ast::SPEC_LINT_NAMES
+        .iter()
+        .copied()
+        .chain(crate::lint::LINT_RULES.iter().map(|rule| rule.name))
+        .collect::<Vec<_>>()
+        .join("`, `");
     let mut names = Vec::new();
     for argument in args {
         let name = match (&argument.name, &argument.value.kind) {
@@ -47,7 +52,8 @@ fn allowed_lints(decorator: &Decorator) -> Option<Result<Vec<String>>> {
                 )))
             }
         };
-        if !crate::ast::SPEC_LINT_NAMES.contains(&name.as_str()) {
+        if !crate::ast::SPEC_LINT_NAMES.contains(&name.as_str()) && !crate::lint::is_lint_name(name)
+        {
             return Some(Err(Diagnostic::coded_at(
                 MISUSED_ALLOW,
                 argument.value.span,
