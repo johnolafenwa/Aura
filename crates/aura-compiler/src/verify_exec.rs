@@ -531,6 +531,10 @@ struct Loop {
     /// below a bound the loop does not write, by counter: they never pass
     /// the larger of their entry value and the bound.
     bounds: BTreeMap<String, Operand>,
+    /// Counters that step by a constant above one in the same way, with
+    /// that step: each pass ends at most `step - 1` past the bound. They
+    /// stay out of `bounds`, whose facts count one step per pass.
+    stepped_bounds: BTreeMap<String, (Operand, i128)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2154,6 +2158,7 @@ impl<'a> Exec<'a> {
                         writes: BTreeSet::new(),
                         counters: BTreeMap::new(),
                         bounds: BTreeMap::new(),
+                        stepped_bounds: BTreeMap::new(),
                     })
                     .body;
                 let mut work = vec![node];
@@ -2274,7 +2279,9 @@ impl<'a> Exec<'a> {
                 other.extend(writes);
             }
             lp.counters.retain(|name, _| !other.contains(name));
-            lp.bounds = self.counter_bounds(lp, &preds);
+            let (bounds, stepped_bounds) = self.counter_bounds(lp, &preds);
+            lp.bounds = bounds;
+            lp.stepped_bounds = stepped_bounds;
         }
         Ok(Cfg { rpo, loops })
     }
@@ -2282,9 +2289,14 @@ impl<'a> Exec<'a> {
     /// The loop's counters `c` whose only write is `c = c + 1` in a block
     /// entered only when a test `c < bound` holds, with `bound` a constant or
     /// a local the loop does not write: the shape of a counted `range` loop.
-    fn counter_bounds(&self, lp: &Loop, preds: &[Vec<usize>]) -> BTreeMap<String, Operand> {
+    fn counter_bounds(
+        &self,
+        lp: &Loop,
+        preds: &[Vec<usize>],
+    ) -> (BTreeMap<String, Operand>, BTreeMap<String, (Operand, i128)>) {
         let blocks = &self.function.blocks;
         let mut bounds = BTreeMap::new();
+        let mut stepped_bounds = BTreeMap::new();
         for &block in &lp.body {
             let Terminator::Branch {
                 condition: Operand::Place(test),
@@ -2327,23 +2339,33 @@ impl<'a> Exec<'a> {
                     _ => None,
                 })
                 .collect();
-            let unit_step = matches!(
-                writes.as_slice(),
+            // The step of a counter whose only write adds a positive
+            // literal to it: a stepped `range` adds its step.
+            let step_size = match writes.as_slice() {
                 [Rvalue::Binary {
                     op: BinaryOp::Add,
                     left: Operand::Place(left),
-                    right: Operand::Int(1),
+                    right: Operand::Int(size),
                     ..
-                }] if left == counter
-            );
+                }] if left == counter && (1..=i64::MAX as u128).contains(size) => {
+                    Some(*size as i128)
+                }
+                _ => None,
+            };
             let in_step = blocks[step].instructions.iter().any(|instruction| {
                 matches!(instruction, Instruction::Assign { target, .. } if target == counter)
             });
-            if unit_step && in_step {
-                bounds.insert(counter.clone(), bound.clone());
+            match step_size {
+                Some(1) if in_step => {
+                    bounds.insert(counter.clone(), bound.clone());
+                }
+                Some(size) if in_step => {
+                    stepped_bounds.insert(counter.clone(), (bound.clone(), size));
+                }
+                _ => {}
             }
         }
-        bounds
+        (bounds, stepped_bounds)
     }
 
     /// Executes the blocks of `region` reachable from `entry`, in reverse
@@ -2447,6 +2469,23 @@ impl<'a> Exec<'a> {
                 (bound, state.env.get(root), havoc.env.get(root))
             {
                 let fact = format!("(or (= {after} {before}) (<= {after} {bound}))");
+                self.assume(&havoc.pc.clone(), fact);
+            }
+        }
+        // A counter that steps by `k` after a test that it is below its
+        // bound ends each pass at most `k - 1` past the bound.
+        for (root, (bound, size)) in &lp.stepped_bounds {
+            let bound = match self.operand(&mut havoc, bound, None) {
+                Val::Int(term, _) => term,
+                _ => continue,
+            };
+            if let (Some(Val::Int(before, _)), Some(Val::Int(after, _))) =
+                (state.env.get(root), havoc.env.get(root))
+            {
+                let fact = format!(
+                    "(or (= {after} {before}) (<= {after} (+ {bound} {})))",
+                    size - 1
+                );
                 self.assume(&havoc.pc.clone(), fact);
             }
         }
@@ -4673,7 +4712,7 @@ impl<'a> Exec<'a> {
         self.oblige_range_at(&pc, span, term, ty);
     }
 
-    fn oblige_range_at(&mut self, pc: &str, span: Span, term: &str, ty: IntTy) {
+    pub(super) fn oblige_range_at(&mut self, pc: &str, span: Span, term: &str, ty: IntTy) {
         self.oblige(
             ObligationKind::Overflow,
             span,

@@ -156,7 +156,7 @@ fn is_builtin_binary_operator(op: BinaryOp, left_ty: &Type, right_ty: &Type) -> 
 
 /// The arguments of a `for` loop's `range(stop)`, `range(start, stop)`, or
 /// `range(start, stop, step)` with a positive literal step, when the loop
-/// can count on int64 locals instead of stepping a Range value. Only a positional call qualifies; anything else keeps
+/// can count on int64 locals instead of stepping a Range value. Each argument must stand in its positional place; anything else keeps
 /// `ForRange`. `range` cannot be redefined, so a Range-typed call to it is
 /// the builtin.
 fn counted_range_args<'a>(
@@ -192,7 +192,19 @@ fn counted_range_args<'a>(
         }
         _ => false,
     };
-    (named_range && counted && args.iter().all(|arg| arg.name.is_none())).then_some(args.as_slice())
+    // A named argument counts when it stands where its positional form
+    // would: `range(stop=n)` or `range(0, stop=n)`. Its value is then
+    // evaluated in the same order.
+    let parameters: &[&str] = match args.len() {
+        1 => &["stop"],
+        2 => &["start", "stop"],
+        _ => &["start", "stop", "step"],
+    };
+    let in_place = args
+        .iter()
+        .zip(parameters)
+        .all(|(arg, parameter)| arg.name.as_deref().is_none_or(|name| name == *parameter));
+    (named_range && counted && in_place).then_some(args.as_slice())
 }
 
 /// The step of a `range(start, stop, step)` a loop can count by: a positive
@@ -20261,24 +20273,11 @@ impl<'a> Lowerer<'a> {
 
         let mut element_operands = Vec::with_capacity(sources.len() + 1);
         let mut element_types = Vec::with_capacity(sources.len() + 1);
-        if enumerated {
-            let position = self.new_typed_temp(Type::named("int64"));
-            let value = match &start {
-                // The count can pass `int64` max for a start near it.
-                Some(start) => Rvalue::Binary {
-                    op: BinaryOp::Add,
-                    left: Operand::Place(start.clone()),
-                    right: Operand::Place(index.clone()),
-                    span: for_stmt.span,
-                    trap: ArithmeticTrap::Overflow,
-                },
-                None => Rvalue::Use(Operand::Place(index.clone())),
-            };
-            self.emit(Instruction::Assign {
-                target: position.clone(),
-                value,
-            });
-            element_operands.push(Operand::Place(position));
+        // The count is computed once every iterable has an element at
+        // `index`, so it never runs for the position past the end.
+        let enumerated_position = enumerated.then(|| self.new_typed_temp(Type::named("int64")));
+        if let Some(position) = &enumerated_position {
+            element_operands.push(Operand::Place(position.clone()));
             element_types.push(Type::named("int64"));
         }
 
@@ -20364,6 +20363,24 @@ impl<'a> Lowerer<'a> {
             });
             element_operands.push(Operand::Place(element));
             element_types.push(element_ty.clone());
+        }
+
+        if let Some(position) = enumerated_position {
+            let value = match &start {
+                // The count can pass `int64` max for a start near it.
+                Some(start) => Rvalue::Binary {
+                    op: BinaryOp::Add,
+                    left: Operand::Place(start.clone()),
+                    right: Operand::Place(index.clone()),
+                    span: for_stmt.span,
+                    trap: ArithmeticTrap::Overflow,
+                },
+                None => Rvalue::Use(Operand::Place(index.clone())),
+            };
+            self.emit(Instruction::Assign {
+                target: position,
+                value,
+            });
         }
 
         // Advancing here rather than at the loop tail keeps `continue` correct:
