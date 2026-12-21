@@ -353,7 +353,7 @@ A task can trap, like any code. What happens next depends on whether anybody is
 looking at its result. Let's put an assertion in `count_words` and give it an
 empty document:
 
-```aura
+```aura verify-fail:AU5101
 def count_words(text: str) -> int64:
     assert len(text) > 0, "empty document"
     return len(text.split(" "))
@@ -376,8 +376,15 @@ def main():
     print("after the group")
 ```
 
+The assertion is meant to fail, and `aura verify` sees that it can, so
+`aura run` would refuse to start the program. The examples in this part pass
+`--no-verify`, which skips the proof for one run, as
+[Chapter 11](/book/ch11-04-contracts-and-proofs#proofs-and-run-time-checks)
+described:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 document 1 failed: empty document
 after the group
 ```
@@ -389,7 +396,7 @@ and because we observed the failure, it's handled: the group closes normally.
 Now the same failure with `start_soon`, where there is no handle to observe it
 through:
 
-```aura
+```aura verify-fail:AU5101
 def report(text: str):
     assert len(text) > 0, "empty document"
     print(f"{len(text.split(" "))} words")
@@ -403,7 +410,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 4 words
 2 words
 error[AU4001]: empty document
@@ -435,7 +443,7 @@ task.
 There's one more detail worth testing. When one child fails, what happens to
 its siblings?
 
-```aura
+```aura verify-fail:AU5101
 def slow():
     sleep(2s)
     if cancelled():
@@ -454,7 +462,8 @@ def main():
 ```
 
 ```console
-$ time aura run src/main.au
+$ time aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 slow child cancelled
 error[AU4001]: bad child
  --> src/main.au:9:5
@@ -566,11 +575,10 @@ code under the check is proved from there.
 
 ## What can cross into a task
 
-Tasks in Aura really do run in parallel. The runtime starts one scheduler worker
-per core the host reports (you can set the count with the `AURA_WORKERS`
-environment variable), and each task is pinned to one worker for its whole life.
-There is no global interpreter lock, so two CPU-bound tasks can use two cores at
-once, unlike two Python threads.
+Two tasks can use two cores at once. By default, Aura starts one scheduler
+worker per unit of parallelism the host reports. You can set the count with
+`AURA_WORKERS`. A worker with nothing to do can pick up a child before it
+starts or take over scheduling a task that has used up its time slice.
 
 Everything passed to a task, and everything a task returns, must be
 `Transfer`. This means a value can safely cross to another worker. For an
@@ -579,7 +587,7 @@ handle can reach data that several workers use at once. The compiler works out w
 types are `Transfer` from their structure. Numbers, strings, lists and
 dictionaries of transferable values, and your own classes and enums built from
 them all qualify. A live host resource doesn't, because an open file handle
-belongs to the worker that opened it:
+belongs to the task that opened it. Here's what happens if we pass one.
 
 ```aura check-fail:AU3008
 import fs
@@ -657,7 +665,7 @@ so we could ask for it repeatedly. A task that returns a `str` is different:
 
 ```aura check-fail:AU3001
 def shout(text: str) -> str:
-    return text.upper()
+    return text + "!"
 
 def main():
     with group = TaskGroup():

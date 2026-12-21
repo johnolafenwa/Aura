@@ -13,6 +13,77 @@ in this file.
 - [HTTP listeners](docs/manual/network.md#http-server) accept cleartext
   HTTP/2 and stream responses on either protocol. See the
   [event stream example](examples/io/http2_events.au).
+- A `lemma def` that calls itself, directly or through other lemmas, needs
+  a `decreases` measure, and so does a `while` loop in a lemma body or a
+  `by` block. Such erased proofs never run, so the verifier must know they
+  end. Missing one is `AU2048`.
+- `aura verify` reads the index an owned `for x in own xs:` loop takes as
+  counting from the end, as it does at run time, so it checks the loop body.
+  Each pass takes one element, so a counter the loop steps once a pass,
+  such as `n += 1`, stays within the list's length.
+- `aura build --remove-proved-checks` keeps the checks that evaluate a
+  function's own `requires`. They were proved by assuming the clause itself,
+  so a call from unverified code could pass with a wrapped value.
+- `aura verify` checks each lane of `+`, `-`, `*` and unary `-` on
+  `simd.I64x2` and `simd.I64x4` for overflow. These calls were reported
+  proved with no checks even though a lane could overflow and trap.
+- `aura verify` proves indexing in a stepped `for i in range(0, n, 4)`,
+  in `range(stop=n)` and in `range(0, stop=n)`, and the count of
+  `enumerate(xs, start=1)`, which it used to report as failed.
+- The interpreter and native runtime [preempt tasks](docs/manual/concurrency.md#workers-and-scheduling)
+  at scheduling checks after a 5 ms slice. Idle workers can take over
+  scheduling a preempted task.
+- Process startup and pipe setup run on the blocking-I/O pool when
+  another task can run.
+- Mark a [foreign declaration](docs/manual/ffi.md) with `blocking` to
+  let other tasks run on the worker while the calling task waits.
+- `aura check`, `run` and `build` report independent errors and warnings
+  together. Use `--max-errors N` to set the limit and `--deny-warnings` to
+  reject warnings. Apply [suggested edits](docs/manual/diagnostics.md)
+  with `aura check --fix` or an editor quick fix.
+- The book and every program under `examples/` are written proof first:
+  each listing passes `aura verify --strict`, and the Docs workflow checks
+  it with `python3 scripts/check_doc_examples.py --verify`. A listing that
+  shows a proof failing on purpose is fenced `aura verify-fail:AU5101`.
+- `aura lint` reports unused imports, unused private functions,
+  unreachable code, comparisons with `true` or `false`, constant
+  conditions, plain f-strings, naming slips and more, each with a stable
+  code. `--fix` applies the safe edits, `--format json` prints one report,
+  and the `[lint]` table of `Aura.toml` sets each rule's level. See
+  [Linting](docs/manual/cli-and-tooling.md#linting).
+- `aura repl` starts an interactive session that checks and runs each input
+  and prints the value of a bare expression. See
+  [REPL](docs/manual/cli-and-tooling.md#repl).
+- Every function of the standard library's Aura source is proved or
+  trusted with a reason, and public functions state what callers can rely
+  on: lengths, ranges, shapes and success conditions across `collections`,
+  `numbers`, `simd`, `tensor`, `sqlite`, `fs`, `http`, `image`, the archive
+  modules and more. `aura verify --std all --strict` checks it and reports
+  `AU5240` for a library function that is runtime-checked. Programs do not
+  re-check the `ensures` of a proved library function at run time. See
+  [Library Contracts](docs/manual/library-contracts.md#the-library-gate).
+- `@trusted`, `@verified` and `@allow` may stand on methods of `impl` blocks
+  and below `@property`.
+- Decoding a JSON integer into a derived `float64` or `float32` field that
+  cannot hold it exactly gives `DecodeErrorKind.OutOfRange` instead of
+  trapping. `numbers.Complex.sqrt` of NaN with a zero imaginary part gives
+  NaN instead of trapping, and a `Decimal` exponent past the limit reports
+  "`numbers.Decimal` exponent overflow".
+- Some library calls with arguments the runtime rejected now stop with
+  `AU4009` at the library's `requires` rather than inside the library,
+  such as an out-of-range SIMD `load` or a pooling stride below 1.
+
+- `impl Eq for T`, `impl Hash for T`, `impl Ord for T`, and
+  `impl Display for T` with no body derive the methods from the fields,
+  for generic types too. `Eq` and `Hash` are new prelude traits.
+  `impl[T] json.Codec for Page[T]` derives a codec for a generic type. See
+  [Derived Implementations](docs/manual/generics-and-traits.md#derived-implementations).
+- Printing a deeply nested value read out of a list that keeps records in
+  place, such as a nested `json.Value`, no longer overflows a small task
+  stack in compiled programs.
+- Verification checks class invariants at mutex and queue boundaries,
+  proves signed float ranges and checks tensor dtype and device contracts
+  alongside shapes.
 
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.

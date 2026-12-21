@@ -61,7 +61,7 @@ which is why `ada` is still first after the update. Printing, `keys()`,
 Reading a missing key with brackets is a trap, as an out-of-range list index
 is:
 
-```aura
+```aura verify-fail:AU5101
 def main():
     grades = {"ada": 72, "grace": 95}
     print(grades["kathy"])
@@ -92,7 +92,7 @@ every call against it:
 
 *Filename: src/main.au*
 
-```aura
+```aura verify-fail:AU5101
 def grade_of(grades: dict[str, int64], name: str) -> int64:
     requires name in grades
     return grades[name]
@@ -130,9 +130,12 @@ $ aura verify src/main.au
 verified src/main.au: 3 of 3 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-A `requires` is also checked when the program runs, so without the `if` the
-second call would stop with `AU4009` at the clause, naming the key and
-printing the dictionary, before `grades[name]` had a chance to trap. The
+Without the `if`, `aura run` doesn't start the program at all. It runs the
+verifier first, and an unproved `requires` stops the build with the same
+error, followed by `AU5151`. A `requires` is also checked when the program
+runs, so if you skip that step with `aura run --no-verify`, the second call
+stops with `AU4009` at the clause, naming the key and printing the
+dictionary, before `grades[name]` has a chance to trap. The
 verifier models dictionaries and sets whose keys are integers or strings,
 along with a dictionary's values when they are integers, booleans, or
 strings. For a `dict[str, list[int64]]`, which we'll build shortly, it knows
@@ -369,7 +372,8 @@ def main():
     print("alan" in struggling)
     print("ada" not in struggling)
     struggling.discard("ada")
-    struggling.remove("alan")
+    if "alan" in struggling:
+        struggling.remove("alan")
     print(struggling)
 ```
 
@@ -393,9 +397,12 @@ to own each name it holds, and `name` belongs to the snapshot list that
 `in` and `not in` test membership, in constant time on average, which is the
 reason to choose a set over a list when membership is the question. To take
 a value out, use `remove`, which traps with `AU4008` if the value isn't there,
-or `discard`, which does nothing in that case. When a value must be present,
-a `requires name in struggling` clause lets `aura verify` prove that the
-`remove` can't trap, as it did for the dictionary read. An empty set prints
+or `discard`, which does nothing in that case. We test with `in` before the
+`remove` because the set was filled inside a loop, and `aura verify` can't
+tell from the code alone that `alan` ended up in it; with the test, it can
+prove the `remove` never traps. When a value must be present for a function
+to work, a `requires name in struggling` clause does the same job, as it did
+for the dictionary read. An empty set prints
 as `set()`, because `{}` would read as an empty dictionary.
 
 That last point applies to literals too. A brace literal with colons is a

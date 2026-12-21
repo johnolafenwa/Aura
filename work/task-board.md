@@ -1,6 +1,67 @@
 # Task Board
 
-Last updated: 2026-12-15
+Last updated: 2026-12-18
+
+## Proof soundness fixes (in review)
+
+- Target: fix what a soundness review of the verifier and the built-in
+  proof engine found.
+- Done: erased proofs must end, writes through a view reach their target,
+  lock blocks keep class invariants, engine arithmetic near the `i128`
+  limits. [Work note](2026-12-18-proof-soundness-fixes.md)
+- Remaining: CI on the PR.
+
+## Lint command and REPL (C16, in review)
+
+- Target: `aura lint` with warning rules, settings, suppression and fixes,
+  and an interactive `aura repl`.
+- Done: ADR-0303, ADR-0304, checkpoint 96, `AU2270` to `AU2280`,
+  `AU1230`, `AU1231`, the [Linting](../docs/manual/cli-and-tooling.md#linting)
+  and [REPL](../docs/manual/cli-and-tooling.md#repl) sections, book
+  appendix D. [Work note](2026-12-18-lint-and-repl.md)
+- Remaining: CI on the PR. Lint findings in the language server.
+
+## Standard library contracts (C12, phase 8a, in review)
+
+- Target: every function of the Aura-source standard library proved or
+  trusted with a reason, every public one with a contract or a written
+  reason, and a CI gate that keeps it so.
+- Done: contracts across all 23 source modules and 4 new host contract
+  files, `aura verify --std all --strict` (AU5240) and its workflow,
+  `@trusted` on impl and property methods (ADR-0290), proved library
+  `ensures` not re-checked at run time (ADR-0291), checkpoint 92, three
+  library bugs fixed. [Work note](2026-12-18-standard-library-contracts.md)
+- Remaining: CI on the PR.
+
+## Derived traits and generic JSON codecs (C15, in review)
+
+- Target: derived `Eq`, `Hash`, `Ord`, `Display`, and `json.Codec` for
+  generic types.
+- Done: prelude traits, the derive pass, generic codecs through forwarder
+  specialization, fixtures, docs. [Work note](2026-12-18-derived-traits.md)
+- Remaining: CI on the PR.
+
+## Task preemption (in review)
+
+- Give tasks a 5 ms slice on both backends. Let idle workers schedule
+  preempted tasks and keep workers available during blocking waits.
+- [Work note](2026-12-17-task-preemption.md) covers scheduling, foreign
+  calls, backend tests and documentation.
+- Integration checks and benchmark results are pending.
+
+## Compiler diagnostics (in review)
+
+- Collect independent errors, warn about unused code, and offer fixes in
+  the CLI and language server.
+- [Design](../architecture_docs/85-multi-error-diagnostics-design-checkpoint.md)
+  and [verification notes](2026-12-17-diagnostics.md).
+- Remaining checks include the hosted Linux, macOS and Windows suites.
+## Verifier coverage
+
+- Target: shared payload invariants, float ranges and tensor metadata.
+- Scope and proof boundaries are in [checkpoint 86](../architecture_docs/86-verifier-coverage-phase6-design-checkpoint.md).
+- Completed the three models and their negative tests. The differential
+  sample passed all 29 programs. [Verification results](2026-12-17-verifier-coverage.md)
 
 ## HTTP/2 (in review)
 

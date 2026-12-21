@@ -261,7 +261,7 @@ pub fn bind_call_arguments<'arg, 'param>(
         .position(|param| param.keyword_only)
         .unwrap_or(params.len());
     if args.len() > params.len() {
-        return Err(Diagnostic::at(
+        let mut error = Diagnostic::at(
             span,
             format!(
                 "{} expects {}, found {}",
@@ -269,7 +269,13 @@ pub fn bind_call_arguments<'arg, 'param>(
                 format_argument_count(params.len()),
                 args.len()
             ),
-        ));
+        );
+        if args.len() == params.len() + 1 && args.iter().all(|arg| arg.name.is_none()) {
+            error.pending_fix = Some(crate::diag::PendingFix::ExtraArgument(
+                args[params.len()].span,
+            ));
+        }
+        return Err(error);
     }
 
     let mut ordered_args = vec![None; params.len()];

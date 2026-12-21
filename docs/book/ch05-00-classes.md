@@ -26,5 +26,5 @@ chapter.
 
 A class can also say what is always true of its instances, such as "a book
 never has more pages read than it has pages", in an `invariant` line. Aura
-checks invariants while the program runs, and `aura verify` proves that the
-class's methods keep them. We'll add them to the tracker's `Book` as we go.
+proves, before the program starts, that every new instance satisfies it and
+that the class's methods keep it. We'll add them to the tracker's `Book` as we go.

@@ -236,7 +236,7 @@ A generic task target is usable when call inference has already produced complet
 
 This rule stops a nested handle such as `Task[Task[str]]` from being copied to duplicate a single-consumer result right.
 
-**Runtime.** The pinned-worker runtime uses this classification at its task boundary. Queue and Task handle state is synchronized for cross-worker use. All other task captures and results stay owned, structural `Transfer` values. So the boundary stays share-nothing even when sibling task bodies run on different pinned workers.
+**Runtime.** A task keeps its owned data when another worker takes over scheduling it. Tasks can share state through Queue, Task and [synchronization handles](/manual/sync).
 
 ## Fixed Arrays
 

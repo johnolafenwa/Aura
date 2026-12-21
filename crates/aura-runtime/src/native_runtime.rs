@@ -6786,55 +6786,60 @@ fn runtime_span(line: i64, column: i64) -> Option<Span> {
 }
 
 fn value_type_name(value: impl Borrow<Value>) -> String {
-    match value.borrow() {
-        Value::Union(union) => union.union_type.to_string(),
-        Value::TraitObject(object) => object.held.to_string(),
-        Value::Int(_) => "integer".to_string(),
-        Value::Float(_) => "float64".to_string(),
-        Value::Bool(_) => "bool".to_string(),
-        Value::String(_) => "str".to_string(),
-        Value::Tuple(_) => "tuple".to_string(),
-        Value::Vec(_) => "list".to_string(),
+    let name = match value.borrow() {
+        Value::Union(union) => return union.union_type.to_string(),
+        Value::TraitObject(object) => return object.held.to_string(),
+        Value::Int(_) => "integer",
+        Value::Float(_) => "float64",
+        Value::Bool(_) => "bool",
+        Value::String(_) => "str",
+        Value::Tuple(_) => "tuple",
+        Value::Vec(_) => "list",
         Value::Array(array) => {
-            format!("Array[{}]", array.dtype().runtime_type_name())
+            return format!("Array[{}]", array.dtype().runtime_type_name());
         }
-        Value::Set(_) => "set".to_string(),
-        Value::Map(_) => "dict".to_string(),
-        Value::Duration(_) => "Duration".to_string(),
-        Value::Rng(_) => "random.Rng".to_string(),
-        Value::CollectionStore(_) => "collections.__Store".to_string(),
-        Value::Generator(_) => "iter.GeneratorHandle".to_string(),
-        Value::Range(_) => "Range".to_string(),
-        Value::ModuleNamespace(namespace) => format!("module {}", namespace.path),
-        Value::Function(function) => function.signature.to_string(),
-        Value::FfiHandle(handle) => handle.type_name().to_string(),
-        Value::Unit => "None".to_string(),
-        Value::Instance(instance) => nominal_runtime_base_name(&instance.class_name).to_string(),
-        Value::EnumVariant(variant) => nominal_runtime_base_name(&variant.enum_name).to_string(),
-        Value::Channel(_) => "Queue".to_string(),
-        Value::Task(_) => "Task".to_string(),
-        Value::TaskGroup(_) => "TaskGroup".to_string(),
-        Value::File(_) => "fs.File".to_string(),
-        Value::TcpListener(_) => "net.TcpListener".to_string(),
-        Value::TcpStream(_) => "net.TcpStream".to_string(),
-        Value::UdpSocket(_) => "net.UdpSocket".to_string(),
-        Value::UdpDatagram(_) => "net.UdpDatagram".to_string(),
-        Value::HttpListener(_) => "net.HttpListener".to_string(),
-        Value::HttpExchange(_) => "net.HttpExchange".to_string(),
-        Value::HttpResponse(_) => "http.Stream".to_string(),
-        Value::Tensor(_) => "tensor.Node".to_string(),
-        Value::Sync(handle) => handle.type_name().to_string(),
-        Value::WebSocketListener(_) => "net.WebSocketListener".to_string(),
-        Value::WebSocket(_) => "net.WebSocket".to_string(),
-        Value::UnixListener(_) => "net.UnixListener".to_string(),
-        Value::UnixStream(_) => "net.UnixStream".to_string(),
-        Value::TlsListener(_) => "net.TlsListener".to_string(),
-        Value::TlsStream(_) => "net.TlsStream".to_string(),
-        Value::ProcessChild(_) => "process.Child".to_string(),
-        Value::ProcessPipe(_) => "process.Pipe".to_string(),
-        Value::ProcessCompleted(_) => "process.Completed".to_string(),
-        Value::ProcessSupervisor(_) => "process.Supervisor".to_string(),
-    }
+        Value::Set(_) => "set",
+        Value::Map(_) => "dict",
+        Value::Duration(_) => "Duration",
+        Value::Rng(_) => "random.Rng",
+        Value::CollectionStore(_) => "collections.__Store",
+        Value::Generator(_) => "iter.GeneratorHandle",
+        Value::Range(_) => "Range",
+        Value::ModuleNamespace(namespace) => return format!("module {}", namespace.path),
+        Value::Function(function) => return function.signature.to_string(),
+        Value::FfiHandle(handle) => return handle.type_name().to_string(),
+        Value::Unit => "None",
+        Value::Instance(instance) => {
+            return nominal_runtime_base_name(&instance.class_name).to_string()
+        }
+        Value::EnumVariant(variant) => {
+            return nominal_runtime_base_name(&variant.enum_name).to_string()
+        }
+        Value::Channel(_) => "Queue",
+        Value::Task(_) => "Task",
+        Value::TaskGroup(_) => "TaskGroup",
+        Value::File(_) => "fs.File",
+        Value::TcpListener(_) => "net.TcpListener",
+        Value::TcpStream(_) => "net.TcpStream",
+        Value::UdpSocket(_) => "net.UdpSocket",
+        Value::UdpDatagram(_) => "net.UdpDatagram",
+        Value::HttpListener(_) => "net.HttpListener",
+        Value::HttpExchange(_) => "net.HttpExchange",
+        Value::HttpResponse(_) => "http.Stream",
+        Value::Tensor(_) => "tensor.Node",
+        Value::Sync(handle) => return handle.type_name().to_string(),
+        Value::WebSocketListener(_) => "net.WebSocketListener",
+        Value::WebSocket(_) => "net.WebSocket",
+        Value::UnixListener(_) => "net.UnixListener",
+        Value::UnixStream(_) => "net.UnixStream",
+        Value::TlsListener(_) => "net.TlsListener",
+        Value::TlsStream(_) => "net.TlsStream",
+        Value::ProcessChild(_) => "process.Child",
+        Value::ProcessPipe(_) => "process.Pipe",
+        Value::ProcessCompleted(_) => "process.Completed",
+        Value::ProcessSupervisor(_) => "process.Supervisor",
+    };
+    name.to_owned()
 }
 
 /// Whether a collection's element type is still the placeholder an empty

@@ -393,3 +393,110 @@ fn h2c_file_upload_checks_the_declared_length() {
     std::fs::remove_file(path).unwrap();
     server.join().unwrap();
 }
+
+fn h2c(method: &str, url: &str, body: RequestBody<'_>) -> io::Result<HttpBody> {
+    let extras = RequestExtras {
+        protocol: Protocol::H2c,
+        ..Default::default()
+    };
+    send_request(method, url, Vec::new(), body, &options(), &extras, None)
+}
+
+#[test]
+fn a_draining_connection_is_replaced_while_its_streams_finish() {
+    pool_test_lock::share();
+    let listener = StdListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let server = http2::runtime().spawn(async move {
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let tcp = listener.accept().await.unwrap().0;
+        let mut first = h2::server::handshake(tcp).await.unwrap();
+        let (_, mut respond) = first.accept().await.unwrap().unwrap();
+        let mut held = respond
+            .send_response(http::Response::new(()), false)
+            .unwrap();
+        first.graceful_shutdown();
+        tokio::spawn(async move { while first.accept().await.is_some() {} });
+        let tcp = listener.accept().await.unwrap().0;
+        let mut second = h2::server::handshake(tcp).await.unwrap();
+        let (_, mut respond) = second.accept().await.unwrap().unwrap();
+        respond
+            .send_response(http::Response::new(()), true)
+            .unwrap();
+        tokio::spawn(async move { while second.accept().await.is_some() {} });
+        finished.await.unwrap();
+        http2::send_data(&mut held, Bytes::from_static(b"end"), true)
+            .await
+            .unwrap();
+    });
+    let url = format!("http://{address}/");
+    let mut held = h2c("GET", &url, RequestBody::Buffered(&[])).unwrap();
+    let limit = Instant::now() + StdDuration::from_secs(5);
+    while crate::runtime_value::http_client::multiplex::has_open_session(address.port()) {
+        assert!(Instant::now() < limit, "the client never saw GOAWAY");
+        thread::sleep(StdDuration::from_millis(1));
+    }
+    let next = h2c("GET", &url, RequestBody::Buffered(&[])).unwrap();
+    assert_eq!(next.status(), 200);
+    finish.send(()).unwrap();
+    assert_eq!(held.read_all(16, None).unwrap(), b"end");
+    http2::runtime().block_on(server).unwrap();
+}
+
+#[test]
+fn an_early_response_to_an_upload_is_kept() {
+    pool_test_lock::share();
+    let listener = HttpListenerValue::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    // The listener answers 413 itself, so accept only drives the socket.
+    let server = thread::spawn(move || {
+        let _ = listener.accept(Some(StdDuration::from_secs(3)), None);
+    });
+    let mut chunks = (0..2048).map(|_| vec![7; 16384]);
+    let response = h2c(
+        "POST",
+        &format!("http://{address}/large"),
+        RequestBody::Stream(&mut || Ok(chunks.next())),
+    )
+    .unwrap();
+    assert_eq!(response.status(), 413);
+    server.join().unwrap();
+}
+
+#[test]
+fn responses_without_content_send_no_data() {
+    pool_test_lock::share();
+    let listener = HttpListenerValue::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for status in [200, 204, 304] {
+            listener
+                .accept(Some(StdDuration::from_secs(5)), None)
+                .unwrap()
+                .respond_text(status, "body", Vec::new())
+                .unwrap();
+        }
+    });
+    http2::runtime().block_on(async {
+        let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (mut client, connection) = h2::client::handshake(tcp).await.unwrap();
+        tokio::spawn(connection);
+        for (method, status) in [("HEAD", 200), ("GET", 204), ("GET", 304)] {
+            let request = http::Request::builder()
+                .method(method)
+                .uri("http://localhost/")
+                .body(())
+                .unwrap();
+            let (response, _) = client.send_request(request, true).unwrap();
+            let response = response.await.unwrap();
+            assert_eq!(response.status(), status);
+            let mut body = response.into_body();
+            while let Some(data) = body.data().await {
+                assert!(data.unwrap().is_empty(), "{method} {status} sent content");
+            }
+        }
+    });
+    server.join().unwrap();
+}

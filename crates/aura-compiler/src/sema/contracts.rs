@@ -23,6 +23,25 @@ use aura_core::ops::ReceiverKind;
 
 const CODE: &str = "AU2048";
 
+/// The read-only implementations of `dtype` in `std/tensor.au` name
+/// their concrete tensor type, including half when storage uses floats.
+pub(crate) fn tensor_dtype(ty: &Type) -> Option<&str> {
+    let Type::Named(class, args) = ty else {
+        return None;
+    };
+    if class != "tensor.Tensor" {
+        return None;
+    }
+    let [Type::Named(name, _)] = args.as_slice() else {
+        return None;
+    };
+    match name.as_str() {
+        "tensor.float16" => Some("float16"),
+        "float32" | "float64" | "int32" | "int64" | "bool" => Some(name),
+        _ => None,
+    }
+}
+
 /// The name the return value takes inside an `ensures` condition.
 pub(crate) const RESULT_NAME: &str = "result";
 
@@ -83,6 +102,11 @@ const PURE_METHODS: &[&str] = &[
     "is_ok",
     "is_err",
 ];
+
+/// Total predicates allowed only through the math module.
+fn math_predicate(name: &str) -> bool {
+    matches!(name, "is_nan" | "is_inf" | "is_finite")
+}
 
 impl FunctionChecker<'_> {
     /// Checks every clause of `function` against its entry scope.
@@ -153,7 +177,7 @@ impl FunctionChecker<'_> {
                     scope.insert(old.name.clone(), result_binding(ty));
                 }
             }
-            self.check_clause_condition(clause, &mut scope)?;
+            self.report(self.check_clause_condition(clause, &mut scope))?;
         }
         Ok(())
     }
@@ -189,7 +213,7 @@ impl FunctionChecker<'_> {
                 }
                 scope.insert(RESULT_NAME.to_string(), result_binding(return_type.clone()));
             }
-            self.check_clause_condition(clause, &mut scope)?;
+            self.report(self.check_clause_condition(clause, &mut scope))?;
         }
         Ok(())
     }
@@ -386,7 +410,7 @@ impl FunctionChecker<'_> {
             if clause.kind == ContractKind::Decreases {
                 self.check_function_measure(function, clause)?;
             }
-            self.check_clause_condition(clause, &mut locals.clone())?;
+            self.report(self.check_clause_condition(clause, &mut locals.clone()))?;
         }
         let [crate::ast::Stmt::Return(crate::ast::ReturnStmt {
             value: Some(value),
@@ -437,6 +461,7 @@ impl FunctionChecker<'_> {
             ));
         }
         self.check_lemma_body(&function.body, "a `lemma def` body")?;
+        self.check_lemma_ends(function)?;
         self.check_contracts(function, locals, return_type)?;
         self.with_spec(|| {
             self.check_block(&function.body, locals, return_type, 0, true)
@@ -473,6 +498,20 @@ impl FunctionChecker<'_> {
                 }
                 Stmt::While(while_stmt) => {
                     pure(&while_stmt.condition)?;
+                    // Nothing runs an erased proof, so nothing would notice
+                    // a loop that never ends, and the facts after it would
+                    // hold of no run at all.
+                    if !while_stmt
+                        .contracts
+                        .iter()
+                        .any(|clause| clause.kind == ContractKind::Decreases)
+                    {
+                        return Err(Diagnostic::coded_at(
+                            CODE,
+                            while_stmt.span,
+                            format!("a `while` loop in {what} needs a `decreases` measure: nothing runs it, so `aura verify` must know that it ends"),
+                        ));
+                    }
                     self.check_lemma_body(&while_stmt.body, what)?;
                 }
                 Stmt::For(for_stmt) if for_stmt.borrow_mode.is_none() => {
@@ -487,6 +526,46 @@ impl FunctionChecker<'_> {
                         format!("{what} holds only `assert`, `if`, loops, assignments of local names, and lemma calls, each pure"),
                     ));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// A lemma that can call itself, directly or through other lemmas of
+    /// its module, is a proof by induction only with a `decreases`
+    /// measure. Without one, `lemma def f(n): ensures false; f(n)` would
+    /// prove anything, and nothing runs an erased call to notice.
+    fn check_lemma_ends(&self, function: &FunctionDecl) -> Result<()> {
+        if function
+            .contracts
+            .iter()
+            .any(|clause| clause.kind == ContractKind::Decreases)
+        {
+            return Ok(());
+        }
+        let module = self
+            .resolve_function_info(&function.name)
+            .map(|info| info.module_name.clone());
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut pending = Vec::new();
+        lemma_callees(&function.body, &mut pending);
+        while let Some(name) = pending.pop() {
+            let Some(info) = self.resolve_function_info(&name) else {
+                continue;
+            };
+            if !info.decl.lemma || Some(&info.module_name) != module.as_ref() {
+                continue;
+            }
+            if info.decl.name == function.name {
+                return Err(Diagnostic::coded_at(
+                    CODE,
+                    function.span,
+                    format!("`lemma def {}` calls itself, so it needs a `decreases` measure: nothing runs an erased lemma call, so `aura verify` must know that the proof ends", function.name),
+                )
+                .with_help("add `decreases n` with a measure that stays at least 0 and gets smaller at each call"));
+            }
+            if seen.insert(info.decl.name.clone()) {
+                lemma_callees(&info.decl.body, &mut pending);
             }
         }
         Ok(())
@@ -795,7 +874,7 @@ impl FunctionChecker<'_> {
                     .module_namespace(module_path)
                     .and_then(|namespace| namespace.functions.get(method))
                     .is_some_and(|function| function.decl.spec);
-                if spec_fn {
+                if spec_fn || (module_path == "math" && math_predicate(method)) {
                     continue;
                 }
             }
@@ -809,9 +888,16 @@ impl FunctionChecker<'_> {
                 continue;
             }
             // A tensor never changes, and the verifier models its shape.
-            let tensor_shape = matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor")
+            // Inside module `tensor` the class is named `Tensor` (ADR-0290).
+            let tensor_shape = matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor"
+                || (class == "Tensor" && self.resolve_class_info(class)
+                    .is_some_and(|info| info.module_name == "tensor")))
                 && matches!(method, "shape" | "len");
-            if tensor_shape {
+            if tensor_shape
+                || matches!(&ty, Type::Named(class, _) if class == "tensor.Tensor" && method == "device")
+                || matches!(&ty, Type::Named(class, _) if class == "tensor.Device" && matches!(method, "name" | "is_gpu"))
+                || (method == "dtype" && tensor_dtype(&ty).is_some())
+            {
                 continue;
             }
             // `is_ok()` and `is_err()` read a `Result` through shared access.
@@ -859,7 +945,7 @@ impl FunctionChecker<'_> {
                     ));
                 }
             }
-            self.check_clause_condition(clause, &mut locals.clone())?;
+            self.report(self.check_clause_condition(clause, &mut locals.clone()))?;
         }
         Ok(())
     }
@@ -1104,6 +1190,8 @@ fn reject_impure_condition<'e>(
                     check!(object)?;
                     receivers.push((object, field.as_str()));
                     PURE_METHODS.contains(&field.as_str())
+                        || math_predicate(field)
+                        || matches!(field.as_str(), "dtype" | "device" | "is_gpu" | "name")
                         || BitMethod::of(field).is_some()
                         || is_spec(&format!(".{field}"))
                 }
@@ -1220,4 +1308,36 @@ fn mentions_name(expr: &Expr, name: &str) -> bool {
     let mut found = false;
     visit(&mut expr.clone(), name, &mut found);
     found
+}
+
+/// The names called as statements in `body`, in its nested blocks and in
+/// the `by` hints of its checks: where a lemma body calls other lemmas.
+fn lemma_callees(body: &[Stmt], out: &mut Vec<String>) {
+    for stmt in body {
+        match stmt {
+            Stmt::Expr(expr_stmt) => {
+                if let ExprKind::Call { callee, .. } = &expr_stmt.expr.kind {
+                    if let ExprKind::Name(name) = &callee.kind {
+                        out.push(name.clone());
+                    }
+                }
+            }
+            Stmt::Assert(assert) => {
+                if let Some(hints) = &assert.by {
+                    lemma_callees(hints, out);
+                }
+            }
+            Stmt::If(if_stmt) => {
+                for branch in &if_stmt.branches {
+                    lemma_callees(&branch.body, out);
+                }
+                if let Some(body) = &if_stmt.else_body {
+                    lemma_callees(body, out);
+                }
+            }
+            Stmt::While(while_stmt) => lemma_callees(&while_stmt.body, out),
+            Stmt::For(for_stmt) => lemma_callees(&for_stmt.body, out),
+            _ => {}
+        }
+    }
 }

@@ -1,0 +1,42 @@
+import math
+
+def clamp(x: float64) -> float64:
+    ensures 0.0 <= result and result <= 1.0
+    ensures result == min(max(x, 0.0), 1.0)
+    ensures math.is_finite(result)
+    return min(max(x, 0.0), 1.0)
+
+def scale(x: float32, y: float32) -> float32:
+    requires x >= -3.0 and x <= 3.0
+    requires y >= -4.0 and y <= 4.0
+    ensures result >= -12.0 and result <= 12.0
+    return x * y
+
+def divide(x: float64, y: float64) -> float64:
+    requires x >= -12.0 and x <= 12.0
+    requires y <= -3.0
+    ensures result >= -4.0 and result <= 4.0
+    ensures not math.is_inf(result)
+    return x / y
+
+def root(x: float64) -> float64:
+    requires 0.0 <= x and x <= 64.0
+    ensures result == sqrt(x)
+    ensures 0.0 <= result and result <= 8.0
+    return sqrt(x)
+
+def byte(x: float32) -> uint8:
+    ensures result <= 250
+    return min(max(x, 0.0), 250.0) as uint8
+
+def unordered(x: float64) -> bool:
+    ensures result == math.is_nan(x)
+    return x != x
+
+def main():
+    print(clamp(2.0))
+    print(scale(-2.0, 3.0))
+    print(divide(9.0, -3.0))
+    print(root(4.0))
+    print(byte(254.0))
+    print(unordered(0.0))

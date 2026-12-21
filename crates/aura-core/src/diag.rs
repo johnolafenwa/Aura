@@ -59,6 +59,7 @@ pub struct DiagnosticDetails {
     pub assertion_operands: Vec<AssertionOperand>,
     pub help: Vec<String>,
     pub edits: Vec<DiagnosticEdit>,
+    pub pending_fix: Option<PendingFix>,
     pub call_frames: Vec<RuntimeCallFrame>,
     /// The calls left out of the middle of a deep call chain: how many of
     /// `call_frames` come before the gap, and how many calls the gap holds.
@@ -69,6 +70,17 @@ pub struct DiagnosticDetails {
     pub partial_stdout: Option<String>,
     runtime_frames_captured: bool,
     compile_time_capacity: bool,
+}
+
+/// Checker facts that need the original source before they can become edits.
+/// Only completed edits appear in the wire format.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PendingFix {
+    Name(String, Option<String>),
+    Rebind(String),
+    ReturnType(String),
+    MatchArms(Vec<String>),
+    ExtraArgument(Span),
 }
 
 impl Deref for Diagnostic {
@@ -118,6 +130,16 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU1101",
         band: "parse",
         title: "invalid syntax",
+    },
+    DiagnosticCodeInfo {
+        code: "AU1230",
+        band: "lint",
+        title: "invalid lint settings",
+    },
+    DiagnosticCodeInfo {
+        code: "AU1231",
+        band: "parse",
+        title: "invalid REPL input",
     },
     DiagnosticCodeInfo {
         code: "AU2001",
@@ -465,6 +487,76 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "misplaced `example` clause",
     },
     DiagnosticCodeInfo {
+        code: "AU2200",
+        band: "lint",
+        title: "unused import",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2201",
+        band: "lint",
+        title: "unreachable statement",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2270",
+        band: "lint",
+        title: "unused import",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2271",
+        band: "lint",
+        title: "unused private function",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2272",
+        band: "lint",
+        title: "unused parameter",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2273",
+        band: "lint",
+        title: "unreachable code",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2274",
+        band: "lint",
+        title: "comparison with a bool literal",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2275",
+        band: "lint",
+        title: "constant condition",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2276",
+        band: "lint",
+        title: "self-assignment",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2277",
+        band: "lint",
+        title: "f-string with nothing to interpolate",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2278",
+        band: "lint",
+        title: "redundant pass",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2279",
+        band: "lint",
+        title: "name breaks the naming style",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2280",
+        band: "lint",
+        title: "todo stub left in the code",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2250",
+        band: "names/types",
+        title: "`Eq` implementation replaces `eq`",
+    },
+    DiagnosticCodeInfo {
         code: "AU2999",
         band: "names/types",
         title: "general compile-time rejection",
@@ -673,6 +765,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU4042",
         band: "runtime",
         title: "test coverage source read failed",
+    },
+    DiagnosticCodeInfo {
+        code: "AU4100",
+        band: "names/types",
+        title: "invalid blocking foreign declaration",
     },
     DiagnosticCodeInfo {
         code: "AU5001",
@@ -1264,6 +1361,7 @@ impl Diagnostic {
                 assertion_operands: Vec::new(),
                 help: Vec::new(),
                 edits: Vec::new(),
+                pending_fix: None,
                 call_frames: Vec::new(),
                 omitted_call_frames: None,
                 task_ancestry: Vec::new(),
@@ -1356,6 +1454,11 @@ impl Diagnostic {
 
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help.push(help.into());
+        self
+    }
+
+    pub fn with_pending_fix(mut self, fix: PendingFix) -> Self {
+        self.pending_fix = Some(fix);
         self
     }
 

@@ -1,6 +1,7 @@
 //! The engine on small problems written as the verifier writes them.
 
 use super::*;
+use crate::rat::Rat;
 
 fn prove(decls: &str, facts: &[&str], query: &str) -> Answer {
     let mut engine = Engine::new();
@@ -299,4 +300,36 @@ fn array_axioms_hold_only_where_the_arrays_are_equal() {
         prove(decls, &facts, "(assert (and p (not (= (select a 0) 1))))"),
         Answer::Proved
     );
+}
+
+#[test]
+fn an_integer_numeral_does_not_make_a_real_ite_whole() {
+    // `(ite c 1 r)` is a real when `r` is: with `r = 0.5` it lies strictly
+    // between 0 and 1, which no integer does.
+    let decls = "(declare-const r Real) (declare-const c Bool)";
+    assert_eq!(
+        prove(
+            decls,
+            &["(not c)"],
+            "(assert (> (ite c 1 r) 0)) (assert (< (ite c 1 r) 1))"
+        ),
+        Answer::Unknown
+    );
+}
+
+#[test]
+fn coefficients_near_the_i128_limits_give_up_instead_of_panicking() {
+    // Rationals built from coefficients near -2^127 once overflowed in
+    // `gcd` and aborted the whole verifier run.
+    let decls = "(declare-const x0 Int) (declare-const x1 Int) (declare-const x2 Int) \
+                 (declare-const x3 Int) (declare-const b0 Bool)";
+    let query = "(assert (= (+ (div x1 x3) (ite b0 10 x3) x1) \
+                 (* (- 85070591730234615865843651857942052864) x1) (- (+ x2 x2 x2))))";
+    let _ = prove(decls, &[], query);
+    for value in [i128::MIN, i128::MIN + 1, i128::MAX] {
+        let _ = Rat::new(value, 3);
+        let _ = Rat::new(3, value);
+        let _ = Rat::int(value).mul(Rat::new(1, 3).unwrap());
+        let _ = Rat::int(value).add(Rat::new(1, 3).unwrap());
+    }
 }

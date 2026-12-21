@@ -1,12 +1,38 @@
 # Diagnostics
 
-A diagnostic is the compiler's report of a rejected program or a runtime trap.
-This page lists every diagnostic code, the fields a diagnostic carries, and how
-the CLI and the editor present it. Diagnostics are part of the language and
-tooling contract.
+Use `aura check` to find independent errors and warnings in one pass.
+Use `--format json` to read the report from a tool or an agent.
 
-Lexing, parsing, static checking, ownership checking, lowering, building, and
-runtime traps all report through the same compiler-owned diagnostic structure.
+```bash
+aura check app.au
+aura check --format json --max-errors 100 app.au
+aura check --fix app.au
+```
+
+`check`, `run` and `build` report source diagnostics in file and position
+order. They report up to 50 errors by default. Pass a positive integer to
+`--max-errors` to change that limit. Warnings let the command proceed unless
+you [deny them](#warnings). Source errors stop verification, execution and
+code generation.
+
+## Independent Errors
+
+After a syntax error, the parser looks for the next statement or block it
+can read. The checker skips errors that depend on a failed expression.
+
+```aura check-fail:AU2001
+def main():
+    total = missing
+    print(total)
+    print(other)
+```
+
+The two unknown names, `missing` and `other`, each cause `AU2001`. The use
+of `total` adds no error. Define the two missing names and check again.
+Repairing a declaration can reveal more errors in code that depends on it.
+
+Runtime traps stop execution at the failing operation. See
+[Runtime Traps And Backtraces](#runtime-traps-and-backtraces).
 
 A typed library failure is ordinary program data, not a diagnostic. This
 covers `Result.Err`, a `None` member of a `T | None` result, `Lookup.Missing`,
@@ -30,9 +56,13 @@ the phase that owns the failure.
 | `AU10xx` | lexical analysis |
 | `AU11xx` | parsing |
 | `AU20xx` | names and types |
+| `AU22xx` | source warnings |
 | `AU30xx` | ownership, loans, and transfer |
 | `AU40xx` | runtime-checked traps |
-| `AU50xx` | editor warnings |
+| `AU50xx` | unused bindings |
+
+`aura lint` warnings use `AU2270` to `AU2289`. Lint settings and REPL input
+errors use `AU1230` to `AU1239`.
 
 The registry is append-only:
 
@@ -53,6 +83,8 @@ fix. The paragraphs after each table give the precise rules.
 | `AU1001` | invalid lexical input | An unexpected, mismatched, or unclosed delimiter. A malformed or unterminated string. | Close or remove the delimiter the diagnostic labels. Correct the string literal. |
 | `AU1002` | invalid f-string delimiter | A raw or triple-quoted f-string prefix. A single-quoted f-string. | Use the supported f-string form the guidance names. |
 | `AU1101` | invalid syntax | Malformed syntax, including a `?` after a type, `mut` or `own` in a comprehension clause, a malformed format specification, or malformed extern syntax. | Rewrite the source in the form the message describes. |
+| `AU1230` | invalid lint settings | An unknown rule name after `--allow`, `--warn`, or `--deny`, or a `[lint]` table in `Aura.toml` with an unknown key or rule name. | Use a rule name or code from `aura lint --rules`, `all`, or `warnings`. See [Choosing Levels](/manual/cli-and-tooling#choosing-levels). |
+| `AU1231` | invalid REPL input | A REPL command the REPL does not know, such as `:frobnicate`. | Type `:help` for the commands. See [REPL](/manual/cli-and-tooling#repl). |
 
 `AU1001` owns source-delimiter pairing:
 
@@ -96,7 +128,7 @@ String and format-specification diagnostics are described under
 | `AU2043` | invalid Display implementation | A `Display` implementation for a type the module does not declare, a builtin, tuple, or union, a partial or bounded generic target, an overlap, or a mismatched `display` method. | Implement `def display(self) -> str` once, in the module that declares the type, for every specialization. |
 | `AU2044` | invalid property declaration | An `@property` getter outside a class, with a receiver other than `self`, with parameters, type parameters, a `None` or view result, or a name that collides with a field. | Declare `def name(self) -> Type:` in the class body. |
 | `AU2045` | invalid property use | Assignment or compound assignment to a getter without a setter, or using a property as a `mut` argument or receiver, `match mut` scrutinee, view, or callable. | Read the property without parentheses, or bind it to a local and change the local. |
-| `AU2046` | invalid derived implementation | A bodyless `impl` for a trait other than `json.Codec` and `tensor.Module`, for a type from another module, a generic class or enum, or a class with `__init__`. Also a positional enum payload, a field type with no JSON form, or a union whose members a decoder cannot tell apart. | Write the implementation by hand, or change the field to a supported type. See [Derived Codecs](/manual/json#derived-codecs). |
+| `AU2046` | invalid derived implementation | A bodyless `impl` for a trait other than `Eq`, `Hash`, `Ord`, `Display`, `json.Codec`, and `tensor.Module`, for a type from another module, a specialized generic target, or a class with `__init__`. Also a positional enum payload, a field type with no JSON form, a union whose members a decoder cannot tell apart, or a field type with no hash or order. | Write the implementation by hand, or change the field to a supported type. See [Derived Implementations](/manual/generics-and-traits#derived-implementations) and [Derived Codecs](/manual/json#derived-codecs). |
 | `AU2047` | invalid decorator | A decorator on a generic function, on `main`, on a function with a parameter default or a view result, on an initializer or a method of a generic class, or a decorator group without a function or class method definition. | Remove the decorator, or change the function so a closure can stand in for it. See [Decorators](/manual/functions#decorators). |
 | `AU2048` | invalid contract clause | A clause after the body's first statement or in the wrong body (`requires` and `ensures` belong to functions, `invariant` to loops and class bodies, `decreases` to `while` loops), `decreases` on a `for` loop or twice on one loop, a condition that calls a user function or a method of a user type, a method named `__invariant__`, an `old` outside `ensures` or around something other than a parameter path, a `spec def` whose body is not one pure `return` or that is used outside a contract, `ensures` on `__init__` or on a function with a view result, an `ensures` that reads an `own` parameter, a parameter named `result` beside `ensures`, or a clause on a trait implementation method. | Put clauses first, keep conditions to reads and pure builtins, and see [Contracts](/manual/contracts). |
 | `AU2050` | invalid trait object type | A bare trait name used as a type, `dyn` before a name that is not a trait, a trait with associated types after `dyn`, a wrong number of trait arguments, or an `impl` whose target is a trait object type. | Write `dyn Trait` for a value of any implementing type, or bound a type parameter, as `T: Trait`. See [Trait Objects](/manual/generics-and-traits#trait-objects). |
@@ -131,8 +163,9 @@ String and format-specification diagnostics are described under
 | `AU2098` | program cannot be built as a C library | `aura build --lib` found no `export "C" def`, found top-level statements, found two exports with one name, found an export named like one of the library's own functions (`<name>_init`, `<name>_shutdown`, `<name>_last_error`, `<name>_free`) or beginning with `aura_`, or was given a `--name` that is not a C identifier. | Export at least one function, move top-level statements into a function, and rename the clashing export or pass another `--name`. See [C Libraries](/manual/c-libraries). |
 | `AU2150` | invalid proof status marker | `@trusted` without a reason, with an empty reason, or with anything but one string literal; `@verified` with arguments; both markers, or one twice, on a function; a marker on a `spec def`; `@trusted` on a `lemma def`. | Write `@verified` or `@trusted("why the body is not proved")` once above the function. See [Function Statuses](/manual/verification#function-statuses). |
 | `AU2151` | invalid verify section | The `[verify]` section of `Aura.toml` does not parse, has a key other than `level`, or names a level other than `contracts`, `strict` or `off`. | Write `level = "contracts"`, `"strict"` or `"off"`. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
-| `AU2156` | invalid `@allow` line | `@allow` with no lint names, with an argument that is not a string literal, or naming a lint that does not exist. | Write `@allow("missing-contract")`, `"ensures-ignores-result"`, `"vacuous-ensures"` or `"unused-requires"`. |
+| `AU2156` | invalid `@allow` line | `@allow` with no lint names, with an argument that is not a string literal, or naming a lint that does not exist. | Write `@allow("missing-contract")`, `"ensures-ignores-result"`, `"vacuous-ensures"`, `"unused-requires"`, or an `aura lint` rule name. |
 | `AU2157` | misplaced `example` clause | An `example` in a loop body or a trait method. | Write the example at the top of a module-level function or method body. |
+| `AU2250` | `Eq` implementation replaces `eq` | An `impl Eq` that defines `eq`. `eq` is the structural `==`. | Write `impl Eq for Type` with no body, or give the comparison another method name. |
 | `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
 | `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
 | `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
@@ -310,13 +343,19 @@ computed value, not a method, and cannot be called``.
 for a field or payload, its name and type, such as ``cannot derive `json.Codec` for
 `Bag`: field `items` has the type `set[str]`, which a derived `json.Codec`
 cannot encode``. A derived `tensor.Module` reports a field that holds
-weights in a type its `collect` cannot walk.
+weights in a type its `collect` cannot walk. A derived `Hash` or `Ord`
+reports a field type with no hash or order, such as ``cannot derive `Hash`
+for `Reading`: field `value` has the type `float64`, which has no hash``.
 
 **`AU2047` invalid decorator.** The message names the decorated function and
 the rule it breaks, such as ``decorated function `identity` cannot be
 generic``. The primary span is the first `@` line, or the parameter that has a
 default. A decorator whose type does not fit reports `AU2002` instead, and its
 message names the type the decorator must take and return.
+
+**`AU2250` `Eq` implementation replaces `eq`.** `eq` is the structural `==`
+of the type, so an `Eq` implementation keeps the default. The primary span is
+the `def eq` line. Write `impl Eq for Point` with no body.
 
 **`AU2999` general compile-time rejection.** This is the maintained catch-all
 for compile-time rejections that do not yet have a narrower public category. It
@@ -337,6 +376,7 @@ Foreign function interface (FFI) failures use these codes:
 | `AU3001`, `AU3008` | Opaque handle moves and task/Queue boundaries keep their usual codes. |
 | `AU4001` | A non-canonical C boolean result, meaning a returned byte other than `0` or `1`. |
 | `AU4005` | A missing process-global symbol, a null opaque-handle result, or a runtime marshalling failure. |
+| `AU4100` | A `blocking` declaration takes a callback or serves as a handle destructor. Remove `blocking` or close the handle explicitly. |
 
 Native aborts, signals, memory faults, and foreign unwinds may terminate the
 process. They are not Aura diagnostics. See [FFI](/manual/ffi).
@@ -557,17 +597,57 @@ It never returns or clones the stored value. The same defense applies when
 malformed backend state reaches `select`. An already-claimed or duplicated
 non-repeatable Task traps with `AU4001` before any result is delivered.
 
-### Editor Warnings
+### Warnings
 
-Editor warnings come from editor analysis only. `aura check`, `aura run`, and
-`aura build` do not report them, and they never reject a program.
+`aura check`, `aura run`, and `aura build` report the compiler warnings
+below. A warning keeps its diagnostic code when you turn it into an error.
+Use `aura check --deny-warnings app.au` for one command. For a package,
+set this in `Aura.toml`. The [lint warnings](#lint-warnings) come only from
+editor analysis and `aura lint`.
+
+```toml
+[build]
+deny_warnings = true
+```
+
+| Code | Cause | How to fix |
+| --- | --- | --- |
+| `AU2200` | An import is unused. | Remove it or use the imported name. |
+| `AU2201` | Control cannot reach a statement. | Move the statement before the exit or remove it. |
+| `AU5001` | Nothing reads a local or loop binding. | Remove the binding or start its name with `_`. |
+
+The compiler checks for unused names only in modules that check successfully.
+A `with` binding keeps a resource open and is exempt from `AU5001`.
+To silence a warning, end its line with `# allow(CODE)`.
+Other warnings still apply. The comment cannot silence an error.
+
+<<< ../../examples/tooling/diagnostics.au{aura}
+
+Remove the comment after `previous = reading(41)` to see `AU5001`.
+The [spec lints](/manual/verification#spec-lints) in `aura verify` use
+`@allow` on the function. For these lints, `--deny-warnings` has the same
+effect as `--strict`.
+
+### Lint Warnings
+
+`aura lint` reports these. Other commands never do. Each is a warning unless
+the package or command line sets its rule to `deny`. See
+[Linting](/manual/cli-and-tooling#linting) for the rules' exact scope and how
+to turn them off.
 
 | Code | Meaning | Common causes | How to fix |
 | --- | --- | --- | --- |
-| `AU5001` | unused local binding | A local or loop variable that nothing reads. | Remove it, or start its name with `_` if it is unused on purpose. |
-
-`AU5001` is reported only when the file checks. A `with` binding is exempt,
-since it holds its resource open for the block.
+| `AU2270` | unused import | An import left after the code that used it changed. | Remove it. `aura lint --fix` removes a whole unused import line. |
+| `AU2271` | unused private function | A helper that nothing calls, or one other modules should call but that is not `public`. | Remove it, or mark it `public`. |
+| `AU2272` | unused parameter | A parameter the body never reads. Off by default. | Remove it, or start its name with `_`. |
+| `AU2273` | unreachable code | A statement after `return`, `break`, or `continue` in the same block. | Remove it, or move it before the jump. |
+| `AU2274` | comparison with a bool literal | `flag == true` or `flag != false`. | Write `flag` or `not flag`. |
+| `AU2275` | constant condition | `if true:`, `elif false:`, or `while false:`. | Remove the test, or test what you meant. |
+| `AU2276` | self-assignment | `x = x`. | Remove it, or assign the value you meant. |
+| `AU2277` | f-string with nothing to interpolate | `f"text"` with no `{}` placeholder. | Drop the `f`. |
+| `AU2278` | redundant pass | `pass` in a block that has other statements. | Remove it. |
+| `AU2279` | name breaks the naming style | `camelCase` functions or locals, `snake_case` classes. | Use `snake_case` for functions, parameters, and locals, and `PascalCase` for types and variants. |
+| `AU2280` | todo stub left in the code | A `todo` stub. | Write the body. |
 
 ### Verifier Diagnostics
 
@@ -595,6 +675,7 @@ commands never report them. See [Verification](/manual/verification).
 | `AU5172` | ensures holds with the body erased | An `ensures` follows from the `requires` and the types alone. | State what the body computes. |
 | `AU5173` | requires that no check needs | Every check of a proved function stays proved without this `requires`. | Drop it, or keep a domain restriction with `@allow("unused-requires")`. |
 | `AU5174` | example contradicts the contract | No result the `ensures` allows gives the `example`. | Fix the example, or the `ensures` that rules it out. See [Examples](/manual/verification#examples). |
+| `AU5240` | library function not proved | `aura verify --std <module> --strict` found a standard library function that is runtime-checked. | Prove its checks, or mark it `@trusted("reason")`. See [Library Contracts](/manual/library-contracts#the-library-gate). |
 
 ## Diagnostic Structure
 
@@ -613,12 +694,8 @@ Every diagnostic contains all of these fields:
 | `call_frames` | Aura call frames, ordered innermost first |
 | `task_ancestry` | structured task parentage, ordered youngest first |
 
-The current compiler emits only errors. The shared schema reserves the other
-severity values.
-
-A machine-applicable edit is safe for a tool to offer as an automatic source
-replacement at the stated range. Tools MUST preserve edits and MUST NOT infer
-an edit from prose alone.
+Source diagnostics use `error` and `warning`. Read the severity on each
+diagnostic to distinguish them.
 
 Compiler and CLI spans use one-based line and column numbers. Each structured
 span is a half-open range with `start` and `end`. Current token diagnostics may
@@ -626,9 +703,44 @@ use a one-column primary range. The LSP bridge converts these ranges to the
 zero-based line and character coordinates that the Language Server Protocol
 requires.
 
+## Automatic Fixes
+
+Run `aura check --fix app.au` to apply machine-applicable edits and check
+the result again. A remaining error still makes the command fail. Use one
+target and a file on disk. `--fix` rejects `--stdin` and `--all-targets`.
+
+With an `Aura.toml`, the command can also edit checked modules under the
+package's source root. It skips dependency packages. Without a manifest,
+it edits only the named file. Review the changes before committing.
+
+An edit specifies the file, the range to replace and the replacement text.
+An empty range inserts text. An empty replacement deletes text. For example,
+the edit for `AU5001` replaces `previous` after you remove the comment.
+
+```json
+{
+  "path": "examples/tooling/diagnostics.au",
+  "start": { "line": 7, "column": 5 },
+  "end": { "line": 7, "column": 13 },
+  "replacement": "_",
+  "applicability": "machine-applicable"
+}
+```
+
+The compiler can suggest a missing import, correct a misspelled name,
+insert `mut` or add a return type. It can also remove an extra literal
+argument or supply missing match arms in simple cases. A diagnostic may
+give guidance without an edit when several fixes are possible.
+
+Tools should apply only edits marked `machine-applicable` to the source
+they checked. Reject overlapping changes and apply edits from the end of
+the file toward the start so earlier positions stay valid. Never derive an
+edit from message text.
+
 ## Human-Readable Form
 
-The default CLI form begins with the stable code:
+The first line gives the severity and code, such as `warning[AU5001]`
+or `error[AU2001]`.
 
 ```text
 error[AU2001]: unknown name `missing`
@@ -650,22 +762,15 @@ detected. For a failure in an imported module, that is the imported module, not
 its importer. If no valid source line is available, the renderer still emits
 the code, the message, and the best available location.
 
-The compiler normally reports one primary failure for an operation. It does not
-invent speculative follow-on errors. A conforming implementation MUST reject
-invalid source rather than silently reinterpret it.
-
 ## JSON Form
 
 `aura check --format json` writes one JSON document. `aura run --format json`
 and `aura build --format json` use the same document for compile failures. The
 top-level `schema_version` is currently `1`, and `diagnostics` is an array.
 
-For `check`, `run`, and `build`, the current compiler emits at most one
-diagnostic per invocation, because the pipeline stops at the first failure. On
-failure, the schema-version-1 `diagnostics` array contains exactly one entry.
-On a successful `check`, it is empty. The array exists for schema compatibility
-and future recovery. Tools must not infer that the source contains no other
-errors.
+Read every entry in `diagnostics`. An empty array means the check found no
+diagnostics. A successful check can include warnings. An unsuccessful one
+can include several errors. This report shows one unknown name.
 
 ```json
 {
@@ -698,10 +803,10 @@ Field shapes:
   string `label`.
 - Each edit has `path`, `start`, `end`, `replacement`, and `applicability`.
 
-Successful `aura check --format json` emits schema version 1 with an empty
-diagnostics array. Successful `run` and `build` keep their ordinary
-program-output and artifact contracts. For them, `--format` selects the
-diagnostic representation, not the program's data format.
+A successful `aura check --format json` writes its report to standard
+output. Failed checks write the report to standard error. `run` and `build`
+write warning reports to standard error and preserve program output and
+build artifacts.
 
 A direct run that performs long native work may also write one
 schema-version-1 status document on standard error. Its `progress` array
@@ -725,9 +830,8 @@ The frame arrays are an additive schema-version-1 extension. Schema-version-1
 readers MUST ignore unrecognized object members while still validating the
 fields they use. The compiler-service semantic-interface version is `20`.
 
-The process exits unsuccessfully after it emits a JSON error report. In JSON
-mode, tools MUST parse standard error as one JSON document and MUST NOT scrape
-the human renderer.
+Use the exit status and the structured report. Avoid parsing the human
+renderer.
 
 ## LSP Contract
 
@@ -743,11 +847,10 @@ The JavaScript language-server bridge maps each part to the LSP:
 - the code to `Diagnostic.code`
 - the remaining metadata to `Diagnostic.data`
 
-When a statement fails to check, analysis replaces that statement and checks
-the rest of the file again. Hover, definitions, references, and the outline
-keep working everywhere else, and each independent error gets its own
-diagnostic. An error that only follows from a replaced statement, such as a
-use of the binding that statement introduced, is not reported.
+The server publishes diagnostics for each file, including warnings.
+Select a diagnostic with a machine-applicable edit to apply it as a quick
+fix. The editor can still show definitions and hover information for code
+the compiler could check.
 
 The language server has no semantic-diagnostic implementation of its own. If
 the compiler service is unavailable, lexical recovery may keep basic editor

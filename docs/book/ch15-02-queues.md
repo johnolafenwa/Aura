@@ -19,6 +19,7 @@ def produce(documents: own list[str], lines: Queue[str]):
         _ = lines.put(text)
     lines.close()
 
+@trusted("the word counts come from a queue, whose contents the verifier does not model; a few short documents cannot overflow the total")
 def main():
     documents = ["the quick brown fox", "jumps over", "the lazy dog again"]
     lines = Queue[str]()
@@ -59,6 +60,14 @@ one `queue.Queue` do. That's what makes a queue useful between tasks. The
 documents list, by contrast, was moved into `produce`, and `main` can't touch it
 any more.
 
+The `@trusted` line above `main` is about `total += words`. Another task can
+put anything on a queue, so the verifier treats each value that comes out of
+one as unknown, as
+[Chapter 11](/book/ch11-06-proving-types#what-the-verifier-doesn-t-model-yet)
+listed. It can't bound the word counts, and so it can't prove the total
+doesn't overflow. We know the documents are three short lines, and the
+reason in the marker says so.
+
 The values going *through* the queue are moved, not shared. `put` moves its
 argument into the queue, and each receive moves one value out to the receiver.
 At every moment exactly one task owns each string: first the producer, then the
@@ -87,6 +96,12 @@ The last condition is a safety net: even if a producer forgets to close, the
 loop won't wait forever for a value no live task can send. Still, write the
 `close()`. It says in one line, in the producer, that the stream is complete,
 and it works no matter how the consumer is structured.
+
+What if a consumer needs a guarantee about each item? Put an invariant
+on the class you send. For example, a field declared `count: int64 where
+self >= 0` lets us prove `assert item.count >= 0` inside the loop.
+Every sender has to satisfy that rule, so we can use it without knowing
+which task sent the item. See [Queue Element Contracts](/manual/concurrency#queue-element-contracts).
 
 A queue loop is always written in the bare form, `for line in lines:`. Each
 received value is already owned by the loop binding, and the handle is a copy
@@ -325,7 +340,7 @@ What happens to a consumer when the producer feeding it traps before it can
 close the queue? This is where unstructured programs usually hang: the consumer
 waits forever for a value that will never arrive.
 
-```aura
+```aura verify-fail:AU5101
 def produce(jobs: Queue[int64]):
     _ = jobs.put(1)
     _ = jobs.put(2)
@@ -345,8 +360,12 @@ def main():
     print("after the group")
 ```
 
+The `assert false` is what we're testing, so we skip the proof that would
+reject it with `--no-verify`:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 got 1
 got 2
 consumer done

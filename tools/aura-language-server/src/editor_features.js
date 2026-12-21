@@ -204,8 +204,7 @@ function inlayHints(analysis, source, range) {
   return hints;
 }
 
-// Quick fixes: each compiler-suggested edit, and an underscore prefix for an
-// unused local.
+// Keep the underscore prefix as a fallback for older compiler responses.
 function codeActions(uri, source, diagnostics) {
   const positions = createPositionMapper(source);
   const actions = [];
@@ -221,14 +220,13 @@ function codeActions(uri, source, diagnostics) {
         edit: {
           changes: {
             [uri]: edits.map((edit) => ({
-              range: positions.range(edit.line, edit.start_character, edit.end_character),
+              range: positions.range(edit.line, edit.start_character, edit.end_character, edit.end_line),
               newText: edit.replacement
             }))
           }
         }
       });
-    }
-    if (diagnostic.code === "AU5001") {
+    } else if (diagnostic.code === "AU5001") {
       actions.push({
         title: "Prefix the name with `_` to mark it unused",
         kind: "quickfix",

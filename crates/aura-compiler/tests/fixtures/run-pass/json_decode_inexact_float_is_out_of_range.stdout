@@ -1,0 +1,4 @@
+$.value: number out of range for float64
+ok 9007199254740992.0
+ok 4.611686018427388e18
+$.small: number out of range for float32

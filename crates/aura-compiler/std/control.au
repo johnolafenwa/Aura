@@ -27,6 +27,7 @@ public class Trap:
 
     public def describe(self) -> str:
         """The trap on one line: `error[AU4003]: message (path:line:column)`."""
+        ensures result.starts_with(f"error[{self.code}]: {self.message}")
         if self.line == 0:
             return f"error[{self.code}]: {self.message}"
         if self.path == "":

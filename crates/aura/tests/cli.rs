@@ -3336,6 +3336,9 @@ fn scheduler_mixed_wakeups_complete_in_mir_and_direct_backends() {
     );
 }
 
+#[path = "cli/preemption.rs"]
+mod preemption;
+
 #[test]
 fn yield_now_fairness_remains_observable_on_one_worker() {
     let source = include_str!("../../aura-compiler/tests/fixtures/run-pass/yield_now_fairness.au");
@@ -3724,7 +3727,7 @@ def run(dir: str) -> Result[None, io.Error]:
     print(try two_handles(path.join(dir.clone(), "two.txt")))
     print(try many_lines(path.join(dir.clone(), "many.txt")))
     with group = TaskGroup():
-        task = group.start(task_write, path.join(dir.clone(), "task.txt"))
+        _task = group.start(task_write, path.join(dir.clone(), "task.txt"))
     print(try fs.read_to_string(path.join(dir.clone(), "task.txt")))
     mut pending = try fs.create(path.join(dir, "trap.txt"))
     try pending.write_all("before trap\n")
@@ -5118,7 +5121,11 @@ fn compile_commands_emit_the_shared_structured_diagnostic_schema() {
                 )
             });
         assert_eq!(report["schema_version"], 1, "{command_name}");
-        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 2);
+        let second = &report["diagnostics"][1];
+        assert_eq!(second["code"], "AU2001", "{command_name}");
+        assert_eq!(second["message"], "unknown name `also_missing`");
+        assert_eq!(second["primary_span"]["start"]["line"], 3);
         let diagnostic = &report["diagnostics"][0];
         assert_eq!(diagnostic["code"], "AU2001", "{command_name}");
         assert_eq!(diagnostic["severity"], "error", "{command_name}");
@@ -11146,7 +11153,7 @@ fn build_with_direct_backend_supports_list_iteration_example() {
     assert_direct_backend_example_runs(
         "examples/collections/list_iteration.au",
         "vec-iteration-direct",
-        "Ada\nGrace\n2\n9\n",
+        "Ada\nGrace\n2\n4\n5\n2\n",
     );
 }
 
@@ -11458,7 +11465,7 @@ fn default_build_supports_list_iteration_example() {
     assert_default_backend_example_runs(
         "examples/collections/list_iteration.au",
         "vec-iteration-auto",
-        "Ada\nGrace\n2\n9\n",
+        "Ada\nGrace\n2\n4\n5\n2\n",
     );
 }
 
@@ -12221,7 +12228,7 @@ fn run_executes_list_iteration_example() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "Ada\nGrace\n2\n9\n"
+        "Ada\nGrace\n2\n4\n5\n2\n"
     );
 }
 
@@ -16228,6 +16235,9 @@ def test_ffi():
 
 #[test]
 fn aura_test_json_runner_failures_use_reason_and_do_not_leak_program_stdout() {
+    // The timeout covers interpreter start-up too, which takes about 50 ms
+    // in a debug build on an idle machine, so a short limit can fire before
+    // the program prints.
     let temp = TempDir::new("aura-test-json-runner-failure");
     let source_path = temp.path().join("timeout.au");
     fs::write(
@@ -16236,6 +16246,8 @@ fn aura_test_json_runner_failures_use_reason_and_do_not_leak_program_stdout() {
     )
     .expect("timeout source should write");
 
+    // The loop never ends, so a generous limit costs only time and keeps
+    // a loaded runner from timing out before the first print.
     let run = Command::new(aura_bin())
         .args(["test", "--format", "json", "--timeout-ms", "2000"])
         .arg(&source_path)
@@ -16395,6 +16407,8 @@ fn aura_test_registration_timeout_retains_stdout_in_the_single_json_document() {
     )
     .expect("registration-timeout source should write");
 
+    // A generous limit keeps a loaded runner from timing out before the
+    // registration prints.
     let run = Command::new(aura_bin())
         .args(["test", "--format", "json", "--timeout-ms", "2000"])
         .arg(&source_path)
@@ -19008,7 +19022,50 @@ def main() -> None:
     }
 }
 
+#[path = "cli/blocking_ffi.rs"]
+mod blocking_ffi;
 #[path = "cli/doc_html_fmt.rs"]
 mod doc_html_fmt;
 #[path = "verify_mutate_cli/cases.rs"]
 mod verify_mutate_cli;
+
+#[test]
+fn diagnostics_example_runs() {
+    let path = repo_root()
+        .join("examples")
+        .join("tooling")
+        .join("diagnostics.au");
+    let run = Command::new(aura_bin())
+        .arg("run")
+        .arg(path)
+        .output()
+        .expect("failed to run the diagnostics example");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    assert!(!String::from_utf8_lossy(&run.stderr).contains("AU5001"));
+}
+
+#[test]
+fn verify_std_strict_is_the_library_gate() {
+    // ADR-0291: every library function is proved or trusted, with no lint.
+    // `control` is small enough to run here; CI runs `--std all`.
+    if !smt_solver_available() {
+        eprintln!("skipping: no SMT solver on PATH");
+        return;
+    }
+    let temp = TempDir::new("aura-verify-std-gate");
+    let output = Command::new(aura_bin())
+        .env("AURA_CACHE_DIR", temp.path().join("cache"))
+        .args(["verify", "--std", "control", "--strict", "--report"])
+        .output()
+        .expect("run aura verify --std");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(!stderr.contains("AU5240"), "{stderr}");
+    assert!(stdout.contains("0 runtime-checked"), "{stdout}");
+}

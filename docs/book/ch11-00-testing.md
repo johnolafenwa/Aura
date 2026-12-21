@@ -30,7 +30,8 @@ applies discounts, and formats prices. In the first half we'll write tests
 for it, watch one of them catch a real bug in code that looks correct, learn
 to read failure output and select which tests run, and organize a growing
 suite with shared fixtures, parameterized cases, and machine-readable output
-for CI. In the second half we'll add contracts to the same code, let the
-verifier find two bugs the tests missed, and then prove the loops, the
+for CI. The code will carry a few small contracts from the start, and in the
+second half we'll learn how they work, let the verifier find two bugs the
+tests missed, and then prove the loops, the
 collections, and the classes of `checkout`, including that a gift card's
 balance can never go below zero.

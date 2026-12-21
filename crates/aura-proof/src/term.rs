@@ -352,9 +352,19 @@ impl<'a> Reader<'a> {
             "+" | "-" | "*" | "div" | "mod" | "abs" if all_int => Sort::Int,
             "str.len" | "str.indexof" | "str.to_int" | "str.to.int" | "str.to_code" | "seq.len"
             | "to_int" | "bv2nat" | "ubv_to_int" | "sbv_to_int" => Sort::Int,
-            "ite" => args
-                .get(1)
-                .map_or(Sort::Other("?".into()), |&arg| self.terms.sort(arg).clone()),
+            // A numeral reads as an integer, so `(ite c 1 r)` takes the
+            // sort of its other branch: a real `r` makes it a real.
+            "ite" => match (args.get(1), args.get(2)) {
+                (Some(&then), Some(&otherwise)) => {
+                    let (then, otherwise) = (self.terms.sort(then), self.terms.sort(otherwise));
+                    if *then == Sort::Int {
+                        otherwise.clone()
+                    } else {
+                        then.clone()
+                    }
+                }
+                _ => Sort::Other("?".into()),
+            },
             "store" => args
                 .first()
                 .map_or(Sort::Other("?".into()), |&arg| self.terms.sort(arg).clone()),

@@ -50,6 +50,8 @@ A condition has type `bool` and must not change program state. It may:
   comprehensions
 - call pure builtins such as `len`, `abs`, `min`, `max`, `sum`, `all`,
   `any`, `ord`, `chr`, `sorted`, and `range`
+- call the [math predicates](/manual/math#float-contracts) `math.is_nan`,
+  `math.is_inf`, and `math.is_finite` through the module name
 - call read-only methods such as `contains`, `find`, `count`, `keys`,
   `starts_with`, and `copy` on builtin collections, strings, and tuples
 - call `spec def` functions
@@ -431,6 +433,11 @@ run. Because nothing checks an erased call when the program runs, a lemma
 or a lemma call that the verifier cannot prove keeps
 `aura build --remove-proved-checks` from removing any check.
 
+A proof must end, since nothing runs it to notice one that does not. A
+lemma that calls itself, directly or through other lemmas, needs a
+`decreases` measure, and so does a `while` loop in a lemma body or a `by`
+block. Leaving one out is `AU2048`.
+
 ## Proof Steps
 
 When `aura verify` cannot prove a check on its own, a proof step tells it
@@ -756,7 +763,10 @@ def main():
 The invariants are checked:
 
 - after every construction, by a field call such as `Account(balance=10)`
-  or by `__init__`, in whichever module builds the object, and
+  or by `__init__`, in whichever module builds the object,
+- before publishing the object in a [mutex](/manual/sync#verification)
+  or sending it through a [queue](/manual/concurrency#queue-element-contracts),
+  and on the default passed to `Queue.get_or`, and
 - on entry to and on every return from each `public` method that takes
   `mut self`. On entry they run after the method's `requires`; on return,
   after its `ensures`.
@@ -864,6 +874,11 @@ a.shape()[1]`, and ensures the result is `M` by `N`. A call
 with tensors of the wrong shapes fails with `AU4009` at run time, and
 `aura verify` proves the shapes at each call site. See
 [Tensor Shapes](/manual/tensors#shape-types).
+
+Shapes alone say nothing about the device. Add
+`requires a.device().name() == b.device().name()` to check that the inputs
+share a device. See [Metadata Contracts](/manual/tensors#metadata-contracts)
+for a complete example with `dtype()` and `device()`.
 
 A shape is allowed only as the whole type of a parameter or result
 (`AU2161`); inside another type, on a field, or on a local it is not

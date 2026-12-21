@@ -148,6 +148,21 @@ Portable programs can rely on the classifications and identities in the table.
 The last bit of a finite approximation can differ between target and libm
 pairs.
 
+## Float Contracts
+
+Use `math.is_finite(x)` in a contract to exclude both infinities and NaN.
+The other two predicates distinguish those cases. Like calls in a function
+body, they take a `float64`. For a `float32`, write
+`math.is_finite(x as float64)`.
+
+<<< ../../examples/numbers/float_ranges.au{aura}
+
+The two calls bound the value before the cast drops its fractional part.
+For floats, binary `min(a, b)` keeps `a` when `a <= b`, and `max(a, b)`
+keeps it when `a >= b`. Both keep the first operand on a tie, including
+signed zeros. If either operand is NaN, both comparisons are false and
+both calls return `b`. The order matters when you clamp a value.
+
 ## Grammar
 
 The module adds no grammar. `import math`, qualified member access, calls,

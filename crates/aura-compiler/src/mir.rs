@@ -1,4 +1,6 @@
 mod module_state;
+#[path = "mir_shared.rs"]
+mod shared;
 use crate::ast::{
     Argument, AssignStmt, AssignTarget, BinaryOp, BindingTarget, CompareLink, CompareOp,
     ComprehensionClause, ComprehensionOutput, DestructureStmt, Expr, ExprKind, IfStmt,
@@ -154,7 +156,7 @@ fn is_builtin_binary_operator(op: BinaryOp, left_ty: &Type, right_ty: &Type) -> 
 
 /// The arguments of a `for` loop's `range(stop)`, `range(start, stop)`, or
 /// `range(start, stop, step)` with a positive literal step, when the loop
-/// can count on int64 locals instead of stepping a Range value. Only a positional call qualifies; anything else keeps
+/// can count on int64 locals instead of stepping a Range value. Each argument must stand in its positional place; anything else keeps
 /// `ForRange`. `range` cannot be redefined, so a Range-typed call to it is
 /// the builtin.
 fn counted_range_args<'a>(
@@ -190,7 +192,19 @@ fn counted_range_args<'a>(
         }
         _ => false,
     };
-    (named_range && counted && args.iter().all(|arg| arg.name.is_none())).then_some(args.as_slice())
+    // A named argument counts when it stands where its positional form
+    // would: `range(stop=n)` or `range(0, stop=n)`. Its value is then
+    // evaluated in the same order.
+    let parameters: &[&str] = match args.len() {
+        1 => &["stop"],
+        2 => &["start", "stop"],
+        _ => &["start", "stop", "step"],
+    };
+    let in_place = args
+        .iter()
+        .zip(parameters)
+        .all(|(arg, parameter)| arg.name.as_deref().is_none_or(|name| name == *parameter));
+    (named_range && counted && in_place).then_some(args.as_slice())
 }
 
 /// The step of a `range(start, stop, step)` a loop can count by: a positive
@@ -1539,6 +1553,9 @@ impl CallTarget {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MirExternCall {
+    /// A blocking declaration permits C to run on a pool thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blocking: bool,
     /// The module that declares this `extern "C"` function.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub module_name: String,
@@ -3400,6 +3417,9 @@ impl<'a> MirLoanValidationContext<'a> {
         let Some(receiver_type) = self.operand_type(function, object)? else {
             return Ok(None);
         };
+        if trait_name.is_none() && shared::erased_guard(&receiver_type, field) {
+            return Ok(Some(MirReceiverKind::Borrow));
+        }
         if trait_name.is_none() {
             if let Type::Named(name, _) = &receiver_type {
                 if let Some(method) = self
@@ -3853,6 +3873,9 @@ impl<'a> MirLoanValidationContext<'a> {
         let Some(receiver_type) = self.operand_type(caller, object)? else {
             return Ok(Vec::new());
         };
+        if trait_name.is_none() && shared::erased_guard(&receiver_type, field) {
+            return shared::guard_candidates(self);
+        }
         if matches!(receiver_type, Type::TypeParam(_)) && trait_name.is_none() {
             return Err(format!(
                 "invalid MIR generic member call `{field}` in `{}` requires an authoritative trait identity",
@@ -11305,6 +11328,7 @@ fn resolve_runtime_ops_and_unions(program: &Program, module: &mut MirModule) {
     // From here on a trait object is a value of an erased type.
     trait_objects::erase_trait_objects(module);
     runtime_ops::resolve_runtime_ops(module);
+    shared::guard_publications(module);
     // Every union the module holds or operates on gets one explicit-tag
     // layout and drop plan (ADR-0052 A9).
     crate::union_layout::plan_module_unions(module, |member| {
@@ -11504,9 +11528,53 @@ fn push_imported_module_functions(
     functions: &mut Vec<MirFunction>,
     seen: &mut BTreeSet<String>,
 ) {
+    let used = modules_the_program_uses(program);
     for namespace in program.module_registry.values() {
-        push_imported_module_functions_from_namespace(program, namespace, functions, seen);
+        push_imported_module_functions_from_namespace(program, namespace, &used, functions, seen);
     }
+}
+
+/// The builtin modules any module of `program` imports or calls into,
+/// counted generously: a module counts if any loaded module, or any
+/// module they import, names it.
+fn modules_the_program_uses(program: &Program) -> BTreeSet<String> {
+    fn walk(namespace: &ModuleNamespace, used: &mut BTreeSet<String>) {
+        used.insert(namespace.path.clone());
+        for function in namespace.all_functions.values() {
+            used.insert(function.module_name.clone());
+        }
+        for child in namespace.modules.values() {
+            walk(child, used);
+        }
+        for imported in namespace.imported_modules.values() {
+            if !used.contains(&imported.path) {
+                walk(imported, used);
+            }
+        }
+    }
+    let mut used = BTreeSet::new();
+    for function in program.functions.values() {
+        used.insert(function.module_name.clone());
+    }
+    for imported in program.imported_modules.values() {
+        walk(imported, &mut used);
+    }
+    for namespace in program.module_registry.values() {
+        // A registry entry stands for the module itself, so it counts only
+        // the other modules it names, not its own path.
+        for function in namespace.all_functions.values() {
+            if function.module_name != namespace.path {
+                used.insert(function.module_name.clone());
+            }
+        }
+        for child in namespace.modules.values() {
+            walk(child, &mut used);
+        }
+        for imported in namespace.imported_modules.values() {
+            walk(imported, &mut used);
+        }
+    }
+    used
 }
 
 fn namespace_imports_control_retry(namespace: &ModuleNamespace) -> bool {
@@ -11934,6 +12002,7 @@ fn format_trait_args(args: &[Type]) -> String {
 fn push_imported_module_functions_from_namespace(
     program: &Program,
     namespace: &ModuleNamespace,
+    used: &BTreeSet<String>,
     functions: &mut Vec<MirFunction>,
     seen: &mut BTreeSet<String>,
 ) {
@@ -11954,6 +12023,24 @@ fn push_imported_module_functions_from_namespace(
             continue;
         }
         if seen.insert(qualified_name.clone()) {
+            // A host function's contract wrapper checks its clauses on every
+            // call. No program code can call a host function of a module it
+            // never imports, so that wrapper lowers without them: lowering
+            // the clauses of every library module cost each program more
+            // than checking it.
+            let unchecked;
+            let decl = if function.decl.body.is_empty()
+                && !function.decl.contracts.is_empty()
+                && !used.contains(&function.module_name)
+            {
+                unchecked = crate::ast::FunctionDecl {
+                    contracts: Vec::new(),
+                    ..function.decl.clone()
+                };
+                &unchecked
+            } else {
+                &function.decl
+            };
             functions.extend(lower_function(
                 program,
                 &qualified_name,
@@ -11961,7 +12048,7 @@ fn push_imported_module_functions_from_namespace(
                 ClosureOwner::Function(function.decl.name.clone()),
                 function.decl.receiver,
                 None,
-                &function.decl,
+                decl,
                 &function.signature.params,
                 &function.signature.param_passings,
                 &function.signature.return_type,
@@ -11970,7 +12057,7 @@ fn push_imported_module_functions_from_namespace(
         }
     }
     for child in namespace.modules.values() {
-        push_imported_module_functions_from_namespace(program, child, functions, seen);
+        push_imported_module_functions_from_namespace(program, child, used, functions, seen);
     }
 }
 
@@ -13604,6 +13691,7 @@ impl<'a> Lowerer<'a> {
 
     fn extern_call_target(function: &crate::sema::ExternFunctionInfo) -> MirExternCall {
         MirExternCall {
+            blocking: function.decl.blocking,
             module_name: function.module_name.clone(),
             name: function.decl.name.clone(),
             symbol: function.decl.link_name().to_string(),
@@ -15431,7 +15519,32 @@ impl<'a> Lowerer<'a> {
             self.lower_body_with_ensures(&[], &function.body, guarded.as_ref());
             return;
         }
+        if self.ensures_proved_by_std_gate(function) {
+            let requires_only: Vec<crate::ast::ContractClause> = function
+                .contracts
+                .iter()
+                .filter(|clause| clause.kind != crate::ast::ContractKind::Ensures)
+                .cloned()
+                .collect();
+            self.lower_body_with_ensures(&requires_only, &function.body, guarded.as_ref());
+            return;
+        }
         self.lower_body_with_ensures(&function.contracts, &function.body, guarded.as_ref());
+    }
+
+    /// Whether `function` is a standard library function whose `ensures`
+    /// the standard library gate proves (ADR-0291): a function of an
+    /// Aura-source builtin module that is not `@trusted`. `aura verify
+    /// --std all --strict` fails in CI unless every such function is
+    /// proved, so a program does not check these clauses again at run
+    /// time. The verifier's own lowering keeps them, since it proves them.
+    fn ensures_proved_by_std_gate(&self, function: &crate::ast::FunctionDecl) -> bool {
+        !VERIFICATION.with(|enabled| enabled.get())
+            && !function
+                .proof
+                .as_ref()
+                .is_some_and(|marker| marker.is_trusted())
+            && crate::builtin_sources::has_source_part(&[self.module_name.to_string()])
     }
 
     /// Lowers a local function's body with its `requires` checked on
@@ -20160,24 +20273,11 @@ impl<'a> Lowerer<'a> {
 
         let mut element_operands = Vec::with_capacity(sources.len() + 1);
         let mut element_types = Vec::with_capacity(sources.len() + 1);
-        if enumerated {
-            let position = self.new_typed_temp(Type::named("int64"));
-            let value = match &start {
-                // The count can pass `int64` max for a start near it.
-                Some(start) => Rvalue::Binary {
-                    op: BinaryOp::Add,
-                    left: Operand::Place(start.clone()),
-                    right: Operand::Place(index.clone()),
-                    span: for_stmt.span,
-                    trap: ArithmeticTrap::Overflow,
-                },
-                None => Rvalue::Use(Operand::Place(index.clone())),
-            };
-            self.emit(Instruction::Assign {
-                target: position.clone(),
-                value,
-            });
-            element_operands.push(Operand::Place(position));
+        // The count is computed once every iterable has an element at
+        // `index`, so it never runs for the position past the end.
+        let enumerated_position = enumerated.then(|| self.new_typed_temp(Type::named("int64")));
+        if let Some(position) = &enumerated_position {
+            element_operands.push(Operand::Place(position.clone()));
             element_types.push(Type::named("int64"));
         }
 
@@ -20263,6 +20363,24 @@ impl<'a> Lowerer<'a> {
             });
             element_operands.push(Operand::Place(element));
             element_types.push(element_ty.clone());
+        }
+
+        if let Some(position) = enumerated_position {
+            let value = match &start {
+                // The count can pass `int64` max for a start near it.
+                Some(start) => Rvalue::Binary {
+                    op: BinaryOp::Add,
+                    left: Operand::Place(start.clone()),
+                    right: Operand::Place(index.clone()),
+                    span: for_stmt.span,
+                    trap: ArithmeticTrap::Overflow,
+                },
+                None => Rvalue::Use(Operand::Place(index.clone())),
+            };
+            self.emit(Instruction::Assign {
+                target: position,
+                value,
+            });
         }
 
         // Advancing here rather than at the loop tail keeps `continue` correct:

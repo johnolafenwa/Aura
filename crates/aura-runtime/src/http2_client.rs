@@ -65,7 +65,7 @@ pub(super) fn acquire(
         None
     };
     if let Some(session) = slot.as_deref().and_then(Option::as_ref) {
-        if !session.permits.is_closed() {
+        if session.accepts_requests() {
             return Ok(Acquired::H2(session.clone()));
         }
     }
@@ -90,6 +90,9 @@ pub(super) fn acquire(
     let origin = key.clone();
     let acquired = http2::wait(
         async move {
+            // Flow control sends small frames both ways. Nagle's algorithm
+            // would hold each until the peer's delayed acknowledgement.
+            socket.set_nodelay(true)?;
             let stream = tokio::net::TcpStream::from_std(socket)?;
             let Some((connector, name)) = tls else {
                 return handshake(stream).await;
@@ -184,7 +187,30 @@ pub(super) fn request(
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
 }
 
+/// Whether the pool holds a connection to this port that takes requests.
+#[cfg(test)]
+pub(super) fn has_open_session(port: u16) -> bool {
+    lock_mutex(&ORIGINS)
+        .iter()
+        .filter(|entry| entry.key.port == port)
+        .filter_map(|entry| entry.session.try_lock().ok())
+        .any(|slot| slot.as_ref().is_some_and(Session::accepts_requests))
+}
+
 impl Session {
+    /// Whether the connection can open another stream. A peer that sent
+    /// GOAWAY refuses new streams while the open ones finish, so the
+    /// driver alone does not show it. A clone has no pending stream, so
+    /// the poll never waits.
+    fn accepts_requests(&self) -> bool {
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        !self.permits.is_closed()
+            && matches!(
+                self.sender.clone().poll_ready(&mut context),
+                std::task::Poll::Ready(Ok(()))
+            )
+    }
+
     pub(super) fn exchange(
         self,
         request: http::Request<()>,
@@ -212,27 +238,41 @@ impl Session {
             deadline,
             cancellation,
         )?;
+        // A server may answer before it has read the whole upload and then
+        // reset the stream. That response still stands, so a failed write
+        // is reported only when none arrives.
+        let mut write_error = None;
         if !empty {
             let mut send = |bytes: Bytes, end: bool| {
                 let mut current = stream.take().ok_or_else(closed_resource_error)?;
-                stream = Some(http2::wait(
+                let sent = http2::wait(
                     async move {
-                        http2::send_data(&mut current, bytes, end).await?;
-                        Ok(current)
+                        let sent = http2::send_data(&mut current, bytes, end).await;
+                        Ok(sent.map(|()| current))
                     },
                     deadline,
                     cancellation,
-                )?);
-                Ok::<_, io::Error>(())
+                )?;
+                match sent {
+                    Ok(current) => stream = Some(current),
+                    Err(error) => write_error = Some(error),
+                }
+                Ok::<_, io::Error>(write_error.is_none())
             };
-            match body {
+            let complete = match body {
                 RequestBody::Buffered(bytes) | RequestBody::Chunked(bytes) => {
+                    let mut open = true;
                     for block in bytes.chunks(READ_BLOCK) {
-                        send(Bytes::copy_from_slice(block), false)?;
+                        open = send(Bytes::copy_from_slice(block), false)?;
+                        if !open {
+                            break;
+                        }
                     }
+                    open
                 }
                 RequestBody::File(file, remaining) => {
-                    while *remaining != 0 {
+                    let mut open = true;
+                    while open && *remaining != 0 {
                         check_deadline_and_cancellation(deadline, cancellation)?;
                         let size = (*remaining).min(READ_BLOCK as u64);
                         let data = file.read_chunk(size as i64)?.ok_or_else(|| {
@@ -242,18 +282,21 @@ impl Session {
                             )
                         })?;
                         *remaining -= data.len() as u64;
-                        send(Bytes::from(data), false)?;
+                        open = send(Bytes::from(data), false)?;
                     }
+                    open
                 }
                 RequestBody::Stream(next) => loop {
                     check_deadline_and_cancellation(deadline, cancellation)?;
-                    let Some(bytes) = next()? else { break };
-                    if !bytes.is_empty() {
-                        send(Bytes::from(bytes), false)?;
+                    let Some(bytes) = next()? else { break true };
+                    if !bytes.is_empty() && !send(Bytes::from(bytes), false)? {
+                        break false;
                     }
                 },
+            };
+            if complete {
+                send(Bytes::new(), true)?;
             }
-            send(Bytes::new(), true)?;
         }
         let response = http2::wait(
             async move {
@@ -276,7 +319,8 @@ impl Session {
             },
             deadline,
             cancellation,
-        )?;
+        )
+        .map_err(|error| write_error.unwrap_or(error))?;
         let status = i32::from(response.status().as_u16());
         let headers = response
             .headers()

@@ -463,3 +463,122 @@ fn a_trusted_body_with_raw_memory_effects_is_skipped() {
             && matches!(&obligation.status, Status::Unsupported(reason) if reason.contains("raw memory"))
     }));
 }
+
+#[test]
+fn impl_and_property_methods_take_proof_markers() {
+    // A trait implementation cannot add a `requires`, so `@trusted` is how
+    // a method that may trap reports that its checks stay (ADR-0290).
+    let source = r#"
+class Money:
+    cents: int64
+
+    @property
+    @allow("missing-contract")
+    public def doubled(self) -> int64:
+        return self.cents * 2
+
+impl Add[Money, Money] for Money:
+    @trusted("cents of one ledger stay far below the int64 limit")
+    def add(self, rhs: Money) -> Money:
+        return Money(cents=self.cents + rhs.cents)
+
+def main():
+    total = Money(cents=1) + Money(cents=2)
+    print(total.cents + total.doubled)
+"#;
+    let program = crate::check_source(source).expect("markers on impl and property methods");
+    let add = program
+        .module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            crate::ast::Item::Impl(implementation) => implementation.methods.first(),
+            _ => None,
+        })
+        .expect("the impl method");
+    assert!(add.proof.as_ref().is_some_and(|marker| marker.is_trusted()));
+    let Some(report) = verify(source) else {
+        return;
+    };
+    let shown = statuses(&report);
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.starts_with("Add for Money.add trusted")),
+        "{shown:?}"
+    );
+    // Any other decorator on an impl method is still refused.
+    let error = check_error(
+        "class C:\n    x: int64\n\nimpl Display for C:\n    @trusted(\"r\")\n    @cached\n    def display(self) -> str:\n        return \"c\"\n",
+    );
+    assert!(
+        error
+            .message
+            .contains("only `@trusted`, `@verified` and `@allow`"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_impl_method_takes_no_decorator_but_a_proof_marker() {
+    let source = r#"
+class Money:
+    cents: int64
+
+impl Add[Money, Money] for Money:
+    @trusted("cents stay small")
+    @inline
+    def add(self, rhs: Money) -> Money:
+        return Money(cents=self.cents + rhs.cents)
+"#;
+    let error = crate::parse_source(source).expect_err("only proof markers");
+    assert!(
+        format!("{error:?}").contains("takes only `@trusted`, `@verified` and `@allow`"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_build_keeps_the_checks_that_evaluate_a_requires() {
+    // The walk assumes `g`'s `requires`, which also says its sum does not
+    // overflow. A call from a trusted function relies on the run-time
+    // check of the clause, so the sum's own check must stay: without it,
+    // `g(1)` would wrap to a negative sum and pass.
+    let source = r#"
+def g(x: int64) -> int64:
+    requires x + 9223372036854775807 < 0
+    return 0
+
+def h(x: int64) -> int64:
+    requires x < 100
+    return x + 1
+
+@trusted("calls g against its contract")
+def main():
+    print(g(1))
+    print(h(1))
+"#;
+    let options = Options {
+        prove_sites: true,
+        ..Options::default()
+    };
+    let Some(report) = verify_with(source, &options) else {
+        return;
+    };
+    assert!(
+        report
+            .proved_sites
+            .iter()
+            .all(|(function, _, _)| function != "g"),
+        "{:?}",
+        report.proved_sites
+    );
+    assert!(
+        report
+            .proved_sites
+            .iter()
+            .any(|(function, _, _)| function == "h"),
+        "{:?}",
+        report.proved_sites
+    );
+}

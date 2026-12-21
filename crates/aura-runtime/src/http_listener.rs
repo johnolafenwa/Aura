@@ -154,6 +154,9 @@ impl Incoming for Connections {
             let Ok(socket) = tokio::net::TcpStream::from_std(socket) else {
                 return;
             };
+            // As on the client, window updates and small frames must not
+            // wait for an acknowledgement.
+            let _ = socket.set_nodelay(true);
             let handshake = h2::server::Builder::new()
                 .max_concurrent_streams(http2::MAX_STREAMS)
                 .max_frame_size(http2::MAX_FRAME)
@@ -457,7 +460,7 @@ impl HttpExchangeValue {
         &self,
         status: i32,
         headers: Headers,
-        body: Option<&[u8]>,
+        mut body: Option<&[u8]>,
     ) -> io::Result<()> {
         let mut response = lock_mutex(&self.inner.response);
         if matches!(response.as_ref(), Some(Response::Streaming(_))) {
@@ -495,7 +498,14 @@ impl HttpExchangeValue {
                 )?;
                 Box::new(Chunked(socket))
             }
-            Response::H2(reply) => reply.start(status, headers)?,
+            Response::H2(reply) => {
+                // These responses have no content, and DATA on their stream
+                // is a protocol error. HTTP/1.1 closes the socket instead.
+                if self.inner.method == "HEAD" || matches!(status, 204 | 304) {
+                    body = body.map(|_| &[][..]);
+                }
+                reply.start(status, headers)?
+            }
             Response::Streaming(_) => unreachable!(),
         };
         if let Some(body) = body {

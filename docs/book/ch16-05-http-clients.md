@@ -21,6 +21,7 @@ Create a new package with `aura new inventory`, and put this server in
 import io
 import net
 
+@trusted("`flaky_hits` goes up by one per request, so it stays far below the int64 limit")
 def answer(exchange: own net.HttpExchange, flaky_hits: mut int64) -> Result[None, io.Error]:
     with request = exchange:
         path = request.path()
@@ -64,8 +65,11 @@ def main() -> int32:
 `/report` returns three lines of text. `/old-report` redirects to it.
 `/notes` accepts a request body and says how long it was. `/flaky` answers
 `503 Service Unavailable` twice out of every three requests, using a counter
-that `serve` owns and lends to `answer` with `mut`. Start it in one terminal
-and leave it running:
+that `serve` owns and lends to `answer` with `mut`. The `@trusted` line on
+`answer` is for that counter: nothing tells the verifier how many requests
+will arrive, so it can't prove `flaky_hits += 1` stays in range, and the
+reason in the marker says why it does. Start the server in one terminal and
+leave it running:
 
 ```console
 $ aura run src/server.au
@@ -266,6 +270,7 @@ import http
 import io
 import time
 
+@trusted("events and elapsed times come from a stream and the clock, which the verifier does not model, and stay far below the int64 limit")
 def follow(url: str) -> Result[int64, io.Error]:
     started = time.monotonic()
     mut count = 0
@@ -298,6 +303,10 @@ The times in the left column are the proof that this is a stream: each
 event was printed about 300 milliseconds after the one before, as the
 server wrote it, and not all together at the end. Your times will differ by
 a few milliseconds.
+
+`follow` is `@trusted` for the same kind of reason as `answer` in the
+server: the number of events is up to the server, and the verifier doesn't
+model the clock arithmetic that computes `waited`.
 
 `read_event` returns the next `http.Event`, or `None` when the server
 closes the stream. An event has an `event` name, its `data`, an `id`, and
@@ -356,6 +365,7 @@ def fetch_once(url: str) -> Result[Fetched, io.Error]:
             return Result.Err(io.Error.Other(f"server said {response.status}"))
         return Result.Ok(Fetched.Body(try response.text()))
 
+@trusted("the attempt count and backoff arithmetic happen inside `control.retry`, which the verifier does not follow")
 def fetch(url: own str) -> Result[Fetched, io.Error]:
     return control.retry(lambda: fetch_once(url), max_attempts=4, initial_backoff=100ms)
 
@@ -392,6 +402,11 @@ access to. That is why `fetch` takes `own str`. `max_attempts`
 counts the first try, so four attempts means at most three retries.
 `initial_backoff` is the wait before the second attempt, and each later
 wait is double the one before: 100, 200, and 400 milliseconds here.
+
+`fetch` carries a `@trusted` line. The attempt counter and the doubling
+backoff live inside `control.retry`, and the verifier reports an overflow
+check there that it can't follow from the call. Four attempts and a 100ms
+start can't overflow anything, which is the reason the marker gives.
 
 The first call met two `503` responses and succeeded on the third attempt,
 after waiting 300 milliseconds in all. The second call was answered `404`

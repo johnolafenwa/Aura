@@ -75,28 +75,31 @@ anything, and they can go anywhere a value can go, including across tasks.
 
 ## Give A Closure A Statement Body
 
-Suppose we want a counter that keeps its current value between calls. We
-can give the update a name and a body with two statements.
+Suppose we want to remember the slowest duration we've seen so far, from one
+call to the next. We can give the update a name and a body with two
+statements.
 
 ```aura
-def counter(start: int64) -> Callable[mut def() -> int64]:
-    mut count = start
-    def bump() -> int64:
-        count += 1
-        return count
-    return bump
+def slowest_so_far() -> Callable[mut def(int64) -> int64]:
+    mut slowest = 0
+    def record(ms: int64) -> int64:
+        if ms > slowest:
+            slowest = ms
+        return slowest
+    return record
 
 
 def main() -> None:
-    mut next = counter(10)
-    print(next())
-    print(next())
+    mut record = slowest_so_far()
+    print(record(35))
+    print(record(1840))
+    print(record(410))
 ```
 
-We get `11` and then `12`. The declaration of `bump` captures the
-current value of `count`. The assignment updates that capture each time
-we call the function. Its return type records that a call needs mutable
-access. The caller provides that access with `mut next`.
+We get `35`, `1840`, and `1840` again. The declaration of `record` captures
+the current value of `slowest`. The assignment updates that capture whenever
+a call sees a slower duration. Its return type records that a call needs
+mutable access. The caller provides that access with `mut record`.
 
 We can use an ordinary `return` anywhere in a local function. It returns
 to the caller of that function. A local function can also call itself
@@ -117,7 +120,7 @@ def main():
     limit = 30
     print(durations.filter(lambda ms: ms > limit))
     print(durations.map(lambda ms: f"{ms}ms"))
-    print(sorted(durations, key=lambda ms: -ms))
+    print(sorted(durations, key=lambda ms: ms // 1000))
 ```
 
 <span class="caption">Listing 13-2: Lambdas as callbacks, one of them capturing `limit`</span>
@@ -126,14 +129,15 @@ def main():
 $ aura run slow.au
 [1840, 35, 410]
 [12ms, 1840ms, 35ms, 410ms, 7ms]
-[1840, 410, 35, 12, 7]
+[12, 35, 410, 7, 1840]
 ```
 
 `lambda ms: ms > limit` is a function value with one parameter, `ms`, and a body
 of one expression. The body mentions `limit`, which is not a parameter, so the
 lambda *captures* it from the surrounding scope. `map` builds a new list from
 each element's result, and `sorted` uses the lambda as a key, here sorting by
-the negated duration to get the slowest first.
+whole seconds. The sort is stable, so the four durations under a second keep
+the order they had, and only `1840` moves to the end.
 
 An Aura lambda's body is always exactly one expression. There are no statement
 bodies and no `return`. When a callback needs more than one step, write a named
@@ -319,6 +323,7 @@ it on each call:
 class Counter:
     total: int64
 
+    @trusted("an id counter goes up by one per call, far below the int64 limit")
     def bump(mut self) -> int64:
         self.total += 1
         return self.total
@@ -332,9 +337,9 @@ def main():
 ```console
 $ aura check slow.au
 error[AU3003]: a mutable-repeatable closure must be called through a mutable closure place
- --> slow.au:11:11
+ --> slow.au:12:11
    |
-11 |     print(next_id())
+12 |     print(next_id())
    |           ^
   = help: store the closure in a `mut` local before calling it
 ```
@@ -348,6 +353,7 @@ counter between calls:
 class Counter:
     total: int64
 
+    @trusted("an id counter goes up by one per call, far below the int64 limit")
     def bump(mut self) -> int64:
         self.total += 1
         return self.total
@@ -373,6 +379,13 @@ The counter moved into the closure when we wrote `[own counter]`, and from then
 on it lives in the closure's environment. A Python programmer would build this
 with a class or with `nonlocal`; here it is one line, and the `mut` on the
 binding tells the reader that calls have an effect.
+
+The `@trusted` line on `bump` is the marker from
+[Chapter 11](/book/ch11-04-contracts-and-proofs#every-function-has-a-status).
+Nothing in `Counter` says how large `total` can get, so the verifier can't
+prove that `self.total += 1` never overflows. An id counter that goes up by
+one per call won't get there, and the reason in the marker says so; the
+addition is still checked while the program runs.
 
 A closure can also change a binding outside itself, through a `mut` entry in
 the capture list. That is a mutable loan, and it follows the same rule as any
@@ -469,7 +482,7 @@ made, so sharing it is safe, even across tasks.
 That rule has three consequences, and the compiler explains each one when it
 applies:
 
-- A closure that changes a capture, like `bump` above, is not a `def` value.
+- A closure that changes a capture, like `record` above, is not a `def` value.
   Its type is `Callable[mut def(...) -> R]`.
 - A closure that gives a capture away on its first call has the type
   `Callable[own def(...) -> R]`.
@@ -596,7 +609,7 @@ def main():
     print(from_api.len())
     slowest = sorted(requests, key=lambda request: request.ms, reverse=true)
     print(slowest.map(lambda request: request.service.clone()))
-    print(sum(requests.map(lambda request: request.ms)))
+    print(sum([request.ms for request in requests]))
 ```
 
 <span class="caption">Listing 13-7: Filtering, sorting, and mapping a list of class values</span>
@@ -611,6 +624,12 @@ $ aura run slow.au
 `filter` and `map` are eager: each returns a new list right away and leaves
 the original in place. `filter` gives back copies of the elements it keeps, so
 the list `requests` is still whole for the `sorted` and `sum` that follow.
+
+The total is a comprehension rather than a `map`. Both build the same list,
+but `aura verify` reads a comprehension with one `for` element by element,
+so it can prove that adding up the three durations doesn't overflow. It
+doesn't follow the elements of a list built by `map` into `sum`, and would
+report the addition as a check it can't model.
 
 ## Function values and proofs
 
@@ -634,7 +653,7 @@ type Scale = def(ms: int64) -> int64:
 
 def to_seconds(ms: int64) -> int64:
     requires ms >= 0
-    ensures result == ms // 1000
+    ensures 0 <= result and result == ms // 1000
     return ms // 1000
 
 def doubled(ms: int64) -> int64:
@@ -691,51 +710,65 @@ verified scale.au: 22 of 23 checks proved in 4 functions (/usr/bin/z3 (Z3 versio
 ```
 
 A callable contract exists for the verifier. The running program doesn't
-check it, so `aura run` accepts `doubled` and prints a total; each function
-still checks its own `requires` and `ensures` when it's called. The alias
+check it: with `--no-verify`, `aura run` accepts `doubled` and prints a
+total, and each function still checks its own `requires` and `ensures` when
+it's called. Without the flag, `aura run` stops before running anything, for
+the same reason `aura verify` gave, because the unproved clause is one we
+wrote. The alias
 names every parameter and takes none as `mut`. The
 [Manual](/manual/contracts#callable-contracts) shows the same contract on a
 class field and on a function's result.
 
-Only named functions can be proved to fit. Lambdas and local `def`
-functions are where the verifier's knowledge runs out today, and the reason
-is the capture. Take a lambda that divides by a captured unit:
+Closures that leave the function that made them are where the verifier's
+knowledge runs out today, and the reason is the capture. Take a function
+that builds a converter for a unit:
 
-```aura
+```aura verify-fail:AU5101
+def per_unit(unit: int64) -> def(int64) -> int64:
+    return lambda ms: ms // unit
+
 def main():
     durations = [12_000, 1_840_000, 35_000]
-    unit = 1000
-    print(durations.map(lambda ms: ms // unit))
+    to_seconds = per_unit(1000)
+    print(durations.map(to_seconds))
 ```
 
 ```console
 $ aura verify unit.au
 error[AU5101]: cannot prove integer result in range
- --> unit.au:4:36
+ --> unit.au:2:23
   |
-4 |     print(durations.map(lambda ms: ms // unit))
-  |                                    ^
-  = note: in `main::__lambda_4_25` (overflow check)
+2 |     return lambda ms: ms // unit
+  |                       ^
+  = note: in `per_unit::__lambda_2_12` (overflow check)
   = note: counterexample: unit = -1, ms = -9223372036854775808
 error[AU5101]: cannot prove divisor is not zero
- --> unit.au:4:36
+ --> unit.au:2:23
   |
-4 |     print(durations.map(lambda ms: ms // unit))
-  |                                    ^
-  = note: in `main::__lambda_4_25` (division by zero check)
+2 |     return lambda ms: ms // unit
+  |                       ^
+  = note: in `per_unit::__lambda_2_12` (division by zero check)
   = note: counterexample: unit = 0, ms = 0
-verified unit.au: 1 of 3 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified unit.au: 1 of 3 checks proved in 3 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-We can see that `unit` is 1000 on the line above. The verifier checks a
-closure's body as a function of its own, and in that function a captured
-value is a parameter it knows nothing about, so it reports that `unit` could
-be 0. The same holds for a local `def`, which also can't state a `requires`,
-and a caller learns nothing about what either one returns. A lambda passed
-where a `Scale` is expected is reported as `AU5104`. None of this changes
-how the program runs: the division is still checked at run time. When a
-callback's arithmetic matters enough to prove, make it a named function
-with a contract, as `to_seconds` is.
+We can see that `per_unit` is called with 1000. But the lambda outlives the
+call that made it, so the verifier checks its body as a function of its own,
+and in that function a captured value is a parameter it knows nothing about.
+It reports that `unit` could be 0, and a caller learns nothing about what the
+closure returns. A lambda passed where a `Scale` is expected is checked
+against `Scale` the same way, without knowing its captures. A lambda that
+is called where it's made fares better: the verifier follows it into its
+body with the values it captured, which is why the `filter` and `map`
+lambdas earlier in this section raised no complaints. A local `def` can
+also state its own `requires` and `ensures`, and is then called through
+them; the [Manual](/manual/contracts#local-functions) shows how.
+
+None of this changes how the program runs: the division is still checked
+at run time, and since the unproved checks are implicit ones, `aura run`
+runs the program at the default `contracts` level. When a callback's
+arithmetic matters enough to prove and the callback travels, make it a
+named function with a contract, as `to_seconds` is.
 
 ## Choosing between a lambda and a named function
 

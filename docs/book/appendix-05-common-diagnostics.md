@@ -528,7 +528,7 @@ printed before the trap is kept.
 
 ### `AU4003`: index out of bounds
 
-```aura
+```aura verify-fail:AU5101
 def main():
     names = ["ada", "grace"]
     view third = names[2]
@@ -552,7 +552,7 @@ passed to `split_once`.
 
 ### `AU4002`: integer overflow
 
-```aura
+```aura verify-fail:AU5101
 def main():
     mut small: int8 = 120
     small += 10
@@ -586,7 +586,7 @@ to zero.
 
 ### `AU4009`: a contract that did not hold
 
-```aura
+```aura verify-fail:AU5101
 def share(part: int64, whole: int64) -> int64:
     requires whole > 0
     return part * 100 // whole
@@ -598,7 +598,8 @@ def main():
 ```
 
 ```console
-$ aura run share.au
+$ aura run --no-verify share.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 75
 error[AU4009]: `requires` clause failed: `whole > 0`
  --> share.au:2:14
@@ -619,23 +620,30 @@ function or the loop that states it. Without the contract, this program
 would have stopped one line later with `AU4004`, division by zero, which
 says what went wrong but not who was supposed to prevent it.
 
-You do not have to wait for a run to find these. `aura verify share.au`
-reports the second call in `main` as a `requires` it cannot prove, which
-brings us to the last group.
+You rarely have to wait for a run to find these. A plain `aura run share.au`
+proves the written contracts before it starts, reports the second call in
+`main` as a `requires` it cannot prove, and stops with `AU5151` without
+running anything. That is why the run above passes `--no-verify`: it skips
+the proof to show the trap itself. The proof step brings us to the last
+group.
 
 ## Proofs
 
 `aura verify` proves that the checks behind the `AU40xx` traps cannot fail,
-and reports each one it cannot prove with an `AU51xx` code. These are not
-compile errors: `aura check`, `aura run`, and `aura build` do not report
-them, and the program still runs with every check in place.
+and reports each one it cannot prove with an `AU51xx` code. `aura check`
+does not report them. `aura run`, `aura build`, and `aura test` verify first
+at the `contracts` level: a written `requires`, `ensures`, `invariant`, or
+`assert` that is not proved stops the command with `AU5151`, while an
+implicit check that is not proved, such as an overflow or an index, stays
+in the program as a run-time check. A package can ask for every check to
+be proved with `level = "strict"` under `[verify]` in `Aura.toml`.
 [Section 11.4](/book/ch11-04-contracts-and-proofs) introduces the verifier
 and [Appendix D](/book/appendix-04-tools#proving-with-aura-verify) describes
 the command.
 
 ### `AU5101`: a check that can fail
 
-```aura
+```aura verify-fail:AU5101
 def midpoint(low: int64, high: int64) -> int64:
     return (low + high) // 2
 
@@ -702,7 +710,7 @@ solver too.
 
 ### `AU5104`: outside what the verifier models
 
-```aura
+```aura verify-fail:AU5104
 def total(xs: list[int64]) -> int64:
     requires all([x >= 0 for x in xs])
     ensures result >= 0

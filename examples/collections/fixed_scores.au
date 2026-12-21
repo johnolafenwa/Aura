@@ -1,4 +1,5 @@
 def adjust(scores: mut fixed[uint8, 3], index: int64, score: uint8):
+    requires 0 <= index and index < 3
     scores[index] = score
 
 def main():

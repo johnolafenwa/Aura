@@ -31,58 +31,64 @@ index. A call the solver shows breaks it, such as `random.secure_int(5, 5)`,
 is reported with a counterexample like any other check. The bounds and
 shape checks of `Array` and `tensor` members count the same way.
 
+## The Library Gate
+
+Every function of a library module with Aura source is proved or
+`@trusted("reason")`. `aura verify --std all --strict` checks this, and CI
+runs it on every change:
+
+```bash
+aura verify --std all --strict
+```
+
+It fails with `AU5240` when a library function is runtime-checked, and on
+any [spec lint](/manual/verification#spec-lints). A public function with no
+contract carries `@allow("missing-contract")` under a comment that says
+why:
+
+```aura fragment
+    # no-contract: the gradient lives in host memory beside the held tensor, whose shape no clause can name
+    @property
+    @allow("missing-contract")
+    public def grad(self) -> Tensor[T]:
+```
+
+Because the gate proves them, a program does not check the `ensures` of a
+library function that is not trusted. A library `requires` stays checked
+on every call. A trusted library function and a host contract keep every
+clause as a run-time check.
+
 ## The Contracts Today
 
-| Module | Function | Contract |
-| --- | --- | --- |
-| `random` | `secure_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
-| `random` | `secure_bytes(n)` | `requires n >= 0`; `ensures result.len() == n` |
-| `zstd` | `compress`, `create` | `requires 1 <= level and level <= 19`. For `compress`, `ensures result.len() > 0` |
-| `zstd` | `decompress` | `requires 0 <= max_bytes and max_bytes <= 2147483647` |
-| `zstd` | `Reader.read_chunk` | `requires 1 <= max_bytes and max_bytes <= 67108864` |
-| `zstd`, `tar` | `zstd.open`, `tar.open_zst`, `tar.open_zst_bytes` | `requires max_bytes >= 0` |
-| `tar` | `create_zst` | `requires 1 <= level and level <= 19` |
-| `crypto` | SHA-2, SHA-3 and their HMACs | `result.len()` is the digest size in bytes, 28, 32, 48 or 64 |
-| `crypto` | `blake3`, `ed25519_generate` | `ensures result.len() == 32` |
-| `crypto` | `secure_bytes(n)` | `requires 0 <= n and n <= 2147483647`, `ensures result.len() == n` |
-| `crypto` | `hkdf_sha256` | `requires 1 <= length and length <= 8160`, `ensures result.len() == length` |
-| `crypto` | `argon2id`, `pbkdf2_sha256` | `requires salt.len() >= 16`, `ensures result.len() == 32`. PBKDF2 also requires 1 through 10000000 iterations. |
-| `crypto` | Internal cipher and signature calls | 32-byte keys, 12-byte cipher nonces, 16-byte tags and 64-byte Ed25519 signatures. Public wrappers return [typed size errors](/manual/crypto#errors). |
-| `numbers` | `BigInt.sign`, `Decimal.sign` | `ensures -1 <= result and result <= 1` |
-| `numbers` | `BigInt.compare`, `Decimal.compare` | `ensures -1 <= result and result <= 1` |
-| `numbers` | `BigInt.bit_length` | `ensures result >= 0` |
-| `numbers` | `BigInt.pow`, `Decimal.pow` | `requires exponent >= 0` |
-| `numbers` | `factorial(value)` | `requires value >= 0` |
-| `collections` | `len` of `Deque`, `Heap`, `SortedMap`, `SortedSet` | `ensures result >= 0` |
-| `simd` | `min` and `max` of `I64x2`, `I64x4` | each lane is at most, or at least, both inputs' lanes |
-| `simd` | `abs` of `I64x2`, `I64x4` | every lane is at least 0 |
-| `simd` | `to_list` of every lane type | `len(result)` is the lane count |
-| `fs` | `Permissions.from_readonly`, `Permissions.from_mode` | The first preserves the flag and sets no mode. The second sets a mode. |
-| `sqlite` | `Row.len`, `Row.column_index` | The length is nonnegative. A present index is in bounds for the column names. |
-| `zip` | `EntryReader.read_all`, `Reader.read_entry`, `Reader.read_entry_string` | An open reader requires `max_bytes >= 0`. |
-| `tar` | `Entry.read_all`, `Entry.read_string` | An open entry requires `max_bytes >= 0`. |
-| `image` | `Image.new`, `Image.filled` | The result has the requested dimensions of at least 1, 1 to 4 channels and `width * height * channels` samples. |
-| `tz` | `TimeZone.offset_seconds`, `TimeZone.offset_minutes` | Seconds from -93599 to 93599, whole minutes from -1560 to 1559, inclusive. |
-| prelude | `Ord` methods of the numbers and `str` | `ensures result == (self < rhs)`, and the same for `<=`, `>`, `>=` |
-| prelude | `From` between integer types | `ensures result == value as T` |
-| `random` | `Rng.next_int(lo, hi)` | `requires lo < hi`; `ensures lo <= result and result < hi` |
-| `random` | `Rng.next_float()` | `ensures 0.0 <= result and result < 1.0` |
-| `random` | `Rng.shuffle(values)` | keeps `len(values)`; the new order is not modeled |
-| `time` | `DateTime` | invariants: Unix seconds of the years 1 to 9999, `nanosecond()` from 0 to 999,999,999, `offset_minutes()` from -1439 to 1439 |
-| `time` | `DateTime.month`, `day`, `hour`, `minute`, `second` | `1..12`, `1..31`, `0..23`, `0..59`, `0..59`, each bound included |
-| `time` | `DateTime.weekday`, `day_of_year` | `1..7`, `1..366` |
-| `time` | `DateTime.year` | `0..10000`: the date at an offset can fall one day outside the years 1 to 9999 |
-| `time` | `DateTime.unix`, `unix_ms` | inside the years 1 to 9999 |
-| `sync` | `Map.len` | `ensures result >= 0` |
-| `csv` | `max_record_bytes()` | `ensures result == 67108864` |
-| `http` | `idle_connections()` | `ensures 0 <= result and result <= 64` |
-| `http` | `Response.ok()` | `ensures result == (self.status >= 200 and self.status < 300)` |
-| `regex` | Host searches behind `count`, `split` and `matches` | A nonnegative count, at least one split piece and an even number of packed offsets. The public methods have no clauses. |
-| `toml` | `is_valid(text)` | `ensures text != "" or result` |
+Run `aura verify --std <module> --report` to list each function of a module
+and its status. The source under `crates/aura-compiler/std/` holds the exact
+clauses. What callers learn, by module:
 
-`io` has no contract: its functions return a `Result` with no number the
-verifier could bound. `json`, `yaml`, `xml` and the file modules
-have no contract yet, so the verifier knows nothing about their results.
+| Module | Contracts |
+| --- | --- |
+| prelude | `Ord` methods of the numbers and `str` give `result == (self < rhs)`, and the same for `<=`, `>`, `>=`. `From` between integer types gives `result == value as T`. |
+| `random` | `secure_int(lo, hi)` and `Rng.next_int(lo, hi)` require `lo < hi` and give `lo <= result < hi`. `secure_bytes(n)` gives `n` bytes. `Rng.next_float()` is in `[0, 1)`. `Rng.shuffle` keeps the length. |
+| `collections` | A push, `set` or `add` leaves the collection non-empty and `clear` empties it. A found lookup or a true `contains` means the collection is not empty. `len` is at least 0. |
+| `numbers` | `sign` and `compare` are -1, 0 or 1. `BigInt.from_int`, `copy`, `abs` and `to_int` relate to the integer they hold. `parse` of empty text and `from_float` of a value that is not finite give `None`. `to_float` is never NaN. Radix, shift, digit and exponent arguments carry the `requires` the runtime enforces. |
+| `simd` | `splat` sets every lane. `load` and `store` require the lanes to fit the list and, for integer lanes, give each lane's value. Integer `abs` requires no lane at the least `int64`. Float `min`, `max`, `abs` and `sqrt` state their lanes, NaN included. `to_list` has one element per lane. |
+| `tensor` | Shape facts for layers and functions: `linear` keeps the rank and gives `weight`'s columns as the last axis, `conv2d` and the pools give 4 axes with the batch first, `cross_entropy` gives `[1]`, `dropout` keeps the shape. `cat` requires at least one tensor, and `rand`, `randn`, `arange` and `one_hot` require sizes of at least 0. |
+| `time` | `DateTime` invariants keep Unix seconds inside the years 1 to 9999, `nanosecond()` from 0 to 999,999,999 and `offset_minutes()` from -1439 to 1439. The calendar fields have their ranges. `add` and `sub` keep the offset. |
+| `tz` | Offsets are from -93599 to 93599 seconds. `available()` is sorted with no duplicates. `lookup` of `UTC` gives offset 0. |
+| `fs` | `Mmap.get` requires a non-negative index. `walk` gives lists of equal length. Permissions keep the flag or mode they were made with. |
+| `http` | `Response.ok()` is `200 <= status < 300`. A response's header fields come in pairs. `idle_connections()` is from 0 to 64. |
+| `image` | `Image.new` and `Image.filled` give the requested size. `get` and `set` require coordinates and a channel inside the image, and `set` stores the value. Encoders require a PNG level from 0 to 9 or a JPEG quality from 1 to 100. |
+| `sqlite` | Change counts are at least 0. `Row.get` succeeds exactly for an index inside the row, and `as_tupleN` exactly for a row of `N` cells. An open connection, statement or transaction has a live handle. |
+| `zip`, `tar`, `zstd` | A closed reader or writer has handle 0, and calls on it give `Err`. Chunk sizes, levels and byte limits carry the `requires` the runtime enforces. Entry lists have consistent lengths. |
+| `crypto` | Digests, keys, nonces, tags and signatures have their sizes. Sealing adds 16 bytes and opening removes them. `secure_bytes(n)` gives `n` bytes. Key derivation requires a 16-byte salt. |
+| `regex` | `count` is at least 0 and `split` gives at least one piece. A match lies inside the text. `Captures` hold two offsets per group. |
+| `json` | The helpers behind derived codecs are proved. `parse` and `dumps` have no contract. |
+| `csv` | Reading or writing with an invalid dialect gives `Err`. `max_record_bytes()` is 67,108,864. |
+| `toml` | `is_valid("")` is true. |
+| `bytes`, `gzip`, `path` | Hex and base64 encodings have their lengths, SHA-256 and HMAC give 32 bytes, gzip levels are 0 to 9, and `path.join` is at least as long as its last part. |
+| `control` | `Trap.describe` starts with the code and message. |
+
+`io`, `net` and `process` have no contract: their results are bytes, text
+and handles with no number the verifier could bound.
 
 ### Array and Tensor Members
 
@@ -100,8 +106,24 @@ caller runtime-checked.
 | Array `sum`, `min`, `max`, `mean` along an axis | the axis is inside the rank; it has an element, except for `sum` | the shape without that axis |
 
 `permute` and `expand` are followed when their list is a literal of at most
-eight values. The elements of these results, the tensor casts, `argmax`,
+eight values. The elements of these results and the shapes of `argmax`,
 `argmin`, `cat` and `where` are not modeled.
+
+### Tensor Dtype and Device
+
+The verifier reads the dtype from `Tensor[E]` and follows the device with
+the shape. Elementwise operations and `matmul` require both tensors to
+share a device. Comparisons produce `Tensor[bool]`. Casts keep shape and
+device and change the dtype. A transfer with `to(device)` changes only
+the device. A `float64` tensor requires a CPU or CUDA device.
+
+An integer tensor takes an integer scalar that fits its dtype. A mask
+does not accept a numeric scalar or a cast to a numeric dtype. Casts
+that depend on the individual elements, such as conversion from
+`float32` to `int32`, keep their runtime checks.
+
+See [Metadata Contracts](/manual/tensors#metadata-contracts) for a
+function that checks the inputs and gives callers the result's device.
 
 ## Two Kinds of Library Function
 
@@ -120,8 +142,9 @@ eight values. The elements of these results, the tensor casts, `argmax`,
 1. Write the `requires` and `ensures` lines at the top of the function, as
    [Contracts](/manual/contracts) describes.
 2. Rebuild the compiler: the library source is part of the binary.
-3. Run `aura verify --std <module> --report`. It exits 1 when a function of
-   the module is failed, and prints that function's open checks.
+3. Run `aura verify --std <module> --strict --report`. It exits 1 when a
+   function of the module is failed or runtime-checked, or a spec lint
+   fires, and prints the open checks.
 4. If the body cannot be proved, because it reads a counter the verifier
    cannot relate to the data, mark the function
    `@trusted("why the contract holds")`. Its clauses are then checked on
@@ -135,8 +158,13 @@ eight values. The elements of these results, the tensor casts, `argmax`,
         ensures result >= 0
         if self.store.len() > 0:
             return collections.__aura_len(self.store[0])
-        return self.left.len() + self.right.len()
+        return self.left.len().saturating_add(self.right.len())
 ```
+
+A function whose `ensures` the gate proves costs nothing at run time. A
+trusted one checks its clauses on every call, so keep the clauses of a hot
+trusted function cheap: integer comparisons, not a `forall` or a copy of a
+list in `old()`.
 
 ## Adding a Contract to a Host Function
 
@@ -180,11 +208,14 @@ clause in the contract file, as in
 
 ## Limits
 
-- A clause can call only a `spec def`. A contract cannot say
-  `index < self.len()` through an ordinary method, so the bounds of
+- A clause can call only a `spec def`. A collection whose length lives in
+  a host store cannot state `index < self.len()`, so the bounds of
   `Deque.at` and similar members stay run-time checks.
+- A host contract file cannot name a type of a module's Aura part, such as
+  `xml.Element`, or use `forall`. Such facts sit on a trusted Aura wrapper.
 - `aura verify --std` covers modules with an Aura part. A host-only module
   has no body to prove.
 
 Design record: [ADR-0238](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0238-library-contracts.md),
-[ADR-0239](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0239-library-requires-status.md).
+[ADR-0239](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0239-library-requires-status.md),
+[ADR-0291](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0291-standard-library-gate.md).

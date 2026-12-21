@@ -1,0 +1,5 @@
+from numbers import BigInt, Decimal
+
+def main():
+    d = Decimal.from_parts(BigInt.from_int(1), 4611686018427387904)
+    print(d * d)

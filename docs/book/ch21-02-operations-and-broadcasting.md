@@ -7,7 +7,12 @@ they can be compared, and turning each row into a guessed price. Every one
 of these comes back in the chapters that follow.
 
 Each listing in this section starts with the same function that builds the
-table, so that every listing is a whole program.
+table, so that every listing is a whole program. Its return type,
+`Tensor[float32, (6, 3)]`, carries the table's shape as well as its dtype:
+six rows and three columns. A shape in a type is a contract, like the
+`ensures` lines of [Chapter 11](/book/ch11-04-contracts-and-proofs). The
+verifier proves that `houses` returns a tensor of that shape, and in `main`
+it uses the shape to prove that each operation's shapes fit together.
 
 ## Arithmetic on every element
 
@@ -19,7 +24,8 @@ one pair of elements at a time, and on a tensor and a plain number:
 ```aura
 from tensor import Device, Tensor
 
-def houses(device: Device) -> Tensor[float32]:
+def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -93,7 +99,8 @@ axis, they reduce along it:
 ```aura
 from tensor import Device, Tensor
 
-def houses(device: Device) -> Tensor[float32]:
+def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -106,6 +113,7 @@ def houses(device: Device) -> Tensor[float32]:
     )
     return Tensor[float32].from_array(table, device)
 
+@trusted("the shape checks of argmax are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x = houses(device)
@@ -144,6 +152,8 @@ largest element is, but where. Along axis 0 it says the largest size and the
 most bedrooms are in row 4, and the greatest age is in row 3. The result is a
 `Tensor[int64]`, because positions are whole numbers. This is how a model
 that scores several possible answers tells us which one it picked.
+The verifier does not model the shape rules of `argmax` yet, which is why
+`main` in this listing is marked `@trusted` with that reason.
 
 ## Broadcasting
 
@@ -161,7 +171,8 @@ the three averages as a tensor of shape `[3]`, and the table has shape
 ```aura
 from tensor import Device, Tensor
 
-def houses(device: Device) -> Tensor[float32]:
+def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -228,7 +239,7 @@ we wanted each house's numbers divided by that house's own total, and wrote
 `x / x.sum(1)`. The sum along axis 1 has shape `[6]`, and `[6, 3]` against
 `[6]` lines up 3 against 6:
 
-```aura
+```aura verify-fail:AU5101
 from tensor import Device, Tensor
 
 def main():
@@ -244,7 +255,9 @@ error[AU4007]: array operands require the same dtype and shapes that broadcast, 
   = note: Aura call chain (innermost first): Div for tensor.Tensor.div at 1342:5 -> main at 3:1
 ```
 
-That mistake was caught, because 3 and 6 don't match. Had the table been six
+That mistake was caught, because 3 and 6 don't match, and both shapes are
+written in the program, so `aura verify --strict` reports it too ("cannot
+prove the shapes of `div` broadcast") without running anything. Had the table been six
 by six, the same line would have run and divided each column by a row's
 total. This is what `keepdim` is for. `x.sum(1, true)` has shape `[6, 1]`,
 which lines up against `[6, 3]` the way we meant. When you reduce a tensor in
@@ -261,7 +274,8 @@ the center of every model in this book:
 ```aura
 from tensor import Device, Tensor
 
-def houses(device: Device) -> Tensor[float32]:
+def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -329,7 +343,8 @@ the comparison holds. Masks answer questions about the data, and with
 import tensor
 from tensor import Device, Tensor
 
-def houses(device: Device) -> Tensor[float32]:
+def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -393,7 +408,8 @@ fetched:
 ```aura
 from tensor import Device, Tensor
 
-def houses(device: Device) -> Tensor[float32]:
+def houses(device: Device) -> Tensor[float32, (6, 3)]:
+    ensures result.device().name() == device.name()
     # One row per house: size in square meters, bedrooms, age in years.
     table = Array[float32].from_list(
         [50.0, 1.0, 30.0,
@@ -406,6 +422,7 @@ def houses(device: Device) -> Tensor[float32]:
     )
     return Tensor[float32].from_array(table, device)
 
+@trusted("the shape checks of index_select are not modeled yet; they are checked when the program runs")
 def main():
     device = Device.cpu()
     x = houses(device)
@@ -428,7 +445,8 @@ tensor names. The positions can come in any order and can repeat. Notice
 what this does to the type: a `Tensor[int64]` of row numbers went in, and a
 `Tensor[float32]` of rows came out. In Chapter 24 the row numbers will be
 words, the table will hold a row of learned numbers for each word, and this
-one operation will be how text gets into a model.
+one operation will be how text gets into a model. Like `argmax`, it is
+not in the verifier's model of shapes yet, so this `main` is `@trusted` too.
 
 That is the working set: arithmetic with broadcasting, reductions along an
 axis, the matrix product, masks, and reshaping, slicing, and picking. What

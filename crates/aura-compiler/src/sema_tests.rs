@@ -31356,6 +31356,7 @@ fn ffi_signature_validation_admits_function_typed_parameters_and_reserves_return
     let callback_type = || TypeRef::function(vec![type_ref("int32")], type_ref("int32"), span);
     let decl =
         |params: Vec<crate::ast::Param>, return_type: TypeRef| crate::ast::ExternFunctionDecl {
+            blocking: false,
             public: false,
             abi: "C".to_string(),
             name: "visit".to_string(),
@@ -32316,6 +32317,7 @@ fn lemmas_state_facts_with_pure_bodies_and_pure_arguments() {
         "        assert i < n, \"in range\"\n",
         "    mut j = 0\n",
         "    while j < 2:\n",
+        "        decreases 2 - j\n",
         "        j += 1\n",
         "        if j == 2:\n",
         "            break\n",
@@ -32350,6 +32352,28 @@ fn lemmas_state_facts_with_pure_bodies_and_pure_arguments() {
         (
             "class C:\n    n: int64\n\n    lemma def f(self):\n        pass\n",
             "a `lemma def` is a module-level function",
+        ),
+        // Nothing runs an erased proof, so it must end: a loop in it needs
+        // a measure, and so does a lemma that calls itself.
+        (
+            "lemma def f(n: int64):\n    ensures n < 3\n    while true:\n        pass\n",
+            "a `while` loop in a `lemma def` body needs a `decreases` measure",
+        ),
+        (
+            "def g(n: int64):\n    assert n < 3 by:\n        while true:\n            pass\n",
+            "a `while` loop in a `by` block needs a `decreases` measure",
+        ),
+        (
+            "lemma def f(n: int64):\n    ensures n < 3\n    f(n)\n",
+            "`lemma def f` calls itself, so it needs a `decreases` measure",
+        ),
+        (
+            "lemma def f(n: int64):\n    ensures n < 3\n    g(n)\n\nlemma def g(n: int64):\n    requires n >= 0\n    decreases n\n    ensures n < 3\n    f(n)\n",
+            "`lemma def f` calls itself, so it needs a `decreases` measure",
+        ),
+        (
+            "lemma def f(n: int64):\n    ensures n < 3\n    assert n < 3 by f(n)\n",
+            "`lemma def f` calls itself, so it needs a `decreases` measure",
         ),
     ] {
         let error = crate::check_source(source).expect_err(source);
@@ -35070,5 +35094,17 @@ fn local_functions_and_match_expressions_in_contracts_check() {
     ] {
         let diagnostic = crate::check_source(source).expect_err("the local contract is rejected");
         assert!(diagnostic.message.contains(message), "{source}\n{diagnostic:?}");
+    }
+}
+
+#[test]
+fn blocking_ffi_rejects_callbacks_and_implicit_drop() {
+    for source in [
+        "extern \"C\" def visit(cb: def(x: int32) -> None) -> None blocking\n",
+        "extern \"C\" opaque class Handle drop close_h\nextern \"C\" def close_h(h: own Handle) -> None blocking\n",
+    ] {
+        let error = check_ffi_source_for_test(source).expect_err("requires the caller's thread");
+        assert_eq!(error.code, "AU4100");
+        assert!(error.message.contains("blocking"));
     }
 }

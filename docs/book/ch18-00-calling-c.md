@@ -844,11 +844,24 @@ result that is anything other than `0` or `1` traps with `AU4001`.
 
 Everything else is outside Aura's reach. A segmentation fault, an abort, an
 out-of-bounds write, or a C++ exception unwinding through the call is not
-turned into an Aura error; it may end the process on the spot. And every
-foreign call is synchronous: it runs on the current scheduler worker until it
-returns, without a scheduling point, so a C function that blocks for a second
-stalls every task on that worker for a second. Keep foreign calls short, or
-keep blocking work in a process you start with the `process` module.
+turned into an Aura error. It may end the process on the spot.
+
+## Waiting for C
+
+Suppose we call the C library's `getchar` to read a byte. It might take us
+a minute to type anything. By default C runs on our task's worker, so we'd
+keep other tasks on that worker waiting too. We can add `blocking` to our
+declaration to let those tasks run while we wait.
+
+```aura fragment
+extern "C" def getchar() -> int32 blocking
+```
+
+Aura sends the call to a thread in its blocking I/O pool. Our task still
+waits until C returns, even if we cancel it, because C may be using memory
+we lent it. Only mark a function this way if it can run on another thread
+and won't call back into Aura. See [Blocking Calls](/manual/ffi#blocking-calls)
+for the rules.
 
 ## Stating what a C function needs
 

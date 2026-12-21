@@ -44,7 +44,7 @@ loader has done that, a `Settings` value with zero workers can only exist if
 some code built one without going through the loader. That's a bug, and a bug
 is exactly what a trap is for:
 
-```aura
+```aura verify-fail:AU5101
 enum ConfigError:
     OutOfRange(str, int64)
 
@@ -74,10 +74,16 @@ def main():
 <span class="caption">Listing 9-7: Validate at the edge with `Result`, then state the invariant with `assert`</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 Result.Err(ConfigError.OutOfRange(workers, 0))
 250
 ```
+
+We ran it with `--no-verify` because a plain `aura run` refuses this
+program. It proves every `assert` before it starts, and it can't prove this
+one: nothing in the code tells the verifier that every `Settings` went
+through `checked_workers`. That gap is real, and we'll close it in a moment.
 
 `checked_workers` is the edge, so it returns a `Result`. `share` sits inside
 the program, where the check has already happened, so it asserts. Giving
@@ -210,17 +216,29 @@ The checker treats `assert` as a statement that can fall through, even when its
 condition is the literal `false`, so it sees a path through the `Err` branch
 that never returns an `int64`. Adding `return 0` after the assertion satisfies
 it. That line never runs, but writing it keeps the rule simple: only `return`
-ends a function. With the return in place, changing the constant to `"9OOO"`
-shows what the trap looks like:
+ends a function.
+
+That gets past `aura check`, but `aura run` proves every `assert` before it
+starts, and `assert false` can only be proved if the verifier can show the
+`Err` arm never runs. It doesn't know what `parse_int64` makes of a string,
+so it can't. We are the ones who know the text is a constant we wrote, and
+that is exactly what `@trusted` is for. Add a line above the function:
+
+```aura fragment
+@trusted("the text is a constant written in this program")
+```
+
+Now `aura run` accepts the program, and the `assert` still runs every time.
+Changing the constant to `"9OOO"` shows what the trap looks like:
 
 ```console
 $ aura run src/main.au
 error[AU4001]: built-in constant `9OOO` is not a number: invalid digit found in string
- --> src/main.au:8:13
+ --> src/main.au:9:13
   |
-8 |             assert false, f"built-in constant `{text}` is not a number: {message}"
+9 |             assert false, f"built-in constant `{text}` is not a number: {message}"
   |             ^
-  = note: Aura call chain (innermost first): parse_constant at 3:1 -> main at 11:1
+  = note: Aura call chain (innermost first): parse_constant at 4:1 -> main at 12:1
 ```
 
 Use this sparingly, and only when the input really is under your control. If

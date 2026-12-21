@@ -531,6 +531,10 @@ struct Loop {
     /// below a bound the loop does not write, by counter: they never pass
     /// the larger of their entry value and the bound.
     bounds: BTreeMap<String, Operand>,
+    /// Counters that step by a constant above one in the same way, with
+    /// that step: each pass ends at most `step - 1` past the bound. They
+    /// stay out of `bounds`, whose facts count one step per pass.
+    stepped_bounds: BTreeMap<String, (Operand, i128)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -601,6 +605,9 @@ pub(super) struct Exec<'a> {
     pub(super) prove_sites: bool,
     /// The block and position of the instruction being executed.
     position: (usize, usize),
+    /// The blocks that evaluate the function's own `requires`, found on
+    /// first use. See [`Exec::evaluates_requires`].
+    requires_blocks: std::cell::OnceCell<BTreeSet<usize>>,
     /// Each float `/` and `sqrt` result, for the cheaper first query.
     pub(super) rounded: Vec<super::float::Rounded>,
     /// How many of `facts` hold on entry, before the body runs: the
@@ -740,6 +747,7 @@ impl<'a> Exec<'a> {
             defined: BTreeMap::new(),
             prove_sites: false,
             position: (0, 0),
+            requires_blocks: std::cell::OnceCell::new(),
             proving: true,
             spec_module: function.module_name.clone(),
             library_call: false,
@@ -1098,8 +1106,55 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// Whether `block` evaluates the function's own `requires`: a block
+    /// from which the failure of one is reachable. The walk assumes the
+    /// `requires` on entry, since each verified call proves it, but a call
+    /// the verifier did not check, such as from a trusted function, relies
+    /// on the run-time check. So a check made while evaluating a `requires`
+    /// keeps its place in a build: proved only by assuming the clause it
+    /// helps evaluate, it could otherwise let a wrapped value pass.
+    fn evaluates_requires(&self, block: usize) -> bool {
+        self.requires_blocks
+            .get_or_init(|| {
+                let blocks = &self.function.blocks;
+                let mut preds = vec![Vec::new(); blocks.len()];
+                for (index, block) in blocks.iter().enumerate() {
+                    for label in terminator_targets(&block.terminator) {
+                        if let Some(&target) = self.labels.get(label) {
+                            preds[target].push(index);
+                        }
+                    }
+                }
+                let mut region = BTreeSet::new();
+                let mut work: Vec<usize> = blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, block)| {
+                        matches!(
+                            block.terminator,
+                            Terminator::AssertFail {
+                                kind: AssertKind::Requires,
+                                ..
+                            }
+                        )
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                while let Some(block) = work.pop() {
+                    if region.insert(block) {
+                        work.extend(preds[block].iter().copied());
+                    }
+                }
+                region
+            })
+            .contains(&block)
+    }
+
     /// Copies the obligation just made as one for the build site `site`.
     pub(super) fn copy_as_site(&mut self, site: (usize, usize)) {
+        if self.evaluates_requires(site.0) {
+            return;
+        }
         if let Some(last) = self.obligations.last() {
             let mut copy = last.clone();
             copy.site = Some(site);
@@ -1370,7 +1425,10 @@ impl<'a> Exec<'a> {
                             (field, value)
                         })
                         .collect();
-                    let record = Val::Record(name.clone(), fields);
+                    let mut record = Val::Record(name.clone(), fields);
+                    if name == "tensor.Tensor" {
+                        super::tensor::attach(&mut record, ty, self.fresh_device(hint));
+                    }
                     self.assume_library_invariants(&record);
                     return record;
                 }
@@ -1647,6 +1705,12 @@ impl<'a> Exec<'a> {
 
     pub(super) fn havoc_root(&mut self, state: &mut State, root: &str) {
         let value = self.fresh_local(root);
+        // A view reads through its loan, so forgetting a view forgets
+        // what it borrows: a fresh `env` entry would never be read.
+        if state.loans.contains_key(root) {
+            self.write_place(state, root, value);
+            return;
+        }
         state.env.insert(root.to_string(), value);
     }
 
@@ -2151,6 +2215,7 @@ impl<'a> Exec<'a> {
                         writes: BTreeSet::new(),
                         counters: BTreeMap::new(),
                         bounds: BTreeMap::new(),
+                        stepped_bounds: BTreeMap::new(),
                     })
                     .body;
                 let mut work = vec![node];
@@ -2271,7 +2336,9 @@ impl<'a> Exec<'a> {
                 other.extend(writes);
             }
             lp.counters.retain(|name, _| !other.contains(name));
-            lp.bounds = self.counter_bounds(lp, &preds);
+            let (bounds, stepped_bounds) = self.counter_bounds(lp, &preds);
+            lp.bounds = bounds;
+            lp.stepped_bounds = stepped_bounds;
         }
         Ok(Cfg { rpo, loops })
     }
@@ -2279,9 +2346,14 @@ impl<'a> Exec<'a> {
     /// The loop's counters `c` whose only write is `c = c + 1` in a block
     /// entered only when a test `c < bound` holds, with `bound` a constant or
     /// a local the loop does not write: the shape of a counted `range` loop.
-    fn counter_bounds(&self, lp: &Loop, preds: &[Vec<usize>]) -> BTreeMap<String, Operand> {
+    fn counter_bounds(
+        &self,
+        lp: &Loop,
+        preds: &[Vec<usize>],
+    ) -> (BTreeMap<String, Operand>, BTreeMap<String, (Operand, i128)>) {
         let blocks = &self.function.blocks;
         let mut bounds = BTreeMap::new();
+        let mut stepped_bounds = BTreeMap::new();
         for &block in &lp.body {
             let Terminator::Branch {
                 condition: Operand::Place(test),
@@ -2324,23 +2396,33 @@ impl<'a> Exec<'a> {
                     _ => None,
                 })
                 .collect();
-            let unit_step = matches!(
-                writes.as_slice(),
+            // The step of a counter whose only write adds a positive
+            // literal to it: a stepped `range` adds its step.
+            let step_size = match writes.as_slice() {
                 [Rvalue::Binary {
                     op: BinaryOp::Add,
                     left: Operand::Place(left),
-                    right: Operand::Int(1),
+                    right: Operand::Int(size),
                     ..
-                }] if left == counter
-            );
+                }] if left == counter && (1..=i64::MAX as u128).contains(size) => {
+                    Some(*size as i128)
+                }
+                _ => None,
+            };
             let in_step = blocks[step].instructions.iter().any(|instruction| {
                 matches!(instruction, Instruction::Assign { target, .. } if target == counter)
             });
-            if unit_step && in_step {
-                bounds.insert(counter.clone(), bound.clone());
+            match step_size {
+                Some(1) if in_step => {
+                    bounds.insert(counter.clone(), bound.clone());
+                }
+                Some(size) if in_step => {
+                    stepped_bounds.insert(counter.clone(), (bound.clone(), size));
+                }
+                _ => {}
             }
         }
-        bounds
+        (bounds, stepped_bounds)
     }
 
     /// Executes the blocks of `region` reachable from `entry`, in reverse
@@ -2447,6 +2529,24 @@ impl<'a> Exec<'a> {
                 self.assume(&havoc.pc.clone(), fact);
             }
         }
+        // A counter that steps by `k` after a test that it is below its
+        // bound ends each pass at most `k - 1` past the bound.
+        for (root, (bound, size)) in &lp.stepped_bounds {
+            let bound = match self.operand(&mut havoc, bound, None) {
+                Val::Int(term, _) => term,
+                _ => continue,
+            };
+            if let (Some(Val::Int(before, _)), Some(Val::Int(after, _))) =
+                (state.env.get(root), havoc.env.get(root))
+            {
+                let fact = format!(
+                    "(or (= {after} {before}) (<= {after} (+ {bound} {})))",
+                    size - 1
+                );
+                self.assume(&havoc.pc.clone(), fact);
+            }
+        }
+        self.owned_loop_facts(cfg, lp, &state, &mut havoc);
         self.loop_facts(
             (&lp.body, lp.header),
             &lp.bounds,
@@ -2493,6 +2593,109 @@ impl<'a> Exec<'a> {
             self.loop_checks(cfg, lp, back);
         }
         exits
+    }
+
+    /// What an owned `for x in own xs:` loop over a list keeps: the header
+    /// takes the last element of a private list, the only write of that
+    /// list in the loop, and runs the body only when it finds one. Each
+    /// pass so makes the list one shorter, so it is never longer than on
+    /// entry, and a counter whose only write is one `c = c + 1` outside
+    /// any nested loop has grown by at most what the list lost.
+    fn owned_loop_facts(&mut self, cfg: &Cfg, lp: &Loop, entry: &State, havoc: &mut State) {
+        let blocks = &self.function.blocks;
+        let header = &blocks[lp.header];
+        let Terminator::Match {
+            scrutinee: Operand::Place(scrutinee),
+            ..
+        } = &header.terminator
+        else {
+            return;
+        };
+        let Some(Instruction::Assign {
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Runtime {
+                            op: RuntimeOp::List(ListOp::TakeIndexOption),
+                            receiver_place: Some(receiver),
+                            ..
+                        },
+                    ..
+                },
+            ..
+        }) = header.instructions.iter().rev().find(
+            |instruction| matches!(instruction, Instruction::Assign { target, .. } if target == scrutinee),
+        )
+        else {
+            return;
+        };
+        if !receiver.starts_with('%') || receiver.contains('.') {
+            return;
+        }
+        // The take is the list's only write in the loop.
+        let loan_roots = loan_roots(blocks);
+        let takes = lp
+            .body
+            .iter()
+            .flat_map(|&block| &blocks[block].instructions)
+            .filter(|instruction| {
+                let mut written = BTreeSet::new();
+                collect_instruction_writes(instruction, &loan_roots, true, &mut written);
+                written.contains(receiver)
+            })
+            .count();
+        if takes != 1 || loan_roots.values().any(|roots| roots.contains(receiver)) {
+            return;
+        }
+        let (Some(Val::List { len: before, .. }), Some(Val::List { len: now, .. })) =
+            (entry.env.get(receiver), havoc.env.get(receiver))
+        else {
+            return;
+        };
+        let (before, now) = (before.clone(), now.clone());
+        let pc = havoc.pc.clone();
+        self.assume(&pc, format!("(<= {now} {before})"));
+        let inner: Vec<&Loop> = cfg
+            .loops
+            .values()
+            .filter(|other| other.header != lp.header && lp.body.contains(&other.header))
+            .collect();
+        for (counter, step) in &lp.counters {
+            if *step != Step::Up {
+                continue;
+            }
+            let writes: Vec<(usize, usize)> = lp
+                .body
+                .iter()
+                .flat_map(|&block| {
+                    blocks[block]
+                        .instructions
+                        .iter()
+                        .enumerate()
+                        .map(move |(pos, instruction)| (block, pos, instruction))
+                })
+                .filter_map(|(block, pos, instruction)| match instruction {
+                    Instruction::Assign { target, .. } if target == counter => Some((block, pos)),
+                    _ => None,
+                })
+                .collect();
+            let [(block, pos)] = writes.as_slice() else {
+                continue;
+            };
+            let unit = adds_one(&blocks[*block].instructions[..=*pos], counter);
+            if !unit || *block == lp.header || inner.iter().any(|other| other.body.contains(block))
+            {
+                continue;
+            }
+            if let (Some(Val::Int(start, _)), Some(Val::Int(current, _))) =
+                (entry.env.get(counter), havoc.env.get(counter))
+            {
+                self.assume(
+                    &pc,
+                    format!("(<= (- {current} {start}) (- {before} {now}))"),
+                );
+            }
+        }
     }
 
     /// Whether a block outside the loop `lp` reads the local `root`: what
@@ -3399,6 +3602,12 @@ impl<'a> Exec<'a> {
                         },
                     ),
                     Some(Loan::Inside(place)) => self.havoc_inside(state, &place),
+                    // A write to a field of a lock view names the projected
+                    // place. Update the guarded value, so its release check
+                    // sees the write instead of the value first acquired.
+                    None if state.loans.contains_key(root_of(loan)) => {
+                        self.write_place(state, loan, value)
+                    }
                     None => self.havoc_root(state, root_of(loan)),
                 }
             }
@@ -3776,7 +3985,7 @@ impl<'a> Exec<'a> {
     /// position may skip its bounds check: the index is in range and not
     /// negative, since an unchecked access does not count from the end.
     fn oblige_site(&mut self, state: &State, span: Span, len: &str, index: &str) {
-        if !self.prove_sites {
+        if !self.prove_sites || self.evaluates_requires(self.position.0) {
             return;
         }
         self.obligations.push(Obligation {
@@ -4664,7 +4873,7 @@ impl<'a> Exec<'a> {
         self.oblige_range_at(&pc, span, term, ty);
     }
 
-    fn oblige_range_at(&mut self, pc: &str, span: Span, term: &str, ty: IntTy) {
+    pub(super) fn oblige_range_at(&mut self, pc: &str, span: Span, term: &str, ty: IntTy) {
         self.oblige(
             ObligationKind::Overflow,
             span,
@@ -5504,10 +5713,13 @@ impl<'a> Exec<'a> {
                     }
                     ListOp::IndexOption | ListOp::TakeIndexOption => {
                         // `Found(element)` when the index is in range,
-                        // else `Missing`; no index counts from the end.
+                        // else `Missing`. A negative index counts from the
+                        // end, as at run time: an owned `for` loop reverses
+                        // the list and takes index -1 each step.
                         let Val::Int(index, _) = arg(self, state, 0, Some(IntTy::INT64)) else {
                             return None;
                         };
+                        let index = self.normalize_index(&len, &index);
                         let list = Val::List {
                             len: len.clone(),
                             data,
@@ -5521,7 +5733,21 @@ impl<'a> Exec<'a> {
                         );
                         if list_op == ListOp::TakeIndexOption {
                             if let Some(place) = receiver_place {
-                                self.havoc_place(state, place);
+                                // A take that finds the element removes it:
+                                // the list is one shorter, and what the
+                                // other positions hold is not modeled.
+                                let after = match self.fresh_local(place) {
+                                    Val::List { data, elem, .. } => {
+                                        let len = self.define(
+                                            "Int",
+                                            "len",
+                                            format!("(ite (= {tag} 0) (- {len} 1) {len})"),
+                                        );
+                                        Val::List { len, data, elem }
+                                    }
+                                    other => other,
+                                };
+                                self.write_place(state, place, after);
                             }
                         }
                         Some(Val::Enum(
@@ -6731,6 +6957,22 @@ impl<'a> Exec<'a> {
                         }
                         None
                     }
+                    (
+                        FunctionOp::Min | FunctionOp::Max,
+                        [Val::Float(a, aty), Val::Float(b, bty)],
+                    ) => {
+                        let ty = if *aty == FloatTy::F32 || *bty == FloatTy::F32 {
+                            FloatTy::F32
+                        } else {
+                            FloatTy::F64
+                        };
+                        let term = super::float::extremum(
+                            function == FunctionOp::Min,
+                            &ty.convert(a, *aty),
+                            &ty.convert(b, *bty),
+                        );
+                        Some(Val::Float(self.define(ty.sort(), "minmax", term), ty))
+                    }
                     (FunctionOp::Min | FunctionOp::Max, [Val::Int(a, aty), Val::Int(b, bty)]) => {
                         let op = if function == FunctionOp::Min {
                             "<="
@@ -7634,6 +7876,93 @@ pub(super) fn loan_roots(blocks: &[BasicBlock]) -> BTreeMap<String, BTreeSet<Str
 /// dominating same-block assignment, so a chain of temporaries such as
 /// `t = i; k = 1; s = t + k; i = s` counts only when every temporary was defined
 /// in the same block strictly before its use.
+/// Whether the last of `instructions`, an assignment to `counter`, sets
+/// it to its old value plus 1, through temporaries the same instructions
+/// assign: `%t1 = counter; %t2 = 1; %t3 = %t1 + %t2; counter = %t3`.
+fn adds_one(instructions: &[Instruction], counter: &str) -> bool {
+    // The value `operand` holds just before position `end`.
+    fn resolve<'i>(
+        instructions: &'i [Instruction],
+        operand: &'i Operand,
+        counter: &str,
+        end: usize,
+        depth: usize,
+    ) -> Option<(&'i Operand, usize)> {
+        let (Operand::Place(place) | Operand::MovePlace(place)) = operand else {
+            return Some((operand, end));
+        };
+        if !place.starts_with('%') || place == counter || depth > 8 {
+            return Some((operand, end));
+        }
+        let (pos, value) =
+            instructions[..end]
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(pos, instruction)| match instruction {
+                    Instruction::Assign { target, value } if target == place => Some((pos, value)),
+                    _ => None,
+                })?;
+        match value {
+            Rvalue::Use(inner) => resolve(instructions, inner, counter, pos, depth + 1),
+            _ => None,
+        }
+    }
+    let Some((Instruction::Assign { target, value }, before)) = instructions.split_last() else {
+        return false;
+    };
+    if target != counter {
+        return false;
+    }
+    let end = before.len();
+    let binary = match value {
+        Rvalue::Use(Operand::Place(temp) | Operand::MovePlace(temp))
+            if temp.starts_with('%') && temp != counter =>
+        {
+            before
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(pos, instruction)| match instruction {
+                    Instruction::Assign { target, value } if target == temp => Some((pos, value)),
+                    _ => None,
+                })
+        }
+        other => Some((end, other)),
+    };
+    let Some((
+        at,
+        Rvalue::Binary {
+            op: BinaryOp::Add,
+            left,
+            right,
+            ..
+        },
+    )) = binary
+    else {
+        return false;
+    };
+    // `counter` itself must not change between the read and the write.
+    let unchanged = |from: usize| {
+        !before[from..].iter().any(|instruction| {
+            matches!(instruction, Instruction::Assign { target, .. } if target == counter)
+        })
+    };
+    let reads_counter = |operand: &Operand| match resolve(before, operand, counter, at, 0) {
+        Some((Operand::Place(place) | Operand::MovePlace(place), from)) => {
+            place == counter && unchanged(from)
+        }
+        _ => false,
+    };
+    let is_one = |operand: &Operand| {
+        matches!(
+            resolve(before, operand, counter, at, 0),
+            Some((Operand::Int(1), _))
+        )
+    };
+    (reads_counter(left) && is_one(right)) || (is_one(left) && reads_counter(right))
+}
+
 fn counter_step(
     target: &str,
     value: &Rvalue,

@@ -1,0 +1,20 @@
+Point(y=2, x=1, name=a b)
+true
+false
+true
+false
+true
+false
+[Shape.Circle(1), Shape.Circle(2), Shape.Pair(1, x), Shape.Empty]
+Shape.Pair(3, y)
+true
+true
+false
+true
+[Reading(value=-1.0, ok=true, note=None), Reading(value=2.0, ok=false, note=z), Reading(value=2.0, ok=true, note=None), Reading(value=2.0, ok=true, note=b), Reading(value=NaN, ok=true, note=None)]
+true
+true
+false
+Box(item=1, tags=[1, 2], best=None, pair=(1, a))
+[Box(item=1, tags=[1, 2], best=None, pair=(1, a)), Box(item=1, tags=[1, 2], best=5, pair=(1, a)), Box(item=1, tags=[1, 2, 0], best=5, pair=(1, a))]
+Box(item=w, tags=[], best=v, pair=(0, ))

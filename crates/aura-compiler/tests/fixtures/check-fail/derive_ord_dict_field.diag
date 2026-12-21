@@ -1,0 +1,5 @@
+error[AU2046]: cannot derive `Ord` for `Table`: field `rows` has the type `dict[str, int64]`, which has no order
+ --> crates/aura-compiler/tests/fixtures/check-fail/derive_ord_dict_field.au:5:1
+  |
+5 | impl Ord for Table
+  | ^

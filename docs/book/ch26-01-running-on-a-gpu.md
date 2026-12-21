@@ -107,14 +107,20 @@ import tensor
 from tensor import Device, Tensor
 
 def timed(device: Device, size: int64, passes: int64) -> int64:
+    requires 1 <= size and size <= 100_000_000
     x = tensor.rand([size], 1, device)
     y = tensor.rand([size], 2, device)
     warm = (x * y).sum().item()
     start = sys.monotonic_time_ms()
     mut total = 0.0
     for round in range(passes):
+        invariant x.shape() == y.shape()
+        invariant x.device().name() == y.device().name()
         total += (x * y).sum().item() as float64
-    return sys.monotonic_time_ms() - start
+    finish = sys.monotonic_time_ms()
+    if start < 0 or finish < start:
+        return 0
+    return finish - start
 
 def main():
     device = Device.default()
@@ -137,7 +143,13 @@ device: cpu
 
 The first call in `timed`, before the clock starts, is a warm-up: it pays
 for anything that happens once, such as compiling the expression for a
-GPU.
+GPU. The rest of `timed` is written so that `aura verify --strict` proves
+it. The `requires` line bounds the size. The `invariant` says that `x` and
+`y` keep matching shapes on every pass, a fact the verifier does not yet
+carry into a loop by itself. And the subtraction of the two clock readings
+is guarded the way the job runner guarded it in
+[Chapter 19](/book/ch19-03-supervision-and-shutdown), since to the verifier
+a clock reading could be any `int64`.
 
 The Aura repository records the same expression at the same sizes on two
 GPUs, in `benchmarks/tensor`. On an NVIDIA A40, the 2,000 small passes

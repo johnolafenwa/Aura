@@ -368,11 +368,12 @@ class Book:
 
 An invariant is a `bool` expression over `self` that must be true of every
 instance. Aura checks it each time an instance is built, so a `Book` that
-breaks it stops the program with `AU4009` at the construction, before
-anything can use the book. And `aura verify`, the command that proves a
-file's checks for every input (see
+breaks it is caught at the construction, before anything can use the book.
+`aura verify`, the command that proves a file's checks for every input (see
 [Contracts and proofs](/book/ch11-04-contracts-and-proofs)), proves that the
-initializer keeps the rule. With the line added to Listing 5-5:
+initializer keeps the rule, and `aura run` and `aura build` run the same
+proof before they start, so a program that could build a bad `Book` doesn't
+run at all. With the line added to Listing 5-5:
 
 ```console
 $ aura verify src/main.au

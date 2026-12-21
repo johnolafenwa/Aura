@@ -575,10 +575,42 @@ pub(crate) fn deferred_associated(
     owner: &super::TraitImplInfo,
     method: &super::TraitImplMethodInfo,
 ) -> bool {
-    owner.decl.delegation.is_some()
+    (owner.decl.delegation.is_some()
         && !owner.type_params.is_empty()
         && method.decl.receiver.is_none()
-        && method.decl.span.column >= GENERATED_COLUMN_STRIDE
+        && method.decl.span.column >= GENERATED_COLUMN_STRIDE)
+        || forwarded_associated(owner, method).is_some()
+}
+
+/// A receiverless method of a generic derived implementation, such as the
+/// `decode` of `impl[T] json.Codec for Page[T]`, whose body is
+/// `return helper[T](...)`: the helper it forwards to and the helper's type
+/// arguments, in the implementation's type parameters. Generic bodies are
+/// erased and such a method has no receiver to dispatch on, so MIR resolves
+/// each use to a copy of the helper specialized for the caller's types.
+pub(crate) fn forwarded_associated<'m>(
+    owner: &super::TraitImplInfo,
+    method: &'m super::TraitImplMethodInfo,
+) -> Option<(&'m str, &'m [crate::ast::TypeRef])> {
+    if owner.type_params.is_empty()
+        || method.decl.receiver.is_some()
+        || method.decl.span.line < super::GENERATED_LINE_OFFSET
+    {
+        return None;
+    }
+    let [crate::ast::Stmt::Return(stmt)] = method.decl.body.as_slice() else {
+        return None;
+    };
+    let ExprKind::Call { callee, .. } = &stmt.value.as_ref()?.kind else {
+        return None;
+    };
+    let ExprKind::Specialize { expr, type_args } = &callee.kind else {
+        return None;
+    };
+    let ExprKind::Name(name) = &expr.kind else {
+        return None;
+    };
+    Some((name.as_str(), type_args.as_slice()))
 }
 
 impl FunctionChecker<'_> {

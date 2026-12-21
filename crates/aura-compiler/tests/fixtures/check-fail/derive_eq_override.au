@@ -1,0 +1,7 @@
+class Point:
+    x: int64
+
+
+impl Eq for Point:
+    def eq(self, other: Point) -> bool:
+        return true

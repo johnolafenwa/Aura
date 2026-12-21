@@ -80,16 +80,18 @@ fn coverage_tracks_package_lines_and_taken_edges_without_consuming_stdout() {
         .find(|file| file["file"] == "src/subject.au")
         .unwrap();
     assert_eq!(subject["lines"], serde_json::json!({"hit": 2, "total": 3}));
+    // The `ensures` check is a branch point too: two outcomes for the `if`
+    // and two for the clause, one of each taken.
     assert_eq!(
         subject["branches"],
-        serde_json::json!({"hit": 1, "total": 2})
+        serde_json::json!({"hit": 2, "total": 4})
     );
     let lcov = fs::read_to_string(temp.0.join("trace.info")).unwrap();
     let section = lcov
         .split("end_of_record")
         .find(|section| section.contains("subject.au"))
         .unwrap();
-    for item in ["DA:2,1", "DA:3,1", "DA:4,0", "BRF:2", "BRH:1"] {
+    for item in ["DA:3,1", "DA:4,1", "DA:5,0", "BRF:4", "BRH:2"] {
         assert!(section.lines().any(|line| line == item), "{section}");
     }
     let html = fs::read_to_string(

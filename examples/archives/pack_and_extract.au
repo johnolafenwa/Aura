@@ -20,6 +20,7 @@ def pick_work_root() -> str:
         case Result.Err(_):
             return f"aura-archives-{sys.unix_time_ms()}"
 
+@trusted("counts the bytes streamed from an archive, which the verifier cannot bound; an int64 count does not overflow for a real archive")
 def run_zip(work_dir: str, source_file: str) -> Result[None, zip.Error]:
     archive_path = path.join(work_dir, "bundle.zip")
     mut writer = try zip.create(archive_path)
@@ -52,6 +53,7 @@ def run_zip(work_dir: str, source_file: str) -> Result[None, zip.Error]:
     print(f"zip extracted files={report.files} dirs={report.dirs} bytes={report.bytes_written}")
     return Result.Ok(None)
 
+@trusted("counts the entries and bytes streamed from an archive, which the verifier cannot bound; an int64 count does not overflow for a real archive")
 def run_tar(work_dir: str, source_file: str) -> Result[None, tar.Error]:
     archive_path = path.join(work_dir, "bundle.tar.gz")
     mut writer = try tar.create_gz(archive_path, level=6)
