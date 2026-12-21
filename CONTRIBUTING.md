@@ -31,6 +31,7 @@ Run these from the repository root.
 | Command | What it does |
 | --- | --- |
 | `npm run ci` | Runs the whole repository gate: formatting, the main Rust suite at default parallelism, the separately serialized backend-parity gate, which compares every fixture on the MIR interpreter and on LLVM, Node tests, coverage floors, the docs build, audits, Clippy with warnings as errors, and diff hygiene. |
+| `npm run ci:gate` | Runs the same gate without the instrumented compiler coverage run. CI runs coverage in its own `compiler-coverage` job. |
 | `npm run test:rust` | Runs the Rust test suite at Cargo/libtest's default parallelism. It uses a larger test stack so deep parser-limit regressions do not overflow the host test harness. |
 | `npm run coverage:compiler` | Measures Rust compiler coverage with `cargo-llvm-cov`. It runs the full Rust workspace tests and reports compiler production files. |
 | `npm run coverage:compiler:check` | Enforces the compiler coverage floor. |
