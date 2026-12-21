@@ -563,3 +563,48 @@ impl Add[Money, Money] for Money:
         "{error:?}"
     );
 }
+
+#[test]
+fn a_build_keeps_the_checks_that_evaluate_a_requires() {
+    // The walk assumes `g`'s `requires`, which also says its sum does not
+    // overflow. A call from a trusted function relies on the run-time
+    // check of the clause, so the sum's own check must stay: without it,
+    // `g(1)` would wrap to a negative sum and pass.
+    let source = r#"
+def g(x: int64) -> int64:
+    requires x + 9223372036854775807 < 0
+    return 0
+
+def h(x: int64) -> int64:
+    requires x < 100
+    return x + 1
+
+@trusted("calls g against its contract")
+def main():
+    print(g(1))
+    print(h(1))
+"#;
+    let options = Options {
+        prove_sites: true,
+        ..Options::default()
+    };
+    let Some(report) = verify_with(source, &options) else {
+        return;
+    };
+    assert!(
+        report
+            .proved_sites
+            .iter()
+            .all(|(function, _, _)| function != "g"),
+        "{:?}",
+        report.proved_sites
+    );
+    assert!(
+        report
+            .proved_sites
+            .iter()
+            .any(|(function, _, _)| function == "h"),
+        "{:?}",
+        report.proved_sites
+    );
+}

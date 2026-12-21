@@ -10,6 +10,15 @@ Last updated: 2026-12-18
 - Done: all five, ADR-0296 to ADR-0299, checkpoint 94, AU2230 to AU2233,
   manual, book and changelog. [Work note](2026-12-18-everyday-language-features.md)
 
+## Proof soundness fixes (in review)
+
+- Target: fix what a soundness review of the verifier and the built-in
+  proof engine found.
+- Done: erased proofs must end, writes through a view reach their target,
+  lock blocks keep class invariants, engine arithmetic near the `i128`
+  limits. [Work note](2026-12-18-proof-soundness-fixes.md)
+- Remaining: CI on the PR.
+
 ## Lint command and REPL (C16, in review)
 
 - Target: `aura lint` with warning rules, settings, suppression and fixes,

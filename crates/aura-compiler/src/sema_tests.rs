@@ -32349,6 +32349,7 @@ fn lemmas_state_facts_with_pure_bodies_and_pure_arguments() {
         "        assert i < n, \"in range\"\n",
         "    mut j = 0\n",
         "    while j < 2:\n",
+        "        decreases 2 - j\n",
         "        j += 1\n",
         "        if j == 2:\n",
         "            break\n",
@@ -32383,6 +32384,28 @@ fn lemmas_state_facts_with_pure_bodies_and_pure_arguments() {
         (
             "class C:\n    n: int64\n\n    lemma def f(self):\n        pass\n",
             "a `lemma def` is a module-level function",
+        ),
+        // Nothing runs an erased proof, so it must end: a loop in it needs
+        // a measure, and so does a lemma that calls itself.
+        (
+            "lemma def f(n: int64):\n    ensures n < 3\n    while true:\n        pass\n",
+            "a `while` loop in a `lemma def` body needs a `decreases` measure",
+        ),
+        (
+            "def g(n: int64):\n    assert n < 3 by:\n        while true:\n            pass\n",
+            "a `while` loop in a `by` block needs a `decreases` measure",
+        ),
+        (
+            "lemma def f(n: int64):\n    ensures n < 3\n    f(n)\n",
+            "`lemma def f` calls itself, so it needs a `decreases` measure",
+        ),
+        (
+            "lemma def f(n: int64):\n    ensures n < 3\n    g(n)\n\nlemma def g(n: int64):\n    requires n >= 0\n    decreases n\n    ensures n < 3\n    f(n)\n",
+            "`lemma def f` calls itself, so it needs a `decreases` measure",
+        ),
+        (
+            "lemma def f(n: int64):\n    ensures n < 3\n    assert n < 3 by f(n)\n",
+            "`lemma def f` calls itself, so it needs a `decreases` measure",
         ),
     ] {
         let error = crate::check_source(source).expect_err(source);
