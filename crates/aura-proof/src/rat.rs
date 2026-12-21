@@ -11,15 +11,17 @@ pub struct Rat {
     den: i128,
 }
 
-fn gcd(mut a: i128, mut b: i128) -> i128 {
-    a = a.abs();
-    b = b.abs();
+/// The greatest common divisor of `a` and `b`, worked out on magnitudes so
+/// that `i128::MIN` cannot overflow. `None` when it does not fit an `i128`,
+/// which only happens for 2^127.
+fn gcd(a: i128, b: i128) -> Option<i128> {
+    let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
     while b != 0 {
         let t = a % b;
         a = b;
         b = t;
     }
-    a
+    i128::try_from(a).ok()
 }
 
 impl Rat {
@@ -36,8 +38,12 @@ impl Rat {
         if den == 0 {
             return None;
         }
-        let g = gcd(num, den);
-        let (mut num, mut den) = if g == 0 { (0, 1) } else { (num / g, den / g) };
+        let g = gcd(num, den)?;
+        let (mut num, mut den) = if g == 0 {
+            (0, 1)
+        } else {
+            (num.checked_div(g)?, den.checked_div(g)?)
+        };
         if den < 0 {
             num = num.checked_neg()?;
             den = den.checked_neg()?;
@@ -61,7 +67,7 @@ impl Rat {
         if self.den == 1 && other.den == 1 {
             return Some(Rat::int(self.num.checked_add(other.num)?));
         }
-        let g = gcd(self.den, other.den);
+        let g = gcd(self.den, other.den)?;
         let left = self.num.checked_mul(other.den / g)?;
         let right = other.num.checked_mul(self.den / g)?;
         let den = (self.den / g).checked_mul(other.den)?;
@@ -84,9 +90,9 @@ impl Rat {
             return Some(Rat::ZERO);
         }
         // Cross-reduce first so the products stay small.
-        let g1 = gcd(self.num, other.den);
-        let g2 = gcd(other.num, self.den);
-        let num = (self.num / g1).checked_mul(other.num / g2)?;
+        let g1 = gcd(self.num, other.den)?;
+        let g2 = gcd(other.num, self.den)?;
+        let num = (self.num.checked_div(g1)?).checked_mul(other.num.checked_div(g2)?)?;
         let den = (self.den / g2).checked_mul(other.den / g1)?;
         Rat::new(num, den)
     }
@@ -137,17 +143,51 @@ impl Ord for Rat {
         ) {
             (Some(left), Some(right)) => left.cmp(&right),
             // Too large to cross-multiply: compare the integer parts, then
-            // the fractions, which are small.
+            // the fractions by their continued fractions, which needs no
+            // product at all.
             _ => {
                 let (fl, fr) = (self.floor(), other.floor());
                 if fl != fr {
                     return fl.cmp(&fr);
                 }
-                let left = Rat::new(self.num - fl * self.den, self.den).expect("fraction");
-                let right = Rat::new(other.num - fr * other.den, other.den).expect("fraction");
-                left.cmp(&right)
+                // `fl * den` lies between `num - den` and `num`, so the
+                // fractional parts are exact and not negative.
+                let left = self.num.wrapping_sub(fl.wrapping_mul(self.den)) as u128;
+                let right = other.num.wrapping_sub(fr.wrapping_mul(other.den)) as u128;
+                compare_fractions(left, self.den as u128, right, other.den as u128)
             }
         }
+    }
+}
+
+/// Compares `a / b` with `c / d`, for `b` and `d` above zero, one
+/// continued-fraction term at a time, the way Euclid's algorithm shrinks
+/// its numbers: it always ends, and it multiplies nothing.
+fn compare_fractions(mut a: u128, mut b: u128, mut c: u128, mut d: u128) -> Ordering {
+    let mut flipped = false;
+    loop {
+        let (qa, qc) = (a / b, c / d);
+        let ordering = if qa != qc {
+            qa.cmp(&qc)
+        } else {
+            let (ra, rc) = (a % b, c % d);
+            match (ra == 0, rc == 0) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                // ra/b against rc/d is d/rc against b/ra, reversed.
+                (false, false) => {
+                    (a, b, c, d) = (b, ra, d, rc);
+                    flipped = !flipped;
+                    continue;
+                }
+            }
+        };
+        return if flipped {
+            ordering.reverse()
+        } else {
+            ordering
+        };
     }
 }
 
@@ -177,6 +217,19 @@ mod tests {
         assert!(big.add(Rat::ONE).is_none());
         assert!(big.mul(Rat::int(2)).is_none());
         assert!(Rat::int(i128::MIN).neg().is_none());
+    }
+
+    #[test]
+    fn comparison_of_large_fractions_ends() {
+        // Fractions whose cross products overflow once recursed forever.
+        let a = Rat::new((1 << 100) + 1, (1 << 101) + 3).unwrap();
+        let b = Rat::new((1 << 100) + 7, (1 << 101) + 5).unwrap();
+        assert_eq!(a.cmp(&b), Ordering::Less);
+        assert_eq!(b.cmp(&a), Ordering::Greater);
+        let c = Rat::new(i128::MAX, (1 << 120) + 1).unwrap();
+        let d = Rat::new(i128::MAX - 2, (1 << 120) + 1).unwrap();
+        assert!(c > d);
+        assert_eq!(compare_fractions(2, 4, 1, 2), Ordering::Equal);
     }
 
     #[test]
