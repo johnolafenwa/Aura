@@ -769,6 +769,9 @@ pub struct ViewReturn {
 /// declaration's source contract.
 #[derive(Clone, Debug, Serialize)]
 pub struct ExternFunctionDecl {
+    /// A blocking declaration permits C to run on a pool thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blocking: bool,
     pub public: bool,
     pub abi: String,
     pub name: String,
@@ -802,6 +805,14 @@ pub struct ExternFunctionDecl {
 }
 
 impl ExternFunctionDecl {
+    pub fn blocking_suffix(&self) -> &'static str {
+        if self.blocking {
+            " blocking"
+        } else {
+            ""
+        }
+    }
+
     /// The C symbol a call of this function resolves.
     pub fn link_name(&self) -> &str {
         self.symbol.as_deref().unwrap_or(&self.name)

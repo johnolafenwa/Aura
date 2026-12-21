@@ -7,8 +7,9 @@ def main() -> int32:
     mut values = list[int32]()
     values.extend([4, 5])
 
-    mut total: int32 = 0
+    mut count: int64 = 0
     for value in own values:
-        total += value
-    print(total)
+        print(value)
+        count += 1
+    print(count)
     return 0

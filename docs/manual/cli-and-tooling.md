@@ -110,9 +110,9 @@ reports. The provisional `AURA_WORKERS` environment override accepts a
 positive integer up to 4096, including a count larger than the host's
 available-core count.
 
-- `AURA_WORKERS=4 aura run app.au` selects four pinned task workers.
-- `AURA_WORKERS=1` keeps single-worker cooperative execution through the same
-  pinned-worker architecture.
+- `AURA_WORKERS=4 aura run app.au` selects four task workers.
+- `AURA_WORKERS=1` selects one worker. Tasks still take turns at
+  [scheduling checks](/manual/concurrency#workers-and-scheduling).
 
 MIR runs, forced-direct runs, and standalone direct binaries use the same
 override. Empty, zero, signed, whitespace-padded, nonnumeric, and overflowing
@@ -142,9 +142,10 @@ The pool follows these rules:
   creates the complete configured set. Production reuses it until the process
   exits, and Aura has no shutdown or join surface for it.
 - A full bounded queue parks a lightweight task through the scheduler.
-- A timeout or cancellation before queue insertion prevents submission. Once a
-  job is inserted, its host work cannot be retracted, and any late result is
-  discarded.
+- For cancellable I/O, a timeout or cancellation before queue insertion
+  prevents submission. The pool discards late results from accepted jobs.
+- A task waits through a [blocking foreign call](/manual/ffi) so the
+  arguments stay valid until the call returns.
 - The bound limits the accepted pending backlog, not running work or admission
   waiters. So it cannot guarantee progress for unrelated blocking I/O while
   all workers are stuck.

@@ -4662,9 +4662,9 @@ reports. The provisional `AURA_WORKERS` environment override accepts a
 positive integer up to 4096, including a count larger than the host's
 available-core count.
 
-- `AURA_WORKERS=4 aura run app.au` selects four pinned task workers.
-- `AURA_WORKERS=1` keeps single-worker cooperative execution through the same
-  pinned-worker architecture.
+- `AURA_WORKERS=4 aura run app.au` selects four task workers.
+- `AURA_WORKERS=1` selects one worker. Tasks still take turns at
+  [scheduling checks](/manual/concurrency#workers-and-scheduling).
 
 MIR runs, forced-direct runs, and standalone direct binaries use the same
 override. Empty, zero, signed, whitespace-padded, nonnumeric, and overflowing
@@ -4694,9 +4694,10 @@ The pool follows these rules:
   creates the complete configured set. Production reuses it until the process
   exits, and Aura has no shutdown or join surface for it.
 - A full bounded queue parks a lightweight task through the scheduler.
-- A timeout or cancellation before queue insertion prevents submission. Once a
-  job is inserted, its host work cannot be retracted, and any late result is
-  discarded.
+- For cancellable I/O, a timeout or cancellation before queue insertion
+  prevents submission. The pool discards late results from accepted jobs.
+- A task waits through a [blocking foreign call](/manual/ffi) so the
+  arguments stay valid until the call returns.
 - The bound limits the accepted pending backlog, not running work or admission
   waiters. So it cannot guarantee progress for unrelated blocking I/O while
   all workers are stuck.
@@ -7551,10 +7552,8 @@ At module scope, conditional suites can enclose imports, functions, classes, imp
 
 # Concurrency
 
-This page covers Aura's lightweight tasks. A task runs on a scheduler with
-pinned workers. The surface includes structured task groups, task handles,
-queues, cancellation checks, sleeping, and typed waits on one or several
-sources.
+Aura runs lightweight tasks on a set of scheduler workers. Use task groups
+to manage their lifetimes and queues to pass values between tasks.
 
 Concurrency is structured by default. Child tasks should live inside a
 `TaskGroup`, and leaving the group's scope waits for its children. Queue and
@@ -7563,35 +7562,47 @@ whole runtime.
 
 ## Workers And Scheduling
 
-The runtime creates one pinned worker per unit of available parallelism that
-the host reports. Set `AURA_WORKERS=<positive integer>` to choose an explicit
-worker count. This override is provisional. A positive override may exceed the
-host-reported default. `AURA_WORKERS=1` gives single-worker cooperative
-execution through the same worker-thread architecture.
+Each task gets a **5 ms time slice**. After the slice expires, the task
+yields at its next scheduling check, even when the only other ready work
+is on another worker. It can yield earlier to let local tasks run.
+Both the interpreter and native programs use this rule.
 
-The runtime rejects an empty, zero, signed, whitespace-padded, nonnumeric, or
-overflowing value with `AU4006` before execution starts.
+Set `AURA_WORKERS=1` and run the following command from the repository root.
 
-Each child starts on its parent's worker. An idle worker may steal a child
-that has not started yet; once a task first runs, its coroutine stack never
-migrates. MIR execution
-and direct native execution share this contract. MIR is the compiler's
-mid-level intermediate representation, which `aura run` executes.
+```sh
+aura run examples/concurrency/preemption.au
+```
 
-Aura 0.18 task scheduling is cooperative across pinned workers:
+Four tasks each add one to a [shared counter](/manual/sync) per round.
+Each spins until all four have arrived. The program prints `16` after
+four rounds without an explicit `yield_now()`. Use a queue in application
+code so the task can wait without spending CPU time.
 
-- The compiler inserts a scheduling check on every loop backedge. This
-  includes the ordinary end of the loop body and `continue`. A tight loop
-  therefore lets ready timers, Queue operations, and socket work on the same
-  worker proceed.
-- `break` and `return` leave the loop without taking that check.
-- The entry of every function on a call cycle, such as a function that calls
-  itself, takes the same check, so deep recursion with no loop also lets
-  same-worker work proceed.
-- A single long loop body or long straight-line CPU work can still delay
-  sibling tasks pinned to the same worker.
-- The inserted check does not inspect cancellation. A task that must stop on
-  request calls `cancelled()`.
+The compiler inserts checks at loop backedges and on entry to functions
+that can call themselves directly or indirectly. A backedge runs at the
+end of a loop iteration or on `continue`. A `break` or `return` leaves
+the loop. The runtime checks the time after a batch of iterations or
+calls. A single long iteration can delay other tasks. See
+[Loop And Call Safepoints](/manual/execution-model#loop-and-call-safepoints).
+
+Preemption gives other tasks a turn. It leaves a held lock with its owner
+and does not check cancellation. Call `cancelled()` to detect a stop request.
+
+A task waiting for a timer, socket, file or child process leaves its
+worker free to run other tasks. If a C function may block, mark its
+[foreign declaration](/manual/ffi) with `blocking`. An ordinary foreign
+call occupies the worker until it returns.
+
+A child first enters its parent's work queue. An idle worker can take a
+child before it starts or take over scheduling a preempted task. The
+task's stack stays on its original operating system thread. Tasks whose
+stacks share a thread still run one at a time.
+
+By default, Aura uses the available parallelism the host reports.
+Set `AURA_WORKERS=1` to run tasks on one worker. The override accepts
+integers from 1 through 4096, even above the host default. The runtime
+rejects empty, signed, whitespace-padded, nonnumeric or out-of-range
+values with `AU4006` before execution.
 
 Scheduler waits use a persistent event reactor. Descriptors stay registered,
 deadlines live in a timer heap, and Queue, task-completion, and blocking-pool
@@ -7916,10 +7927,11 @@ for value in jobs:
 `yield_now()` puts the current lightweight task back in the scheduler's ready
 set. It returns `None` when the scheduler selects that task to run again.
 
-The call gives other runnable tasks on the same pinned worker a chance to
-proceed. It does not:
+The call gives other runnable tasks a chance to proceed. The scheduler
+counts the time used before the yield toward the current slice. If the
+slice expires, another worker can take over scheduling the task. The
+call does not:
 
-- migrate the task or search another worker for work
 - guarantee that another task runs before it returns
 - specify which runnable task is selected
 - sleep, or wait for an event or deadline
@@ -8117,10 +8129,8 @@ its source binding.
 
 ## Runtime Semantics
 
-Tasks run on cooperative pinned workers, as described in
-[Workers And Scheduling](#workers-and-scheduling). Starting a child stores its
-captures in task-owned storage. The child keeps the worker that first runs it
-for its whole lifetime.
+Starting a child stores its captures in task-owned storage.
+A change of scheduler worker preserves that storage and its owner.
 
 **Group exit** observes or joins children, as described in
 [Scope Exit](#scope-exit). It propagates an unread child failure. Host elapsed
@@ -8226,7 +8236,7 @@ have the remaining stack-safety and backend rules.
 | `AU4003` | A bounds or lookup violation. |
 | `AU4004` | A zero divisor. |
 | `AU4005` | A resource or I/O failure. Includes task stack exhaustion, a dynamic stack request outside the accepted range, and task-stack allocation or platform-size failure. |
-| `AU4006` | Invalid pinned-worker or blocking-I/O runtime configuration. |
+| `AU4006` | Invalid scheduler worker or blocking-I/O runtime configuration. |
 
 Timeout, cancellation, closure, fullness, and an observed task error are typed
 values, not diagnostics. An unread child trap keeps its original code.
@@ -8340,11 +8350,9 @@ language server keep the frame arrays directly.
 
 ## Limits And Implementation-Defined Behavior
 
-**Scheduling.** Task execution is cooperative, pinned-worker, and
-non-preemptive. [Workers And Scheduling](#workers-and-scheduling) covers the
-worker count, loop checks, and idle behavior. Scheduling, independent task
-completion, and output order are deliberately unspecified. Aura exposes no
-worker-index or affinity-introspection API.
+**Scheduling.** [Workers And Scheduling](#workers-and-scheduling) covers
+time slices and the limits on preemption. Aura exposes no worker identity
+or affinity API. Independent tasks can finish or print in any order.
 
 **Stacks and depth.** Ordinary lightweight tasks request 768 KiB of writable
 coroutine stack. An explicit request is limited to 64 MiB. Requests are
@@ -8401,9 +8409,9 @@ These features are implemented:
   deterministic one-winner arbitration, cross-worker wakeups, and loser
   cleanup. It adds no statement syntax.
 
-Task execution is multicore. Queue and Task handle state is safe across
-workers, and a task body stays on the worker that first runs it on both
-backends. Speedup depends on the workload. The `Transfer` boundary permits shared state through synchronized handles.
+Task execution is multicore. Speedup depends on the workload. Queue and
+Task handles work across workers. Tasks can share state through
+synchronized handles.
 
 The `Transfer` contract covers structural checks for task captures, task
 results, and Queue payloads, plus static repeatable or single-consumer task
@@ -8436,9 +8444,7 @@ protocol workers. The dynamic `json.parse` service and its scheduler-aware
 admission are described under [Runtime Semantics](#runtime-semantics). The
 JSON flat-dictionary operations stay on the caller.
 
-**Unavailable.** Preemptive scheduling, moving a task that has started to
-another worker, `mut` task targets, and detached task syntax are unavailable.
-Idle workers steal only children that have not started.
+**Unavailable.** Tasks cannot have `mut` targets or detach from their group.
 
 **Memory measurements.** These results come from a clean Mac14,9 measurement
 at `181204b`:
@@ -8538,7 +8544,7 @@ Each row names a reference area and the tests, fixtures, and maintained examples
 | Guarded 768 KiB default task stacks, exact `int64` 256 KiB..64 MiB collision-free overrides with 256 KiB reserved for measured shallow tasks, page rounding without clamping, and off-coroutine TLS/WebSocket protocol steps with HTTP/1.1 parsing on the calling task | focused call-surface, semantic, MIR, native-codegen, scheduler-allocation, protocol-service, recursion, language-server, and both-backend CLI tests; maintained loopback HTTP, TLS, and WebSocket round trips; the scalable-runtime same-process baseline/parked-task measurements; and the MIR/direct parity matrix |
 | unique mutable scheduler ownership; owned nested-start admission with synchronous preparation failure and safe immediate waits; internal FIFO admission without a public scheduling-order promise; teardown cancellation and observer wakeup; MIR/Rust unwind; and exact-once direct child/root stack-reset containment | `nested_spawns_are_fifo_and_an_immediate_child_wait_is_safe`, `nested_stack_allocation_failure_is_synchronous_and_does_not_enqueue_a_task`, `lightweight_scheduler_teardown_cancels_abandoned_tasks_and_runs_cleanup_once`, `pure_rust_abandoned_task_unwinds_owned_values_once_at_teardown`, `direct_cleanup_can_spawn_a_child_before_the_parent_is_retired`, and `generated_root_cleanup_runs_once_on_forced_exit_and_not_on_normal_return` in `runtime_value_tests`; the direct-root, unstarted-task, started-task, and normal-completion ownership tests in `native_runtime_tests`; the event-multiset oracle in `scheduler_nested_spawns.au`; `nested_scheduler_spawns_preserve_outcomes_cleanup_and_backend_parity`; and the raw-scheduler-alias rejection in `scripts/check-hygiene.sh` |
 | Structural Transfer, owned Copy snapshots, explicit/concrete generic task targets, Queue constructor/send payload enforcement, conditional Task Copy, static single-consumer observation, `AU3008` boundary diagnostics, `AU3009` duplication diagnostics, and atomic one-winner runtime defense | `task_boundaries_accept_structurally_transferable_values_and_results`, `task_boundary_diagnostics_explain_the_exact_nested_non_transfer_reason`, `task_transfer_checks_use_the_concrete_generic_specialization`, `queue_transport_requires_transfer_payloads_but_handle_only_methods_do_not`, `owned_builtin_snapshots_are_transfer_but_live_authority_is_not`, `task_target_explicit_specialization_and_contextual_defaults_are_concrete`, `task_capture_materializes_copy_snapshots_but_not_noncopy_shared_views`, `task_result_observation_rights_follow_repeatability`, and `clone_producing_operations_cannot_duplicate_task_observation_rights`; runtime-value, MIR-runtime, and native-runtime claim tests; the `task_transfer_*`, `queue_transfer_*`, and `task_result_*` check fixtures; `task_transfer_runtime_matrix.au`; its MIR/direct CLI parity test; compiler-service/LSP evidence; and the forced backend parity matrix |
-| Pinned-worker multicore task execution, available-core default, provisional positive `AURA_WORKERS` override and exact `AU4006` rejection, stable affinity across yield/timer/Queue waits once a task first runs, stealing of children that have not started and no migration afterwards, cross-worker Queue/Task wakeups, per-task cancellation/diagnostic isolation, and MIR/direct parity with unspecified scheduling/output order | `lightweight_worker_count_defaults_and_rejects_invalid_overrides`, `lightweight_tasks_are_pinned_across_yield_timer_and_queue_waits`, `lightweight_workers_make_cpu_progress_concurrently`, `worker_coordinator_places_steals_and_ages_children_that_have_not_run`, task-context isolation tests, the `multicore_queue_task_matrix` run fixture, its MIR/direct CLI parity test, and the forced backend parity matrix |
+| Multicore task execution, `AURA_WORKERS` and `AU4006`, time slices, stable stack ownership, scheduling of preempted tasks by idle workers, cross-worker wakeups, cancellation and diagnostic isolation, MIR and native parity | `lightweight_worker_count_defaults_and_rejects_invalid_overrides`, `lightweight_tasks_keep_their_carrier_across_yield_timer_and_queue_waits`, `expired_slice_takes_remote_work_before_resuming_the_spinner`, `preempted_dispatch_can_be_stolen_once_and_keeps_the_stack_on_its_carrier`, `lightweight_workers_make_cpu_progress_concurrently`, `worker_coordinator_places_steals_and_ages_children_that_have_not_run`, task-context isolation tests, the `multicore_queue_task_matrix` run fixture, its MIR/direct CLI parity test, and the forced backend parity matrix |
 | Blocking-I/O worker configuration, optional pending-only queue capacity, exact explicit counts, compatible unbounded default, FIFO scheduler-aware admission, pre-acceptance timeout/cancellation, accepted-job abandonment, lazy all-or-nothing startup, fatal pre-user-code `AU4006` validation, resolver-saturation recovery, default-parallel watchdog stability, and MIR/direct/standalone parity | `runtime_config` decoding tests; focused `BlockingIoPool` lifecycle, capacity, FIFO, race, abandonment, and injected-resolver tests in `runtime_value_tests`; forced-backend and standalone configuration/admission tests in `crates/aura/tests/cli.rs`; and the MIR/direct parity matrix |
 | Typed runtime call frames and task ancestry, once-only pre-cleanup capture, per-frame source paths, human-note synthesis, additive diagnostic-schema-v1/LSP propagation, native private trap transport, normal-status distinction, and exact MIR/direct parity without frame masking | diagnostic, MIR-runtime, native-runtime, native-codegen, CLI cold/warm/concurrent-cache, LSP bridge, run-fail fixture, and complete forced-backend parity tests |
 | deterministic xoshiro256** seeding/output, unbiased half-open integers, 53-bit floats, Fisher-Yates writeback, rendering, unavailable equality, direct and transitive no-clone ownership, inferred generic and trait clone-safety contracts, and OS-secure integer/byte boundaries | `src/randomness.rs`; `random_rng_clone_safety_defers_generic_obligations_to_use_sites`, `imported_rng_clone_obligations_and_qualified_wrapper_identity_survive_namespaces`, and focused trait/operator/`From` semantic tests; `random_deterministic_sequences`, `random_projected_shuffle`, `random_render`, `equality_rng_direct`, `random_transitive_clone_rejected`, `random_secure_smoke`, `random_invalid_*`, `random_secure_bytes_request_ceiling`, and `random_secure_bytes_request_ceiling_i64_max` fixtures; native-runtime FFI and language-server tests; and the MIR/direct parity matrix |
@@ -9115,6 +9121,11 @@ lemma call written as a statement must be pure, since the call does not
 run. Because nothing checks an erased call when the program runs, a lemma
 or a lemma call that the verifier cannot prove keeps
 `aura build --remove-proved-checks` from removing any check.
+
+A proof must end, since nothing runs it to notice one that does not. A
+lemma that calls itself, directly or through other lemmas, needs a
+`decreases` measure, and so does a `while` loop in a lemma body or a `by`
+block. Leaving one out is `AU2048`.
 
 ## Proof Steps
 
@@ -10360,6 +10371,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - The foreign function interface (FFI) is package-only and requires `[package] allow_ffi = true`. A root package also reports every reachable FFI-enabled dependency under exact `[ffi] dependencies`.
 - Libraries are named in the manifest's `[ffi]` table and linked dynamically. There is no static-library or per-declaration library setting.
 - Calls run synchronously on the current worker.
+- The exception is a [foreign function marked `blocking`](/manual/ffi). On hosted targets, its caller waits while the worker runs other tasks. A blocking declaration cannot take a callback or serve as an implicit `drop` function.
 - The ABI accepts fixed-width scalars, pointers to one scalar, pointers to scalar or struct arrays, C structs and unions, temporary text and byte views, same-length mutable byte views, NUL-terminated `cstr` text, and opaque handles. Empty views use `(NULL, 0)`.
 - A callback is a named top-level function. Its parameters can be scalars, pointers to one scalar, or NUL-terminated UTF-8 text declared as `cstr`. Declare a handle parameter as `uint64`. The result is a scalar or `None`.
 - Variadic functions, returned views and asynchronous foreign calls are unavailable. Raw pointers support element offsets. Named unsigned C bit-fields support checked assignment. A writable C union member overlaps the other members.
@@ -10403,6 +10415,13 @@ time. [Freestanding Builds](/manual/freestanding)
 - A [debug build](cli-and-tooling.md#debug-builds) does not show unions, callables, or a class with a field of more than one word, and lldb evaluates C expressions rather than Aura ones. A released value reads `<unset>` or null.
 
 ### Scheduling
+
+- The interpreter and native backend preempt a task at its next runtime scheduling check after a 5 ms slice. A long loop body, straight-line computation or unmarked foreign call can delay that check. Cancellation requires a separate check.
+- An idle worker can schedule a preempted task. Its stack stays on its original operating system thread. Tasks sharing that thread run one at a time.
+- `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
+- Execution order and parallel speedup are unspecified. Aura exposes no worker identity, affinity controls or detached tasks. See [Workers And Scheduling](/manual/concurrency#workers-and-scheduling).
+
+#### Aura 0.18 Scheduling
 
 - Aura task code runs on pinned cooperative scheduler workers. The default count is the available parallelism reported by the host. The `AURA_WORKERS=<positive integer>` override selects an explicit count.
 - A task keeps the worker that first runs it for its lifetime. Idle workers steal only children that have not started; a started task's coroutine stack never migrates, so a worker that took several long tasks cannot hand one off later.
@@ -11009,6 +11028,7 @@ Foreign function interface (FFI) failures use these codes:
 | `AU3001`, `AU3008` | Opaque handle moves and task/Queue boundaries keep their usual codes. |
 | `AU4001` | A non-canonical C boolean result, meaning a returned byte other than `0` or `1`. |
 | `AU4005` | A missing process-global symbol, a null opaque-handle result, or a runtime marshalling failure. |
+| `AU4100` | A `blocking` declaration takes a callback or serves as a handle destructor. Remove `blocking` or close the handle explicitly. |
 
 Native aborts, signals, memory faults, and foreign unwinds may terminate the
 process. They are not Aura diagnostics. See [FFI](/manual/ffi).
@@ -12917,11 +12937,13 @@ Exit actions form one stack, in reverse acquisition order. The stack holds:
 
 Normal fallthrough, return, escaping loop control, `try` propagation, maintained traps, and cancellation each drain the required suffix of this stack. So a view into a resource ends before `close`, and an inner reborrow ends before its parent.
 
-A task may keep a loan to its own storage across a scheduler suspension. No descriptor or loan closure may cross to another task or worker.
+A task may keep a loan to its own storage across a scheduler suspension. No descriptor or loan closure may pass to another task.
 
 ## Foreign Calls
 
-A direct extern call evaluates its arguments left to right. It marshals them only after ordinary call binding succeeds, then synchronously invokes the matching process-global C symbol. The current Aura worker stays occupied until the foreign function returns.
+A direct extern call evaluates its arguments left to right. It marshals them only after ordinary call binding succeeds, then synchronously invokes the matching process-global C symbol. By default, the call occupies the current worker until the foreign function returns.
+
+On hosted targets, a declaration marked `blocking` runs the call on the blocking-I/O pool. Its caller waits through completion so the foreign function can finish using the arguments. Cancellation cannot release a borrowed buffer early. A callback or an implicit `drop` function needs the calling thread and cannot use `blocking`.
 
 A missing symbol or a marshalling failure before the call prevents entry. Return validation happens after the foreign function returns. It cannot roll back native side effects or mutable-byte writeback.
 
@@ -13189,11 +13211,17 @@ Scheduler abandonment marks the remaining task cancelled and releases scheduler-
 
 ### Workers
 
-Aura lightweight tasks run on cooperative scheduler workers, and each task is pinned to one worker once it first runs. By default, the runtime uses the available parallelism the host reports. The `AURA_WORKERS=<positive integer>` environment override selects an explicit count.
+By default, the runtime uses the available parallelism the host reports. Set `AURA_WORKERS` to an integer from 1 through 4096 to select an explicit count.
 
-A child starts out on its parent's worker. The newest child waits in that worker's private slot, so a parent that starts a child and waits for it at once keeps both on one core. An older child waits in the worker's stealable queue. A worker with nothing to run takes half of another worker's queued children before it spins and blocks, and a worker that queues a child while another is blocked wakes one. A newest child that its worker has not picked up within 20 microseconds, as when its parent blocks the thread in a foreign call, can also be taken.
+A child starts out on its parent's worker. When the parent runs on that worker's thread, the newest child waits in a private slot. A parent that immediately waits for its child can then keep both on one core. Older children enter the worker's public queue.
 
-A task binds to the worker that first runs it. From then on its coroutine stack and frames never migrate, so only tasks that have not started move between workers. While every worker is busy, a worker runs one of its own queued children that has waited 100 milliseconds alongside its other tasks, at most once per 100 milliseconds, so children of a program whose workers all run endless tasks still start.
+An idle worker can take half of another worker's queued children. It can also take the newest child after 20 microseconds. Adding work to a public queue wakes a waiting worker.
+
+An idle worker can take over scheduling a preempted task. The task resumes on its original operating system thread, which owns its stack and thread-local state. Children it starts go to the new worker. Tasks with stacks on the same thread still execute one at a time.
+
+A task scheduled by another worker can move ahead of local ready tasks. After one such turn, the thread takes the next task from the front of its ready queue. This keeps local tasks moving even if other workers keep taking over preempted tasks.
+
+Busy workers also check for queued children that have waited 100 ms. Each worker admits at most one child per 100 ms through this check. Other checks can start a child sooner.
 
 A finished task's guarded stack returns to the pool of the worker that handed it out, for later children of the same stack size. Reuse keeps the guard page and the requested capacity. While the worker has work, its pool keeps up to 1,024 stacks and 1 GiB of reserved address space, so a burst of task exits, such as a cancelled group, does not unmap each stack; when the worker goes idle it trims the pool back to 32 stacks and 32 MiB, a few at a time.
 
@@ -13205,30 +13233,32 @@ Queue waits, task waits, sleep, nonblocking sockets, and scheduler-integrated I/
 
 Scheduling order among multiple ready tasks is not specified. Neither is completion order among independent tasks, or program-output order. Coordinate through queues, task results, cancellation, and other documented synchronization, not timing assumptions.
 
-Aura exposes no worker identity or affinity API. Task execution is multicore. Idle workers steal children that have not started; a started task never moves, and there is no preemption, so speedup depends on the workload.
+Aura exposes no worker identity or affinity API. Speedup depends on the workload.
 
-Queue and Task handles are the maintained cross-worker communication surface. Every other capture and result is owned `Transfer` data, which keeps the boundary share-nothing. Cancellation and diagnostic context are installed per task and stay isolated across workers.
+Task captures and results must satisfy `Transfer`. A task can share state through Queue, Task and [synchronization handles](/manual/sync). Ordinary data crosses the task boundary by ownership. Preemption preserves the task's locks, cancellation state and diagnostic context. A task waiting for a lock must still wait for the holder to release it.
 
 ### Loop And Call Safepoints
 
-The compiler inserts a cooperative scheduling check on every semantic loop backedge. Reaching the ordinary tail of a `while` or `for` body passes the backedge, and so does `continue`. `break`, `return`, and other exits that leave the loop do not. These checks let a tight loop eventually return to the scheduler, so ready timers, Queue operations, and socket work are not starved indefinitely.
+The compiler inserts a scheduling check on every semantic loop backedge. Reaching the ordinary tail of a `while` or `for` body passes the backedge, and so does `continue`. `break`, `return`, and other exits that leave the loop do not. These checks let a tight loop eventually return to the scheduler, so ready timers, Queue operations, and socket work are not starved indefinitely.
 
 Recursion has no backedge, so the entry of every function that lies on a call cycle is a safepoint too. A function lies on a call cycle when it calls itself, directly or through other functions. The compiler finds the cycles conservatively: a call through a function value, a dynamic method, or a builtin that may call back into Aura code is assumed to reach every function that escapes as a value, a method, or a `Display` implementation. Deep recursion with no loop, such as a naive `fib`, therefore returns to the scheduler like a loop does. Entries of functions that are not on a cycle carry no check.
 
-A safepoint is not preemption, and it does not inspect cancellation. A single long iteration or a long call that is not recursive can still delay every sibling pinned to the same worker until it reaches a backedge or a recursive entry. Long straight-line CPU work with no loop, recursion, or scheduler operation can do the same.
+A task starts with a 5 ms slice. The scheduler adds up the elapsed time the task spends running, using a monotonic clock. Time in the ready queue does not count. A blocking wait or preemption gives the task a fresh slice.
+
+At the next check after expiry, the scheduler preempts the task. The worker polls for events and tries to start a queued child. If it has no local child to start, it tries to steal one from another worker before resuming the task. Local peers can get a turn sooner. These checks leave cancellation state alone.
+
+The slice gives no upper bound on a task's response time. Long straight-line code, one expensive loop body or a synchronous foreign call can delay the next check.
 
 - Use `cancelled()` when the task must observe cancellation.
 - Use `yield_now()` when the program needs an explicit scheduling point between chosen chunks.
 
-Neither automatic nor explicit yielding specifies which ready local task runs next.
+Neither automatic nor explicit yielding specifies which ready task runs next.
 
-MIR execution amortizes the cooperative yield with 8 units of function-local loop fuel, and yields at every recursive entry below a task's first call, since an interpreted call costs far more than a yield. Direct native code uses 4,096 units of function-local loop fuel, kept in a register, and 4,096 units of per-task call fuel, kept in the task's frame stack. Each replenishes its fuel after yielding. A program proven to have no possible sibling Aura task elides both checks entirely. These backend strategies may produce different valid interleavings. Scheduling order is not observable language order.
+MIR execution batches scheduling checks with 8 units of function-local loop fuel, and yields at every recursive entry below a task's first call, since an interpreted call costs far more than a yield. Direct native code uses 4,096 units of function-local loop fuel, kept in a register, and 4,096 units of per-task call fuel, kept in the task's frame stack. Each replenishes its fuel after yielding. A program proven to have no possible sibling Aura task elides both checks entirely. These backend strategies may produce different valid interleavings. Scheduling order is not observable language order.
 
 ### `yield_now()`
 
-`yield_now()` places the current lightweight task back in its worker's ready set. It returns when that worker selects the task again. Other runnable local tasks get a chance to proceed without waiting for an event or deadline.
-
-`yield_now()` does not migrate the coroutine or steal work. It does not guarantee that a different task runs, and it does not specify a ready-task order. With no current schedulable lightweight task, it returns without effect.
+`yield_now()` places the current task back in the ready set immediately. It returns when the scheduler selects the task again. The yield can exhaust the task's slice. It guarantees neither a particular order nor that a different task runs. With no current schedulable task, it returns without effect.
 
 ### Task Stacks
 
@@ -13356,13 +13386,15 @@ Deadline overflow never silently becomes an unlimited wait. The error depends on
 | Has a process-error carrier | `process.Error.Io(io.Error.InvalidInput)` |
 | Has neither typed carrier | Traps with `AU4001` |
 
-Filesystem operations and some host operations run on the generic blocking-I/O pool. When its optional pending-queue bound is full, Aura tasks wait for admission through the scheduler in FIFO order. They do not block a pinned worker.
+A task can wait for a timer, socket, file operation, child process or [foreign call marked `blocking`](/manual/ffi) while its worker runs other tasks. An ordinary foreign call keeps the worker busy until the call returns.
 
-Cancellation or deadline expiry before queue insertion prevents the operation from being submitted. Once inserted, the operation cannot be retracted. Cancelling the Aura task cancels its wait, not an operating-system call that is already pending or executing. So a cancelled write or other side-effecting operation may complete in the host after Aura stops waiting, and its late result is discarded. A program that needs transactional cancellation must write to a temporary artifact and commit it explicitly.
+Filesystem operations and some host operations run on the generic blocking-I/O pool. When its optional pending-queue bound is full, Aura tasks wait for admission through the scheduler in FIFO order. This leaves the scheduler worker free to run other tasks.
+
+For cancellable I/O, cancellation or deadline expiry before queue insertion prevents submission. Once inserted, the operation cannot be retracted. Cancelling the Aura task cancels its wait, not an operating-system call that is already pending or executing. So a cancelled write or other side-effecting operation may complete in the host after Aura stops waiting, and its late result is discarded. A program that needs transactional cancellation must write to a temporary artifact and commit it explicitly.
 
 Bounding accepted pending jobs does not bound admission waiters. It does not guarantee progress for unrelated blocking I/O while every configured worker stays stuck.
 
-Process cancellation and close operations signal or terminate according to the process API. Group-enabled processes extend those operations to the maintained host process group behavior.
+When another task can run, the blocking-I/O pool creates the child process and sets up its pipes. The caller waits through an accepted launch so it can supervise or close the child. Process cancellation and close operations signal or terminate according to the process API. Group-enabled processes extend those operations to the maintained host process group behavior.
 
 ## Standard Streams
 
@@ -15837,10 +15869,29 @@ A call runs in this order:
 A result validation failure cannot roll back foreign side effects or bytes
 the function wrote.
 
-Every foreign call is synchronous. It occupies the current Aura worker until
-the native function returns. It does not move to the blocking I/O pool and
-does not create an implicit scheduling point. A long or blocking native call
-can delay other tasks pinned to that worker.
+### Blocking Calls
+
+Mark a foreign call that may wait with `blocking`. Place it after the return
+type and any `symbol` clause, before the colon that opens a contract.
+
+```aura fragment
+extern "C" def getchar() -> int32 blocking
+extern "C" def read_byte() -> int32 symbol "getchar" blocking
+```
+
+The calling task waits for the result while its worker can run other tasks.
+The blocking I/O pool calls C. The pool can fill up if calls never return.
+Cancellation does not interrupt the call or release its arguments early.
+The task observes cancellation at its next cancellation point.
+
+Use this marker only for functions safe to call on any pool thread. They
+must never call Aura back. Any returned pointer must remain valid when the
+caller resumes. AU4100 rejects a callback parameter or a handle's automatic
+`drop` function on a blocking declaration. Keep those declarations unmarked.
+
+An unmarked call occupies the current worker until C returns. A freestanding
+program runs all calls directly. See `examples/packages/ffi_blocking` for
+a complete package.
 
 FFI declarations are unsafe contracts. Aura cannot verify that the real C
 signature, pointer retention, allocation, thread safety, and mutation behavior
@@ -15888,6 +15939,7 @@ never appears in source-visible output or diagnostics.
 | `AU3008` | An opaque handle at a task or Queue `Transfer` boundary. |
 | `AU4001` | A non-canonical C boolean: the byte a function returned, stored through a `mut bool` or a `mut ptr[bool]`, or left in a `bool` field of a struct, was neither `0` nor `1`. |
 | `AU4005` | A recoverable runtime boundary failure: a null opaque-handle result, a null or invalid UTF-8 `cstr` result or callback argument, an outgoing `cstr` with an embedded NUL, an incorrect array-field or union byte count, and interpreter library, symbol or marshalling failures. |
+| `AU4100` | A `blocking` declaration takes a callback or serves as a handle destructor. Remove `blocking` or close the handle explicitly. |
 
 Aura panics and traps never unwind through a foreign frame. Pre-call failures
 stop before entry, and post-call failures are raised after return.
@@ -15911,7 +15963,7 @@ read the keyboard and mouse, and write an image. The maintained
 `examples/packages/ffi_getpid`
 package and the FFI acceptance tests run the same declarations on both.
 
-A foreign call from a built program costs about what the same call costs
+An unmarked foreign call from a built program costs about what the same call costs
 from C. A scalar call such as `labs` takes under a nanosecond more than the
 function itself. A `str` or `list[uint8]` argument adds a few nanoseconds to
 find its bytes, and a `str` literal adds nothing. A `cstr` argument or
@@ -25836,7 +25888,7 @@ The same decision divides task results statically into repeatable values and sin
 - Otherwise each result method consumes the unique observation right, even when it reports timeout, cancellation, or failure.
 - Multi-task waits consume their entire task list, and `wait_any` abandons the unchosen rights.
 
-The pinned-worker runtime relies on these rules to run sibling task bodies safely on different host threads. Queue and Task handle identity can cross workers. Every other capture or result stays an owned `Transfer` value rather than a shared capability.
+[Preemption](/manual/concurrency#workers-and-scheduling) preserves these ownership rules. The task keeps any lock it holds. A change of worker gives no other task access to its data.
 
 ## Resources And `with`
 
@@ -31343,7 +31395,7 @@ See [Language Specification](/manual/language-specification) and [Conformance](/
 ### Foreign Functions
 
 - A package enables the foreign function interface with `allow_ffi = true` in its manifest.
-- Bodyless `extern "C"` functions call C symbols synchronously. They pass fixed-width scalars, pointers to one scalar, pointers to elements of lists or Arrays, C structs with scalar or fixed-size array fields, C unions, pointer-length text and byte views, NUL-terminated `cstr` text, and opaque handles. A named top-level callback accepts scalars, pointers to one scalar, and `cstr` parameters.
+- Bodyless `extern "C"` functions call C symbols synchronously. On hosted targets, the `blocking` suffix runs the function on the blocking-I/O pool while the calling task waits. Extern calls pass fixed-width scalars, pointers to one scalar, pointers to elements of lists or Arrays, C structs with scalar or fixed-size array fields, C unions, pointer-length text and byte views, NUL-terminated `cstr` text, and opaque handles. A named top-level callback accepts scalars, pointers to one scalar, and `cstr` parameters.
 - Libraries are named in the manifest's `[ffi]` table and linked dynamically.
 - FFI-enabled dependencies must be visible in the root manifest's exact `[ffi] dependencies` report.
 - Externs are direct-call-only.
@@ -31434,11 +31486,11 @@ There is no `Channel`, statement-form `select`, bare `spawn`, or detached task. 
 
 ### Workers
 
-Task bodies run on pinned cooperative scheduler workers on both maintained backends.
+Both backends [preempt tasks at scheduling checks](/manual/concurrency#workers-and-scheduling) after a 5 ms slice.
 
-- The default worker count is the available parallelism reported by the host. The provisional `AURA_WORKERS=<positive integer>` override selects an explicit count.
-- A child starts on its parent's worker, and an idle worker may steal it before it first runs. Once a task runs, its coroutine stack never migrates.
-- `yield_now()` yields only to runnable work on the same worker.
+- The default worker count is the available parallelism reported by the host. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
+- An idle worker can take a child before it starts or schedule a preempted task. Its stack stays on the original operating system thread.
+- `yield_now()` gives runnable tasks a turn without waiting for the end of a slice.
 - Compiler-inserted checks on every loop backedge keep a tight loop from starving ready timers, Queue operations, and sockets on the same worker indefinitely. Ordinary loop tails and `continue` take part. `break` and `return` bypass the backedge. The entry of every function on a call cycle carries the same check, so deep recursion with no loop yields too.
 - The checks do not inspect cancellation. One long loop body can still delay same-worker siblings.
 - Ordinary tasks request a guarded 768 KiB coroutine stack. Explicit requests may go up to 64 MiB.
@@ -31454,17 +31506,17 @@ A separate process-wide pool runs blocking I/O. It is lazily initialized.
 - `AURA_BLOCKING_QUEUE_CAPACITY` optionally bounds accepted pending jobs only. When it is omitted, the pending queue is unbounded.
 - Full-queue admission is FIFO and scheduler-aware.
 - MIR, direct, and standalone execution reject invalid values with `AU4006` before user code runs.
-- Cancellation or timeout before queue insertion prevents submission. Accepted work runs once, and an abandoned result is discarded.
+- For cancellable I/O, cancellation or timeout before queue insertion prevents submission. Accepted work runs once, and the pool discards an abandoned result. A blocking foreign call keeps its arguments until it returns.
 - The bound cannot interrupt host calls or guarantee unrelated blocking-I/O progress while all workers are occupied.
 
 ### Transfer Across Tasks
 
 - The compiler derives structural Transfer checks for task captures, task results, and Queue payloads.
 - Task handles are Copy only under conditions, and non-repeatable results are statically single-consumer.
-- Queue and Task handles are the maintained cross-worker channels. All other boundary values stay owned and share-nothing through `Transfer`.
+- Tasks can share Queue, Task and synchronization handles. Other values cross the task boundary as owned `Transfer` data.
 - Cancellation and diagnostic context stay per task.
 - Scheduling, completion, and program-output order are unspecified.
-- Task execution is multicore, and idle workers steal children that have not started. Preemption, moving a started task, worker introspection, and detached tasks are not available. Parallel speedup depends on the program.
+- Aura exposes no worker identity or affinity API. Tasks cannot detach from their groups. Parallel speedup depends on the program.
 
 See [Execution Model](/manual/execution-model) and [Current Limits](/manual/current-limits).
 
@@ -33202,7 +33254,7 @@ A generic task target is usable when call inference has already produced complet
 
 This rule stops a nested handle such as `Task[Task[str]]` from being copied to duplicate a single-consumer result right.
 
-**Runtime.** The pinned-worker runtime uses this classification at its task boundary. Queue and Task handle state is synchronized for cross-worker use. All other task captures and results stay owned, structural `Transfer` values. So the boundary stays share-nothing even when sibling task bodies run on different pinned workers.
+**Runtime.** A task keeps its owned data when another worker takes over scheduling it. Tasks can share state through Queue, Task and [synchronization handles](/manual/sync).
 
 ## Fixed Arrays
 
@@ -35037,7 +35089,7 @@ relies on it.
 | Float `//`, `%` and `**` | The result is unknown. Bounds on the inputs alone do not establish a bound on that result. |
 | The elements of `Array` `transpose`, `matmul`, `dot`, comparisons, and elementwise functions, and slices along later axes | The result's shape only. A quantifier over `Array` elements in a contract, such as `forall(i in range(n), a[i] >= 0)`, is checked at run time only: state each element, or use a `list`. |
 | `tensor` values, and tensor operations such as `permute`, `slice`, `cat`, `where`, and `softmax` | The numbers are not modeled. Shapes are: `matmul`, elementwise operators with broadcasting, `reshape`, `transpose`, reductions along an axis, and `item` check their shape rules and give the result's shape. The verifier tracks [dtype and device](/manual/tensors#metadata-contracts) for supported operations. It cannot prove a GPU is available. |
-| Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result, unless the function has a [library contract](/manual/library-contracts). Calls of `random.secure_int`, `random.secure_bytes`, and functions of `numbers`, `collections`, `simd`, and the prelude get their `ensures`. |
+| Library calls, such as `json`, `io`, `regex`, and `time` | Nothing about the result, unless the function has a [library contract](/manual/library-contracts). Calls of `random.secure_int`, `random.secure_bytes`, and functions of `numbers`, `collections`, `simd`, and the prelude get their `ensures`. The integer vector operators `+`, `-`, `*` and unary `-` of `simd.I64x2` and `simd.I64x4` give each lane's exact value and check every lane for overflow, like a scalar `+`. |
 | Recursive spec functions | Unfolded eight levels deep. A check that needs more is reported as `AU5104`. |
 
 A `requires` clause that no input can meet, such as
@@ -61707,11 +61759,10 @@ code under the check is proved from there.
 
 ## What can cross into a task
 
-Tasks in Aura really do run in parallel. The runtime starts one scheduler worker
-per core the host reports (you can set the count with the `AURA_WORKERS`
-environment variable), and each task is pinned to one worker for its whole life.
-There is no global interpreter lock, so two CPU-bound tasks can use two cores at
-once, unlike two Python threads.
+Two tasks can use two cores at once. By default, Aura starts one scheduler
+worker per unit of parallelism the host reports. You can set the count with
+`AURA_WORKERS`. A worker with nothing to do can pick up a child before it
+starts or take over scheduling a task that has used up its time slice.
 
 Everything passed to a task, and everything a task returns, must be
 `Transfer`. This means a value can safely cross to another worker. For an
@@ -61720,7 +61771,7 @@ handle can reach data that several workers use at once. The compiler works out w
 types are `Transfer` from their structure. Numbers, strings, lists and
 dictionaries of transferable values, and your own classes and enums built from
 them all qualify. A live host resource doesn't, because an open file handle
-belongs to the worker that opened it:
+belongs to the task that opened it. Here's what happens if we pass one.
 
 ```aura check-fail:AU3008
 import fs
@@ -62450,11 +62501,14 @@ rule of thumb is that any loop that may run for a long time should either
 receive from a queue (whose loop ends on cancellation by itself) or check
 `cancelled()` in its condition.
 
-The same applies to loops that do pure computation and never wait at all. The
-compiler inserts a scheduling check at the end of every loop iteration so that a
-busy task can't starve the other tasks on its worker forever, but that check
-doesn't look at cancellation. A long calculation that should be stoppable has to
-ask:
+Suppose we run a long calculation on one worker. How can a second task get
+a chance to cancel it? Aura gives each task a 5 ms time slice. Once the
+slice runs out, the calculation yields at its next scheduling check. The
+compiler puts these checks in loops and recursive calls. One long iteration
+can still delay the next turn.
+
+That lets the second task ask us to stop. We still have to read the request
+in our calculation, so let's check `cancelled()` inside the loop.
 
 ```aura
 def crunch():
@@ -64401,7 +64455,7 @@ error[AU3008]: task argument `listener` cannot cross a task boundary because `ne
 
 Values that move into a task must be `Transfer`, and a live socket is not.
 The help line puts the rule in one sentence: send plain owned data between
-tasks, and keep host resources on the worker that owns them. A listener,
+tasks, and keep host resources with the task that owns them. A listener,
 stream, file, or child process is a handle to state inside the operating
 system and the runtime, not data, and Aura keeps each one with the task that
 opened it. The checker enforces that at compile time, so a socket can never
@@ -64683,13 +64737,12 @@ five unreachable addresses still gives up after two seconds.
 Some of that work cannot be done without blocking an operating-system thread.
 Host name lookup in particular goes through the C library's resolver, which
 offers no way to wait for it without a thread. If that happened on a
-scheduler worker, one slow DNS server could freeze every Aura task pinned to
-the same worker. So Aura sends name resolution, binding, and blocking connect
-calls to a separate pool of threads and parks the waiting task until the pool
-answers. If the deadline passes or the task is cancelled before the pool
-picks up the job, the job is never started. Once a pool thread has started a
-lookup it cannot be interrupted, so Aura stops waiting and throws away the
-late answer.
+scheduler worker, one slow DNS server could delay every task waiting for
+that thread. So Aura sends name resolution and listener binding to a
+separate pool of threads. The waiting task parks while its worker runs
+other tasks. If the deadline passes or the task is cancelled before the
+pool accepts the job, the lookup never starts. Once the pool accepts a
+lookup, Aura can stop waiting and discard a late answer.
 
 You rarely need to think about the pool, but two environment variables tune
 it: `AURA_BLOCKING_WORKERS` sets the exact thread count (the default is
@@ -68227,11 +68280,24 @@ result that is anything other than `0` or `1` traps with `AU4001`.
 
 Everything else is outside Aura's reach. A segmentation fault, an abort, an
 out-of-bounds write, or a C++ exception unwinding through the call is not
-turned into an Aura error; it may end the process on the spot. And every
-foreign call is synchronous: it runs on the current scheduler worker until it
-returns, without a scheduling point, so a C function that blocks for a second
-stalls every task on that worker for a second. Keep foreign calls short, or
-keep blocking work in a process you start with the `process` module.
+turned into an Aura error. It may end the process on the spot.
+
+## Waiting for C
+
+Suppose we call the C library's `getchar` to read a byte. It might take us
+a minute to type anything. By default C runs on our task's worker, so we'd
+keep other tasks on that worker waiting too. We can add `blocking` to our
+declaration to let those tasks run while we wait.
+
+```aura fragment
+extern "C" def getchar() -> int32 blocking
+```
+
+Aura sends the call to a thread in its blocking I/O pool. Our task still
+waits until C returns, even if we cancel it, because C may be using memory
+we lent it. Only mark a function this way if it can run on another thread
+and won't call back into Aura. See [Blocking Calls](/manual/ffi#blocking-calls)
+for the rules.
 
 ## Stating what a C function needs
 

@@ -433,6 +433,11 @@ run. Because nothing checks an erased call when the program runs, a lemma
 or a lemma call that the verifier cannot prove keeps
 `aura build --remove-proved-checks` from removing any check.
 
+A proof must end, since nothing runs it to notice one that does not. A
+lemma that calls itself, directly or through other lemmas, needs a
+`decreases` measure, and so does a `while` loop in a lemma body or a `by`
+block. Leaving one out is `AU2048`.
+
 ## Proof Steps
 
 When `aura verify` cannot prove a check on its own, a proof step tells it

@@ -3336,6 +3336,9 @@ fn scheduler_mixed_wakeups_complete_in_mir_and_direct_backends() {
     );
 }
 
+#[path = "cli/preemption.rs"]
+mod preemption;
+
 #[test]
 fn yield_now_fairness_remains_observable_on_one_worker() {
     let source = include_str!("../../aura-compiler/tests/fixtures/run-pass/yield_now_fairness.au");
@@ -11150,7 +11153,7 @@ fn build_with_direct_backend_supports_list_iteration_example() {
     assert_direct_backend_example_runs(
         "examples/collections/list_iteration.au",
         "vec-iteration-direct",
-        "Ada\nGrace\n2\n9\n",
+        "Ada\nGrace\n2\n4\n5\n2\n",
     );
 }
 
@@ -11462,7 +11465,7 @@ fn default_build_supports_list_iteration_example() {
     assert_default_backend_example_runs(
         "examples/collections/list_iteration.au",
         "vec-iteration-auto",
-        "Ada\nGrace\n2\n9\n",
+        "Ada\nGrace\n2\n4\n5\n2\n",
     );
 }
 
@@ -12225,7 +12228,7 @@ fn run_executes_list_iteration_example() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "Ada\nGrace\n2\n9\n"
+        "Ada\nGrace\n2\n4\n5\n2\n"
     );
 }
 
@@ -16232,6 +16235,9 @@ def test_ffi():
 
 #[test]
 fn aura_test_json_runner_failures_use_reason_and_do_not_leak_program_stdout() {
+    // The timeout covers interpreter start-up too, which takes about 50 ms
+    // in a debug build on an idle machine, so a short limit can fire before
+    // the program prints.
     let temp = TempDir::new("aura-test-json-runner-failure");
     let source_path = temp.path().join("timeout.au");
     fs::write(
@@ -19016,6 +19022,8 @@ def main() -> None:
     }
 }
 
+#[path = "cli/blocking_ffi.rs"]
+mod blocking_ffi;
 #[path = "cli/doc_html_fmt.rs"]
 mod doc_html_fmt;
 #[path = "verify_mutate_cli/cases.rs"]
