@@ -1,2 +1,2 @@
 def main():
-    queue = Queue[int32](capacity=0)
+    _queue = Queue[int32](capacity=0)

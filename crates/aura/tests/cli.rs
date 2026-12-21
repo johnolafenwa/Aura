@@ -3724,7 +3724,7 @@ def run(dir: str) -> Result[None, io.Error]:
     print(try two_handles(path.join(dir.clone(), "two.txt")))
     print(try many_lines(path.join(dir.clone(), "many.txt")))
     with group = TaskGroup():
-        task = group.start(task_write, path.join(dir.clone(), "task.txt"))
+        _task = group.start(task_write, path.join(dir.clone(), "task.txt"))
     print(try fs.read_to_string(path.join(dir.clone(), "task.txt")))
     mut pending = try fs.create(path.join(dir, "trap.txt"))
     try pending.write_all("before trap\n")
@@ -5118,7 +5118,11 @@ fn compile_commands_emit_the_shared_structured_diagnostic_schema() {
                 )
             });
         assert_eq!(report["schema_version"], 1, "{command_name}");
-        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 2);
+        let second = &report["diagnostics"][1];
+        assert_eq!(second["code"], "AU2001", "{command_name}");
+        assert_eq!(second["message"], "unknown name `also_missing`");
+        assert_eq!(second["primary_span"]["start"]["line"], 3);
         let diagnostic = &report["diagnostics"][0];
         assert_eq!(diagnostic["code"], "AU2001", "{command_name}");
         assert_eq!(diagnostic["severity"], "error", "{command_name}");
@@ -19016,6 +19020,26 @@ def main() -> None:
 mod doc_html_fmt;
 #[path = "verify_mutate_cli/cases.rs"]
 mod verify_mutate_cli;
+
+#[test]
+fn diagnostics_example_runs() {
+    let path = repo_root()
+        .join("examples")
+        .join("tooling")
+        .join("diagnostics.au");
+    let run = Command::new(aura_bin())
+        .arg("run")
+        .arg(path)
+        .output()
+        .expect("failed to run the diagnostics example");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    assert!(!String::from_utf8_lossy(&run.stderr).contains("AU5001"));
+}
 
 #[test]
 fn verify_std_strict_is_the_library_gate() {

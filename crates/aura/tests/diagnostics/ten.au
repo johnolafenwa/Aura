@@ -1,0 +1,12 @@
+def main() -> int32:
+    print(missing01)
+    print(missing02)
+    print(missing03)
+    print(missing04)
+    print(missing05)
+    print(missing06)
+    print(missing07)
+    print(missing08)
+    print(missing09)
+    print(missing10)
+    return 0
