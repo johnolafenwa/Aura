@@ -156,6 +156,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - The foreign function interface (FFI) is package-only and requires `[package] allow_ffi = true`. A root package also reports every reachable FFI-enabled dependency under exact `[ffi] dependencies`.
 - Libraries are named in the manifest's `[ffi]` table and linked dynamically. There is no static-library or per-declaration library setting.
 - Calls run synchronously on the current worker.
+- The exception is a [foreign function marked `blocking`](/manual/ffi). On hosted targets, its caller waits while the worker runs other tasks. A blocking declaration cannot take a callback or serve as an implicit `drop` function.
 - The ABI accepts fixed-width scalars, pointers to one scalar, pointers to scalar or struct arrays, C structs and unions, temporary text and byte views, same-length mutable byte views, NUL-terminated `cstr` text, and opaque handles. Empty views use `(NULL, 0)`.
 - A callback is a named top-level function. Its parameters can be scalars, pointers to one scalar, or NUL-terminated UTF-8 text declared as `cstr`. Declare a handle parameter as `uint64`. The result is a scalar or `None`.
 - Variadic functions, returned views and asynchronous foreign calls are unavailable. Raw pointers support element offsets. Named unsigned C bit-fields support checked assignment. A writable C union member overlaps the other members.
@@ -199,6 +200,13 @@ time. [Freestanding Builds](/manual/freestanding)
 - A [debug build](cli-and-tooling.md#debug-builds) does not show unions, callables, or a class with a field of more than one word, and lldb evaluates C expressions rather than Aura ones. A released value reads `<unset>` or null.
 
 ### Scheduling
+
+- The interpreter and native backend preempt a task at its next runtime scheduling check after a 5 ms slice. A long loop body, straight-line computation or unmarked foreign call can delay that check. Cancellation requires a separate check.
+- An idle worker can schedule a preempted task. Its stack stays on its original operating system thread. Tasks sharing that thread run one at a time.
+- `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
+- Execution order and parallel speedup are unspecified. Aura exposes no worker identity, affinity controls or detached tasks. See [Workers And Scheduling](/manual/concurrency#workers-and-scheduling).
+
+#### Aura 0.18 Scheduling
 
 - Aura task code runs on pinned cooperative scheduler workers. The default count is the available parallelism reported by the host. The `AURA_WORKERS=<positive integer>` override selects an explicit count.
 - A task keeps the worker that first runs it for its lifetime. Idle workers steal only children that have not started; a started task's coroutine stack never migrates, so a worker that took several long tasks cannot hand one off later.

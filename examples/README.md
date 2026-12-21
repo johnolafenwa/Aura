@@ -291,6 +291,7 @@ package authorization.
 | `workspace/app/` | A workspace-root `Aura.toml`, member packages, and a sibling path dependency resolved through the member package manifest | `8` |
 | `test_coverage/` | A test suite that covers both outcomes of a function in an imported package module | `2 passed; 0 failed` and file coverage totals |
 | `ffi_getpid/` | Selects the Windows `_getpid` or Unix `getpid` C function | `true` on both backends |
+| `ffi_blocking/` | Checks a path through a blocking C call | `true` on both backends |
 | `sqlite_notes/` | A binding of the system SQLite library: `[ffi] libraries`, `cstr` text, `mut Handle \| None` out-parameters, a row callback, and opaque handles with `drop` functions | three row ids, two notes, a row report, an SQLite error message, and `0` bytes still allocated |
 | `raylib/` | A binding of the raylib graphics library, generated from raylib's API description: structs by value, `cstr` text, `mut` struct and scalar parameters, and constants. Three programs use it: a brick game with keyboard and mouse input, a 3D scene with a camera and a model, and a picture written to a PNG with no window | `picture.au` prints the size of its image and two colors |
 
@@ -357,15 +358,14 @@ compiler, CLI, and language-server regression tests cover them instead.
 
 ### `concurrency/`
 
-Concurrency examples run on Aura's pinned-worker scheduler on both backends.
+Concurrency examples run on both backends.
 By default the runtime uses all of the host's available cores. Set
 `AURA_WORKERS=<positive integer>` to pick a worker count for testing or
 deployment. This override is provisional.
 
-The runtime assigns a task to a worker when the task is spawned. The task's
-coroutine stack never migrates, and it never takes part in work stealing.
-Queue and Task handles are the channels between workers. Every other task
-capture and result is an owned `Transfer` value that the compiler checks.
+The compiler inserts scheduling checks in loops and recursive calls.
+Run `preemption.au` with one worker to see four tasks advance together
+without explicit yields. See [Workers And Scheduling](../docs/manual/concurrency.md#workers-and-scheduling).
 
 These examples use only structurally `Transfer` task captures, results, and
 Queue payloads:
@@ -382,10 +382,11 @@ printed-output order unless they coordinate that order explicitly.
 
 | File | Shows | Prints |
 | --- | --- | --- |
+| `preemption.au` | Four tasks count arrivals at a barrier over four rounds. | `16` |
 | `task_group_start.au` | Structured task startup with `TaskGroup.start(...)`, `Queue[T]().poll()`, and `Task.result_or(...)`. Without a timeout, `poll()` and `result_or(...)` are immediate non-blocking checks. | `2`, `4`, `6` |
 | `queue_iteration.au` | Bare `for value in jobs:` receive iteration until close. Every item arrives owned. | `1`, `2` |
 | `queue_timeout.au` | `Queue.get_or(default, timeout=...)` for the ordinary timeout case | `timeout` |
-| `bounded_queue.au` | `Queue[T](capacity=...)` and `Queue.put(...)` waiting for bounded-capacity space on the pinned-worker scheduler | `queued 1`, `queued 2`, `3` |
+| `bounded_queue.au` | `Queue[T](capacity=...)` and `Queue.put(...)` waiting for bounded-capacity space on the scheduler | `queued 1`, `queued 2`, `3` |
 | `send_result.au` | `Queue.put()` returning `Result[None, SendError[T]]`, including `Closed(...)`, `Cancelled(...)`, `TimedOut(...)`, and `Full(...)` | `7` |
 | `task_group_start_soon.au` | Structured background work with `TaskGroup.start_soon(...)` | `9` |
 | `task_group_associated_method.au` | Starting associated methods without `self` through `TaskGroup.start(...)` | `5`, `7` |
@@ -536,6 +537,7 @@ cargo run -p aura -- run examples/io/udp_echo.au
 cargo run -p aura -- run examples/io/http_roundtrip.au
 cargo run -p aura -- run examples/io/websocket_roundtrip.au
 cargo run -p aura -- run examples/io/unix_tls_roundtrip.au
+cargo run -p aura -- run examples/concurrency/preemption.au
 cargo run -p aura -- run examples/concurrency/task_group_start.au
 cargo run -p aura -- run examples/concurrency/bounded_queue.au
 cargo run -p aura -- run examples/concurrency/send_result.au

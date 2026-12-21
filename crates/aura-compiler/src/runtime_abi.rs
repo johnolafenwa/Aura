@@ -555,6 +555,7 @@ runtime_functions! {
     FfiCallbackLocalTextGuard => ("aura_direct_ffi_callback_local_text_guard", [I64, I64, I64, I64, I64], None),
     FfiCallbackText => ("aura_direct_ffi_callback_text", [I64, I64, I64], Some(I64)),
     FfiReleaseCallbackText => ("aura_direct_ffi_release_callback_text", [I64], None),
+    FfiBlocking => ("aura_direct_ffi_blocking", [I64, I64], None),
     FfiCallbackCheck => ("aura_direct_ffi_callback_check", [], None),
     MonotonicTimeMs => ("aura_direct_monotonic_time_ms", [], Some(I64)),
     MathInteger => ("aura_direct_math_integer", [I64, I64, I64], Some(I64)),

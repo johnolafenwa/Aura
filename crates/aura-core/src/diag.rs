@@ -787,6 +787,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "test coverage source read failed",
     },
     DiagnosticCodeInfo {
+        code: "AU4100",
+        band: "names/types",
+        title: "invalid blocking foreign declaration",
+    },
+    DiagnosticCodeInfo {
         code: "AU5001",
         band: "lint",
         title: "unused local binding",

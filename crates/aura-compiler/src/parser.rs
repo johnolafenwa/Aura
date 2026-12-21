@@ -1170,6 +1170,10 @@ impl Parser {
             .collect();
         let c_string_result = take_c_string(&mut return_type);
         let symbol = self.parse_extern_symbol_clause()?;
+        let blocking = matches!(self.peek_kind_at(self.index), Some(TokenKind::Identifier(word)) if word == "blocking");
+        if blocking {
+            self.bump();
+        }
         // An indented block holds only the trusted contract.
         let refined = self.take_refinements();
         let written = if self.eat_simple(&TokenKind::Colon).is_some() {
@@ -1181,6 +1185,7 @@ impl Parser {
         let contracts = with_refinements(refined, written);
 
         Ok(Item::ExternFunction(ExternFunctionDecl {
+            blocking,
             public,
             abi,
             name,

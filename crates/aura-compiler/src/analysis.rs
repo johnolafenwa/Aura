@@ -6812,9 +6812,10 @@ fn symbols_from_module(module: &Module, source: &str) -> Vec<AnalysisSymbol> {
                 &function_decl.name,
                 "function",
                 format!(
-                    "extern \"{}\" -> {}",
+                    "extern \"{}\" -> {}{}",
                     function_decl.abi,
-                    lower_type_ref(&function_decl.return_type)
+                    lower_type_ref(&function_decl.return_type),
+                    function_decl.blocking_suffix()
                 ),
                 function_decl.name_span,
                 Vec::new(),
@@ -7558,11 +7559,12 @@ fn format_extern_function_hover(function_decl: &crate::ast::ExternFunctionDecl) 
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "```aura\nextern \"{}\" function {}({}) -> {}\n```",
+        "```aura\nextern \"{}\" function {}({}) -> {}{}\n```",
         function_decl.abi,
         function_decl.name,
         params,
-        lower_type_ref(&function_decl.return_type)
+        lower_type_ref(&function_decl.return_type),
+        function_decl.blocking_suffix()
     )
 }
 
@@ -8808,11 +8810,12 @@ fn format_extern_function_detail(function_decl: &crate::ast::ExternFunctionDecl)
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "extern \"{}\" {}({}) -> {}",
+        "extern \"{}\" {}({}) -> {}{}",
         function_decl.abi,
         function_decl.name,
         params,
-        lower_type_ref(&function_decl.return_type)
+        lower_type_ref(&function_decl.return_type),
+        function_decl.blocking_suffix()
     )
 }
 

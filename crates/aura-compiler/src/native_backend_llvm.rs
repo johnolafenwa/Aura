@@ -250,6 +250,17 @@ impl ModuleBackend for LlvmModule {
         self.module_asm = fragments.join("\n");
     }
 
+    fn declare_private_entry(&mut self, signature: &Signature) -> Result<FuncHandle, String> {
+        let mut index = self.functions.len();
+        loop {
+            let name = format!(".aura_private_{index}");
+            if !self.names.contains_key(&name) {
+                return self.declare_function(&name, Linkage::Local, signature);
+            }
+            index += 1;
+        }
+    }
+
     fn declare_function(
         &mut self,
         name: &str,

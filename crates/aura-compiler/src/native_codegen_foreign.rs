@@ -38,6 +38,9 @@
 
 use super::*;
 
+#[path = "native_codegen_blocking.rs"]
+mod blocking;
+
 #[path = "native_codegen_c_bits.rs"]
 mod c_bits;
 
@@ -1089,12 +1092,21 @@ impl FunctionCompiler<'_> {
                 .call(self.runtime[RuntimeFn::FfiGiveUpHandle], &[handle]);
         }
         let symbol = self.builder.module().declare_foreign_symbol(&call.symbol)?;
-        let symbol = self.builder.import_function(symbol);
-        let address = self.builder.func_addr(types::I64, symbol);
-        let signature = self.builder.import_signature(arguments.signature);
-        let invocation = self
-            .builder
-            .call_indirect(signature, address, &arguments.values);
+        let results = if call.blocking && self.freestanding.is_none() {
+            blocking::invoke(
+                self.builder,
+                self.runtime[RuntimeFn::FfiBlocking],
+                symbol,
+                arguments,
+            )?
+        } else {
+            let symbol = self.builder.import_function(symbol);
+            let address = self.builder.func_addr(types::I64, symbol);
+            let signature = self.builder.import_signature(arguments.signature);
+            self.builder
+                .call_indirect(signature, address, &arguments.values)
+                .results
+        };
 
         for (copy, length) in copies {
             self.release_foreign_copy(copy, length);
@@ -1135,7 +1147,7 @@ impl FunctionCompiler<'_> {
             self.store_place(&place, writeback)?;
         }
         let prewrapped_result_handle = match result_handle {
-            Some(name) => Some(self.foreign_handle(invocation.results[0], name, call)?),
+            Some(name) => Some(self.foreign_handle(results[0], name, call)?),
             None => None,
         };
 
@@ -1240,7 +1252,7 @@ impl FunctionCompiler<'_> {
             _ if struct_result.is_some() => {
                 let (layout, slot, passing) = struct_result.expect("checked by the guard");
                 if let CPassing::Registers(pieces) = passing {
-                    for (piece, value) in pieces.iter().zip(&invocation.results) {
+                    for (piece, value) in pieces.iter().zip(&results) {
                         let (offset, _) = piece_type(*piece);
                         self.builder
                             .store(MemFlags::trusted(), *value, slot, offset);
@@ -1258,10 +1270,8 @@ impl FunctionCompiler<'_> {
                     self.owned_opaque_result(vec![instance.results[0]], call.return_type.clone())
                 }
             }
-            (Some(scalar), _) => {
-                self.foreign_scalar_result(&scalar, invocation.results[0], &call.symbol)?
-            }
-            (None, None) if result_text => self.foreign_text_result(invocation.results[0], call)?,
+            (Some(scalar), _) => self.foreign_scalar_result(&scalar, results[0], &call.symbol)?,
+            (None, None) if result_text => self.foreign_text_result(results[0], call)?,
             (None, Some(_)) if result_ffi.ffi_type == FfiType::OpaqueHandle => {
                 let handle = prewrapped_result_handle.expect("wrapped above");
                 self.trap_on_null_handle(handle, &call.symbol)?;
