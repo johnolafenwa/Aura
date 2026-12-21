@@ -18,6 +18,12 @@ in this file.
 - `aura build --remove-proved-checks` keeps the checks that evaluate a
   function's own `requires`. They were proved by assuming the clause itself,
   so a call from unverified code could pass with a wrapped value.
+- `aura verify` checks each lane of `+`, `-`, `*` and unary `-` on
+  `simd.I64x2` and `simd.I64x4` for overflow. These calls were reported
+  proved with no checks even though a lane could overflow and trap.
+- `aura verify` proves indexing in a stepped `for i in range(0, n, 4)`,
+  in `range(stop=n)` and in `range(0, stop=n)`, and the count of
+  `enumerate(xs, start=1)`, which it used to report as failed.
 - The interpreter and native runtime [preempt tasks](docs/manual/concurrency.md#workers-and-scheduling)
   at scheduling checks after a 5 ms slice. Idle workers can take over
   scheduling a preempted task.
