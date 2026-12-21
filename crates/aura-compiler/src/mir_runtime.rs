@@ -6831,6 +6831,15 @@ impl MirRuntime {
             .filter(|ty| !matches!(ty, Type::TypeParam(_)));
         let mut receiver = self.evaluate_owned_operand(object, env)?;
 
+        // A generic publisher checks the class of its actual payload.
+        if field == crate::ast::CLASS_INVARIANT_METHOD
+            && !matches!(&receiver,
+            Value::Instance(instance) if self.classes.get(instance.class_name.as_str())
+                .is_some_and(|class| class.methods.iter().any(|method| method.name == field)))
+        {
+            return Ok(Value::Unit);
+        }
+
         if field == "clone" && matches!(receiver, Value::Union(_)) {
             // A union clones as its active member (ADR-0052 A6); the
             // checker admits this only when every member clones.

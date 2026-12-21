@@ -11,9 +11,6 @@ in this file.
   a `decreases` measure, and so does a `while` loop in a lemma body or a
   `by` block. Such erased proofs never run, so the verifier must know they
   end. Missing one is `AU2048`.
-- `aura verify` follows a field write through a `view mut` binding, such as
-  `a.n = 7` after `view mut a = b`, to the value the view borrows. A lock
-  block proves the class invariants of the value it puts back.
 - `aura verify` reads the index an owned `for x in own xs:` loop takes as
   counting from the end, as it does at run time, so it checks the loop body.
   Each pass takes one element, so a counter the loop steps once a pass,
@@ -21,6 +18,10 @@ in this file.
 - `aura build --remove-proved-checks` keeps the checks that evaluate a
   function's own `requires`. They were proved by assuming the clause itself,
   so a call from unverified code could pass with a wrapped value.
+- `aura check`, `run` and `build` report independent errors and warnings
+  together. Use `--max-errors N` to set the limit and `--deny-warnings` to
+  reject warnings. Apply [suggested edits](docs/manual/diagnostics.md)
+  with `aura check --fix` or an editor quick fix.
 - The book and every program under `examples/` are written proof first:
   each listing passes `aura verify --strict`, and the Docs workflow checks
   it with `python3 scripts/check_doc_examples.py --verify`. A listing that
@@ -61,6 +62,10 @@ in this file.
 - Printing a deeply nested value read out of a list that keeps records in
   place, such as a nested `json.Value`, no longer overflows a small task
   stack in compiled programs.
+- Verification checks class invariants at mutex and queue boundaries,
+  proves signed float ranges and checks tensor dtype and device contracts
+  alongside shapes.
+
 - CLI archives include [Z3](docs/manual/verification.md#bundled-solver)
   for offline verification on Linux, macOS and Windows.
 - Compare two native builds with the MIR interpreter using

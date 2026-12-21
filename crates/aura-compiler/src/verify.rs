@@ -59,6 +59,8 @@ pub mod smt;
 mod spec;
 #[path = "verify_stability.rs"]
 mod stability;
+#[path = "verify_tensor.rs"]
+mod tensor;
 #[path = "verify_text.rs"]
 mod text;
 #[path = "verify_totals.rs"]

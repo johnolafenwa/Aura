@@ -13,7 +13,7 @@ def work() -> int64:
         with second = Tracer(name="second", trap=true):
             with third = Tracer(name="third", trap=true):
                 return 5
-    return 0
+    return 0  # allow(AU2201)
 
 def main():
     print(work())

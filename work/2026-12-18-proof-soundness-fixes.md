@@ -15,14 +15,10 @@ built-in proof engine found, each with a regression test.
   requires a `decreases` measure on a `lemma def` that can call itself,
   directly or through other lemmas of its module, and on a `while` loop in
   a lemma body or a `by` block (`AU2048`).
-- A field write through a `view mut` binding (`view mut a = b; a.n = 7`)
-  now updates what the view borrows. The write looked up the loan by the
-  whole path `a.n`, missed it, and forgot `a`, which no read uses, since
-  reads go through the loan to `b`. Forgetting a view also forgets what it
-  borrows.
-- A lock block proves the class invariants of the value it puts back, as a
-  call proves them of its arguments, and starts from a value that keeps
-  them. `Mutex.replace` and the next block assume them.
+- Writes through a view and the invariants a lock block hands back were
+  found here too and are fixed on main by the shared-value invariants work
+  (runtime guard before each publication); the regression test
+  `a_lock_block_hands_back_an_object_that_keeps_its_invariants` stays.
 - An owned `for x in own xs:` loop reverses the list and takes index -1
   each step. The verifier read -1 as a plain index, never in range, so the
   loop body looked dead. It now counts a negative index from the end, as

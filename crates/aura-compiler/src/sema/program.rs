@@ -629,7 +629,7 @@ fn check_with_context_unprefaced(module: Module, context: ModuleContext) -> Resu
         else {
             continue;
         };
-        match check_pipeline(fast_module, fast_context) {
+        match check_pipeline(fast_module, fast_context, None) {
             Ok(program) => return Ok(program),
             Err(_error) => {
                 #[cfg(test)]
@@ -637,10 +637,14 @@ fn check_with_context_unprefaced(module: Module, context: ModuleContext) -> Resu
             }
         }
     }
-    check_pipeline(module, context)
+    check_pipeline(module, context, None)
 }
 
-fn check_pipeline(module: Module, context: ModuleContext) -> Result<Program> {
+pub(super) fn check_pipeline(
+    module: Module,
+    context: ModuleContext,
+    recovery: Option<&Rc<super::diagnostics::Recovery>>,
+) -> Result<Program> {
     let mut module = module;
     let mut context = context;
     let generators = super::generators::expand(&mut module, &mut context)?;
@@ -649,17 +653,31 @@ fn check_pipeline(module: Module, context: ModuleContext) -> Result<Program> {
     let traits = super::std_derive::expand(&mut module, &mut context)?;
     let derived = super::json_derive::expand(&mut module, &mut context)?;
     super::assoc_bounds::expand(&mut module, &mut context);
-    super::iterator_loops::check_with_iterator_loops(module, context, |module, context| {
-        super::property_reads::check_with_property_reads(module, context, check_with_context_once)
-    })
-    .map_err(|error| {
+    let result =
+        super::iterator_loops::check_with_iterator_loops(module, context, |module, context| {
+            super::property_reads::check_with_property_reads(module, context, |module, context| {
+                if let Some(recovery) = recovery {
+                    recovery.reset();
+                }
+                check_with_context_once(module, context, recovery)
+            })
+        });
+    let map = |error| {
         generators.map_error(
             decorated.map_error(traits.map_error(derived.map_error(modules.map_error(error)))),
         )
-    })
+    };
+    if let Some(recovery) = recovery {
+        recovery.map_errors(map);
+    }
+    result.map_err(map)
 }
 
-fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Program> {
+fn check_with_context_once(
+    module: Module,
+    context: ModuleContext,
+    recovery: Option<&Rc<super::diagnostics::Recovery>>,
+) -> Result<Program> {
     let module_name = if context.module_name.is_empty() {
         "<main>".to_string()
     } else {
@@ -2530,7 +2548,8 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
                 &program.imported_modules,
                 &program.module_registry,
             )
-            .with_ffi(&program.extern_functions, &program.opaque_handles);
+            .with_ffi(&program.extern_functions, &program.opaque_handles)
+            .recovering(recovery);
             let closure_infos = checker.closure_infos.clone();
             let comprehension_infos = checker.comprehension_infos.clone();
             let mut function_obligations = BTreeMap::<String, BTreeSet<String>>::new();
@@ -2549,13 +2568,15 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
             // Associated types first: loops over `IntoIterator` sources in
             // the bodies below rely on them.
             for trait_impl in &program.trait_impls {
-                checker
-                    .with_module_name(&trait_impl.module_name)
-                    .with_type_params(
-                        type_param_scope(&trait_impl.type_params),
-                        trait_impl.type_param_bounds.clone(),
-                    )
-                    .check_trait_impl_assoc_types(trait_impl)?;
+                checker.report(
+                    checker
+                        .with_module_name(&trait_impl.module_name)
+                        .with_type_params(
+                            type_param_scope(&trait_impl.type_params),
+                            trait_impl.type_param_bounds.clone(),
+                        )
+                        .check_trait_impl_assoc_types(trait_impl),
+                )?;
             }
 
             for (trait_name, trait_info) in &program.traits {
@@ -2569,20 +2590,22 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
                 for (method_name, method) in &trait_info.methods {
                     let method_type_param_scope =
                         merged_type_param_scope(&trait_type_param_scope, &method.decl.type_params);
-                    checker.check_param_defaults(
+                    checker.report(checker.check_param_defaults(
                         &method.decl.params,
                         &method_type_param_scope,
                         Some(&self_placeholder),
                         false,
                         "trait method",
-                    )?;
+                    ))?;
                     let sink = Rc::new(RefCell::new(BTreeSet::new()));
                     let equality_sink = Rc::new(RefCell::new(BTreeSet::new()));
-                    checker
-                        .with_module_name(&trait_info.module_name)
-                        .with_rng_clone_obligation_sink(sink.clone())
-                        .with_array_equality_obligation_sink(equality_sink.clone())
-                        .check_trait_method(trait_info, method)?;
+                    checker.report(
+                        checker
+                            .with_module_name(&trait_info.module_name)
+                            .with_rng_clone_obligation_sink(sink.clone())
+                            .with_array_equality_obligation_sink(equality_sink.clone())
+                            .check_trait_method(trait_info, method),
+                    )?;
                     trait_method_obligations.insert(
                         (trait_name.clone(), method_name.clone()),
                         sink.borrow().clone(),
@@ -2600,9 +2623,11 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
                     continue;
                 }
                 if let Some(info) = &alias.contract {
-                    checker
-                        .with_module_name(&alias.module_name)
-                        .check_function_contracts(info)?;
+                    checker.report(
+                        checker
+                            .with_module_name(&alias.module_name)
+                            .check_function_contracts(info),
+                    )?;
                 }
             }
             // A trusted `extern` contract checks like a function's, with no
@@ -2618,9 +2643,11 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
                         signature: function.signature.clone(),
                         type_param_bounds: BTreeMap::new(),
                     };
-                    checker
-                        .with_module_name(&function.module_name)
-                        .check_function_contracts(&info)?;
+                    checker.report(
+                        checker
+                            .with_module_name(&function.module_name)
+                            .check_function_contracts(&info),
+                    )?;
                 }
             }
             for (function_name, function) in &program.functions {
@@ -2629,11 +2656,13 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
                 }
                 let sink = Rc::new(RefCell::new(BTreeSet::new()));
                 let equality_sink = Rc::new(RefCell::new(BTreeSet::new()));
-                checker
-                    .with_module_name(&function.module_name)
-                    .with_rng_clone_obligation_sink(sink.clone())
-                    .with_array_equality_obligation_sink(equality_sink.clone())
-                    .check_function(function)?;
+                checker.report(
+                    checker
+                        .with_module_name(&function.module_name)
+                        .with_rng_clone_obligation_sink(sink.clone())
+                        .with_array_equality_obligation_sink(equality_sink.clone())
+                        .check_function(function),
+                )?;
                 function_obligations.insert(function_name.clone(), sink.borrow().clone());
                 function_array_equality_obligations
                     .insert(function_name.clone(), equality_sink.borrow().clone());
@@ -2648,11 +2677,13 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
                 for (method_name, method) in &class.methods {
                     let sink = Rc::new(RefCell::new(BTreeSet::new()));
                     let equality_sink = Rc::new(RefCell::new(BTreeSet::new()));
-                    checker
-                        .with_module_name(&class.module_name)
-                        .with_rng_clone_obligation_sink(sink.clone())
-                        .with_array_equality_obligation_sink(equality_sink.clone())
-                        .check_method(&class.decl, method)?;
+                    checker.report(
+                        checker
+                            .with_module_name(&class.module_name)
+                            .with_rng_clone_obligation_sink(sink.clone())
+                            .with_array_equality_obligation_sink(equality_sink.clone())
+                            .check_method(&class.decl, method),
+                    )?;
                     class_method_obligations.insert(
                         (class_name.clone(), method_name.clone()),
                         sink.borrow().clone(),
@@ -2665,13 +2696,15 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
             }
 
             for (impl_index, trait_impl) in program.trait_impls.iter().enumerate() {
-                checker
-                    .with_module_name(&trait_impl.module_name)
-                    .with_type_params(
-                        type_param_scope(&trait_impl.type_params),
-                        trait_impl.type_param_bounds.clone(),
-                    )
-                    .check_trait_impl_supertraits(trait_impl)?;
+                checker.report(
+                    checker
+                        .with_module_name(&trait_impl.module_name)
+                        .with_type_params(
+                            type_param_scope(&trait_impl.type_params),
+                            trait_impl.type_param_bounds.clone(),
+                        )
+                        .check_trait_impl_supertraits(trait_impl),
+                )?;
                 let explicit_method_names = trait_impl
                     .decl
                     .methods
@@ -2684,17 +2717,19 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
                     }
                     let sink = Rc::new(RefCell::new(BTreeSet::new()));
                     let equality_sink = Rc::new(RefCell::new(BTreeSet::new()));
-                    checker
-                        .with_module_name(&trait_impl.module_name)
-                        .with_rng_clone_obligation_sink(sink.clone())
-                        .with_array_equality_obligation_sink(equality_sink.clone())
-                        .check_trait_impl_method(
-                            &trait_impl.trait_name,
-                            &trait_impl.for_type,
-                            &trait_impl.type_params,
-                            &trait_impl.type_param_bounds,
-                            method,
-                        )?;
+                    checker.report(
+                        checker
+                            .with_module_name(&trait_impl.module_name)
+                            .with_rng_clone_obligation_sink(sink.clone())
+                            .with_array_equality_obligation_sink(equality_sink.clone())
+                            .check_trait_impl_method(
+                                &trait_impl.trait_name,
+                                &trait_impl.for_type,
+                                &trait_impl.type_params,
+                                &trait_impl.type_param_bounds,
+                                method,
+                            ),
+                    )?;
                     impl_method_obligations
                         .insert((impl_index, method_name.clone()), sink.borrow().clone());
                     impl_method_array_equality_obligations.insert(
@@ -2842,7 +2877,8 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
             &program.imported_modules,
             &program.module_registry,
         )
-        .with_ffi(&program.extern_functions, &program.opaque_handles);
+        .with_ffi(&program.extern_functions, &program.opaque_handles)
+        .recovering(recovery);
         for (impl_index, trait_impl) in program.trait_impls.iter().enumerate() {
             // Trait impl collection has already resolved and validated this
             // nominal identity; the fixed-point pass cannot observe a missing
@@ -2937,7 +2973,8 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
                 &program.imported_modules,
                 &program.module_registry,
             )
-            .with_ffi(&program.extern_functions, &program.opaque_handles);
+            .with_ffi(&program.extern_functions, &program.opaque_handles)
+            .recovering(recovery);
             let mut mapped = BTreeMap::<(usize, String), BTreeSet<String>>::new();
             for (impl_index, trait_impl) in program.trait_impls.iter().enumerate() {
                 // Trait implementations have already been validated and linked
@@ -3068,7 +3105,8 @@ fn check_with_context_once(module: Module, context: ModuleContext) -> Result<Pro
         &program.imported_modules,
         &program.module_registry,
     )
-    .with_ffi(&program.extern_functions, &program.opaque_handles);
+    .with_ffi(&program.extern_functions, &program.opaque_handles)
+    .recovering(recovery);
     top_level_checker.check_top_level(&program.top_level_stmts)?;
     program
         .closures
@@ -3500,7 +3538,7 @@ fn property_write_discovery_rewrites_only_sites_in_the_current_module() {
     // A preceding expansion can supply a body with sites absent from the
     // module the rewriter is walking. Report that site instead of retrying.
     let error = check_with_property_reads(original, ModuleContext::default(), |_, context| {
-        check_with_context_once(generated.clone(), context)
+        check_with_context_once(generated.clone(), context, None)
     })
     .unwrap_err();
     assert_eq!(error.code, "AU2064");
@@ -3517,7 +3555,7 @@ fn property_write_discovery_rewrites_only_sites_in_the_current_module() {
         ..ModuleContext::default()
     };
     let checked = check_with_property_reads(generated.clone(), ModuleContext::default(), |_, _| {
-        check_with_context_once(generated.clone(), foreign.clone())
+        check_with_context_once(generated.clone(), foreign.clone(), None)
     })
     .unwrap();
     let Some(Item::Function(main)) = checked.module.items.last() else {

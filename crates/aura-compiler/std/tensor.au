@@ -1846,3 +1846,44 @@ impl Elements[Array[bool], bool] for Tensor[bool]:
 
     def scalar(self, value: bool) -> Tensor[bool]:
         return Tensor[bool](node=tensor.__aura_full_bool([1], value, 4, tensor.__aura_device(self.node)))
+
+
+public trait DType:
+    """The name of a concrete tensor's element type."""
+    def dtype(self) -> str
+
+
+impl DType for Tensor[int32]:
+    def dtype(self) -> str:
+        ensures result == "int32"
+        return "int32"
+
+
+impl DType for Tensor[int64]:
+    def dtype(self) -> str:
+        ensures result == "int64"
+        return "int64"
+
+
+impl DType for Tensor[float16]:
+    def dtype(self) -> str:
+        ensures result == "float16"
+        return "float16"
+
+
+impl DType for Tensor[float32]:
+    def dtype(self) -> str:
+        ensures result == "float32"
+        return "float32"
+
+
+impl DType for Tensor[float64]:
+    def dtype(self) -> str:
+        ensures result == "float64"
+        return "float64"
+
+
+impl DType for Tensor[bool]:
+    def dtype(self) -> str:
+        ensures result == "bool"
+        return "bool"

@@ -164,6 +164,11 @@ aura deps update util
 
 ### Checking
 
+- `check`, `run` and `build` report up to 50 source errors by default.
+  Use `--max-errors N` to set the limit and `--deny-warnings` to treat
+  warnings as errors.
+- `aura check --fix app.au` applies machine-applicable edits to `app.au`
+  and checked modules in its package, then checks the result. See [Diagnostics](../../docs/manual/diagnostics.md).
 - Add `--format json` for the schema-versioned structured diagnostic document.
   Human diagnostics are the default.
 - You can check a nested package module directly. The CLI infers the nearest

@@ -46,40 +46,17 @@ impl<'a> Exec<'a> {
         Some(Val::Enum(name, tag, payloads))
     }
 
-    /// Leaving a lock block puts the guarded value back in its cell, where
-    /// `Mutex.replace` and the functions around it take it out again with
-    /// their result's class invariants assumed. So the block proves that
-    /// each object in the value keeps its invariants, as a call does for
-    /// its arguments.
-    fn prove_lock_handback(&mut self, state: &State, callee: &CallTarget, args: &[MirArg]) {
-        if !is_host(callee, LOCK_PUT) {
-            return;
-        }
-        let Some(arg) = args.get(1) else {
-            return;
-        };
-        let Some(ty) = self.operand_type(&arg.value) else {
-            return;
-        };
-        let value = self.operand(&mut state.clone(), &arg.value, None);
-        let span = self.span;
-        self.prove_value_invariant(state, &value, span, "the value a lock block puts back");
-        self.prove_inner_invariants(
-            state,
-            &ty,
-            &value,
-            "value",
-            "that a lock block puts back",
-            span,
-        );
-    }
-
     /// The result of a step that reads what other tasks share: a receive
     /// from a queue, the value a lock block starts with, and whether the
     /// task was cancelled. Another task may have changed it at any time,
     /// so it is any value of its type, which the program does not know
     /// either. `None` for every other call.
-    pub(super) fn shared_value(&mut self, callee: &CallTarget, ty: Option<&Type>) -> Option<Val> {
+    pub(super) fn shared_value(
+        &mut self,
+        state: &mut State,
+        callee: &CallTarget,
+        ty: Option<&Type>,
+    ) -> Option<Val> {
         let shared = match callee {
             CallTarget::Runtime {
                 op: RuntimeOp::Queue(op),
@@ -95,29 +72,45 @@ impl<'a> Exec<'a> {
             CallTarget::Runtime {
                 op: RuntimeOp::Host(host),
                 ..
-            } => host.name() == LOCK_TAKE,
+            } => host.name() == "sync::__aura_cell_take",
             _ => false,
         };
         if !shared {
             return None;
         }
-        Some(self.fresh(ty?, "shared"))
+        // Only the payload's own invariant survives publication. In
+        // particular, an impossible invariant must not rule out a closed
+        // queue. Apply it to the successful variant under its tag.
+        let value = self.fresh(ty?, "shared");
+        match (&value, callee) {
+            (
+                Val::Enum(name, tag, payloads),
+                CallTarget::Runtime {
+                    op: RuntimeOp::Queue(op),
+                    ..
+                },
+            ) => {
+                let variant = match op {
+                    QueueOp::Poll | QueueOp::PollTimeout => "Ready",
+                    QueueOp::Get
+                    | QueueOp::GetTimeout
+                    | QueueOp::GetInTaskGroup
+                    | QueueOp::GetWithRegisteredProducers => "Item",
+                    _ => return Some(value),
+                };
+                if let Some(index) = self.cx.variant_index(name, variant) {
+                    let outer = state.pc.clone();
+                    state.pc = and(&outer, &format!("(= {tag} {index})"));
+                    self.assume_record_invariants(state, &payloads[index]);
+                    state.pc = outer;
+                }
+            }
+            // The cell value or get_or result. The latter's fallback is
+            // checked by the same guard as a send.
+            _ => self.assume_record_invariants(state, [&value]),
+        }
+        Some(value)
     }
-}
-
-/// The host calls a lock block starts and ends with.
-const LOCK_TAKE: &str = "sync::__aura_cell_take";
-const LOCK_PUT: &str = "sync::__aura_cell_put";
-
-/// Whether `callee` is the host function `name`.
-fn is_host(callee: &CallTarget, name: &str) -> bool {
-    matches!(
-        callee,
-        CallTarget::Runtime {
-            op: RuntimeOp::Host(host),
-            ..
-        } if host.name() == name
-    )
 }
 
 // ----- Tensor shapes -----------------------------------------------------
@@ -320,6 +313,11 @@ const SAME_SHAPE: &[&str] = &[
     "neg",
     "clone",
     "to",
+    "to_int32",
+    "to_int64",
+    "to_float16",
+    "to_float32",
+    "to_float64",
     "detach",
     "requires_grad",
     "powf",
@@ -355,17 +353,9 @@ impl<'a> Exec<'a> {
         args: &[MirArg],
         ty: Option<&Type>,
     ) -> Option<Val> {
-        if let Some(value) = self.shared_value(callee, ty) {
-            // Every lock block proves the invariants of what it puts back,
-            // as `Mutex(...)`, `replace` and `set` prove them of their
-            // argument, so the value a block takes out keeps them.
-            if let (true, Some(ty)) = (is_host(callee, LOCK_TAKE), ty) {
-                self.assume_record_invariants(state, [&value]);
-                self.assume_inner_invariants(state, ty, &value);
-            }
+        if let Some(value) = self.shared_value(state, callee, ty) {
             return Some(value);
         }
-        self.prove_lock_handback(state, callee, args);
         let (function, object) = match callee {
             CallTarget::Name(name) => (name, None),
             CallTarget::Member {
@@ -380,8 +370,20 @@ impl<'a> Exec<'a> {
             } => (function, Some(object)),
             _ => return None,
         };
+        if let Some(method) = function.strip_prefix("tensor::Device.") {
+            return match object {
+                Some(receiver) => super::tensor::read(&self.operand(state, receiver, None), method),
+                None => self.device_call(method, ty),
+            };
+        }
         let (call, member) = tensor_call(function)?;
         let receiver = object.map(|object| self.operand(state, object, None));
+        if let Some(value) = receiver
+            .as_ref()
+            .and_then(|v| super::tensor::read(v, member))
+        {
+            return Some(value);
+        }
         let values: Vec<Val> = args
             .iter()
             .map(|arg| self.operand(state, &arg.value, None))
@@ -395,8 +397,48 @@ impl<'a> Exec<'a> {
             TensorCall::Reversed => values.first().and_then(tensor_shape).map(Shape::tensor),
             TensorCall::Made => self.made_tensor(&pc, member, &values),
         };
-        if modeled.is_some() {
-            return modeled;
+        if let Some(mut result) = modeled {
+            let source = match call {
+                TensorCall::Made => values.last().cloned(),
+                TensorCall::Reversed => values
+                    .first()
+                    .and_then(|v| super::tensor::read(v, "device")),
+                TensorCall::Method if member == "to" => values.first().cloned(),
+                TensorCall::Method => receiver
+                    .as_ref()
+                    .and_then(|v| super::tensor::read(v, "device")),
+            }
+            .unwrap_or(Val::Opaque);
+            if (member == "matmul" || ELEMENTWISE.contains(&member))
+                && matches!(call, TensorCall::Method)
+            {
+                if let Some(other) = values
+                    .first()
+                    .and_then(|v| super::tensor::read(v, "device"))
+                {
+                    self.check_devices(&pc, member, &source, &other);
+                } else if let (Some(ty), Some(scalar)) = (ty, values.first()) {
+                    self.check_tensor_scalar(&pc, ty, scalar);
+                }
+            }
+            if let Some(ty) = ty {
+                if let (TensorCall::Reversed, Some(scalar)) = (call, &receiver) {
+                    self.check_tensor_scalar(&pc, ty, scalar);
+                }
+                if let Some(target) = member.strip_prefix("to_") {
+                    let from = object.and_then(|operand| self.operand_type(operand));
+                    self.check_tensor_cast(
+                        &pc,
+                        from.as_ref().and_then(crate::sema::tensor_dtype),
+                        target,
+                    );
+                }
+                if matches!(call, TensorCall::Made) || matches!(member, "to" | "to_float64") {
+                    self.check_dtype_device(&pc, ty, &source);
+                }
+                super::tensor::attach(&mut result, ty, source);
+            }
+            return Some(result);
         }
         // Any other member that gives a tensor is a step the encoding
         // does not model; one that gives something else keeps the
@@ -519,8 +561,11 @@ impl<'a> Exec<'a> {
             _ if SAME_SHAPE.contains(&member) => Some(shape.tensor()),
             _ if ELEMENTWISE.contains(&member) => match tensor_shape(values.first()?) {
                 Some(other) => Some(self.broadcast(pc, member, &shape, &other).tensor()),
-                // A number is one element of the tensor's dtype.
-                None => Some(shape.tensor()),
+                // An opaque tensor must not be treated as a scalar.
+                None if matches!(values.first(), Some(Val::Int(..) | Val::Float(..))) => {
+                    Some(shape.tensor())
+                }
+                None => None,
             },
             _ => self
                 .more_tensor_member(pc, member, &shape, values)
