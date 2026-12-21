@@ -653,9 +653,11 @@ A contract that says too little is easy to prove and proves little.
 warning[AU5172]: `ensures result >= 0 or result < 0` holds whatever the body of `double` does
 ```
 
-Lints are warnings and do not fail the run. `aura verify --strict` makes
-each one an error, and `--no-lints` runs none. A lint is raised only on a
-proof, so a query that runs out of time raises none.
+Lints are warnings by default. `aura verify --strict` and
+`aura verify --deny-warnings` each make lints errors. For a package, set
+`deny_warnings = true` under `[build]` in `Aura.toml`. Use `--no-lints` to
+skip lints. A lint requires a proof, so a query that runs out of time
+raises none.
 
 `@allow` above a function turns lints off for that function. Use it when a
 `requires` states a domain callers must respect even though the body does

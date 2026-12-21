@@ -54,6 +54,10 @@ executable size.
 
 ### `tooling/`
 
+Run `aura run examples/tooling/diagnostics.au` to print `42`. Remove
+`# allow(AU5001)` and run `aura check examples/tooling/diagnostics.au`
+to see the unused binding warning. See [Diagnostics](../docs/manual/diagnostics.md).
+
 Run `tooling/benchmarks.au` with
 `aura bench examples/tooling/benchmarks.au`. It measures a small checksum and
 reports timing per invocation.

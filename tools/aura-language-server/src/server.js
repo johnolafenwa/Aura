@@ -3,7 +3,6 @@
 const fs = require("node:fs");
 const {
   createConnection,
-  DiagnosticSeverity,
   Location,
   MarkupKind,
   ProposedFeatures,
@@ -16,7 +15,6 @@ const { TextDocument } = require("vscode-languageserver-textdocument");
 const {
   completionsForDocument,
   definitionForPosition,
-  diagnosticsForDocument,
   documentSymbols,
   hoverForPosition
 } = require("./recovery");
@@ -27,7 +25,8 @@ const {
   compilerCompletionToLsp,
   compilerDefinitionAtPosition,
   compilerDependencyUris,
-  compilerDiagnosticsToLsp,
+  compilerDiagnosticsByUri,
+  hasCompilerErrors,
   compilerHoverAtPosition,
   compilerSymbolsToLsp,
   isRunnableCompilerCommand,
@@ -39,7 +38,7 @@ const {
   setSourceOverlayProvider,
   setWorkspaceRoots
 } = require("./compiler_bridge");
-const { createDocumentStateCache } = require("./document_state");
+const { createDiagnosticPublisher, createDocumentStateCache } = require("./document_state");
 const {
   createVerificationState,
   runVerifier,
@@ -71,6 +70,7 @@ const documentStateCache = createDocumentStateCache(
   compilerDependencyUris
 );
 const validationTimers = new Map();
+const publishDiagnostics = createDiagnosticPublisher((report) => connection.sendDiagnostics(report));
 // Proof results from `aura verify`, which runs when a document opens or is
 // saved and shows only while the text is the text it verified.
 const verificationState = createVerificationState();
@@ -395,7 +395,7 @@ documents.onDidClose((event) => {
   documentStateCache.deleteDocument(event.document.uri);
   verificationState.delete(event.document.uri);
   clearValidationTimer(event.document.uri);
-  connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
+  publishDiagnostics(event.document.uri, null);
   scheduleValidation(affected);
 });
 
@@ -409,8 +409,7 @@ connection.onDidChangeWatchedFiles((params) => {
   const affected = manifestChanged
     ? documentStateCache.invalidateAll()
     : documentStateCache.invalidateWhere(
-        (state) =>
-          !state || !state.compilerAnalysis || (state.compilerAnalysis.diagnostics || []).length > 0
+        (state) => hasCompilerErrors(state?.compilerAnalysis)
       );
   for (const change of changes) {
     for (const uri of invalidateDocument(change.uri)) {
@@ -500,26 +499,18 @@ function validateDocument(document) {
   const requestedVersion = document.version;
   return getDocumentState(document).then((state) => {
     const current = documents.get(document.uri);
-    if (!current || current.version !== requestedVersion || state.version !== requestedVersion) {
+    // An import can change while the entry document keeps its version.
+    if (current !== document || current.version !== requestedVersion ||
+        !documentStateCache.isCurrent(document.uri, state)) {
       return;
     }
-    const diagnostics = state.compilerAnalysis
-      ? compilerDiagnosticsToLsp(state.compilerAnalysis, document.uri, document.getText())
-      : diagnosticsForDocument(document.getText()).map((diagnostic) => ({
-          severity: mapSeverity(diagnostic.severity),
-          range: {
-            start: { line: diagnostic.line, character: diagnostic.startCharacter },
-            end: { line: diagnostic.line, character: diagnostic.endCharacter }
-          },
-          message: diagnostic.message,
-          source: "aura-lsp"
-        }));
+    const groups = state.compilerAnalysis
+      ? compilerDiagnosticsByUri(state.compilerAnalysis, document.uri, current.getText())
+      : new Map([[document.uri, []]]);
 
     const report = verificationState.report(document.uri, requestedVersion);
-    connection.sendDiagnostics({
-      uri: document.uri,
-      diagnostics: diagnostics.concat(verificationDiagnostics(report, current.getText()))
-    });
+    groups.get(document.uri).push(...verificationDiagnostics(report, current.getText()));
+    publishDiagnostics(document.uri, groups);
   });
 }
 
@@ -595,19 +586,6 @@ function extractWorkspaceRoots(params) {
     return root ? [root] : [];
   }
   return [];
-}
-
-function mapSeverity(severity) {
-  switch (severity) {
-    case 1:
-      return DiagnosticSeverity.Error;
-    case 2:
-      return DiagnosticSeverity.Warning;
-    case 3:
-      return DiagnosticSeverity.Information;
-    default:
-      return DiagnosticSeverity.Hint;
-  }
 }
 
 function symbolKind(kind) {

@@ -567,7 +567,14 @@ fn decode_triple_string(source: &str, span: Span) -> Result<String> {
     Ok(value)
 }
 
+mod recovery;
+pub(crate) use recovery::lex_recovering;
+
 pub fn lex(source: &str) -> Result<Vec<Token>> {
+    lex_tracking_statement(source, &mut 0)
+}
+
+fn lex_tracking_statement(source: &str, start: &mut usize) -> Result<Vec<Token>> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut tokens = Vec::new();
     let mut indent_stack = vec![0usize];
@@ -575,6 +582,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>> {
 
     for (index, raw_line) in source.lines().enumerate() {
         let line_no = index + 1;
+        if state.delimiters.is_empty() && state.triple_string.is_none() {
+            *start = index;
+        }
 
         let trimmed = raw_line.trim();
         if state.triple_string.is_none()

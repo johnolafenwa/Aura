@@ -11928,3 +11928,25 @@ fn assembly_form_completion_uses_statement_scope_and_target() {
         assert!(!offers(1, 6, "asm"));
     });
 }
+
+#[test]
+fn editor_diagnostic_retains_module_and_multiline_replacement() {
+    let error = Diagnostic::coded_at("AU2001", Span::new(2, 3), "unknown name")
+        .with_render_context("module.au", "\n  missing\n")
+        .with_edit(Span::new(2, 3), Span::new(3, 1), "known\n");
+    let value = serde_json::to_value(analysis_diagnostic(&error)).unwrap();
+    assert_eq!(value["file_path"], "module.au");
+    assert_eq!(value["edits"][0]["end_line"], 2);
+}
+
+#[test]
+fn editor_recovers_across_syntax_and_name_errors() {
+    let source = "def main():\n    broken =\n    print(broken)\n    print(missing)\n";
+    let output = analyze_path_source(std::path::Path::new("mixed.au"), source);
+    let actual = output
+        .diagnostics
+        .iter()
+        .map(|d| (d.line, d.code.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, [(1, "AU1101"), (3, "AU2001")]);
+}

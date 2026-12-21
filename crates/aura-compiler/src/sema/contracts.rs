@@ -177,7 +177,7 @@ impl FunctionChecker<'_> {
                     scope.insert(old.name.clone(), result_binding(ty));
                 }
             }
-            self.check_clause_condition(clause, &mut scope)?;
+            self.report(self.check_clause_condition(clause, &mut scope))?;
         }
         Ok(())
     }
@@ -213,7 +213,7 @@ impl FunctionChecker<'_> {
                 }
                 scope.insert(RESULT_NAME.to_string(), result_binding(return_type.clone()));
             }
-            self.check_clause_condition(clause, &mut scope)?;
+            self.report(self.check_clause_condition(clause, &mut scope))?;
         }
         Ok(())
     }
@@ -410,7 +410,7 @@ impl FunctionChecker<'_> {
             if clause.kind == ContractKind::Decreases {
                 self.check_function_measure(function, clause)?;
             }
-            self.check_clause_condition(clause, &mut locals.clone())?;
+            self.report(self.check_clause_condition(clause, &mut locals.clone()))?;
         }
         let [crate::ast::Stmt::Return(crate::ast::ReturnStmt {
             value: Some(value),
@@ -890,7 +890,7 @@ impl FunctionChecker<'_> {
                     ));
                 }
             }
-            self.check_clause_condition(clause, &mut locals.clone())?;
+            self.report(self.check_clause_condition(clause, &mut locals.clone()))?;
         }
         Ok(())
     }
