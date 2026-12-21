@@ -31318,6 +31318,7 @@ fn ffi_signature_validation_admits_function_typed_parameters_and_reserves_return
     let callback_type = || TypeRef::function(vec![type_ref("int32")], type_ref("int32"), span);
     let decl =
         |params: Vec<crate::ast::Param>, return_type: TypeRef| crate::ast::ExternFunctionDecl {
+            blocking: false,
             public: false,
             abi: "C".to_string(),
             name: "visit".to_string(),
@@ -35055,5 +35056,17 @@ fn local_functions_and_match_expressions_in_contracts_check() {
     ] {
         let diagnostic = crate::check_source(source).expect_err("the local contract is rejected");
         assert!(diagnostic.message.contains(message), "{source}\n{diagnostic:?}");
+    }
+}
+
+#[test]
+fn blocking_ffi_rejects_callbacks_and_implicit_drop() {
+    for source in [
+        "extern \"C\" def visit(cb: def(x: int32) -> None) -> None blocking\n",
+        "extern \"C\" opaque class Handle drop close_h\nextern \"C\" def close_h(h: own Handle) -> None blocking\n",
+    ] {
+        let error = check_ffi_source_for_test(source).expect_err("requires the caller's thread");
+        assert_eq!(error.code, "AU4100");
+        assert!(error.message.contains("blocking"));
     }
 }

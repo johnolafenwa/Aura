@@ -18,6 +18,13 @@ in this file.
 - `aura build --remove-proved-checks` keeps the checks that evaluate a
   function's own `requires`. They were proved by assuming the clause itself,
   so a call from unverified code could pass with a wrapped value.
+- The interpreter and native runtime [preempt tasks](docs/manual/concurrency.md#workers-and-scheduling)
+  at scheduling checks after a 5 ms slice. Idle workers can take over
+  scheduling a preempted task.
+- Process startup and pipe setup run on the blocking-I/O pool when
+  another task can run.
+- Mark a [foreign declaration](docs/manual/ffi.md) with `blocking` to
+  let other tasks run on the worker while the calling task waits.
 - `aura check`, `run` and `build` report independent errors and warnings
   together. Use `--max-errors N` to set the limit and `--deny-warnings` to
   reject warnings. Apply [suggested edits](docs/manual/diagnostics.md)

@@ -376,6 +376,7 @@ Foreign function interface (FFI) failures use these codes:
 | `AU3001`, `AU3008` | Opaque handle moves and task/Queue boundaries keep their usual codes. |
 | `AU4001` | A non-canonical C boolean result, meaning a returned byte other than `0` or `1`. |
 | `AU4005` | A missing process-global symbol, a null opaque-handle result, or a runtime marshalling failure. |
+| `AU4100` | A `blocking` declaration takes a callback or serves as a handle destructor. Remove `blocking` or close the handle explicitly. |
 
 Native aborts, signals, memory faults, and foreign unwinds may terminate the
 process. They are not Aura diagnostics. See [FFI](/manual/ffi).

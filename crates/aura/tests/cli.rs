@@ -3336,6 +3336,9 @@ fn scheduler_mixed_wakeups_complete_in_mir_and_direct_backends() {
     );
 }
 
+#[path = "cli/preemption.rs"]
+mod preemption;
+
 #[test]
 fn yield_now_fairness_remains_observable_on_one_worker() {
     let source = include_str!("../../aura-compiler/tests/fixtures/run-pass/yield_now_fairness.au");
@@ -19019,6 +19022,8 @@ def main() -> None:
     }
 }
 
+#[path = "cli/blocking_ffi.rs"]
+mod blocking_ffi;
 #[path = "cli/doc_html_fmt.rs"]
 mod doc_html_fmt;
 #[path = "verify_mutate_cli/cases.rs"]
