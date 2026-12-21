@@ -4936,3 +4936,309 @@ fn wasm_rejects_unsupported_imports_before_reachability() {
         });
     }
 }
+
+#[test]
+fn semantic_diagnostics_recover_in_source_order_without_cascades() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/diagnostics/ten-independent.au");
+    let source = fs::read_to_string(&path).unwrap();
+    let errors = super::semantic_diagnostics(&path, &source, 50);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [2, 5, 7, 8, 9, 12, 13, 14, 15, 16],
+        "{errors:#?}"
+    );
+    assert_eq!(super::semantic_diagnostics(&path, &source, 3), errors[..3]);
+    assert!(super::semantic_diagnostics(&path, &source, 0).is_empty());
+    assert!(super::semantic_diagnostics(&path, "def main():\n    print(1)\n", 50).is_empty());
+}
+
+#[test]
+fn semantic_diagnostics_visit_sibling_imports_once() {
+    let temp = TempDir::new("aura-diagnostics");
+    for name in ["left.au", "right.au"] {
+        fs::write(
+            temp.path().join(name),
+            "pub def read() -> int64:\n    return absent\n",
+        )
+        .unwrap();
+    }
+    let source =
+        "import right\nimport left\ndef main():\n    print(left.read())\n    print(failed)\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    let files = errors
+        .iter()
+        .map(|error| {
+            Path::new(error.render_path.as_ref().unwrap())
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(files, ["left.au", "main.au", "right.au"], "{errors:#?}");
+}
+
+#[test]
+fn semantic_diagnostics_skip_bad_signatures_and_recover_bad_imports() {
+    let temp = TempDir::new("aura-signatures");
+    let source = "import missing\nimport absent\ndef f(x: Bad):\n    pass\ndef g() -> Wrong:\n    pass\ndef main():\n    missing.run()\n    print(unbound)\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 5, 9],
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn semantic_diagnostics_check_unimported_modules_with_the_entry_overlay() {
+    let temp = TempDir::new("aura-unimported");
+    let root = temp.path().join("src");
+    fs::create_dir_all(root.join("data")).unwrap();
+    fs::write(
+        temp.path().join("Aura.toml"),
+        "[package]\nname = \"inventory\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    let entry = root.join("main.au");
+    fs::write(&entry, "def main():\n    print(stale)\n").unwrap();
+    fs::write(
+        root.join("data").join("table.au"),
+        "def table():\n    print(absent)\n",
+    )
+    .unwrap();
+    fs::write(root.join("ignore.txt"), "not Aura").unwrap();
+    let errors = super::semantic_diagnostics(&entry, "def main():\n    print(current)\n", 50);
+    assert_eq!(errors.len(), 2, "{errors:#?}");
+    assert!(errors[0].message.contains("absent"));
+    assert!(errors[1].message.contains("current"));
+    fs::write(temp.path().join("Aura.toml"), "invalid!").unwrap();
+    assert_eq!(super::semantic_diagnostics(&entry, "", 50).len(), 1);
+}
+
+#[test]
+fn semantic_diagnostics_handle_methods_views_and_destructuring() {
+    let temp = TempDir::new("aura-methods");
+    let source = "class Table:\n    count: int64\n    def read(self) -> int64:\n        view val = absent\n        print(val)\n        return missing\n    def other(self):\n        first, second = unknown\n        print(first)\n        print(second)\n        print(unbound)\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [4, 6, 8, 11],
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn semantic_diagnostics_preserve_the_first_error_from_check_fail_fixtures() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check-fail");
+    let mut failures = Vec::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "au") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).unwrap();
+        let golden = fs::read_to_string(path.with_extension("diag")).unwrap();
+        let heading = golden.lines().next().unwrap();
+        let location = golden.lines().nth(1).unwrap();
+        let errors = super::semantic_diagnostics(&path, &source, 50);
+        // The single-error API reports the first error reached by the
+        // checker. In these fixtures an independent error in a later
+        // checking pass is earlier in the file. Pin each such location.
+        let fixture = path.file_stem().unwrap().to_str().unwrap();
+        let preceding: &[(&str, usize)] = match fixture {
+            "spawn_detached_task_type" => &[("AU2018", 2), ("AU2001", 6)],
+            "ambiguous_floor_division_trait_impls_are_rejected" => {
+                &[("AU3002", 10), ("AU3002", 14)]
+            }
+            "generic_join_callable_contract_mismatch" => &[("AU3002", 3), ("AU3002", 4)],
+            "trait_object_method_not_callable" => &[("AU3002", 66)],
+            "bound_method_generic_owner" => &[("AU3002", 5)],
+            "trait_delegation_view" => &[("AU3010", 9)],
+            "json_derive_initializer" => &[("AU2999", 8)],
+            "task_stored_target_default_resource" => &[("AU2019", 3)],
+            "bound_method_view_result" => &[("AU3010", 5)],
+            _ => &[],
+        };
+        // The only other independent errors are later uses in these
+        // fixtures. Reject follow-on errors anywhere in the suite.
+        let following: &[(&str, usize)] = match fixture {
+            "borrowed_return_ambiguous_source" => &[("AU3002", 4)],
+            "contract_ensures_on_view" => &[("AU3010", 6)],
+            "union_narrow_view_overlap" => &[("AU2999", 6)],
+            _ => &[],
+        };
+        if !errors
+            .iter()
+            .skip(preceding.len() + 1)
+            .map(|error| (error.code.as_str(), error.span.unwrap().line))
+            .eq(following.iter().copied())
+            || !errors
+                .iter()
+                .take(preceding.len())
+                .map(|error| (error.code.as_str(), error.span.unwrap().line))
+                .eq(preceding.iter().copied())
+            || errors.get(preceding.len()).is_none_or(|error| {
+                let suffix = error
+                    .span
+                    .map_or_else(|| ".au".to_string(), |span| format!(".au:{span}"));
+                !heading.starts_with(&format!("error[{}]:", error.code))
+                    || !location.ends_with(&suffix)
+            })
+        {
+            failures.push(format!(
+                "{}: expected {heading} {location}, found {:?}",
+                path.display(),
+                errors
+                    .iter()
+                    .map(|error| (&error.code, error.span, &error.message))
+                    .collect::<Vec<_>>()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn semantic_diagnostics_check_independent_operands() {
+    let temp = TempDir::new("aura-operands");
+    let source =
+        "def main():\n    broken = first + second\n    value = broken + third\n    print(value)\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(errors.len(), 3, "{errors:#?}");
+    for (error, name) in errors.iter().zip(["first", "second", "third"]) {
+        assert!(error.message.contains(name));
+    }
+}
+
+#[test]
+fn semantic_diagnostics_visit_contracts_and_body() {
+    let temp = TempDir::new("aura-clauses");
+    let source =
+        "def f(n: int64) -> int64:\n    requires first\n    ensures second\n    return third\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [2, 3, 4],
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn source_diagnostics_keep_warnings_from_checked_modules() {
+    let temp = TempDir::new("aura-mixed-diagnostics");
+    let root = temp.path().join("src");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        temp.path().join("Aura.toml"),
+        "[package]\nname = \"inventory\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("inventory.au"), "def read():\n    unused = 1\n").unwrap();
+    let entry = root.join("main.au");
+    let source = "def main():\n    print(absent)\n";
+    let diagnostics = super::source_diagnostics(&entry, source, 50, false);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect::<Vec<_>>(),
+        ["AU5001", "AU2001"]
+    );
+    let denied = super::source_diagnostics(&entry, source, 1, true);
+    assert_eq!(denied.len(), 1);
+    assert_eq!(denied[0].code, "AU5001");
+    assert_eq!(denied[0].severity, crate::diag::DiagnosticSeverity::Error);
+}
+
+#[test]
+fn failed_local_does_not_hide_errors_in_other_functions() {
+    let source =
+        "def first():\n    broken =\n    print(broken)\n\ndef second():\n    print(broken)\n";
+    let reports = super::source_diagnostics(Path::new("scopes.au"), source, 50, false);
+    assert_eq!(
+        reports
+            .iter()
+            .map(|error| error.span.unwrap().line)
+            .collect::<Vec<_>>(),
+        [2, 6],
+        "{reports:?}"
+    );
+}
+
+#[test]
+fn semantic_diagnostics_suppress_dependent_errors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check-fail");
+    for name in [
+        "non_exhaustive_match",
+        "alias_cycle_nested",
+        "generator_borrowed_param",
+        "json_derive_union_field",
+        "json_derive_positional_payload",
+        "json_codec_missing_schema",
+        "decorator_generic_result",
+        "decorator_reads_slot",
+        "trait_impl_tuple_target",
+    ] {
+        let path = root.join(format!("{name}.au"));
+        let source = fs::read_to_string(&path).unwrap();
+        let errors = super::semantic_diagnostics(&path, &source, 50);
+        assert_eq!(errors.len(), 1, "{name}: {errors:#?}");
+    }
+}
+
+#[test]
+fn semantic_diagnostics_rejected_manager_does_not_invent_a_missing_return() {
+    let temp = TempDir::new("aura-with-flow");
+    let source = "import fs\nimport io\n\ndef line_count(path: str) -> Result[int64, io.Error]:\n    with file = fs.open(path):\n        text = try file.read_all()\n        return Result.Ok(len(text))\n";
+    let errors = super::semantic_diagnostics(&temp.path().join("main.au"), source, 50);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].code, "AU2017");
+}
+
+#[test]
+fn diagnostic_package_read_failures_and_missing_exports_do_not_hide_other_errors() {
+    let temp = TempDir::new("aura-report-files");
+    let root = temp.path().join("src");
+    let entry = root.join("main.au");
+    fs::create_dir_all(&root).unwrap();
+    let source =
+        "from absent import item as alias\ndef main():\n    print(alias)\n    print((other))\n";
+    assert_eq!(super::fix_source_root(&entry), None);
+    let manifest = temp.path().join("Aura.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = \"reports\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    fs::write(&entry, source).unwrap();
+    assert_eq!(
+        super::fix_source_root(&entry),
+        Some(aura_core::host_path::canonicalize(&root).unwrap())
+    );
+    fs::write(root.join("broken.au"), [0xff]).unwrap();
+    let errors = super::source_diagnostics(&entry, source, 50, false);
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(errors[0]
+        .render_path
+        .as_ref()
+        .unwrap()
+        .ends_with("broken.au"));
+    assert_eq!(errors[1].span.unwrap().line, 1);
+    assert_eq!(errors[2].span.unwrap().line, 4);
+    fs::write(manifest, "[package").unwrap();
+    assert!(super::source_warnings(&entry, source).is_empty());
+}

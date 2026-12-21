@@ -40,6 +40,14 @@ Last updated: 2026-12-18
   [examples](../examples/webassembly/) cover both targets.
 - Both examples verify and run under their hosts. See the
   [work note](2026-12-17-webassembly.md) for checks and limits.
+
+## Compiler diagnostics (in review)
+
+- Collect independent errors, warn about unused code, and offer fixes in
+  the CLI and language server.
+- [Design](../architecture_docs/85-multi-error-diagnostics-design-checkpoint.md)
+  and [verification notes](2026-12-17-diagnostics.md).
+- Remaining checks include the hosted Linux, macOS and Windows suites.
 ## Verifier coverage
 
 - Target: shared payload invariants, float ranges and tensor metadata.

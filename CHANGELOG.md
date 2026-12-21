@@ -10,6 +10,10 @@ in this file.
 - Build [WebAssembly](docs/manual/webassembly.md) commands for Wasmtime with
   `--target wasm32-wasip1`. Use `--target wasm32-unknown-unknown --lib` to
   call exported functions from JavaScript.
+- `aura check`, `run` and `build` report independent errors and warnings
+  together. Use `--max-errors N` to set the limit and `--deny-warnings` to
+  reject warnings. Apply [suggested edits](docs/manual/diagnostics.md)
+  with `aura check --fix` or an editor quick fix.
 - The book and every program under `examples/` are written proof first:
   each listing passes `aura verify --strict`, and the Docs workflow checks
   it with `python3 scripts/check_doc_examples.py --verify`. A listing that
