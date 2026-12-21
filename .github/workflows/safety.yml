@@ -76,6 +76,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
           toolchain: 1.95.0
+          components: clippy, llvm-tools-preview, rustfmt
       # aura-compiler links static LLVM 22.
       - name: Install LLVM's system libraries
         run: sudo apt-get update && sudo apt-get install -y libzstd-dev libxml2-dev
