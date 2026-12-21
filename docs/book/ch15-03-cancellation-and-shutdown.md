@@ -221,11 +221,14 @@ rule of thumb is that any loop that may run for a long time should either
 receive from a queue (whose loop ends on cancellation by itself) or check
 `cancelled()` in its condition.
 
-The same applies to loops that do pure computation and never wait at all. The
-compiler inserts a scheduling check at the end of every loop iteration so that a
-busy task can't starve the other tasks on its worker forever, but that check
-doesn't look at cancellation. A long calculation that should be stoppable has to
-ask:
+Suppose we run a long calculation on one worker. How can a second task get
+a chance to cancel it? Aura gives each task a 5 ms time slice. Once the
+slice runs out, the calculation yields at its next scheduling check. The
+compiler puts these checks in loops and recursive calls. One long iteration
+can still delay the next turn.
+
+That lets the second task ask us to stop. We still have to read the request
+in our calculation, so let's check `cancelled()` inside the loop.
 
 ```aura
 def crunch():

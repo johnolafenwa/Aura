@@ -72,6 +72,7 @@ fn item_name_matches_decl_name() {
     });
     let function_item = Item::Function(dummy_function("main"));
     let extern_function_item = Item::ExternFunction(ExternFunctionDecl {
+        blocking: false,
         public: true,
         abi: "C".to_string(),
         name: "getpid".to_string(),

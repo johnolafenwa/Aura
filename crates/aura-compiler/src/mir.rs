@@ -1553,6 +1553,9 @@ impl CallTarget {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MirExternCall {
+    /// A blocking declaration permits C to run on a pool thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blocking: bool,
     /// The module that declares this `extern "C"` function.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub module_name: String,
@@ -13688,6 +13691,7 @@ impl<'a> Lowerer<'a> {
 
     fn extern_call_target(function: &crate::sema::ExternFunctionInfo) -> MirExternCall {
         MirExternCall {
+            blocking: function.decl.blocking,
             module_name: function.module_name.clone(),
             name: function.decl.name.clone(),
             symbol: function.decl.link_name().to_string(),
