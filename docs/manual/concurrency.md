@@ -1,9 +1,7 @@
 # Concurrency
 
-This page covers Aura's lightweight tasks. A task runs on a scheduler with
-pinned workers. The surface includes structured task groups, task handles,
-queues, cancellation checks, sleeping, and typed waits on one or several
-sources.
+Aura runs lightweight tasks on a set of scheduler workers. Use task groups
+to manage their lifetimes and queues to pass values between tasks.
 
 Concurrency is structured by default. Child tasks should live inside a
 `TaskGroup`, and leaving the group's scope waits for its children. Queue and
@@ -12,35 +10,47 @@ whole runtime.
 
 ## Workers And Scheduling
 
-The runtime creates one pinned worker per unit of available parallelism that
-the host reports. Set `AURA_WORKERS=<positive integer>` to choose an explicit
-worker count. This override is provisional. A positive override may exceed the
-host-reported default. `AURA_WORKERS=1` gives single-worker cooperative
-execution through the same worker-thread architecture.
+Each task gets a **5 ms time slice**. After the slice expires, the task
+yields at its next scheduling check, even when the only other ready work
+is on another worker. It can yield earlier to let local tasks run.
+Both the interpreter and native programs use this rule.
 
-The runtime rejects an empty, zero, signed, whitespace-padded, nonnumeric, or
-overflowing value with `AU4006` before execution starts.
+Set `AURA_WORKERS=1` and run the following command from the repository root.
 
-Each child starts on its parent's worker. An idle worker may steal a child
-that has not started yet; once a task first runs, its coroutine stack never
-migrates. MIR execution
-and direct native execution share this contract. MIR is the compiler's
-mid-level intermediate representation, which `aura run` executes.
+```sh
+aura run examples/concurrency/preemption.au
+```
 
-Aura 0.18 task scheduling is cooperative across pinned workers:
+Four tasks each add one to a [shared counter](/manual/sync) per round.
+Each spins until all four have arrived. The program prints `16` after
+four rounds without an explicit `yield_now()`. Use a queue in application
+code so the task can wait without spending CPU time.
 
-- The compiler inserts a scheduling check on every loop backedge. This
-  includes the ordinary end of the loop body and `continue`. A tight loop
-  therefore lets ready timers, Queue operations, and socket work on the same
-  worker proceed.
-- `break` and `return` leave the loop without taking that check.
-- The entry of every function on a call cycle, such as a function that calls
-  itself, takes the same check, so deep recursion with no loop also lets
-  same-worker work proceed.
-- A single long loop body or long straight-line CPU work can still delay
-  sibling tasks pinned to the same worker.
-- The inserted check does not inspect cancellation. A task that must stop on
-  request calls `cancelled()`.
+The compiler inserts checks at loop backedges and on entry to functions
+that can call themselves directly or indirectly. A backedge runs at the
+end of a loop iteration or on `continue`. A `break` or `return` leaves
+the loop. The runtime checks the time after a batch of iterations or
+calls. A single long iteration can delay other tasks. See
+[Loop And Call Safepoints](/manual/execution-model#loop-and-call-safepoints).
+
+Preemption gives other tasks a turn. It leaves a held lock with its owner
+and does not check cancellation. Call `cancelled()` to detect a stop request.
+
+A task waiting for a timer, socket, file or child process leaves its
+worker free to run other tasks. If a C function may block, mark its
+[foreign declaration](/manual/ffi) with `blocking`. An ordinary foreign
+call occupies the worker until it returns.
+
+A child first enters its parent's work queue. An idle worker can take a
+child before it starts or take over scheduling a preempted task. The
+task's stack stays on its original operating system thread. Tasks whose
+stacks share a thread still run one at a time.
+
+By default, Aura uses the available parallelism the host reports.
+Set `AURA_WORKERS=1` to run tasks on one worker. The override accepts
+integers from 1 through 4096, even above the host default. The runtime
+rejects empty, signed, whitespace-padded, nonnumeric or out-of-range
+values with `AU4006` before execution.
 
 Scheduler waits use a persistent event reactor. Descriptors stay registered,
 deadlines live in a timer heap, and Queue, task-completion, and blocking-pool
@@ -365,10 +375,11 @@ for value in jobs:
 `yield_now()` puts the current lightweight task back in the scheduler's ready
 set. It returns `None` when the scheduler selects that task to run again.
 
-The call gives other runnable tasks on the same pinned worker a chance to
-proceed. It does not:
+The call gives other runnable tasks a chance to proceed. The scheduler
+counts the time used before the yield toward the current slice. If the
+slice expires, another worker can take over scheduling the task. The
+call does not:
 
-- migrate the task or search another worker for work
 - guarantee that another task runs before it returns
 - specify which runnable task is selected
 - sleep, or wait for an event or deadline
@@ -566,10 +577,8 @@ its source binding.
 
 ## Runtime Semantics
 
-Tasks run on cooperative pinned workers, as described in
-[Workers And Scheduling](#workers-and-scheduling). Starting a child stores its
-captures in task-owned storage. The child keeps the worker that first runs it
-for its whole lifetime.
+Starting a child stores its captures in task-owned storage.
+A change of scheduler worker preserves that storage and its owner.
 
 **Group exit** observes or joins children, as described in
 [Scope Exit](#scope-exit). It propagates an unread child failure. Host elapsed
@@ -675,7 +684,7 @@ have the remaining stack-safety and backend rules.
 | `AU4003` | A bounds or lookup violation. |
 | `AU4004` | A zero divisor. |
 | `AU4005` | A resource or I/O failure. Includes task stack exhaustion, a dynamic stack request outside the accepted range, and task-stack allocation or platform-size failure. |
-| `AU4006` | Invalid pinned-worker or blocking-I/O runtime configuration. |
+| `AU4006` | Invalid scheduler worker or blocking-I/O runtime configuration. |
 
 Timeout, cancellation, closure, fullness, and an observed task error are typed
 values, not diagnostics. An unread child trap keeps its original code.
@@ -791,11 +800,9 @@ language server keep the frame arrays directly.
 
 ## Limits And Implementation-Defined Behavior
 
-**Scheduling.** Task execution is cooperative, pinned-worker, and
-non-preemptive. [Workers And Scheduling](#workers-and-scheduling) covers the
-worker count, loop checks, and idle behavior. Scheduling, independent task
-completion, and output order are deliberately unspecified. Aura exposes no
-worker-index or affinity-introspection API.
+**Scheduling.** [Workers And Scheduling](#workers-and-scheduling) covers
+time slices and the limits on preemption. Aura exposes no worker identity
+or affinity API. Independent tasks can finish or print in any order.
 
 **Stacks and depth.** Ordinary lightweight tasks request 768 KiB of writable
 coroutine stack. An explicit request is limited to 64 MiB. Requests are
@@ -852,9 +859,9 @@ These features are implemented:
   deterministic one-winner arbitration, cross-worker wakeups, and loser
   cleanup. It adds no statement syntax.
 
-Task execution is multicore. Queue and Task handle state is safe across
-workers, and a task body stays on the worker that first runs it on both
-backends. Speedup depends on the workload. The `Transfer` boundary permits shared state through synchronized handles.
+Task execution is multicore. Speedup depends on the workload. Queue and
+Task handles work across workers. Tasks can share state through
+synchronized handles.
 
 The `Transfer` contract covers structural checks for task captures, task
 results, and Queue payloads, plus static repeatable or single-consumer task
@@ -887,9 +894,7 @@ protocol workers. The dynamic `json.parse` service and its scheduler-aware
 admission are described under [Runtime Semantics](#runtime-semantics). The
 JSON flat-dictionary operations stay on the caller.
 
-**Unavailable.** Preemptive scheduling, moving a task that has started to
-another worker, `mut` task targets, and detached task syntax are unavailable.
-Idle workers steal only children that have not started.
+**Unavailable.** Tasks cannot have `mut` targets or detach from their group.
 
 **Memory measurements.** These results come from a clean Mac14,9 measurement
 at `181204b`:

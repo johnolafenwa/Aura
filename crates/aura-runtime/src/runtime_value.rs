@@ -6660,7 +6660,7 @@ struct ProcessSupervisorSpec {
 }
 
 struct ProcessSupervisorEntry {
-    spec: ProcessSupervisorSpec,
+    spec: Arc<ProcessSupervisorSpec>,
     child: Option<ProcessChildValue>,
     restart_count: i32,
     pending_restart_status: Option<StdExitStatus>,
@@ -6872,11 +6872,15 @@ struct FdWaitRegistration {
     events: i16,
 }
 
+#[path = "task_preemption.rs"]
+mod task_preemption;
+
 struct LightweightTaskContext {
+    foreign_borrow: Cell<Option<blocking_foreign::ForeignBorrow>>,
     spawn_target: LightweightTaskSpawnTarget,
     task_id: u64,
-    #[cfg_attr(not(test), allow(dead_code))]
-    worker_index: usize,
+    /// Worker that owns the latest dispatch. The stack stays on its carrier.
+    worker_index: Cell<usize>,
     yielder: Cell<*const Yielder<RuntimeSchedulerWakeReason, TaskYield>>,
     cancellation: Option<CancellationContext>,
     task_state: Weak<TaskState>,
@@ -6896,6 +6900,9 @@ struct LightweightTaskContext {
 const REGISTERED_QUEUE_ROLE_MEMO: usize = 8;
 
 struct LightweightTaskRecord {
+    /// Execution budget excluding time spent behind other ready tasks.
+    remaining: StdDuration,
+    preempted: bool,
     state: Arc<TaskState>,
     context: Rc<LightweightTaskContext>,
     coroutine: Coroutine<RuntimeSchedulerWakeReason, TaskYield, TaskExecutionResult>,
@@ -7148,6 +7155,7 @@ struct LightweightTaskScheduler {
     next_wait_epoch: u64,
     spawn_requests: Rc<RefCell<VecDeque<PreparedLightweightTask>>>,
     ready: VecDeque<(u64, RuntimeSchedulerWakeReason)>,
+    advanced_grant: bool,
     waiting: IdHashMap<u64, LightweightTaskWait>,
     tasks: BTreeMap<u64, LightweightTaskRecord>,
     reactor: RuntimeReactor,
@@ -7164,6 +7172,7 @@ struct LightweightTaskScheduler {
 }
 
 struct LightweightWorkerInbox {
+    dispatches: task_preemption::DispatchQueue,
     /// Tasks that have never run, waiting for this worker or for an idle
     /// worker that steals them.
     requests: Mutex<VecDeque<PreparedLightweightTask>>,
@@ -7457,9 +7466,8 @@ const TASK_GROUP_CLEANUP_PROBE_TIMEOUT: StdDuration = StdDuration::from_millis(1
 const READY_TURNS_PER_INBOX_ADMISSION: u32 = 61;
 /// How long a queued child may wait while every worker is busy before its
 /// own worker runs it alongside its other tasks, and how often a worker may
-/// do so. A child admitted early can no longer move to a worker that frees
-/// up, so this is long: it only keeps children of a program whose workers
-/// all run endless tasks from waiting forever.
+/// do so. Deferring admission lets a free carrier take the child's stack
+/// before it starts. An expired slice admits work sooner.
 const QUEUED_CHILD_STARVATION_AGE: StdDuration = StdDuration::from_millis(100);
 /// How long a worker's newest child waits before another worker may take
 /// it. Its own worker normally admits it within microseconds, when the
@@ -9365,7 +9373,7 @@ pub fn clear_current_task_native_slot() {
 
 #[cfg(test)]
 pub fn current_lightweight_worker_index() -> Option<usize> {
-    with_current_lightweight_task_context(|context| context.worker_index)
+    with_current_lightweight_task_context(|context| context.worker_index.get())
 }
 
 #[derive(Debug)]
@@ -9418,6 +9426,10 @@ where
         },
     }
 }
+
+#[path = "blocking_foreign.rs"]
+mod blocking_foreign;
+pub use blocking_foreign::run_blocking_foreign;
 
 pub fn run_blocking_io<T, F>(
     operation: F,
@@ -10157,6 +10169,7 @@ impl LightweightWorkerCoordinator {
         Arc::new(Self {
             inboxes: (0..worker_count)
                 .map(|_| LightweightWorkerInbox {
+                    dispatches: task_preemption::DispatchQueue::default(),
                     requests: Mutex::new(VecDeque::new()),
                     queued: AtomicUsize::new(0),
                     newest: Mutex::new(None),
@@ -10321,13 +10334,15 @@ impl LightweightWorkerCoordinator {
             && self.searching.load(Ordering::SeqCst) == 0
     }
 
-    /// Whether any inbox other than `worker_index`'s holds a task to steal
-    /// now: a queued child, or a newest child that has waited long enough.
+    /// Whether another inbox has a pending dispatch or a child that has
+    /// waited long enough for this worker to steal.
     fn has_stealable_work(&self, worker_index: usize) -> bool {
         self.inboxes.iter().enumerate().any(|(index, inbox)| {
             index != worker_index
                 && inbox.started.load(Ordering::SeqCst)
-                && (self.queued_is_stealable(inbox) || self.newest_is_stealable(inbox))
+                && (inbox.dispatches.has_work()
+                    || self.queued_is_stealable(inbox)
+                    || self.newest_is_stealable(inbox))
         })
     }
 
@@ -10357,7 +10372,7 @@ impl LightweightWorkerCoordinator {
     }
 
     /// Takes half, rounded up, of the first other inbox that holds tasks
-    /// that have not run. They are admitted by the thief and stay with it.
+    /// that have not run. The thief admits one and shares the rest.
     fn steal(&self, thief: usize) -> Vec<PreparedLightweightTask> {
         let count = self.inboxes.len();
         for offset in 1..count {
@@ -10460,13 +10475,19 @@ impl LightweightWorkerCoordinator {
 }
 
 impl LightweightTaskSpawnTarget {
-    fn submit(&self, request: PreparedLightweightTask) {
+    fn submit(&self, owner: usize, request: PreparedLightweightTask) {
         match self {
             Self::Local(requests) => requests.borrow_mut().push_back(request),
             Self::Worker {
                 workers,
                 worker_index,
-            } => workers.place_newest(*worker_index, request),
+            } if *worker_index == owner => workers.place_newest(owner, request),
+            Self::Worker { workers, .. } => {
+                // The parent runs on another carrier. Its owner may have
+                // parked since issuing the dispatch, so wake it directly.
+                workers.push_request(owner, request);
+                workers.notify_worker(owner);
+            }
         }
     }
 }
@@ -10479,6 +10500,7 @@ impl LightweightTaskScheduler {
             next_wait_epoch: 1,
             spawn_requests: Rc::new(RefCell::new(VecDeque::new())),
             ready: VecDeque::new(),
+            advanced_grant: false,
             waiting: IdHashMap::default(),
             tasks: BTreeMap::new(),
             reactor: RuntimeReactor::new()
@@ -10513,6 +10535,7 @@ impl LightweightTaskScheduler {
             next_wait_epoch: 1,
             spawn_requests: Rc::new(RefCell::new(VecDeque::new())),
             ready: VecDeque::new(),
+            advanced_grant: false,
             waiting: IdHashMap::default(),
             tasks: BTreeMap::new(),
             reactor,
@@ -10592,9 +10615,10 @@ impl LightweightTaskScheduler {
         };
 
         let context = Rc::new(LightweightTaskContext {
+            foreign_borrow: Cell::new(None),
             spawn_target,
             task_id,
-            worker_index: self.worker_index,
+            worker_index: Cell::new(self.worker_index),
             yielder: Cell::new(std::ptr::null()),
             cancellation: request.cancellation,
             task_state: Arc::downgrade(&request.state),
@@ -10620,6 +10644,8 @@ impl LightweightTaskScheduler {
         self.tasks.insert(
             task_id,
             LightweightTaskRecord {
+                remaining: task_preemption::SLICE,
+                preempted: false,
                 state: request.state,
                 context,
                 coroutine,
@@ -10671,8 +10697,17 @@ impl LightweightTaskScheduler {
         }
     }
 
-    /// Takes tasks that have not run from another worker's inbox.
+    /// Prefer work this carrier can execute itself. Otherwise steal
+    /// scheduling responsibility for a preempted task.
     fn steal_worker_requests(&mut self) -> bool {
+        self.steal_unstarted()
+            || self
+                .workers
+                .as_ref()
+                .is_some_and(|workers| workers.steal_dispatch(self.worker_index))
+    }
+
+    fn steal_unstarted(&mut self) -> bool {
         // A request is counted before it enters an inbox and after it
         // leaves one, so no count means no inbox holds one.
         let Some(workers) = self
@@ -10688,8 +10723,7 @@ impl LightweightTaskScheduler {
             return false;
         };
         // Run one now. The rest wait in this worker's own stealable inbox,
-        // so a third worker can still take them: a task binds to a worker
-        // only when it first runs, and long jobs spread out.
+        // so a third worker can still take them before they need a carrier.
         for request in stolen {
             workers.push_request(self.worker_index, request);
         }
@@ -10743,7 +10777,35 @@ impl LightweightTaskScheduler {
         *lock_mutex(&record.state.current_wait) = None;
         let _guard = enter_lightweight_task_context(&record.context);
         let _stack_guard = enter_task_stack_bounds(record.stack_bounds);
+        if record.preempted {
+            let workers = self
+                .workers
+                .as_ref()
+                .expect("only worker pools offer dispatches");
+            let owner = workers.inboxes[self.worker_index]
+                .dispatches
+                .dispatch(task_id, self.worker_index);
+            record.context.worker_index.set(owner);
+            record.preempted = false;
+        }
+        let start = Instant::now();
         let outcome = record.coroutine.resume(reason);
+        // MIR and native loops, recursive entries and explicit yields
+        // all arrive here. An early yield gives local peers a turn but
+        // does not renew the budget, even on an immediate redispatch.
+        if matches!(outcome, CoroutineResult::Yield(TaskYield::YieldNow)) {
+            record.remaining = record.remaining.saturating_sub(start.elapsed());
+        } else {
+            record.remaining = task_preemption::SLICE;
+        }
+        let expired = record.remaining.is_zero();
+        if expired {
+            record.remaining = task_preemption::SLICE;
+            record.preempted = self
+                .workers
+                .as_ref()
+                .is_some_and(|workers| workers.inboxes.len() > 1);
+        }
         // A running coroutine may prepare children, but it never aliases the
         // scheduler itself. Admit those owned requests before deciding what
         // happens to the parent so a child can be waited immediately and FIFO
@@ -10761,6 +10823,20 @@ impl LightweightTaskScheduler {
                 }
             }
             CoroutineResult::Yield(TaskYield::YieldNow) => {
+                // A single worker already rotates runnable peers and
+                // polls on a fixed turn count. An extra poll here would let
+                // a just-woken queue waiter cut into that rotation.
+                if expired && self.shares_work() {
+                    if let Err(error) = self.admit_reactor_events_nonblocking() {
+                        self.record_reactor_failure("polling at slice expiry", error);
+                    }
+                    if !self.admit_one_worker_request() {
+                        self.steal_unstarted();
+                    }
+                    let workers = self.workers.as_ref().unwrap();
+                    workers.inboxes[self.worker_index].dispatches.offer(task_id);
+                    workers.wake_parked_worker(self.worker_index);
+                }
                 self.ready
                     .push_back((task_id, RuntimeSchedulerWakeReason::Ready));
             }
@@ -10977,6 +11053,25 @@ impl LightweightTaskScheduler {
         Ok(())
     }
 
+    /// Give the oldest remote grant a turn ahead of ordinary work.
+    /// At least every other turn stays FIFO, even if every task runs
+    /// through its slice and a thief keeps issuing grants.
+    fn next_ready_task(&mut self) -> Option<(u64, RuntimeSchedulerWakeReason)> {
+        if !std::mem::take(&mut self.advanced_grant) && self.ready.len() > 1 {
+            let grant = self
+                .workers
+                .as_ref()
+                .and_then(|workers| workers.inboxes[self.worker_index].dispatches.oldest_grant());
+            if let Some(id) = grant {
+                if let Some(position) = self.ready.iter().position(|&(task, _)| task == id) {
+                    self.advanced_grant = position != 0;
+                    return self.ready.remove(position);
+                }
+            }
+        }
+        self.ready.pop_front()
+    }
+
     fn run_worker(&mut self, root: &TaskValue) {
         let workers = self
             .workers
@@ -11049,7 +11144,7 @@ impl LightweightTaskScheduler {
                 }
             }
 
-            if let Some((task_id, reason)) = self.ready.pop_front() {
+            if let Some((task_id, reason)) = self.next_ready_task() {
                 self.ready_turns_since_inbox_admission += 1;
                 self.resume_task(task_id, reason);
                 continue;
@@ -11146,6 +11241,9 @@ impl LightweightTaskScheduler {
     }
 
     fn cancel_task_record(&mut self, task_id: u64, mut record: LightweightTaskRecord) {
+        // Revoke a queued C call or join a running call before freeing
+        // its arguments, including frames inside a suspended generator.
+        drop(record.context.foreign_borrow.take());
         record
             .state
             .waits_without_deadline
@@ -11179,6 +11277,8 @@ impl LightweightTaskScheduler {
 /// this worker's pool once the coroutine has ended.
 fn retire_lightweight_task_record(record: LightweightTaskRecord) {
     let LightweightTaskRecord {
+        remaining: _,
+        preempted: _,
         state,
         context,
         coroutine,
@@ -11222,11 +11322,11 @@ fn enqueue_lightweight_task<R>(
 where
     R: FnOnce(&TaskValue),
 {
-    let Some(spawn_target) = with_current_lightweight_task_context(|context| {
+    let Some((spawn_target, owner)) = with_current_lightweight_task_context(|context| {
         if let Some(workers) = &context.workers {
             workers.started_tasks.fetch_add(1, Ordering::SeqCst);
         }
-        context.spawn_target.clone()
+        (context.spawn_target.clone(), context.worker_index.get())
     }) else {
         return Err(Diagnostic::new(
             "lightweight Aura task start requires an active task scheduler",
@@ -11240,7 +11340,7 @@ where
         forced_exit_cleanup,
     )?;
     register_before_submit(&task);
-    spawn_target.submit(request);
+    spawn_target.submit(owner, request);
     Ok(task)
 }
 
@@ -11950,6 +12050,13 @@ impl Value {
         mut hook: Option<&mut DisplayHook<'_>>,
         slots: Option<&Float32Slots>,
     ) -> Result<String> {
+        // Keep one copy of the buffer growth and append code for all
+        // the fixed labels of opaque runtime handles.
+        #[inline(never)]
+        fn append_label(output: &mut String, label: &str) {
+            output.push_str(label);
+        }
+
         enum RenderAction<'a> {
             Value(&'a Value),
             /// A field an instance keeps inline in its layout, read out of
@@ -12124,9 +12231,11 @@ impl Value {
                             }
                         }
                         Value::Duration(value) => rendered.push_str(&render_duration(*value)),
-                        Value::Rng(_) => rendered.push_str("<rng>"),
-                        Value::CollectionStore(_) => rendered.push_str("<collection storage>"),
-                        Value::Generator(_) => rendered.push_str("<generator>"),
+                        Value::Rng(_) => append_label(&mut rendered, "<rng>"),
+                        Value::CollectionStore(_) => {
+                            append_label(&mut rendered, "<collection storage>")
+                        }
+                        Value::Generator(_) => append_label(&mut rendered, "<generator>"),
                         Value::Range(range) => {
                             if range.step == 1 {
                                 rendered
@@ -12150,40 +12259,44 @@ impl Value {
                         Value::FfiHandle(handle) => {
                             rendered.push_str(&format!("<opaque {}>", handle.type_name()));
                         }
-                        Value::Channel(_) => rendered.push_str("<queue>"),
-                        Value::Task(_) => rendered.push_str("<task>"),
-                        Value::TaskGroup(_) => rendered.push_str("<tasks>"),
-                        Value::File(_) => rendered.push_str("<file>"),
-                        Value::TcpListener(_) => rendered.push_str("<tcp-listener>"),
-                        Value::TcpStream(_) => rendered.push_str("<tcp-stream>"),
-                        Value::UdpSocket(_) => rendered.push_str("<udp-socket>"),
+                        Value::Channel(_) => append_label(&mut rendered, "<queue>"),
+                        Value::Task(_) => append_label(&mut rendered, "<task>"),
+                        Value::TaskGroup(_) => append_label(&mut rendered, "<tasks>"),
+                        Value::File(_) => append_label(&mut rendered, "<file>"),
+                        Value::TcpListener(_) => append_label(&mut rendered, "<tcp-listener>"),
+                        Value::TcpStream(_) => append_label(&mut rendered, "<tcp-stream>"),
+                        Value::UdpSocket(_) => append_label(&mut rendered, "<udp-socket>"),
                         Value::UdpDatagram(datagram) => rendered.push_str(&format!(
                             "<udp-datagram {} {} bytes>",
                             datagram.address,
                             datagram.data.len()
                         )),
-                        Value::HttpListener(_) => rendered.push_str("<http-listener>"),
-                        Value::HttpExchange(_) => rendered.push_str("<http-exchange>"),
-                        Value::HttpResponse(_) => rendered.push_str("<http-stream>"),
-                        Value::Tensor(_) => rendered.push_str("<tensor-node>"),
-                        Value::Sync(_) => rendered.push_str("<sync-handle>"),
-                        Value::WebSocketListener(_) => rendered.push_str("<websocket-listener>"),
-                        Value::WebSocket(_) => rendered.push_str("<websocket>"),
-                        Value::ProcessChild(_) => rendered.push_str("<process-child>"),
-                        Value::ProcessPipe(_) => rendered.push_str("<process-pipe>"),
+                        Value::HttpListener(_) => append_label(&mut rendered, "<http-listener>"),
+                        Value::HttpExchange(_) => append_label(&mut rendered, "<http-exchange>"),
+                        Value::HttpResponse(_) => append_label(&mut rendered, "<http-stream>"),
+                        Value::Tensor(_) => append_label(&mut rendered, "<tensor-node>"),
+                        Value::Sync(_) => append_label(&mut rendered, "<sync-handle>"),
+                        Value::WebSocketListener(_) => {
+                            append_label(&mut rendered, "<websocket-listener>")
+                        }
+                        Value::WebSocket(_) => append_label(&mut rendered, "<websocket>"),
+                        Value::ProcessChild(_) => append_label(&mut rendered, "<process-child>"),
+                        Value::ProcessPipe(_) => append_label(&mut rendered, "<process-pipe>"),
                         Value::ProcessCompleted(completed) => rendered.push_str(&format!(
                             "<process-completed {}>",
                             completed.status().render()
                         )),
-                        Value::ProcessSupervisor(_) => rendered.push_str("<process-supervisor>"),
-                        Value::UnixListener(_) => rendered.push_str("<unix-listener>"),
-                        Value::UnixStream(_) => rendered.push_str("<unix-stream>"),
-                        Value::TlsListener(_) => rendered.push_str("<tls-listener>"),
-                        Value::TlsStream(_) => rendered.push_str("<tls-stream>"),
+                        Value::ProcessSupervisor(_) => {
+                            append_label(&mut rendered, "<process-supervisor>")
+                        }
+                        Value::UnixListener(_) => append_label(&mut rendered, "<unix-listener>"),
+                        Value::UnixStream(_) => append_label(&mut rendered, "<unix-stream>"),
+                        Value::TlsListener(_) => append_label(&mut rendered, "<tls-listener>"),
+                        Value::TlsStream(_) => append_label(&mut rendered, "<tls-stream>"),
                         Value::Instance(instance) => {
                             let class = nominal_runtime_base_name(&instance.class_name);
                             if sync_host::is_handle_class(class) {
-                                rendered.push_str("<sync-handle>");
+                                append_label(&mut rendered, "<sync-handle>");
                                 continue;
                             }
                             rendered.push_str(class);
@@ -16478,6 +16591,7 @@ impl ProcessSupervisorValue {
 
         let mut services = lock_mutex(&self.inner.services);
         if services.contains_key(&name) {
+            drop(services);
             child.close();
             return Err(process_error_other(format!(
                 "supervisor already manages a child named `{}`",
@@ -16487,7 +16601,7 @@ impl ProcessSupervisorValue {
         services.insert(
             name,
             ProcessSupervisorEntry {
-                spec: ProcessSupervisorSpec {
+                spec: Arc::new(ProcessSupervisorSpec {
                     command,
                     cwd,
                     env,
@@ -16498,7 +16612,7 @@ impl ProcessSupervisorValue {
                     backoff,
                     max_restarts,
                     group,
-                },
+                }),
                 child: Some(child),
                 restart_count: 0,
                 pending_restart_status: None,
@@ -16653,30 +16767,52 @@ impl ProcessSupervisorValue {
                     (entry.pending_restart_status, entry.next_restart_at)
                 {
                     if next_restart_at <= now {
-                        match ProcessChildValue::spawn(
-                            entry.spec.command.clone(),
-                            entry.spec.cwd.clone(),
-                            entry.spec.env.clone(),
-                            entry.spec.stdin,
-                            entry.spec.stdout,
-                            entry.spec.stderr,
-                            entry.spec.group,
-                        ) {
+                        // Claim this restart before releasing the lock. A second
+                        // waiter skips the entry until we publish the new child.
+                        entry.next_restart_at = None;
+                        let spec = entry.spec.clone();
+                        drop(services);
+                        let started = ProcessChildValue::spawn(
+                            spec.command.clone(),
+                            spec.cwd.clone(),
+                            spec.env.clone(),
+                            spec.stdin,
+                            spec.stdout,
+                            spec.stderr,
+                            spec.group,
+                        );
+                        let mut services = lock_mutex(&self.inner.services);
+                        let Some(entry) = services
+                            .get_mut(&name)
+                            .filter(|entry| Arc::ptr_eq(&entry.spec, &spec))
+                        else {
+                            // A stop removed this registration. A new service
+                            // with the same name must never inherit its child.
+                            drop(services);
+                            if let Ok(child) = started {
+                                child.close();
+                            }
+                            continue;
+                        };
+                        match started {
                             Ok(restarted_child) => {
                                 entry.child = Some(restarted_child);
                                 entry.pending_restart_status = None;
-                                entry.next_restart_at = None;
                                 Action::Emit(process_supervisor_event_restarted(
                                     name.clone(),
                                     status,
                                     IntegerValue::from_signed(entry.restart_count as i128),
                                 ))
                             }
-                            Err(error) => Action::RemoveAndEmit(process_supervisor_event_failed(
-                                name.clone(),
-                                process_error_spawn(error.to_string()),
-                                IntegerValue::from_signed(entry.restart_count as i128),
-                            )),
+                            Err(error) => {
+                                let count = entry.restart_count;
+                                services.remove(&name);
+                                Action::Emit(process_supervisor_event_failed(
+                                    name.clone(),
+                                    process_error_spawn(error.to_string()),
+                                    IntegerValue::from_signed(count as i128),
+                                ))
+                            }
                         }
                     } else {
                         Action::None
@@ -16698,6 +16834,12 @@ impl ProcessSupervisorValue {
 
         Ok(None)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_PROCESS_START: RefCell<Option<Box<dyn FnOnce() + Send>>> =
+        const { RefCell::new(None) };
 }
 
 impl ProcessChildValue {
@@ -16751,6 +16893,23 @@ impl ProcessChildValue {
             use std::os::windows::process::CommandExt;
             builder.creation_flags(crate::windows_process::CREATE_SUSPENDED);
         }
+        #[cfg(test)]
+        let hook = BEFORE_PROCESS_START.take();
+        // Wait for the handle even if cancellation arrives during launch.
+        // Dropping a successful spawn result would leave an unowned child.
+        run_blocking_io(
+            move || {
+                #[cfg(test)]
+                if let Some(hook) = hook {
+                    hook();
+                }
+                Self::start_child(builder, group)
+            },
+            None,
+        )
+    }
+
+    fn start_child(mut builder: StdCommand, group: bool) -> io::Result<Self> {
         let mut child = builder.spawn()?;
         #[cfg(unix)]
         let process_group = group.then(|| ProcessGroup(child.id() as i32));

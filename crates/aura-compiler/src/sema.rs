@@ -370,6 +370,14 @@ fn validate_ffi_signature(
 
     for (index, param) in decl.params.iter().enumerate() {
         if matches!(param.ty.kind, crate::ast::TypeRefKind::Function { .. }) {
+            if decl.blocking {
+                return Err(Diagnostic::coded_at(
+                    "AU4100",
+                    param.ty.span,
+                    "a blocking foreign call cannot take a callback",
+                )
+                .with_help("remove `blocking` to run the callback on the calling worker"));
+            }
             let ty = lower_type(
                 &param.ty,
                 type_names,
@@ -884,6 +892,14 @@ pub(crate) fn ffi_drop_symbol(
             ),
         ));
     };
+    if function.blocking {
+        return Err(Diagnostic::coded_at(
+            "AU4100",
+            *span,
+            "an automatic `drop` function cannot be blocking",
+        )
+        .with_help("remove `blocking` or release the handle explicitly"));
+    }
     let takes_the_handle = matches!(
         function.params.as_slice(),
         [param] if param.mode == ParamMode::Own

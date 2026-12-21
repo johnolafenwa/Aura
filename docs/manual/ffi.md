@@ -870,10 +870,29 @@ A call runs in this order:
 A result validation failure cannot roll back foreign side effects or bytes
 the function wrote.
 
-Every foreign call is synchronous. It occupies the current Aura worker until
-the native function returns. It does not move to the blocking I/O pool and
-does not create an implicit scheduling point. A long or blocking native call
-can delay other tasks pinned to that worker.
+### Blocking Calls
+
+Mark a foreign call that may wait with `blocking`. Place it after the return
+type and any `symbol` clause, before the colon that opens a contract.
+
+```aura fragment
+extern "C" def getchar() -> int32 blocking
+extern "C" def read_byte() -> int32 symbol "getchar" blocking
+```
+
+The calling task waits for the result while its worker can run other tasks.
+The blocking I/O pool calls C. The pool can fill up if calls never return.
+Cancellation does not interrupt the call or release its arguments early.
+The task observes cancellation at its next cancellation point.
+
+Use this marker only for functions safe to call on any pool thread. They
+must never call Aura back. Any returned pointer must remain valid when the
+caller resumes. AU4100 rejects a callback parameter or a handle's automatic
+`drop` function on a blocking declaration. Keep those declarations unmarked.
+
+An unmarked call occupies the current worker until C returns. A freestanding
+program runs all calls directly. See `examples/packages/ffi_blocking` for
+a complete package.
 
 FFI declarations are unsafe contracts. Aura cannot verify that the real C
 signature, pointer retention, allocation, thread safety, and mutation behavior
@@ -921,6 +940,7 @@ never appears in source-visible output or diagnostics.
 | `AU3008` | An opaque handle at a task or Queue `Transfer` boundary. |
 | `AU4001` | A non-canonical C boolean: the byte a function returned, stored through a `mut bool` or a `mut ptr[bool]`, or left in a `bool` field of a struct, was neither `0` nor `1`. |
 | `AU4005` | A recoverable runtime boundary failure: a null opaque-handle result, a null or invalid UTF-8 `cstr` result or callback argument, an outgoing `cstr` with an embedded NUL, an incorrect array-field or union byte count, and interpreter library, symbol or marshalling failures. |
+| `AU4100` | A `blocking` declaration takes a callback or serves as a handle destructor. Remove `blocking` or close the handle explicitly. |
 
 Aura panics and traps never unwind through a foreign frame. Pre-call failures
 stop before entry, and post-call failures are raised after return.
@@ -944,7 +964,7 @@ read the keyboard and mouse, and write an image. The maintained
 `examples/packages/ffi_getpid`
 package and the FFI acceptance tests run the same declarations on both.
 
-A foreign call from a built program costs about what the same call costs
+An unmarked foreign call from a built program costs about what the same call costs
 from C. A scalar call such as `labs` takes under a nanosecond more than the
 function itself. A `str` or `list[uint8]` argument adds a few nanoseconds to
 find its bytes, and a `str` literal adds nothing. A `cstr` argument or
