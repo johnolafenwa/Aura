@@ -7,6 +7,12 @@ in this file.
 
 ## Unreleased
 
+- The [HTTP client](docs/manual/http.md) negotiates HTTP/2 over TLS and
+  multiplexes requests. Use `protocol="http1"` to force HTTP/1.1 or
+  `protocol="h2c"` for cleartext HTTP/2.
+- [HTTP listeners](docs/manual/network.md#http-server) accept cleartext
+  HTTP/2 and stream responses on either protocol. See the
+  [event stream example](examples/io/http2_events.au).
 - Generator expressions: `sum(x * x for x in values)` and
   `(line for line in lines if line)` make lazy iterators. Every
   `Iterator` has lazy `map`, `filter`, `take`, `skip`, `take_while`,

@@ -8174,7 +8174,18 @@ fn analysis_builtin_member_types_cover_io_network_and_process_surfaces() {
         result(string.clone(), io_error.clone()),
     );
     assert_member_type("net.HttpExchange", "body_bytes", vec_of(uint8.clone()));
-    for field in ["respond_text", "respond_bytes"] {
+    assert_member_type(
+        "net.HttpExchange",
+        "header_items",
+        vec_of(Type::Tuple(vec![string.clone(), string.clone()])),
+    );
+    for field in [
+        "respond_text",
+        "respond_bytes",
+        "start_response",
+        "write_chunk",
+        "finish_response",
+    ] {
         assert_member_type(
             "net.HttpExchange",
             field,

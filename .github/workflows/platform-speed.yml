@@ -44,6 +44,7 @@ jobs:
         uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
           toolchain: 1.95.0
+          components: clippy, llvm-tools-preview, rustfmt
 
       - name: Install LLVM's system libraries
         if: runner.os == 'Linux'

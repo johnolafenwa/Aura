@@ -32,6 +32,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
           toolchain: 1.95.0
+          components: clippy, llvm-tools-preview, rustfmt
       - name: Install system libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libzstd-dev libxml2-dev libsqlite3-dev

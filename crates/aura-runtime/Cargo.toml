@@ -11,6 +11,11 @@ crate-type = ["rlib", "staticlib"]
 [dependencies]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bytes = "1"
+h2 = "0.4"
+http = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 aura-core = { path = "../aura-core" }
 aura-format-codecs = { path = "../aura-format-codecs" }
 aura-mem = { path = "../aura-mem" }

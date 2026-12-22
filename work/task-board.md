@@ -80,6 +80,13 @@ Last updated: 2026-12-18
 - Completed the three models and their negative tests. The differential
   sample passed all 29 programs. [Verification results](2026-12-17-verifier-coverage.md)
 
+## HTTP/2 (in review)
+
+- Direct clients negotiate HTTP/2 and share connections across tasks.
+- The listener accepts cleartext HTTP/2 and streams HTTP/1.1 and HTTP/2 responses.
+- The combined example and platform checks passed. See the
+  [work note](2026-12-17-http2.md) for verification and limits.
+
 ## Proved-check removal fixes (in review)
 
 - Target: fix the three findings of the proved-check differential tests.

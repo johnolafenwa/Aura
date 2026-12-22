@@ -351,9 +351,13 @@ change the default MIR execution mode.
 Every build except a [debug build](#debug-builds) requests unused-section
 removal: `-Wl,-dead_strip` on macOS, `-Wl,--gc-sections` on Linux, and
 `/OPT:REF` with `/OPT:ICF` on Windows. After a successful link on macOS or
-Linux, Aura runs `strip -S -x` on the user executable. This removes debug and
-local symbols but keeps globals for process-global FFI. A Windows build and a
-`--target` build have no strip step.
+Linux, Aura uses `strip -S -x` for programs that use foreign functions or
+assembly. This keeps global symbols for the foreign function interface.
+A Windows build and a `--target` build have no separate strip step.
+
+On Linux, a program with an empty foreign link plan, no foreign calls
+and no inline assembly uses `strip --strip-all`. This drops the static
+symbol table and keeps the symbols that the dynamic linker needs.
 
 On macOS, a release build with default symbol retention also discards unused
 dynamic library load commands when the program has an empty foreign link

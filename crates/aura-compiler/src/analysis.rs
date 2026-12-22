@@ -4917,7 +4917,14 @@ impl<'a> AnalysisBuilder<'a> {
                 BuiltinMember::HttpExchangeBodyBytes => {
                     Some(Type::Named("list".to_string(), vec![Type::named("uint8")]))
                 }
-                BuiltinMember::HttpExchangeRespondText
+                BuiltinMember::HttpExchangeHeaderItems => Some(Type::Named(
+                    "list".to_string(),
+                    vec![Type::Tuple(vec![Type::named("str"), Type::named("str")])],
+                )),
+                BuiltinMember::HttpExchangeStartResponse
+                | BuiltinMember::HttpExchangeWriteChunk
+                | BuiltinMember::HttpExchangeFinishResponse
+                | BuiltinMember::HttpExchangeRespondText
                 | BuiltinMember::HttpExchangeRespondBytes => Some(Type::Named(
                     "Result".to_string(),
                     vec![Type::Unit, Type::Named("io.Error".to_string(), Vec::new())],
@@ -8485,6 +8492,10 @@ fn builtin_member_completions(receiver_type: &Type) -> Vec<AnalysisCompletion> {
         BuiltinMember::HttpExchangeBodyBytes,
         BuiltinMember::HttpExchangeRespondText,
         BuiltinMember::HttpExchangeRespondBytes,
+        BuiltinMember::HttpExchangeHeaderItems,
+        BuiltinMember::HttpExchangeStartResponse,
+        BuiltinMember::HttpExchangeWriteChunk,
+        BuiltinMember::HttpExchangeFinishResponse,
         BuiltinMember::WebSocketListenerAccept,
         BuiltinMember::WebSocketListenerLocalAddr,
         BuiltinMember::WebSocketSendText,

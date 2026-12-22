@@ -26902,7 +26902,7 @@ pub extern "C-unwind" fn aura_direct_http_exchange_headers(
     exchange: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| match unsafe { value_ref(exchange) } {
-        Value::HttpExchange(exchange) => boxed_value(headers_map_value(exchange.headers())),
+        Value::HttpExchange(exchange) => boxed_value(headers_map_value(exchange.header_map())),
         other => runtime_error(format!(
             "expected `net.HttpExchange`, found `{}`",
             value_type_name(other)
@@ -26932,6 +26932,77 @@ pub extern "C-unwind" fn aura_direct_http_exchange_body_bytes(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| match unsafe { value_ref(exchange) } {
         Value::HttpExchange(exchange) => boxed_value(bytes_vec_value(exchange.body_bytes())),
+        other => runtime_error(format!(
+            "expected `net.HttpExchange`, found `{}`",
+            value_type_name(other)
+        )),
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_http_exchange_header_items(
+    exchange: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| match unsafe { value_ref(exchange) } {
+        Value::HttpExchange(exchange) => boxed_value(exchange.header_items_value()),
+        other => runtime_error(format!(
+            "expected `net.HttpExchange`, found `{}`",
+            value_type_name(other)
+        )),
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_http_exchange_start_response(
+    exchange: *mut OpaqueValue,
+    status: *mut OpaqueValue,
+    headers: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| match unsafe { value_ref(exchange) } {
+        Value::HttpExchange(exchange) => {
+            let status = expect_i32_value(&unsafe { value_ref(status) }, "start_response(...)");
+            let headers = unsafe { value_ref(headers) };
+            match exchange.start_response_value(status, &headers) {
+                Ok(()) => boxed_value(result_ok(Value::Unit)),
+                Err(error) => boxed_value(result_err(io_error(error))),
+            }
+        }
+        other => runtime_error(format!(
+            "expected `net.HttpExchange`, found `{}`",
+            value_type_name(other)
+        )),
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_http_exchange_write_chunk(
+    exchange: *mut OpaqueValue,
+    bytes: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| match unsafe { value_ref(exchange) } {
+        Value::HttpExchange(exchange) => {
+            let bytes = expect_bytes_value(&unsafe { value_ref(bytes) }, "write_chunk(...)");
+            match exchange.write_chunk(&bytes) {
+                Ok(()) => boxed_value(result_ok(Value::Unit)),
+                Err(error) => boxed_value(result_err(io_error(error))),
+            }
+        }
+        other => runtime_error(format!(
+            "expected `net.HttpExchange`, found `{}`",
+            value_type_name(other)
+        )),
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_http_exchange_finish_response(
+    exchange: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| match unsafe { value_ref(exchange) } {
+        Value::HttpExchange(exchange) => match exchange.finish_response() {
+            Ok(()) => boxed_value(result_ok(Value::Unit)),
+            Err(error) => boxed_value(result_err(io_error(error))),
+        },
         other => runtime_error(format!(
             "expected `net.HttpExchange`, found `{}`",
             value_type_name(other)

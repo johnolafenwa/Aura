@@ -297,8 +297,16 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - The `http` client supports HTTP/1.1 over `http://` and validated `https://`, with streamed bodies, redirects, kept connections, gzip and deflate decoding, and a custom CA file. HTTP/2, proxies, cookies, and streamed request bodies are not implemented.
 - The high-level dictionary header model cannot preserve repeated equal field names losslessly. When the wire message repeats a header name, conversion may expose duplicate equal dictionary keys. Repeated headers are not a lossless 0.18 contract.
 -->
+- Direct HTTPS requests negotiate HTTP/2 or HTTP/1.1. Cleartext HTTP/2 needs
+  [prior knowledge](/manual/http). Proxy connections use HTTP/1.1.
+- The [HTTP listener](/manual/network#http-server) accepts cleartext HTTP/2.
+  Use `header_items()` for repeated fields. The dictionary view loses duplicates.
+- HTTP/2 allows 32 streams per connection, 64 KiB header lists and 16 KiB
+  frames. The listener accepts request bodies up to 16 MiB.
+<!--
 - The `http` client speaks HTTP/1.1. See the [HTTP client limits](/manual/http#limits).
 - The HTTP server exposes headers as a dictionary, which has no lossless representation for repeated fields. The client exposes all response values in wire order through `get_all`.
+-->
 - `WebSocketListener` has no explicit `close()` method. WebSocket cancellation and error propagation are not fully aligned with TCP and UDP.
 
 ### Time
@@ -405,7 +413,12 @@ value and text by offset into linear memory.
 - The workspace release profile builds the shipped compiler executable with optimization level 3, fat link-time optimization (LTO), one codegen unit, no debug data, and symbol stripping.
 - Panic unwinding stays enabled. The runtime archive keeps linkable symbols.
 - Built user executables link with `-Wl,-dead_strip` on macOS, `-Wl,--gc-sections` on Linux, or `/OPT:REF` and `/OPT:ICF` on Windows.
+- [Symbol removal](/manual/cli-and-tooling) keeps global symbols for foreign calls.
+  On Linux, a build without foreign links, foreign calls or assembly drops
+  the static symbol table.
+<!--
 - After linking on macOS or Linux, `strip -S -x` removes debug and local symbols while keeping the globals that process-global FFI needs.
+-->
 - Source locations, typed Aura call frames, and task ancestry are embedded runtime metadata and stay available. Native symbol and debugger information is reduced, except in a `aura build --debug` build, which keeps it.
 - On macOS and Linux the host toolchain must provide `strip` as well as `cc`.
 - User executables link `libaura_runtime.a`, or `aura_runtime.lib` on Windows, which contains the runtime and none of the compiler.
