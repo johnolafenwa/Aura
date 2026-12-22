@@ -21,7 +21,8 @@ class Book:
     pages_read: int64 = 0
 
     def percent_read(self) -> float64:
-        requires self.pages > 0
+        requires self.pages > 0 and self.pages_read >= 0
+        ensures result >= 0.0
         return self.pages_read.to_float() / self.pages.to_float() * 100.0
 
     def is_finished(self) -> bool:

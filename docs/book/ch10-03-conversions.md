@@ -318,7 +318,7 @@ def parse_all[T: Parse](texts: list[str]) -> Result[list[T], str]:
     return Result.Ok(values)
 
 def average_dollars(prices: list[Money]) -> float64:
-    requires len(prices) > 0
+    # An empty list would give NaN, so `main` checks the length first.
     mut total = 0.0
     for price in prices:
         total += price.cents.to_float()

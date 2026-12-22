@@ -1656,7 +1656,9 @@ impl<'a> AnalysisBuilder<'a> {
         scope: &mut BTreeMap<String, BindingInfo>,
     ) {
         match output {
-            ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+            ComprehensionOutput::List(value)
+            | ComprehensionOutput::Set(value)
+            | ComprehensionOutput::Generator(value) => {
                 self.extend_lambda_scope_from_expr(value, target_line, character, scope);
             }
             ComprehensionOutput::Map { key, value } => {
@@ -3765,6 +3767,21 @@ impl<'a> AnalysisBuilder<'a> {
             } => {
                 self.visit_expr(scrutinee, scope);
                 let scrutinee_type = self.infer_expr_type(scrutinee, scope);
+                // A generator expression's tuple target becomes a match on the
+                // generated item; bind its names at their written positions,
+                // which share a line with the expression that reads them.
+                let generated_target = matches!(&scrutinee.kind,
+                    ExprKind::Name(name) if name.starts_with("__aura_item_"));
+                if let (true, [arm], Some(ty)) =
+                    (generated_target, arms.as_slice(), scrutinee_type.as_ref())
+                {
+                    if let Some(target) = pattern_binding_target(&arm.pattern) {
+                        let mut arm_scope = scope.clone();
+                        self.bind_target_value_exact(&target, ty, "local", &mut arm_scope);
+                        self.visit_expr(&arm.value, &arm_scope);
+                        return;
+                    }
+                }
                 for arm in arms {
                     let mut arm_scope = scope.clone();
                     self.visit_match_pattern_occurrences(&arm.pattern, scrutinee_type.as_ref());
@@ -3798,7 +3815,9 @@ impl<'a> AnalysisBuilder<'a> {
         scope: &BTreeMap<String, BindingInfo>,
     ) {
         match output {
-            ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
+            ComprehensionOutput::List(value)
+            | ComprehensionOutput::Set(value)
+            | ComprehensionOutput::Generator(value) => {
                 self.visit_expr(value, scope);
             }
             ComprehensionOutput::Map { key, value } => {
@@ -7214,9 +7233,9 @@ fn expression_end_line(expr: &Expr) -> usize {
             .fold(expr.span.line, usize::max),
         ExprKind::Comprehension { output, clauses } => {
             let output_end = match output {
-                ComprehensionOutput::List(value) | ComprehensionOutput::Set(value) => {
-                    expression_end_line(value)
-                }
+                ComprehensionOutput::List(value)
+                | ComprehensionOutput::Set(value)
+                | ComprehensionOutput::Generator(value) => expression_end_line(value),
                 ComprehensionOutput::Map { key, value } => {
                     expression_end_line(key).max(expression_end_line(value))
                 }
@@ -9845,4 +9864,28 @@ fn lower_callable_type_ref(
 /// `S: IntoIterator[T]`, which the implementation for `S` fixes.
 fn is_hidden_assoc_param(name: &str) -> bool {
     name.contains('.')
+}
+
+/// The binding target a pattern of names and tuples spells, as a generator
+/// expression's target becomes; `None` for any other pattern.
+fn pattern_binding_target(pattern: &Pattern) -> Option<crate::ast::BindingTarget> {
+    match pattern {
+        Pattern::Binding(binding) => Some(crate::ast::BindingTarget::Name {
+            name: binding.name.clone(),
+            span: binding.span,
+        }),
+        Pattern::Wildcard(span) => Some(crate::ast::BindingTarget::Name {
+            name: "_".to_string(),
+            span: *span,
+        }),
+        Pattern::Tuple(tuple) => Some(crate::ast::BindingTarget::Tuple {
+            elements: tuple
+                .elements
+                .iter()
+                .map(pattern_binding_target)
+                .collect::<Option<Vec<_>>>()?,
+            span: tuple.span,
+        }),
+        _ => None,
+    }
 }

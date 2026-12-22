@@ -172,17 +172,19 @@ def main():
 
 | Form | Takes | Result |
 | --- | --- | --- |
-| `sorted(values, *, key=..., reverse=false)` | a list, span, set, or `Range` | the elements in stable sorted order |
+| `sorted(values, *, key=..., reverse=false, compare=...)` | a list, span, set, `Range`, or iterator | the elements in stable sorted order |
 | `reversed(values)` | a list, span, or `Range` | the elements last to first |
 | `list(values)` | a list, span, set, or `Range` | the elements in iteration order |
 | `left + right` | two lists or spans of one element type | the elements of `left`, then those of `right` |
 | `values * n`, `n * values` | a list or span and an integer count | the elements repeated `n` times; empty when `n <= 0` |
 | `values[start:end:step]` | a list, span, or `str` | every `step`-th element; see [Steps](/manual/expressions#steps-and-assignment) |
 
-`sorted` orders as `list.sort` does, with the same `key` and `reverse`
-rules: keys are computed once per element before any element moves, and
-`reverse=true` mirrors the order rather than reversing the result. `key` and
-`reverse` are keyword-only. A dictionary is not iterated directly, so sort
+`sorted` orders as `list.sort` does, with the same `key`, `compare`, and
+`reverse` rules: keys are computed once per element before any element moves, and
+`reverse=true` mirrors the order rather than reversing the result. `key`,
+`compare`, and `reverse` are keyword-only. `sum`, `min`, `max`, `sorted`,
+`reversed`, and `list` also read an iterator, such as a generator expression,
+by collecting its items first. A dictionary is not iterated directly, so sort
 its keys with `sorted(table.keys())`.
 
 `items += more` on a list extends `items` in place with copies of the
@@ -313,7 +315,7 @@ scalar. See [String Indexes](/manual/expressions#string-indexes).
 
 ### Stable Sorting
 
-These are the four forms of `sort`:
+These are the forms of `sort`:
 
 ```aura
 def make_key(value: int64) -> int64:
@@ -325,19 +327,32 @@ def main():
     values.sort(reverse=true)
     values.sort(key=make_key)
     values.sort(key=make_key, reverse=true)
+    values.sort(compare=lambda a, b: b - a)
 ```
+
+A `compare` function takes two elements and returns an `int64`: negative when
+the first sorts first, zero when they tie, and positive otherwise. It sorts
+any element type, with or without an order of its own, and can be combined
+with `reverse`. It cannot be combined with `key`, `AU2231`, and a result
+other than `int64` is `AU2230`. A sort through `compare` is a stable merge
+sort that decides the new order before it moves any element, so a `compare`
+that traps leaves the list unchanged.
 
 Natural sorting requires `T: Ord`. Key sorting requires an orderable key type.
 Equal elements or keys keep their input order in both directions, and
 `reverse=true` sorts by the mirrored order rather than reversing the result.
 
-Integers, `float32`, `float64`, `Duration`, and `str` have a built-in order:
+Integers, `float32`, `float64`, `Duration`, `str`, and tuples of them have a
+built-in order:
 
 - Numbers and `Duration` sort by `<`.
 - NaN, which `<` cannot place, sorts after every other float, and all NaNs
   are equal. `-0.0` and `0.0` are equal, so they keep their input order.
 - `str` sorts by its UTF-8 bytes, which is the order of its Unicode scalar
   values.
+- A tuple sorts by its first element, then its second for a tie, and so on.
+  Each element sorts by its own rule above, so a tuple key such as
+  `(score, name)` gives a multi-part sort.
 
 ```aura
 def main():

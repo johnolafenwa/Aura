@@ -29,6 +29,7 @@
 //! phase, including ownership analysis and both backends, sees ordinary
 //! statements.
 
+use super::generator_exprs::GeneratorSource;
 use super::{
     BTreeMap, BTreeSet, Diagnostic, Expr, ExprKind, FunctionChecker, Item, Module, ModuleContext,
     ReceiverKind, Result, Stmt, Type,
@@ -69,6 +70,12 @@ struct LoopState {
     /// Discovered loops that can advance with `__aura_advance` (see
     /// `iterator_fast.rs`).
     fast: BTreeMap<LoopSite, FastLoop>,
+    /// Generator expressions and how each reads its source.
+    generators: BTreeMap<LoopSite, GeneratorSource>,
+    /// Generator expressions passed straight to the builtin `any` or `all`.
+    reducers: BTreeMap<LoopSite, String>,
+    /// Iterator arguments of builtin reductions, collected into lists.
+    collected: BTreeSet<LoopSite>,
 }
 
 /// How a discovered loop advances without a boxed `Step`.
@@ -101,6 +108,7 @@ pub(super) fn check_with_iterator_loops(
     context: ModuleContext,
     check: impl Fn(Module, ModuleContext) -> Result<super::Program>,
 ) -> Result<super::Program> {
+    let mut context = context;
     let module_name = if context.module_name.is_empty() {
         "<main>".to_string()
     } else {
@@ -115,6 +123,9 @@ pub(super) fn check_with_iterator_loops(
                 lockstep: BTreeSet::new(),
                 into_iter: BTreeSet::new(),
                 fast: BTreeMap::new(),
+                generators: BTreeMap::new(),
+                reducers: BTreeMap::new(),
+                collected: BTreeSet::new(),
             })
         });
         struct Pop;
@@ -127,21 +138,51 @@ pub(super) fn check_with_iterator_loops(
         }
         let pop = Pop;
         let result = check(module.clone(), context.clone());
-        let (discovered, lockstep, into_iter, fast) = LOOP_STATE.with(|state| {
-            state
-                .borrow_mut()
-                .last_mut()
-                .map(|state| {
-                    (
-                        std::mem::take(&mut state.discovered),
-                        std::mem::take(&mut state.lockstep),
-                        std::mem::take(&mut state.into_iter),
-                        std::mem::take(&mut state.fast),
-                    )
-                })
-                .unwrap_or_default()
-        });
+        let (discovered, lockstep, into_iter, fast, generators, reducers, collected) = LOOP_STATE
+            .with(|state| {
+                state
+                    .borrow_mut()
+                    .last_mut()
+                    .map(|state| {
+                        (
+                            std::mem::take(&mut state.discovered),
+                            std::mem::take(&mut state.lockstep),
+                            std::mem::take(&mut state.into_iter),
+                            std::mem::take(&mut state.fast),
+                            std::mem::take(&mut state.generators),
+                            std::mem::take(&mut state.reducers),
+                            std::mem::take(&mut state.collected),
+                        )
+                    })
+                    .unwrap_or_default()
+            });
         drop(pop);
+        // Generator expressions become adapter calls, and iterator arguments
+        // of builtin reductions become `collect()` calls; the next check
+        // sees ordinary method calls.
+        if !generators.is_empty() || !collected.is_empty() {
+            let rewritten =
+                rewrite_generator_expressions(&mut module, &generators, &reducers, &collected);
+            if rewritten > 0 {
+                if !generators.is_empty() {
+                    let namespace = crate::builtin_sources::internal_builtin_namespace(&[
+                        ITER_MODULE.to_string(),
+                    ])
+                    .expect("the builtin `iter` module is importable");
+                    // The adapters live in the Aura-source part of `iter`,
+                    // which the module's registry holds only once the
+                    // module imports `iter`.
+                    context
+                        .module_registry
+                        .insert(ITER_MODULE.to_string(), namespace.clone());
+                    context.imported_bindings.insert(
+                        super::generator_exprs::ITER_ALIAS.to_string(),
+                        super::ImportedBinding::Module(namespace),
+                    );
+                }
+                continue;
+            }
+        }
         // `IntoIterator` sources become `into_iter()` calls first; the next
         // check then finds ordinary iterator loops.
         if !into_iter.is_empty() && rewrite_into_iter_sources(&mut module, &into_iter) > 0 {
@@ -167,6 +208,45 @@ fn discover(module: &str, span: crate::diag::Span) {
         if let Some(state) = state.borrow_mut().last_mut() {
             if state.module == module {
                 state.discovered.insert(site(span));
+            }
+        }
+    });
+}
+
+/// Records how the generator expression at `span` reads its source.
+pub(super) fn discover_generator_expression(
+    module: &str,
+    span: crate::diag::Span,
+    kind: GeneratorSource,
+) {
+    LOOP_STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().last_mut() {
+            if state.module == module {
+                state.generators.insert(site(span), kind);
+            }
+        }
+    });
+}
+
+/// Records that the generator expression at `span` is the direct argument
+/// of the builtin `any` or `all` (`reducer`).
+pub(super) fn discover_lazy_reducer(module: &str, span: crate::diag::Span, reducer: &str) {
+    LOOP_STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().last_mut() {
+            if state.module == module {
+                state.reducers.insert(site(span), reducer.to_string());
+            }
+        }
+    });
+}
+
+/// Records that the iterator argument at `span` of a builtin reduction is
+/// collected into a list first.
+pub(super) fn discover_collected_argument(module: &str, span: crate::diag::Span) {
+    LOOP_STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().last_mut() {
+            if state.module == module {
+                state.collected.insert(site(span));
             }
         }
     });
@@ -384,42 +464,77 @@ fn rewrite_module_sources(
     into_iter: &BTreeSet<LoopSite>,
     fast: &BTreeMap<LoopSite, FastLoop>,
 ) -> usize {
+    let none = BTreeMap::new();
+    let no_reducers = BTreeMap::new();
+    let no_sites = BTreeSet::new();
     let mut rewriter = Rewriter {
         sites,
         lockstep,
         into_iter,
         fast,
+        generators: &none,
+        reducers: &no_reducers,
+        collected: &no_sites,
         count: 0,
     };
-    for item in &mut module.items {
-        match item {
-            Item::Function(function) => rewriter.block(&mut function.body),
-            Item::Class(class) => {
-                for method in &mut class.methods {
-                    rewriter.block(&mut method.body);
+    rewriter.module(module);
+    rewriter.count
+}
+
+fn rewrite_generator_expressions(
+    module: &mut Module,
+    generators: &BTreeMap<LoopSite, GeneratorSource>,
+    reducers: &BTreeMap<LoopSite, String>,
+    collected: &BTreeSet<LoopSite>,
+) -> usize {
+    let none = BTreeSet::new();
+    let no_fast = BTreeMap::new();
+    let mut rewriter = Rewriter {
+        sites: &none,
+        lockstep: &none,
+        into_iter: &none,
+        fast: &no_fast,
+        generators,
+        reducers,
+        collected,
+        count: 0,
+    };
+    rewriter.module(module);
+    rewriter.count
+}
+
+impl Rewriter<'_> {
+    fn module(&mut self, module: &mut Module) {
+        let rewriter = self;
+        for item in &mut module.items {
+            match item {
+                Item::Function(function) => rewriter.block(&mut function.body),
+                Item::Class(class) => {
+                    for method in &mut class.methods {
+                        rewriter.block(&mut method.body);
+                    }
                 }
-            }
-            Item::Trait(trait_decl) => {
-                for method in &mut trait_decl.methods {
-                    rewriter.block(&mut method.body);
+                Item::Trait(trait_decl) => {
+                    for method in &mut trait_decl.methods {
+                        rewriter.block(&mut method.body);
+                    }
                 }
-            }
-            Item::Impl(impl_decl) => {
-                for method in &mut impl_decl.methods {
-                    rewriter.block(&mut method.body);
+                Item::Impl(impl_decl) => {
+                    for method in &mut impl_decl.methods {
+                        rewriter.block(&mut method.body);
+                    }
                 }
+                Item::TypeAlias(_)
+                | Item::Enum(_)
+                | Item::ExternFunction(_)
+                | Item::ExternOpaqueClass(_) => {}
             }
-            Item::TypeAlias(_)
-            | Item::Enum(_)
-            | Item::ExternFunction(_)
-            | Item::ExternOpaqueClass(_) => {}
+        }
+        rewriter.block(&mut module.top_level_stmts);
+        for constant in &mut module.constants {
+            rewriter.expr(&mut constant.value);
         }
     }
-    rewriter.block(&mut module.top_level_stmts);
-    for constant in &mut module.constants {
-        rewriter.expr(&mut constant.value);
-    }
-    rewriter.count
 }
 
 struct Rewriter<'a> {
@@ -427,6 +542,9 @@ struct Rewriter<'a> {
     lockstep: &'a BTreeSet<LoopSite>,
     into_iter: &'a BTreeSet<LoopSite>,
     fast: &'a BTreeMap<LoopSite, FastLoop>,
+    generators: &'a BTreeMap<LoopSite, GeneratorSource>,
+    reducers: &'a BTreeMap<LoopSite, String>,
+    collected: &'a BTreeSet<LoopSite>,
     count: usize,
 }
 
@@ -471,6 +589,23 @@ impl Rewriter<'_> {
     /// iterator into `source.collect()`. A comprehension builds its whole
     /// result at once, so collecting the source first keeps its meaning.
     fn expr(&mut self, expr: &mut Expr) {
+        self.generator(expr);
+        if let ExprKind::Call { args, .. } = &mut expr.kind {
+            for arg in args {
+                if self.collected.contains(&site(arg.value.span)) {
+                    let span = arg.value.span;
+                    let value = std::mem::replace(
+                        &mut arg.value,
+                        Expr {
+                            kind: ExprKind::Bool(false),
+                            span,
+                        },
+                    );
+                    arg.value = method_call(value, ITERATOR_COLLECT, span);
+                    self.count += 1;
+                }
+            }
+        }
         if let ExprKind::Comprehension { clauses, .. } = &mut expr.kind {
             for clause in clauses {
                 self.wrap_into_iter_source(&mut clause.iterable);
@@ -478,6 +613,57 @@ impl Rewriter<'_> {
             }
         }
         expr.for_each_child_mut(&mut |child| self.expr(child));
+    }
+
+    /// Rewrites a recorded generator expression into adapter calls.
+    fn generator(&mut self, expr: &mut Expr) {
+        // `any(genexp)` and `all(genexp)` become the iterator's own method.
+        if let ExprKind::Call { callee, args } = &mut expr.kind {
+            if matches!(&callee.kind, ExprKind::Name(name) if name == "any" || name == "all")
+                && args.len() == 1
+                && self.reducers.contains_key(&site(args[0].value.span))
+                && self.generators.contains_key(&site(args[0].value.span))
+            {
+                let mut argument = args.remove(0).value;
+                self.generator(&mut argument);
+                *expr = argument;
+                return;
+            }
+        }
+        let ExprKind::Comprehension {
+            output: crate::ast::ComprehensionOutput::Generator(_),
+            ..
+        } = &expr.kind
+        else {
+            return;
+        };
+        let Some(source) = self.generators.get(&site(expr.span)) else {
+            return;
+        };
+        let span = expr.span;
+        let taken = std::mem::replace(
+            expr,
+            Expr {
+                kind: ExprKind::Bool(false),
+                span,
+            },
+        );
+        let ExprKind::Comprehension {
+            output: crate::ast::ComprehensionOutput::Generator(element),
+            mut clauses,
+        } = taken.kind
+        else {
+            unreachable!("the expression was just matched as a generator expression");
+        };
+        let clause = clauses.remove(0);
+        *expr = super::generator_exprs::lower_generator_expression(
+            *element,
+            clause,
+            source,
+            self.reducers.get(&site(span)).map(String::as_str),
+            span,
+        );
+        self.count += 1;
     }
 
     /// Rewrites a loop or comprehension source, or each operand of an
@@ -626,7 +812,7 @@ impl Rewriter<'_> {
     }
 }
 
-fn target_pattern(target: BindingTarget) -> Pattern {
+pub(super) fn target_pattern(target: BindingTarget) -> Pattern {
     match target {
         BindingTarget::Name { name, span } if name == "_" => Pattern::Wildcard(span),
         BindingTarget::Name { name, span } => {

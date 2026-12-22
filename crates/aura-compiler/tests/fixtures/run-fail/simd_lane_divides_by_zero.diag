@@ -1,3 +1,0 @@
-error[AU4004]: division by zero
- --> <std>/simd.au:137:51
-  = note: Aura call chain (innermost first): Div for simd.F64x2.div at 136:5 -> main at 4:1

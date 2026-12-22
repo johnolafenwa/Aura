@@ -173,6 +173,28 @@ pub(super) fn format_bytes(parts: &[MirFormatPart], env: &Env) -> usize {
             width.max(operand_bytes(value, env))
         }
         MirFormatPart::Int64(value) | MirFormatPart::Value(value) => operand_bytes(value, env),
+        // A run-time width can be as large as the spec text says.
+        MirFormatPart::Dynamic { value, spec, .. } => {
+            let text: Option<String> = match spec {
+                Operand::String(text) => Some(text.to_string()),
+                Operand::Place(place) | Operand::MovePlace(place) => {
+                    env.place_ref(place).ok().and_then(|value| match &*value {
+                        Value::String(text) => Some(text.to_string()),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            let width = text.map_or(0, |text| {
+                crate::runtime_value::parse_format_spec(&text).map_or(0, |spec| {
+                    spec.width
+                        .unwrap_or(0)
+                        .saturating_mul(spec.fill.len_utf8())
+                        .max(spec.precision.unwrap_or(0))
+                })
+            });
+            width.max(operand_bytes(value, env))
+        }
     }))
 }
 

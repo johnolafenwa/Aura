@@ -6520,22 +6520,25 @@ fn numeric_divmod_returns_matching_typed_pairs_and_classifies_failures() {
         })
     );
 
-    for (left, right, ty) in [
-        (
-            Value::Int(IntegerValue::from_i64(1)),
-            Value::Int(IntegerValue::from_i64(0)),
-            Type::named("int64"),
-        ),
-        (
-            Value::Float(1.0),
-            Value::Float(-0.0),
-            Type::named("float64"),
-        ),
-    ] {
-        let error = divmod_numeric_values(&left, &right, &ty)
-            .expect_err("zero divisor must be classified uniformly");
-        assert_eq!(error.code, "AU4004");
-    }
+    let error = divmod_numeric_values(
+        &Value::Int(IntegerValue::from_i64(1)),
+        &Value::Int(IntegerValue::from_i64(0)),
+        &Type::named("int64"),
+    )
+    .expect_err("an integer zero divisor must trap");
+    assert_eq!(error.code, "AU4004");
+
+    // A float zero divisor follows IEEE 754: an infinite quotient and a NaN
+    // remainder.
+    let Ok(Value::Tuple(parts)) = divmod_numeric_values(
+        &Value::Float(1.0),
+        &Value::Float(-0.0),
+        &Type::named("float64"),
+    ) else {
+        panic!("a float zero divisor must give a pair");
+    };
+    assert!(matches!(parts.elements.first(), Some(Value::Float(q)) if *q == f64::NEG_INFINITY));
+    assert!(matches!(parts.elements.get(1), Some(Value::Float(r)) if r.is_nan()));
 
     let min_overflow = divmod_numeric_values(
         &Value::Int(IntegerValue::from_i64(i64::MIN)),
@@ -22547,6 +22550,40 @@ fn floating_point_casts_check_the_exclusive_upper_bound_of_wide_integers() {
             .message
             .contains(&format!("does not fit in `{name}`")));
     }
+}
+
+#[test]
+fn tuple_ordering_lets_the_first_unequal_pair_decide() {
+    let one = Value::Int(IntegerValue::from_i64(1));
+    let two = Value::Int(IntegerValue::from_i64(2));
+    let mut less = |left: &Value, right: &Value| match (left, right) {
+        (Value::Int(left), Value::Int(right)) => Some(left < right),
+        _ => None,
+    };
+    let left = [one.clone(), one.clone()];
+    let right = [one.clone(), two.clone()];
+    assert_eq!(
+        super::tuple_ordering(&left, &right, false, &mut less),
+        Some(true)
+    );
+    assert_eq!(
+        super::tuple_ordering(&right, &left, false, &mut less),
+        Some(false)
+    );
+    assert_eq!(
+        super::tuple_ordering(&left, &left, true, &mut less),
+        Some(true)
+    );
+    assert_eq!(
+        super::tuple_ordering(&left, &left, false, &mut less),
+        Some(false)
+    );
+    assert_eq!(
+        super::tuple_ordering(&left, std::slice::from_ref(&one), true, &mut less),
+        None
+    );
+    let text = [Value::String("a".into()), one];
+    assert_eq!(super::tuple_ordering(&text, &right, true, &mut less), None);
 }
 
 #[test]

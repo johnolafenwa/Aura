@@ -14520,6 +14520,86 @@ def main() -> int32:
 }
 
 #[test]
+fn reachability_drops_iterator_adapters_a_program_never_uses() {
+    // A module that imports `iter` brings its adapter classes along.
+    let plain = lower_source_to_mir(
+        r#"
+import iter
+
+def main() -> int32:
+    print(1)
+    return 0
+"#,
+    )
+    .expect("plain source should lower");
+    let pruned = super::reachability::prune_unreachable_functions(&plain);
+    let adapter_method = |name: &str| {
+        name.contains("for iter.MapIter")
+            || name.contains("for iter.ChainIter")
+            || name.ends_with("for iter.Generator[T].map")
+    };
+    assert!(
+        plain
+            .functions
+            .iter()
+            .any(|function| adapter_method(&function.name)),
+        "lowering should add the adapter methods"
+    );
+    assert!(
+        !pruned
+            .functions
+            .iter()
+            .any(|function| adapter_method(&function.name)),
+        "an unused adapter method must not be emitted"
+    );
+    assert!(pruned
+        .functions
+        .iter()
+        .any(|function| function.name.ends_with("for iter.Generator[T].next")));
+    emit_host_object(&plain).expect("pruned plain module should compile");
+
+    let mapping = lower_source_to_mir(
+        r#"
+import iter
+
+def main() -> int32:
+    doubled = iter.list_iter([1, 2, 3]).map(lambda x: x * 2).collect()
+    print(doubled)
+    return 0
+"#,
+    )
+    .expect("mapping source should lower");
+    let pruned = super::reachability::prune_unreachable_functions(&mapping);
+    let names = pruned
+        .functions
+        .iter()
+        .map(|function| function.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        names
+            .iter()
+            .any(|name| name.contains("for iter.MapIter") && name.contains(".next")),
+        "{names:?}"
+    );
+    assert!(
+        // A generic `next` call lists every implementation, so only `next`
+        // survives on the adapters the program never builds.
+        !names
+            .iter()
+            .any(|name| name.contains("for iter.ChainIter") && !name.ends_with(".next")),
+        "{names:?}"
+    );
+    assert!(pruned
+        .trait_impls
+        .iter()
+        .all(|implementation| implementation
+            .methods
+            .iter()
+            .all(|method| names.contains(&method.function_name.as_str()))));
+    emit_host_object(&mapping).expect("pruned mapping module should compile");
+}
+
+#[test]
 fn reachability_keeps_builtin_constant_initializers() {
     let source = r#"
 import math

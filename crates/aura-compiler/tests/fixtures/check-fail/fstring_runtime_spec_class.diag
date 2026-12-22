@@ -1,0 +1,6 @@
+error[AU2233]: a format specification with replacement fields needs a number, `str`, or `bool` value, found `Point`
+ --> crates/aura-compiler/tests/fixtures/check-fail/fstring_runtime_spec_class.au:8:14
+  |
+8 |     print(f"{point:>{width}}")
+  |              ^
+  = help: write a fixed specification, or format the value with `str(...)` first

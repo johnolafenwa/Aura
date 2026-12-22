@@ -4523,11 +4523,10 @@ fn native_runtime_operator_helpers_cover_comparison_binary_and_unary_error_edges
             .expect("float division should succeed"),
         Value::Float(2.25)
     );
-    assert!(
+    assert_eq!(
         super::eval_binary_value(Value::Float(9.0), Value::Float(0.0), BinaryOp::Div,)
-            .expect_err("float division by zero should fail")
-            .message
-            .contains("division by zero")
+            .expect("float division by zero gives an infinity"),
+        Value::Float(f64::INFINITY)
     );
     assert_eq!(
         super::eval_binary_value(Value::Float(9.0), Value::Float(4.0), BinaryOp::Mod,)
@@ -4560,22 +4559,19 @@ fn native_runtime_operator_helpers_cover_comparison_binary_and_unary_error_edges
     );
     assert_eq!(
         super::eval_binary_value(Value::Float(1.0), Value::Float(0.0), BinaryOp::FloorDiv)
-            .expect_err("float floor division by zero should fail")
-            .message,
-        "division by zero"
+            .expect("float floor division by zero gives an infinity"),
+        Value::Float(f64::INFINITY)
     );
     assert_eq!(
         super::eval_binary_value(Value::Float(1.0), Value::Float(-0.0), BinaryOp::FloorDiv)
-            .expect_err("float floor division by negative zero should fail")
-            .message,
-        "division by zero"
+            .expect("float floor division by negative zero gives an infinity"),
+        Value::Float(f64::NEG_INFINITY)
     );
-    assert_eq!(
+    assert!(matches!(
         super::eval_binary_value(Value::Float(1.0), Value::Float(-0.0), BinaryOp::Mod)
-            .expect_err("float remainder by negative zero should fail")
-            .message,
-        "division by zero"
-    );
+            .expect("float remainder by zero gives NaN"),
+        Value::Float(value) if value.is_nan()
+    ));
     assert!(super::eval_binary_value(
         Value::Int(IntegerValue::from_literal(u128::MAX)),
         Value::Int(IntegerValue::from_signed(1)),
@@ -16165,12 +16161,11 @@ fn native_runtime_scalar_helpers_cover_comparisons_unary_ops_and_metadata() {
         .message,
         "integer overflow"
     );
-    assert_eq!(
+    assert!(matches!(
         eval_binary_value(Value::Float(1.0), Value::Float(0.0), BinaryOp::Mod)
-            .expect_err("float modulo by zero should fail")
-            .message,
-        "division by zero"
-    );
+            .expect("float modulo by zero gives NaN"),
+        Value::Float(value) if value.is_nan()
+    ));
     assert_eq!(
         compare_values(
             Value::String("b".to_string().into()),
@@ -22737,6 +22732,32 @@ fn direct_format_builder_appends_the_same_text_as_stringify_and_format() {
 }
 
 #[test]
+fn direct_format_push_dynamic_reads_its_spec_at_run_time() {
+    let builder = super::aura_direct_format_begin("[".as_ptr(), 1);
+    let value = float_value(12.345);
+    let spec = string_value(">8.2f");
+    let value_type = "float64";
+    super::aura_direct_format_push_dynamic(
+        builder,
+        value,
+        spec,
+        value_type.as_ptr(),
+        value_type.len(),
+    );
+    let word = string_value("ab");
+    let word_spec = string_value("<4");
+    super::aura_direct_format_push_dynamic(builder, word, word_spec, "str".as_ptr(), 3);
+    super::aura_direct_format_push_str(builder, "]".as_ptr(), 1);
+    assert_eq!(expect_string(builder), "[   12.35ab  ]");
+    unsafe {
+        release_value(value);
+        release_value(spec);
+        release_value(word);
+        release_value(word_spec);
+    }
+}
+
+#[test]
 fn direct_format_append_builds_in_the_only_box_and_copies_a_shared_one() {
     // The only reference is the builder itself, so the text grows in place.
     let text = string_value("ab");
@@ -23233,12 +23254,11 @@ fn direct_spanned_binary_abi_pins_remaining_arithmetic_and_equality_opcodes() {
     assert_eq!(unsafe { value_ref(quotient) }, Value::Float(2.25));
     unsafe { release_value(quotient) };
 
-    let diagnostic = capture_direct_boundary_diagnostic(|| {
+    // A float division by zero follows IEEE 754.
+    let infinite =
         super::aura_direct_binary_value_at(3, float_value(1.0), float_value(0.0), 64, 59, 61);
-    });
-    assert_eq!(diagnostic.code, "AU4004");
-    assert_eq!(diagnostic.message, "division by zero");
-    assert_eq!(diagnostic.span, Some(Span::new(59, 61)));
+    assert_eq!(unsafe { value_ref(infinite) }, Value::Float(f64::INFINITY));
+    unsafe { release_value(infinite) };
 }
 
 #[test]
