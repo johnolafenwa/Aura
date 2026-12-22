@@ -95,6 +95,7 @@ test("a debug build goes to the extension's storage", () => {
   assert.deepEqual(debugBuildArguments("/w/app.au", "/o/app"), [
     "build",
     "--debug",
+    "--no-verify",
     "-o",
     "/o/app",
     "--",
@@ -387,7 +388,7 @@ test("a launch builds the program with --debug and starts lldb-dap on it", async
     assert.deepEqual(calls, [
       {
         command: "/opt/aura",
-        args: ["build", "--debug", "-o", binary, "--", program],
+        args: ["build", "--debug", "--no-verify", "-o", binary, "--", program],
         options: {
           cwd: path.dirname(program),
           maxBuffer: 4 * 1024 * 1024,

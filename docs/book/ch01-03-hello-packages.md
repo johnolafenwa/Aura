@@ -43,6 +43,9 @@ Open `Aura.toml` first:
 name = "greeter"
 version = "0.1.0"
 edition = "2026"
+
+[verify]
+level = "strict"
 ```
 
 <span class="caption">Listing 1-4: The manifest `aura new` generates</span>
@@ -59,6 +62,12 @@ future edition can change the language without breaking packages written for
 this one. When a package depends on others, they are listed in a
 `[dependencies]` section below this one;
 [Chapter 7](/book/ch07-00-modules-and-packages) covers that.
+
+`[verify]` says how much Aura must prove about the package before it runs.
+At `strict`, the level every new package starts with, `aura run`, `aura build`,
+and `aura test` stop when they find a line that could fail for some input,
+even if no run has hit it yet. We'll see that happen
+[at the end of this section](#proving-with-aura-verify).
 
 The generated `.gitignore` holds one line, `target/`, which is where we will
 put build output. Now look at the program:
@@ -300,8 +309,15 @@ error[AU5101]: cannot prove `ensures` clause `result >= 0`
 2 |     ensures result >= 0
   |             ^
   = note: in `padding` (ensures check)
-  = note: counterexample: text = "", width = -1
-error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+  = note: counterexample: text = "", width = -9223372036854775808
+error[AU5101]: cannot prove integer result in range
+ --> src/layout.au:3:13
+  |
+3 |     return (width - len(text)) // 2
+  |             ^
+  = note: in `padding` (overflow check)
+  = note: counterexample: text = "A", width = -9223372036854775808
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
  --> src/layout.au:1:8
   |
 1 | public def padding(text: str, width: int64) -> int64:
@@ -311,10 +327,9 @@ error[AU5151]: verification stopped the build: 1 function has a written contract
 ```
 
 Before `aura test`, `aura run`, or `aura build` runs anything, it tries to
-prove every contract written in the package, and it stops when one does not
-hold. Here it found a call that breaks our promise. `aura verify` is the
-tool that asks about every input and every check, so let's see the whole
-picture:
+prove that no line of the package can fail, because our `Aura.toml` asks for
+the `strict` level. It stops when it cannot. Here it found two problems. To
+see only the proof, without running tests, ask `aura verify`:
 
 ```console
 $ aura verify src/layout.au
@@ -416,6 +431,7 @@ good place for build output:
 
 ```console
 $ aura build -o target/greeter src/main.au
+aura: proved 1 of 1 checks at level `strict`, 2 functions from the proof cache
 aura: built `target/greeter` with direct backend
 $ ./target/greeter
 Hello, world!

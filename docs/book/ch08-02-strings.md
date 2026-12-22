@@ -110,7 +110,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4003]: slice end `9` is outside `0..=4`
  --> src/main.au:3:17
   |

@@ -61,8 +61,13 @@ def main():
 
 <span class="caption">Listing 10-6: A `Priced` trait with two required methods and one default method</span>
 
+The prices here are multiplied out of numbers that nothing limits, so the
+verifier can't prove they fit. To keep the listings about traits, we'll run
+them with `--no-verify`:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 1300
 Emma: 1300 cents
 large coffee (2 shots): 450 cents
@@ -203,7 +208,8 @@ def main():
 <span class="caption">Listing 10-7: Generic functions bounded by `Priced`</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 Dune: 1700 cents
 Emma: 1300 cents
 total: 3000 cents
@@ -341,7 +347,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 Emma
 Emma: 1300 cents
 ```
@@ -608,7 +615,8 @@ def main():
 <span class="caption">Listing 10-9: Implementing `Add` gives `Money` a `+` operator</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 $17.50
 $22.00
 ```
@@ -623,8 +631,8 @@ arbitrary amounts can add up to more than an `int64` holds, and the usual
 fix, a `requires` that bounds the sum, isn't available: an implementation
 can't demand more of its callers than the trait method does, and the
 prelude's `Add` promises nothing about its operands. Nor can an `impl`
-method be marked `@trusted` yet. So this listing stays unproved for now. The
-addition is still checked when it runs, and a sum that overflows traps with
+method be marked `@trusted` yet. So this listing stays unproved for now, and
+in a `strict` package it needs `--no-verify` or a lower level. The addition is still checked when it runs, and a sum that overflows traps with
 `AU4002` rather than wrapping around to a negative amount.
 
 The other operators follow the same pattern: `Sub`, `Mul`, `Div`, `FloorDiv`,

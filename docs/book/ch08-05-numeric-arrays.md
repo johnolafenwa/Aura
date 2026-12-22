@@ -87,7 +87,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: array shape [2, 2] requires 4 values, but storage contains 3
  --> src/main.au
   = note: Aura call chain (innermost first): main at 1:1
@@ -110,7 +111,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: array rank 2 requires 2 coordinates, found 1
  --> src/main.au:3:13
   |
@@ -302,7 +304,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: array operands require the same dtype and shapes that broadcast, found [2, 2] float64 and [2, 3] float64
  --> src/main.au:4:11
   |
@@ -403,7 +406,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 0
 0.0
 error[AU4007]: cannot compute array mean over an empty array

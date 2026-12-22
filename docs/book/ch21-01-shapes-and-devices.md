@@ -189,7 +189,8 @@ def main():
 <span class="caption">Listing 21-3: `item()` reads a single element, and only a single element</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 [1]
 40.0
 error[AU4007]: `tensor.item` expects a tensor of one element, found shape [6]

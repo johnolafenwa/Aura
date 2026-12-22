@@ -328,7 +328,8 @@ def main():
 <span class="caption">Listing 14-5: A trap inside the body of a `with`</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 created work.tmp
 first value: 3
 3
@@ -426,7 +427,8 @@ def main():
 <span class="caption">Listing 14-6: A trap unwinding through two functions</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 enter main
 enter lookup
 exit lookup

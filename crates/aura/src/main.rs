@@ -788,8 +788,11 @@ fn handle_new_command(args: Vec<String>) {
         eprintln!("failed to create `{}`: {error}", source_dir.display());
         process::exit(1);
     }
-    let manifest =
-        format!("[package]\nname = \"{manifest_name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n");
+    // A new package starts at `strict` (ADR-0294): every check is proved and
+    // every public function has a contract.
+    let manifest = format!(
+        "[package]\nname = \"{manifest_name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[verify]\nlevel = \"strict\"\n"
+    );
     if let Err(error) = fs::write(project.join("Aura.toml"), manifest)
         .and_then(|()| fs::write(project.join(".gitignore"), "target/\n"))
         .and_then(|()| {

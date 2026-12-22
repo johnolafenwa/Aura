@@ -361,10 +361,13 @@ the name because the loop only has shared access to each `check`, and the
 `Outcome` needs a name of its own. `detail` is a fresh string returned by
 `run_check`, so it moves into the `Outcome` without a copy.
 
-With the HTTP server from the previous section running:
+One check in this listing isn't proved yet, and we'll get to it at the end of
+the section, so for now we run it with `--no-verify`. With the HTTP server from
+the previous section running:
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 notes: missing
 admin: failed (HTTP 404)
 3 passed, 2 failed
@@ -415,7 +418,8 @@ that fits in an `int64`. It does not know what the number means. Copy
 *checks.json* to *negative.json*, change the timeout to `-5`, and run:
 
 ```console
-$ aura run src/main.au -- negative.json
+$ aura run --no-verify src/main.au -- negative.json
+warning[AU5153]: verification skipped: `--no-verify` was given
 notes: missing
 greeting: error (process.Error.Io(io.Error.InvalidInput))
 web: error (io.Error.InvalidInput)

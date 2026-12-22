@@ -547,10 +547,10 @@ not proved: 0 failed, 1 not modeled, 0 undecided
 The comprehension keeps only prices of 0 or more, and this function is
 correct. The verifier follows a comprehension with one `for`, but not one
 with two, so it doesn't know what the result holds, and it says so instead
-of guessing. A written clause that is not modeled counts as unproved, so at
-the default `contracts` level `aura run` won't start this program either.
-(An implicit check that isn't modeled, such as an overflow, would stay in
-the program as a run-time check instead.) The cure is to write the
+of guessing. A check that is not modeled counts as unproved, so
+`aura run` won't start this program either. (At the `contracts` level, an
+implicit check that isn't modeled, such as an overflow, would stay in the
+program as a run-time check instead.) The cure is to write the
 flattening as two `range` loops, each with an invariant that the verifier
 can follow:
 
@@ -645,6 +645,7 @@ card program from Listing 11-19:
 
 ```console
 $ aura build --remove-proved-checks -o checkout src/main.au
+aura: proved 28 of 28 checks at level `strict`, 4 functions from the proof cache
 aura: 16 checks proved and removed (2 bounds, 6 arithmetic, 8 assertion)
 aura: built `checkout` with direct backend
 $ ./checkout

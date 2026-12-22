@@ -63,8 +63,12 @@ def main():
 
 <span class="caption">Listing 10-12: One list holding two types of discount</span>
 
+As in the section on traits, nothing limits the amounts being added up, so we
+skip the proof:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 10% off: -200 cents
 coupon WELCOME: -250 cents
 to pay: 1550 cents

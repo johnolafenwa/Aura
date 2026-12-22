@@ -558,17 +558,23 @@ module of the same package it imports. `aura test` verifies the package
 modules each test file imports, but not the test file's own functions: a
 test's `assert`s are what the test run checks.
 
-**Levels.** A package sets how much must be proved in `Aura.toml`:
+**Levels.** A package sets how much must be proved in `Aura.toml`. `aura new`
+writes the `strict` level:
 
 ```toml
 [verify]
-level = "contracts"
+level = "strict"
 ```
+
+A manifest without `[verify]`, and a file outside a package, use `contracts`.
+A package made before `aura new` wrote the section keeps `contracts` until it
+asks for more. To move one to `strict`, run `aura verify --strict` and close
+the checks it lists, then set the level.
 
 | Level | The command stops when |
 | --- | --- |
-| `contracts` | a function is failed: a written check is not proved. Written checks are `assert`, `requires` at a call, `ensures`, loop `invariant`, `decreases` and class invariants. This is the default, also for a file outside a package. |
-| `strict` | a function is failed or runtime-checked: every check must be proved, including overflow, division, index and key checks. A [spec lint](#spec-lints) is an error too. |
+| `contracts` | a function is failed: a written check is not proved. Written checks are `assert`, `requires` at a call, `ensures`, loop `invariant`, `decreases` and class invariants. This is the level without a `[verify]` section and outside a package. |
+| `strict` | a function is failed or runtime-checked: every check must be proved, including overflow, division, index and key checks. A [spec lint](#spec-lints) is an error too. This is the level of a package made by `aura new`. |
 | `off` | never. Each command prints `AU5153` to say verification was skipped. |
 
 At `contracts` only the written checks are solved, so a function without

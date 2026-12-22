@@ -115,19 +115,39 @@ Change the line to:
     view path = args[0]
 ```
 
-Now the program runs:
+Now the program compiles, but it still doesn't run:
 
 ```console
 $ aura run src/main.au -- app.log
-reading app.log
+error[AU5104]: cannot check list index in range: it depends on `sys::args` at line 4, which the verifier does not model
+ --> src/main.au:5:22
+  |
+5 |     view path = args[0]
+  |                      ^
+  = note: in `main` (index in range check)
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
+ --> src/main.au:3:1
+  |
+3 | def main() -> int32:
+  | ^
+  = note: function: `main` (runtime-checked)
+  = note: `aura verify --report` lists each open check; prove it, mark the function `@trusted("reason")`, or pass `--no-verify` for one command
 ```
+
+The verifier can't know what the user will type, so it can't prove that the
+list has a first element. It has a point. To see what it is worried about,
+skip the proof for a moment.
 
 ## When the argument is missing
 
-Now let's see what happens when the user forgets the file name:
+With a file name the program works. Without one, it doesn't:
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au -- app.log
+warning[AU5153]: verification skipped: `--no-verify` was given
+reading app.log
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4003]: list index `0` is out of bounds for length `0`
  --> src/main.au:5:22
   |
@@ -151,6 +171,9 @@ The check is a length test before the index:
         eprint("usage: logscan <path>")
         return 2
 ```
+
+After that test the list has at least one element, and the verifier can see
+it, so a plain `aura run` starts the program again.
 
 `eprint` is `print`'s partner for messages meant for a person rather than for
 the next program in a pipeline. It renders its argument the same way but writes

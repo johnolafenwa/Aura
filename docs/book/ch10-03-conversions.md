@@ -119,7 +119,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4002]: integer value `300` does not fit in `uint8`
  --> src/main.au:3:15
   |
@@ -146,7 +147,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4002]: integer value `9007199254740993` cannot be represented exactly as `float64`
  --> src/main.au:3:9
   |

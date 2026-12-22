@@ -122,7 +122,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4003]: list index `3` is out of bounds for length `3`
  --> src/main.au:3:18
   |
@@ -132,10 +133,12 @@ error[AU4003]: list index `3` is out of bounds for length `3`
 ```
 
 This is a *trap*, a runtime failure that ends the task, and the program
-exits with an error. Notice that `aura check` accepted the code: the compiler
-doesn't try to prove indexes are in range, so the check happens when the line
-runs. A trap is the right outcome when a bad index means the program has a
-bug. [Chapter 9](/book/ch09-00-error-handling) talks about when to let a
+exits with an error. We had to pass `--no-verify` to see it. `aura check`
+accepts the code, since an index isn't part of a type, but a plain `aura run`
+asks the verifier first, which reports that it can't prove the index is in
+range. The check stays in the program either way, for the runs where the
+proof was skipped. A trap is the right outcome when a bad index means the
+program has a bug. [Chapter 9](/book/ch09-00-error-handling) talks about when to let a
 program stop and when to recover.
 
 Aura has a second tool that does try. `aura verify` uses an SMT solver, a
@@ -267,7 +270,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4008]: collection value was not found
  --> src/main.au
   = note: Aura call chain (innermost first): main at 1:1

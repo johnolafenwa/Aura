@@ -715,6 +715,22 @@ runner does, but it gives the loop a third `invariant`:
 
 ## The complete runner
 
+With those changes nothing is left unproved, so set the level in `Aura.toml`
+back to `strict`. From now on a change that brings back an open check stops
+the build:
+
+*Filename: Aura.toml*
+
+```toml
+[package]
+name = "jobrunner"
+version = "0.1.0"
+edition = "2026"
+
+[verify]
+level = "strict"
+```
+
 Here is the whole program, with every change from this section in place:
 
 *Filename: src/main.au*
@@ -1000,6 +1016,7 @@ With every check proved, we can ask the build to leave the proved ones out:
 
 ```console
 $ aura build --remove-proved-checks -o target/jobrunner src/main.au
+aura: proved 34 of 34 checks at level `strict`, 14 functions from the proof cache
 aura: 27 checks proved and removed (2 bounds, 18 arithmetic, 7 assertion)
 aura: built `target/jobrunner` with direct backend
 $ rm -f .flaky-count
