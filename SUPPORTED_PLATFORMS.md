@@ -42,6 +42,12 @@ release has a pack for each of the four targets, and
 build a program for every target with the x86-64 archive and the packs,
 and run the arm64 ones under emulation.
 
+## WebAssembly Targets
+
+Build a command for `wasm32-wasip1` or a library for
+`wasm32-unknown-unknown` from a source checkout. See
+[WebAssembly](docs/manual/webassembly.md) for the tools and runtime limits.
+
 ## Unsupported Hosts
 
 The 0.18 preview archives do not support:

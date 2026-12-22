@@ -131,6 +131,8 @@ explains the project direction.
   with the rest of the [Manual](docs/manual/index.md).
 - [CLI and Tooling](docs/manual/cli-and-tooling.md): every `aura` command,
   backend, and output format.
+- [WebAssembly](docs/manual/webassembly.md) shows how to run a command
+  with Wasmtime and call an Aura library from JavaScript.
 - [Concurrency](docs/manual/concurrency.md): tasks, queues, the scheduler, and
   its environment settings.
 - [Tensors](docs/manual/tensors.md): `Tensor[T]` on the CPU, Metal, and CUDA,
@@ -236,6 +238,12 @@ release has a pack for each of the four targets, and
 `install.sh --target <target>` installs one. CI and the release workflow
 build a program for every target with the x86-64 archive and the packs,
 and run the arm64 ones under emulation.
+
+## WebAssembly Targets
+
+Build a command for `wasm32-wasip1` or a library for
+`wasm32-unknown-unknown` from a source checkout. See
+[WebAssembly](docs/manual/webassembly.md) for the tools and runtime limits.
 
 ## Unsupported Hosts
 
@@ -1812,6 +1820,8 @@ maintained surface by area and states how it may change.
   Linux, with the `Array` shape rules, one meaning on every device, whole
   expressions run as one piece of GPU work, gradients, layers, and
   optimizers.
+- [WebAssembly](/manual/webassembly) covers commands for Wasmtime and
+  functions that JavaScript can call.
 - [Freestanding Builds](/manual/freestanding): objects with no runtime and
   no operating system, exported C functions, and the trap hook.
 - [Memory Module](/manual/mem): plain, volatile, and atomic access to
@@ -4587,6 +4597,8 @@ aura check app.au
 | `aura build --lib [--name c_name] [--header path.h] -o path file.au` | Build a shared (`.so`, `.dylib`, `.dll`) or static (`.a`, `.lib`) C library of the program's `export "C"` functions, and write its C header. See [C Libraries](/manual/c-libraries). |
 | `aura build --freestanding [--target name] [--kernel] -o path.o file.au` | Write one relocatable object with no dependency on the Aura runtime or an operating system. See [Freestanding Builds](/manual/freestanding). |
 | `aura check --freestanding [--target name] [--kernel] file.au` | Type-check, then report what a freestanding build cannot compile. |
+| `aura build --target wasm32-wasip1 file.au` | Build a [WebAssembly command](/manual/webassembly#run-a-command) for Wasmtime. |
+| `aura build --target wasm32-unknown-unknown --lib file.au` | Build a [WebAssembly library](/manual/webassembly#call-a-library) with named exports and linear memory. |
 | `aura build --target name -o path file.au` | Build a native binary for another Linux machine. See [Building for Another Machine](#building-for-another-machine). |
 | `aura build --target-cpu native -o path file.au` | Build a native binary for the instruction set of this machine's CPU. See [Target CPU](#target-cpu). |
 | `aura --offline <command> ...` | Run a package-aware command without network git access. `AURA_OFFLINE=1` sets the same mode. |
@@ -4764,6 +4776,16 @@ A debug build runs slower than a normal one. A union, a callable, and a
 class with a field that is itself more than one word are not shown yet. A
 value whose last use has passed has already been released, so it reads
 `<unset>` or null.
+
+### Building for WebAssembly
+
+Use `--target` to select the host interface. Both commands produce a
+`.wasm` file. See [WebAssembly](/manual/webassembly) for setup and limits.
+
+```sh
+aura build --target wasm32-wasip1 -o hello.wasm examples/webassembly/hello.au
+aura build --target wasm32-unknown-unknown --lib -o exports.wasm examples/webassembly/exports.au
+```
 
 ### Building for Another Machine
 
@@ -7517,6 +7539,10 @@ Frozen bindings have no startup call. Native code uses scalar immediates or read
 | `freestanding`, `hosted` | `bool` | The selected execution environment |
 | `debug`, `release` | `bool` | The selected build profile |
 | `cfg` | `dict[str, str]` | Features from the entry manifest and command line |
+
+On [WebAssembly](/manual/webassembly), `build.arch` is `"wasm32"` and
+`build.pointer_width` is `32`. A WASI command has `build.os == "wasi"`
+and `build.hosted`. A library has `build.os == "none"` and `build.freestanding`.
 
 Use membership when a feature might be absent. A bare `--cfg tracing` sets its value to the string `"true"`. An empty value is legal. The first equals sign separates the name from its value.
 
@@ -10612,6 +10638,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation.
 - Recursive `aura fmt` and `aura test` traversal follows directory symlinks without cycle detection.
 
+### WebAssembly
+
+[WebAssembly](/manual/webassembly) commands and libraries are single-threaded.
+They have no task scheduler or closures. A library has no access
+to the host filesystem, environment or clock. Its exports pass scalars by
+value and text by offset into linear memory.
+
 ### Native Artifact Profile
 
 - The workspace release profile builds the shipped compiler executable with optimization level 3, fat link-time optimization (LTO), one codegen unit, no debug data, and symbol stripping.
@@ -10717,7 +10750,9 @@ the phase that owns the failure.
 | `AU20xx` | names and types |
 | `AU22xx` | source warnings |
 | `AU30xx` | ownership, loans, and transfer |
+| `AU31xx` | WebAssembly target checks |
 | `AU40xx` | runtime-checked traps |
+| `AU41xx` | blocking foreign declarations and WebAssembly toolchain |
 | `AU50xx` | unused bindings |
 
 `aura lint` warnings use `AU2270` to `AU2289`. Lint settings and REPL input
@@ -11206,6 +11241,14 @@ owner's region.
 | `AU3028` | An initializer exceeds the evaluation memory limit. | Reduce allocation and intermediate data. |
 
 [Compile-time evaluation limits](/manual/compile-time#module-bindings)
+
+### WebAssembly Codes
+
+| Code | Cause | How to fix |
+| --- | --- | --- |
+| `AU3100` | An import or operation needs a host service the target lacks. | Use a [supported operation](/manual/webassembly#runtime-limits) or build for a native target. |
+| `AU3101` | The output mode, entry point or exported name does not fit the target. | Give a WASI command a `main()`. Use `--lib` with named exports for `wasm32-unknown-unknown`. Move top-level statements into functions, avoid reserved names and omit [incompatible flags](/manual/webassembly#setup). |
+| `AU4110` | A required tool or target library is missing, or linking failed. | Check the linker message and follow [WebAssembly setup](/manual/webassembly#setup) to install matching tools and libraries. |
 
 ### Runtime Codes
 
@@ -31609,6 +31652,9 @@ See [Execution Model](/manual/execution-model) and [Current Limits](/manual/curr
 
 Release archives target glibc Linux on x86-64 and arm64, macOS on x86-64 and Apple silicon, and Windows on x86-64. Each archive includes the native runtime and linker manifest used by `aura build`. Cargo and the Aura source checkout are not runtime dependencies of an installed archive. A host C compiler is still required, or on Windows the Microsoft linker from the Visual Studio C++ build tools.
 
+[WebAssembly](/manual/webassembly) builds use `wasm32-wasip1` for commands
+and `wasm32-unknown-unknown` with `--lib` for embedded libraries.
+
 On a Linux host, `aura build --target` builds programs for glibc and musl Linux on x86-64 and arm64. `aura build --freestanding` writes an object with no runtime for x86-64, AArch64, and RISC-V. [CLI And Tooling](/manual/cli-and-tooling) and [Freestanding Builds](/manual/freestanding) describe both.
 
 See the repository `SUPPORTED_PLATFORMS.md` for the exact matrix and pinned toolchain.
@@ -35251,6 +35297,170 @@ each byte of standard output, the exit status and the runtime trap
 code. The report lists skipped files separately. A fixture needs at least
 one proved check. A failed function stops the default build, so its file
 cannot enter the comparison.
+
+## Source: docs/manual/webassembly.md
+
+# WebAssembly
+
+Build a command for Wasmtime with `wasm32-wasip1`. Choose
+`wasm32-unknown-unknown` and `--lib` to call Aura from a browser or Node.js.
+
+## Setup
+
+Start in an Aura source checkout with [the compiler built from source](https://github.com/johnolafenwa/Aura/blob/main/CONTRIBUTING.md)
+and `aura` on your path. Install the target libraries once.
+
+```sh
+bash scripts/install-wasm.sh
+```
+
+The script installs both Rust targets and builds the Aura runtime for them.
+The compiler uses LLVM's WebAssembly backend and the Rust toolchain's
+`wasm-ld` linker. Keep `rustc` on your path. Aura looks for the runtime in
+`AURA_WASM_RUNTIME_DIR`, then `CARGO_TARGET_DIR`, then the checkout's
+`target` directory. Set the variable to the directory that contains both
+target directories.
+
+By default, `aura build` replaces the source file's extension with
+`.wasm`. Set `-o` to choose another output path. If the build reports
+`AU3101`, check that only the library uses `--lib`. Omit `--debug` and
+`--target-cpu` for both targets. A WebAssembly library also rejects
+`--name` and `--header`. Its entry points use the names in your source
+and the build writes no C header.
+
+## Run a Command
+
+A command starts in a parameterless `main`. Return `None` for success or
+`int32` for an exit code. Put executable statements inside functions.
+Install [Wasmtime](https://wasmtime.dev/) to run this program.
+
+<<< ../../examples/webassembly/hello.au{aura}
+
+```sh
+aura build --target wasm32-wasip1 -o hello.wasm examples/webassembly/hello.au
+wasmtime hello.wasm
+```
+
+The command prints `Hello, WebAssembly!`. Wasmtime supplies the WebAssembly
+System Interface (WASI) Preview 1 imports directly. You can run the
+`.wasm` file without converting it to a component.
+
+## Call a Library
+
+Mark each entry point with `export "C" def`. A library needs no `main`.
+Use scalar or `str` parameters and results, or return `None`. An export
+cannot take a `mut` parameter. The runtime reserves names starting with
+`aura_`, plus `memory`, `memcpy`, `memset` and `memmove`.
+
+<<< ../../examples/webassembly/exports.au{aura}
+
+```sh
+aura build --target wasm32-unknown-unknown --lib -o exports.wasm examples/webassembly/exports.au
+```
+
+The module has no imports. Save this as `call.mjs` beside `exports.wasm`
+and run `node call.mjs`.
+
+```js
+import { readFile } from "node:fs/promises"
+
+const bytes = await readFile(new URL("./exports.wasm", import.meta.url))
+const { instance } = await WebAssembly.instantiate(bytes, {})
+const api = instance.exports
+console.log(api.add(19, 23)) // 42n
+```
+
+In a browser, load the same module with
+`const bytes = await (await fetch("./exports.wasm")).arrayBuffer()`.
+The example adds two 32-bit integers and returns a 64-bit sum.
+
+| Aura | WebAssembly | JavaScript |
+| --- | --- | --- |
+| `bool` | `i32` | `0` or `1` |
+| Signed and unsigned integers through 32 bits | `i32` | `Number` |
+| `int64`, `uint64` | `i64` | `BigInt` |
+| `float32`, `float64` | `f32`, `f64` | `Number` |
+| `str` | `i32` | Offset into memory |
+| `None` result | No value | `undefined` |
+
+JavaScript reads integer results as signed. For an unsigned result, use
+`value >>> 0` for `uint32` or `BigInt.asUintN(64, value)` for `uint64`.
+
+## Passing Text
+
+A `str` crosses the boundary as a 32-bit offset into the exported
+`memory`. The host writes UTF-8 bytes followed by one zero byte. Request
+the exact byte count including that terminator. The allocator fills the
+buffer with zeroes and returns zero on failure. Pass only live offsets
+from this instance. Invalid UTF-8 or a missing terminator traps.
+
+Append this code to `call.mjs` to send a string and read the result.
+
+```js
+const text = new TextEncoder().encode("café")
+const input = api.aura_wasm_alloc(text.length + 1) >>> 0
+if (!input) throw new Error("Allocation failed")
+const buffer = new Uint8Array(api.memory.buffer, input, text.length)
+buffer.set(text)
+
+const output = api.echo(input) >>> 0
+const length = api.aura_wasm_len(output)
+const result = new Uint8Array(api.memory.buffer, output, length)
+console.log(new TextDecoder().decode(result)) // café
+api.aura_wasm_free(output)
+api.aura_wasm_free(input)
+```
+
+The call borrows the input and returns an owned reference. Release each
+reference once, even when the offsets are equal. Write only to a fresh
+input buffer. The length excludes the terminator and counts embedded zero
+bytes. The `>>> 0` conversion reads a WebAssembly integer as an unsigned
+offset. Create a fresh view after a call that can grow memory because
+growth can detach the old buffer.
+
+## Runtime Limits
+
+Both targets use the [freestanding subset](/manual/freestanding#what-a-freestanding-program-may-hold).
+Build with `--target` alone for a command and add `--lib` for a library.
+The `--freestanding` flag selects a relocatable object build.
+
+| Feature | Command | Library |
+| --- | --- | --- |
+| Heap, text, lists and dictionaries | Freestanding operations | Freestanding operations |
+| Closures | Unsupported | Unsupported |
+| Tasks and threads | Unsupported | Unsupported |
+| Failed checks | Trap | Trap |
+| Standard output | `print` of text or a scalar | Unsupported |
+| Files | `fs.exists` | Unsupported |
+| Environment | `sys.env` | Unsupported |
+| Clocks | `sys.unix_time_ms` and `sys.monotonic_time_ms` | Unsupported |
+
+A failed check stops the current call. In JavaScript the call throws
+`WebAssembly.RuntimeError`. Discard the instance after a trap.
+
+Wasmtime exposes only the directories and environment variables you grant
+to the command. For example, `wasmtime run --dir . --env MODE=test app.wasm`
+grants access to the current directory and sets `MODE`.
+
+See [WebAssembly diagnostics](/manual/diagnostics#webassembly-codes) for
+unsupported imports, entry point errors and linker failures.
+
+## File Size
+
+These are the linked files from the commands above on x86-64 Linux with
+LLVM 22.1.2 and Rust 1.95.0. Sizes depend on the runtime functions the
+program uses. They exclude the host and its memory.
+
+| File | Bytes |
+| --- | ---: |
+| `hello.wasm` | 49,710 |
+| `exports.wasm` | 17,322 |
+
+## Design Record
+
+- [WebAssembly Targets](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0278-webassembly-targets.md)
+- [Library Exports](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0279-webassembly-library-abi.md)
+- [WASI Command Runtime](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0280-wasi-command-runtime.md)
 
 ## Source: docs/manual/xml.md
 
@@ -69135,6 +69345,25 @@ The full rules, including the other types that cross and how static
 libraries link, are in [C Libraries](/manual/c-libraries). The repository's
 *examples/c_library* directory has this library with a C program and a
 Python script that call every function.
+
+## Calling a library from JavaScript
+
+What if the caller runs in a browser? We can keep the same `export "C"`
+declarations and build a WebAssembly module. Try the two functions in
+*examples/webassembly/exports.au* after following the
+[WebAssembly setup instructions](/manual/webassembly).
+
+```sh
+aura build --target wasm32-unknown-unknown --lib -o exports.wasm examples/webassembly/exports.au
+```
+
+Once you've loaded the module, `instance.exports.add(19, 23)` gives you
+`42n`. The `n` tells you JavaScript received a `BigInt`. We added two
+32-bit integers and returned a 64-bit sum so every possible sum fits.
+For `echo`, we need one more step. The browser and the module have separate
+storage, so we copy the text into the module's memory before the call.
+[Passing Text](/manual/webassembly#passing-text) shows how to copy the
+answer back and release both references.
 
 ## Source: docs/book/ch19-00-final-project.md
 

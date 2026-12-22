@@ -29,6 +29,8 @@ use crate::sema::{substitute_type, FunctionParamContract, Type};
 
 #[path = "native_freestanding_scale.rs"]
 mod freestanding_scale;
+#[path = "native_codegen_wasm.rs"]
+mod wasm;
 
 use callables::{CallableShape, CallableShapeKey};
 
@@ -103,10 +105,9 @@ pub(crate) fn library_service_symbols(name: &str) -> [String; 4] {
 }
 
 /// The relocatable object of a freestanding program for `target`
-/// (ADR-0094): the functions `module`'s exports reach, with no call into
-/// the Aura runtime. `Err` holds the constructs the program uses that
-/// need the runtime, as `AU2052` diagnostics, or one diagnostic for a
-/// failure of the code generator.
+/// (ADR-0094). WebAssembly profiles also link target runtime hooks
+/// (ADR-0278). Unsupported operations report AU2052 on bare machines
+/// and AU3100 on WebAssembly.
 pub fn emit_freestanding_object(
     module: &MirModule,
     program_path: &str,
@@ -120,7 +121,9 @@ pub fn emit_freestanding_object(
     let object = NativeCodegen::for_target(&module, program_path, program_source, Some(target))
         .and_then(NativeCodegen::emit)
         .map_err(internal)?;
-    freestanding::check_object(&object, &module).map_err(internal)?;
+    if !target.is_wasm() {
+        freestanding::check_object(&object, &module).map_err(internal)?;
+    }
     Ok(object)
 }
 
@@ -12192,6 +12195,9 @@ impl<'a> FunctionCompiler<'a> {
         kind: PrintKind,
         args: &[MirArg],
     ) -> std::result::Result<ValueRef, String> {
+        if self.freestanding == Some(FreestandingTarget::Wasi) {
+            return self.wasi_print(kind, args);
+        }
         let op = RuntimeOp::Print(kind);
         let [argument] = args else {
             return Err("direct backend expected `print` to receive one argument".to_string());
@@ -12669,6 +12675,11 @@ impl<'a> FunctionCompiler<'a> {
             RuntimeOp::Print(_) | RuntimeOp::Host(_) | RuntimeOp::Function(_)
         ) {
             require_bound_args(op, args)?;
+        }
+        if self.freestanding == Some(FreestandingTarget::Wasi) {
+            if let Some(symbol) = wasm::wasi_symbol(op.name()) {
+                return self.wasi_host(symbol, args, target);
+            }
         }
         match op {
             RuntimeOp::Print(kind) => self.compile_print(kind, args),

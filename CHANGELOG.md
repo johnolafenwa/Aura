@@ -13,6 +13,9 @@ in this file.
 - [HTTP listeners](docs/manual/network.md#http-server) accept cleartext
   HTTP/2 and stream responses on either protocol. See the
   [event stream example](examples/io/http2_events.au).
+- Build [WebAssembly](docs/manual/webassembly.md) commands for Wasmtime with
+  `--target wasm32-wasip1`. Use `--target wasm32-unknown-unknown --lib` to
+  call exported functions from JavaScript.
 - A `lemma def` that calls itself, directly or through other lemmas, needs
   a `decreases` measure, and so does a `while` loop in a lemma body or a
   `by` block. Such erased proofs never run, so the verifier must know they
