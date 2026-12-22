@@ -45,7 +45,16 @@ pub(crate) fn loader_warnings(
         };
         let program = &loaded.program;
         let analysis = crate::analyze_program(text, program);
-        for diagnostic in checked_warnings(text, program, &analysis.occurrences) {
+        // A rule the package's `[lint]` table turns off stays off here.
+        // A bad table is `aura lint`'s to report.
+        let settings = crate::lint::LintSettings::for_path(path).unwrap_or_default();
+        for diagnostic in checked_warnings(text, program, &analysis.occurrences)
+            .into_iter()
+            .filter(|warning| {
+                crate::lint::lint_rule(&warning.code)
+                    .is_none_or(|rule| settings.level(rule.code) != crate::lint::LintLevel::Allow)
+            })
+        {
             warnings.push(if imported {
                 diagnostic.with_render_context(path.display().to_string(), text.to_owned())
             } else {
@@ -78,14 +87,20 @@ pub(crate) fn checked_warnings(
             unreachable_statements(&function.body, &mut warnings);
         }
     }
+    // `# allow(CODE)`, and the lint's `# aura: allow(rule)` and `@allow`,
+    // since each of these warnings is also a lint rule.
+    let suppressions = crate::lint::Suppressions::new(&lines, module);
     warnings.retain(|warning| {
         let span = warning.span.unwrap();
         let Some(line) = lines.get(span.line.saturating_sub(1)) else {
             return false;
         };
-        !line
+        let commented = line
             .trim_end()
-            .ends_with(&format!("# allow({})", warning.code))
+            .ends_with(&format!("# allow({})", warning.code));
+        !commented
+            && !crate::lint::lint_rule(&warning.code)
+                .is_some_and(|rule| suppressions.allows(rule, span.line))
     });
     warnings.sort_by_key(|warning| {
         let span = warning.span.unwrap();

@@ -155,7 +155,7 @@ def main():
 
 ```console
 $ aura lint src
-warning[AU2270]: `import json` is never used
+warning[AU2200]: `import json` is never used
  --> src/main.au:1:1
   |
 1 | import json

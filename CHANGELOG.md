@@ -70,7 +70,11 @@ in this file.
   conditions, plain f-strings, naming slips and more, each with a stable
   code. `--fix` applies the safe edits, `--format json` prints one report,
   and the `[lint]` table of `Aura.toml` sets each rule's level. See
-  [Linting](docs/manual/cli-and-tooling.md#linting).
+  [Linting](docs/manual/cli-and-tooling.md#linting). Unused imports,
+  unreachable code and unused locals are the compiler's warnings
+  `AU2200`, `AU2201` and `AU5001`: `aura lint` reports each once under
+  that code, and its `[lint]` levels and `allow` comments silence them in
+  `aura check`, `run` and `build` too.
 - `aura repl` starts an interactive session that checks and runs each input
   and prints the value of a bare expression. See
   [REPL](docs/manual/cli-and-tooling.md#repl).

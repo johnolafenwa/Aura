@@ -63,7 +63,9 @@ the phase that owns the failure.
 | `AU41xx` | blocking foreign declarations and WebAssembly toolchain |
 | `AU50xx` | unused bindings |
 
-`aura lint` warnings use `AU2270` to `AU2289`. Lint settings and REPL input
+`aura lint` warnings use `AU2271` to `AU2289`, plus the compiler warnings
+`AU2200`, `AU2201`, and `AU5001`, which `aura lint` reports under the same
+codes. Lint settings and REPL input
 errors use `AU1230` to `AU1239`.
 
 The registry is append-only:
@@ -616,8 +618,9 @@ non-repeatable Task traps with `AU4001` before any result is delivered.
 `aura check`, `aura run`, and `aura build` report the compiler warnings
 below. A warning keeps its diagnostic code when you turn it into an error.
 Use `aura check --deny-warnings app.au` for one command. For a package,
-set this in `Aura.toml`. The [lint warnings](#lint-warnings) come only from
-editor analysis and `aura lint`.
+set this in `Aura.toml`. Each of these warnings is also an `aura lint` rule,
+so `aura lint` reports it once, under the same code. The other
+[lint warnings](#lint-warnings) come only from `aura lint`.
 
 ```toml
 [build]
@@ -632,7 +635,10 @@ deny_warnings = true
 
 The compiler checks for unused names only in modules that check successfully.
 A `with` binding keeps a resource open and is exempt from `AU5001`.
-To silence a warning, end its line with `# allow(CODE)`.
+To silence a warning, end its line with `# allow(CODE)`. The lint rule's
+`# aura: allow(rule)` comment, `@allow("rule")` on the function, and
+`allow = ["rule"]` in the package's `[lint]` table also silence it; the rules
+are `unused-import`, `unreachable-code`, and `unused-variable`.
 Other warnings still apply. The comment cannot silence an error.
 
 <<< ../../examples/tooling/diagnostics.au{aura}
@@ -644,17 +650,17 @@ effect as `--strict`.
 
 ### Lint Warnings
 
-`aura lint` reports these. Other commands never do. Each is a warning unless
+`aura lint` reports these and the [compiler warnings](#warnings) above.
+Other commands report only the compiler warnings.
+`aura lint --fix` removes a whole unused import line (`AU2200`). Each is a warning unless
 the package or command line sets its rule to `deny`. See
 [Linting](/manual/cli-and-tooling#linting) for the rules' exact scope and how
 to turn them off.
 
 | Code | Meaning | Common causes | How to fix |
 | --- | --- | --- | --- |
-| `AU2270` | unused import | An import left after the code that used it changed. | Remove it. `aura lint --fix` removes a whole unused import line. |
 | `AU2271` | unused private function | A helper that nothing calls, or one other modules should call but that is not `public`. | Remove it, or mark it `public`. |
 | `AU2272` | unused parameter | A parameter the body never reads. Off by default. | Remove it, or start its name with `_`. |
-| `AU2273` | unreachable code | A statement after `return`, `break`, or `continue` in the same block. | Remove it, or move it before the jump. |
 | `AU2274` | comparison with a bool literal | `flag == true` or `flag != false`. | Write `flag` or `not flag`. |
 | `AU2275` | constant condition | `if true:`, `elif false:`, or `while false:`. | Remove the test, or test what you meant. |
 | `AU2276` | self-assignment | `x = x`. | Remove it, or assign the value you meant. |

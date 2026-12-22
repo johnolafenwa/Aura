@@ -68,10 +68,10 @@ macro_rules! rule {
 }
 
 pub const UNUSED_VARIABLE: &str = "AU5001";
-pub const UNUSED_IMPORT: &str = "AU2270";
+pub const UNUSED_IMPORT: &str = "AU2200";
 pub const UNUSED_PRIVATE_FUNCTION: &str = "AU2271";
 pub const UNUSED_PARAMETER: &str = "AU2272";
-pub const UNREACHABLE_CODE: &str = "AU2273";
+pub const UNREACHABLE_CODE: &str = "AU2201";
 pub const BOOL_COMPARISON: &str = "AU2274";
 pub const CONSTANT_CONDITION: &str = "AU2275";
 pub const SELF_ASSIGNMENT: &str = "AU2276";
@@ -84,8 +84,10 @@ pub const TODO_STUB: &str = "AU2280";
 /// name no rule has.
 pub const INVALID_LINT_SETTINGS: &str = "AU1230";
 
-/// Every lint rule, in code order apart from `AU5001`, the editor warning
-/// that came first.
+/// Every lint rule. The first three are the compiler warnings that
+/// `aura check`, `aura run`, `aura build` and the editor also report, under
+/// the same codes; `aura lint` takes those findings from the compiler rather
+/// than finding them again, so a finding never appears under two codes.
 pub const LINT_RULES: &[LintRule] = &[
     rule!(
         UNUSED_VARIABLE,
@@ -100,6 +102,12 @@ pub const LINT_RULES: &[LintRule] = &[
         "an import whose name the module never uses",
     ),
     rule!(
+        UNREACHABLE_CODE,
+        "unreachable-code",
+        LintLevel::Warn,
+        "a statement after `return`, `break` or `continue` in the same block",
+    ),
+    rule!(
         UNUSED_PRIVATE_FUNCTION,
         "unused-private-function",
         LintLevel::Warn,
@@ -110,12 +118,6 @@ pub const LINT_RULES: &[LintRule] = &[
         "unused-parameter",
         LintLevel::Allow,
         "a function parameter the body never reads",
-    ),
-    rule!(
-        UNREACHABLE_CODE,
-        "unreachable-code",
-        LintLevel::Warn,
-        "a statement after `return`, `break` or `continue` in the same block",
     ),
     rule!(
         BOOL_COMPARISON,
@@ -446,7 +448,6 @@ impl<'a> Linter<'a> {
     }
 
     fn module_rules(&mut self, module: &Module) {
-        self.unused_imports(module);
         self.unused_private_functions(module);
         self.plain_fstrings();
         for item in &module.items {
@@ -531,24 +532,6 @@ impl<'a> Linter<'a> {
                     }
                     self.push(finding);
                 }
-            }
-        }
-        if let Some(index) = stmts.iter().position(ends_block) {
-            if let Some(next) = stmts.get(index + 1) {
-                let word = match &stmts[index] {
-                    Stmt::Return(_) => "return",
-                    Stmt::Break(_) => "break",
-                    _ => "continue",
-                };
-                self.push(
-                    Diagnostic::coded_at(
-                        UNREACHABLE_CODE,
-                        stmt_span(next),
-                        format!("this code never runs: it follows a `{word}`"),
-                    )
-                    .with_secondary(stmt_span(&stmts[index]), format!("`{word}` is here"))
-                    .with_help("remove it, or move it before the jump"),
-                );
             }
         }
         for stmt in stmts {
@@ -828,14 +811,20 @@ impl<'a> Linter<'a> {
         last
     }
 
-    fn unused_imports(&mut self, module: &Module) {
-        let used = self.used_names(module);
+    /// The compiler's `AU2200` findings, confirmed by checking the file
+    /// without the import, with an edit that removes it.
+    fn unused_imports(&mut self, analysis: &crate::AnalysisOutput, module: &Module) {
+        let flagged = analysis
+            .diagnostics
+            .iter()
+            .filter(|warning| warning.code == UNUSED_IMPORT)
+            .map(|warning| (warning.line + 1, warning.start_character + 1))
+            .collect::<BTreeSet<_>>();
+        let unused = |span: Span| flagged.contains(&(span.line, span.column));
         for import in &module.imports {
             match &import.kind {
-                ImportKind::Module { path, alias } => {
-                    let bound = alias.as_deref().or(path.first().map(String::as_str));
-                    let Some(bound) = bound else { continue };
-                    if !used.contains_key(bound) && self.still_checks(import, None) {
+                ImportKind::Module { path, .. } => {
+                    if unused(import.span) && self.still_checks(import, None) {
                         let mut finding = Diagnostic::coded_at(
                             UNUSED_IMPORT,
                             import.span,
@@ -851,10 +840,7 @@ impl<'a> Linter<'a> {
                 ImportKind::From { module_path, names } => {
                     let unused = names
                         .iter()
-                        .filter(|name| {
-                            !used.contains_key(name.alias.as_deref().unwrap_or(&name.name))
-                                && self.still_checks(import, Some(name))
-                        })
+                        .filter(|name| unused(name.span) && self.still_checks(import, Some(name)))
                         .collect::<Vec<_>>();
                     let whole = unused.len() == names.len()
                         && names.iter().all(|name| name.span.line == import.span.line);
@@ -957,9 +943,21 @@ impl<'a> Linter<'a> {
         }
     }
 
-    /// The rules that read the editor analysis: unused locals and
-    /// parameters.
+    /// The rules that read the editor analysis: the compiler's warnings,
+    /// and unused parameters.
     fn analysis_rules(&mut self, analysis: &crate::AnalysisOutput, module: &Module) {
+        self.unused_imports(analysis, module);
+        for warning in &analysis.diagnostics {
+            if warning.code == UNREACHABLE_CODE {
+                let span = Span::new(warning.line + 1, warning.start_character + 1);
+                let mut finding =
+                    Diagnostic::coded_at(UNREACHABLE_CODE, span, warning.message.clone());
+                for help in &warning.help {
+                    finding = finding.with_help(help.clone());
+                }
+                self.push(finding);
+            }
+        }
         for warning in &analysis.diagnostics {
             if warning.code != UNUSED_VARIABLE {
                 continue;
@@ -1019,22 +1017,7 @@ impl<'a> Linter<'a> {
 
     /// Applies suppressions and levels, and orders the findings by place.
     fn finish(self, module: &Module, settings: &LintSettings) -> Vec<Diagnostic> {
-        let scopes = function_scopes(module);
-        let lines = &self.lines;
-        let comment_allows = |line: usize| -> Vec<String> {
-            let mut names = Vec::new();
-            for candidate in [line, line.saturating_sub(1)] {
-                let Some(text) = candidate.checked_sub(1).and_then(|index| lines.get(index)) else {
-                    continue;
-                };
-                // The line above counts only when it is a comment by itself.
-                if candidate != line && !text.trim_start().starts_with('#') {
-                    continue;
-                }
-                names.extend(allow_comment_names(text));
-            }
-            names
-        };
+        let suppressions = Suppressions::new(&self.lines, module);
         let mut findings = self
             .findings
             .into_iter()
@@ -1045,17 +1028,7 @@ impl<'a> Linter<'a> {
                     return None;
                 }
                 let line = finding.span.map_or(0, |span| span.line);
-                let scope_allows = scopes
-                    .iter()
-                    .rev()
-                    .find(|scope| scope.start <= line)
-                    .is_some_and(|scope| scope.allowed.iter().any(|name| name == rule.name));
-                let comment = comment_allows(line);
-                if scope_allows
-                    || comment
-                        .iter()
-                        .any(|name| name == rule.name || name == "all")
-                {
+                if suppressions.allows(rule, line) {
                     return None;
                 }
                 finding.severity = match level {
@@ -1074,6 +1047,55 @@ impl<'a> Linter<'a> {
         });
         findings.dedup_by(|a, b| a.code == b.code && a.span == b.span);
         findings
+    }
+}
+
+/// The places a file turns a rule off: `@allow(name)` on a function, and a
+/// `# aura: allow(name)` comment on the line or alone on the line above.
+/// A comment may name the rule, its code, or `all`. The compiler's own
+/// `# allow(CODE)` at the end of the line counts too, so one comment
+/// silences a finding in `aura check` and `aura lint` alike.
+pub(crate) struct Suppressions<'a> {
+    lines: &'a [&'a str],
+    scopes: Vec<FunctionScope>,
+}
+
+impl<'a> Suppressions<'a> {
+    pub(crate) fn new(lines: &'a [&'a str], module: &Module) -> Self {
+        Self {
+            lines,
+            scopes: function_scopes(module),
+        }
+    }
+
+    pub(crate) fn allows(&self, rule: &LintRule, line: usize) -> bool {
+        let scope_allows = self
+            .scopes
+            .iter()
+            .rev()
+            .find(|scope| scope.start <= line)
+            .is_some_and(|scope| scope.allowed.iter().any(|name| name == rule.name));
+        if scope_allows {
+            return true;
+        }
+        let text_of = |number: usize| {
+            number
+                .checked_sub(1)
+                .and_then(|index| self.lines.get(index))
+        };
+        if text_of(line).is_some_and(|text| {
+            text.trim_end()
+                .ends_with(&format!("# allow({})", rule.code))
+        }) {
+            return true;
+        }
+        [line, line.saturating_sub(1)]
+            .into_iter()
+            .filter_map(|candidate| Some((candidate, text_of(candidate)?)))
+            // The line above counts only when it is a comment by itself.
+            .filter(|(candidate, text)| *candidate == line || text.trim_start().starts_with('#'))
+            .flat_map(|(_, text)| allow_comment_names(text))
+            .any(|name| name == rule.name || name == rule.code || name == "all")
     }
 }
 
@@ -1263,10 +1285,6 @@ fn literal_bool(expr: &Expr) -> Option<bool> {
         ExprKind::Group(inner) => literal_bool(inner),
         _ => None,
     }
-}
-
-fn ends_block(stmt: &Stmt) -> bool {
-    matches!(stmt, Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue(_))
 }
 
 fn stmt_span(stmt: &Stmt) -> Span {

@@ -34,12 +34,16 @@ This checkpoint covers `aura lint` (ADR-0303) and `aura repl`
 ## Numbers
 
 ADR-0303 to ADR-0305, checkpoint 96, `AU2270` to `AU2289` and `AU1230`
-to `AU1239`. Used: ADR-0303, ADR-0304, `AU2270` to `AU2280`, `AU1230`,
-`AU1231`.
+to `AU1239`. Used: ADR-0303, ADR-0304, `AU2271`, `AU2272`, `AU2274` to
+`AU2280`, `AU1230`, `AU1231`. `AU2270` and `AU2273` were withdrawn
+unreleased on 2026-12-20: those rules now report the compiler's `AU2200`
+and `AU2201` (see the ADR-0303 amendment). Do not reuse the two codes.
 
 ## Follow-up
 
 - Show lint findings in the language server.
-- Merge compiler warnings into the lint report once the compiler emits
-  them.
+- Done 2026-12-20: the compiler's warnings are the `unused-import`,
+  `unreachable-code` and `unused-variable` rules, reported once under the
+  compiler's codes. The editor does not yet apply a package's `[lint]`
+  `allow` levels to them (comments and `@allow` it does).
 - A REPL that keeps runtime state instead of replaying.
