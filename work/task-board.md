@@ -23,7 +23,7 @@ Last updated: 2026-12-18
 
 - Target: `aura lint` with warning rules, settings, suppression and fixes,
   and an interactive `aura repl`.
-- Done: ADR-0303, ADR-0304, checkpoint 96, `AU2270` to `AU2280`,
+- Done: ADR-0303, ADR-0304, checkpoint 96, `AU2271` to `AU2280` (`AU2270`/`AU2273` withdrawn for `AU2200`/`AU2201`),
   `AU1230`, `AU1231`, the [Linting](../docs/manual/cli-and-tooling.md#linting)
   and [REPL](../docs/manual/cli-and-tooling.md#repl) sections, book
   appendix D. [Work note](2026-12-18-lint-and-repl.md)

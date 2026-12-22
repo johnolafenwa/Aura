@@ -633,10 +633,10 @@ and the command exits with status 1. Lint reads ordinary hosted programs. Use
 | Code | Rule | Default | Reports |
 | --- | --- | --- | --- |
 | `AU5001` | `unused-variable` | warn | A local or loop variable that nothing reads. |
-| `AU2270` | `unused-import` | warn | An import whose name the module never uses. A from-import reports each unused name. |
+| `AU2200` | `unused-import` | warn | An import whose name the module never uses. A from-import reports each unused name. |
+| `AU2201` | `unreachable-code` | warn | A statement that control cannot reach: after `return`, `break`, `continue`, or a `todo` stub, or after an `if`, `match`, or `with` whose every branch exits. Only the first such statement in a block is reported. |
 | `AU2271` | `unused-private-function` | warn | A module function that is not `public` and that nothing in the file calls. `main`, `test_*`, `bench_*`, `setup`, `teardown`, decorated, lemma, and `export "C"` functions are exempt. |
 | `AU2272` | `unused-parameter` | allow | A parameter of a module function or class method that the body never reads. Trait and implementation methods are exempt. |
-| `AU2273` | `unreachable-code` | warn | A statement after `return`, `break`, or `continue` in the same block. |
 | `AU2274` | `bool-comparison` | warn | `x == true`, `x != false`, and the like. The fix writes `x` or `not x`. |
 | `AU2275` | `constant-condition` | warn | An `if`, `elif`, or `while` whose condition is `true` or `false`. `while true` is not reported. |
 | `AU2276` | `self-assignment` | warn | `x = x`. |
@@ -644,6 +644,13 @@ and the command exits with status 1. Lint reads ordinary hosted programs. Use
 | `AU2278` | `redundant-pass` | warn | A `pass` in a block that has other statements. |
 | `AU2279` | `naming-convention` | warn | A function, parameter, local, or loop variable not in `snake_case`, or a class, enum, variant, trait, or type alias not in `PascalCase`. A local in `UPPER_SNAKE_CASE` is accepted. |
 | `AU2280` | `todo-stub` | warn | A `todo` stub. |
+
+`unused-variable`, `unused-import`, and `unreachable-code` are the
+[compiler warnings](/manual/diagnostics#warnings) that `aura check`,
+`aura run`, `aura build`, and the editor also report. `aura lint` takes these
+findings from the compiler, so each one has the same code everywhere and is
+never reported twice. A level of `allow` in the `[lint]` table, `@allow`, and
+a `# aura: allow(...)` comment silence them in those commands too.
 
 `unused-import` removes an import only when the file still checks without
 it, so an import that matters in a way the source does not show is never
@@ -685,8 +692,9 @@ def main():
 ```
 
 A `# aura: allow(rule, ...)` comment turns rules off for its own line. On a
-line by itself, it covers the next line too. `# aura: allow(all)` covers every
-rule.
+line by itself, it covers the next line too. The comment takes rule names or
+codes, and `# aura: allow(all)` covers every rule. The compiler's own
+`# allow(CODE)` at the end of a line works for lint rules as well.
 
 ```aura
 def main():
@@ -708,7 +716,7 @@ never applied.
 {
   "schema_version": 1,
   "diagnostics": [
-    {"code": "AU2270", "rule": "unused-import", "severity": "warning", "message": "`import json` is never used", "...": "..."}
+    {"code": "AU2200", "rule": "unused-import", "severity": "warning", "message": "`import json` is never used", "...": "..."}
   ],
   "summary": {"files": 1, "warnings": 1, "errors": 0, "fixed": 0}
 }
