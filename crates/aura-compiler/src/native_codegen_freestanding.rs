@@ -65,7 +65,7 @@ pub(super) fn entry_signature(callback: &CCallback, target: FreestandingTarget) 
 
 /// The C signature an exported function is called with, or `None` when a
 /// parameter or the result is not a scalar.
-fn export_signature(function: &MirFunction) -> Option<CCallback> {
+pub(super) fn export_signature(function: &MirFunction) -> Option<CCallback> {
     let ty = Type::Function {
         params: function
             .params
@@ -101,6 +101,14 @@ pub(super) fn refusal(what: String) -> String {
 /// uncoded one for a fault of the code generator.
 pub(super) fn emitter_diagnostic(error: String) -> Diagnostic {
     match error.strip_prefix(REFUSAL) {
+        Some(what)
+            if crate::freestanding_check_target().is_some_and(FreestandingTarget::is_wasm) =>
+        {
+            Diagnostic::coded(
+                "AU3100",
+                format!("unsupported WebAssembly operation: {what}"),
+            )
+        }
         Some(what) => Diagnostic::coded(
             UNSUPPORTED,
             format!("{what}, which a freestanding build cannot compile"),
@@ -185,6 +193,9 @@ impl NativeCodegen<'_> {
         // An export is declared before any body is built, so a body that
         // names the same symbol, as a check names the trap hook, calls the
         // export.
+        if target.is_wasm() {
+            self.declare_wasm_hooks()?;
+        }
         self.define_machine_items()?;
         if self
             .module
@@ -210,6 +221,10 @@ impl NativeCodegen<'_> {
                         export.function
                     )
                 })?;
+            if target.is_wasm() {
+                self.define_wasm_export(function, &export.symbol, target)?;
+                continue;
+            }
             let callback = export_signature(function).ok_or_else(|| {
                 format!(
                     "freestanding build cannot export `{}`: its parameters and result must be scalars",
@@ -277,7 +292,11 @@ impl NativeCodegen<'_> {
         // Nothing in a freestanding program calls them, and LLVM drops
         // them.
         self.define_ownership_fast_paths()?;
-        self.define_memory_routines()
+        if target.is_wasm() {
+            Ok(())
+        } else {
+            self.define_memory_routines()
+        }
     }
 
     /// Defines the C memory routines as weak byte loops, so the object
@@ -624,6 +643,10 @@ impl FunctionCompiler<'_> {
 /// and a position, and rendering text needs the runtime.
 pub(crate) fn prepare(module: &MirModule) -> std::result::Result<MirModule, Vec<Diagnostic>> {
     let mut module = module.clone();
+    let wasm = crate::freestanding_check_target().filter(|t| t.is_wasm());
+    if let Some(target) = wasm {
+        super::wasm::roots(&mut module, target)?;
+    }
     let mut problems = Vec::new();
     if module.foreign_link.exports.is_empty() {
         problems.push(
@@ -662,7 +685,8 @@ pub(crate) fn prepare(module: &MirModule) -> std::result::Result<MirModule, Vec<
     for export in &module.foreign_link.exports {
         let text = |ty: &Type| *ty == Type::named("str");
         if let Some(function) = module.functions.iter().find(|function| {
-            function.name == export.function
+            wasm.is_none()
+                && function.name == export.function
                 && (function.params.iter().any(|param| text(&param.ty))
                     || text(&function.return_type))
         }) {
@@ -696,7 +720,9 @@ pub(crate) fn prepare(module: &MirModule) -> std::result::Result<MirModule, Vec<
     }
     // The boxes the values pass adds allocate, so it runs first.
     problems.extend(super::freestanding_values::lower_plain_values(&mut module));
-    super::freestanding_heap::include_allocator(&mut module, &declared);
+    if wasm.is_none() {
+        super::freestanding_heap::include_allocator(&mut module, &declared);
+    }
     for function in &mut module.functions {
         strip_assertion_text(function);
     }
@@ -715,7 +741,10 @@ pub(crate) fn prepare(module: &MirModule) -> std::result::Result<MirModule, Vec<
     }
     // Each copy of a generic function reports the same line.
     let mut kept: Vec<Diagnostic> = Vec::new();
-    for problem in problems {
+    for mut problem in problems {
+        if wasm.is_some() && problem.code == UNSUPPORTED {
+            problem.code = "AU3100".into();
+        }
         let repeated =
             |other: &Diagnostic| other.span == problem.span && other.message == problem.message;
         if !kept.iter().any(repeated) {
@@ -886,14 +915,25 @@ fn check_function(
     let name = public_direct_function_name(&function.name);
     let found = std::cell::RefCell::new(Vec::<Diagnostic>::new());
     let report = |span: crate::diag::Span, what: String, help: &str| {
-        let mut diagnostic = Diagnostic::coded_at(
-            UNSUPPORTED,
-            span,
-            format!("`{name}` {what}, which a freestanding build cannot compile"),
-        );
-        if !help.is_empty() {
-            diagnostic = diagnostic.with_help(help);
-        }
+        let mut diagnostic =
+            if let Some(target) = crate::freestanding_check_target().filter(|t| t.is_wasm()) {
+                Diagnostic::coded_at(
+                    "AU3100",
+                    span,
+                    format!("`{name}` {what}, which {} does not support", target.name()),
+                )
+                .with_help("use the WebAssembly subset or build for a native target")
+            } else {
+                let mut diagnostic = Diagnostic::coded_at(
+                    UNSUPPORTED,
+                    span,
+                    format!("`{name}` {what}, which a freestanding build cannot compile"),
+                );
+                if !help.is_empty() {
+                    diagnostic = diagnostic.with_help(help);
+                }
+                diagnostic
+            };
         if let Some(path) = &function.source_path {
             diagnostic.render_path = Some(path.clone());
         }
@@ -1212,6 +1252,11 @@ fn check_call(
             Some((format!("calls the method `{field}`"), ""))
         }
         CallTarget::Value(_) => Some(("calls a function value".to_string(), "")),
+        CallTarget::Extern(call)
+            if crate::freestanding_check_target().is_some_and(FreestandingTarget::is_wasm) =>
+        {
+            Some((format!("calls the foreign function `{}`", call.symbol), ""))
+        }
         CallTarget::Extern(call) => {
             for (param, argument) in call.params.iter().zip(args) {
                 if param.c_string {
@@ -1279,6 +1324,16 @@ fn check_call(
             op: RuntimeOp::Host(builtin),
             ..
         } if super::freestanding_heap::heap_operation(builtin.name()).is_some() => None,
+        CallTarget::Runtime { op, .. }
+            if crate::freestanding_check_target() == Some(FreestandingTarget::Wasi)
+                && super::wasm::wasi_symbol(op.name()).is_some() =>
+        {
+            None
+        }
+        CallTarget::Runtime {
+            op: RuntimeOp::Print(_),
+            ..
+        } if crate::freestanding_check_target() == Some(FreestandingTarget::Wasi) => None,
         CallTarget::Runtime { op, .. } => Some(match op.name() {
             name if name.starts_with("__") => ("reads or changes a collection".to_string(), ""),
             name => (format!("calls `{name}`"), ""),

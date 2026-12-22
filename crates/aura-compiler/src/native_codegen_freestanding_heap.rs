@@ -293,7 +293,7 @@ impl NativeCodegen<'_> {
 }
 
 /// The C signature of a heap symbol: words in, and at most one word out.
-fn heap_signature(symbol: &HeapSymbol) -> Signature {
+pub(super) fn heap_signature(symbol: &HeapSymbol) -> Signature {
     let mut signature = Signature::new(CallConv::C);
     signature.params = vec![types::I64; symbol.params];
     if symbol.returns {

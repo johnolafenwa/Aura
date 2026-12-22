@@ -271,6 +271,15 @@ standalone entrypoints.
 | --- | --- | --- |
 | `.` | An Aura library built with `aura build --lib` and called from C (`main.c`) and Python through `ctypes` (`main.py`): numbers, a `mut` result, text in and out, tasks inside a call, and a failed call reported by `stats_last_error()`. See its README for the build commands. | `mean = 2.50`, `Hello, C!`, `sum of squares = 285` |
 
+### `webassembly/`
+
+See [WebAssembly](../docs/manual/webassembly.md) for build and run commands.
+
+| File | Shows | Result |
+| --- | --- | --- |
+| `hello.au` | A command for Wasmtime | Prints `Hello, WebAssembly!` |
+| `exports.au` | A library for JavaScript | `add(19, 23)` returns `42n` and `echo` returns a copy of its input. |
+
 ### `freestanding/`
 
 | Directory | Shows | Prints |

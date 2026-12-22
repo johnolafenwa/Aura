@@ -41,6 +41,15 @@ Last updated: 2026-12-18
   specialization, fixtures, docs. [Work note](2026-12-18-derived-traits.md)
 - Remaining: CI on the PR.
 
+## WebAssembly commands and libraries (in review)
+
+- Build a command for Wasmtime and an import-free library for JavaScript.
+- [Checkpoint 89](../architecture_docs/89-webassembly-target-design-checkpoint.md),
+  [manual](../docs/manual/webassembly.md) and
+  [examples](../examples/webassembly/) cover both targets.
+- Both examples verify and run under their hosts. See the
+  [work note](2026-12-17-webassembly.md) for checks and limits.
+
 ## Task preemption (in review)
 
 - Give tasks a 5 ms slice on both backends. Let idle workers schedule

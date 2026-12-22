@@ -672,6 +672,16 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "invalid assembly output destination",
     },
     DiagnosticCodeInfo {
+        code: "AU3100",
+        band: "ownership",
+        title: "unsupported WebAssembly operation or module",
+    },
+    DiagnosticCodeInfo {
+        code: "AU3101",
+        band: "ownership",
+        title: "invalid WebAssembly entry point or build mode",
+    },
+    DiagnosticCodeInfo {
         code: "AU4001",
         band: "runtime",
         title: "runtime trap",
@@ -770,6 +780,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU4100",
         band: "names/types",
         title: "invalid blocking foreign declaration",
+    },
+    DiagnosticCodeInfo {
+        code: "AU4110",
+        band: "runtime",
+        title: "WebAssembly toolchain or linker failure",
     },
     DiagnosticCodeInfo {
         code: "AU5001",

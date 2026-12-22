@@ -44,3 +44,37 @@ fn runtime_normal_dependencies_exclude_compiler_crates() {
         "aura-runtime must not depend on compiler crates: {forbidden:?}"
     );
 }
+
+#[test]
+fn wasm_runtime_uses_only_the_target_standard_library() {
+    // Cross-target cargo tree needs target-specific packages in the host cache.
+    // Read the manifest without resolving dependencies on offline runners.
+    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["metadata", "--offline", "--no-deps", "--format-version=1"])
+        .output()
+        .expect("failed to run cargo metadata");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let runtime = metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|package| package["name"] == "aura-runtime")
+        .unwrap();
+    for dep in runtime["dependencies"].as_array().unwrap() {
+        if dep["kind"].is_null() {
+            assert!(
+                matches!(
+                    dep["target"].as_str(),
+                    Some("cfg(windows)" | r#"cfg(not(target_arch = "wasm32"))"#)
+                ),
+                "unexpected runtime dependency on WebAssembly: {dep}"
+            );
+        }
+    }
+}

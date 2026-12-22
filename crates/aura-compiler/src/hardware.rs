@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 pub(crate) fn source(target: FreestandingTarget) -> &'static str {
     match target {
+        FreestandingTarget::Wasm | FreestandingTarget::Wasi => "",
         FreestandingTarget::X86_64 | FreestandingTarget::X86_64Kernel => {
             include_str!("../std/mem_x86_64.au")
         }
