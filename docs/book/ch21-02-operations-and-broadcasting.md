@@ -249,15 +249,16 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: array operands require the same dtype and shapes that broadcast, found [6, 3] float32 and [6] float32
  --> src/main.au
   = note: Aura call chain (innermost first): Div for tensor.Tensor.div at 1342:5 -> main at 3:1
 ```
 
 That mistake was caught, because 3 and 6 don't match, and both shapes are
-written in the program, so `aura verify --strict` reports it too ("cannot
-prove the shapes of `div` broadcast") without running anything. Had the table been six
+written in the program, so a plain `aura run` reports it too ("cannot
+prove the shapes of `div` broadcast") before running anything. Had the table been six
 by six, the same line would have run and divided each column by a row's
 total. This is what `keepdim` is for. `x.sum(1, true)` has shape `[6, 1]`,
 which lines up against `[6, 3]` the way we meant. When you reduce a tensor in

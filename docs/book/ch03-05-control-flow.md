@@ -353,8 +353,12 @@ def main():
 
 <span class="caption">Listing 3-8: A temperature conversion table</span>
 
+`print_table` accepts any `step`, and the verifier can't prove that adding an
+unknown number to `celsius` stays in range. We'll skip the proof here:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
      C       F  description
    -20    -4.0  freezing
    -10    14.0  freezing

@@ -7,6 +7,12 @@ in this file.
 
 ## Unreleased
 
+- `aura new` creates packages at the `strict` verification level. Every
+  check must be proved and every public function needs a contract before
+  `aura run`, `aura build` or `aura test` starts. Set `level = "contracts"`
+  under `[verify]` in `Aura.toml` to go back. Packages with no `[verify]`
+  section and single files keep the `contracts` level. See
+  [Verification levels](docs/manual/verification.md#verification-in-every-build).
 - The [HTTP client](docs/manual/http.md) negotiates HTTP/2 over TLS and
   multiplexes requests. Use `protocol="http1"` to force HTTP/1.1 or
   `protocol="h2c"` for cleartext HTTP/2.

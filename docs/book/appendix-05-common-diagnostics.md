@@ -631,12 +631,13 @@ group.
 
 `aura verify` proves that the checks behind the `AU40xx` traps cannot fail,
 and reports each one it cannot prove with an `AU51xx` code. `aura check`
-does not report them. `aura run`, `aura build`, and `aura test` verify first
-at the `contracts` level: a written `requires`, `ensures`, `invariant`, or
-`assert` that is not proved stops the command with `AU5151`, while an
-implicit check that is not proved, such as an overflow or an index, stays
-in the program as a run-time check. A package can ask for every check to
-be proved with `level = "strict"` under `[verify]` in `Aura.toml`.
+does not report them. `aura run`, `aura build`, and `aura test` verify first,
+at the level set under `[verify]` in `Aura.toml`. At `strict`, which `aura new`
+writes, any check that is not proved stops the command with `AU5151`. At
+`contracts`, the level for a manifest without `[verify]` and for a file outside
+a package, only a written `requires`, `ensures`, `invariant`, or `assert` does
+that, and an implicit check that is not proved, such as an overflow or an
+index, stays in the program as a run-time check.
 [Section 11.4](/book/ch11-04-contracts-and-proofs) introduces the verifier
 and [Appendix D](/book/appendix-04-tools#proving-with-aura-verify) describes
 the command.

@@ -60,10 +60,12 @@ When printing turns into printing everything, it is time for a debugger.
 
 A normal `aura build` produces an optimized binary without the information a
 debugger needs to map machine code back to your source. Ask for a debug build
-with `--debug`:
+with `--debug`. We are still looking at Listing 17-1, the version with the bug,
+so skip the proof as before:
 
 ```console
-$ aura build --debug -o scores-debug src/main.au
+$ aura build --debug --no-verify -o scores-debug src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 aura: built `scores-debug` with direct backend (debug)
 ```
 
@@ -197,7 +199,8 @@ Then open *src/main.au* and do any one of these:
 - click the **Debug** lens that appears above `def main`,
 - run **Aura: Debug File** from the Command Palette.
 
-The extension runs `aura build --debug` on the file, puts the binary in its
+The extension runs `aura build --debug --no-verify` on the file, because a
+program worth debugging often has a check that isn't proved yet. It puts the binary in its
 own storage directory rather than your workspace, and starts `lldb-dap` on
 it. From there it is an ordinary VS Code debugging session. Click in the
 gutter next to line 5 to set a breakpoint, and the program stops there with

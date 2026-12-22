@@ -46,7 +46,7 @@ aura check app.au
 | `aura analyze file.au` | Emit diagnostics, symbols, hover data, and definition data. |
 | `aura complete --line N --character C --trigger . file.au` | Emit completion items. |
 | `aura deps update [name]` | Refresh all git dependencies or one named dependency. |
-| `aura new path` | Create `Aura.toml` and `src/main.au` without overwriting an existing path. |
+| `aura new path` | Create `Aura.toml` and `src/main.au` without overwriting an existing path. The manifest sets the [`strict` verification level](/manual/verification#verification-in-every-build). |
 | `aura fmt [--check] [paths...]` | Format Aura source files in place, or report files that would change. |
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
 | `aura lint [--fix] [--format json] [--allow rule] [--warn rule] [--deny rule] [paths...]` | Report code that checks but is probably wrong or dead, such as unused imports and unreachable statements. `--fix` applies the safe edits. See [Linting](#linting). |
@@ -1062,7 +1062,9 @@ renders their implicit constructor ownership as `own`.
 
 The extension also debugs Aura programs. **Aura: Debug File**, the Debug
 lens above `def main`, or F5 builds the file with
-[`aura build --debug`](#debug-builds) and starts LLVM's `lldb-dap` on it.
+[`aura build --debug --no-verify`](#debug-builds) and starts LLVM's `lldb-dap`
+on it. The build skips verification, because a program worth debugging often
+has a check that is not proved yet.
 Breakpoints, stepping, the call stack, and local variables then work as in
 any VS Code debugger. A `launch.json` entry of type `aura` takes `program`,
 `args`, `cwd`, `env`, and `stopOnEntry`. The extension looks for `lldb-dap`

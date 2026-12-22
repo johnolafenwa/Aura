@@ -226,7 +226,7 @@ def main():
 ```
 
 This one doesn't get as far as running. `aura run` proves the program's
-contracts before it starts, and a non-empty collection is part of the
+checks before it starts, and a non-empty collection is part of the
 contract of `max`, so the build stops:
 
 ```console
@@ -237,7 +237,7 @@ error[AU5101]: cannot prove `assert` condition (`max(...)` of an empty collectio
 3 |     print(max(empty))
   |           ^
   = note: in `main` (assert check)
-error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
  --> src/main.au:1:1
   |
 1 | def main():

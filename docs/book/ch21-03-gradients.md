@@ -86,7 +86,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: `tensor.gradient` expects a tensor made with `requires_grad()` or held by a `Parameter`
  --> src/main.au
   = note: Aura call chain (innermost first): tensor::Tensor.gradient at 216:12 -> main at 3:1

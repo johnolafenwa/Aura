@@ -28,6 +28,7 @@ From the `checkup` package directory:
 
 ```console
 $ aura build -o checkup src/main.au
+aura: proved 25 of 25 checks at level `strict`, 78 functions from the proof cache
 aura: built `checkup` with direct backend
 ```
 
@@ -126,10 +127,12 @@ def main():
 
 <span class="caption">Listing 17-1: A program that divides by zero on its second call</span>
 
-Run it both ways:
+A new package would refuse this program, for a reason we'll come back to
+below. To watch it fail in both forms, pass `--no-verify`:
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 week 1: 81
 error[AU4004]: division by zero
  --> src/main.au:5:12
@@ -137,7 +140,8 @@ error[AU4004]: division by zero
 5 |     return total // values.len()
   |            ^
   = note: Aura call chain (innermost first): average at 1:1 -> summarize at 7:1 -> main at 10:1
-$ aura build -o scores src/main.au
+$ aura build --no-verify -o scores src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 aura: built `scores` with direct backend
 $ ./scores
 week 1: 81
@@ -275,6 +279,7 @@ they are proved, you can ask the build to leave them out:
 
 ```console
 $ aura build --remove-proved-checks -o scores src/main.au
+aura: proved 14 of 14 checks at level `strict`, 3 functions from the proof cache
 aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 aura: built `scores` with direct backend
 $ ./scores

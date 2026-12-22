@@ -149,7 +149,7 @@ aura deps update util
 | `aura run [--backend mir\|direct\|auto] <file.au> [-- <program-args>...]` | Runs a program. The MIR runtime is the default. MIR is the compiler's mid-level intermediate representation. |
 | `aura build [--no-rpath] -o <output> <file.au>` | Compiles a standalone native binary. `--no-rpath` omits embedded `library_paths` run-time search paths. |
 | `aura deps update [package]` | Refreshes git dependencies for the current package or workspace and rewrites `Aura.lock`. |
-| `aura new <project-path>` | Creates `Aura.toml` and `src/main.au`. It never overwrites an existing path. |
+| `aura new <project-path>` | Creates `Aura.toml` and `src/main.au`. The manifest sets the `strict` verification level. It never overwrites an existing path. |
 | `aura fmt [--check] [path ...]` | Formats source files using defaults or the package manifest's `[fmt]` settings. `--check` lists files that would change without writing. |
 | `aura fmt --stdin [--check]` | Formats standard input to standard output. |
 | `aura doc [--out DIR] [--json] [path ...]` | Checks each source and writes one API page per module with its public declarations and docstrings. Without `--out`, pages go to standard output. `--json` writes one JSON document per module. |

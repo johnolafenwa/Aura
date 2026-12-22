@@ -189,8 +189,12 @@ def main():
     print(f"low {low}, high {high}")
 ```
 
+The function has a gap that we'll close in a moment, so run it without the
+proof for now:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 low 15.25, high 22.0
 ```
 
@@ -320,10 +324,10 @@ promises a result that is never negative. The verifier proves both sides:
 the promise inside `to_kelvin`, using the `requires` as a given, and the
 `requires` at each call in `main`.
 
-You don't have to run `aura verify` yourself for written contracts to be
-checked. `aura run`, `aura build`, and `aura test` prove every `requires`
-and `ensures` in the program before they start, and stop with an error if one
-doesn't hold. Add `print(to_kelvin(-300.0))` to `main` and the program never
+You don't have to run `aura verify` yourself for contracts to be checked.
+`aura run`, `aura build`, and `aura test` prove every `requires` and `ensures`
+in the program before they start, along with its other checks, and stop with an
+error if one doesn't hold. Add `print(to_kelvin(-300.0))` to `main` and the program never
 starts:
 
 ```console
@@ -334,7 +338,7 @@ error[AU5101]: cannot prove `requires` of `to_kelvin` holds: `celsius >= -273.15
 9 |     print(to_kelvin(-300.0))
   |     ^
   = note: in `main` (requires check)
-error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
  --> src/main.au:6:1
   |
 6 | def main():
@@ -477,7 +481,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 2432902008176640000
 error[AU4002]: integer value `51090942171709440000` does not fit in `int64`
  --> src/main.au:4:12

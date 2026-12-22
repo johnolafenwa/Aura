@@ -68,7 +68,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4003]: dict key `kathy` was not present
  --> src/main.au:3:18
   |

@@ -65,6 +65,9 @@ name = "native_demo"
 version = "0.1.0"
 edition = "2026"
 allow_ffi = true
+
+[verify]
+level = "strict"
 ```
 
 ```console
@@ -1016,6 +1019,9 @@ name = "checksum"
 version = "0.1.0"
 edition = "2026"
 allow_ffi = true
+
+[verify]
+level = "strict"
 
 [ffi]
 libraries = ["z"]

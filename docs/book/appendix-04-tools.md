@@ -23,12 +23,13 @@ they divide the work:
 - `aura build -o path file.au` produces a standalone native executable.
   Add `--debug` for a build a debugger can step through.
 - `aura run`, `aura build` and `aura test` prove the program's written
-  contracts and `assert`s first, and stop with `AU5151` when one is not
-  proved. `[verify] level` in `Aura.toml` sets how much must be proved, and
+  contracts and `assert`s first, or every check in a package at the `strict`
+  level, and stop with `AU5151` when one is not proved. `[verify] level` in `Aura.toml` sets how much must be proved, and
   `--no-verify` skips the step for one command. The
   [verification section](#proving-with-aura-verify) says more.
 - `aura new name` creates a project directory with `Aura.toml`,
-  `src/main.au`, `tests/smoke.au`, and a `.gitignore`.
+  `src/main.au`, `tests/smoke.au`, and a `.gitignore`. The manifest sets the
+  `strict` verification level.
 - `aura version` prints the build channel and source commit, which is the
   first thing to include in a bug report:
 
@@ -360,18 +361,19 @@ its line. `AU5120` means a function's `requires` clauses can never hold
 together. `AU5122` means a function marked `@verified` has a check
 that is not proved, and `AU5150` marks a `todo` stub.
 
-`aura run`, `aura build` and `aura test` run the same verifier first. At
-the default level, `contracts`, they solve only the checks you wrote, and a
-function whose written check is not proved stops the command with
-`AU5151`. Set the level for a package in `Aura.toml`:
+`aura run`, `aura build` and `aura test` run the same verifier first, at the
+level that the package sets in `Aura.toml`. A function that falls short of
+the level stops the command with `AU5151`. `aura new` writes:
 
 ```toml
 [verify]
 level = "strict"
 ```
 
-`strict` asks for every check, the implicit ones included, and `off` turns
-the step off. `--no-verify` skips it for one command, which is how you run a
+`strict` asks for every check, the implicit ones included. `contracts` asks
+only for the checks you wrote, and is the level for a manifest with no
+`[verify]` section and for a file outside a package. `off` turns the step
+off. `--no-verify` skips it for one command, which is how you run a
 program that is meant to trap. When no solver is installed, the built-in
 engine proves what it can, and the rest stay runtime checks with a warning,
 `AU5152`.

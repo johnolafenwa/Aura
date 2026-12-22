@@ -4609,7 +4609,7 @@ aura check app.au
 | `aura analyze file.au` | Emit diagnostics, symbols, hover data, and definition data. |
 | `aura complete --line N --character C --trigger . file.au` | Emit completion items. |
 | `aura deps update [name]` | Refresh all git dependencies or one named dependency. |
-| `aura new path` | Create `Aura.toml` and `src/main.au` without overwriting an existing path. |
+| `aura new path` | Create `Aura.toml` and `src/main.au` without overwriting an existing path. The manifest sets the [`strict` verification level](/manual/verification#verification-in-every-build). |
 | `aura fmt [--check] [paths...]` | Format Aura source files in place, or report files that would change. |
 | `aura fmt --stdin [--check]` | Format standard input to standard output. |
 | `aura lint [--fix] [--format json] [--allow rule] [--warn rule] [--deny rule] [paths...]` | Report code that checks but is probably wrong or dead, such as unused imports and unreachable statements. `--fix` applies the safe edits. See [Linting](#linting). |
@@ -5624,7 +5624,9 @@ renders their implicit constructor ownership as `own`.
 
 The extension also debugs Aura programs. **Aura: Debug File**, the Debug
 lens above `def main`, or F5 builds the file with
-[`aura build --debug`](#debug-builds) and starts LLVM's `lldb-dap` on it.
+[`aura build --debug --no-verify`](#debug-builds) and starts LLVM's `lldb-dap`
+on it. The build skips verification, because a program worth debugging often
+has a check that is not proved yet.
 Breakpoints, stepping, the call stack, and local variables then work as in
 any VS Code debugger. A `launch.json` entry of type `aura` takes `program`,
 `args`, `cwd`, `env`, and `stopOnEntry`. The extension looks for `lldb-dap`
@@ -34626,17 +34628,23 @@ module of the same package it imports. `aura test` verifies the package
 modules each test file imports, but not the test file's own functions: a
 test's `assert`s are what the test run checks.
 
-**Levels.** A package sets how much must be proved in `Aura.toml`:
+**Levels.** A package sets how much must be proved in `Aura.toml`. `aura new`
+writes the `strict` level:
 
 ```toml
 [verify]
-level = "contracts"
+level = "strict"
 ```
+
+A manifest without `[verify]`, and a file outside a package, use `contracts`.
+A package made before `aura new` wrote the section keeps `contracts` until it
+asks for more. To move one to `strict`, run `aura verify --strict` and close
+the checks it lists, then set the level.
 
 | Level | The command stops when |
 | --- | --- |
-| `contracts` | a function is failed: a written check is not proved. Written checks are `assert`, `requires` at a call, `ensures`, loop `invariant`, `decreases` and class invariants. This is the default, also for a file outside a package. |
-| `strict` | a function is failed or runtime-checked: every check must be proved, including overflow, division, index and key checks. A [spec lint](#spec-lints) is an error too. |
+| `contracts` | a function is failed: a written check is not proved. Written checks are `assert`, `requires` at a call, `ensures`, loop `invariant`, `decreases` and class invariants. This is the level without a `[verify]` section and outside a package. |
+| `strict` | a function is failed or runtime-checked: every check must be proved, including overflow, division, index and key checks. A [spec lint](#spec-lints) is an error too. This is the level of a package made by `aura new`. |
 | `off` | never. Each command prints `AU5153` to say verification was skipped. |
 
 At `contracts` only the written checks are solved, so a function without
@@ -36605,6 +36613,9 @@ Open `Aura.toml` first:
 name = "greeter"
 version = "0.1.0"
 edition = "2026"
+
+[verify]
+level = "strict"
 ```
 
 <span class="caption">Listing 1-4: The manifest `aura new` generates</span>
@@ -36621,6 +36632,12 @@ future edition can change the language without breaking packages written for
 this one. When a package depends on others, they are listed in a
 `[dependencies]` section below this one;
 [Chapter 7](/book/ch07-00-modules-and-packages) covers that.
+
+`[verify]` says how much Aura must prove about the package before it runs.
+At `strict`, the level every new package starts with, `aura run`, `aura build`,
+and `aura test` stop when they find a line that could fail for some input,
+even if no run has hit it yet. We'll see that happen
+[at the end of this section](#proving-with-aura-verify).
 
 The generated `.gitignore` holds one line, `target/`, which is where we will
 put build output. Now look at the program:
@@ -36861,8 +36878,15 @@ error[AU5101]: cannot prove `ensures` clause `result >= 0`
 2 |     ensures result >= 0
   |             ^
   = note: in `padding` (ensures check)
-  = note: counterexample: text = "", width = -1
-error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+  = note: counterexample: text = "", width = -9223372036854775808
+error[AU5101]: cannot prove integer result in range
+ --> src/layout.au:3:13
+  |
+3 |     return (width - len(text)) // 2
+  |             ^
+  = note: in `padding` (overflow check)
+  = note: counterexample: text = "A", width = -9223372036854775808
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
  --> src/layout.au:1:8
   |
 1 | public def padding(text: str, width: int64) -> int64:
@@ -36872,10 +36896,9 @@ error[AU5151]: verification stopped the build: 1 function has a written contract
 ```
 
 Before `aura test`, `aura run`, or `aura build` runs anything, it tries to
-prove every contract written in the package, and it stops when one does not
-hold. Here it found a call that breaks our promise. `aura verify` is the
-tool that asks about every input and every check, so let's see the whole
-picture:
+prove that no line of the package can fail, because our `Aura.toml` asks for
+the `strict` level. It stops when it cannot. Here it found two problems. To
+see only the proof, without running tests, ask `aura verify`:
 
 ```console
 $ aura verify src/layout.au
@@ -36976,6 +36999,7 @@ good place for build output:
 
 ```console
 $ aura build -o target/greeter src/main.au
+aura: proved 1 of 1 checks at level `strict`, 2 functions from the proof cache
 aura: built `target/greeter` with direct backend
 $ ./target/greeter
 Hello, world!
@@ -37286,10 +37310,14 @@ Change the line that creates the binding to:
     mut lines = 0
 ```
 
-and run the program again:
+and run the program again. This time the verifier has an objection. It must
+prove that no line can fail, and it can't prove that `lines += 1` always fits
+in an integer, since nothing limits how long the input is. This listing is only
+a check that reading works, so tell Aura to skip the proof with `--no-verify`:
 
 ```console
-$ aura run src/main.au < poem.txt
+$ aura run --no-verify src/main.au < poem.txt
+warning[AU5153]: verification skipped: `--no-verify` was given
 lines: 3
 ```
 
@@ -37297,11 +37325,16 @@ Three lines, which is right. It also handles input whose last line has no
 newline, and empty input:
 
 ```console
-$ printf 'one\ntwo' | aura run src/main.au
+$ printf 'one\ntwo' | aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 lines: 2
-$ printf '' | aura run src/main.au
+$ printf '' | aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 lines: 0
 ```
+
+`--no-verify` works for one command at a time. The next programs start
+with a plain `aura run`, and we'll see how they handle a counter like this.
 
 ## Counting words
 
@@ -37431,8 +37464,8 @@ new lowercase string owned by the binding `word`. When we store it with
 `counts[word] = 1`, ownership moves from `word` to the dictionary. That's
 allowed, because `word` was ours to give.
 
-The line above `main` is for `aura verify`, the prover we met in Chapter 1.
-`counts[word] += 1` could in principle overflow an `int64`, and the verifier
+The line above `main` is for the verifier, which stopped our line counter a
+moment ago. `counts[word] += 1` could in principle overflow an `int64`, and the verifier
 can't see why it won't: a count is never larger than the number of words we
 have read, but nothing in the code states that. `@trusted("reason")` marks
 the function as one we vouch for ourselves and records why. The overflow
@@ -37733,6 +37766,7 @@ compile it:
 
 ```console
 $ aura build -o target/word_count src/main.au
+aura: proved 11 of 11 checks at level `strict`, 4 functions from the proof cache
 aura: built `target/word_count` with direct backend
 $ ./target/word_count < poem.txt
     6 the
@@ -38264,6 +38298,29 @@ def main():
 
 ```console
 $ aura run src/main.au
+error[AU5101]: cannot prove integer result in range
+ --> src/main.au:4:11
+  |
+4 |     print(a + b)
+  |           ^
+  = note: in `main` (overflow check)
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
+ --> src/main.au:1:1
+  |
+1 | def main():
+  | ^
+  = note: function: `main` (runtime-checked)
+  = note: `aura verify --report` lists each open check; prove it, mark the function `@trusted("reason")`, or pass `--no-verify` for one command
+```
+
+The program didn't start. A package made by `aura new` asks for every check
+to be proved first, and this addition can't be. The check is also in the
+program itself. To watch it at work, we can skip the proof for one command
+with `--no-verify`:
+
+```console
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4002]: integer value `4000000000` does not fit in `int32`
  --> src/main.au:4:11
   |
@@ -38272,13 +38329,14 @@ error[AU4002]: integer value `4000000000` does not fit in `int32`
   = note: Aura call chain (innermost first): main at 1:1
 ```
 
-This program passes `aura check`, so the failure happens while it runs. The
-program stops at the addition, and the message says what the true result
+This time the failure happens while the program runs. It stops at the addition, and the message says what the true result
 would have been and that it doesn't fit. Aura calls a failure like this a
 *trap*: it stops the task straight away with a diagnostic, instead of letting
-the wrong value travel on. When the compiler can see the problem in advance,
-for example with a literal that's too big for its type, it reports it before
-the program runs:
+the wrong value travel on. You'll see `--no-verify` through the book wherever
+we run a program in order to watch it trap.
+
+Some problems don't need a proof at all. A literal that's too big for its type
+is a plain compile error:
 
 ```aura check-fail:AU2999
 def main():
@@ -38318,8 +38376,8 @@ The point is that you choose. The ordinary `+` never surprises you.
 ### Proving that arithmetic stays in range
 
 A trap stops a wrong number from traveling on, but only in a run that reaches
-it. Aura can also tell you before any run. `aura verify` is a command that
-proves, with a solver, that checks like the overflow check can never fail for
+it. The proof comes before any run. `aura verify` is the command that does only
+that part. It proves, with a solver, that checks like the overflow check can never fail for
 any input, or shows you an input that makes one fail. Here is a function that
 converts seconds to milliseconds:
 
@@ -38333,8 +38391,8 @@ def main():
     print(to_millis(90))
 ```
 
-The program runs and prints `90000`, and a test with a few ordinary durations
-would pass. The verifier isn't satisfied:
+With `--no-verify` the program runs and prints `90000`, and a test with a few
+ordinary durations would pass. The verifier isn't satisfied:
 
 ```console
 $ aura verify src/main.au
@@ -38822,7 +38880,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 107
 3
 -3
@@ -38854,7 +38913,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 9007199254740992.0
 error[AU4002]: integer value `9007199254740993` cannot be represented exactly as `float64`
  --> src/main.au:4:11
@@ -39133,8 +39193,12 @@ def main():
     print(f"low {low}, high {high}")
 ```
 
+The function has a gap that we'll close in a moment, so run it without the
+proof for now:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 low 15.25, high 22.0
 ```
 
@@ -39264,10 +39328,10 @@ promises a result that is never negative. The verifier proves both sides:
 the promise inside `to_kelvin`, using the `requires` as a given, and the
 `requires` at each call in `main`.
 
-You don't have to run `aura verify` yourself for written contracts to be
-checked. `aura run`, `aura build`, and `aura test` prove every `requires`
-and `ensures` in the program before they start, and stop with an error if one
-doesn't hold. Add `print(to_kelvin(-300.0))` to `main` and the program never
+You don't have to run `aura verify` yourself for contracts to be checked.
+`aura run`, `aura build`, and `aura test` prove every `requires` and `ensures`
+in the program before they start, along with its other checks, and stop with an
+error if one doesn't hold. Add `print(to_kelvin(-300.0))` to `main` and the program never
 starts:
 
 ```console
@@ -39278,7 +39342,7 @@ error[AU5101]: cannot prove `requires` of `to_kelvin` holds: `celsius >= -273.15
 9 |     print(to_kelvin(-300.0))
   |     ^
   = note: in `main` (requires check)
-error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
  --> src/main.au:6:1
   |
 6 | def main():
@@ -39421,7 +39485,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 2432902008176640000
 error[AU4002]: integer value `51090942171709440000` does not fit in `int64`
  --> src/main.au:4:12
@@ -40072,8 +40137,12 @@ def main():
 
 <span class="caption">Listing 3-8: A temperature conversion table</span>
 
+`print_table` accepts any `step`, and the verifier can't prove that adding an
+unknown number to `celsius` stays in range. We'll skip the proof here:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
      C       F  description
    -20    -4.0  freezing
    -10    14.0  freezing
@@ -45322,9 +45391,14 @@ look at that manifest properly before we make a second package.
 name = "shelf"
 version = "0.1.0"
 edition = "2026"
+
+[verify]
+level = "strict"
 ```
 
-All three fields are required. The `edition` names the version of the
+`[verify]` sets how much must be proved before the package runs, which
+[Chapter 11](/book/ch11-04-contracts-and-proofs#proofs-and-run-time-checks)
+explains. In `[package]`, all three fields are required. The `edition` names the version of the
 language the package is written against, and today `"2026"` is the only
 edition there is; anything else is refused:
 
@@ -45477,6 +45551,9 @@ its manifest says so. Let's say so:
 name = "shelf"
 version = "0.1.0"
 edition = "2026"
+
+[verify]
+level = "strict"
 
 [dependencies]
 gauge = { path = "../gauge" }
@@ -45955,7 +46032,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4003]: list index `3` is out of bounds for length `3`
  --> src/main.au:3:18
   |
@@ -45965,10 +46043,12 @@ error[AU4003]: list index `3` is out of bounds for length `3`
 ```
 
 This is a *trap*, a runtime failure that ends the task, and the program
-exits with an error. Notice that `aura check` accepted the code: the compiler
-doesn't try to prove indexes are in range, so the check happens when the line
-runs. A trap is the right outcome when a bad index means the program has a
-bug. [Chapter 9](/book/ch09-00-error-handling) talks about when to let a
+exits with an error. We had to pass `--no-verify` to see it. `aura check`
+accepts the code, since an index isn't part of a type, but a plain `aura run`
+asks the verifier first, which reports that it can't prove the index is in
+range. The check stays in the program either way, for the runs where the
+proof was skipped. A trap is the right outcome when a bad index means the
+program has a bug. [Chapter 9](/book/ch09-00-error-handling) talks about when to let a
 program stop and when to recover.
 
 Aura has a second tool that does try. `aura verify` uses an SMT solver, a
@@ -46100,7 +46180,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4008]: collection value was not found
  --> src/main.au
   = note: Aura call chain (innermost first): main at 1:1
@@ -46657,7 +46738,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4003]: slice end `9` is outside `0..=4`
  --> src/main.au:3:17
   |
@@ -47164,7 +47246,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4003]: dict key `kathy` was not present
  --> src/main.au:3:18
   |
@@ -47830,7 +47913,7 @@ def main():
 ```
 
 This one doesn't get as far as running. `aura run` proves the program's
-contracts before it starts, and a non-empty collection is part of the
+checks before it starts, and a non-empty collection is part of the
 contract of `max`, so the build stops:
 
 ```console
@@ -47841,7 +47924,7 @@ error[AU5101]: cannot prove `assert` condition (`max(...)` of an empty collectio
 3 |     print(max(empty))
   |           ^
   = note: in `main` (assert check)
-error[AU5151]: verification stopped the build: 1 function has a written contract or `assert` that is not proved at level `contracts`
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
  --> src/main.au:1:1
   |
 1 | def main():
@@ -48121,7 +48204,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: array shape [2, 2] requires 4 values, but storage contains 3
  --> src/main.au
   = note: Aura call chain (innermost first): main at 1:1
@@ -48144,7 +48228,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: array rank 2 requires 2 coordinates, found 1
  --> src/main.au:3:13
   |
@@ -48336,7 +48421,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: array operands require the same dtype and shapes that broadcast, found [2, 2] float64 and [2, 3] float64
  --> src/main.au:4:11
   |
@@ -48437,7 +48523,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 0
 0.0
 error[AU4007]: cannot compute array mean over an empty array
@@ -49898,10 +49985,15 @@ def main():
 
 The third line, `verbose`, is the kind of thing people write in settings files
 all the time: a flag with no value. The program compiles, because nothing about
-it is wrong as far as types and ownership go. Let's run it:
+it is wrong as far as types and ownership go. The verifier would object, and in
+a new package `aura run` asks it first, but this section is about what happens
+when nothing stops a failure before the run. So we'll pass `--no-verify`, which
+skips the proof for one command. We'll come back to the verifier
+[at the end of this section](#proving-a-trap-cannot-happen).
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 port -> 9000
 workers -> 4
 error[AU4003]: list index `1` is out of bounds for length `1`
@@ -49947,7 +50039,7 @@ diagnostic to standard error, and it doesn't throw away output that was already
 produced. If we hide standard error, we can see the exit status the shell gets:
 
 ```console
-$ aura run src/main.au 2>/dev/null; echo $?
+$ aura run --no-verify src/main.au 2>/dev/null; echo $?
 port -> 9000
 workers -> 4
 1
@@ -49973,7 +50065,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4002]: integer value `128` does not fit in `int8`
  --> src/main.au:4:9
   |
@@ -49998,7 +50091,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 250
 error[AU4004]: division by zero
  --> src/main.au:2:12
@@ -50033,11 +50127,9 @@ def main():
     print(share(1000, 0))
 ```
 
-If you run this with a plain `aura run`, the program doesn't start: before it
-runs anything, `aura run` asks the verifier to prove every `assert`, and it
-refuses a program whose `assert` can be false. We'll meet the verifier
-properly [at the end of this section](#proving-a-trap-cannot-happen). To
-watch the assertion trap, we skip that step for one run with `--no-verify`:
+The verifier asks about an `assert` as it does about an index, and a plain
+`aura run` refuses a program whose `assert` can be false. With the proof
+skipped, the assertion traps:
 
 ```console
 $ aura run --no-verify src/main.au
@@ -50233,7 +50325,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 holding settings.lock
 removing settings.lock
 error[AU4003]: list index `1` is out of bounds for length `1`
@@ -50286,7 +50379,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 good task: 9000
 bad task trapped: list index `1` is out of bounds for length `1`
 main is still running
@@ -51839,8 +51933,13 @@ def main():
 
 <span class="caption">Listing 10-6: A `Priced` trait with two required methods and one default method</span>
 
+The prices here are multiplied out of numbers that nothing limits, so the
+verifier can't prove they fit. To keep the listings about traits, we'll run
+them with `--no-verify`:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 1300
 Emma: 1300 cents
 large coffee (2 shots): 450 cents
@@ -51981,7 +52080,8 @@ def main():
 <span class="caption">Listing 10-7: Generic functions bounded by `Priced`</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 Dune: 1700 cents
 Emma: 1300 cents
 total: 3000 cents
@@ -52119,7 +52219,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 Emma
 Emma: 1300 cents
 ```
@@ -52386,7 +52487,8 @@ def main():
 <span class="caption">Listing 10-9: Implementing `Add` gives `Money` a `+` operator</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 $17.50
 $22.00
 ```
@@ -52401,8 +52503,8 @@ arbitrary amounts can add up to more than an `int64` holds, and the usual
 fix, a `requires` that bounds the sum, isn't available: an implementation
 can't demand more of its callers than the trait method does, and the
 prelude's `Add` promises nothing about its operands. Nor can an `impl`
-method be marked `@trusted` yet. So this listing stays unproved for now. The
-addition is still checked when it runs, and a sum that overflows traps with
+method be marked `@trusted` yet. So this listing stays unproved for now, and
+in a `strict` package it needs `--no-verify` or a lower level. The addition is still checked when it runs, and a sum that overflows traps with
 `AU4002` rather than wrapping around to a negative amount.
 
 The other operators follow the same pattern: `Sub`, `Mul`, `Div`, `FloorDiv`,
@@ -52710,7 +52812,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4002]: integer value `300` does not fit in `uint8`
  --> src/main.au:3:15
   |
@@ -52737,7 +52840,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4002]: integer value `9007199254740993` cannot be represented exactly as `float64`
  --> src/main.au:3:9
   |
@@ -53450,8 +53554,12 @@ def main():
 
 <span class="caption">Listing 10-12: One list holding two types of discount</span>
 
+As in the section on traits, nothing limits the amounts being added up, so we
+skip the proof:
+
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 10% off: -200 cents
 coupon WELCOME: -250 cents
 to pay: 1550 cents
@@ -55386,25 +55494,28 @@ level* that a package sets in its `Aura.toml`:
 
 ```toml
 [verify]
-level = "contracts"
+level = "strict"
 ```
 
-At `contracts`, the default (and the level for a single file outside a
-package), the command stops when a check you wrote is not proved: a
-`requires` at a call, an `ensures`, an `invariant`, a `decreases`, or an
-`assert`. That's why `aura run` refused Listing 11-8 but would run the first
-`while` version of `cart_total`, whose only open check was an overflow
-nobody had written down. That check stays in the program and stops it if a
-run ever reaches it.
+This is what `aura new` writes. At `strict`, every check must be proved: the
+clauses you wrote, and the implicit checks too, which are each overflow,
+division, index, and key check. A `public` function without a contract is an
+error as well, because callers in other modules have nothing to be verified
+against. That's why `aura run` refuses both Listing 11-8 and the first
+`while` version of `cart_total`. `aura verify --strict` checks a program at
+this level without building it, and every listing in this book passes it,
+apart from the ones like Listing 11-8 that show a proof failing on purpose.
 
-At `strict`, every check must be proved, the implicit ones too: each
-overflow, division, index, and key check. A `public` function without a
-contract is an error at `strict` as well, because callers in other modules
-have nothing to be verified against. `aura verify --strict` checks a program
-at that level without building it, and every listing in this book passes
-it, apart from the ones like Listing 11-8 that show a proof failing on
-purpose. Setting `level = "off"` skips the step, and `--no-verify` skips it
-for one command, as we did above.
+At `contracts`, the command stops only when a check you wrote is not proved:
+a `requires` at a call, an `ensures`, an `invariant`, a `decreases`, or an
+`assert`. The first `cart_total` would run, because its only open check was
+an overflow nobody had written down. That check stays in the program and
+stops it if a run ever reaches it. `contracts` is a useful step for code that
+isn't ready for `strict` yet. It's also the level for a single file outside a
+package, and for a package whose manifest has no `[verify]` section.
+
+Setting `level = "off"` skips the step, and `--no-verify` skips it for one
+command, as we did above.
 
 ## Every function has a status
 
@@ -56483,10 +56594,10 @@ not proved: 0 failed, 1 not modeled, 0 undecided
 The comprehension keeps only prices of 0 or more, and this function is
 correct. The verifier follows a comprehension with one `for`, but not one
 with two, so it doesn't know what the result holds, and it says so instead
-of guessing. A written clause that is not modeled counts as unproved, so at
-the default `contracts` level `aura run` won't start this program either.
-(An implicit check that isn't modeled, such as an overflow, would stay in
-the program as a run-time check instead.) The cure is to write the
+of guessing. A check that is not modeled counts as unproved, so
+`aura run` won't start this program either. (At the `contracts` level, an
+implicit check that isn't modeled, such as an overflow, would stay in the
+program as a run-time check instead.) The cure is to write the
 flattening as two `range` loops, each with an invariant that the verifier
 can follow:
 
@@ -56581,6 +56692,7 @@ card program from Listing 11-19:
 
 ```console
 $ aura build --remove-proved-checks -o checkout src/main.au
+aura: proved 28 of 28 checks at level `strict`, 4 functions from the proof cache
 aura: 16 checks proved and removed (2 bounds, 6 arithmetic, 8 assertion)
 aura: built `checkout` with direct backend
 $ ./checkout
@@ -56824,19 +56936,39 @@ Change the line to:
     view path = args[0]
 ```
 
-Now the program runs:
+Now the program compiles, but it still doesn't run:
 
 ```console
 $ aura run src/main.au -- app.log
-reading app.log
+error[AU5104]: cannot check list index in range: it depends on `sys::args` at line 4, which the verifier does not model
+ --> src/main.au:5:22
+  |
+5 |     view path = args[0]
+  |                      ^
+  = note: in `main` (index in range check)
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
+ --> src/main.au:3:1
+  |
+3 | def main() -> int32:
+  | ^
+  = note: function: `main` (runtime-checked)
+  = note: `aura verify --report` lists each open check; prove it, mark the function `@trusted("reason")`, or pass `--no-verify` for one command
 ```
+
+The verifier can't know what the user will type, so it can't prove that the
+list has a first element. It has a point. To see what it is worried about,
+skip the proof for a moment.
 
 ## When the argument is missing
 
-Now let's see what happens when the user forgets the file name:
+With a file name the program works. Without one, it doesn't:
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au -- app.log
+warning[AU5153]: verification skipped: `--no-verify` was given
+reading app.log
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4003]: list index `0` is out of bounds for length `0`
  --> src/main.au:5:22
   |
@@ -56860,6 +56992,9 @@ The check is a length test before the index:
         eprint("usage: logscan <path>")
         return 2
 ```
+
+After that test the list has at least one element, and the verifier can see
+it, so a plain `aura run` starts the program again.
 
 `eprint` is `print`'s partner for messages meant for a person rather than for
 the next program in a pipeline. It renders its argument the same way but writes
@@ -58632,11 +58767,11 @@ ok tests/test_records.au::test_level_is_case_insensitive
 ## Proving what the tests sampled
 
 Ten tests pass, and each one checks a line of input we thought of. Every
-`aura test` and `aura run` has also been proving the contracts we wrote,
-because at the default `contracts` level a command doesn't start while a
-written clause is unproved. Before we call the refactoring done, let's ask
-the bigger question from
-[Chapter 11](/book/ch11-04-contracts-and-proofs): which of *all* the checks
+`aura test` and `aura run` has also been proving the code it was about to run,
+because at the `strict` level a command doesn't start while a check is
+unproved. Before we call the refactoring done, let's look at
+what those proofs say, with the question from
+[Chapter 11](/book/ch11-04-contracts-and-proofs): which of the checks
 in this code, the implicit ones included, can never fail, for any input?
 Given a file, `aura verify` proves that file against the contracts of what
 it imports, so we can go one module at a time. Start with the one that
@@ -58846,7 +58981,7 @@ the real command line:
 
 ```console
 $ aura build -o target/logscan src/main.au
-aura: proved 10 of 10 checks at level `contracts`
+aura: proved 25 of 25 checks at level `strict`, 12 functions from the proof cache
 aura: built `target/logscan` with direct backend
 $ ./target/logscan app.log --min-level ERROR
 app.log: 3 records, 2 skipped
@@ -59698,8 +59833,9 @@ also state its own `requires` and `ensures`, and is then called through
 them; the [Manual](/manual/contracts#local-functions) shows how.
 
 None of this changes how the program runs: the division is still checked
-at run time, and since the unproved checks are implicit ones, `aura run`
-runs the program at the default `contracts` level. When a callback's
+at run time. In a `strict` package `aura run` refuses the program, and since
+the unproved checks are implicit ones, a package at the `contracts` level
+runs it. When a callback's
 arithmetic matters enough to prove and the callback travels, make it a
 named function with a contract, as `to_seconds` is.
 
@@ -61228,7 +61364,8 @@ def main():
 <span class="caption">Listing 14-5: A trap inside the body of a `with`</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 created work.tmp
 first value: 3
 3
@@ -61326,7 +61463,8 @@ def main():
 <span class="caption">Listing 14-6: A trap unwinding through two functions</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 enter main
 enter lookup
 exit lookup
@@ -62973,7 +63111,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au | head -n 6
+$ aura run --no-verify src/main.au | head -n 6
+warning[AU5153]: verification skipped: `--no-verify` was given
 tick 1
 tick 2
 tick 3
@@ -65636,10 +65775,13 @@ the name because the loop only has shared access to each `check`, and the
 `Outcome` needs a name of its own. `detail` is a fresh string returned by
 `run_check`, so it moves into the `Outcome` without a copy.
 
-With the HTTP server from the previous section running:
+One check in this listing isn't proved yet, and we'll get to it at the end of
+the section, so for now we run it with `--no-verify`. With the HTTP server from
+the previous section running:
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 notes: missing
 admin: failed (HTTP 404)
 3 passed, 2 failed
@@ -65690,7 +65832,8 @@ that fits in an `int64`. It does not know what the number means. Copy
 *checks.json* to *negative.json*, change the timeout to `-5`, and run:
 
 ```console
-$ aura run src/main.au -- negative.json
+$ aura run --no-verify src/main.au -- negative.json
+warning[AU5153]: verification skipped: `--no-verify` was given
 notes: missing
 greeting: error (process.Error.Io(io.Error.InvalidInput))
 web: error (io.Error.InvalidInput)
@@ -66838,6 +66981,7 @@ From the `checkup` package directory:
 
 ```console
 $ aura build -o checkup src/main.au
+aura: proved 25 of 25 checks at level `strict`, 78 functions from the proof cache
 aura: built `checkup` with direct backend
 ```
 
@@ -66936,10 +67080,12 @@ def main():
 
 <span class="caption">Listing 17-1: A program that divides by zero on its second call</span>
 
-Run it both ways:
+A new package would refuse this program, for a reason we'll come back to
+below. To watch it fail in both forms, pass `--no-verify`:
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 week 1: 81
 error[AU4004]: division by zero
  --> src/main.au:5:12
@@ -66947,7 +67093,8 @@ error[AU4004]: division by zero
 5 |     return total // values.len()
   |            ^
   = note: Aura call chain (innermost first): average at 1:1 -> summarize at 7:1 -> main at 10:1
-$ aura build -o scores src/main.au
+$ aura build --no-verify -o scores src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 aura: built `scores` with direct backend
 $ ./scores
 week 1: 81
@@ -67085,6 +67232,7 @@ they are proved, you can ask the build to leave them out:
 
 ```console
 $ aura build --remove-proved-checks -o scores src/main.au
+aura: proved 14 of 14 checks at level `strict`, 3 functions from the proof cache
 aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 aura: built `scores` with direct backend
 $ ./scores
@@ -67206,10 +67354,12 @@ When printing turns into printing everything, it is time for a debugger.
 
 A normal `aura build` produces an optimized binary without the information a
 debugger needs to map machine code back to your source. Ask for a debug build
-with `--debug`:
+with `--debug`. We are still looking at Listing 17-1, the version with the bug,
+so skip the proof as before:
 
 ```console
-$ aura build --debug -o scores-debug src/main.au
+$ aura build --debug --no-verify -o scores-debug src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 aura: built `scores-debug` with direct backend (debug)
 ```
 
@@ -67343,7 +67493,8 @@ Then open *src/main.au* and do any one of these:
 - click the **Debug** lens that appears above `def main`,
 - run **Aura: Debug File** from the Command Palette.
 
-The extension runs `aura build --debug` on the file, puts the binary in its
+The extension runs `aura build --debug --no-verify` on the file, because a
+program worth debugging often has a check that isn't proved yet. It puts the binary in its
 own storage directory rather than your workspace, and starts `lldb-dap` on
 it. From there it is an ordinary VS Code debugging session. Click in the
 gutter next to line 5 to set a breakpoint, and the program stops there with
@@ -68004,6 +68155,9 @@ name = "native_demo"
 version = "0.1.0"
 edition = "2026"
 allow_ffi = true
+
+[verify]
+level = "strict"
 ```
 
 ```console
@@ -68955,6 +69109,9 @@ name = "checksum"
 version = "0.1.0"
 edition = "2026"
 allow_ffi = true
+
+[verify]
+level = "strict"
 
 [ffi]
 libraries = ["z"]
@@ -70033,13 +70190,30 @@ wrong with a job ends up as a `Report`, so the caller has one kind of value to
 deal with.
 
 The subtraction that computes `elapsed` is the one line of this listing
-that `aura verify --strict` (from
+that the verifier (from
 [Chapter 11](/book/ch11-04-contracts-and-proofs)) cannot prove. To the
 verifier, `sys.monotonic_time_ms()` could return any `int64`, and one
-unknown minus another might overflow. The program runs fine, because a real
-clock never gives such a pair, and in
-[Section 19.3](/book/ch19-03-supervision-and-shutdown) we will make it
-provably correct too.
+unknown minus another might overflow. A real clock never gives such a pair,
+but `aura new` set this package to `strict`, where one open check is enough to
+stop `aura run`. We want to get the runner working first and prove its
+arithmetic afterwards, so lower the level in the manifest for now:
+
+*Filename: Aura.toml*
+
+```toml
+[package]
+name = "jobrunner"
+version = "0.1.0"
+edition = "2026"
+
+[verify]
+level = "contracts"
+```
+
+At `contracts`, only the contracts and `assert`s we write must be proved. The
+overflow check stays in the program and runs with it. In
+[Section 19.3](/book/ch19-03-supervision-and-shutdown) we will prove every
+check and put `strict` back.
 
 `jobs_path` reads the program's arguments. `sys.args()` returns the arguments
 after `--` on the `aura run` command line (or after the program name, for a
@@ -71198,6 +71372,22 @@ runner does, but it gives the loop a third `invariant`:
 
 ## The complete runner
 
+With those changes nothing is left unproved, so set the level in `Aura.toml`
+back to `strict`. From now on a change that brings back an open check stops
+the build:
+
+*Filename: Aura.toml*
+
+```toml
+[package]
+name = "jobrunner"
+version = "0.1.0"
+edition = "2026"
+
+[verify]
+level = "strict"
+```
+
 Here is the whole program, with every change from this section in place:
 
 *Filename: src/main.au*
@@ -71465,6 +71655,7 @@ With every check proved, we can ask the build to leave the proved ones out:
 
 ```console
 $ aura build --remove-proved-checks -o target/jobrunner src/main.au
+aura: proved 34 of 34 checks at level `strict`, 14 functions from the proof cache
 aura: 27 checks proved and removed (2 bounds, 18 arithmetic, 7 assertion)
 aura: built `target/jobrunner` with direct backend
 $ rm -f .flaky-count
@@ -73702,7 +73893,8 @@ def main():
 <span class="caption">Listing 21-3: `item()` reads a single element, and only a single element</span>
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 [1]
 40.0
 error[AU4007]: `tensor.item` expects a tensor of one element, found shape [6]
@@ -74053,15 +74245,16 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: array operands require the same dtype and shapes that broadcast, found [6, 3] float32 and [6] float32
  --> src/main.au
   = note: Aura call chain (innermost first): Div for tensor.Tensor.div at 1342:5 -> main at 3:1
 ```
 
 That mistake was caught, because 3 and 6 don't match, and both shapes are
-written in the program, so `aura verify --strict` reports it too ("cannot
-prove the shapes of `div` broadcast") without running anything. Had the table been six
+written in the program, so a plain `aura run` reports it too ("cannot
+prove the shapes of `div` broadcast") before running anything. Had the table been six
 by six, the same line would have run and divided each column by a row's
 total. This is what `keepdim` is for. `x.sum(1, true)` has shape `[6, 1]`,
 which lines up against `[6, 3]` the way we meant. When you reduce a tensor in
@@ -74347,7 +74540,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4007]: `tensor.gradient` expects a tensor made with `requires_grad()` or held by a `Parameter`
  --> src/main.au
   = note: Aura call chain (innermost first): tensor::Tensor.gradient at 216:12 -> main at 3:1
@@ -80052,12 +80246,13 @@ they divide the work:
 - `aura build -o path file.au` produces a standalone native executable.
   Add `--debug` for a build a debugger can step through.
 - `aura run`, `aura build` and `aura test` prove the program's written
-  contracts and `assert`s first, and stop with `AU5151` when one is not
-  proved. `[verify] level` in `Aura.toml` sets how much must be proved, and
+  contracts and `assert`s first, or every check in a package at the `strict`
+  level, and stop with `AU5151` when one is not proved. `[verify] level` in `Aura.toml` sets how much must be proved, and
   `--no-verify` skips the step for one command. The
   [verification section](#proving-with-aura-verify) says more.
 - `aura new name` creates a project directory with `Aura.toml`,
-  `src/main.au`, `tests/smoke.au`, and a `.gitignore`.
+  `src/main.au`, `tests/smoke.au`, and a `.gitignore`. The manifest sets the
+  `strict` verification level.
 - `aura version` prints the build channel and source commit, which is the
   first thing to include in a bug report:
 
@@ -80386,18 +80581,19 @@ its line. `AU5120` means a function's `requires` clauses can never hold
 together. `AU5122` means a function marked `@verified` has a check
 that is not proved, and `AU5150` marks a `todo` stub.
 
-`aura run`, `aura build` and `aura test` run the same verifier first. At
-the default level, `contracts`, they solve only the checks you wrote, and a
-function whose written check is not proved stops the command with
-`AU5151`. Set the level for a package in `Aura.toml`:
+`aura run`, `aura build` and `aura test` run the same verifier first, at the
+level that the package sets in `Aura.toml`. A function that falls short of
+the level stops the command with `AU5151`. `aura new` writes:
 
 ```toml
 [verify]
 level = "strict"
 ```
 
-`strict` asks for every check, the implicit ones included, and `off` turns
-the step off. `--no-verify` skips it for one command, which is how you run a
+`strict` asks for every check, the implicit ones included. `contracts` asks
+only for the checks you wrote, and is the level for a manifest with no
+`[verify]` section and for a file outside a package. `off` turns the step
+off. `--no-verify` skips it for one command, which is how you run a
 program that is meant to trap. When no solver is installed, the built-in
 engine proves what it can, and the rest stay runtime checks with a warning,
 `AU5152`.
@@ -81169,12 +81365,13 @@ group.
 
 `aura verify` proves that the checks behind the `AU40xx` traps cannot fail,
 and reports each one it cannot prove with an `AU51xx` code. `aura check`
-does not report them. `aura run`, `aura build`, and `aura test` verify first
-at the `contracts` level: a written `requires`, `ensures`, `invariant`, or
-`assert` that is not proved stops the command with `AU5151`, while an
-implicit check that is not proved, such as an overflow or an index, stays
-in the program as a run-time check. A package can ask for every check to
-be proved with `level = "strict"` under `[verify]` in `Aura.toml`.
+does not report them. `aura run`, `aura build`, and `aura test` verify first,
+at the level set under `[verify]` in `Aura.toml`. At `strict`, which `aura new`
+writes, any check that is not proved stops the command with `AU5151`. At
+`contracts`, the level for a manifest without `[verify]` and for a file outside
+a package, only a written `requires`, `ensures`, `invariant`, or `assert` does
+that, and an implicit check that is not proved, such as an overflow or an
+index, stays in the program as a run-time check.
 [Section 11.4](/book/ch11-04-contracts-and-proofs) introduces the verifier
 and [Appendix D](/book/appendix-04-tools#proving-with-aura-verify) describes
 the command.

@@ -765,8 +765,9 @@ also state its own `requires` and `ensures`, and is then called through
 them; the [Manual](/manual/contracts#local-functions) shows how.
 
 None of this changes how the program runs: the division is still checked
-at run time, and since the unproved checks are implicit ones, `aura run`
-runs the program at the default `contracts` level. When a callback's
+at run time. In a `strict` package `aura run` refuses the program, and since
+the unproved checks are implicit ones, a package at the `contracts` level
+runs it. When a callback's
 arithmetic matters enough to prove and the callback travels, make it a
 named function with a contract, as `to_seconds` is.
 

@@ -21,9 +21,14 @@ look at that manifest properly before we make a second package.
 name = "shelf"
 version = "0.1.0"
 edition = "2026"
+
+[verify]
+level = "strict"
 ```
 
-All three fields are required. The `edition` names the version of the
+`[verify]` sets how much must be proved before the package runs, which
+[Chapter 11](/book/ch11-04-contracts-and-proofs#proofs-and-run-time-checks)
+explains. In `[package]`, all three fields are required. The `edition` names the version of the
 language the package is written against, and today `"2026"` is the only
 edition there is; anything else is refused:
 
@@ -176,6 +181,9 @@ its manifest says so. Let's say so:
 name = "shelf"
 version = "0.1.0"
 edition = "2026"
+
+[verify]
+level = "strict"
 
 [dependencies]
 gauge = { path = "../gauge" }

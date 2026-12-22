@@ -429,13 +429,30 @@ wrong with a job ends up as a `Report`, so the caller has one kind of value to
 deal with.
 
 The subtraction that computes `elapsed` is the one line of this listing
-that `aura verify --strict` (from
+that the verifier (from
 [Chapter 11](/book/ch11-04-contracts-and-proofs)) cannot prove. To the
 verifier, `sys.monotonic_time_ms()` could return any `int64`, and one
-unknown minus another might overflow. The program runs fine, because a real
-clock never gives such a pair, and in
-[Section 19.3](/book/ch19-03-supervision-and-shutdown) we will make it
-provably correct too.
+unknown minus another might overflow. A real clock never gives such a pair,
+but `aura new` set this package to `strict`, where one open check is enough to
+stop `aura run`. We want to get the runner working first and prove its
+arithmetic afterwards, so lower the level in the manifest for now:
+
+*Filename: Aura.toml*
+
+```toml
+[package]
+name = "jobrunner"
+version = "0.1.0"
+edition = "2026"
+
+[verify]
+level = "contracts"
+```
+
+At `contracts`, only the contracts and `assert`s we write must be proved. The
+overflow check stays in the program and runs with it. In
+[Section 19.3](/book/ch19-03-supervision-and-shutdown) we will prove every
+check and put `strict` back.
 
 `jobs_path` reads the program's arguments. `sys.args()` returns the arguments
 after `--` on the `aura run` command line (or after the program name, for a

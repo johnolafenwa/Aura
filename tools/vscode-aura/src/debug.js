@@ -95,9 +95,11 @@ function debugBinaryPath(program, directory, platform = process.platform) {
   return path.join(directory, "debug-builds", name);
 }
 
-// The `aura build` arguments of a debug build.
+// The `aura build` arguments of a debug build. Verification is skipped: a
+// program under a debugger often has a check that is not proved yet, and a
+// `strict` package would refuse to build it.
 function debugBuildArguments(program, output) {
-  return ["build", "--debug", "-o", output, "--", program];
+  return ["build", "--debug", "--no-verify", "-o", output, "--", program];
 }
 
 // lldb-dap reads `env` as `NAME=value` strings in every version.

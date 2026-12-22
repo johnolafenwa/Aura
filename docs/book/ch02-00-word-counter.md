@@ -243,10 +243,14 @@ Change the line that creates the binding to:
     mut lines = 0
 ```
 
-and run the program again:
+and run the program again. This time the verifier has an objection. It must
+prove that no line can fail, and it can't prove that `lines += 1` always fits
+in an integer, since nothing limits how long the input is. This listing is only
+a check that reading works, so tell Aura to skip the proof with `--no-verify`:
 
 ```console
-$ aura run src/main.au < poem.txt
+$ aura run --no-verify src/main.au < poem.txt
+warning[AU5153]: verification skipped: `--no-verify` was given
 lines: 3
 ```
 
@@ -254,11 +258,16 @@ Three lines, which is right. It also handles input whose last line has no
 newline, and empty input:
 
 ```console
-$ printf 'one\ntwo' | aura run src/main.au
+$ printf 'one\ntwo' | aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 lines: 2
-$ printf '' | aura run src/main.au
+$ printf '' | aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 lines: 0
 ```
+
+`--no-verify` works for one command at a time. The next programs start
+with a plain `aura run`, and we'll see how they handle a counter like this.
 
 ## Counting words
 
@@ -388,8 +397,8 @@ new lowercase string owned by the binding `word`. When we store it with
 `counts[word] = 1`, ownership moves from `word` to the dictionary. That's
 allowed, because `word` was ours to give.
 
-The line above `main` is for `aura verify`, the prover we met in Chapter 1.
-`counts[word] += 1` could in principle overflow an `int64`, and the verifier
+The line above `main` is for the verifier, which stopped our line counter a
+moment ago. `counts[word] += 1` could in principle overflow an `int64`, and the verifier
 can't see why it won't: a count is never larger than the number of words we
 have read, but nothing in the code states that. `@trusted("reason")` marks
 the function as one we vouch for ourselves and records why. The overflow
@@ -690,6 +699,7 @@ compile it:
 
 ```console
 $ aura build -o target/word_count src/main.au
+aura: proved 11 of 11 checks at level `strict`, 4 functions from the proof cache
 aura: built `target/word_count` with direct backend
 $ ./target/word_count < poem.txt
     6 the

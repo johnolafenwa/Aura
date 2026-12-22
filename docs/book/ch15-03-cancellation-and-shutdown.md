@@ -196,7 +196,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au | head -n 6
+$ aura run --no-verify src/main.au | head -n 6
+warning[AU5153]: verification skipped: `--no-verify` was given
 tick 1
 tick 2
 tick 3

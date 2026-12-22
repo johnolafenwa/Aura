@@ -2481,7 +2481,7 @@ fn new_fmt_and_test_commands_cover_the_project_workflow() {
 
     fs::write(
         project.join("src/helpers.au"),
-        "public def answer() -> int32:\n    return 42\n",
+        "public def answer() -> int32:\n    ensures result == 42\n    return 42\n",
     )
     .expect("project helper source should write");
     fs::write(
@@ -2523,6 +2523,61 @@ fn new_fmt_and_test_commands_cover_the_project_workflow() {
         !recreate.status.success(),
         "aura new must not overwrite a project"
     );
+}
+
+#[test]
+fn a_new_package_is_verified_at_the_strict_level() {
+    let temp = TempDir::new("aura-new-strict");
+    let aura = |directory: &Path, arguments: &[&str]| {
+        Command::new(aura_bin())
+            .current_dir(directory)
+            .args(arguments)
+            .output()
+            .expect("aura should start")
+    };
+    assert!(aura(temp.path(), &["new", "strict-app"]).status.success());
+    let project = temp.path().join("strict-app");
+    let manifest = fs::read_to_string(project.join("Aura.toml")).expect("manifest should read");
+    assert!(
+        manifest.ends_with("\n[verify]\nlevel = \"strict\"\n"),
+        "{manifest}"
+    );
+
+    // The generated program and test pass at the level the manifest sets.
+    let run = aura(&project, &["run", "src/main.au"]);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "Hello from Aura\n");
+    let test = aura(&project, &["test"]);
+    assert!(test.status.success(), "{test:?}");
+
+    // A public function with no contract stops the program.
+    fs::write(
+        project.join("src/main.au"),
+        "public def shout(name: str) -> str:\n    return name.to_upper()\n\ndef main():\n    print(shout(\"ada\"))\n",
+    )
+    .expect("source should write");
+    let missing = aura(&project, &["run", "src/main.au"]);
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert_eq!(missing.status.code(), Some(1), "{stderr}");
+    assert!(missing.stdout.is_empty());
+    assert!(stderr.contains("error[AU5170]"), "{stderr}");
+    assert!(stderr.contains("error[AU5151]"), "{stderr}");
+
+    // So does an implicit check that is not proved, which the default level
+    // of a file outside a package leaves to run time.
+    let source = "def half(total: int64, parts: int64) -> int64:\n    return total // parts\n\ndef main():\n    print(half(84, 2))\n";
+    fs::write(project.join("src/main.au"), source).expect("source should write");
+    let unproved = aura(&project, &["run", "src/main.au"]);
+    let stderr = String::from_utf8_lossy(&unproved.stderr);
+    assert_eq!(unproved.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("at level `strict`"), "{stderr}");
+    let skipped = aura(&project, &["run", "--no-verify", "src/main.au"]);
+    assert!(skipped.status.success(), "{skipped:?}");
+    assert_eq!(String::from_utf8_lossy(&skipped.stdout), "42\n");
+    fs::write(temp.path().join("loose.au"), source).expect("source should write");
+    let loose = aura(temp.path(), &["run", "loose.au"]);
+    assert!(loose.status.success(), "{loose:?}");
+    assert_eq!(String::from_utf8_lossy(&loose.stdout), "42\n");
 }
 
 #[test]

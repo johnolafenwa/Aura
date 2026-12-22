@@ -91,6 +91,29 @@ def main():
 
 ```console
 $ aura run src/main.au
+error[AU5101]: cannot prove integer result in range
+ --> src/main.au:4:11
+  |
+4 |     print(a + b)
+  |           ^
+  = note: in `main` (overflow check)
+error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
+ --> src/main.au:1:1
+  |
+1 | def main():
+  | ^
+  = note: function: `main` (runtime-checked)
+  = note: `aura verify --report` lists each open check; prove it, mark the function `@trusted("reason")`, or pass `--no-verify` for one command
+```
+
+The program didn't start. A package made by `aura new` asks for every check
+to be proved first, and this addition can't be. The check is also in the
+program itself. To watch it at work, we can skip the proof for one command
+with `--no-verify`:
+
+```console
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4002]: integer value `4000000000` does not fit in `int32`
  --> src/main.au:4:11
   |
@@ -99,13 +122,14 @@ error[AU4002]: integer value `4000000000` does not fit in `int32`
   = note: Aura call chain (innermost first): main at 1:1
 ```
 
-This program passes `aura check`, so the failure happens while it runs. The
-program stops at the addition, and the message says what the true result
+This time the failure happens while the program runs. It stops at the addition, and the message says what the true result
 would have been and that it doesn't fit. Aura calls a failure like this a
 *trap*: it stops the task straight away with a diagnostic, instead of letting
-the wrong value travel on. When the compiler can see the problem in advance,
-for example with a literal that's too big for its type, it reports it before
-the program runs:
+the wrong value travel on. You'll see `--no-verify` through the book wherever
+we run a program in order to watch it trap.
+
+Some problems don't need a proof at all. A literal that's too big for its type
+is a plain compile error:
 
 ```aura check-fail:AU2999
 def main():
@@ -145,8 +169,8 @@ The point is that you choose. The ordinary `+` never surprises you.
 ### Proving that arithmetic stays in range
 
 A trap stops a wrong number from traveling on, but only in a run that reaches
-it. Aura can also tell you before any run. `aura verify` is a command that
-proves, with a solver, that checks like the overflow check can never fail for
+it. The proof comes before any run. `aura verify` is the command that does only
+that part. It proves, with a solver, that checks like the overflow check can never fail for
 any input, or shows you an input that makes one fail. Here is a function that
 converts seconds to milliseconds:
 
@@ -160,8 +184,8 @@ def main():
     print(to_millis(90))
 ```
 
-The program runs and prints `90000`, and a test with a few ordinary durations
-would pass. The verifier isn't satisfied:
+With `--no-verify` the program runs and prints `90000`, and a test with a few
+ordinary durations would pass. The verifier isn't satisfied:
 
 ```console
 $ aura verify src/main.au
@@ -649,7 +673,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 107
 3
 -3
@@ -681,7 +706,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 9007199254740992.0
 error[AU4002]: integer value `9007199254740993` cannot be represented exactly as `float64`
  --> src/main.au:4:11

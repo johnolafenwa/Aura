@@ -760,11 +760,11 @@ ok tests/test_records.au::test_level_is_case_insensitive
 ## Proving what the tests sampled
 
 Ten tests pass, and each one checks a line of input we thought of. Every
-`aura test` and `aura run` has also been proving the contracts we wrote,
-because at the default `contracts` level a command doesn't start while a
-written clause is unproved. Before we call the refactoring done, let's ask
-the bigger question from
-[Chapter 11](/book/ch11-04-contracts-and-proofs): which of *all* the checks
+`aura test` and `aura run` has also been proving the code it was about to run,
+because at the `strict` level a command doesn't start while a check is
+unproved. Before we call the refactoring done, let's look at
+what those proofs say, with the question from
+[Chapter 11](/book/ch11-04-contracts-and-proofs): which of the checks
 in this code, the implicit ones included, can never fail, for any input?
 Given a file, `aura verify` proves that file against the contracts of what
 it imports, so we can go one module at a time. Start with the one that
@@ -974,7 +974,7 @@ the real command line:
 
 ```console
 $ aura build -o target/logscan src/main.au
-aura: proved 10 of 10 checks at level `contracts`
+aura: proved 25 of 25 checks at level `strict`, 12 functions from the proof cache
 aura: built `target/logscan` with direct backend
 $ ./target/logscan app.log --min-level ERROR
 app.log: 3 records, 2 skipped

@@ -25,10 +25,15 @@ def main():
 
 The third line, `verbose`, is the kind of thing people write in settings files
 all the time: a flag with no value. The program compiles, because nothing about
-it is wrong as far as types and ownership go. Let's run it:
+it is wrong as far as types and ownership go. The verifier would object, and in
+a new package `aura run` asks it first, but this section is about what happens
+when nothing stops a failure before the run. So we'll pass `--no-verify`, which
+skips the proof for one command. We'll come back to the verifier
+[at the end of this section](#proving-a-trap-cannot-happen).
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 port -> 9000
 workers -> 4
 error[AU4003]: list index `1` is out of bounds for length `1`
@@ -74,7 +79,7 @@ diagnostic to standard error, and it doesn't throw away output that was already
 produced. If we hide standard error, we can see the exit status the shell gets:
 
 ```console
-$ aura run src/main.au 2>/dev/null; echo $?
+$ aura run --no-verify src/main.au 2>/dev/null; echo $?
 port -> 9000
 workers -> 4
 1
@@ -100,7 +105,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 error[AU4002]: integer value `128` does not fit in `int8`
  --> src/main.au:4:9
   |
@@ -125,7 +131,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 250
 error[AU4004]: division by zero
  --> src/main.au:2:12
@@ -160,11 +167,9 @@ def main():
     print(share(1000, 0))
 ```
 
-If you run this with a plain `aura run`, the program doesn't start: before it
-runs anything, `aura run` asks the verifier to prove every `assert`, and it
-refuses a program whose `assert` can be false. We'll meet the verifier
-properly [at the end of this section](#proving-a-trap-cannot-happen). To
-watch the assertion trap, we skip that step for one run with `--no-verify`:
+The verifier asks about an `assert` as it does about an index, and a plain
+`aura run` refuses a program whose `assert` can be false. With the proof
+skipped, the assertion traps:
 
 ```console
 $ aura run --no-verify src/main.au
@@ -360,7 +365,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 holding settings.lock
 removing settings.lock
 error[AU4003]: list index `1` is out of bounds for length `1`
@@ -413,7 +419,8 @@ def main():
 ```
 
 ```console
-$ aura run src/main.au
+$ aura run --no-verify src/main.au
+warning[AU5153]: verification skipped: `--no-verify` was given
 good task: 9000
 bad task trapped: list index `1` is out of bounds for length `1`
 main is still running

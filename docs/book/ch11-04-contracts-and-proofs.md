@@ -244,25 +244,28 @@ level* that a package sets in its `Aura.toml`:
 
 ```toml
 [verify]
-level = "contracts"
+level = "strict"
 ```
 
-At `contracts`, the default (and the level for a single file outside a
-package), the command stops when a check you wrote is not proved: a
-`requires` at a call, an `ensures`, an `invariant`, a `decreases`, or an
-`assert`. That's why `aura run` refused Listing 11-8 but would run the first
-`while` version of `cart_total`, whose only open check was an overflow
-nobody had written down. That check stays in the program and stops it if a
-run ever reaches it.
+This is what `aura new` writes. At `strict`, every check must be proved: the
+clauses you wrote, and the implicit checks too, which are each overflow,
+division, index, and key check. A `public` function without a contract is an
+error as well, because callers in other modules have nothing to be verified
+against. That's why `aura run` refuses both Listing 11-8 and the first
+`while` version of `cart_total`. `aura verify --strict` checks a program at
+this level without building it, and every listing in this book passes it,
+apart from the ones like Listing 11-8 that show a proof failing on purpose.
 
-At `strict`, every check must be proved, the implicit ones too: each
-overflow, division, index, and key check. A `public` function without a
-contract is an error at `strict` as well, because callers in other modules
-have nothing to be verified against. `aura verify --strict` checks a program
-at that level without building it, and every listing in this book passes
-it, apart from the ones like Listing 11-8 that show a proof failing on
-purpose. Setting `level = "off"` skips the step, and `--no-verify` skips it
-for one command, as we did above.
+At `contracts`, the command stops only when a check you wrote is not proved:
+a `requires` at a call, an `ensures`, an `invariant`, a `decreases`, or an
+`assert`. The first `cart_total` would run, because its only open check was
+an overflow nobody had written down. That check stays in the program and
+stops it if a run ever reaches it. `contracts` is a useful step for code that
+isn't ready for `strict` yet. It's also the level for a single file outside a
+package, and for a package whose manifest has no `[verify]` section.
+
+Setting `level = "off"` skips the step, and `--no-verify` skips it for one
+command, as we did above.
 
 ## Every function has a status
 

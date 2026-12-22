@@ -37,7 +37,7 @@ files. It provides:
   above `def main`. They run `aura` in an integrated terminal named Aura.
 
 - a debugger: **Aura: Debug File**, a Debug lens above `def main`, and F5
-  build the file with `aura build --debug` and debug it with LLVM's
+  build the file with `aura build --debug --no-verify` and debug it with LLVM's
   `lldb-dap`, with breakpoints, stepping, the call stack, and local
   variables shown as Aura values
 
