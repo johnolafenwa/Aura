@@ -57,7 +57,7 @@ const BOX_FREE: &str = "aura::values::value_box_free";
 const TEXT_SOURCE: &str = include_str!("../std/freestanding_text.au");
 
 /// The class that stands for `str`: the address of a text block.
-const TEXT_CLASS: &str = "aura::values::str";
+pub(super) const TEXT_CLASS: &str = "aura::values::str";
 const TEXT_FIELD: &str = "address";
 
 /// The address of a literal's bytes in the program's data. The emitter
@@ -1656,7 +1656,7 @@ fn lower_format(
                 }
                 _ => return None,
             },
-            MirFormatPart::Formatted { .. } => return None,
+            MirFormatPart::Formatted { .. } | MirFormatPart::Dynamic { .. } => return None,
         });
     }
     let release = |address: String, fresh: &mut Fresh, out: &mut Vec<Instruction>| {
@@ -1673,7 +1673,9 @@ fn lower_format(
         let operand = match part {
             MirFormatPart::Literal(text) => Operand::String(text.clone()),
             MirFormatPart::Int64(operand) | MirFormatPart::Value(operand) => operand.clone(),
-            MirFormatPart::Formatted { value, .. } => value.clone(),
+            MirFormatPart::Formatted { value, .. } | MirFormatPart::Dynamic { value, .. } => {
+                value.clone()
+            }
         };
         let mut written = None;
         let (bytes, length) = match writer {

@@ -191,9 +191,16 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 242. [ADR-0242: `opaque spec def`, `reveal`, and recursive specs with a measure](0242-opaque-spec-reveal-and-measured-recursion.md) — Accepted; opaque specs are uninterpreted until `reveal`; a `spec def` with a proved `decreases` unfolds by name with no depth limit
 243. [ADR-0243: Quantifier triggers](0243-quantifier-triggers.md) — Accepted; `trigger=` third argument becomes an SMT `:pattern`; a call, index or field read naming every bound variable
 244. [ADR-0244: The proof stability report](0244-proof-stability-report.md) — Accepted; `aura verify --stability` asks each solver-proved check again with seeds 1-3 and half the limit; `AU5165` warning
+278. [ADR-0278 WebAssembly targets](0278-webassembly-targets.md)
+279. [ADR-0279 WebAssembly library exports](0279-webassembly-library-abi.md)
+280. [ADR-0280 WASI command runtime](0280-wasi-command-runtime.md)
 285. [ADR-0285: SIMD integer lane operators in the verifier](0285-simd-integer-lane-operators-in-the-verifier.md) — Accepted; each lane exact, the caller proves every lane stays in `int64`
 286. [ADR-0286: Stepped and named range loops and enumerate counts](0286-stepped-and-named-range-loops-and-enumerate-counts.md) — Accepted; stepped counters keep a bound, named `range` arguments in place count, `enumerate` counts after the lookup
 293. [ADR-0293: The book and the examples are proved at strict](0293-proof-first-book-and-examples.md) — Accepted; every compiling book block and every `examples/` program passes `aura verify --strict` in the Docs workflow; `verify-fail:AUxxxx` marks a listing that fails on purpose
+296. [ADR-0296: Tuples order lexicographically](0296-tuple-ordering.md) — Accepted; `<`, `<=`, `>`, `>=` and sorting for tuples of integers, floats, `str`, `Duration`, or such tuples
+297. [ADR-0297: Sorting with a compare function](0297-comparator-sort.md) — Accepted; `compare=` on `list.sort` and `sorted`, a stable merge sort over positions; `AU2230`, `AU2231`
+298. [ADR-0298: Lazy iterator adapters and generator expressions](0298-lazy-iterators-and-generator-expressions.md) — Accepted; `Iterator` default adapters and consumers, generator expressions rewritten onto them; `AU2232`
+299. [ADR-0299: Run-time format specs and IEEE float division](0299-runtime-format-specs-and-ieee-float-division.md) — Accepted; `{x:>{width}}` through `MirFormatPart::Dynamic`; float `/`, `//`, `%` by zero give inf or NaN; `AU2233`
 300. [ADR-0300: Derived `Eq`, `Hash`, and `Ord`](0300-derived-eq-hash-ord.md) — Accepted; prelude `Eq` (default `eq` is `==`, not replaceable, `AU2250`) and `Hash` (deterministic `uint64`); bodyless impls derive field-by-field, generic types get `T: Ord[T]`/`T: Hash` bounds
 301. [ADR-0301: Derived `Display`](0301-derived-display.md) — Accepted; `Name(field=value, ...)` in declaration order, `Name.Variant(...)` for enums
 302. [ADR-0302: Derived `json.Codec` for generic types](0302-generic-derived-json-codec.md) — Accepted; generic helpers with explicit type arguments; receiverless forwarders resolved per type by MIR specialization; `json.Codec` for scalars and `str`

@@ -1,0 +1,392 @@
+//! Generator expressions (ADR-0298).
+//!
+//! `(element for target in source if condition)` is a lazy iterator. The
+//! checker learns what kind of source it reads only once it knows the
+//! source's type, so it records the expression's position, the module is
+//! rewritten into calls of the `iter.Iterator` adapters, and the module is
+//! checked again, as for `for` loops over user iterators
+//! (`iterator_loops.rs`). The rewrite is
+//!
+//! ```text
+//! source'.filter(lambda target: condition).map(lambda target: element)
+//! ```
+//!
+//! where `source'` is the source itself when it is an iterator,
+//! `source.into_iter()` when it implements `IntoIterator`, a lazy
+//! `iter.range_iter(...)` for a direct `range(...)` call,
+//! `iter.list_iter(list(source))` for a copy of a list, set, or span, and
+//! otherwise `iter.list_iter([item for item in source])`, a snapshot. The
+//! filter is left out without an `if`, and the map when the element is the
+//! target itself. A tuple target unpacks the item with a `match` expression.
+//!
+//! The direct argument of the builtin `any` or `all` becomes
+//! `source'.filter(...).any(lambda target: element)`, which stops at the
+//! first deciding item. A builtin reduction (`sum`, `min`, `max`, `sorted`,
+//! `reversed`, `list`) of any iterator collects it first.
+
+use super::{Diagnostic, Expr, ExprKind, FunctionChecker, LocalBinding, Result, Type};
+use crate::ast::{
+    Argument, BindingTarget, ClosureBody, ComprehensionClause, ComprehensionOutput, LambdaParam,
+    MatchExprArm, ParamMode,
+};
+use crate::diag::{Span, GENERATED_COLUMN_STRIDE};
+use aura_core::ops::ReceiverKind;
+use std::collections::HashMap;
+
+/// The diagnostic code of generator expression errors.
+pub(super) const CODE: &str = "AU2232";
+
+/// The hidden module alias the rewrite uses for the builtin `iter` module.
+/// The `#` prevents user code from spelling it.
+pub(super) const ITER_ALIAS: &str = "__aura_genexp_iter";
+
+/// How a generator expression reads its source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum GeneratorSource {
+    /// The source is an iterator and is consumed as it is.
+    Iterator,
+    /// The source implements `IntoIterator`.
+    IntoIterator,
+    /// The source is a direct `range(...)` call.
+    Range,
+    /// The source is a builtin list, set, or span, read through a copy
+    /// `list(source)`.
+    Copied,
+    /// Another builtin source, read through a snapshot comprehension.
+    Collection,
+}
+
+impl FunctionChecker<'_> {
+    /// Checks the shape and source of a generator expression and records it
+    /// for rewriting. The returned diagnostic stops this check; the module
+    /// is checked again after the rewrite.
+    pub(super) fn discover_generator_expression(
+        &self,
+        clauses: &[ComprehensionClause],
+        span: Span,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<Diagnostic> {
+        let [clause] = clauses else {
+            return Err(Diagnostic::coded_at(
+                CODE,
+                clauses.get(1).map_or(span, |clause| clause.span),
+                "a generator expression takes one `for` clause",
+            )
+            .with_help(
+                "write a generator function with nested loops, or an eager list comprehension",
+            ));
+        };
+        if matches!(&clause.target, BindingTarget::Rest { .. }) {
+            return Err(Diagnostic::coded_at(
+                CODE,
+                clause.span,
+                "a generator expression target is a name or a tuple of names",
+            ));
+        }
+        let source_ty = self.type_of_expr(&clause.iterable, locals)?;
+        let kind = if self.iterator_item_type(&source_ty).is_some() {
+            GeneratorSource::Iterator
+        } else if is_direct_range_call(&clause.iterable, &source_ty, locals) {
+            GeneratorSource::Range
+        } else if self.implements_into_iterator(&source_ty) {
+            GeneratorSource::IntoIterator
+        } else if !locals.contains_key("list")
+            && matches!(&source_ty, Type::Named(name, args)
+                if matches!(name.as_str(), "list" | "set" | "Span") && args.len() == 1)
+        {
+            GeneratorSource::Copied
+        } else {
+            GeneratorSource::Collection
+        };
+        super::iterator_loops::discover_generator_expression(self.module_name, span, kind);
+        Ok(Diagnostic::coded_at(
+            CODE,
+            span,
+            "a generator expression is not available here; use a list comprehension",
+        ))
+    }
+
+    /// Whether `ty` is an iterator, so a builtin reduction collects it.
+    pub(super) fn discover_collected_iterator_argument(
+        &self,
+        argument: &Expr,
+        ty: &Type,
+    ) -> Option<Diagnostic> {
+        self.iterator_item_type(ty)?;
+        super::iterator_loops::discover_collected_argument(self.module_name, argument.span);
+        Some(Diagnostic::coded_at(
+            "AU2002",
+            argument.span,
+            format!("`{ty}` is collected into a list first"),
+        ))
+    }
+}
+
+/// Records that the direct generator expression argument of the builtin
+/// `any` or `all` folds into the iterator's own short-circuiting method.
+pub(super) fn note_lazy_reducer(module: &str, argument: &Expr, reducer: &str) {
+    if matches!(
+        &argument.kind,
+        ExprKind::Comprehension {
+            output: ComprehensionOutput::Generator(_),
+            ..
+        }
+    ) {
+        super::iterator_loops::discover_lazy_reducer(module, argument.span, reducer);
+    }
+}
+
+fn is_direct_range_call(source: &Expr, ty: &Type, locals: &HashMap<String, LocalBinding>) -> bool {
+    let ExprKind::Call { callee, args } = &source.kind else {
+        return false;
+    };
+    matches!(&callee.kind, ExprKind::Name(name) if name == "range" && !locals.contains_key(name))
+        && matches!(ty, Type::Named(name, args) if name == "Range" && args.is_empty())
+        && (1..=3).contains(&args.len())
+        && args.iter().all(|arg| arg.name.is_none())
+}
+
+/// Builds generated nodes with spans of their own: the written position
+/// plus a multiple of the generated-column stride.
+struct Spans {
+    base: Span,
+    next: usize,
+}
+
+impl Spans {
+    fn fresh(&mut self) -> Span {
+        self.next += 1;
+        Span::new(
+            self.base.line,
+            self.base.column + (200 + self.next) * GENERATED_COLUMN_STRIDE,
+        )
+    }
+}
+
+fn expr(kind: ExprKind, span: Span) -> Expr {
+    Expr { kind, span }
+}
+
+fn name_expr(name: &str, span: Span) -> Expr {
+    expr(ExprKind::Name(name.to_string()), span)
+}
+
+fn call(callee: Expr, args: Vec<Expr>, span: Span) -> Expr {
+    expr(
+        ExprKind::Call {
+            callee: Box::new(callee),
+            args: args
+                .into_iter()
+                .map(|value| Argument {
+                    name: None,
+                    span: value.span,
+                    value,
+                })
+                .collect(),
+        },
+        span,
+    )
+}
+
+fn method(receiver: Expr, name: &str, args: Vec<Expr>, spans: &mut Spans, span: Span) -> Expr {
+    let member_span = spans.fresh();
+    call(
+        expr(
+            ExprKind::Member {
+                object: Box::new(receiver),
+                field: name.to_string(),
+            },
+            member_span,
+        ),
+        args,
+        span,
+    )
+}
+
+/// `lambda target: body`, unpacking a tuple target in an indented body.
+fn lambda(target: &BindingTarget, body: Expr, spans: &mut Spans) -> Expr {
+    let span = spans.fresh();
+    match target {
+        BindingTarget::Name {
+            name,
+            span: name_span,
+        } => expr(
+            ExprKind::Lambda {
+                captures: None,
+                params: vec![LambdaParam {
+                    name: name.clone(),
+                    mode: ParamMode::Default,
+                    keyword_only: false,
+                    ty: None,
+                    span: *name_span,
+                }],
+                return_type: None,
+                body: ClosureBody::Expression(Box::new(body)),
+            },
+            span,
+        ),
+        _ => {
+            let item = format!("__aura_item_{}_{}", span.line, span.column);
+            let item_span = spans.fresh();
+            let scrutinee = name_expr(&item, spans.fresh());
+            let arm_span = spans.fresh();
+            let match_span = spans.fresh();
+            let unpack = expr(
+                ExprKind::Match {
+                    scrutinee: Box::new(scrutinee),
+                    capability: ReceiverKind::Borrow,
+                    arms: vec![MatchExprArm {
+                        pattern: super::iterator_loops::target_pattern(target.clone()),
+                        guard: None,
+                        value: body,
+                        span: arm_span,
+                    }],
+                },
+                match_span,
+            );
+            expr(
+                ExprKind::Lambda {
+                    captures: None,
+                    params: vec![LambdaParam {
+                        name: item,
+                        mode: ParamMode::Default,
+                        keyword_only: false,
+                        ty: None,
+                        span: item_span,
+                    }],
+                    return_type: None,
+                    body: ClosureBody::Expression(Box::new(unpack)),
+                },
+                span,
+            )
+        }
+    }
+}
+
+/// `iter.list_iter(values)`: a lazy iterator over an owned list.
+fn list_iter(values: Expr, spans: &mut Spans) -> Expr {
+    let alias = name_expr(ITER_ALIAS, spans.fresh());
+    let member_span = spans.fresh();
+    let call_span = spans.fresh();
+    call(
+        expr(
+            ExprKind::Member {
+                object: Box::new(alias),
+                field: "list_iter".to_string(),
+            },
+            member_span,
+        ),
+        vec![values],
+        call_span,
+    )
+}
+
+/// The adapter calls a recorded generator expression stands for.
+/// `reducer` is `any` or `all` for the direct argument of that builtin.
+pub(super) fn lower_generator_expression(
+    element: Expr,
+    clause: ComprehensionClause,
+    source: &GeneratorSource,
+    reducer: Option<&str>,
+    span: Span,
+) -> Expr {
+    let mut spans = Spans {
+        base: span,
+        next: 0,
+    };
+    let iterable = clause.iterable;
+    let iterable_span = iterable.span;
+    let mut chain = match source {
+        GeneratorSource::Iterator => iterable,
+        GeneratorSource::IntoIterator => {
+            let call_span = spans.fresh();
+            method(iterable, "into_iter", Vec::new(), &mut spans, call_span)
+        }
+        GeneratorSource::Range => {
+            let ExprKind::Call { args, .. } = iterable.kind else {
+                unreachable!("a range source is a call");
+            };
+            let mut values = args.into_iter().map(|arg| arg.value).collect::<Vec<_>>();
+            if values.len() == 1 {
+                values.insert(0, expr(ExprKind::Int(0), spans.fresh()));
+            }
+            if values.len() == 2 {
+                values.push(expr(ExprKind::Int(1), spans.fresh()));
+            }
+            let alias = name_expr(ITER_ALIAS, spans.fresh());
+            let member_span = spans.fresh();
+            call(
+                expr(
+                    ExprKind::Member {
+                        object: Box::new(alias),
+                        field: "range_iter".to_string(),
+                    },
+                    member_span,
+                ),
+                values,
+                iterable_span,
+            )
+        }
+        GeneratorSource::Copied => {
+            let list_span = spans.fresh();
+            let copy_span = spans.fresh();
+            let copy = call(name_expr("list", list_span), vec![iterable], copy_span);
+            list_iter(copy, &mut spans)
+        }
+        GeneratorSource::Collection => {
+            let item = format!("__aura_item_{}_{}", span.line, span.column);
+            let item_span = spans.fresh();
+            let snapshot_span = spans.fresh();
+            let snapshot = expr(
+                ExprKind::Comprehension {
+                    output: ComprehensionOutput::List(Box::new(name_expr(&item, item_span))),
+                    clauses: vec![ComprehensionClause {
+                        target: BindingTarget::Name {
+                            name: item.clone(),
+                            span: spans.fresh(),
+                        },
+                        iterable,
+                        filters: Vec::new(),
+                        span: spans.fresh(),
+                        triggers: Vec::new(),
+                    }],
+                },
+                snapshot_span,
+            );
+            list_iter(snapshot, &mut spans)
+        }
+    };
+    let mut filters = clause.filters.into_iter();
+    if let Some(first) = filters.next() {
+        let condition = filters.fold(first, |left, right| {
+            let span = left.span;
+            expr(
+                ExprKind::Binary {
+                    op: crate::ast::BinaryOp::And,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+                span,
+            )
+        });
+        let keep = lambda(&clause.target, condition, &mut spans);
+        let call_span = spans.fresh();
+        chain = method(chain, "filter", vec![keep], &mut spans, call_span);
+    }
+    if let Some(reducer) = reducer {
+        let test = lambda(&clause.target, element, &mut spans);
+        return method(chain, reducer, vec![test], &mut spans, span);
+    }
+    let identity = matches!(
+        (&element.kind, &clause.target),
+        (ExprKind::Name(element), BindingTarget::Name { name, .. }) if element == name
+    );
+    if identity {
+        // The outermost node carries the expression's own span, so a
+        // reduction that collects it finds it.
+        chain.span = span;
+        return chain;
+    }
+    let f = lambda(&clause.target, element, &mut spans);
+    method(chain, "map", vec![f], &mut spans, span)
+}

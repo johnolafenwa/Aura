@@ -506,9 +506,21 @@ For non-numeric user types, `/` requests `Div.div`. `//` requests
 `FloorDiv.floor_div` when neither a builtin numeric rule nor the builtin
 `Duration // int64` rule applies.
 
-Tuple `<`, `<=`, `>`, and `>=` are static errors. Aura has no lexicographic
-tuple ordering, and an `Ord` implementation cannot add one to a structural
-tuple type.
+Tuple `<`, `<=`, `>`, and `>=` compare lexicographically: the first pair of
+elements that differ decides, and a tuple that ties on every element is
+equal. Both operands must have the same tuple type, `AU2002` otherwise, and
+every element must be an integer, float, `str`, `Duration`, or such a tuple,
+`AU2003` otherwise. An `Ord` implementation cannot add an order to a
+structural tuple type.
+
+```aura
+def main():
+    print((1, "b") < (1, "c"))
+    print((2, 0) > (1, 9))
+```
+
+A float element that is NaN compares as it does alone: `(nan, 1) < (nan, 2)`
+is false, because the first pair is neither equal nor ordered.
 
 ## Membership And Comparison Chains
 
@@ -975,9 +987,35 @@ itself become a stored comprehension element. See
 
 ### Generator Expressions
 
-Generator expressions are unavailable. `(value for value in values)` and
-`consume(value for value in values)` report `AU2005`. The diagnostic suggests
-an eager owned list comprehension or an explicit loop.
+A generator expression is a lazy iterator: it computes each item only when
+something asks for the next one. It is written like a list comprehension in
+parentheses, with one `for` clause and any number of `if` filters:
+
+```aura
+def main():
+    values = [1, 2, 3, 4, 5]
+    print(sum(x * x for x in values))
+    print(any(x > 4 for x in values))
+    evens = (x for x in range(1_000_000_000) if x % 2 == 0)
+    print(evens.take(3).collect())
+```
+
+- The result is an `iter.Iterator[T]`, so `for` loops, comprehensions, the
+  lazy adapters, and `collect()` all read it.
+- A generator expression that is a call's only argument needs no extra
+  parentheses: `sum(x for x in values)`. With other arguments, parenthesize
+  it, `AU2005` otherwise.
+- The element and filters behave as lambda bodies, with the same capture
+  rules. The target may be a name or a tuple of names, as in
+  `(k for k, v in pairs)`.
+- An iterator source is consumed as items are asked for, and a direct
+  `range(...)` call counts lazily. A list, set, or span source is copied when
+  the expression is created, so the original stays usable. Another builtin
+  collection is read into a list then.
+- `any(...)` and `all(...)` of a generator expression stop at the first item
+  that decides the answer. `sum`, `min`, `max`, `sorted`, `reversed`, and
+  `list` read every item.
+- A second `for` clause reports `AU2232`; write a generator function instead.
 
 ## F-Strings
 
@@ -995,6 +1033,24 @@ Interpolation contents are ordinary expressions. A top-level colon starts a
 statically checked format specification. It supports fill, alignment, sign,
 width, decimal grouping, precision, and a closed set of string and numeric
 type codes.
+
+A specification can contain replacement fields, such as `{x:>{width}}`. Each
+field is rendered when the program runs, and the resulting text is the
+specification:
+
+```aura
+def main():
+    width = 8
+    digits = 2
+    print(f"[{3.14159:>{width}.{digits}f}]")
+```
+
+- The value must be a number, `str`, or `bool`, `AU2233` otherwise.
+- A field inside a specification has no specification of its own, `AU1101`
+  otherwise.
+- A specification that is malformed or does not suit the value stops the
+  program with `AU4001`.
+- The value is evaluated before the fields of its specification.
 
 - For numeric values, a width that begins with `0` pads after the sign, like
   Python's `09.3f` shorthand.
@@ -1185,7 +1241,6 @@ one value per line.
 
 Aura 0.18 expressions do not include:
 
-- generator expressions
 - assignment expressions
 - call-site capability annotations
 - non-numeric casts
@@ -1279,7 +1334,7 @@ Compile-time codes:
 | `AU2002` | A type, constructor-payload, match-result, or index-type mismatch. |
 | `AU2003` | An unsupported unary, binary, compound, membership, or cast operator. |
 | `AU2004` | Call or constructor argument binding failed. |
-| `AU2005` | An unsupported syntax or expression feature, including generator expressions and slice assignment to a list or `str`. |
+| `AU2005` | An unsupported syntax or expression feature, including a bare generator expression beside other arguments and slice assignment to a list or `str`. |
 | `AU2008` | Equality on a union that has a member without equality. |
 | `AU2010` | A value is not a direct member of its expected union. |
 | `AU2011` | A literal that more than one union member could accept. |
@@ -1344,8 +1399,8 @@ include:
 - power, `round`, and `divmod`
 - contextual `is None` and `is not None` tests with short-circuit narrowing
 
-Generator expressions, assignment expressions, nonnumeric casts, and call-site
-capability modifiers are unavailable.
+Assignment expressions, nonnumeric casts, and call-site capability modifiers
+are unavailable.
 
 Design record:
 [ADR-0025](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0025-newline-continuation-and-delimited-layout.md),

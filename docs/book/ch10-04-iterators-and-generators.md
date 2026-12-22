@@ -295,6 +295,65 @@ A generator that is paused at a `yield` might be holding a file open inside a
 usual order. You can also call `close()` yourself when the cleanup should
 happen at a particular point.
 
+## Lazy pipelines and generator expressions
+
+`collect()` is one of several methods every iterator has. The others build
+pipelines that stay lazy: `map` transforms each item, `filter` keeps some of
+them, `take` stops after a few, and consumers such as `count`, `any`, and
+`find` read only as far as they need to. Because nothing runs until you ask,
+a pipeline over an endless generator is fine as long as something stops it:
+
+```aura
+from iter import Generator
+
+
+@trusted("every run stops long before the counter nears 2^63")
+def naturals() -> Generator[int64]:
+    mut n = 0
+    while true:
+        yield n
+        n += 1
+
+
+@trusted("the squares are of the first few naturals, far below 2^63")
+def main():
+    odd_squares = naturals().map(lambda n: n * n).filter(lambda n: n % 2 == 1)
+    print(odd_squares.take(4).collect())
+    print(naturals().find(lambda n: n * n > 50))
+```
+
+```console
+$ aura run pipeline.au
+[1, 9, 25, 49]
+8
+```
+
+A generator expression writes the same pipeline in comprehension form. It
+looks like a list comprehension in parentheses, and it produces items one at
+a time instead of building a list. As the only argument of a call it needs
+no extra parentheses:
+
+```aura
+@trusted("four small prices, so doubling and summing them cannot overflow")
+def main():
+    prices = [12, 7, 30, 4]
+    print(sum(p * 2 for p in prices if p > 5))
+    print(any(p > 25 for p in prices))
+    cheap = (p for p in prices if p < 10)
+    print(cheap.collect())
+```
+
+```console
+$ aura run genexp.au
+98
+true
+[7, 4]
+```
+
+`any` stops at the first price above 25, and `sum` reads every item. A
+generator expression over a list copies the list when it is created, so
+`prices` is still yours afterwards.
+
 ## Making your own types iterable
 
 `Countdown` was an iterator itself. More often you have a container, like a

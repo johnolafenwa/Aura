@@ -217,8 +217,15 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("--all-targets", scripts["check:clippy"])
         self.assertIn("scripts/test_release_metadata.py", scripts["test:release-metadata"])
         self.assertIn("scripts/test_generate_llms.py", scripts["test:release-metadata"])
-        self.assertIn("npm run test:release-metadata", scripts["ci"])
-        self.assertIn("npm run docs:llms:check", scripts["ci"])
+        self.assertEqual(
+            scripts["ci"], "npm run ci:gate && npm run coverage:compiler:check"
+        )
+        self.assertIn("npm run test:release-metadata", scripts["ci:gate"])
+        self.assertIn("npm run docs:llms:check", scripts["ci:gate"])
+        self.assertNotIn("coverage:compiler", scripts["ci:gate"])
+        ci_workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("run: npm run ci:gate", ci_workflow)
+        self.assertIn("run: bash scripts/coverage-compiler.sh --check", ci_workflow)
 
         docs_workflow = (ROOT / ".github/workflows/docs.yml").read_text()
         self.assertEqual(docs_workflow.count("scripts/generate_llms.py"), 2)

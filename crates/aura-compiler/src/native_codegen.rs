@@ -29,6 +29,8 @@ use crate::sema::{substitute_type, FunctionParamContract, Type};
 
 #[path = "native_freestanding_scale.rs"]
 mod freestanding_scale;
+#[path = "native_codegen_wasm.rs"]
+mod wasm;
 
 use callables::{CallableShape, CallableShapeKey};
 
@@ -103,10 +105,9 @@ pub(crate) fn library_service_symbols(name: &str) -> [String; 4] {
 }
 
 /// The relocatable object of a freestanding program for `target`
-/// (ADR-0094): the functions `module`'s exports reach, with no call into
-/// the Aura runtime. `Err` holds the constructs the program uses that
-/// need the runtime, as `AU2052` diagnostics, or one diagnostic for a
-/// failure of the code generator.
+/// (ADR-0094). WebAssembly profiles also link target runtime hooks
+/// (ADR-0278). Unsupported operations report AU2052 on bare machines
+/// and AU3100 on WebAssembly.
 pub fn emit_freestanding_object(
     module: &MirModule,
     program_path: &str,
@@ -120,7 +121,9 @@ pub fn emit_freestanding_object(
     let object = NativeCodegen::for_target(&module, program_path, program_source, Some(target))
         .and_then(NativeCodegen::emit)
         .map_err(internal)?;
-    freestanding::check_object(&object, &module).map_err(internal)?;
+    if !target.is_wasm() {
+        freestanding::check_object(&object, &module).map_err(internal)?;
+    }
     Ok(object)
 }
 
@@ -12192,6 +12195,9 @@ impl<'a> FunctionCompiler<'a> {
         kind: PrintKind,
         args: &[MirArg],
     ) -> std::result::Result<ValueRef, String> {
+        if self.freestanding == Some(FreestandingTarget::Wasi) {
+            return self.wasi_print(kind, args);
+        }
         let op = RuntimeOp::Print(kind);
         let [argument] = args else {
             return Err("direct backend expected `print` to receive one argument".to_string());
@@ -12406,6 +12412,22 @@ impl<'a> FunctionCompiler<'a> {
                     }
                     let value = self.load_operand(value)?;
                     self.push_format_value(handle, value)?;
+                }
+                MirFormatPart::Dynamic {
+                    value,
+                    spec,
+                    value_type,
+                } => {
+                    let value = self.load_operand(value)?;
+                    let value = self.ensure_opaque(value)?;
+                    let spec = self.load_operand(spec)?;
+                    let spec = self.ensure_opaque(spec)?;
+                    let type_name = value_type.to_string();
+                    let (type_ptr, type_len) = self.string_constant(type_name.as_bytes())?;
+                    self.builder.call(
+                        self.runtime[RuntimeFn::FormatPushDynamic],
+                        &[handle, value.values[0], spec.values[0], type_ptr, type_len],
+                    );
                 }
                 MirFormatPart::Formatted {
                     value,
@@ -12669,6 +12691,11 @@ impl<'a> FunctionCompiler<'a> {
             RuntimeOp::Print(_) | RuntimeOp::Host(_) | RuntimeOp::Function(_)
         ) {
             require_bound_args(op, args)?;
+        }
+        if self.freestanding == Some(FreestandingTarget::Wasi) {
+            if let Some(symbol) = wasm::wasi_symbol(op.name()) {
+                return self.wasi_host(symbol, args, target);
+            }
         }
         match op {
             RuntimeOp::Print(kind) => self.compile_print(kind, args),
@@ -24691,7 +24718,9 @@ fn format_reserve_hint(parts: &[MirFormatPart]) -> usize {
         .map(|part| match part {
             MirFormatPart::Literal(text) => text.len(),
             MirFormatPart::Int64(_) => 20,
-            MirFormatPart::Value(_) | MirFormatPart::Formatted { .. } => 16,
+            MirFormatPart::Value(_)
+            | MirFormatPart::Formatted { .. }
+            | MirFormatPart::Dynamic { .. } => 16,
         })
         .sum()
 }
@@ -25273,7 +25302,7 @@ fn validate_rvalue(
             Ok(())
         }
         Rvalue::FormatString { parts } => {
-            for value in parts.iter().filter_map(MirFormatPart::operand) {
+            for value in parts.iter().flat_map(MirFormatPart::operands) {
                 validate_non_consuming_operand(value, "format-string interpolation")?;
             }
             Ok(())
@@ -25449,7 +25478,7 @@ fn str_append_root(instructions: &[Instruction]) -> Option<&str> {
             };
             (
                 first,
-                rest.iter().filter_map(MirFormatPart::operand).collect(),
+                rest.iter().flat_map(MirFormatPart::operands).collect(),
             )
         }
         Rvalue::Binary {
@@ -25489,8 +25518,10 @@ fn rendered_str_root(instructions: &[Instruction]) -> Option<&str> {
         return None;
     };
     let reads_root = |part: &MirFormatPart| {
-        matches!(part.operand(), Some(Operand::Place(place) | Operand::MovePlace(place))
-            if place.split('.').next() == Some(first.as_str()))
+        part.operands().into_iter().any(|operand| {
+            matches!(operand, Operand::Place(place) | Operand::MovePlace(place)
+                if place.split('.').next() == Some(first.as_str()))
+        })
     };
     (first == released && first != target && !first.contains('.') && !rest.iter().any(reads_root))
         .then_some(first.as_str())

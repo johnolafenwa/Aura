@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-18
 
+## Everyday language features (C14, in review)
+
+- Target: lazy iterators and generator expressions, sortable tuples,
+  comparator sort, run-time f-string widths, float division by zero giving
+  inf or NaN.
+- Done: all five, ADR-0296 to ADR-0299, checkpoint 94, AU2230 to AU2233,
+  manual, book and changelog. [Work note](2026-12-18-everyday-language-features.md)
+
 ## Proof soundness fixes (in review)
 
 - Target: fix what a soundness review of the verifier and the built-in
@@ -40,6 +48,15 @@ Last updated: 2026-12-18
 - Done: prelude traits, the derive pass, generic codecs through forwarder
   specialization, fixtures, docs. [Work note](2026-12-18-derived-traits.md)
 - Remaining: CI on the PR.
+
+## WebAssembly commands and libraries (in review)
+
+- Build a command for Wasmtime and an import-free library for JavaScript.
+- [Checkpoint 89](../architecture_docs/89-webassembly-target-design-checkpoint.md),
+  [manual](../docs/manual/webassembly.md) and
+  [examples](../examples/webassembly/) cover both targets.
+- Both examples verify and run under their hosts. See the
+  [work note](2026-12-17-webassembly.md) for checks and limits.
 
 ## Task preemption (in review)
 

@@ -58,7 +58,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - `str(...)` is not a constructor. Use string literals and string methods.
 - Ordinary and triple-quoted strings may use single or double quotes. F-strings use double quotes.
 - Raw strings are single-line. Raw triple strings, raw f-strings, and byte-string literals are not implemented.
-- F-strings use static format specifications. Dynamic width, nested fields, conversion flags, locale formatting, and the `g`, `G`, `n`, `c`, `#`, `0`, and `=` forms are not implemented.
+- A format specification with replacement fields, such as `{x:>{width}}`, formats a number, `str`, or `bool` value only. Its fields take no specification of their own, and a spec that does not suit the value stops the program. Conversion flags, locale formatting, and the `g`, `G`, `n`, `c`, `#`, and `=` forms are not implemented.
 - `str` has scalar-count `len()`, UTF-8 `byte_len()`, and owned Unicode-scalar slicing. `text[index]` and `char_at(index)` read one character by scalar position, in constant time for ASCII text and by a scan otherwise. A `str` cannot be changed through an index. `chars()` lists its scalars as one-character strings, and `ord()` and `chr()` convert between a one-character string and its scalar value.
 - One concatenated, formatted, or repeated `str` result is limited to 64 MiB. Aura checks each append before it happens and reports `AU4005` without committing an oversized partial result.
 - The hash limits below apply to the `bytes` module. [Crypto](/manual/crypto) also provides SHA-224, SHA-384, SHA-512, SHA3-256, SHA3-512, BLAKE3, HMAC, authenticated encryption, Ed25519 and password hashing.
@@ -67,7 +67,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 ### Tuples
 
 - Tuples have fixed structural types, recursive unpack targets and patterns with one optional rest element, copy-only constant indexing, and non-consuming recursive `==` and `!=` for operands of the same static tuple type.
-- There is no empty tuple, tuple iteration, tuple method, tuple ordering, named unpacking, mutable tuple-target writeback, dynamic or negative tuple indexing, or tuple-to-collection conversion.
+- There is no empty tuple, tuple iteration, tuple method, named unpacking, mutable tuple-target writeback, dynamic or negative tuple indexing, or tuple-to-collection conversion.
 - To take ownership of a non-Copy element, unpack the tuple.
 
 ### Views
@@ -105,9 +105,11 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 ### Comprehensions And Slices
 
 - List, set, and dictionary comprehensions are eager and always return fresh owned collections.
-- Comprehension clauses use bare-loop iteration only. There is no comprehension `mut` or `own` source form, no early `break` or `continue`, and no lazy result.
+- Comprehension clauses use bare-loop iteration only. There is no comprehension `mut` or `own` source form and no early `break` or `continue`.
 - Nested clauses are outer-major. A Queue comprehension receives until ordinary Queue iteration ends.
-- Generator expressions are not available. They report `AU2005` and point to an eager comprehension or an explicit loop.
+- A generator expression takes one `for` clause, `AU2232` otherwise. A list, set, or span source is copied when the expression is created, and another builtin collection is read into a list then. A bare generator expression must be a call's only argument, `AU2005` otherwise.
+- A generator expression lends each item to its expression. Moving a `str` or another non-copy part out of a tuple item, as in `list(s for (n, s) in pairs)`, reports `AU3002`; call `.clone()` on it.
+- A generator expression works in function bodies and lambda expression bodies. Elsewhere, such as in a contract or an indented lambda body, it reports `AU2232`.
 - List and str slices accept one contiguous half-open range. A value slice returns a fresh owned copy. `view part = values[a:b]` lends a list range as a `Span[T]`.
 - Written slice endpoints use `int64`. Negative endpoints normalize once. Invalid or reversed ranges trap with `AU4003`. Endpoints are not clamped.
 - str slice endpoints count Unicode scalar values, and str slicing is O(n): it scans the text up to the end endpoint, or the whole text for a negative or omitted end.
@@ -120,9 +122,10 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - `for value in mut set:` is not supported.
 - Callable-powered list algorithms are eager. `map` and `filter` return owned lists, and `filter` requires clone-safe elements.
 - Built-in natural sorting covers all integer types, `float32`, `float64`, `Duration`, and `str`. `str` orders by its UTF-8 bytes, with no locale, case folding, or normalization.
-- Tuples have no order, so a multi-part sort key needs a nominal type with an `Ord` implementation, or an integer or `str` key that encodes the parts.
+- Tuples order only when every element is an integer, float, `str`, `Duration`, or such a tuple. Other multi-part sort keys need a nominal type with an `Ord` implementation or a `compare` function.
 - Keyed `sort`, `map`, and `filter` accept only their exact bare or shared callback parameter capabilities. The callback may be a named function, a repeatable closure, or a packed Shared callable value.
-- There is no comparator-form sort, lazy map or filter, parallel traversal, mutable standard-library algorithm callback contract, or algorithm callback with mutable or owned element access.
+- A `compare` function and a `key` function cannot be given to the same sort. The lazy `Iterator` adapters work on iterators; the list `map` and `filter` methods stay eager.
+- There is no parallel traversal, mutable standard-library algorithm callback contract, or algorithm callback with mutable or owned element access.
 
 ### Static Storage and Fixed Arrays
 
@@ -356,7 +359,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Other Runtime Limits
 
-- Floating-point `/`, `//`, or `%` by zero traps at runtime instead of producing IEEE 754 infinity or NaN.
+- Floating-point `/`, `//`, and `%` by zero follow IEEE 754: they give infinity, negative infinity, or NaN. Elementwise `Array` division by zero still stops the program.
 - `float32` literals that overflow may become infinity. Prefer `float64` when large literal validation matters.
 - A `float32` held in a field or payload whose declared type is a type parameter renders with the digits of its `float64` widening, so `print(Box[float32](item=x))` shows `Box(item=0.10000000149011612)` for `x: float32 = 0.1`. A field or payload declared `float32`, a `float32` printed directly or rendered by `str`, `to_string()`, or an f-string, and one held in a list, set, dict, tuple, or union render the shortest `float32` spelling.
 - Metrics are process-global counters within one running program.
@@ -389,6 +392,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 -->
 - One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation.
 - Recursive `aura fmt` and `aura test` traversal follows directory symlinks without cycle detection.
+
+### WebAssembly
+
+[WebAssembly](/manual/webassembly) commands and libraries are single-threaded.
+They have no task scheduler or closures. A library has no access
+to the host filesystem, environment or clock. Its exports pass scalars by
+value and text by offset into linear memory.
 
 ### Native Artifact Profile
 

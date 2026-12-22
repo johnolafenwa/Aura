@@ -1,0 +1,23 @@
+class Person:
+    name: str
+    age: int64
+
+
+def by_age(a: Person, b: Person) -> int64:
+    return a.age - b.age
+
+
+def main():
+    mut xs = [5, 3, 9, 1]
+    xs.sort(compare=lambda a, b: b - a)
+    print(xs)
+    mut people = [Person(name="Ann", age=40), Person(name="Bo", age=30), Person(name="Cy", age=30)]
+    people.sort(compare=by_age)
+    print([p.name.clone() for p in people])
+    people.sort(compare=by_age, reverse=true)
+    print([p.name.clone() for p in people])
+    words = ["bb", "a", "ccc", "dd"]
+    print(sorted(words, compare=lambda a, b: len(a) - len(b)))
+    print(words)
+    weight = 2
+    print(sorted([1, 2, 3], compare=lambda a, b: (b - a) * weight))

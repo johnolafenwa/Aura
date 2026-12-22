@@ -67,7 +67,11 @@ impl Lowerer<'_> {
                 trait_name,
                 field: method.decl.name,
                 receiver_place,
-                dispatch: direct.map(|function| MethodDispatch::Static { function }),
+                // A method with its own type parameters runs a copy chosen
+                // by its arguments, which the method resolver names later.
+                dispatch: direct
+                    .filter(|_| method.decl.type_params.is_empty())
+                    .map(|function| MethodDispatch::Static { function }),
             }
         } else {
             CallTarget::Name(direct?)
@@ -89,7 +93,9 @@ impl Lowerer<'_> {
     /// A trait object erases its type after lowering. Preserve the selected
     /// specialization, including substitutions on an inherited method.
     pub(super) fn trait_object_call_args(&self, receiver: Option<&Type>, field: &str) -> Vec<Type> {
-        let Some(ty) = receiver.filter(|ty| ty.is_trait_object()) else {
+        let Some(ty) =
+            receiver.filter(|ty| ty.is_trait_object() || matches!(ty, Type::TypeParam(_)))
+        else {
             return Vec::new();
         };
         let Some((_, info, _, substitutions)) = self.bounded_trait_method_for_receiver(ty, field)
@@ -138,7 +144,10 @@ impl MirTraitImpl {
         for ty in &self.trait_args {
             collect_type_params_from_type(ty, &mut params);
         }
+        // A receiver type read from a run-time value can leave a parameter
+        // `Unknown`, as `Generator[Unknown]`; the arguments then bind it.
         let mut matched = substitutions.clone();
+        matched.retain(|_, ty| !ty.to_string().contains("Unknown"));
         self.trait_args.iter().zip(args).all(|(pattern, arg)| {
             if crate::sema::has_unresolved_type_params(arg) {
                 let mut open = BTreeSet::new();

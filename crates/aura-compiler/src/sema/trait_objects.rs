@@ -58,6 +58,18 @@ pub(crate) fn dyn_call_obstacle(method: &TraitMethodInfo) -> Option<String> {
     None
 }
 
+/// Why a trait object cannot stand for a type parameter bounded by the
+/// method's trait. A method with a default body that a trait object cannot
+/// dispatch, such as the lazy `Iterator.map`, is no obstacle: generic code
+/// calls it through the default body, which is instantiated for the trait
+/// object type like any other (ADR-0298).
+fn dyn_bound_obstacle(method: &TraitMethodInfo) -> Option<String> {
+    if !method.decl.body.is_empty() && method.decl.receiver == Some(ReceiverKind::Value) {
+        return None;
+    }
+    dyn_call_obstacle(method)
+}
+
 fn type_mentions_type_param_prefix(ty: &Type, prefix: &str) -> bool {
     match ty {
         Type::TypeParam(param) => param.starts_with(prefix),
@@ -302,7 +314,7 @@ impl<'a> FunctionChecker<'a> {
                 .info
                 .methods
                 .values()
-                .all(|method| dyn_call_obstacle(method).is_none())
+                .all(|method| dyn_bound_obstacle(method).is_none())
         })
     }
 
@@ -322,7 +334,7 @@ impl<'a> FunctionChecker<'a> {
             .iter()
             .find_map(|exposed| {
                 exposed.info.methods.iter().find_map(|(name, method)| {
-                    dyn_call_obstacle(method).map(|obstacle| {
+                    dyn_bound_obstacle(method).map(|obstacle| {
                         format!(
                             "method `{name}` of trait `{}` cannot be called on a trait object, because {obstacle}",
                             exposed.info.decl.name

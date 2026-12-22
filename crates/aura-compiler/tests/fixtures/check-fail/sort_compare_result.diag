@@ -1,0 +1,6 @@
+error[AU2230]: a `compare` function must return `int64`, found `bool`
+ --> crates/aura-compiler/tests/fixtures/check-fail/sort_compare_result.au:7:17
+  |
+7 |     values.sort(compare=before)
+  |                 ^
+  = help: return a negative number when the first value sorts first, zero when they tie, and a positive number otherwise

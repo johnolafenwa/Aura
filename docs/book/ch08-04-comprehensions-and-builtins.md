@@ -138,30 +138,27 @@ names` or `for name in own names` inside the brackets is a syntax error
 
 ### Something comprehensions don't do
 
-Python lets you drop the brackets inside a function call, as in `sum(score *
-2 for score in scores)`, to make a *generator expression* that produces
-values one at a time. Aura has no generator expressions:
+Drop the brackets inside a function call, as in `sum(s * 2 for s in
+scores)`, and you get a *generator expression* instead. It produces values one
+at a time rather than building a list first:
 
-```aura check-fail:AU2005
+```aura
+@trusted("two small scores, so doubling and summing them cannot overflow")
 def main():
     scores = [72, 95]
     print(sum(s * 2 for s in scores))
+    print(any(s > 90 for s in scores))
 ```
 
 ```console
-$ aura check src/main.au
-error[AU2005]: generator expressions are unavailable; use an eager owned list comprehension or an explicit loop
- --> src/main.au:3:21
-  |
-3 |     print(sum(s * 2 for s in scores))
-  |                     ^
+$ aura run src/main.au
+334
+true
 ```
 
-Add the brackets, `sum([s * 2 for s in scores])`, and you get a list
-comprehension, which builds the whole list first. For the collection sizes in
-most programs that's fine. When the values really should come one at a time,
-write a generator function with `yield`, which
-[Chapter 10](/book/ch10-04-iterators-and-generators) covers.
+`any` stops as soon as it finds a score above 90. A generator expression takes
+one `for` clause; for anything more involved, write a generator function with
+`yield`. [Chapter 10](/book/ch10-04-iterators-and-generators) covers both.
 
 ## Reducing a collection to one value
 

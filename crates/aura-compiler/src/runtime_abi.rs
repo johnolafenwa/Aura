@@ -181,6 +181,7 @@ runtime_functions! {
     FormatBeginI64 => ("aura_direct_format_begin_i64", [I64, I64, I64, I64], Some(I64)),
     FormatPushValue => ("aura_direct_format_push_value", [I64, I64], None),
     FormatPushFormatted => ("aura_direct_format_push_formatted", [I64, I64, I64, I64, I64, I64], None),
+    FormatPushDynamic => ("aura_direct_format_push_dynamic", [I64, I64, I64, I64, I64], None),
     FormatPushI64Formatted => ("aura_direct_format_push_i64_formatted", [I64, I64, I64, I64], None),
     AbsValue => ("aura_direct_abs", [I64], Some(I64)),
     MinValue => ("aura_direct_min", [I64, I64], Some(I64)),

@@ -312,9 +312,21 @@ pub enum FreestandingTarget {
     X86_64Kernel,
     Aarch64,
     Riscv64,
+    Wasm,
+    Wasi,
 }
 
 impl FreestandingTarget {
+    pub fn wasm(name: &str) -> Option<Self> {
+        [Self::Wasm, Self::Wasi]
+            .into_iter()
+            .find(|target| target.name() == name)
+    }
+
+    pub fn is_wasm(self) -> bool {
+        matches!(self, Self::Wasm | Self::Wasi)
+    }
+
     /// Every target, in the order `--target` lists them.
     pub const ALL: [Self; 3] = [Self::X86_64, Self::Aarch64, Self::Riscv64];
 
@@ -324,6 +336,8 @@ impl FreestandingTarget {
             Self::X86_64 | Self::X86_64Kernel => "x86_64-unknown-none",
             Self::Aarch64 => "aarch64-unknown-none",
             Self::Riscv64 => "riscv64gc-unknown-none-elf",
+            Self::Wasm => "wasm32-unknown-unknown",
+            Self::Wasi => "wasm32-wasip1",
         }
     }
 
@@ -347,6 +361,7 @@ impl FreestandingTarget {
             Self::X86_64 | Self::X86_64Kernel => "x86_64",
             Self::Aarch64 => "aarch64",
             Self::Riscv64 => "riscv64",
+            Self::Wasm | Self::Wasi => "wasm32",
         }
     }
 }

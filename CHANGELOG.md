@@ -7,6 +7,26 @@ in this file.
 
 ## Unreleased
 
+- Generator expressions: `sum(x * x for x in values)` and
+  `(line for line in lines if line)` make lazy iterators. Every
+  `Iterator` has lazy `map`, `filter`, `take`, `skip`, `take_while`,
+  `skip_while`, `enumerated` and `chain` adapters, and `count`, `fold`,
+  `any`, `all` and `find`. See
+  [Generator Expressions](docs/manual/expressions.md#generator-expressions).
+- Tuples of numbers, `str` and `Duration` support `<`, `<=`, `>` and `>=`
+  and sort lexicographically.
+- `list.sort(compare=...)` and `sorted(..., compare=...)` sort with a
+  function that returns a negative, zero or positive `int64`.
+- F-string format specifications can contain replacement fields, such as
+  `f"{name:<{width}}"`.
+- Float `/`, `//` and `%` by zero give infinity or NaN, as IEEE 754
+  specifies, instead of stopping the program. Integer division by zero
+  still stops it.
+- A lambda written in a `@trusted` function is trusted with it, so its
+  body is not checked either.
+- Build [WebAssembly](docs/manual/webassembly.md) commands for Wasmtime with
+  `--target wasm32-wasip1`. Use `--target wasm32-unknown-unknown --lib` to
+  call exported functions from JavaScript.
 - A `lemma def` that calls itself, directly or through other lemmas, needs
   a `decreases` measure, and so does a `while` loop in a lemma body or a
   `by` block. Such erased proofs never run, so the verifier must know they
@@ -70,7 +90,6 @@ in this file.
 - Some library calls with arguments the runtime rejected now stop with
   `AU4009` at the library's `requires` rather than inside the library,
   such as an out-of-range SIMD `load` or a pooling stride below 1.
-
 - `impl Eq for T`, `impl Hash for T`, `impl Ord for T`, and
   `impl Display for T` with no body derive the methods from the fields,
   for generic types too. `Eq` and `Hash` are new prelude traits.

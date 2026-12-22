@@ -131,6 +131,8 @@ explains the project direction.
   with the rest of the [Manual](docs/manual/index.md).
 - [CLI and Tooling](docs/manual/cli-and-tooling.md): every `aura` command,
   backend, and output format.
+- [WebAssembly](docs/manual/webassembly.md) shows how to run a command
+  with Wasmtime and call an Aura library from JavaScript.
 - [Concurrency](docs/manual/concurrency.md): tasks, queues, the scheduler, and
   its environment settings.
 - [Tensors](docs/manual/tensors.md): `Tensor[T]` on the CPU, Metal, and CUDA,
@@ -236,6 +238,12 @@ release has a pack for each of the four targets, and
 `install.sh --target <target>` installs one. CI and the release workflow
 build a program for every target with the x86-64 archive and the packs,
 and run the arm64 ones under emulation.
+
+## WebAssembly Targets
+
+Build a command for `wasm32-wasip1` or a library for
+`wasm32-unknown-unknown` from a source checkout. See
+[WebAssembly](docs/manual/webassembly.md) for the tools and runtime limits.
 
 ## Unsupported Hosts
 
@@ -1812,6 +1820,8 @@ maintained surface by area and states how it may change.
   Linux, with the `Array` shape rules, one meaning on every device, whole
   expressions run as one piece of GPU work, gradients, layers, and
   optimizers.
+- [WebAssembly](/manual/webassembly) covers commands for Wasmtime and
+  functions that JavaScript can call.
 - [Freestanding Builds](/manual/freestanding): objects with no runtime and
   no operating system, exported C functions, and the trap hook.
 - [Memory Module](/manual/mem): plain, volatile, and atomic access to
@@ -1944,7 +1954,7 @@ message evaluation, `AU4001`, cleanup, and matching behavior across backends.
 | `sum` | `sum(values: list[T]\|set[T]\|Span[T]\|Range\|Array[T]) -> T` | Adds the elements left to right with checked arithmetic. An empty collection gives zero. |
 | `any` | `any(values: list[bool]\|set[bool]\|Span[bool]) -> bool` | Whether some element is `true`. Stops at the first `true`. |
 | `all` | `all(values: list[bool]\|set[bool]\|Span[bool]) -> bool` | Whether every element is `true`. Stops at the first `false`. |
-| `sorted` | `sorted(values: list[T]\|Span[T]\|set[T]\|Range, *, key: def(T) -> K = ..., reverse: bool = false) -> list[T]` | A new list of the elements in stable sorted order, as `list.sort` orders them. The argument stays usable. |
+| `sorted` | `sorted(values: list[T]\|Span[T]\|set[T]\|Range, *, key: def(T) -> K = ..., reverse: bool = false, compare: def(T, T) -> int64 = ...) -> list[T]` | A new list of the elements in stable sorted order, as `list.sort` orders them. The argument stays usable. An iterator argument is collected first. |
 | `reversed` | `reversed(values: list[T]\|Span[T]\|Range) -> list[T]` | A new list of the elements in reverse order. |
 | `list` | `list(values: list[T]\|Span[T]\|set[T]\|Range) -> list[T]` | A new list of the elements in iteration order. |
 | `sqrt` | `sqrt(value: float32|float64) -> float32|float64` | Square root. |
@@ -2446,6 +2456,7 @@ time disambiguation, zone abbreviations, RFC 9557 strings, and zoned parsing.
 | `list.reverse` | `reverse() -> None` | Reverses the list in place. |
 | `list.sort` | `sort(reverse: bool = false) -> None` | Stable in-place sort by natural order. Requires `T: Ord`. |
 | `list.sort` | `sort[K](key: def(T) -> K, reverse: bool = false) -> None` | Stable sort by key. Computes each key once before changing the list. Requires `K: Ord`. |
+| `list.sort` | `sort(*, compare: def(T, T) -> int64, reverse: bool = false) -> None` | Stable sort by a comparison: negative sorts the first value first, zero ties. Decides the order before moving any element. |
 | `list.map` | `map[U](f: def(T) -> U) -> list[U]` | Traverses the list eagerly through shared access into a fresh owned result. The source stays usable. |
 | `list.filter` | `filter(f: def(T) -> bool) -> list[T]` | Traverses the list eagerly through shared access into a fresh owned result. The source stays usable. Requires clone-safe `T`. |
 | `list.reserve` | `reserve(additional: int64) -> None` | Makes room for at least `len() + additional` elements. |
@@ -4587,6 +4598,8 @@ aura check app.au
 | `aura build --lib [--name c_name] [--header path.h] -o path file.au` | Build a shared (`.so`, `.dylib`, `.dll`) or static (`.a`, `.lib`) C library of the program's `export "C"` functions, and write its C header. See [C Libraries](/manual/c-libraries). |
 | `aura build --freestanding [--target name] [--kernel] -o path.o file.au` | Write one relocatable object with no dependency on the Aura runtime or an operating system. See [Freestanding Builds](/manual/freestanding). |
 | `aura check --freestanding [--target name] [--kernel] file.au` | Type-check, then report what a freestanding build cannot compile. |
+| `aura build --target wasm32-wasip1 file.au` | Build a [WebAssembly command](/manual/webassembly#run-a-command) for Wasmtime. |
+| `aura build --target wasm32-unknown-unknown --lib file.au` | Build a [WebAssembly library](/manual/webassembly#call-a-library) with named exports and linear memory. |
 | `aura build --target name -o path file.au` | Build a native binary for another Linux machine. See [Building for Another Machine](#building-for-another-machine). |
 | `aura build --target-cpu native -o path file.au` | Build a native binary for the instruction set of this machine's CPU. See [Target CPU](#target-cpu). |
 | `aura --offline <command> ...` | Run a package-aware command without network git access. `AURA_OFFLINE=1` sets the same mode. |
@@ -4764,6 +4777,16 @@ A debug build runs slower than a normal one. A union, a callable, and a
 class with a field that is itself more than one word are not shown yet. A
 value whose last use has passed has already been released, so it reads
 `<unset>` or null.
+
+### Building for WebAssembly
+
+Use `--target` to select the host interface. Both commands produce a
+`.wasm` file. See [WebAssembly](/manual/webassembly) for setup and limits.
+
+```sh
+aura build --target wasm32-wasip1 -o hello.wasm examples/webassembly/hello.au
+aura build --target wasm32-unknown-unknown --lib -o exports.wasm examples/webassembly/exports.au
+```
 
 ### Building for Another Machine
 
@@ -6772,17 +6795,19 @@ def main():
 
 | Form | Takes | Result |
 | --- | --- | --- |
-| `sorted(values, *, key=..., reverse=false)` | a list, span, set, or `Range` | the elements in stable sorted order |
+| `sorted(values, *, key=..., reverse=false, compare=...)` | a list, span, set, `Range`, or iterator | the elements in stable sorted order |
 | `reversed(values)` | a list, span, or `Range` | the elements last to first |
 | `list(values)` | a list, span, set, or `Range` | the elements in iteration order |
 | `left + right` | two lists or spans of one element type | the elements of `left`, then those of `right` |
 | `values * n`, `n * values` | a list or span and an integer count | the elements repeated `n` times; empty when `n <= 0` |
 | `values[start:end:step]` | a list, span, or `str` | every `step`-th element; see [Steps](/manual/expressions#steps-and-assignment) |
 
-`sorted` orders as `list.sort` does, with the same `key` and `reverse`
-rules: keys are computed once per element before any element moves, and
-`reverse=true` mirrors the order rather than reversing the result. `key` and
-`reverse` are keyword-only. A dictionary is not iterated directly, so sort
+`sorted` orders as `list.sort` does, with the same `key`, `compare`, and
+`reverse` rules: keys are computed once per element before any element moves, and
+`reverse=true` mirrors the order rather than reversing the result. `key`,
+`compare`, and `reverse` are keyword-only. `sum`, `min`, `max`, `sorted`,
+`reversed`, and `list` also read an iterator, such as a generator expression,
+by collecting its items first. A dictionary is not iterated directly, so sort
 its keys with `sorted(table.keys())`.
 
 `items += more` on a list extends `items` in place with copies of the
@@ -6913,7 +6938,7 @@ scalar. See [String Indexes](/manual/expressions#string-indexes).
 
 ### Stable Sorting
 
-These are the four forms of `sort`:
+These are the forms of `sort`:
 
 ```aura
 def make_key(value: int64) -> int64:
@@ -6925,19 +6950,32 @@ def main():
     values.sort(reverse=true)
     values.sort(key=make_key)
     values.sort(key=make_key, reverse=true)
+    values.sort(compare=lambda a, b: b - a)
 ```
+
+A `compare` function takes two elements and returns an `int64`: negative when
+the first sorts first, zero when they tie, and positive otherwise. It sorts
+any element type, with or without an order of its own, and can be combined
+with `reverse`. It cannot be combined with `key`, `AU2231`, and a result
+other than `int64` is `AU2230`. A sort through `compare` is a stable merge
+sort that decides the new order before it moves any element, so a `compare`
+that traps leaves the list unchanged.
 
 Natural sorting requires `T: Ord`. Key sorting requires an orderable key type.
 Equal elements or keys keep their input order in both directions, and
 `reverse=true` sorts by the mirrored order rather than reversing the result.
 
-Integers, `float32`, `float64`, `Duration`, and `str` have a built-in order:
+Integers, `float32`, `float64`, `Duration`, `str`, and tuples of them have a
+built-in order:
 
 - Numbers and `Duration` sort by `<`.
 - NaN, which `<` cannot place, sorts after every other float, and all NaNs
   are equal. `-0.0` and `0.0` are equal, so they keep their input order.
 - `str` sorts by its UTF-8 bytes, which is the order of its Unicode scalar
   values.
+- A tuple sorts by its first element, then its second for a tie, and so on.
+  Each element sorts by its own rule above, so a tuple key such as
+  `(score, name)` gives a multi-part sort.
 
 ```aura
 def main():
@@ -7521,6 +7559,10 @@ Frozen bindings have no startup call. Native code uses scalar immediates or read
 | `freestanding`, `hosted` | `bool` | The selected execution environment |
 | `debug`, `release` | `bool` | The selected build profile |
 | `cfg` | `dict[str, str]` | Features from the entry manifest and command line |
+
+On [WebAssembly](/manual/webassembly), `build.arch` is `"wasm32"` and
+`build.pointer_width` is `32`. A WASI command has `build.os == "wasi"`
+and `build.hosted`. A library has `build.os == "none"` and `build.freestanding`.
 
 Use membership when a feature might be absent. A bare `--cfg tracing` sets its value to the string `"true"`. An empty value is legal. The first equals sign separates the name from its value.
 
@@ -10276,7 +10318,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - `str(...)` is not a constructor. Use string literals and string methods.
 - Ordinary and triple-quoted strings may use single or double quotes. F-strings use double quotes.
 - Raw strings are single-line. Raw triple strings, raw f-strings, and byte-string literals are not implemented.
-- F-strings use static format specifications. Dynamic width, nested fields, conversion flags, locale formatting, and the `g`, `G`, `n`, `c`, `#`, `0`, and `=` forms are not implemented.
+- A format specification with replacement fields, such as `{x:>{width}}`, formats a number, `str`, or `bool` value only. Its fields take no specification of their own, and a spec that does not suit the value stops the program. Conversion flags, locale formatting, and the `g`, `G`, `n`, `c`, `#`, and `=` forms are not implemented.
 - `str` has scalar-count `len()`, UTF-8 `byte_len()`, and owned Unicode-scalar slicing. `text[index]` and `char_at(index)` read one character by scalar position, in constant time for ASCII text and by a scan otherwise. A `str` cannot be changed through an index. `chars()` lists its scalars as one-character strings, and `ord()` and `chr()` convert between a one-character string and its scalar value.
 - One concatenated, formatted, or repeated `str` result is limited to 64 MiB. Aura checks each append before it happens and reports `AU4005` without committing an oversized partial result.
 - The hash limits below apply to the `bytes` module. [Crypto](/manual/crypto) also provides SHA-224, SHA-384, SHA-512, SHA3-256, SHA3-512, BLAKE3, HMAC, authenticated encryption, Ed25519 and password hashing.
@@ -10285,7 +10327,7 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 ### Tuples
 
 - Tuples have fixed structural types, recursive unpack targets and patterns with one optional rest element, copy-only constant indexing, and non-consuming recursive `==` and `!=` for operands of the same static tuple type.
-- There is no empty tuple, tuple iteration, tuple method, tuple ordering, named unpacking, mutable tuple-target writeback, dynamic or negative tuple indexing, or tuple-to-collection conversion.
+- There is no empty tuple, tuple iteration, tuple method, named unpacking, mutable tuple-target writeback, dynamic or negative tuple indexing, or tuple-to-collection conversion.
 - To take ownership of a non-Copy element, unpack the tuple.
 
 ### Views
@@ -10323,9 +10365,11 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 ### Comprehensions And Slices
 
 - List, set, and dictionary comprehensions are eager and always return fresh owned collections.
-- Comprehension clauses use bare-loop iteration only. There is no comprehension `mut` or `own` source form, no early `break` or `continue`, and no lazy result.
+- Comprehension clauses use bare-loop iteration only. There is no comprehension `mut` or `own` source form and no early `break` or `continue`.
 - Nested clauses are outer-major. A Queue comprehension receives until ordinary Queue iteration ends.
-- Generator expressions are not available. They report `AU2005` and point to an eager comprehension or an explicit loop.
+- A generator expression takes one `for` clause, `AU2232` otherwise. A list, set, or span source is copied when the expression is created, and another builtin collection is read into a list then. A bare generator expression must be a call's only argument, `AU2005` otherwise.
+- A generator expression lends each item to its expression. Moving a `str` or another non-copy part out of a tuple item, as in `list(s for (n, s) in pairs)`, reports `AU3002`; call `.clone()` on it.
+- A generator expression works in function bodies and lambda expression bodies. Elsewhere, such as in a contract or an indented lambda body, it reports `AU2232`.
 - List and str slices accept one contiguous half-open range. A value slice returns a fresh owned copy. `view part = values[a:b]` lends a list range as a `Span[T]`.
 - Written slice endpoints use `int64`. Negative endpoints normalize once. Invalid or reversed ranges trap with `AU4003`. Endpoints are not clamped.
 - str slice endpoints count Unicode scalar values, and str slicing is O(n): it scans the text up to the end endpoint, or the whole text for a negative or omitted end.
@@ -10338,9 +10382,10 @@ This page lists what the Aura compiler, runtime, and tools do not implement toda
 - `for value in mut set:` is not supported.
 - Callable-powered list algorithms are eager. `map` and `filter` return owned lists, and `filter` requires clone-safe elements.
 - Built-in natural sorting covers all integer types, `float32`, `float64`, `Duration`, and `str`. `str` orders by its UTF-8 bytes, with no locale, case folding, or normalization.
-- Tuples have no order, so a multi-part sort key needs a nominal type with an `Ord` implementation, or an integer or `str` key that encodes the parts.
+- Tuples order only when every element is an integer, float, `str`, `Duration`, or such a tuple. Other multi-part sort keys need a nominal type with an `Ord` implementation or a `compare` function.
 - Keyed `sort`, `map`, and `filter` accept only their exact bare or shared callback parameter capabilities. The callback may be a named function, a repeatable closure, or a packed Shared callable value.
-- There is no comparator-form sort, lazy map or filter, parallel traversal, mutable standard-library algorithm callback contract, or algorithm callback with mutable or owned element access.
+- A `compare` function and a `key` function cannot be given to the same sort. The lazy `Iterator` adapters work on iterators; the list `map` and `filter` methods stay eager.
+- There is no parallel traversal, mutable standard-library algorithm callback contract, or algorithm callback with mutable or owned element access.
 
 ### Static Storage and Fixed Arrays
 
@@ -10574,7 +10619,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 
 ### Other Runtime Limits
 
-- Floating-point `/`, `//`, or `%` by zero traps at runtime instead of producing IEEE 754 infinity or NaN.
+- Floating-point `/`, `//`, and `%` by zero follow IEEE 754: they give infinity, negative infinity, or NaN. Elementwise `Array` division by zero still stops the program.
 - `float32` literals that overflow may become infinity. Prefer `float64` when large literal validation matters.
 - A `float32` held in a field or payload whose declared type is a type parameter renders with the digits of its `float64` widening, so `print(Box[float32](item=x))` shows `Box(item=0.10000000149011612)` for `x: float32 = 0.1`. A field or payload declared `float32`, a `float32` printed directly or rendered by `str`, `to_string()`, or an f-string, and one held in a list, set, dict, tuple, or union render the shortest `float32` spelling.
 - Metrics are process-global counters within one running program.
@@ -10607,6 +10652,13 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 -->
 - One docstring is limited to 65,536 UTF-8 bytes, and one module's public documentation to 4,194,304 bytes. Exceeding either is `AU2042`. Enum variants, `impl` blocks, and local bindings have no documentation.
 - Recursive `aura fmt` and `aura test` traversal follows directory symlinks without cycle detection.
+
+### WebAssembly
+
+[WebAssembly](/manual/webassembly) commands and libraries are single-threaded.
+They have no task scheduler or closures. A library has no access
+to the host filesystem, environment or clock. Its exports pass scalars by
+value and text by offset into linear memory.
 
 ### Native Artifact Profile
 
@@ -10708,7 +10760,9 @@ the phase that owns the failure.
 | `AU20xx` | names and types |
 | `AU22xx` | source warnings |
 | `AU30xx` | ownership, loans, and transfer |
+| `AU31xx` | WebAssembly target checks |
 | `AU40xx` | runtime-checked traps |
+| `AU41xx` | blocking foreign declarations and WebAssembly toolchain |
 | `AU50xx` | unused bindings |
 
 `aura lint` warnings use `AU2271` to `AU2289`, plus the compiler warnings
@@ -10760,7 +10814,7 @@ String and format-specification diagnostics are described under
 | `AU2002` | type mismatch | A value of the wrong type, a callback with the wrong contract, a type without the ordering an operation needs, or a format specification that does not fit its value. | Make the value's type match the type the position requires. |
 | `AU2003` | unsupported operator | An operator the operand types do not define, including ordering or arithmetic on a union. | Use an operator the operand types define. |
 | `AU2004` | argument binding | Arguments that do not bind to the callee's parameters. | Match the call to the callee's parameter list. |
-| `AU2005` | unsupported syntax or feature | Python-shaped source, a generator expression, slice assignment to a list or `str`, a decorator inside a function body, or a reserved FFI contract. | Use the Aura form the message names. |
+| `AU2005` | unsupported syntax or feature | Python-shaped source, a generator expression that is not a call's only argument, slice assignment to a list or `str`, a decorator inside a function body, or a reserved FFI contract. | Use the Aura form the message names. |
 | `AU2006` | builtin method collision | A trait method whose name shadows a builtin member of its target. | Rename the trait method. |
 | `AU2007` | builtin function redefinition | A module-level function named after a builtin function. | Rename the function. |
 | `AU2008` | equality unavailable | `==`, `!=`, or an equality-based collection operation on a type without equality. | Use a type that defines equality, or avoid the equality-based operation. |
@@ -10821,6 +10875,10 @@ String and format-specification diagnostics are described under
 | `AU2160` | refinement not allowed here | A `where` refinement on a local function's signature or on a field of an `extern "C"` class, which have no contract to carry it. | Write the refinement on a parameter or the result of a function, method or `extern` function, on a type alias, or on a class field, or state the condition with `assert`. See [Refinement Types](/manual/contracts#refinement-types). |
 | `AU2161` | tensor shape type not allowed here | `Tensor[E, (A, B)]` inside another type, in a union, on a field or local, or on a local function's signature. | Write the shape on a parameter or the result of a function or method, or state it with a contract about `shape()`. See [Tensor Shape Types](/manual/contracts#tensor-shape-types). |
 | `AU2162` | bad axis in a tensor shape type | An axis that is not a size, a name, or `_`, such as an expression. | Write each axis as a size such as `768`, a name such as `B`, or `_`. |
+| `AU2230` | compare function result | A `compare=` function for `list.sort` or `sorted` that does not return `int64`. | Return a negative number when the first value sorts first, zero for a tie, and a positive number otherwise. |
+| `AU2231` | sort key and compare together | A sort given both `key=` and `compare=`. | Fold the key into the comparison, or drop `compare`. |
+| `AU2232` | generator expression form | A generator expression with more than one `for` clause, or one outside a function body or lambda expression body. | Write a generator function, or use an eager list comprehension. |
+| `AU2233` | run-time format specification value | A format specification with replacement fields, such as `{x:>{width}}`, on a value that is not a number, `str`, or `bool`. | Use a fixed specification, or format `str(value)`. |
 | `AU2999` | general compile-time rejection | A rejection that has no narrower public category. | Follow the message. |
 
 **`AU2002` type mismatch.** List `map`, `filter`, and keyed `sort` require the
@@ -11200,6 +11258,14 @@ owner's region.
 
 [Compile-time evaluation limits](/manual/compile-time#module-bindings)
 
+### WebAssembly Codes
+
+| Code | Cause | How to fix |
+| --- | --- | --- |
+| `AU3100` | An import or operation needs a host service the target lacks. | Use a [supported operation](/manual/webassembly#runtime-limits) or build for a native target. |
+| `AU3101` | The output mode, entry point or exported name does not fit the target. | Give a WASI command a `main()`. Use `--lib` with named exports for `wasm32-unknown-unknown`. Move top-level statements into functions, avoid reserved names and omit [incompatible flags](/manual/webassembly#setup). |
+| `AU4110` | A required tool or target library is missing, or linking failed. | Check the linker message and follow [WebAssembly setup](/manual/webassembly#setup) to install matching tools and libraries. |
+
 ### Runtime Codes
 
 | Code | Meaning | Common causes | How to fix |
@@ -11577,11 +11643,11 @@ expression lambdas.
 
 ### Comprehensions
 
-Eager list, set, and dictionary comprehensions are accepted. A generator
-expression, parenthesized or used as a call argument, receives this exact
+Eager list, set, and dictionary comprehensions are accepted. A bare
+generator expression that is not a call's only argument receives this exact
 `AU2005`:
 
-    generator expressions are unavailable; use an eager owned list comprehension or an explicit loop
+    a generator expression must be the only argument of a call; put it in parentheses
 
 `mut` or `own` in a comprehension clause is malformed syntax. It receives
 `AU1101` with this exact message:
@@ -11627,8 +11693,10 @@ proves the error.
 | --- | --- |
 | `AU1001` | A malformed or unterminated ordinary, triple-quoted, or raw string, including a later physical line that contains an invalid escape. |
 | `AU1002` | A raw or triple-quoted f-string prefix. The guidance names the supported form. |
-| `AU1101` | Malformed static format grammar, nested fields, unsupported codes, or a width or precision above `1_000_000`. |
+| `AU1101` | Malformed static format grammar, a replacement field inside a spec with a spec of its own, unsupported codes, or a width or precision above `1_000_000`. |
 | `AU2002` | A valid specification that does not fit the interpolation's static type. |
+| `AU2233` | A spec with replacement fields on a value that is not a number, `str`, or `bool`. |
+| `AU4001` | A spec built when the program runs that is malformed or does not suit the value. |
 | `AU4003` | An empty separator in `str.split_once` or `str.rsplit_once`, an empty text in `str.count`, or a negative `str.repeat` count. |
 | `AU4005` | Constructed string output above the 64 MiB limit. The trap happens before the oversized append changes the partial result. `str.repeat` checks the full size before it allocates. |
 
@@ -13934,9 +14002,21 @@ For non-numeric user types, `/` requests `Div.div`. `//` requests
 `FloorDiv.floor_div` when neither a builtin numeric rule nor the builtin
 `Duration // int64` rule applies.
 
-Tuple `<`, `<=`, `>`, and `>=` are static errors. Aura has no lexicographic
-tuple ordering, and an `Ord` implementation cannot add one to a structural
-tuple type.
+Tuple `<`, `<=`, `>`, and `>=` compare lexicographically: the first pair of
+elements that differ decides, and a tuple that ties on every element is
+equal. Both operands must have the same tuple type, `AU2002` otherwise, and
+every element must be an integer, float, `str`, `Duration`, or such a tuple,
+`AU2003` otherwise. An `Ord` implementation cannot add an order to a
+structural tuple type.
+
+```aura
+def main():
+    print((1, "b") < (1, "c"))
+    print((2, 0) > (1, 9))
+```
+
+A float element that is NaN compares as it does alone: `(nan, 1) < (nan, 2)`
+is false, because the first pair is neither equal nor ordered.
 
 ## Membership And Comparison Chains
 
@@ -14403,9 +14483,35 @@ itself become a stored comprehension element. See
 
 ### Generator Expressions
 
-Generator expressions are unavailable. `(value for value in values)` and
-`consume(value for value in values)` report `AU2005`. The diagnostic suggests
-an eager owned list comprehension or an explicit loop.
+A generator expression is a lazy iterator: it computes each item only when
+something asks for the next one. It is written like a list comprehension in
+parentheses, with one `for` clause and any number of `if` filters:
+
+```aura
+def main():
+    values = [1, 2, 3, 4, 5]
+    print(sum(x * x for x in values))
+    print(any(x > 4 for x in values))
+    evens = (x for x in range(1_000_000_000) if x % 2 == 0)
+    print(evens.take(3).collect())
+```
+
+- The result is an `iter.Iterator[T]`, so `for` loops, comprehensions, the
+  lazy adapters, and `collect()` all read it.
+- A generator expression that is a call's only argument needs no extra
+  parentheses: `sum(x for x in values)`. With other arguments, parenthesize
+  it, `AU2005` otherwise.
+- The element and filters behave as lambda bodies, with the same capture
+  rules. The target may be a name or a tuple of names, as in
+  `(k for k, v in pairs)`.
+- An iterator source is consumed as items are asked for, and a direct
+  `range(...)` call counts lazily. A list, set, or span source is copied when
+  the expression is created, so the original stays usable. Another builtin
+  collection is read into a list then.
+- `any(...)` and `all(...)` of a generator expression stop at the first item
+  that decides the answer. `sum`, `min`, `max`, `sorted`, `reversed`, and
+  `list` read every item.
+- A second `for` clause reports `AU2232`; write a generator function instead.
 
 ## F-Strings
 
@@ -14423,6 +14529,24 @@ Interpolation contents are ordinary expressions. A top-level colon starts a
 statically checked format specification. It supports fill, alignment, sign,
 width, decimal grouping, precision, and a closed set of string and numeric
 type codes.
+
+A specification can contain replacement fields, such as `{x:>{width}}`. Each
+field is rendered when the program runs, and the resulting text is the
+specification:
+
+```aura
+def main():
+    width = 8
+    digits = 2
+    print(f"[{3.14159:>{width}.{digits}f}]")
+```
+
+- The value must be a number, `str`, or `bool`, `AU2233` otherwise.
+- A field inside a specification has no specification of its own, `AU1101`
+  otherwise.
+- A specification that is malformed or does not suit the value stops the
+  program with `AU4001`.
+- The value is evaluated before the fields of its specification.
 
 - For numeric values, a width that begins with `0` pads after the sign, like
   Python's `09.3f` shorthand.
@@ -14613,7 +14737,6 @@ one value per line.
 
 Aura 0.18 expressions do not include:
 
-- generator expressions
 - assignment expressions
 - call-site capability annotations
 - non-numeric casts
@@ -14707,7 +14830,7 @@ Compile-time codes:
 | `AU2002` | A type, constructor-payload, match-result, or index-type mismatch. |
 | `AU2003` | An unsupported unary, binary, compound, membership, or cast operator. |
 | `AU2004` | Call or constructor argument binding failed. |
-| `AU2005` | An unsupported syntax or expression feature, including generator expressions and slice assignment to a list or `str`. |
+| `AU2005` | An unsupported syntax or expression feature, including a bare generator expression beside other arguments and slice assignment to a list or `str`. |
 | `AU2008` | Equality on a union that has a member without equality. |
 | `AU2010` | A value is not a direct member of its expected union. |
 | `AU2011` | A literal that more than one union member could accept. |
@@ -14772,8 +14895,8 @@ include:
 - power, `round`, and `divmod`
 - contextual `is None` and `is not None` tests with short-circuit narrowing
 
-Generator expressions, assignment expressions, nonnumeric casts, and call-site
-capability modifiers are unavailable.
+Assignment expressions, nonnumeric casts, and call-site capability modifiers
+are unavailable.
 
 Design record:
 [ADR-0025](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0025-newline-continuation-and-delimited-layout.md),
@@ -30298,7 +30421,47 @@ def main():
 - `invariant` clauses on an iterator loop are checked once per item, after
   the target is bound.
 - `Iterator[T]` also provides `collect(own self) -> list[T]`, which drains
-  the iterator into a list.
+  the iterator into a list, and the adapters and consumers below.
+
+Every `Iterator[T]` has these methods. Each one takes the iterator by value.
+An adapter returns a new lazy iterator that does no work until something
+asks it for an item. A consumer reads items until it has its answer.
+
+| Method | Kind | Result |
+| --- | --- | --- |
+| `map(f: def(T) -> U)` | adapter | each item passed through `f` |
+| `filter(keep: def(T) -> bool)` | adapter | the items for which `keep` is true |
+| `take(count: int64)` | adapter | at most the first `count` items |
+| `skip(count: int64)` | adapter | the items after the first `count` |
+| `take_while(keep: def(T) -> bool)` | adapter | items until `keep` is false for one |
+| `skip_while(drop: def(T) -> bool)` | adapter | items from the first one `drop` rejects |
+| `enumerated()` | adapter | `(position, item)` pairs, counting from zero |
+| `chain(other)` | adapter | the items, then those of `other`, an iterator of the same item type |
+| `collect()` | consumer | `list[T]` of every item |
+| `count()` | consumer | how many items there were |
+| `fold(initial: Acc, combine: def(Acc, T) -> Acc)` | consumer | the items combined into one value |
+| `any(test: def(T) -> bool)` | consumer | `true` at the first item that passes |
+| `all(test: def(T) -> bool)` | consumer | `false` at the first item that fails |
+| `find(test: def(T) -> bool)` | consumer | the first item that passes, or `None` |
+
+```aura
+from iter import Generator
+
+def naturals() -> Generator[int64]:
+    mut n = 0
+    while true:
+        yield n
+        n += 1
+
+def main():
+    squares = naturals().map(lambda n: n * n).filter(lambda n: n % 2 == 1)
+    print(squares.take(3).collect())  # [1, 9, 25]
+```
+
+A [generator expression](/manual/expressions#generator-expressions) such as
+`(n * n for n in values if n > 0)` is written with these adapters.
+`iter.range_iter(start, stop, step)` is a lazy counterpart of `range`, and
+`iter.list_iter(values)` iterates an owned list.
 
 `for` loops over `enumerate(iterator)` and `zip(first, second)` with two
 iterators stay lazy: each iteration calls `next` on each operand in order,
@@ -31530,6 +31693,9 @@ See [Execution Model](/manual/execution-model) and [Current Limits](/manual/curr
 ## Platform And Distribution Support
 
 Release archives target glibc Linux on x86-64 and arm64, macOS on x86-64 and Apple silicon, and Windows on x86-64. Each archive includes the native runtime and linker manifest used by `aura build`. Cargo and the Aura source checkout are not runtime dependencies of an installed archive. A host C compiler is still required, or on Windows the Microsoft linker from the Visual Studio C++ build tools.
+
+[WebAssembly](/manual/webassembly) builds use `wasm32-wasip1` for commands
+and `wasm32-unknown-unknown` with `--lib` for embedded libraries.
 
 On a Linux host, `aura build --target` builds programs for glibc and musl Linux on x86-64 and arm64. `aura build --freestanding` writes an object with no runtime for x86-64, AArch64, and RISC-V. [CLI And Tooling](/manual/cli-and-tooling) and [Freestanding Builds](/manual/freestanding) describe both.
 
@@ -32833,7 +32999,7 @@ Tuple types are structural. Two tuple types are equal exactly when they have the
 
 **Equality.** Tuple `==` and `!=` require both operands to have the same static tuple type. Equality compares corresponding element values recursively. When one operand is a tuple literal and the other has a known tuple type, that exact type contextually types the literal, recursively. This rule is symmetric.
 
-`<`, `<=`, `>`, and `>=` are not defined for tuples. Aura does not infer a lexicographic ordering.
+**Ordering.** `<`, `<=`, `>`, and `>=` compare tuples lexicographically when every element is an integer, float, `str`, `Duration`, or such a tuple. The first pair of elements that differ decides. Both operands must have the same tuple type. `list.sort` and `sorted` use the same order. See [Ordering](/manual/expressions#operator-traits).
 
 **Optional tuples.** An optional tuple is the ordinary union of a complete tuple type with `None`: `(str, int64) | None`.
 
@@ -32877,9 +33043,9 @@ Both complete operand expressions are evaluated once, left to right. The compari
 
 A tuple value may carry runtime element-type, transport, or backend metadata. That metadata is not an additional equality component, because the checker has already required one common static tuple type.
 
-Tuple equality links follow the ordinary comparison-chain contract. For example, `first == middle != last` evaluates `first`, then `middle`, and compares the first link. It evaluates `last` only when that link is true. Each evaluated operand, including `middle`, is evaluated once. Tuple ordering is a static error.
+Tuple equality links follow the ordinary comparison-chain contract. For example, `first == middle != last` evaluates `first`, then `middle`, and compares the first link. It evaluates `last` only when that link is true. Each evaluated operand, including `middle`, is evaluated once. Tuple ordering links follow the same contract.
 
-**Rendering.** A rendered tuple uses parentheses, `, ` between elements, and one final comma for a singleton: `(1, 2)` and `(1,)`. Each element uses its ordinary Aura rendering, so a contained `str` is not quoted. `print`, f-string interpolation, and backend diagnostics all use this format. Rendering plays no part in tuple equality and does not define tuple ordering.
+**Rendering.** A rendered tuple uses parentheses, `, ` between elements, and one final comma for a singleton: `(1, 2)` and `(1,)`. Each element uses its ordinary Aura rendering, so a contained `str` is not quoted. `print`, f-string interpolation, and backend diagnostics all use this format. Rendering plays no part in tuple equality or tuple ordering.
 
 ```aura
 def make_record() -> (str, int64):
@@ -32975,7 +33141,6 @@ Aura 0.18 does not have these tuple features:
 - an empty tuple
 - tuple iteration
 - tuple methods
-- tuple ordering
 - named tuple elements
 - mutable tuple-target writeback
 - tuple slicing
@@ -34261,6 +34426,8 @@ proved, and why. The verifier does not check the body. Callers are still
 verified against the function's contract, and that contract stays a runtime
 check on entry and return, so a trusted body that breaks its `ensures`
 stops the run instead of misleading its callers.
+A lambda written in a trusted function, and one a generator expression there
+becomes, shares the function's trust: its body is not checked either.
 
 ```aura
 import time
@@ -35173,6 +35340,170 @@ each byte of standard output, the exit status and the runtime trap
 code. The report lists skipped files separately. A fixture needs at least
 one proved check. A failed function stops the default build, so its file
 cannot enter the comparison.
+
+## Source: docs/manual/webassembly.md
+
+# WebAssembly
+
+Build a command for Wasmtime with `wasm32-wasip1`. Choose
+`wasm32-unknown-unknown` and `--lib` to call Aura from a browser or Node.js.
+
+## Setup
+
+Start in an Aura source checkout with [the compiler built from source](https://github.com/johnolafenwa/Aura/blob/main/CONTRIBUTING.md)
+and `aura` on your path. Install the target libraries once.
+
+```sh
+bash scripts/install-wasm.sh
+```
+
+The script installs both Rust targets and builds the Aura runtime for them.
+The compiler uses LLVM's WebAssembly backend and the Rust toolchain's
+`wasm-ld` linker. Keep `rustc` on your path. Aura looks for the runtime in
+`AURA_WASM_RUNTIME_DIR`, then `CARGO_TARGET_DIR`, then the checkout's
+`target` directory. Set the variable to the directory that contains both
+target directories.
+
+By default, `aura build` replaces the source file's extension with
+`.wasm`. Set `-o` to choose another output path. If the build reports
+`AU3101`, check that only the library uses `--lib`. Omit `--debug` and
+`--target-cpu` for both targets. A WebAssembly library also rejects
+`--name` and `--header`. Its entry points use the names in your source
+and the build writes no C header.
+
+## Run a Command
+
+A command starts in a parameterless `main`. Return `None` for success or
+`int32` for an exit code. Put executable statements inside functions.
+Install [Wasmtime](https://wasmtime.dev/) to run this program.
+
+<<< ../../examples/webassembly/hello.au{aura}
+
+```sh
+aura build --target wasm32-wasip1 -o hello.wasm examples/webassembly/hello.au
+wasmtime hello.wasm
+```
+
+The command prints `Hello, WebAssembly!`. Wasmtime supplies the WebAssembly
+System Interface (WASI) Preview 1 imports directly. You can run the
+`.wasm` file without converting it to a component.
+
+## Call a Library
+
+Mark each entry point with `export "C" def`. A library needs no `main`.
+Use scalar or `str` parameters and results, or return `None`. An export
+cannot take a `mut` parameter. The runtime reserves names starting with
+`aura_`, plus `memory`, `memcpy`, `memset` and `memmove`.
+
+<<< ../../examples/webassembly/exports.au{aura}
+
+```sh
+aura build --target wasm32-unknown-unknown --lib -o exports.wasm examples/webassembly/exports.au
+```
+
+The module has no imports. Save this as `call.mjs` beside `exports.wasm`
+and run `node call.mjs`.
+
+```js
+import { readFile } from "node:fs/promises"
+
+const bytes = await readFile(new URL("./exports.wasm", import.meta.url))
+const { instance } = await WebAssembly.instantiate(bytes, {})
+const api = instance.exports
+console.log(api.add(19, 23)) // 42n
+```
+
+In a browser, load the same module with
+`const bytes = await (await fetch("./exports.wasm")).arrayBuffer()`.
+The example adds two 32-bit integers and returns a 64-bit sum.
+
+| Aura | WebAssembly | JavaScript |
+| --- | --- | --- |
+| `bool` | `i32` | `0` or `1` |
+| Signed and unsigned integers through 32 bits | `i32` | `Number` |
+| `int64`, `uint64` | `i64` | `BigInt` |
+| `float32`, `float64` | `f32`, `f64` | `Number` |
+| `str` | `i32` | Offset into memory |
+| `None` result | No value | `undefined` |
+
+JavaScript reads integer results as signed. For an unsigned result, use
+`value >>> 0` for `uint32` or `BigInt.asUintN(64, value)` for `uint64`.
+
+## Passing Text
+
+A `str` crosses the boundary as a 32-bit offset into the exported
+`memory`. The host writes UTF-8 bytes followed by one zero byte. Request
+the exact byte count including that terminator. The allocator fills the
+buffer with zeroes and returns zero on failure. Pass only live offsets
+from this instance. Invalid UTF-8 or a missing terminator traps.
+
+Append this code to `call.mjs` to send a string and read the result.
+
+```js
+const text = new TextEncoder().encode("café")
+const input = api.aura_wasm_alloc(text.length + 1) >>> 0
+if (!input) throw new Error("Allocation failed")
+const buffer = new Uint8Array(api.memory.buffer, input, text.length)
+buffer.set(text)
+
+const output = api.echo(input) >>> 0
+const length = api.aura_wasm_len(output)
+const result = new Uint8Array(api.memory.buffer, output, length)
+console.log(new TextDecoder().decode(result)) // café
+api.aura_wasm_free(output)
+api.aura_wasm_free(input)
+```
+
+The call borrows the input and returns an owned reference. Release each
+reference once, even when the offsets are equal. Write only to a fresh
+input buffer. The length excludes the terminator and counts embedded zero
+bytes. The `>>> 0` conversion reads a WebAssembly integer as an unsigned
+offset. Create a fresh view after a call that can grow memory because
+growth can detach the old buffer.
+
+## Runtime Limits
+
+Both targets use the [freestanding subset](/manual/freestanding#what-a-freestanding-program-may-hold).
+Build with `--target` alone for a command and add `--lib` for a library.
+The `--freestanding` flag selects a relocatable object build.
+
+| Feature | Command | Library |
+| --- | --- | --- |
+| Heap, text, lists and dictionaries | Freestanding operations | Freestanding operations |
+| Closures | Unsupported | Unsupported |
+| Tasks and threads | Unsupported | Unsupported |
+| Failed checks | Trap | Trap |
+| Standard output | `print` of text or a scalar | Unsupported |
+| Files | `fs.exists` | Unsupported |
+| Environment | `sys.env` | Unsupported |
+| Clocks | `sys.unix_time_ms` and `sys.monotonic_time_ms` | Unsupported |
+
+A failed check stops the current call. In JavaScript the call throws
+`WebAssembly.RuntimeError`. Discard the instance after a trap.
+
+Wasmtime exposes only the directories and environment variables you grant
+to the command. For example, `wasmtime run --dir . --env MODE=test app.wasm`
+grants access to the current directory and sets `MODE`.
+
+See [WebAssembly diagnostics](/manual/diagnostics#webassembly-codes) for
+unsupported imports, entry point errors and linker failures.
+
+## File Size
+
+These are the linked files from the commands above on x86-64 Linux with
+LLVM 22.1.2 and Rust 1.95.0. Sizes depend on the runtime functions the
+program uses. They exclude the host and its memory.
+
+| File | Bytes |
+| --- | ---: |
+| `hello.wasm` | 49,710 |
+| `exports.wasm` | 17,322 |
+
+## Design Record
+
+- [WebAssembly Targets](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0278-webassembly-targets.md)
+- [Library Exports](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0279-webassembly-library-abi.md)
+- [WASI Command Runtime](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0280-wasi-command-runtime.md)
 
 ## Source: docs/manual/xml.md
 
@@ -41656,7 +41987,8 @@ to a function:
 
 ```aura
 def percent_read(pages: int64, pages_read: int64) -> float64:
-    requires pages > 0
+    requires pages > 0 and pages_read >= 0
+    ensures result >= 0.0
     return pages_read.to_float() / pages.to_float() * 100.0
 
 def main():
@@ -41677,11 +42009,13 @@ because Aura never converts between integer and float types for you, and `/`
 isn't defined on two `int64` values at all (that was the `AU2003` error in
 [Data types](/book/ch03-02-data-types)). A percentage is a ratio, so the
 rounding `.to_float()` allows is fine here. The `:.1f` in the f-string prints
-the result with one decimal place, as it would in Python. The `requires` line
-is the kind of contract we met in [Functions](/book/ch03-03-functions): a
-book with no pages would make the division meaningless, so every caller must
-pass a page count above zero, and `aura run` proves that `main` does before
-it starts.
+the result with one decimal place, as it would in Python. The `requires` and
+`ensures` lines are the contracts we met in
+[Functions](/book/ch03-03-functions). The `ensures` line promises a
+percentage that is never negative. A book with no pages would break that
+promise, since `0.0 / 0.0` is NaN, so every caller must pass a page count above
+zero and a read count that isn't negative. `aura run` proves that `main` does
+before it starts.
 
 The program works, but look at the signature: `percent_read(pages: int64,
 pages_read: int64)`. Both parameters have the same type, so nothing stops us
@@ -41706,7 +42040,8 @@ A tuple lets us carry the two numbers as one value:
 
 ```aura
 def percent_read(progress: (int64, int64)) -> float64:
-    requires progress[0] > 0
+    requires progress[0] > 0 and progress[1] >= 0
+    ensures result >= 0.0
     return progress[1].to_float() / progress[0].to_float() * 100.0
 
 def main():
@@ -41743,7 +42078,8 @@ class Book:
     pages_read: int64 = 0
 
 def percent_read(book: Book) -> float64:
-    requires book.pages > 0
+    requires book.pages > 0 and book.pages_read >= 0
+    ensures result >= 0.0
     return book.pages_read.to_float() / book.pages.to_float() * 100.0
 
 def main():
@@ -41783,7 +42119,8 @@ class Book:
     pages_read: int64 = 0
 
 def percent_read(book: Book) -> float64:
-    requires book.pages > 0
+    requires book.pages > 0 and book.pages_read >= 0
+    ensures result >= 0.0
     return book.pages_read.to_float() / book.pages.to_float() * 100.0
 
 def read_pages(book: mut Book, count: int64):
@@ -41875,7 +42212,8 @@ class Book:
     pages_read: int64 = 0
 
 def percent_read(book: Book) -> float64:
-    requires book.pages > 0
+    requires book.pages > 0 and book.pages_read >= 0
+    ensures result >= 0.0
     return book.pages_read.to_float() / book.pages.to_float() * 100.0
 
 def read_pages(book: mut Book, count: int64):
@@ -41949,7 +42287,8 @@ class Book:
     pages_read: int64 = 0
 
     def percent_read(self) -> float64:
-        requires self.pages > 0
+        requires self.pages > 0 and self.pages_read >= 0
+        ensures result >= 0.0
         return self.pages_read.to_float() / self.pages.to_float() * 100.0
 
     def is_finished(self) -> bool:
@@ -46583,6 +46922,18 @@ specification against the type of the value before the program runs, so a
 output. `"-".repeat(26)` makes a string of 26 dashes; it's the same method the
 progress bar used in [Chapter 7](/book/ch07-00-modules-and-packages).
 
+A width or precision can also come from a variable. Put the variable in its
+own braces inside the specification, and it is filled in when the program
+runs:
+
+```aura
+def main():
+    names = ["Ada", "Grace", "Al"]
+    width = max([len(name) for name in names])
+    for name in names:
+        print(f"|{name:<{width}}|")
+```
+
 The pattern in `score_line`, collecting pieces in a `list[str]` and joining
 them once at the end, is the clearest way to build a string out of many
 parts. For a few pieces in a loop, `+=` on a mutable string works too:
@@ -47299,30 +47650,27 @@ names` or `for name in own names` inside the brackets is a syntax error
 
 ### Something comprehensions don't do
 
-Python lets you drop the brackets inside a function call, as in `sum(score *
-2 for score in scores)`, to make a *generator expression* that produces
-values one at a time. Aura has no generator expressions:
+Drop the brackets inside a function call, as in `sum(s * 2 for s in
+scores)`, and you get a *generator expression* instead. It produces values one
+at a time rather than building a list first:
 
-```aura check-fail:AU2005
+```aura
+@trusted("two small scores, so doubling and summing them cannot overflow")
 def main():
     scores = [72, 95]
     print(sum(s * 2 for s in scores))
+    print(any(s > 90 for s in scores))
 ```
 
 ```console
-$ aura check src/main.au
-error[AU2005]: generator expressions are unavailable; use an eager owned list comprehension or an explicit loop
- --> src/main.au:3:21
-  |
-3 |     print(sum(s * 2 for s in scores))
-  |                     ^
+$ aura run src/main.au
+334
+true
 ```
 
-Add the brackets, `sum([s * 2 for s in scores])`, and you get a list
-comprehension, which builds the whole list first. For the collection sizes in
-most programs that's fine. When the values really should come one at a time,
-write a generator function with `yield`, which
-[Chapter 10](/book/ch10-04-iterators-and-generators) covers.
+`any` stops as soon as it finds a score above 90. A generator expression takes
+one `for` clause; for anything more involved, write a generator function with
+`yield`. [Chapter 10](/book/ch10-04-iterators-and-generators) covers both.
 
 ## Reducing a collection to one value
 
@@ -52469,7 +52817,7 @@ def parse_all[T: Parse](texts: list[str]) -> Result[list[T], str]:
     return Result.Ok(values)
 
 def average_dollars(prices: list[Money]) -> float64:
-    requires len(prices) > 0
+    # An empty list would give NaN, so `main` checks the length first.
     mut total = 0.0
     for price in prices:
         total += price.cents.to_float()
@@ -52817,6 +53165,63 @@ A generator that is paused at a `yield` might be holding a file open inside a
 `yield` returns as a bare `return` would, so its `with` exits run once, in the
 usual order. You can also call `close()` yourself when the cleanup should
 happen at a particular point.
+
+## Lazy pipelines and generator expressions
+
+`collect()` is one of several methods every iterator has. The others build
+pipelines that stay lazy: `map` transforms each item, `filter` keeps some of
+them, `take` stops after a few, and consumers such as `count`, `any`, and
+`find` read only as far as they need to. Because nothing runs until you ask,
+a pipeline over an endless generator is fine as long as something stops it:
+
+```aura
+from iter import Generator
+
+@trusted("every run stops long before the counter nears 2^63")
+def naturals() -> Generator[int64]:
+    mut n = 0
+    while true:
+        yield n
+        n += 1
+
+@trusted("the squares are of the first few naturals, far below 2^63")
+def main():
+    odd_squares = naturals().map(lambda n: n * n).filter(lambda n: n % 2 == 1)
+    print(odd_squares.take(4).collect())
+    print(naturals().find(lambda n: n * n > 50))
+```
+
+```console
+$ aura run pipeline.au
+[1, 9, 25, 49]
+8
+```
+
+A generator expression writes the same pipeline in comprehension form. It
+looks like a list comprehension in parentheses, and it produces items one at
+a time instead of building a list. As the only argument of a call it needs
+no extra parentheses:
+
+```aura
+@trusted("four small prices, so doubling and summing them cannot overflow")
+def main():
+    prices = [12, 7, 30, 4]
+    print(sum(p * 2 for p in prices if p > 5))
+    print(any(p > 25 for p in prices))
+    cheap = (p for p in prices if p < 10)
+    print(cheap.collect())
+```
+
+```console
+$ aura run genexp.au
+98
+true
+[7, 4]
+```
+
+`any` stops at the first price above 25, and `sum` reads every item. A
+generator expression over a list copies the list when it is created, so
+`prices` is still yours afterwards.
 
 ## Making your own types iterable
 
@@ -69051,6 +69456,25 @@ The full rules, including the other types that cross and how static
 libraries link, are in [C Libraries](/manual/c-libraries). The repository's
 *examples/c_library* directory has this library with a C program and a
 Python script that call every function.
+
+## Calling a library from JavaScript
+
+What if the caller runs in a browser? We can keep the same `export "C"`
+declarations and build a WebAssembly module. Try the two functions in
+*examples/webassembly/exports.au* after following the
+[WebAssembly setup instructions](/manual/webassembly).
+
+```sh
+aura build --target wasm32-unknown-unknown --lib -o exports.wasm examples/webassembly/exports.au
+```
+
+Once you've loaded the module, `instance.exports.add(19, 23)` gives you
+`42n`. The `n` tells you JavaScript received a `BigInt`. We added two
+32-bit integers and returned a 64-bit sum so every possible sum fits.
+For `echo`, we need one more step. The browser and the module have separate
+storage, so we copy the text into the module's memory before the call.
+[Passing Text](/manual/webassembly#passing-text) shows how to copy the
+answer back and release both references.
 
 ## Source: docs/book/ch19-00-final-project.md
 

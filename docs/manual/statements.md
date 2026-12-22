@@ -377,7 +377,49 @@ def main():
 - `invariant` clauses on an iterator loop are checked once per item, after
   the target is bound.
 - `Iterator[T]` also provides `collect(own self) -> list[T]`, which drains
-  the iterator into a list.
+  the iterator into a list, and the adapters and consumers below.
+
+Every `Iterator[T]` has these methods. Each one takes the iterator by value.
+An adapter returns a new lazy iterator that does no work until something
+asks it for an item. A consumer reads items until it has its answer.
+
+| Method | Kind | Result |
+| --- | --- | --- |
+| `map(f: def(T) -> U)` | adapter | each item passed through `f` |
+| `filter(keep: def(T) -> bool)` | adapter | the items for which `keep` is true |
+| `take(count: int64)` | adapter | at most the first `count` items |
+| `skip(count: int64)` | adapter | the items after the first `count` |
+| `take_while(keep: def(T) -> bool)` | adapter | items until `keep` is false for one |
+| `skip_while(drop: def(T) -> bool)` | adapter | items from the first one `drop` rejects |
+| `enumerated()` | adapter | `(position, item)` pairs, counting from zero |
+| `chain(other)` | adapter | the items, then those of `other`, an iterator of the same item type |
+| `collect()` | consumer | `list[T]` of every item |
+| `count()` | consumer | how many items there were |
+| `fold(initial: Acc, combine: def(Acc, T) -> Acc)` | consumer | the items combined into one value |
+| `any(test: def(T) -> bool)` | consumer | `true` at the first item that passes |
+| `all(test: def(T) -> bool)` | consumer | `false` at the first item that fails |
+| `find(test: def(T) -> bool)` | consumer | the first item that passes, or `None` |
+
+```aura
+from iter import Generator
+
+
+def naturals() -> Generator[int64]:
+    mut n = 0
+    while true:
+        yield n
+        n += 1
+
+
+def main():
+    squares = naturals().map(lambda n: n * n).filter(lambda n: n % 2 == 1)
+    print(squares.take(3).collect())  # [1, 9, 25]
+```
+
+A [generator expression](/manual/expressions#generator-expressions) such as
+`(n * n for n in values if n > 0)` is written with these adapters.
+`iter.range_iter(start, stop, step)` is a lazy counterpart of `range`, and
+`iter.list_iter(values)` iterates an owned list.
 
 `for` loops over `enumerate(iterator)` and `zip(first, second)` with two
 iterators stay lazy: each iteration calls `next` on each operand in order,

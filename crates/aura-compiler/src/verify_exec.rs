@@ -1206,10 +1206,11 @@ impl<'a> Exec<'a> {
 
     // ----- Types and fresh values ------------------------------------------
 
-    /// A float divisor is not zero of either sign: a float division by
-    /// zero stops the program.
+    /// A float divisor is not zero of either sign, when the MIR asks for
+    /// the check. Float division follows IEEE 754 and lowers with no trap,
+    /// so only MIR built with a checking policy has this obligation.
     fn oblige_float_divisor(&mut self, pc: &str, span: Span, divisor: &str, trap: ArithmeticTrap) {
-        if trap.checks_divisor() || trap == ArithmeticTrap::Runtime {
+        if trap.checks_divisor() {
             self.oblige(
                 ObligationKind::DivisionByZero,
                 span,
@@ -4746,6 +4747,8 @@ impl<'a> Exec<'a> {
                     BinaryOp::Eq => compare("fp.eq"),
                     BinaryOp::NotEq => Val::Bool(format!("(not (fp.eq {a} {b}))")),
                     BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                        // A float division by zero gives an infinity or
+                        // NaN (IEEE 754); its MIR carries no divisor check.
                         let result = if op == BinaryOp::Div {
                             self.oblige_float_divisor(&pc, span, &b, trap);
                             self.define_rounded(float, super::float::RoundedOp::Div(a, b))
@@ -4759,10 +4762,8 @@ impl<'a> Exec<'a> {
                         };
                         Val::Float(result, float)
                     }
-                    BinaryOp::FloorDiv | BinaryOp::Mod => {
-                        self.oblige_float_divisor(&pc, span, &b, trap);
-                        fresh(self)
-                    }
+                    // A float `//` or `%` by zero gives an infinity or NaN.
+                    BinaryOp::FloorDiv | BinaryOp::Mod => fresh(self),
                     _ => {
                         self.oblige(
                             ObligationKind::Overflow,
@@ -4797,6 +4798,21 @@ impl<'a> Exec<'a> {
                         } else {
                             not(&equal)
                         });
+                    }
+                }
+                if matches!(
+                    op,
+                    BinaryOp::Less | BinaryOp::LessEq | BinaryOp::Greater | BinaryOp::GreaterEq
+                ) {
+                    // Tuples order lexicographically (ADR-0296).
+                    let (first, second) = if matches!(op, BinaryOp::Less | BinaryOp::LessEq) {
+                        (&lhs, &rhs)
+                    } else {
+                        (&rhs, &lhs)
+                    };
+                    let or_equal = matches!(op, BinaryOp::LessEq | BinaryOp::GreaterEq);
+                    if let Some(ordered) = tuple_order(first, second, or_equal) {
+                        return Val::Bool(ordered);
                     }
                 }
                 if matches!(
@@ -7435,6 +7451,50 @@ pub(super) fn structural_eq(left: &Val, right: &Val) -> Option<String> {
         }
         _ => super::shapes::shaped_eq(left, right),
     }
+}
+
+/// The SMT term for `a < b` (or `a <= b` when `or_equal`) of two tuples,
+/// lexicographically: the first pair of elements that is not `==` decides
+/// through that pair's own `<` or `<=`, and all-equal tuples give
+/// `or_equal`. Elements are integers, floats of one width, `str`s, or such
+/// tuples; `None` for anything else, which stays unmodeled.
+fn tuple_order(a: &Val, b: &Val, or_equal: bool) -> Option<String> {
+    let (Val::Tuple(left), Val::Tuple(right)) = (a, b) else {
+        return None;
+    };
+    if left.len() != right.len() || left.is_empty() {
+        return None;
+    }
+    // `a op b` of two elements, where op is `<` or `<=`.
+    fn element_order(a: &Val, b: &Val, or_equal: bool) -> Option<String> {
+        Some(match (a, b) {
+            (Val::Int(a, _), Val::Int(b, _)) => {
+                format!("({} {a} {b})", if or_equal { "<=" } else { "<" })
+            }
+            (Val::Float(a, x), Val::Float(b, y)) if x == y => {
+                format!("({} {a} {b})", if or_equal { "fp.leq" } else { "fp.lt" })
+            }
+            (Val::Str(a), Val::Str(b)) => {
+                format!("({} {a} {b})", if or_equal { "str.<=" } else { "str.<" })
+            }
+            (Val::Tuple(_), Val::Tuple(_)) => tuple_order(a, b, or_equal)?,
+            _ => return None,
+        })
+    }
+    let mut cases = Vec::new();
+    let mut equal_before = Vec::new();
+    for (a, b) in left.iter().zip(right) {
+        let equal = structural_eq(a, b)?;
+        let mut case = equal_before.clone();
+        case.push(not(&equal));
+        case.push(element_order(a, b, or_equal)?);
+        cases.push(conjoin(&case));
+        equal_before.push(equal);
+    }
+    if or_equal {
+        cases.push(conjoin(&equal_before));
+    }
+    Some(format!("(or {} false)", cases.join(" ")))
 }
 
 pub(super) fn conjoin(parts: &[String]) -> String {

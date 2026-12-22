@@ -497,6 +497,26 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "unreachable statement",
     },
     DiagnosticCodeInfo {
+        code: "AU2230",
+        band: "names/types",
+        title: "compare function result",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2231",
+        band: "names/types",
+        title: "sort key and compare together",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2232",
+        band: "names/types",
+        title: "generator expression form",
+    },
+    DiagnosticCodeInfo {
+        code: "AU2233",
+        band: "names/types",
+        title: "run-time format specification value",
+    },
+    DiagnosticCodeInfo {
         code: "AU2271",
         band: "lint",
         title: "unused private function",
@@ -662,6 +682,16 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "invalid assembly output destination",
     },
     DiagnosticCodeInfo {
+        code: "AU3100",
+        band: "ownership",
+        title: "unsupported WebAssembly operation or module",
+    },
+    DiagnosticCodeInfo {
+        code: "AU3101",
+        band: "ownership",
+        title: "invalid WebAssembly entry point or build mode",
+    },
+    DiagnosticCodeInfo {
         code: "AU4001",
         band: "runtime",
         title: "runtime trap",
@@ -760,6 +790,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU4100",
         band: "names/types",
         title: "invalid blocking foreign declaration",
+    },
+    DiagnosticCodeInfo {
+        code: "AU4110",
+        band: "runtime",
+        title: "WebAssembly toolchain or linker failure",
     },
     DiagnosticCodeInfo {
         code: "AU5001",

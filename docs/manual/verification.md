@@ -450,6 +450,8 @@ proved, and why. The verifier does not check the body. Callers are still
 verified against the function's contract, and that contract stays a runtime
 check on entry and return, so a trusted body that breaks its `ensures`
 stops the run instead of misleading its callers.
+A lambda written in a trusted function, and one a generator expression there
+becomes, shares the function's trust: its body is not checked either.
 
 ```aura
 import time

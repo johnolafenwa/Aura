@@ -147,7 +147,10 @@ pub(crate) fn binary_trap(op: BinaryOp, left: NumericKind, right: NumericKind) -
         }
         BinaryOp::FloorDiv | BinaryOp::Mod if integer.is_some() => ArithmeticTrap::DivisionByZero,
         BinaryOp::FloorDiv | BinaryOp::Mod if float => ArithmeticTrap::Runtime,
-        BinaryOp::Div if integer.is_some() || float => ArithmeticTrap::DivisionByZero,
+        BinaryOp::Div if integer.is_some() => ArithmeticTrap::DivisionByZero,
+        // A float `/` follows IEEE 754: a zero divisor gives an infinity or
+        // NaN, so it cannot fail.
+        BinaryOp::Div if float => ArithmeticTrap::None,
         _ => ArithmeticTrap::None,
     }
 }
