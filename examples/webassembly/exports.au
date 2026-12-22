@@ -1,0 +1,8 @@
+export "C" def add(a: int32, b: int32) -> int64:
+    ensures result == (a as int64) + (b as int64)
+    return (a as int64) + (b as int64)
+
+
+export "C" def echo(value: str) -> str:
+    ensures result == value
+    return value.clone()

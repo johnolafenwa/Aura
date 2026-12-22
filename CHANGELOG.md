@@ -24,6 +24,9 @@ in this file.
   still stops it.
 - A lambda written in a `@trusted` function is trusted with it, so its
   body is not checked either.
+- Build [WebAssembly](docs/manual/webassembly.md) commands for Wasmtime with
+  `--target wasm32-wasip1`. Use `--target wasm32-unknown-unknown --lib` to
+  call exported functions from JavaScript.
 - A `lemma def` that calls itself, directly or through other lemmas, needs
   a `decreases` measure, and so does a `while` loop in a lemma body or a
   `by` block. Such erased proofs never run, so the verifier must know they

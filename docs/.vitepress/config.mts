@@ -98,6 +98,7 @@ export default defineConfig({
             { text: 'Closures', link: '/manual/closures' },
             { text: 'Foreign Function Interface', link: '/manual/ffi' },
             { text: 'C Libraries', link: '/manual/c-libraries' },
+            { text: 'WebAssembly', link: '/manual/webassembly' },
             { text: 'Freestanding Builds', link: '/manual/freestanding' },
             { text: 'Memory Module', link: '/manual/mem' },
             { text: 'Classes', link: '/manual/classes' },

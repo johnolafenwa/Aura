@@ -4920,6 +4920,24 @@ fn freestanding_state_selection_uses_the_target_and_the_entry_packages_flags() {
 }
 
 #[test]
+fn wasm_rejects_unsupported_imports_before_reachability() {
+    let temp = TempDir::new("aura-wasm-imports");
+    let path = temp.path().join("main.au");
+    for (name, import) in [
+        ("wasm32-unknown-unknown", "from fs import exists"),
+        ("wasm32-wasip1", "import process"),
+    ] {
+        let config = crate::BuildConfig::for_target(name, false).unwrap();
+        crate::with_build_config(config, || {
+            let source = format!("{import}\n\ndef main():\n    print(1)\n");
+            let error = check_path_with_source(&path, &source).unwrap_err();
+            assert_eq!(error.code, "AU3100");
+            assert!(error.message.contains(name));
+        });
+    }
+}
+
+#[test]
 fn semantic_diagnostics_recover_in_source_order_without_cascades() {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/diagnostics/ten-independent.au");

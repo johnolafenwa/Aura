@@ -58,7 +58,9 @@ the phase that owns the failure.
 | `AU20xx` | names and types |
 | `AU22xx` | source warnings |
 | `AU30xx` | ownership, loans, and transfer |
+| `AU31xx` | WebAssembly target checks |
 | `AU40xx` | runtime-checked traps |
+| `AU41xx` | blocking foreign declarations and WebAssembly toolchain |
 | `AU50xx` | unused bindings |
 
 `aura lint` warnings use `AU2270` to `AU2289`. Lint settings and REPL input
@@ -551,6 +553,14 @@ owner's region.
 | `AU3028` | An initializer exceeds the evaluation memory limit. | Reduce allocation and intermediate data. |
 
 [Compile-time evaluation limits](/manual/compile-time#module-bindings)
+
+### WebAssembly Codes
+
+| Code | Cause | How to fix |
+| --- | --- | --- |
+| `AU3100` | An import or operation needs a host service the target lacks. | Use a [supported operation](/manual/webassembly#runtime-limits) or build for a native target. |
+| `AU3101` | The output mode, entry point or exported name does not fit the target. | Give a WASI command a `main()`. Use `--lib` with named exports for `wasm32-unknown-unknown`. Move top-level statements into functions, avoid reserved names and omit [incompatible flags](/manual/webassembly#setup). |
+| `AU4110` | A required tool or target library is missing, or linking failed. | Check the linker message and follow [WebAssembly setup](/manual/webassembly#setup) to install matching tools and libraries. |
 
 ### Runtime Codes
 
