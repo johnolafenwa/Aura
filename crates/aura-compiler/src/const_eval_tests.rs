@@ -42,6 +42,24 @@ fn constant_diagnostics_preserve_traps_and_bound_nested_work() {
 }
 
 #[test]
+fn constants_format_with_a_run_time_spec() {
+    let source = r#"def padded(width: int64) -> str:
+    spec = f">{width}"
+    return f"[{7:>{width}}|{1.5:{spec}.1f}|{"ab":<{3}}]"
+
+const label = padded(4)
+
+def main():
+    print(label)
+    print(padded(2))
+"#;
+    assert_eq!(
+        run_source(source).unwrap().stdout,
+        "[   7| 1.5|ab ]\n[ 7|1.5|ab ]\n"
+    );
+}
+
+#[test]
 fn computed_scalars_round_at_the_target_width_and_survive_serialization() {
     let source = r#"import math
 const big: int128 = (1 as int128) << 90

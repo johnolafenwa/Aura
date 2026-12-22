@@ -5245,7 +5245,15 @@ impl Parser {
 
                 let first = self.parse_non_tuple_expr()?;
                 if self.at_simple(&TokenKind::KwFor) {
-                    return Err(self.generator_expression_error());
+                    let clauses = self.parse_comprehension_clauses(&TokenKind::RParen)?;
+                    self.expect_simple(TokenKind::RParen)?;
+                    return Ok(Expr {
+                        kind: ExprKind::Comprehension {
+                            output: ComprehensionOutput::Generator(Box::new(first)),
+                            clauses,
+                        },
+                        span: token.span,
+                    });
                 }
                 if self.eat_simple(&TokenKind::Comma).is_none() {
                     self.expect_simple(TokenKind::RParen)?;
@@ -5510,7 +5518,7 @@ impl Parser {
         Diagnostic::coded_at(
             "AU2005",
             self.current_span(),
-            "generator expressions are unavailable; use an eager owned list comprehension or an explicit loop",
+            "a generator expression must be the only argument of a call; put it in parentheses",
         )
     }
 
@@ -5615,7 +5623,29 @@ impl Parser {
             };
 
             if self.at_simple(&TokenKind::KwFor) {
-                return Err(self.generator_expression_error());
+                if !args.is_empty() || argument.name.is_some() {
+                    return Err(self.generator_expression_error());
+                }
+                let clauses = match self.parse_comprehension_clauses(&TokenKind::RParen) {
+                    Ok(clauses) => clauses,
+                    // A comma after the clauses means more arguments follow.
+                    Err(_) if self.at_simple(&TokenKind::Comma) => {
+                        return Err(self.generator_expression_error());
+                    }
+                    Err(error) => return Err(error),
+                };
+                let span = argument.span;
+                return Ok(vec![Argument {
+                    name: None,
+                    value: Expr {
+                        kind: ExprKind::Comprehension {
+                            output: ComprehensionOutput::Generator(Box::new(argument.value)),
+                            clauses,
+                        },
+                        span,
+                    },
+                    span,
+                }]);
             }
             args.push(argument);
             if !self.eat_list_comma(&TokenKind::RParen) {
@@ -6297,12 +6327,6 @@ impl Parser {
                             self.recursion_depth,
                         ) {
                             let spec = &expr_text[colon + 1..];
-                            if spec.contains(['{', '}']) {
-                                return Err(parse_error(
-                                    Span::new(span.line, span.column + expr_start + colon + 2),
-                                    "f-string format specifications cannot contain nested replacement fields",
-                                ));
-                            }
                             parsed = Some((expr, colon, spec.to_string()));
                             break;
                         }
@@ -6321,7 +6345,57 @@ impl Parser {
             };
             let column_offset = span.column + expr_start + leading_ws + 1;
             offset_expr_span(&mut expr, span.line, column_offset);
-            if let Some((colon, spec)) = format_spec {
+            if let Some((colon, spec)) = format_spec
+                .as_ref()
+                .filter(|(_, spec)| spec.contains(['{', '}']))
+            {
+                // `{value:>{width}}`: the spec is itself an f-string,
+                // rendered when the program runs.
+                let spec_column = span.column + expr_start + leading_ws + colon + 2;
+                let spec_parts =
+                    self.parse_format_parts(spec, Span::new(span.line, spec_column - 2))?;
+                if spec_parts
+                    .iter()
+                    .any(|part| matches!(part, FormatPart::Formatted { .. }))
+                {
+                    return Err(parse_error(
+                        Span::new(span.line, spec_column),
+                        "a replacement field inside a format specification cannot have its own specification",
+                    ));
+                }
+                let generated = |column: usize, index: usize| {
+                    Span::new(
+                        span.line,
+                        column + index * crate::diag::GENERATED_COLUMN_STRIDE,
+                    )
+                };
+                let spec_expr = Expr {
+                    kind: ExprKind::FString(spec_parts),
+                    span: generated(spec_column, 301),
+                };
+                let value_span = expr.span;
+                parts.push(FormatPart::Expr(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Name(crate::call::DYNAMIC_FORMAT_BUILTIN.to_string()),
+                            span: generated(value_span.column, 302),
+                        }),
+                        args: vec![
+                            Argument {
+                                name: None,
+                                span: value_span,
+                                value: expr,
+                            },
+                            Argument {
+                                name: None,
+                                span: spec_expr.span,
+                                value: spec_expr,
+                            },
+                        ],
+                    },
+                    span: generated(value_span.column, 303),
+                }));
+            } else if let Some((colon, spec)) = format_spec {
                 parts.push(FormatPart::Formatted {
                     expr,
                     spec,
@@ -6681,7 +6755,9 @@ fn offset_expr_span(expr: &mut Expr, line: usize, column_offset: usize) {
         }
         ExprKind::Comprehension { output, clauses } => {
             match output {
-                ComprehensionOutput::List(element) | ComprehensionOutput::Set(element) => {
+                ComprehensionOutput::List(element)
+                | ComprehensionOutput::Set(element)
+                | ComprehensionOutput::Generator(element) => {
                     offset_expr_span(element, line, column_offset);
                 }
                 ComprehensionOutput::Map { key, value } => {

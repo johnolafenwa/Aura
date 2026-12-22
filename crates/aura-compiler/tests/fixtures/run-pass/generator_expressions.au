@@ -1,0 +1,32 @@
+from iter import Generator
+
+
+def countdown(n: int64) -> Generator[int64]:
+    mut i = n
+    while i > 0:
+        yield i
+        i -= 1
+
+
+def main():
+    values = [1, 2, 3, 4, 5]
+    print(sum(x * x for x in values))
+    print(values)
+    print(any(x > 4 for x in values))
+    print(all(x > 0 for x in values if x % 2 == 0))
+    evens = (x for x in range(10) if x % 2 == 0)
+    print(evens.collect())
+    print(sum(x for x in countdown(4)))
+    print(list(n * 10 for n in countdown(3)))
+    pairs = [(1, "a"), (2, "b")]
+    print(list(f"{k}{v}" for k, v in pairs))
+    squares = (i * i for i in range(1000000000000))
+    print(squares.take(3).collect())
+    words = ["x", "yy", "zzz"]
+    print(sorted((w for w in words), key=lambda s: -len(s)))
+    limit = 2
+    print(list(w for w in words if len(w) >= limit and w != "zzz"))
+    for v in (x + 1 for x in values if x > 3):
+        print(v)
+    print(list(x for x in range(10, 0, -3)))
+    print(list(x for x in {3}))

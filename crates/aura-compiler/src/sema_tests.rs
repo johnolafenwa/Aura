@@ -3527,18 +3527,88 @@ fn tuple_equality_requires_the_same_static_tuple_type() {
 }
 
 #[test]
-fn tuple_ordering_rejects_all_four_operators_with_the_teaching_diagnostic() {
+fn tuple_ordering_accepts_orderable_elements_and_rejects_the_rest() {
     for operator in ["<", "<=", ">", ">="] {
         let source = format!(
-            "def main():\n    left = (1, 2)\n    right = (1, 2)\n    compared = left {operator} right\n"
+            "def main():\n    left = (1, \"a\", (2.5, Duration.ms(1)))\n    right = (1, \"b\", (2.5, Duration.ms(1)))\n    compared = left {operator} right\n"
         );
-        let error =
-            crate::check_source(&source).expect_err("tuple ordering is outside the language");
+        crate::check_source(&source).expect("orderable tuples order");
+        let source = format!(
+            "def main():\n    left = (1, true)\n    right = (1, false)\n    compared = left {operator} right\n"
+        );
+        let error = crate::check_source(&source).expect_err("a bool element has no order");
         assert_eq!(error.code, "AU2003");
-        assert_eq!(
-            error.message,
-            "tuple ordering is not supported; use `==` or `!=`, or compare tuple elements explicitly"
+        assert!(error.message.contains("has no order"), "{}", error.message);
+        let source = format!(
+            "def main():\n    left = (1, 2)\n    right = (1, 2.0)\n    compared = left {operator} right\n"
         );
+        let error = crate::check_source(&source).expect_err("operands differ in type");
+        assert_eq!(error.code, "AU2002");
+    }
+}
+
+#[test]
+fn generator_expressions_read_every_kind_of_source() {
+    let source = include_str!("../tests/fixtures/run-pass/generator_expression_sources.au");
+    assert_eq!(
+        crate::run_source(source).unwrap().stdout,
+        include_str!("../tests/fixtures/run-pass/generator_expression_sources.stdout")
+    );
+    let error = crate::check_source(
+        "def main():\n    pairs = [(1, \"x\")]\n    print(list(s for (n, s) in pairs))\n",
+    )
+    .expect_err("moving a borrowed str part needs a clone");
+    assert_eq!(error.code, "AU3002");
+}
+
+#[test]
+fn everyday_feature_misuse_gets_its_teaching_diagnostic() {
+    let cases = [
+        (
+            "def main():\n    rows = [[1, 2], [3]]\n    print(sum(x for row in rows for x in row))\n",
+            "AU2232",
+            "takes one `for` clause",
+        ),
+        (
+            "def main():\n    rows = [1, 2]\n    print(sum(*rest for *rest in rows))\n",
+            "",
+            "",
+        ),
+        (
+            "class Point:\n    x: int64\n\ndef main():\n    point = Point(x=1)\n    width = 6\n    print(f\"{point:>{width}}\")\n",
+            "AU2233",
+            "found `Point`",
+        ),
+        (
+            "def before(a: int64, b: int64) -> bool:\n    return a < b\n\ndef main():\n    mut values = [3, 1, 2]\n    values.sort(compare=before)\n",
+            "AU2230",
+            "must return `int64`, found `bool`",
+        ),
+        (
+            "def main():\n    values = [3, 1, 2]\n    print(sorted(values, key=lambda v: -v, compare=lambda a, b: a - b))\n",
+            "AU2231",
+            "not both",
+        ),
+        (
+            "def main():\n    mut values = [3, 1, 2]\n    values.sort(key=lambda v: -v, compare=lambda a, b: a - b)\n",
+            "AU2231",
+            "not both",
+        ),
+    ];
+    for (source, code, message) in cases {
+        let Err(error) = crate::check_source(source) else {
+            panic!("{source} should be rejected");
+        };
+        if !code.is_empty() {
+            assert_eq!(error.code, code, "{source}: {}", error.message);
+            assert!(error.message.contains(message), "{}", error.message);
+        }
+    }
+    for source in [
+        "def main():\n    values = [3, 1, 2]\n    print(sorted(values, compare=lambda a, b: b - a))\n    print(sum(v * 2 for v in values if v > 1))\n    print(any(v > 2 for v in values))\n    print(all(v > 0 for v in range(1, 4)))\n    width = 5\n    print(f\"{1.5:>{width}.2f}|{true:{width}}\")\n",
+        "def main():\n    pairs = [(1, 2), (3, 4)]\n    print(sum(a * b for (a, b) in pairs))\n    print(list(x for x in {1, 2}))\n",
+    ] {
+        crate::check_source(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
     }
 }
 

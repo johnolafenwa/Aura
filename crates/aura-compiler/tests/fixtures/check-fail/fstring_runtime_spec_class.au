@@ -1,0 +1,8 @@
+class Point:
+    x: int64
+
+
+def main():
+    point = Point(x=1)
+    width = 6
+    print(f"{point:>{width}}")

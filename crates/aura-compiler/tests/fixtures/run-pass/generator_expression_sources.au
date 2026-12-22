@@ -1,0 +1,41 @@
+import iter
+
+class Bag:
+    items: list[int64]
+
+impl iter.IntoIterator[int64] for Bag:
+    type Iter = iter.ListIter[int64]
+    def into_iter(own self) -> iter.ListIter[int64]:
+        return iter.list_iter(self.items)
+
+def evens(limit: int64) -> iter.Generator[int64]:
+    mut n = 0
+    while n < limit:
+        yield n
+        n = n + 2
+
+def show[T](value: T, width: int64) -> str:
+    return f"[{str(value):>{width}}]"
+
+def main():
+    values = [5, 3, 8, 1]
+    print(sum(v for v in range(4)))
+    print(sum(v for v in range(2, 5)))
+    print(sum(v for v in range(10, 0, -3)))
+    print(sum(v for v in evens(7)))
+    print(sum(v * 10 for v in Bag(items=[1, 2])))
+    print(sum(v for v in {4, 6}))
+    print(list(v for v in values if v > 2 if v < 8))
+    print(sorted(v for v in values))
+    print(any(v > 7 for v in values))
+    print(all(v > 0 for v in values))
+    print(sum(evens(5)))
+    print(sorted(evens(5), reverse=true))
+    names = {"a": 1, "b": 2}
+    print(sorted(k for k in names.keys()))
+    print(list(c for c in "hi".chars()))
+    pairs = [(1, "x"), (2, "y")]
+    print(list(s.clone() for (n, s) in pairs if n > 1))
+    lazy = (v * 2 for v in values)
+    print(lazy.count())
+    print(show(7, 4) + show("ab", 3) + show(1.5, 5))

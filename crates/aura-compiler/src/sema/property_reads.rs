@@ -342,7 +342,8 @@ impl Rewriter<'_> {
             ExprKind::Comprehension { output, clauses } => {
                 match output {
                     crate::ast::ComprehensionOutput::List(value)
-                    | crate::ast::ComprehensionOutput::Set(value) => self.expr(value, false),
+                    | crate::ast::ComprehensionOutput::Set(value)
+                    | crate::ast::ComprehensionOutput::Generator(value) => self.expr(value, false),
                     crate::ast::ComprehensionOutput::Map { key, value } => {
                         self.expr(key, false);
                         self.expr(value, false);

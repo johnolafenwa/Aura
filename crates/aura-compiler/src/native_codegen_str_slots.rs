@@ -205,7 +205,10 @@ fn param_uses(
                     ..
                 } => parts.iter().all(|part| match part {
                     MirFormatPart::Value(_) | MirFormatPart::Literal(_) => true,
-                    part => part.operand().and_then(candidate).is_none(),
+                    part => part
+                        .operands()
+                        .into_iter()
+                        .all(|operand| candidate(operand).is_none()),
                 }),
                 Instruction::Assign { value, .. } if direct_callee(value).is_some() => {
                     let (callee, args) = direct_callee(value).expect("checked above");

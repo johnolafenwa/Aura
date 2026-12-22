@@ -1,0 +1,7 @@
+def before(a: int64, b: int64) -> bool:
+    return a < b
+
+
+def main():
+    mut values = [3, 1, 2]
+    values.sort(compare=before)

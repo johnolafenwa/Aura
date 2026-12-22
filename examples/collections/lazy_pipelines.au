@@ -1,0 +1,34 @@
+# Lazy pipelines: generator expressions, iterator adapters, tuple keys,
+# comparator sorts, and column widths chosen at run time.
+
+
+def by_length(a: str, b: str) -> int64:
+    ensures (result < 0) == (len(a) < len(b))
+    ensures (result == 0) == (len(a) == len(b))
+    return len(a) - len(b)
+
+
+def earlier(a: (int64, int64), b: (int64, int64)) -> bool:
+    ensures result == (a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]))
+    return a < b
+
+
+@trusted("four short words and the first few squares below 10^18, so the sums and products stay far below 2^63")
+def main():
+    words = ["pear", "fig", "banana", "kiwi"]
+    print(sum(len(w) for w in words))
+    print(any(len(w) > 5 for w in words))
+    print(list(w for w in words if len(w) == 4))
+
+    squares = (n * n for n in range(1_000_000_000))
+    print(squares.filter(lambda n: n % 3 == 0).take(3).collect())
+
+    print(sorted(words, compare=by_length))
+    mut ranked = [(2, "kiwi"), (1, "pear"), (2, "fig")]
+    ranked.sort()
+    print(ranked)
+    print(earlier((1, 9), (2, 0)))
+
+    width = 6
+    for rank, word in ranked:
+        print(f"{rank:>3} {word:<{width}}|")
