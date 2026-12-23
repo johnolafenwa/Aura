@@ -39,7 +39,7 @@ def serve(addresses: Queue[str]) -> Result[int32, io.Error]:
 
         return Result.Ok(total_requests)
 
-@trusted("Duration arithmetic is not modeled yet, and the status code comes from the HTTP response")
+@trusted("the backoff doubles once per attempt with no stated bound, and the status code comes from the HTTP response")
 def request_with_retry(address: str, path: str, name: str, max_attempts: int32, initial_backoff: Duration, rng: mut random.Rng) -> Result[int32, io.Error]:
     mut attempt: int32 = 1
     mut backoff = initial_backoff

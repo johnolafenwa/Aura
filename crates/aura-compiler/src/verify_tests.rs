@@ -5698,10 +5698,10 @@ def main():
 "#,
         ),
         (
-            "Duration negative constructor",
+            "a negative wait",
             r#"
-def f(n: int64) -> Duration:
-    return Duration.ms(n)
+def f(n: int64):
+    sleep(Duration.ms(n))
 
 def main():
     pass
@@ -6515,7 +6515,7 @@ def numbers(slot: Slot[int64]) -> Duration:
         y = abs(i)
         z = i as float64
         w = i + 1
-        return Duration.ms(i)
+        sleep(Duration.ms(i))
     return Duration.ms(0)
 
 def floats(slot: Slot[float64]) -> float64:
@@ -6555,7 +6555,7 @@ def main():
             "98 overflow unsupported",
             "99 overflow unsupported",
             "100 overflow unsupported",
-            "101 overflow unsupported",
+            "101 requires unsupported",
         ],
     );
 }

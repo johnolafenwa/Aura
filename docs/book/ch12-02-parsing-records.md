@@ -277,7 +277,6 @@ def parse_line(line: str) -> Record | None:
         message=" ".join(fields[3:]),
     )
 
-@trusted("line numbers from `enumerate(..., start=1)` stay below the number of lines, which the verifier does not prove yet")
 def run(path: str) -> Result[None, io.Error]:
     text = try fs.read_to_string(path)
     for number, line in enumerate(text.lines(), start=1):
@@ -311,12 +310,9 @@ line. If we deleted either arm, the match would no longer be exhaustive and the
 compiler would reject it, which is the same guarantee we got for `Result` in
 `main`.
 
-The line above `run` is the `@trusted` marker from
-[Chapter 11](/book/ch11-04-contracts-and-proofs#every-function-has-a-status).
-Every line number is at most the number of lines in the file, so adding 1 to
-the count can't overflow. Today's verifier doesn't prove that for an
-`enumerate` that starts from 1, so we tell it the function is trusted, and
-why, instead of leaving the check open.
+`number` goes up by one per line, and the verifier knows that a list has at
+most as many elements as an `int64` can count. So it proves that the count
+in `enumerate` can't overflow, and `run` needs no contract for it.
 
 ```console
 $ aura run src/main.au -- app.log

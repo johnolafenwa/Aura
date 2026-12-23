@@ -1756,14 +1756,22 @@ pub enum Terminator {
     Unreachable,
 }
 
+/// How the message of `min` or `max` of an empty collection ends, after the
+/// call.
+pub(crate) const EMPTY_REDUCTION_SUFFIX: &str = " of an empty collection";
+
 /// The source check an `AssertFail` reports.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AssertKind {
     /// A value exceeds the declared bit width of a C field.
     CBitField,
-    /// An `assert` statement or a compiler-inserted check: `AU4001`.
+    /// An `assert` statement: `AU4001`.
     #[default]
     Assert,
+    /// A check a builtin or a pattern makes, not one the program wrote:
+    /// `min` or `max` of an empty collection, or the second tag test of an
+    /// owned pattern. Reports `AU4001`, as an `assert` does.
+    Builtin,
     /// A `requires` clause failed on entry: `AU4009`.
     Requires,
     /// An `ensures` clause failed on return: `AU4009`.
@@ -1783,7 +1791,7 @@ impl AssertKind {
     /// The diagnostic code a failure of this kind reports.
     pub const fn code(self) -> &'static str {
         match self {
-            AssertKind::Assert => "AU4001",
+            AssertKind::Assert | AssertKind::Builtin => "AU4001",
             AssertKind::CBitField => "AU4033",
             AssertKind::Requires
             | AssertKind::Ensures
@@ -1795,7 +1803,7 @@ impl AssertKind {
     /// The word the native runtime receives for this kind.
     pub const fn word(self) -> i64 {
         match self {
-            AssertKind::Assert => 0,
+            AssertKind::Assert | AssertKind::Builtin => 0,
             AssertKind::CBitField => 5,
             AssertKind::Requires => 1,
             AssertKind::Ensures => 2,
@@ -19395,7 +19403,10 @@ impl<'a> Lowerer<'a> {
                         let Operand::Place(root) = &scrutinee else {
                             unreachable!("typed enum patterns use captured places");
                         };
-                        format!("{root}.__variant_payload_{}_{index}", pattern.variant_name)
+                        format!(
+                            "{root}.{ENUM_PAYLOAD_PROJECTION_PREFIX}{}_{index}",
+                            pattern.variant_name
+                        )
                     } else {
                         let target = match binding {
                             Some(binding) => {
@@ -20024,7 +20035,7 @@ impl<'a> Lowerer<'a> {
                         )),
                         captures: Vec::new(),
                         span: pattern.span,
-                        kind: AssertKind::Assert,
+                        kind: AssertKind::Builtin,
                     });
                     self.switch_to(current);
                     self.lower_type_pattern_test(
@@ -20256,7 +20267,7 @@ impl<'a> Lowerer<'a> {
             )),
             captures: Vec::new(),
             span: pattern.span,
-            kind: AssertKind::Assert,
+            kind: AssertKind::Builtin,
         });
         self.switch_to(current);
         let done = self.new_block("match_class_commit_done");
@@ -24216,11 +24227,14 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Goto(self.label(done)));
 
         self.switch_to(error);
+        // `>=` and not `==`: the count never passes `max_attempts`, and the
+        // attempt after this test then cannot overflow, which the verifier
+        // reads from the test alone.
         let is_exhausted = self.new_typed_temp(Type::named("bool"));
         self.emit(Instruction::Assign {
             target: is_exhausted.clone(),
             value: Rvalue::Binary {
-                op: BinaryOp::Eq,
+                op: BinaryOp::GreaterEq,
                 left: Operand::Place(attempt.clone()),
                 right: Operand::Place(max_attempts_place),
                 span,
@@ -28977,12 +28991,12 @@ impl<'a> Lowerer<'a> {
             self.switch_to(empty);
             self.terminate(Terminator::AssertFail {
                 message: Some(Operand::String(format!(
-                    "`{}(...)` of an empty collection",
+                    "`{}(...)`{EMPTY_REDUCTION_SUFFIX}",
                     builtin.name()
                 ))),
                 captures: Vec::new(),
                 span,
-                kind: AssertKind::Assert,
+                kind: AssertKind::Builtin,
             });
             self.switch_to(done);
         }

@@ -10,7 +10,6 @@ calendar. "How long did that take?" is a question for a stopwatch. The
 ```aura
 import time
 
-@trusted("subtracting two Durations is not modeled by the verifier yet; it is checked when the program runs")
 def main():
     now = time.now()
     print(now)

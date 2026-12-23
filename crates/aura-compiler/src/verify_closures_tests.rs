@@ -948,7 +948,7 @@ def main():
         "{statuses:?}"
     );
     assert!(
-        statuses.contains(&"Gauge.read (decorators) failed".to_string()),
+        statuses.contains(&"Gauge.read (decorators) runtime-checked".to_string()),
         "{statuses:?}"
     );
     crate::run_source(source).expect("the program runs");

@@ -67,6 +67,8 @@ mod tensor;
 mod text;
 #[path = "verify_totals.rs"]
 mod totals;
+#[path = "verify_waits.rs"]
+mod waits;
 #[path = "verify_workflow.rs"]
 mod workflow;
 pub use workflow::{
@@ -114,6 +116,9 @@ pub enum ObligationKind {
     /// A `todo` stub: the body is not written yet, and a run that reaches
     /// it stops.
     Todo,
+    /// A check a builtin or a pattern makes: `min` or `max` has an element
+    /// to return, and an owned pattern takes the payload it selected.
+    Builtin,
     /// An `example` clause agrees with its function's contract: some
     /// result the contract allows gives the example (ADR-0232).
     Example,
@@ -135,13 +140,14 @@ impl ObligationKind {
             Self::Satisfiable => "satisfiable contract",
             Self::Body => "function body",
             Self::Todo => "todo",
+            Self::Builtin => "built-in",
             Self::Example => "example",
         }
     }
 
     /// Whether the check states something the program wrote: an `assert`,
     /// a contract clause, or a class invariant. Implicit checks (overflow,
-    /// division, indexes, keys) and the outcomes of a whole body are not.
+    /// division, indexes, keys, built-in checks) and the outcomes of a whole body are not.
     /// A written check that is not proved makes its function failed.
     pub fn is_written(self) -> bool {
         matches!(
@@ -1717,6 +1723,15 @@ impl<'a> VerifyContext<'a> {
                 .get(exec::union_payload_index(segment)?)
                 .cloned(),
             Type::Tuple(items) => items.get(segment.parse::<usize>().ok()?).cloned(),
+            Type::Named(name, args) if crate::mir::enum_payload_projection(segment).is_some() => {
+                let (variant, index) = crate::mir::enum_payload_projection(segment)?;
+                self.enum_variants(name, args)?
+                    .into_iter()
+                    .find(|(candidate, _)| candidate == variant)?
+                    .1
+                    .into_iter()
+                    .nth(index)
+            }
             Type::Named(name, args) => self
                 .class_fields(name, args)?
                 .into_iter()
@@ -3546,6 +3561,10 @@ mod tests_library;
 #[cfg(test)]
 #[path = "verify_core_library_tests.rs"]
 mod tests_core_library;
+
+#[cfg(test)]
+#[path = "verify_builtin_checks_tests.rs"]
+mod tests_builtin_checks;
 
 #[cfg(test)]
 #[path = "verify_leftovers_tests.rs"]

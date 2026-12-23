@@ -11,6 +11,14 @@ Last updated: 2026-12-23
   [Work note](2026-12-23-remove-proved-checks-by-default.md)
 - Remaining: CI and a full comparison run on the branch.
 
+## Verifier false failures (in review)
+
+- Target: correct programs that `aura verify` reported as unproved.
+- Done: durations and waits, `control.retry`, `min` and `max`, owned
+  patterns, decorated functions, source lines. ADR-0310 and ADR-0311.
+  [Work note](2026-12-23-verifier-false-failures.md)
+- Remaining: CI on the PR.
+
 ## Everyday language features (C14, in review)
 
 - Target: lazy iterators and generator expressions, sortable tuples,

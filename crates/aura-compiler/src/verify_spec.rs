@@ -818,6 +818,7 @@ impl Exec<'_> {
             ExprKind::Int(value) => Ok(Val::Int(value.to_string(), IntTy::INT64)),
             ExprKind::Bool(value) => Ok(Val::Bool(value.to_string())),
             ExprKind::Float(value) => Ok(Val::Float(FloatTy::literal(*value), FloatTy::F64)),
+            ExprKind::DurationNanos(nanoseconds) => Ok(super::waits::literal(*nanoseconds)),
             ExprKind::String(text) => smt_string(text)
                 .map(Val::Str)
                 .ok_or("this string literal is not modeled yet".to_string()),
@@ -1580,6 +1581,9 @@ impl Exec<'_> {
         } else {
             (self.spec_member(lhs, wd), self.spec_member(rhs, wd))
         };
+        if let Some(value) = super::waits::spec_arithmetic(op, &lhs, &rhs, wd) {
+            return Ok(value);
+        }
         match op {
             BinaryOp::Eq
             | BinaryOp::NotEq
@@ -1976,7 +1980,9 @@ fn compare(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<String, String> {
         _ => "=",
     };
     let term = match (lhs, rhs) {
-        (Val::Int(a, _), Val::Int(b, _)) => format!("({symbol} {a} {b})"),
+        (Val::Int(a, _), Val::Int(b, _)) | (Val::Duration(a), Val::Duration(b)) => {
+            format!("({symbol} {a} {b})")
+        }
         (Val::Bool(a), Val::Bool(b)) if symbol == "=" => format!("(= {a} {b})"),
         (Val::Float(a, aty), Val::Float(b, bty)) => {
             let float = wider_of(*aty, *bty);
@@ -2289,6 +2295,9 @@ fn ite_val(condition: &str, then: Val, otherwise: Val, then_expr: &Expr) -> Resu
         }
         (Val::Bool(a), Val::Bool(b)) => Ok(Val::Bool(format!("(ite {condition} {a} {b})"))),
         (Val::Str(a), Val::Str(b)) => Ok(Val::Str(format!("(ite {condition} {a} {b})"))),
+        (Val::Duration(a), Val::Duration(b)) => {
+            Ok(Val::Duration(format!("(ite {condition} {a} {b})")))
+        }
         (Val::Float(a, aty), Val::Float(b, bty)) => {
             let float = wider_of(aty, bty);
             Ok(Val::Float(

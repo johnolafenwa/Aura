@@ -91,7 +91,6 @@ def stream_events(events: Queue[str]) -> None:
     events.close()
 
 
-@trusted("the verifier reports an overflow inside the retry loop that `control.retry` expands to, which no contract here can reach")
 def run_tools() -> Result[int32, ToolError]:
     for spec in [
         agent.tool[DoubleArgs]("double"),

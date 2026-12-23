@@ -231,12 +231,12 @@ contract of `max`, so the build stops:
 
 ```console
 $ aura run src/main.au
-error[AU5101]: cannot prove `assert` condition (`max(...)` of an empty collection)
+error[AU5101]: cannot prove `max(...)` has an element to return
  --> src/main.au:3:11
   |
 3 |     print(max(empty))
   |           ^
-  = note: in `main` (assert check)
+  = note: in `main` (built-in check)
 error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
  --> src/main.au:1:1
   |

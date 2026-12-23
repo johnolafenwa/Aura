@@ -13,6 +13,17 @@ in this file.
   `off` and `--freestanding` builds keep every check, and so does
   `aura run`. `--remove-proved-checks` spends longer on finding checks to
   remove. See [Trust](docs/manual/verification.md#trust).
+- `aura verify` accepts a negative `Duration`. It checks each wait instead:
+  `sleep`, `select`, and the timeouts of tasks and queues need a duration
+  that is not negative and at most 292 years. `Duration` comparisons and
+  arithmetic are exact in code and contracts. See
+  [Waits](docs/manual/verification.md#waits).
+- `aura verify` proves `control.retry`, and a union pattern in a `match own`
+  arm. `min` and `max` of a collection that may be empty are runtime-checked
+  and no longer stop `aura run` at the `contracts` level. The same is true
+  for a decorated function with a `requires`.
+- An unproved `requires` of a function given to `map` or `filter` is reported
+  at the line of that call.
 - `aura new` creates packages at the `strict` verification level. Every
   check must be proved and every public function needs a contract before
   `aura run`, `aura build` or `aura test` starts. Set `level = "contracts"`

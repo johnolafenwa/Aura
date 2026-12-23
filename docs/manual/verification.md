@@ -51,6 +51,7 @@ verified as one more function, which reports show as `<module>`:
 | index in range | `xs[i]`, `xs[i] = v`, `xs.pop()` | `AU4003` index out of range |
 | inline array index | `row[i]` for `fixed[T, N]` | `AU4031` when the index lies outside `0 <= i < N` |
 | key present | `d[k]`, `s.remove(x)` | `AU4003` missing key, `AU4008` missing element |
+| built-in | `min(xs)`, `max(xs)` of a collection | `AU4001` empty collection |
 | assert | `assert total >= 0` | `AU4001` assertion failed |
 | requires | each call of a function with `requires` | `AU4009` at the call |
 | ensures | each `return` of a function with `ensures` | `AU4009` on return |
@@ -373,7 +374,7 @@ trusted body, or fails its function.
 | Status | Meaning | At run time |
 | --- | --- | --- |
 | proved | Every check and contract clause of the function is proved. | `aura build` leaves its proved checks out. |
-| runtime-checked | An implicit check (overflow, division, list index, `dict` key) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, or an `Array` or `tensor` bounds or shape rule, that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). | Those checks stop a run that breaks them. |
+| runtime-checked | An implicit check (overflow, division, list index, `dict` key, `min` or `max` of an empty collection) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, an `Array` or `tensor` bounds or shape rule, or a [wait](#waits), that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). Also the `requires` of a decorated function where its decorators receive the body, which the body checks when it runs. | Those checks stop a run that breaks them. |
 | trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
 | failed | A written check is not proved: an `ensures`, `requires` at a call of your own code, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
 
@@ -1263,6 +1264,33 @@ A quantifier over a `str`, or over a list of other elements, is reported as
 `AU5104`. See the
 [verification design](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/23-verification-design-checkpoint.md).
 
+### Waits
+
+A `Duration` counts nanoseconds. `Duration.ms(n)`, `Duration.seconds(n)` and
+`Duration.minutes(n)` accept any `int64`, and a negative result is a valid
+value. A wait needs one from 0 to 292 years, the longest every host timer
+holds, so `aura verify` checks that at the wait:
+
+```aura
+def pause(wait: Duration):
+    requires 0ms <= wait and wait <= 10s
+    sleep(wait)
+
+def main():
+    pause(Duration.ms(5))
+```
+
+- `sleep`, a `Duration` source of `select`, and the `timeout` of `wait_any`,
+  `wait_all` and the `Queue` and `Task` methods each get this check.
+- `control.retry` gets it for `initial_backoff`, and a check that
+  `max_attempts` is at least 1.
+- A timeout of a network, file or process call has no check, since that call
+  returns an error for a bad timeout.
+- Comparisons and `+`, `-`, `*` and `//` on durations are exact, in code and
+  in contracts. The arithmetic is checked for a zero divisor and for a result
+  outside the 128-bit range. Those checks stay in the program even with
+  `--remove-proved-checks`.
+
 ## What It Does Not Model
 
 The verifier treats each of these as a value it knows nothing about, or knows
@@ -1280,7 +1308,7 @@ relies on it.
 | Bit operations on `int128` and `uint128` | Bounds only. On other widths, `&`, `\|`, `^`, `~`, `<<`, and `>>` are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |
 | Lambdas and local `def` functions that escape, or are called in a loop while they keep state | Each body is verified with its captured values unknown, and a caller learns nothing about the result. One called where it is made is followed into its body with the values it captured. One passed where a [callable alias](/manual/contracts#callable-contracts) with a contract is expected is checked against that contract when it captures only values it never changes. A local `def` with its own [contract](/manual/contracts#local-functions) is called through it. |
-| Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104`. |
+| Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104` and checked at run time. |
 | Generator functions | A `for` loop learns the generator's `ensures` for each item only when the loop's generator comes straight from a call. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
 | Task scheduling, queue order and shared reads | A lock protects facts until release. A payload invariant can survive a handoff. The verifier does not predict which value a receive returns. Atomic, `sync.Map`, `cancelled()` and `mem` reads can change each time. |

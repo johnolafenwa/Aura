@@ -217,7 +217,7 @@ gate a CI job or a deploy script.
 
 *Filename: src/main.au*
 
-```aura verify-fail:AU5101
+```aura
 import fs
 import http
 import io
@@ -361,13 +361,10 @@ the name because the loop only has shared access to each `check`, and the
 `Outcome` needs a name of its own. `detail` is a fresh string returned by
 `run_check`, so it moves into the `Outcome` without a copy.
 
-One check in this listing isn't proved yet, and we'll get to it at the end of
-the section, so for now we run it with `--no-verify`. With the HTTP server from
-the previous section running:
+With the HTTP server from the previous section running:
 
 ```console
-$ aura run --no-verify src/main.au
-warning[AU5153]: verification skipped: `--no-verify` was given
+$ aura run src/main.au
 notes: missing
 admin: failed (HTTP 404)
 3 passed, 2 failed
@@ -418,8 +415,7 @@ that fits in an `int64`. It does not know what the number means. Copy
 *checks.json* to *negative.json*, change the timeout to `-5`, and run:
 
 ```console
-$ aura run --no-verify src/main.au -- negative.json
-warning[AU5153]: verification skipped: `--no-verify` was given
+$ aura run src/main.au -- negative.json
 notes: missing
 greeting: error (process.Error.Io(io.Error.InvalidInput))
 web: error (io.Error.InvalidInput)
@@ -435,13 +431,15 @@ that.
 
 Contracts are how we write "rely on that" down. In
 [Chapter 11](/book/ch11-04-contracts-and-proofs) we stated what a function
-needs with `requires`, and `aura verify` proved that every caller meets it.
+needs with `requires` and what it gives back with `ensures`, and `aura verify`
+proved both.
 Let's give the conversion to a `Duration` a function of its own, and have it
 say what a timeout is:
 
 ```aura fragment
 def probe_timeout(config: Config) -> Duration:
     requires 1 <= config.timeout_ms and config.timeout_ms <= 600_000
+    ensures 0ms < result and result <= 10m
     return Duration.ms(config.timeout_ms)
 ```
 
@@ -452,20 +450,19 @@ the verifier notices:
 ```console
 $ aura verify src/main.au
 error[AU5101]: cannot prove `requires` of `probe_timeout` holds: `1 <= config.timeout_ms and config.timeout_ms <= 600_000`
- --> src/main.au:117:5
+ --> src/main.au:118:5
     |
-117 |     timeout = probe_timeout(config)
+118 |     timeout = probe_timeout(config)
     |     ^
   = note: in `main` (requires check)
 verified src/main.au: 24 of 25 checks proved in 80 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-In fact the verifier had a complaint about Listing 16-13's `main` already,
-`cannot prove duration value in range` at the `Duration.ms` call, since
-`Duration.ms` itself checks that the number of milliseconds fits in a
-`Duration`. That was the same problem seen from the library's side. Now it
-is stated in our own words, and the error is the one we asked for. To the
-verifier, what
+Before this change the verifier had nothing to say about `timeout_ms`.
+`Duration.ms` accepts any number, a negative one included, and a client
+given a bad timeout returns an `io.Error`. The range was a rule we had in
+mind and had not written down. Now it is written, and the verifier holds
+`main` to it. To the verifier, what
 `json.decode_text` returns is a `Config` whose fields could hold anything,
 because the result of a library call is a value it knows nothing about. That
 is the right way to think about a file somebody else wrote. So `main` has to
@@ -509,10 +506,11 @@ checks are ours: every list index, every addition and subtraction, and the
 
 Be clear about what this proof covers. It says that `main` never hands
 `probe_timeout` a timeout outside the range we wrote, and that the counting
-cannot overflow or index past the end of a list. `Duration.ms` carries a
-range check the verifier knows about, but the proof says nothing about
-whether `process.run` or `http.Client` accept the value, because the
-verifier does not read library code. The range in the `requires` clause is our statement of what those calls need, and the run
+cannot overflow or index past the end of a list. The `ensures` line adds that
+the timeout it makes is positive and at most ten minutes. The proof says
+nothing about whether `process.run` or `http.Client` accept that value,
+because the verifier does not read library code. The range in the `requires`
+clause is our statement of what those calls need, and the run
 with *negative.json* is how we learned it. This is the pattern for every
 program in this chapter. The file, the child process, and the socket hand
 you values the verifier cannot see into. Test them once, where they arrive,

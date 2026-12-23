@@ -781,12 +781,12 @@ def main():
     print(strict([3, 1, 2]))
 "#,
         &[
-            "3 assert failed",
+            "3 built-in failed",
             "7 ensures failed",
             "12 ensures failed",
             "17 ensures failed",
             "22 ensures unsupported",
-            "23 assert unsupported",
+            "23 built-in unsupported",
         ],
     );
 }
