@@ -179,14 +179,14 @@ public copy class DateTime:
             utc_offset_minutes=self.utc_offset_minutes,
         )
 
-    @trusted("Duration * -1 is checked i128 arithmetic the verifier does not model; it traps only for the minimum Duration, and add keeps the offset")
+    @trusted("negating a Duration traps only for the smallest one, which no real amount is, and add keeps the offset")
     public def sub(self, amount: Duration) -> DateTime:
         """The instant `amount` earlier, at the same offset. Traps when the
         result leaves the years 1 to 9999."""
         ensures result.offset_minutes() == self.offset_minutes()
         return self.add(amount * -1)
 
-    # no-contract: the result is a Duration, which the verifier does not model
+    # no-contract: the difference of two instants is any Duration
     @allow("missing-contract")
     public def since(self, earlier: DateTime) -> Duration:
         """The time from `earlier` to this instant. It is negative when
@@ -386,11 +386,10 @@ public def now_local() -> DateTime:
     return now().to_local()
 
 
-# no-contract: the result is a Duration, which the verifier does not model
-@allow("missing-contract")
 public def monotonic() -> Duration:
     """The time since an arbitrary fixed point in the past, from a clock
     that never goes backward. Subtract two readings to time something."""
+    ensures result > 0ms
     return time.__aura_monotonic()
 
 

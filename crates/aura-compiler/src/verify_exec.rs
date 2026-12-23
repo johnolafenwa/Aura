@@ -316,6 +316,8 @@ pub(super) enum Val {
     Str(String),
     /// A float, as an IEEE-754 SMT `FloatingPoint` term.
     Float(String, FloatTy),
+    /// A `Duration`, as its count of nanoseconds.
+    Duration(String),
     /// A function value that names one function: a call through it is a
     /// call of that function.
     Func(String),
@@ -417,6 +419,10 @@ pub(super) struct State {
     /// The locals that hold a generator a call of a generator function
     /// made on this path, with the call's argument values.
     pub(super) generators: BTreeMap<String, super::generators::Made>,
+    /// The source position the path has reached. Blocks run in an order
+    /// of their own, so one that names no position, such as the body of a
+    /// loop the compiler adds, goes on from its predecessor's.
+    span: Option<Span>,
 }
 
 impl State {
@@ -429,6 +435,7 @@ impl State {
             env,
             loans,
             generators,
+            span: None,
         }
     }
 
@@ -1194,6 +1201,12 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// Sets whether each check is copied for the site whose trap it is, and
+    /// returns what it was.
+    pub(super) fn set_trap_site(&mut self, trap_site: bool) -> bool {
+        std::mem::replace(&mut self.trap_site, trap_site)
+    }
+
     /// A precondition of a built-in library member, such as an Array or
     /// tensor shape check: proved where it can be, and otherwise the
     /// member's run-time check, like a `requires` of a standard library
@@ -1327,6 +1340,9 @@ impl<'a> Exec<'a> {
         }
         if let Some(float) = FloatTy::of(ty) {
             return Val::Float(self.fresh_const(float.sort(), hint), float);
+        }
+        if super::waits::is_duration(ty) {
+            return self.fresh_duration(hint);
         }
         if depth > MAX_DEPTH {
             return Val::Opaque;
@@ -1531,7 +1547,7 @@ impl<'a> Exec<'a> {
                     .split('.')
                     .filter(|segment| !segment.is_empty())
                 {
-                    value = project(&value, segment).unwrap_or(Val::Opaque);
+                    value = self.project(&value, segment).unwrap_or(Val::Opaque);
                 }
                 return if value == Val::Opaque {
                     self.fresh_local(path)
@@ -1562,12 +1578,25 @@ impl<'a> Exec<'a> {
                 }
             }
             prefix = format!("{prefix}.{segment}");
-            current = match project(&current, segment) {
+            current = match self.project(&current, segment) {
                 Some(value) => value,
                 None => self.fresh_local(&prefix),
             };
         }
         current
+    }
+
+    /// The part of `value` a place segment names: a field, a position, a
+    /// union member, or a payload of an enum variant.
+    fn project(&self, value: &Val, segment: &str) -> Option<Val> {
+        let Val::Enum(name, _, payloads) = value else {
+            return project(value, segment);
+        };
+        let (variant, index) = crate::mir::enum_payload_projection(segment)?;
+        payloads
+            .get(self.cx.variant_index(name, variant)?)?
+            .get(index)
+            .cloned()
     }
 
     pub(super) fn write_place(&mut self, state: &mut State, path: &str, value: Val) {
@@ -1924,6 +1953,11 @@ impl<'a> Exec<'a> {
         });
         if has_requires {
             let span = self.span;
+            // Decorating a function hands its body to the decorators, a
+            // step the program did not write as a call. The body checks
+            // its `requires` in every run.
+            let library_call = self.library_call;
+            self.library_call |= super::workflow::is_decorated_slot(&self.function.name);
             self.oblige(
                 ObligationKind::Requires,
                 span,
@@ -1936,6 +1970,7 @@ impl<'a> Exec<'a> {
                     "a call through a function value checks `requires` when it runs".into(),
                 ),
             );
+            self.library_call = library_call;
         }
         let has_param_invariant = self.guarded_invariant(name).is_some()
             || self.cx.function(name).is_some_and(|func| {
@@ -1986,6 +2021,7 @@ impl<'a> Exec<'a> {
             Operand::String(text) => smt_string(text).map_or(Val::Opaque, Val::Str),
             Operand::Float(value) => Val::Float(FloatTy::literal(*value), FloatTy::F64),
             Operand::Unit => Val::Unit,
+            Operand::Duration(nanoseconds) => super::waits::literal(*nanoseconds),
             Operand::Function { name, .. } => Val::Func(name.clone()),
             _ => Val::Opaque,
         }
@@ -1997,6 +2033,7 @@ impl<'a> Exec<'a> {
             Operand::Int(_) => Some(Type::named("int64")),
             Operand::Float(_) => Some(Type::named("float64")),
             Operand::String(_) => Some(Type::named("str")),
+            Operand::Duration(_) => Some(Type::named("Duration")),
             _ => None,
         }
     }
@@ -2077,6 +2114,9 @@ impl<'a> Exec<'a> {
             Val::Int(term, _) | Val::Bool(term) | Val::Str(term) | Val::Float(term, _) => {
                 self.inputs.push((label.to_string(), term.clone()))
             }
+            Val::Duration(nanoseconds) => self
+                .inputs
+                .push((format!("{label} in nanoseconds"), nanoseconds.clone())),
             Val::List { len, .. } | Val::Map { len, .. } | Val::Set { len, .. } => {
                 self.inputs.push((format!("len({label})"), len.clone()))
             }
@@ -2801,6 +2841,7 @@ impl<'a> Exec<'a> {
             env,
             loans,
             generators,
+            span: states.iter().find_map(|state| state.span),
         }
     }
 
@@ -2844,6 +2885,7 @@ impl<'a> Exec<'a> {
             Val::Int(_, ty) => Val::Int(self.merge_terms("Int", pcs, &scalars, hint), *ty),
             Val::Bool(_) => Val::Bool(self.merge_terms("Bool", pcs, &scalars, hint)),
             Val::Str(_) => Val::Str(self.merge_terms("String", pcs, &scalars, hint)),
+            Val::Duration(_) => Val::Duration(self.merge_terms("Int", pcs, &scalars, hint)),
             Val::Float(_, float) => {
                 Val::Float(self.merge_terms(float.sort(), pcs, &scalars, hint), *float)
             }
@@ -3009,10 +3051,14 @@ impl<'a> Exec<'a> {
         let block: &'a BasicBlock = &self.function.blocks[index];
         self.visited.insert(index);
         self.in_ghost = crate::mir::is_ghost_label(&block.label);
+        if let Some(span) = state.span {
+            self.span = span;
+        }
         for (position, instruction) in block.instructions.iter().enumerate() {
             self.position = (index, position);
             self.instruction(&mut state, instruction);
         }
+        state.span = Some(self.span);
         let target = |exec: &Self, label: &str| exec.labels[label];
         match &block.terminator {
             Terminator::Return(value) => {
@@ -3140,6 +3186,7 @@ impl<'a> Exec<'a> {
                     AssertKind::Ensures => Some(ObligationKind::Ensures),
                     AssertKind::Invariant => Some(ObligationKind::LoopInvariant),
                     AssertKind::Decreases => Some(ObligationKind::Decreases),
+                    AssertKind::Builtin => Some(ObligationKind::Builtin),
                 };
                 if example_text(*kind, message.as_ref()).is_some() {
                     // Reached only when the example's value is not a
@@ -4652,6 +4699,9 @@ impl<'a> Exec<'a> {
             None => Val::Opaque,
         };
         let pc = state.pc.clone();
+        if let Some(value) = self.duration_arithmetic(&pc, span, op, (&lhs, &rhs)) {
+            return value;
+        }
         match (&lhs, &rhs) {
             (Val::Int(a, aty), Val::Int(b, _)) => {
                 let ty = target_int.or(left_ty).or(right_ty).unwrap_or(*aty);
@@ -4790,6 +4840,11 @@ impl<'a> Exec<'a> {
                 BinaryOp::GreaterEq => Val::Bool(format!("(str.<= {b} {a})")),
                 _ => fresh(self),
             },
+            (Val::Duration(a), Val::Duration(b))
+                if super::waits::comparison(op, a, b).is_some() =>
+            {
+                super::waits::comparison(op, a, b).map_or(Val::Opaque, Val::Bool)
+            }
             _ => {
                 if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
                     if let Some(equal) = structural_eq(&lhs, &rhs) {
@@ -4923,6 +4978,7 @@ impl<'a> Exec<'a> {
             }),
             None => Val::Opaque,
         };
+        self.oblige_waits(state, callee, args);
         if let Some(value) = self.modeled_call(state, callee, args, target_type.as_ref()) {
             return value;
         }
@@ -6861,26 +6917,8 @@ impl<'a> Exec<'a> {
                 | FunctionOp::DurationSeconds
                 | FunctionOp::DurationMinutes),
             ) => {
-                let max = match function {
-                    FunctionOp::DurationMilliseconds => i64::MAX,
-                    FunctionOp::DurationSeconds => i64::MAX / 1_000,
-                    FunctionOp::DurationMinutes => i64::MAX / 60_000,
-                    _ => unreachable!("matched above"),
-                };
-                let goal = match arg(self, state, 0, Some(IntTy::INT64)) {
-                    Val::Int(amount, _) => {
-                        Goal::Holds(format!("(and (<= 0 {amount}) (<= {amount} {max}))"))
-                    }
-                    _ => Goal::Unsupported("this duration operand is not modeled yet".into()),
-                };
-                self.oblige(
-                    ObligationKind::Overflow,
-                    self.span,
-                    "duration value in range",
-                    &pc,
-                    goal,
-                );
-                None
+                let amount = arg(self, state, 0, Some(IntTy::INT64));
+                self.made_duration(function, &amount)
             }
             RuntimeOp::Function(
                 FunctionOp::ListWithCapacity
@@ -7328,6 +7366,12 @@ pub(super) fn check_message(kind: AssertKind, message: Option<&Operand>) -> Stri
     if kind == AssertKind::Assert {
         return format!("`assert` condition ({text})");
     }
+    if kind == AssertKind::Builtin {
+        if let Some(call) = text.strip_suffix(crate::mir::EMPTY_REDUCTION_SUFFIX) {
+            return format!("{call} has an element to return");
+        }
+        return "the owned pattern takes the payload it selected".to_string();
+    }
     for keyword in ["requires", "ensures", "invariant", "decreases"] {
         let prefix = format!("`{keyword}` clause failed: ");
         let Some(rest) = text.strip_prefix(&prefix) else {
@@ -7367,7 +7411,8 @@ pub(super) fn structural_eq(left: &Val, right: &Val) -> Option<String> {
     match (left, right) {
         (Val::Int(a, _), Val::Int(b, _))
         | (Val::Bool(a), Val::Bool(b))
-        | (Val::Str(a), Val::Str(b)) => Some(format!("(= {a} {b})")),
+        | (Val::Str(a), Val::Str(b))
+        | (Val::Duration(a), Val::Duration(b)) => Some(format!("(= {a} {b})")),
         (
             Val::Set {
                 members: a, elem, ..
@@ -7456,7 +7501,7 @@ pub(super) fn structural_eq(left: &Val, right: &Val) -> Option<String> {
 /// The SMT term for `a < b` (or `a <= b` when `or_equal`) of two tuples,
 /// lexicographically: the first pair of elements that is not `==` decides
 /// through that pair's own `<` or `<=`, and all-equal tuples give
-/// `or_equal`. Elements are integers, floats of one width, `str`s, or such
+/// `or_equal`. Elements are integers, floats of one width, `str`s, `Duration`s, or such
 /// tuples; `None` for anything else, which stays unmodeled.
 fn tuple_order(a: &Val, b: &Val, or_equal: bool) -> Option<String> {
     let (Val::Tuple(left), Val::Tuple(right)) = (a, b) else {
@@ -7468,7 +7513,7 @@ fn tuple_order(a: &Val, b: &Val, or_equal: bool) -> Option<String> {
     // `a op b` of two elements, where op is `<` or `<=`.
     fn element_order(a: &Val, b: &Val, or_equal: bool) -> Option<String> {
         Some(match (a, b) {
-            (Val::Int(a, _), Val::Int(b, _)) => {
+            (Val::Int(a, _), Val::Int(b, _)) | (Val::Duration(a), Val::Duration(b)) => {
                 format!("({} {a} {b})", if or_equal { "<=" } else { "<" })
             }
             (Val::Float(a, x), Val::Float(b, y)) if x == y => {
@@ -8205,7 +8250,10 @@ pub(super) fn rvalue_writes(value: &Rvalue, place: &mut impl FnMut(&str)) {
 fn same_shape(a: &Val, b: &Val) -> bool {
     match (a, b) {
         (Val::Int(_, x), Val::Int(_, y)) => x == y,
-        (Val::Bool(_), Val::Bool(_)) | (Val::Str(_), Val::Str(_)) | (Val::Unit, Val::Unit) => true,
+        (Val::Bool(_), Val::Bool(_))
+        | (Val::Str(_), Val::Str(_))
+        | (Val::Duration(_), Val::Duration(_))
+        | (Val::Unit, Val::Unit) => true,
         (Val::Float(_, x), Val::Float(_, y)) => x == y,
         (
             Val::Map {
@@ -8237,7 +8285,11 @@ fn same_shape(a: &Val, b: &Val) -> bool {
 
 pub(super) fn scalar_term(value: &Val) -> Option<&str> {
     match value {
-        Val::Int(term, _) | Val::Bool(term) | Val::Str(term) | Val::Float(term, _) => Some(term),
+        Val::Int(term, _)
+        | Val::Bool(term)
+        | Val::Str(term)
+        | Val::Float(term, _)
+        | Val::Duration(term) => Some(term),
         _ => None,
     }
 }

@@ -153,7 +153,6 @@ copy value, so passing it copies it and the record keeps its own.
 from an empty one and calls `add` for every record:
 
 ```aura fragment
-@trusted("line numbers from `enumerate(..., start=1)` stay below the number of lines, which the verifier does not prove yet")
 def summarize(text: str) -> Summary:
     mut summary = Summary(
         total=0,
@@ -178,8 +177,7 @@ def summarize(text: str) -> Summary:
 The empty literals `[]` and `{}` would be ambiguous on their own, but here each
 one is the value of a field whose type the class declares, so the compiler
 knows `{}` for `by_level` means an empty `dict[Level, int64]`.
-`summarize` numbers the lines the way `run` did in the last section, so it
-carries the same `@trusted` line.
+`summarize` numbers the lines the way `run` did in the last section.
 
 The `if line.trim() == ""` test answers the question we left open in the last
 section. A blank line isn't a malformed record; it's nothing. Counting it as
@@ -379,7 +377,6 @@ def bump[K](counts: mut dict[K, int64], key: own K):
         case Lookup.Missing:
             counts[key] = 1
 
-@trusted("line numbers from `enumerate(..., start=1)` stay below the number of lines, which the verifier does not prove yet")
 def summarize(text: str) -> Summary:
     mut summary = Summary(
         total=0,

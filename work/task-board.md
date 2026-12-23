@@ -1,6 +1,14 @@
 # Task Board
 
-Last updated: 2026-12-18
+Last updated: 2026-12-23
+
+## Verifier false failures (in review)
+
+- Target: correct programs that `aura verify` reported as unproved.
+- Done: durations and waits, `control.retry`, `min` and `max`, owned
+  patterns, decorated functions, source lines. ADR-0310 and ADR-0311.
+  [Work note](2026-12-23-verifier-false-failures.md)
+- Remaining: CI on the PR.
 
 ## Everyday language features (C14, in review)
 

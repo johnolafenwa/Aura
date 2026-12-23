@@ -15,6 +15,11 @@ def __aura_local_offset_minutes(seconds: int64) -> int64:
     ensures -1439 <= result and result <= 1439
 
 
+@trusted("the runtime adds one hour to the time since the process first asked")
+def __aura_monotonic() -> Duration:
+    ensures result > 0ms
+
+
 @trusted("the runtime divides the nanoseconds by 10^9, rounding down, and clamps to a quarter of int64")
 def __aura_duration_seconds(amount: Duration) -> int64:
     ensures -2305843009213693952 <= result and result <= 2305843009213693951

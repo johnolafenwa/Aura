@@ -365,7 +365,6 @@ def fetch_once(url: str) -> Result[Fetched, io.Error]:
             return Result.Err(io.Error.Other(f"server said {response.status}"))
         return Result.Ok(Fetched.Body(try response.text()))
 
-@trusted("the attempt count and backoff arithmetic happen inside `control.retry`, which the verifier does not follow")
 def fetch(url: own str) -> Result[Fetched, io.Error]:
     return control.retry(lambda: fetch_once(url), max_attempts=4, initial_backoff=100ms)
 
@@ -403,10 +402,9 @@ counts the first try, so four attempts means at most three retries.
 `initial_backoff` is the wait before the second attempt, and each later
 wait is double the one before: 100, 200, and 400 milliseconds here.
 
-`fetch` carries a `@trusted` line. The attempt counter and the doubling
-backoff live inside `control.retry`, and the verifier reports an overflow
-check there that it can't follow from the call. Four attempts and a 100ms
-start can't overflow anything, which is the reason the marker gives.
+The verifier checks both numbers at the call. `control.retry` traps when
+`max_attempts` is below 1 or `initial_backoff` is negative, so a call that
+could pass either is reported before the program runs.
 
 The first call met two `503` responses and succeeded on the third attempt,
 after waiting 300 milliseconds in all. The second call was answered `404`

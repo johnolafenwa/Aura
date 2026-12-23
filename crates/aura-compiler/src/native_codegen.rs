@@ -8444,7 +8444,7 @@ impl<'a> FunctionCompiler<'a> {
                 let (line, column) = self.span_values(Some(*span));
                 let code = match kind {
                     AssertKind::CBitField => freestanding::TRAP_CAST,
-                    AssertKind::Assert => freestanding::TRAP_ASSERT,
+                    AssertKind::Assert | AssertKind::Builtin => freestanding::TRAP_ASSERT,
                     _ => freestanding::TRAP_CONTRACT,
                 };
                 self.call_trap_hook(code, line, column);
