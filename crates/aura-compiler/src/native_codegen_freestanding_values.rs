@@ -1183,6 +1183,7 @@ fn lower_function(function: &mut MirFunction, values: &mut Values, problems: &mu
                     source,
                     selector,
                     checked,
+                    proved,
                     ..
                 } if loans.contains(&loan) => {
                     let element = types.get(&loan).map(|ty| values.rewritten(ty));
@@ -1214,7 +1215,7 @@ fn lower_function(function: &mut MirFunction, values: &mut Values, problems: &mu
                         None => call(
                             &mut fresh,
                             &mut current.instructions,
-                            if checked {
+                            if checked && !proved {
                                 LIST_SLOT.to_string()
                             } else {
                                 LIST_SLOT_UNCHECKED.to_string()
@@ -1857,6 +1858,10 @@ fn lower_text(
             args,
             type_args,
         } => {
+            let op = match op.unchecked() {
+                Some(unchecked) if crate::mir::checks::is_proved_read(&args) => unchecked,
+                _ => op,
+            };
             let element = match place_type(&receiver, types, values) {
                 Some(Type::Named(class, _)) => values.lists.get(&class).cloned(),
                 _ => None,

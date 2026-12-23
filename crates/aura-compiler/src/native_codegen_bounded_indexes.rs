@@ -257,7 +257,7 @@ fn value_fact(known: &Known, value: &Rvalue) -> Option<(Fact, Option<Guards>)> {
             op: op @ (BinaryOp::Add | BinaryOp::Mul),
             left,
             right,
-            trap: ArithmeticTrap::Overflow,
+            trap: ArithmeticTrap::Overflow | ArithmeticTrap::Proved,
             ..
         } => combined(
             *op,

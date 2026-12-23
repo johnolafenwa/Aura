@@ -1340,8 +1340,7 @@ It removes:
   (`view x = xs[i]`), when the index is proved to be in range and not
   negative, since an unchecked read does not count from the end of the list
 - the overflow and zero-divisor checks of integer `+`, `-`, `*`, `//`, `%`,
-  `/`, and negation; the native backend also tells LLVM that such a result
-  does not wrap, which lets it optimize the arithmetic around it
+  `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
 
 A check goes only when it is proved on every path that reaches it. A

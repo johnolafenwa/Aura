@@ -168,6 +168,7 @@ fn reads_and_projections_borrow() {
             mutable: false,
             span,
             checked: true,
+            proved: false,
         }),
         expect(&[("key", Borrow)]),
         "the loan borrows its selector until it ends"

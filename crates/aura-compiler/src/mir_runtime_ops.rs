@@ -696,7 +696,10 @@ pub(crate) fn bind_runtime_op_args(
         }
         Ok(())
     };
-    if args.len() == params.len() && args.iter().all(|argument| argument.name.is_none()) {
+    // The mark of an element read a proof put in range names no parameter.
+    let positional =
+        args.iter().all(|argument| argument.name.is_none()) || super::checks::is_proved_read(args);
+    if args.len() == params.len() && positional {
         for (param, argument) in params.iter().zip(args) {
             check_default(param, argument)?;
         }

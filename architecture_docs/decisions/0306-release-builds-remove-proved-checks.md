@@ -29,6 +29,9 @@ four minutes to build.
 - `aura run`, `aura test` and `aura bench` keep every check.
 - Without a solver a plain build removes what the built-in engine proves.
   `--remove-proved-checks` stops with `AU5103`, as before.
+- If the solver fails on one of these proofs, a plain build keeps every
+  check, says so and goes on. Its own verification has passed by then.
+  `--remove-proved-checks` stops with `AU5103`.
 
 **Bounded work.** A plain build gives the solver one second's worth of steps
 for each check. After three undecided checks in a function, only the
@@ -42,6 +45,23 @@ of `aura verify`.
 verifier drops each check that is neither a removable site nor erased, and
 skips a site once one of its paths is open. The report then holds the proved
 sites alone.
+
+**The access keeps its form.** A `list` read or element loan that a proof
+puts in range keeps its checked operation in MIR and carries a mark:
+`BeginElementLoan.proved`, or a name on the read's line argument that no
+program can spell. Native code reads the mark and leaves the check out.
+Before, removal wrote an `IndexInRange` fact and an unchecked operation. The
+ownership pass and many native passes match the checked operation, so they
+missed the code and the program got slower. Without its checks `nbody` ran
+1.88 times the instructions, and `markdown_render` 1.44 times. Fixed-array
+accesses still use the fact.
+
+**LLVM gets no promise.** A proved `+`, `-` or `*` is emitted as a plain
+operation, not as one that cannot wrap (`nsw`). From that promise LLVM
+counted the passes of more loops. It then regrouped loops over `simd` lanes,
+and `benchmarks/simd/lanes.au` ran 1.33 times the instructions. The promise
+gained at most 1% elsewhere. Without it a wrong proof that one of these
+cannot overflow gives a wrapped value and not undefined behavior.
 
 **Output.** A plain build prints the removal line only when it removed
 something.

@@ -182,6 +182,7 @@ fn lowering_marks_what_each_fact_covers() {
         instruction,
         Instruction::BeginElementLoan {
             checked: false,
+            proved: false,
             mutable: true,
             ..
         }
@@ -425,6 +426,7 @@ fn the_validator_refuses_unchecked_access_no_fact_covers() {
                     instruction,
                     Instruction::BeginElementLoan {
                         checked: false,
+                        proved: false,
                         mutable: true,
                         ..
                     }
@@ -479,6 +481,7 @@ fn the_validator_refuses_unchecked_forms_off_their_shape() {
         if let Instruction::BeginElementLoan {
             projection,
             checked: false,
+            proved: false,
             ..
         } = instruction
         {

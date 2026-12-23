@@ -186,7 +186,10 @@ fn function(name: &str) -> MirFunction {
 
 /// The proof for each list of `name` that has a loop, by list.
 fn proofs(name: &str) -> Vec<(String, Option<RangeProof>)> {
-    let function = function(name);
+    proofs_of(function(name))
+}
+
+fn proofs_of(function: MirFunction) -> Vec<(String, Option<RangeProof>)> {
     let is_index = |place: &str| {
         let int64 = Type::named("int64");
         function
@@ -574,4 +577,53 @@ fn a_loop_that_is_large_or_entered_elsewhere_is_not_unrolled() {
     source.push_str("        i += 1\n\ndef main():\n    mut xs = [1, 2, 3, 4, 5]\n");
     source.push_str("    long(xs)\n    print(xs)\n");
     assert_eq!(unrolled(&source, "long", "xs"), None);
+}
+
+#[test]
+fn a_loop_keeps_its_proof_when_its_checks_are_proved() {
+    // The verifier proves the reads and the advance. The loop's copy still
+    // needs its proof: LLVM vectorizes only that copy.
+    let source = r#"
+def every_other(xs: list[int64], n: int64) -> int64:
+    requires 0 <= n and n <= len(xs) and n <= 1000
+    mut kept: int64 = 0
+    mut i: int64 = 0
+    while i < n:
+        invariant 0 <= i
+        if xs[i] > 0:
+            kept = xs[i]
+        i += 2
+    return kept
+
+def main():
+    print(every_other([1, 2, 3], 3))
+"#;
+    let covered = |proofs: Vec<(String, Option<RangeProof>)>| {
+        proofs
+            .into_iter()
+            .map(|(list, proof)| (list, proof.map_or(0, |proof| proof.covered.len())))
+            .collect::<Vec<_>>()
+    };
+    let named = |module: crate::mir::MirModule| {
+        module
+            .functions
+            .into_iter()
+            .find(|function| function.name == "every_other")
+            .expect("the function should exist")
+    };
+    let checked = named(lower_source_to_mir(source).expect("the source should lower"));
+    let program = crate::check_source(source).expect("the source should check");
+    let (module, removed) = crate::mir::lower_with_proved_checks(&program, false, |module| {
+        let options = crate::verify::Options {
+            prove_sites: true,
+            ..crate::verify::Options::default()
+        };
+        crate::verify::verify_module(&program, module, &options).map(|report| report.proved_sites)
+    })
+    .expect("the source should verify");
+    assert!(removed.bounds >= 2, "{removed:?}");
+    assert!(removed.arithmetic >= 1, "{removed:?}");
+    let expected = vec![("xs".to_string(), 2)];
+    assert_eq!(covered(proofs_of(checked)), expected);
+    assert_eq!(covered(proofs_of(named(module))), expected);
 }

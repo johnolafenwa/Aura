@@ -5867,7 +5867,7 @@ impl<'a> Exec<'a> {
                         Some(previous.unwrap_or(Val::Unit))
                     }
                     ListOp::Push | ListOp::PushScalar(_) => {
-                        let value = arg(self, state, 0, elem_int);
+                        let value = fit(arg(self, state, 0, elem_int), &elem);
                         if let Some(place) = receiver_place {
                             self.note_push(place, &value, &pc);
                         }

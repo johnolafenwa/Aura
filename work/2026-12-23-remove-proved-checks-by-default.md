@@ -18,6 +18,10 @@ decided for release builds once the differential tests pass.
 - `Options::undecided_limit` stops asking the solver about a function after
   that many undecided checks. A plain build uses three, with one second's
   worth of solver steps for each check.
+- A proved `list` read or element loan keeps its checked operation and
+  carries a mark, so the passes that match the operation still apply
+  (`mark_proved_access` in `mir_checks.rs`). The range and bounded-index
+  proofs of native loops also accept a proved sum.
 - The differential driver passes `--keep-proved-checks` to its checked build
   and shows its tally on the workflow's page.
 - The WebAssembly check compares builds with and without proved checks.
@@ -44,3 +48,10 @@ decided for release builds once the differential tests pass.
   imports `http` removes nothing, because the invariant of `http.Response`
   is open in `Client.send`.
 - Freestanding builds are not verified first and have no differential run.
+- A proved `+`, `-` or `*` is a plain LLVM operation without `nsw`. The
+  promise made LLVM regroup loops over `simd` lanes into slower ones.
+- If the solver fails on a removal proof, a plain build keeps every check.
+  The case that showed it is fixed too: a loop that appends a literal to a
+  `list[float32]` stated the elements as `float64`.
+- Instructions with the checks removed, against checks kept: 0.95 to 1.006 on
+  the 34 cross-language programs.

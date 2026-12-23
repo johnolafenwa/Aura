@@ -355,31 +355,36 @@ fn main() {
                     eprintln!("{line}");
                 }
             }
+            let lower = || match (input.from_stdin, debug) {
+                (true, false) => {
+                    lower_path_with_source_to_mir(Path::new(&input.path), &input.source)
+                }
+                (true, true) => lower_path_with_source_to_mir_with_source_locations(
+                    Path::new(&input.path),
+                    &input.source,
+                ),
+                (false, false) => lower_path_to_mir(Path::new(&input.path)),
+                (false, true) => lower_path_to_mir_with_source_locations(Path::new(&input.path)),
+            };
             let result = if let Some(options) = proved_checks.options(verified.is_some(), debug) {
-                aura_compiler::lower_path_to_mir_with_proved_checks(
+                match aura_compiler::lower_path_to_mir_with_proved_checks(
                     Path::new(&input.path),
                     input.from_stdin.then_some(input.source.as_str()),
                     false,
                     &options,
-                )
-                .map(|(mir, removed)| {
-                    proved_checks.report(removed, diagnostic_format);
-                    mir
-                })
-            } else {
-                match (input.from_stdin, debug) {
-                    (true, false) => {
-                        lower_path_with_source_to_mir(Path::new(&input.path), &input.source)
+                ) {
+                    Ok((mir, removed)) => {
+                        proved_checks.report(removed, diagnostic_format);
+                        Ok(mir)
                     }
-                    (true, true) => lower_path_with_source_to_mir_with_source_locations(
-                        Path::new(&input.path),
-                        &input.source,
-                    ),
-                    (false, false) => lower_path_to_mir(Path::new(&input.path)),
-                    (false, true) => {
-                        lower_path_to_mir_with_source_locations(Path::new(&input.path))
+                    Err(error) if proved_checks.keeps_checks_after(&error) => {
+                        proved_checks::report_kept(&error, diagnostic_format);
+                        lower()
                     }
+                    Err(error) => Err(error),
                 }
+            } else {
+                lower()
             };
             match result {
                 Ok(mir) if wasm.is_some() => {

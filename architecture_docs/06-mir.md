@@ -477,6 +477,12 @@ IndexInRange { list: "xs", index: "%t3" }
 %t3 = Binary Add %t3 1 trap None
 ```
 
+An access of a `list` that `aura verify` proved in range has a mark instead
+of a fact, and keeps its checked operation: `proved` on an element loan, and
+the argument name `%proved` on a read. The interpreter and every pass treat
+it as a checked access. Only native code reads the mark, and leaves the
+check out (ADR-0306).
+
 A fact stays in force across retains, releases, lends, other facts, and the
 reads it covers. Any other instruction ends it. A release or a lend that
 names the list or the index ends what it covers of that place: a read needs

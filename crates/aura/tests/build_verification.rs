@@ -313,6 +313,45 @@ fn without_a_solver_a_build_removes_only_what_the_engine_proves() {
     assert!(asked.stderr.contains("AU5103"), "{}", asked.stderr);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_solver_that_fails_on_the_proofs_does_not_stop_a_build() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new("removal-solver-error");
+    // The program states nothing, so only the removal asks the solver.
+    // The engine leaves the product to it.
+    temp.write(
+        "main.au",
+        "def at(xs: list[int64], i: int64) -> int64:\n    if i > 2 and i * i < len(xs):\n        return xs[i]\n    return 0\n\ndef main():\n    print(at([1, 2, 3], 1))\n",
+    );
+    let z3 = temp.0.join("z3");
+    fs::write(
+        &z3,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Z3 version 0.0.1-broken'; exit 0; fi\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *check-sat*) echo '(error \"broken\")' ;;\n    *echo*) echo \"$line\" | sed 's/.*echo \"\\(.*\\)\".*/\\1/' ;;\n  esac\ndone\n",
+    )
+    .expect("write stand-in solver");
+    fs::set_permissions(&z3, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let env = [("AURA_SMT_SOLVER", z3.to_str().expect("utf-8 path"))];
+    let build = aura_with(&temp.0, &["build", "-o", "out", "main.au"], &env);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    assert!(
+        build
+            .stderr
+            .contains("every run-time check is kept, because the SMT solver refused"),
+        "{}",
+        build.stderr
+    );
+    assert_eq!(run_binary(&temp.0.join("out")).stdout, "0\n");
+    // Asking for the removal needs the proofs.
+    let asked = aura_with(
+        &temp.0,
+        &["build", "--remove-proved-checks", "-o", "out", "main.au"],
+        &env,
+    );
+    assert_eq!(asked.code, Some(1), "{}", asked.stderr);
+    assert!(asked.stderr.contains("AU5103"), "{}", asked.stderr);
+}
+
 #[test]
 fn a_bad_verify_section_is_au2151() {
     let temp = TempDir::new("bad-level");

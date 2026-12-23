@@ -19938,6 +19938,54 @@ def main():
 }
 
 #[test]
+fn a_proved_operation_has_no_check_and_no_promise_that_it_does_not_wrap() {
+    // From the promise on `len(xs) - 3` LLVM once counted the passes of a
+    // loop over four lanes, and regrouped it into one that ran 1.4 times
+    // the instructions.
+    let source = r#"
+def last(xs: list[int64]) -> int64:
+    return len(xs) - 3
+
+def main():
+    print(last([1, 2, 3]))
+"#;
+    let body = |mir: &crate::mir::MirModule| {
+        let validated = super::validated_for_emission(mir).expect("MIR validates");
+        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+            .expect("codegen initializes")
+            .emit_ir()
+            .expect("LLVM IR emits");
+        ir_definition(&ir, "aura_fn_last").to_string()
+    };
+    let mut mir = lower_source_to_mir(source).expect("the program should lower");
+    let checked = body(&mir);
+    assert!(checked.contains("ssub.with.overflow"), "{checked}");
+    let mut marked = 0;
+    for block in mir
+        .functions
+        .iter_mut()
+        .filter(|function| function.name == "last")
+        .flat_map(|function| &mut function.blocks)
+    {
+        for instruction in &mut block.instructions {
+            if let crate::mir::Instruction::Assign {
+                value: crate::mir::Rvalue::Binary { trap, .. },
+                ..
+            } = instruction
+            {
+                *trap = crate::mir::ArithmeticTrap::Proved;
+                marked += 1;
+            }
+        }
+    }
+    assert_eq!(marked, 1);
+    let proved = body(&mir);
+    assert!(!proved.contains("with.overflow"), "{proved}");
+    assert!(proved.contains(" = sub i64 "), "{proved}");
+    assert!(!proved.contains("nsw"), "{proved}");
+}
+
+#[test]
 fn a_short_loop_counted_between_constants_asks_to_be_unrolled() {
     let hints = |range: &str| {
         let source = format!(

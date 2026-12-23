@@ -5,6 +5,7 @@
 //! `--remove-proved-checks` asks for the removal, so it also applies when
 //! verification was skipped, and to a freestanding build.
 
+use aura_compiler::diag::Diagnostic;
 use aura_compiler::mir::ProvedChecks;
 use aura_compiler::verify::{Options, SpecLints};
 
@@ -86,6 +87,14 @@ impl Choice {
         }
     }
 
+    /// Whether the build keeps every check and goes on after `error` from
+    /// the proofs. The build's own verification has passed by then, so a
+    /// solver that fails on a further check costs speed, not the build.
+    /// `--remove-proved-checks` asked for the proofs, so there it stops.
+    pub(super) fn keeps_checks_after(self, error: &Diagnostic) -> bool {
+        self == Self::Default && error.code == "AU5103"
+    }
+
     /// Prints how many checks the build left out. A build that was not
     /// asked to remove any says nothing when it removed none.
     pub(super) fn report(self, removed: ProvedChecks, format: DiagnosticFormat) {
@@ -98,6 +107,16 @@ impl Choice {
             removed.bounds,
             removed.arithmetic,
             removed.assertions
+        );
+    }
+}
+
+/// Says that the build kept every check because the solver failed.
+pub(super) fn report_kept(error: &Diagnostic, format: DiagnosticFormat) {
+    if format == DiagnosticFormat::Human {
+        eprintln!(
+            "aura: every run-time check is kept, because {}",
+            error.message
         );
     }
 }
