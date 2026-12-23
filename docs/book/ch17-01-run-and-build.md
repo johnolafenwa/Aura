@@ -273,12 +273,11 @@ Fourteen checks, and none of them can fail for any input the contracts
 allow. That includes the calls in `main`: the verifier proved that both
 lists meet the `requires` clauses of `summarize`.
 
-`aura verify` removes nothing. Every check it proved is still in the
-program, and `aura build` still compiles each one into the binary. Once
-they are proved, you can ask the build to leave them out:
+`aura verify` changes nothing in the program, and `aura run` still makes
+every check it proved. `aura build` leaves them out:
 
 ```console
-$ aura build --remove-proved-checks -o scores src/main.au
+$ aura build -o scores src/main.au
 aura: proved 14 of 14 checks at level `strict`, 3 functions from the proof cache
 aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 aura: built `scores` with direct backend
@@ -287,22 +286,22 @@ week 1: 81
 week 2: no scores
 ```
 
-The flag runs the verifier as part of the build and reports what it took
-out: the bounds check on `values[i]`, the overflow and zero-divisor checks
-on the arithmetic, and the run-time checks of the `ensures` clause and the
-loop `invariant`. Seven is fewer than fourteen because the `requires`
+The build reports what it took out: the bounds check on `values[i]`, the
+overflow and zero-divisor checks on the arithmetic, and the run-time checks
+of the `ensures` clause and the loop `invariant`. Seven is fewer than fourteen because the `requires`
 clauses stay. A function's `requires` is checked on entry in every build,
 since some caller the verifier never saw might break it. A check that is not
 proved on every path that reaches it also stays, so a program that verifies
 only in part loses only the checks that were proved.
 
-Removing a check has a price, and it is why the flag is off by default.
-With the checks in, a mistake in the verifier or the solver costs nothing,
-because the program still traps. With them out, a wrong proof would turn a
-trap into an out-of-bounds read or a wrapped integer. The
+Removing a check has a price. With the checks in, a mistake in the verifier
+or the solver costs nothing, because the program still traps. With them out,
+a wrong proof would turn a trap into an out-of-bounds read or a wrapped
+integer. The
 [Verification](/manual/verification#trust) page of the Manual states exactly
-what is removed and what the build then trusts. A `--debug` build keeps
-every check whatever you pass.
+what is removed and what the build then trusts. Pass `--keep-proved-checks`
+to build with every check in place. A `--debug` build always keeps them, and
+so does one with `--no-verify`, which has no proofs to go by.
 
 Here is a reasonable routine for choosing between the commands:
 

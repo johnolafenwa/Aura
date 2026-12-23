@@ -210,6 +210,109 @@ fn contracts_build_passes_with_an_unproved_implicit_check_and_strict_stops() {
     );
 }
 
+/// `keep` proves its contract and `pick` its index; `grow` may overflow.
+const REMOVABLE: &str = "def pick(xs: list[int64], i: int64) -> int64:\n    requires 0 <= i and i < len(xs)\n    return xs[i]\n\ndef keep(x: int64) -> int64:\n    requires 0 <= x and x < 10\n    ensures result == x + 1\n    return x + 1\n\ndef grow(x: int64) -> int64:\n    return x + 1\n\ndef main():\n    print(pick([4, 5], 1) + keep(3))\n    print(grow(9223372036854775807))\n";
+
+const REMOVED: &str = "checks proved and removed (";
+
+fn run_binary(path: &Path) -> Ran {
+    let output = Command::new(path).output().expect("run the built program");
+    Ran {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code(),
+    }
+}
+
+#[test]
+fn a_release_build_removes_proved_checks_unless_told_to_keep_them() {
+    if !have_solver() {
+        return;
+    }
+    let temp = TempDir::new("removal");
+    temp.write("main.au", REMOVABLE);
+    let out = format!("out{}", std::env::consts::EXE_SUFFIX);
+    let binary = temp.0.join(&out);
+    for (flags, removes) in [
+        (&[][..], true),
+        (&["--remove-proved-checks"], true),
+        (&["--no-verify", "--remove-proved-checks"], true),
+        (&["--keep-proved-checks"], false),
+        (&["--no-verify"], false),
+        (&["--debug"], false),
+        (&["--debug", "--remove-proved-checks"], false),
+    ] {
+        let mut args = vec!["build", "-o", &out];
+        args.extend(flags);
+        args.push("main.au");
+        let build = aura(&temp.0, &args);
+        assert_eq!(build.code, Some(0), "{flags:?}: {}", build.stderr);
+        assert_eq!(
+            build.stderr.contains(REMOVED),
+            removes,
+            "{flags:?}: {}",
+            build.stderr
+        );
+        // The addition nobody proved still traps in every build.
+        let run = run_binary(&binary);
+        assert_eq!(run.stdout, "9\n", "{flags:?}: {}", run.stderr);
+        assert_eq!(run.code, Some(1), "{flags:?}: {}", run.stderr);
+        assert!(run.stderr.contains("error[AU4002]"), "{}", run.stderr);
+    }
+
+    let both = aura(
+        &temp.0,
+        &[
+            "build",
+            "-o",
+            &out,
+            "--keep-proved-checks",
+            "--remove-proved-checks",
+            "main.au",
+        ],
+    );
+    assert_eq!(both.code, Some(2), "{}", both.stderr);
+    assert!(
+        both.stderr.contains("cannot be used together"),
+        "{}",
+        both.stderr
+    );
+
+    // Level `off` verifies nothing, so nothing goes.
+    temp.write(
+        "Aura.toml",
+        &format!("{MANIFEST}\n[verify]\nlevel = \"off\"\n"),
+    );
+    temp.write("src/main.au", REMOVABLE);
+    let off = aura(&temp.0, &["build", "-o", &out, "src/main.au"]);
+    assert_eq!(off.code, Some(0), "{}", off.stderr);
+    assert!(!off.stderr.contains(REMOVED), "{}", off.stderr);
+}
+
+#[test]
+fn without_a_solver_a_build_removes_only_what_the_engine_proves() {
+    let temp = TempDir::new("removal-no-solver");
+    temp.write("main.au", REMOVABLE);
+    let missing = temp.0.join("missing").join("z3");
+    let env = [("AURA_SMT_SOLVER", missing.to_str().expect("utf-8 path"))];
+    let out = format!("out{}", std::env::consts::EXE_SUFFIX);
+    let build = aura_with(&temp.0, &["build", "-o", &out, "main.au"], &env);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    assert_eq!(build.stderr.matches("warning[AU5152]").count(), 1);
+    assert!(build.stderr.contains(REMOVED), "{}", build.stderr);
+    let run = run_binary(&temp.0.join(&out));
+    assert_eq!(run.stdout, "9\n", "{}", run.stderr);
+    assert!(run.stderr.contains("error[AU4002]"), "{}", run.stderr);
+    // Asking for the removal needs the solver.
+    let asked = aura_with(
+        &temp.0,
+        &["build", "--remove-proved-checks", "-o", &out, "main.au"],
+        &env,
+    );
+    assert_eq!(asked.code, Some(1), "{}", asked.stderr);
+    assert!(asked.stderr.contains("AU5103"), "{}", asked.stderr);
+}
+
 #[test]
 fn a_bad_verify_section_is_au2151() {
     let temp = TempDir::new("bad-level");

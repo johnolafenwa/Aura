@@ -700,6 +700,7 @@ compile it:
 ```console
 $ aura build -o target/word_count src/main.au
 aura: proved 11 of 11 checks at level `strict`, 4 functions from the proof cache
+aura: 7 checks proved and removed (0 bounds, 5 arithmetic, 2 assertion)
 aura: built `target/word_count` with direct backend
 $ ./target/word_count < poem.txt
     6 the

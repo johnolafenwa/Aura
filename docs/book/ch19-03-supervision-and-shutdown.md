@@ -1012,10 +1012,10 @@ thing that stops it at three in the morning.
 
 The runner is also a perfectly ordinary candidate for `aura build`, which
 turns it into a standalone native binary that takes its arguments directly.
-With every check proved, we can ask the build to leave the proved ones out:
+With every check proved, the build leaves most of them out:
 
 ```console
-$ aura build --remove-proved-checks -o target/jobrunner src/main.au
+$ aura build -o target/jobrunner src/main.au
 aura: proved 34 of 34 checks at level `strict`, 14 functions from the proof cache
 aura: 27 checks proved and removed (2 bounds, 18 arithmetic, 7 assertion)
 aura: built `target/jobrunner` with direct backend

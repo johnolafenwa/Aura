@@ -4,6 +4,7 @@ mod freestanding_args;
 mod library_build;
 mod lint_command;
 mod native_link_size;
+mod proved_checks;
 mod repl_command;
 mod source_diagnostics;
 mod test_coverage;
@@ -307,11 +308,7 @@ fn main() {
             let (diagnostic_format, remaining) = parse_diagnostic_format(remaining);
             let (no_verify, remaining) = verify_gate::take_no_verify(remaining);
             let (library, remaining) = library_build::take_library_args(remaining);
-            let remove_proved_checks = remaining.iter().any(|arg| arg == "--remove-proved-checks");
-            let remaining: Vec<String> = remaining
-                .into_iter()
-                .filter(|arg| arg != "--remove-proved-checks")
-                .collect();
+            let (proved_checks, remaining) = proved_checks::take_choice_or_exit(remaining);
             let (wasm, remaining) = wasm_build::target(
                 remaining,
                 library.as_ref(),
@@ -358,12 +355,7 @@ fn main() {
                     eprintln!("{line}");
                 }
             }
-            // A debug build keeps every check.
-            let result = if remove_proved_checks && !debug {
-                let options = aura_compiler::verify::Options {
-                    cache_dir: verify_cache_root(),
-                    ..aura_compiler::verify::Options::default()
-                };
+            let result = if let Some(options) = proved_checks.options(verified.is_some(), debug) {
                 aura_compiler::lower_path_to_mir_with_proved_checks(
                     Path::new(&input.path),
                     input.from_stdin.then_some(input.source.as_str()),
@@ -371,15 +363,7 @@ fn main() {
                     &options,
                 )
                 .map(|(mir, removed)| {
-                    if diagnostic_format == DiagnosticFormat::Human {
-                        eprintln!(
-                            "aura: {} checks proved and removed ({} bounds, {} arithmetic, {} assertion)",
-                            removed.total(),
-                            removed.bounds,
-                            removed.arithmetic,
-                            removed.assertions
-                        );
-                    }
+                    proved_checks.report(removed, diagnostic_format);
                     mir
                 })
             } else {
@@ -6104,11 +6088,7 @@ fn build_freestanding(args: Vec<String>, diagnostics: source_diagnostics::Option
     let (diagnostic_format, args) = parse_diagnostic_format(args);
     let (target, args) = freestanding_args::take_target(args);
     let _target_scope = build_options::bare_target_scope(target);
-    let remove_proved_checks = args.iter().any(|arg| arg == "--remove-proved-checks");
-    let rest = args
-        .into_iter()
-        .filter(|arg| arg != "--remove-proved-checks")
-        .collect();
+    let (proved_checks, rest) = proved_checks::take_choice_or_exit(args);
     let (output_path, debug, _, input_args) = parse_build_args(rest);
     if debug {
         eprintln!("aura: `--debug` does not apply to a freestanding build");
@@ -6117,22 +6097,12 @@ fn build_freestanding(args: Vec<String>, diagnostics: source_diagnostics::Option
     let input = read_input(&mut input_args.into_iter());
     diagnostics.before_build(&input, diagnostic_format);
     let program = checked_freestanding_program(&input, diagnostic_format);
-    let lowered = if remove_proved_checks {
-        let options = aura_compiler::verify::Options {
-            cache_dir: verify_cache_root(),
-            ..aura_compiler::verify::Options::default()
-        };
+    // No verification runs before a freestanding build, so it keeps every
+    // check unless asked.
+    let lowered = if let Some(options) = proved_checks.options(false, false) {
         aura_compiler::lower_program_to_mir_with_proved_checks(&program, false, &options).map(
             |(mir, removed)| {
-                if diagnostic_format == DiagnosticFormat::Human {
-                    eprintln!(
-                    "aura: {} checks proved and removed ({} bounds, {} arithmetic, {} assertion)",
-                    removed.total(),
-                    removed.bounds,
-                    removed.arithmetic,
-                    removed.assertions
-                );
-                }
+                proved_checks.report(removed, diagnostic_format);
                 mir
             },
         )
@@ -7437,10 +7407,10 @@ fn usage_text() -> &'static str {
        or: aura <ast|ast-json|mir|analyze> <file.au>\n\
        or: aura <check|run|ast|ast-json|mir|analyze> --stdin <virtual-path>\n\
        or: aura run [--cfg name[=value]] [--backend mir|direct|auto] [--target-cpu <name>] [--offline] <file.au> [-- <program-args>...]\n\
-       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] <file.au>\n\
-       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] --stdin <virtual-path>\n\
-       or: aura build -o <output> --lib [--name <c-name>] [--header <file.h>] [--cfg name[=value]] [--remove-proved-checks] [--offline] [--format human|json] <file.au>\n\
-       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] --freestanding [--target <name>] [--kernel] [--remove-proved-checks] [--format human|json] <file.au>\n\
+       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] <file.au>\n\
+       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] --stdin <virtual-path>\n\
+       or: aura build -o <output> --lib [--name <c-name>] [--header <file.h>] [--cfg name[=value]] [--keep-proved-checks | --remove-proved-checks] [--offline] [--format human|json] <file.au>\n\
+       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] --freestanding [--target <name>] [--kernel] [--keep-proved-checks | --remove-proved-checks] [--format human|json] <file.au>\n\
        or: aura check [--fix] [--all-targets | --freestanding [--target <name>] [--kernel]] [--format human|json] <file.au>\n\
        or: aura complete --line <n> --character <n> [--trigger .] <file.au>\n\
        or: aura complete --line <n> --character <n> [--trigger .] --stdin <virtual-path>\n\

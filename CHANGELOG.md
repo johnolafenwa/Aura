@@ -7,6 +7,12 @@ in this file.
 
 ## Unreleased
 
+- `aura build` leaves out the bounds, overflow, divisor, `assert` and
+  contract checks it proves can never fail, and prints how many. Pass
+  `--keep-proved-checks` to keep them all. `--debug`, `--no-verify`, level
+  `off` and `--freestanding` builds keep every check, and so does
+  `aura run`. `--remove-proved-checks` spends longer on finding checks to
+  remove. See [Trust](docs/manual/verification.md#trust).
 - `aura new` creates packages at the `strict` verification level. Every
   check must be proved and every public function needs a contract before
   `aura run`, `aura build` or `aura test` starts. Set `level = "contracts"`

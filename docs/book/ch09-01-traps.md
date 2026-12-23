@@ -233,10 +233,9 @@ Write the comparison you mean.
 
 One more property of assertions matters a great deal: Aura never removes one
 that might fail. There's no release mode, optimization flag, or environment
-variable that strips assertions out, the way `python -O` does. The only way
-an `assert` leaves a program is `aura build --remove-proved-checks`, and it
-removes only the ones the verifier has proved can never be false, which could
-never have trapped anyway. Every other `assert` you write runs in every
+variable that strips assertions out, the way `python -O` does. `aura build`
+leaves out only the ones the verifier has proved can never be false, which
+could never have trapped anyway. Every other `assert` you write runs in every
 build. That makes assertions trustworthy for checking your own program's logic,
 and it also means they are the wrong tool for checking input from the outside
 world, as we'll see in [To trap or not to trap](/book/ch09-03-to-trap-or-not).

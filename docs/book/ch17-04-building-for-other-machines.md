@@ -66,6 +66,7 @@ already have whenever it runs. That keeps them in step when you later run
 
 ```console
 $ aura build --target x86_64-unknown-linux-musl -o hello-static src/main.au
+aura: 1 checks proved and removed (1 bounds, 0 arithmetic, 0 assertion)
 aura: built `hello-static` with direct backend for x86_64-unknown-linux-musl
 $ ./hello-static Ada
 hello, Ada
@@ -140,6 +141,7 @@ On Ubuntu the cross compiler is one package:
 ```console
 $ sudo apt install -y gcc-aarch64-linux-gnu
 $ aura build --target aarch64-unknown-linux-musl -o hello-arm64 src/main.au
+aura: 1 checks proved and removed (1 bounds, 0 arithmetic, 0 assertion)
 aura: built `hello-arm64` with direct backend for aarch64-unknown-linux-musl
 $ file hello-arm64
 hello-arm64: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, BuildID[sha1]=7c4c6ebcf6187fca508fd6ff33c5bbed3552cfe1, not stripped
@@ -189,6 +191,7 @@ on all of them. `--target-cpu` raises that floor:
 
 ```console
 $ aura build --target-cpu x86-64-v3 -o hello src/main.au
+aura: 1 checks proved and removed (1 bounds, 0 arithmetic, 0 assertion)
 aura: built `hello` with direct backend
 $ aura build --target-cpu haswell -o hello src/main.au
 aura: unknown target CPU `haswell`; this host accepts `generic`, `native`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4`

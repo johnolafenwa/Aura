@@ -54,7 +54,9 @@ class DifferentialTests(unittest.TestCase):
             row = diff.check("aura", "fixture", Path("ok.au"))
         calls = [args.args for args in run.call_args_list]
         self.assertEqual(calls[0][1:4], ("verify", "--format", "json"))
+        self.assertIn("--keep-proved-checks", calls[1])
         self.assertNotIn("--remove-proved-checks", calls[1])
+        self.assertNotIn("--keep-proved-checks", calls[2])
         self.assertIn("--remove-proved-checks", calls[2])
         self.assertNotEqual(calls[3], calls[4])
         self.assertEqual(calls[5][1:4], ("run", "--backend", "mir"))

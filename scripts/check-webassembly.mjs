@@ -27,10 +27,13 @@ function build(source, name, ...flags) {
 
 function compare(source, name, expected) {
   const wasm = build(source, name + '.wasm', '--target', 'wasm32-wasip1')
+  const checked = build(source, name + '-checked.wasm', '--target', 'wasm32-wasip1',
+    '--keep-proved-checks')
   const native = build(source, process.platform === 'win32' ? name + '.exe' : name)
   const output = run(native)
   assert.equal(output, expected, source)
   assert.equal(run('wasmtime', 'run', wasm), output, source)
+  assert.equal(run('wasmtime', 'run', checked), output, source)
 }
 
 function checkWasiHost() {
@@ -102,6 +105,7 @@ try {
     'boolean_logic',
     'borrow_str',
     'string_concat',
+    'refinements_signature',
   ]) {
     const expected = readFileSync(join(fixtures, name + '.stdout'), 'utf8')
     compare(join(fixtures, name + '.au'), name, expected.replaceAll('\r\n', '\n'))

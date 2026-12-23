@@ -671,6 +671,14 @@ pub struct Options {
     /// Also prove which element accesses can skip their bounds check, for
     /// a build that removes proved checks.
     pub prove_sites: bool,
+    /// With [`Options::prove_sites`], prove only what decides which checks
+    /// a build leaves out: the report holds `proved_sites` and not the
+    /// checks `aura verify` lists.
+    pub sites_only: bool,
+    /// With [`Options::sites_only`], how many checks of one function the
+    /// solver may leave undecided. After that many, only the built-in
+    /// engine answers for the function. `None` asks about every check.
+    pub undecided_limit: Option<usize>,
     /// Ask a second solver about every check the first one proves.
     pub cross_check: bool,
     /// The second solver of a cross-check; the other one of Z3 and cvc5
@@ -747,6 +755,8 @@ impl Default for Options {
             trace: std::env::var_os("AURA_VERIFY_TRACE").is_some(),
             cache_dir: None,
             prove_sites: false,
+            sites_only: false,
+            undecided_limit: None,
             cross_check: false,
             cross_solver: None,
             engine: EngineMode::from_env(),
@@ -2121,6 +2131,15 @@ pub fn verify_module(
         if is_erased_only && !exec.obligations.iter().any(|ob| ob.erased) {
             continue;
         }
+        // A build reads only which sites are proved and whether an erased
+        // check is open, so the other checks are not solved for it.
+        if options.sites_only {
+            exec.obligations
+                .retain(|obligation| obligation.site.is_some() || obligation.erased);
+            if exec.obligations.is_empty() {
+                continue;
+            }
+        }
         let cache = proof_cache
             .as_ref()
             .map(|proof_cache| (proof_cache, cache_key(&version, options, &exec)));
@@ -2158,7 +2177,10 @@ pub fn verify_module(
                 };
                 let floats = !exec.rounded.is_empty() && command.is_some();
                 let rough = floats.then(|| Lane::new(&mut rough_solver, &rough_start));
-                let sample = floats.then(|| Lane::new(&mut sample_solver, &sample_start));
+                // Samples look for a counterexample, which a build does not
+                // report.
+                let sample = (floats && !options.sites_only)
+                    .then(|| Lane::new(&mut sample_solver, &sample_start));
                 // Only Z3 takes a new limit between queries.
                 let retry = (command
                     .as_ref()
@@ -2177,7 +2199,13 @@ pub fn verify_module(
                     &exec,
                     trace,
                     options.engine,
-                    false,
+                    if options.sites_only {
+                        Effort::Sites {
+                            undecided_limit: options.undecided_limit,
+                        }
+                    } else {
+                        Effort::Every
+                    },
                 )
                 .map_err(|message| Diagnostic::coded("AU5103", message))?;
                 report.engine_proved += solved.engine_proved;
@@ -2403,7 +2431,11 @@ pub fn verify_module(
                 exec,
                 trace,
                 options.engine,
-                until_open,
+                if until_open {
+                    Effort::UntilOpen
+                } else {
+                    Effort::Every
+                },
             )
             .map_err(|message| Diagnostic::coded("AU5103", message))?;
             if let Some(cache) = &proof_cache {
@@ -2528,6 +2560,9 @@ fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String 
         EngineMode::On | EngineMode::Check => "engine-1",
     });
     part(&options.timeout_ms.to_string());
+    if options.sites_only {
+        part(&format!("sites {:?}", options.undecided_limit));
+    }
     for decl in &exec.decls {
         part(decl);
     }
@@ -3085,6 +3120,20 @@ struct Solved {
     engine_proved: usize,
 }
 
+/// Which of a function's checks [`solve`] asks about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Effort {
+    Every,
+    /// None after the first check that is not proved.
+    UntilOpen,
+    /// For a build: none for a site that already has an open check, and
+    /// only the built-in engine's answer once the solver has left
+    /// `undecided_limit` checks undecided.
+    Sites {
+        undecided_limit: Option<usize>,
+    },
+}
+
 #[allow(clippy::too_many_arguments)]
 fn solve(
     mut solver: Lane<'_>,
@@ -3094,7 +3143,7 @@ fn solve(
     exec: &exec::Exec<'_>,
     trace: bool,
     engine_mode: EngineMode,
-    until_open: bool,
+    effort: Effort,
 ) -> std::result::Result<Solved, String> {
     // The built-in engine reads the same declarations and facts, and
     // answers each check first.
@@ -3152,10 +3201,24 @@ fn solve(
     let described = exec.described_by();
     let mut open = false;
     let mut second_tries = SECOND_TRIES;
+    let mut open_sites = BTreeSet::new();
+    let mut undecided = 0usize;
     for (number, obligation) in exec.obligations.iter().enumerate() {
         // Once a check is not proved, a caller that needs all of them
         // proved learns nothing from the rest.
-        if until_open {
+        if let (Effort::Sites { .. }, Some(last)) = (effort, number.checked_sub(1)) {
+            if statuses[last] != Status::Proved {
+                open_sites.extend(exec.obligations[last].site);
+            }
+            if obligation
+                .site
+                .is_some_and(|site| open_sites.contains(&site))
+            {
+                statuses.push(Status::Unsupported("another path keeps the check".into()));
+                continue;
+            }
+        }
+        if effort == Effort::UntilOpen {
             open = open
                 || number.checked_sub(1).is_some_and(|last| {
                     exec.obligations[last].kind != ObligationKind::Satisfiable
@@ -3253,6 +3316,15 @@ fn solve(
             }
             if engine_mode == EngineMode::On {
                 statuses.push(Status::Proved);
+                continue;
+            }
+        }
+        if let Effort::Sites {
+            undecided_limit: Some(limit),
+        } = effort
+        {
+            if undecided >= limit {
+                statuses.push(Status::Unknown);
                 continue;
             }
         }
@@ -3360,6 +3432,7 @@ fn solve(
         } else {
             status
         };
+        undecided += usize::from(status == Status::Unknown);
         statuses.push(status);
     }
     // A check that fails only by the solver's choice of a result the

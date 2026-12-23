@@ -108,7 +108,7 @@ Every `aura verify` report in the book is pasted from a real run.
   dict keys)
 - 11.6 Proving types (class invariants, trait contracts, `spec def`, `ghost`,
   `lemma def`, the AU51xx codes, what is not modeled, the proof cache,
-  `--remove-proved-checks`)
+  the proved checks a build leaves out)
 
 ## 12. An I/O project: building a log analyzer
 

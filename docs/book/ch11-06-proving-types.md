@@ -637,14 +637,12 @@ becomes part of typing the function. If you'd rather run it by hand, set
 
 ## Letting proofs pay for themselves
 
-A proof doesn't change the program by default. Every bounds check, overflow
-check, and contract stays in and runs. Once a check is proved, though,
-running it is wasted work, and `aura build --remove-proved-checks` builds a
-native binary without the ones the verifier proved. Here it is on the gift
-card program from Listing 11-19:
+Once a check is proved, running it is wasted work, so `aura build` makes a
+native binary without the bounds checks, overflow checks, and contracts the
+verifier proved. Here it is on the gift card program from Listing 11-19:
 
 ```console
-$ aura build --remove-proved-checks -o checkout src/main.au
+$ aura build -o checkout src/main.au
 aura: proved 28 of 28 checks at level `strict`, 4 functions from the proof cache
 aura: 16 checks proved and removed (2 bounds, 6 arithmetic, 8 assertion)
 aura: built `checkout` with direct backend
@@ -653,17 +651,17 @@ $ ./checkout
 251
 ```
 
-The flag runs the verifier first, then leaves out the list bounds checks,
-the overflow and zero-divisor checks, and the `assert`, `ensures`,
-`invariant`, and `decreases` checks that were proved on every path. A
-function's `requires` always stays, because code the verifier didn't see
-may call it. Anything unproved stays too, so the flag removes only what a
+The build leaves out the list bounds checks, the overflow and zero-divisor
+checks, and the `assert`, `ensures`, `invariant`, and `decreases` checks that
+were proved on every path. A function's `requires` always stays, because code the verifier didn't see
+may call it. Anything unproved stays too, so the build removes only what a
 proof covers.
 
-It's off by default, and the reason is trust. Removing a check means the
-binary relies on the verifier and the solver being right, where before they
-were only advisers. The [verification manual page](/manual/verification#trust)
-explains what is removed and what the flag takes on trust.
+Removing a check means the binary relies on the verifier and the solver being
+right, where under `aura run` they are only advisers. If you'd rather not take
+that on trust, `--keep-proved-checks` leaves every check in. The
+[verification manual page](/manual/verification#trust) explains what is
+removed and what the build then trusts.
 
 ## Summary
 

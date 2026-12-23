@@ -61,7 +61,7 @@ maintained surface by area and states how it may change.
 - [Verification](/manual/verification): `aura verify`, which proves with an
   SMT solver, for every input, that contracts hold and that arithmetic,
   indexes, and key lookups cannot fail. It also covers the proof report,
-  what the verifier models, and `aura build --remove-proved-checks`.
+  what the verifier models, and which proved checks `aura build` leaves out.
 - [Spec Mutation Testing](/manual/spec-mutation) finds function body edits that still verify.
 - [Library Contracts](/manual/library-contracts): the contracts of standard
   library functions, and how to add one.

@@ -133,8 +133,8 @@ verified sum.au: 5 of 5 checks proved in 1 functions (/usr/bin/z3 (Z3 version 5.
 ```
 
 Now the arithmetic cannot trap for any seed the contract allows. A proved
-check is one the object file does not need to carry, and the same flag that
-removes proved checks from a hosted binary works here:
+check is one the object file does not need to carry. A freestanding build
+isn't verified first, so it removes proved checks only when you ask:
 
 ```console
 $ aura build --freestanding --remove-proved-checks -o sum.o sum.au
