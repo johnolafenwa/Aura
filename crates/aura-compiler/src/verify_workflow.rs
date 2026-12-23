@@ -232,6 +232,15 @@ pub(super) fn reported_name(name: &str) -> (String, bool) {
     }
 }
 
+/// Whether MIR function `name` computes the value a decorated function
+/// holds: what its decorators return.
+pub(super) fn is_decorated_slot(name: &str) -> bool {
+    crate::mir::public_function_name(name)
+        .strip_prefix(CONSTANT_INITIALIZER_PREFIX)
+        .and_then(|constant| decorated_slot_name(constant.rsplit("::").next()?))
+        .is_some()
+}
+
 /// `run (decorators)` for the constant that holds decorated function
 /// `run`: its value is what the decorators return. A method's slot is
 /// keyed `method_<len>_<Class>_<name>` and reads `Class.name (decorators)`.

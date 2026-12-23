@@ -224,7 +224,7 @@ public def rank(level: Level) -> int32:
         case Level.Error:
             return 3
 
-@trusted("line numbers and counts go up by one per line, so they stay far below the int64 limit")
+@trusted("each record takes at least one character of its line, so the total stays below the length of the text")
 public def summarize(text: str, min_level: Level) -> Summary:
     ensures 0 <= result.total and result.total <= len(text)
     mut summary = Summary(
@@ -253,12 +253,12 @@ maps to a number from 0 to 3. It costs one line, it tells a reader the range
 without reading the `match`, and later in this section `aura verify` will
 prove it.
 
-The other two public functions, `add` and `summarize`, kept their `@trusted`
-lines from the last section, and as public functions they now promise
-something too. `add` promises that it counted exactly one more record, using
+`add` kept its `@trusted` line from the last section. As public functions,
+`add` and `summarize` now promise something too. `add` promises that it counted exactly one more record, using
 `old` from [Chapter 11](/book/ch11-06-proving-types#what-a-method-changed-old).
 `summarize` promises a total no larger than the text is long, which is true
-because every record takes up at least a few characters of its line. A
+because every record takes up at least a few characters of its line. The
+verifier can't follow that argument, so `summarize` is now `@trusted` as well. A
 trusted function's body isn't proved, but its contract is still checked
 while the program runs, and callers rely on it.
 
@@ -882,14 +882,7 @@ error[AU5101]: cannot prove `ensures` clause `0 <= result.total and result.total
    |             ^
   = note: in `summarize` (ensures check)
   = note: counterexample: text = "A", variant of min_level = Debug
-error[AU5101]: cannot prove integer result in range
- --> src/stats.au:51:5
-   |
-51 |     for number, line in enumerate(text.lines(), start=1):
-   |     ^
-  = note: in `summarize` (overflow check)
-  = note: counterexample: text = "", variant of min_level = Debug
-verified src/stats.au: 1 of 7 checks proved in 6 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/stats.au: 2 of 7 checks proved in 6 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
 Most of these are the same complaint: a counter is incremented and nothing
@@ -901,9 +894,7 @@ decide about, not a bug to fix. We could bound the counters with a
 `requires`, but then every caller would have to prove the bound, and
 `summarize` can't, because it doesn't know how long its input is. The
 `ensures` of `summarize` fails for the same reason: proving it would mean
-following each count through the loop and through `add`. And the line
-counter from `enumerate(..., start=1)` is a check the verifier doesn't
-prove yet, as we saw in the parsing section.
+following each count through the loop and through `add`.
 
 That is the decision the `@trusted` lines record, so put them back. Each
 names its reason, and a trusted function still keeps every check in its

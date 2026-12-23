@@ -1134,7 +1134,7 @@ def low(b: Box) -> int64:
 def main():
     print(top(Box(items=[1, 2])))
 "#,
-        &["6 assert failed", "10 ensures failed"],
+        &["6 built-in failed", "10 ensures failed"],
     );
 }
 

@@ -320,11 +320,10 @@ Timeouts and sleeps take a `Duration`. Literals like `10ms`, `2s`, and `1m` are
 enough for fixed values. For delays computed at runtime, such as a retry
 backoff that grows with each attempt, a `Duration` can be multiplied by an
 integer, added, and compared, and there are constructors like `Duration.ms(n)`
-and `Duration.seconds(n)`. The verifier doesn't model `Duration` arithmetic
-yet, so this `main` is marked `@trusted`, with that as its reason:
+and `Duration.seconds(n)`. The verifier follows the arithmetic, so it knows
+that each `delay` here is one that `sleep` accepts:
 
 ```aura
-@trusted("the verifier does not model `Duration` arithmetic yet; three short delays cannot overflow")
 def main():
     base = 10ms
     for attempt in range(1, 4):

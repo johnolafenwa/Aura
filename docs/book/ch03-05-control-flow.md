@@ -166,7 +166,6 @@ When you need the position as well as the element, use `enumerate`, as in
 Python:
 
 ```aura
-@trusted("the verifier cannot yet bound the counter of an enumerate with a start")
 def main():
     cities = ["Oslo", "Lagos", "Lima"]
     for index, city in enumerate(cities):

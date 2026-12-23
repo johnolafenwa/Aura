@@ -34133,6 +34133,7 @@ verified as one more function, which reports show as `<module>`:
 | index in range | `xs[i]`, `xs[i] = v`, `xs.pop()` | `AU4003` index out of range |
 | inline array index | `row[i]` for `fixed[T, N]` | `AU4031` when the index lies outside `0 <= i < N` |
 | key present | `d[k]`, `s.remove(x)` | `AU4003` missing key, `AU4008` missing element |
+| built-in | `min(xs)`, `max(xs)` of a collection | `AU4001` empty collection |
 | assert | `assert total >= 0` | `AU4001` assertion failed |
 | requires | each call of a function with `requires` | `AU4009` at the call |
 | ensures | each `return` of a function with `ensures` | `AU4009` on return |
@@ -34443,7 +34444,7 @@ trusted body, or fails its function.
 | Status | Meaning | At run time |
 | --- | --- | --- |
 | proved | Every check and contract clause of the function is proved. | Proved checks can be removed with `--remove-proved-checks`. |
-| runtime-checked | An implicit check (overflow, division, list index, `dict` key) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, or an `Array` or `tensor` bounds or shape rule, that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). | Those checks stop a run that breaks them. |
+| runtime-checked | An implicit check (overflow, division, list index, `dict` key, `min` or `max` of an empty collection) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, an `Array` or `tensor` bounds or shape rule, or a [wait](#waits), that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). Also the `requires` of a decorated function where its decorators receive the body, which the body checks when it runs. | Those checks stop a run that breaks them. |
 | trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
 | failed | A written check is not proved: an `ensures`, `requires` at a call of your own code, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
 
@@ -35332,6 +35333,33 @@ A quantifier over a `str`, or over a list of other elements, is reported as
 `AU5104`. See the
 [verification design](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/23-verification-design-checkpoint.md).
 
+### Waits
+
+A `Duration` counts nanoseconds. `Duration.ms(n)`, `Duration.seconds(n)` and
+`Duration.minutes(n)` accept any `int64`, and a negative result is a valid
+value. A wait needs one from 0 to 292 years, the longest every host timer
+holds, so `aura verify` checks that at the wait:
+
+```aura
+def pause(wait: Duration):
+    requires 0ms <= wait and wait <= 10s
+    sleep(wait)
+
+def main():
+    pause(Duration.ms(5))
+```
+
+- `sleep`, a `Duration` source of `select`, and the `timeout` of `wait_any`,
+  `wait_all` and the `Queue` and `Task` methods each get this check.
+- `control.retry` gets it for `initial_backoff`, and a check that
+  `max_attempts` is at least 1.
+- A timeout of a network, file or process call has no check, since that call
+  returns an error for a bad timeout.
+- Comparisons and `+`, `-`, `*` and `//` on durations are exact, in code and
+  in contracts. The arithmetic is checked for a zero divisor and for a result
+  outside the 128-bit range. Those checks stay in the program even with
+  `--remove-proved-checks`.
+
 ## What It Does Not Model
 
 The verifier treats each of these as a value it knows nothing about, or knows
@@ -35349,7 +35377,7 @@ relies on it.
 | Bit operations on `int128` and `uint128` | Bounds only. On other widths, `&`, `\|`, `^`, `~`, `<<`, and `>>` are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |
 | Lambdas and local `def` functions that escape, or are called in a loop while they keep state | Each body is verified with its captured values unknown, and a caller learns nothing about the result. One called where it is made is followed into its body with the values it captured. One passed where a [callable alias](/manual/contracts#callable-contracts) with a contract is expected is checked against that contract when it captures only values it never changes. A local `def` with its own [contract](/manual/contracts#local-functions) is called through it. |
-| Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104`. |
+| Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104` and checked at run time. |
 | Generator functions | A `for` loop learns the generator's `ensures` for each item only when the loop's generator comes straight from a call. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
 | Task scheduling, queue order and shared reads | A lock protects facts until release. A payload invariant can survive a handoff. The verifier does not predict which value a receive returns. Atomic, `sync.Map`, `cancelled()` and `mem` reads can change each time. |
@@ -39950,7 +39978,6 @@ When you need the position as well as the element, use `enumerate`, as in
 Python:
 
 ```aura
-@trusted("the verifier cannot yet bound the counter of an enumerate with a start")
 def main():
     cities = ["Oslo", "Lagos", "Lima"]
     for index, city in enumerate(cities):
@@ -47918,12 +47945,12 @@ contract of `max`, so the build stops:
 
 ```console
 $ aura run src/main.au
-error[AU5101]: cannot prove `assert` condition (`max(...)` of an empty collection)
+error[AU5101]: cannot prove `max(...)` has an element to return
  --> src/main.au:3:11
   |
 3 |     print(max(empty))
   |           ^
-  = note: in `main` (assert check)
+  = note: in `main` (built-in check)
 error[AU5151]: verification stopped the build: 1 function has a check that is not proved at level `strict`
  --> src/main.au:1:1
   |
@@ -57442,7 +57469,6 @@ def parse_line(line: str) -> Record | None:
         message=" ".join(fields[3:]),
     )
 
-@trusted("line numbers from `enumerate(..., start=1)` stay below the number of lines, which the verifier does not prove yet")
 def run(path: str) -> Result[None, io.Error]:
     text = try fs.read_to_string(path)
     for number, line in enumerate(text.lines(), start=1):
@@ -57476,12 +57502,9 @@ line. If we deleted either arm, the match would no longer be exhaustive and the
 compiler would reject it, which is the same guarantee we got for `Result` in
 `main`.
 
-The line above `run` is the `@trusted` marker from
-[Chapter 11](/book/ch11-04-contracts-and-proofs#every-function-has-a-status).
-Every line number is at most the number of lines in the file, so adding 1 to
-the count can't overflow. Today's verifier doesn't prove that for an
-`enumerate` that starts from 1, so we tell it the function is trusted, and
-why, instead of leaving the check open.
+`number` goes up by one per line, and the verifier knows that a list has at
+most as many elements as an `int64` can count. So it proves that the count
+in `enumerate` can't overflow, and `run` needs no contract for it.
 
 ```console
 $ aura run src/main.au -- app.log
@@ -57665,7 +57688,6 @@ copy value, so passing it copies it and the record keeps its own.
 from an empty one and calls `add` for every record:
 
 ```aura fragment
-@trusted("line numbers from `enumerate(..., start=1)` stay below the number of lines, which the verifier does not prove yet")
 def summarize(text: str) -> Summary:
     mut summary = Summary(
         total=0,
@@ -57690,8 +57712,7 @@ def summarize(text: str) -> Summary:
 The empty literals `[]` and `{}` would be ambiguous on their own, but here each
 one is the value of a field whose type the class declares, so the compiler
 knows `{}` for `by_level` means an empty `dict[Level, int64]`.
-`summarize` numbers the lines the way `run` did in the last section, so it
-carries the same `@trusted` line.
+`summarize` numbers the lines the way `run` did in the last section.
 
 The `if line.trim() == ""` test answers the question we left open in the last
 section. A blank line isn't a malformed record; it's nothing. Counting it as
@@ -57891,7 +57912,6 @@ def bump[K](counts: mut dict[K, int64], key: own K):
         case Lookup.Missing:
             counts[key] = 1
 
-@trusted("line numbers from `enumerate(..., start=1)` stay below the number of lines, which the verifier does not prove yet")
 def summarize(text: str) -> Summary:
     mut summary = Summary(
         total=0,
@@ -58231,7 +58251,7 @@ public def rank(level: Level) -> int32:
         case Level.Error:
             return 3
 
-@trusted("line numbers and counts go up by one per line, so they stay far below the int64 limit")
+@trusted("each record takes at least one character of its line, so the total stays below the length of the text")
 public def summarize(text: str, min_level: Level) -> Summary:
     ensures 0 <= result.total and result.total <= len(text)
     mut summary = Summary(
@@ -58260,12 +58280,12 @@ maps to a number from 0 to 3. It costs one line, it tells a reader the range
 without reading the `match`, and later in this section `aura verify` will
 prove it.
 
-The other two public functions, `add` and `summarize`, kept their `@trusted`
-lines from the last section, and as public functions they now promise
-something too. `add` promises that it counted exactly one more record, using
+`add` kept its `@trusted` line from the last section. As public functions,
+`add` and `summarize` now promise something too. `add` promises that it counted exactly one more record, using
 `old` from [Chapter 11](/book/ch11-06-proving-types#what-a-method-changed-old).
 `summarize` promises a total no larger than the text is long, which is true
-because every record takes up at least a few characters of its line. A
+because every record takes up at least a few characters of its line. The
+verifier can't follow that argument, so `summarize` is now `@trusted` as well. A
 trusted function's body isn't proved, but its contract is still checked
 while the program runs, and callers rely on it.
 
@@ -58889,14 +58909,7 @@ error[AU5101]: cannot prove `ensures` clause `0 <= result.total and result.total
    |             ^
   = note: in `summarize` (ensures check)
   = note: counterexample: text = "A", variant of min_level = Debug
-error[AU5101]: cannot prove integer result in range
- --> src/stats.au:51:5
-   |
-51 |     for number, line in enumerate(text.lines(), start=1):
-   |     ^
-  = note: in `summarize` (overflow check)
-  = note: counterexample: text = "", variant of min_level = Debug
-verified src/stats.au: 1 of 7 checks proved in 6 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/stats.au: 2 of 7 checks proved in 6 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
 Most of these are the same complaint: a counter is incremented and nothing
@@ -58908,9 +58921,7 @@ decide about, not a bug to fix. We could bound the counters with a
 `requires`, but then every caller would have to prove the bound, and
 `summarize` can't, because it doesn't know how long its input is. The
 `ensures` of `summarize` fails for the same reason: proving it would mean
-following each count through the loop and through `add`. And the line
-counter from `enumerate(..., start=1)` is a check the verifier doesn't
-prove yet, as we saw in the parsing section.
+following each count through the loop and through `add`.
 
 That is the decision the `@trusted` lines record, so put them back. Each
 names its reason, and a trusted function still keeps every check in its
@@ -63235,11 +63246,10 @@ Timeouts and sleeps take a `Duration`. Literals like `10ms`, `2s`, and `1m` are
 enough for fixed values. For delays computed at runtime, such as a retry
 backoff that grows with each attempt, a `Duration` can be multiplied by an
 integer, added, and compared, and there are constructors like `Duration.ms(n)`
-and `Duration.seconds(n)`. The verifier doesn't model `Duration` arithmetic
-yet, so this `main` is marked `@trusted`, with that as its reason:
+and `Duration.seconds(n)`. The verifier follows the arithmetic, so it knows
+that each `delay` here is one that `sleep` accepts:
 
 ```aura
-@trusted("the verifier does not model `Duration` arithmetic yet; three short delays cannot overflow")
 def main():
     base = 10ms
     for attempt in range(1, 4):
@@ -65631,7 +65641,7 @@ gate a CI job or a deploy script.
 
 *Filename: src/main.au*
 
-```aura verify-fail:AU5101
+```aura
 import fs
 import http
 import io
@@ -65775,13 +65785,10 @@ the name because the loop only has shared access to each `check`, and the
 `Outcome` needs a name of its own. `detail` is a fresh string returned by
 `run_check`, so it moves into the `Outcome` without a copy.
 
-One check in this listing isn't proved yet, and we'll get to it at the end of
-the section, so for now we run it with `--no-verify`. With the HTTP server from
-the previous section running:
+With the HTTP server from the previous section running:
 
 ```console
-$ aura run --no-verify src/main.au
-warning[AU5153]: verification skipped: `--no-verify` was given
+$ aura run src/main.au
 notes: missing
 admin: failed (HTTP 404)
 3 passed, 2 failed
@@ -65832,8 +65839,7 @@ that fits in an `int64`. It does not know what the number means. Copy
 *checks.json* to *negative.json*, change the timeout to `-5`, and run:
 
 ```console
-$ aura run --no-verify src/main.au -- negative.json
-warning[AU5153]: verification skipped: `--no-verify` was given
+$ aura run src/main.au -- negative.json
 notes: missing
 greeting: error (process.Error.Io(io.Error.InvalidInput))
 web: error (io.Error.InvalidInput)
@@ -65849,13 +65855,15 @@ that.
 
 Contracts are how we write "rely on that" down. In
 [Chapter 11](/book/ch11-04-contracts-and-proofs) we stated what a function
-needs with `requires`, and `aura verify` proved that every caller meets it.
+needs with `requires` and what it gives back with `ensures`, and `aura verify`
+proved both.
 Let's give the conversion to a `Duration` a function of its own, and have it
 say what a timeout is:
 
 ```aura fragment
 def probe_timeout(config: Config) -> Duration:
     requires 1 <= config.timeout_ms and config.timeout_ms <= 600_000
+    ensures 0ms < result and result <= 10m
     return Duration.ms(config.timeout_ms)
 ```
 
@@ -65866,20 +65874,19 @@ the verifier notices:
 ```console
 $ aura verify src/main.au
 error[AU5101]: cannot prove `requires` of `probe_timeout` holds: `1 <= config.timeout_ms and config.timeout_ms <= 600_000`
- --> src/main.au:117:5
+ --> src/main.au:118:5
     |
-117 |     timeout = probe_timeout(config)
+118 |     timeout = probe_timeout(config)
     |     ^
   = note: in `main` (requires check)
 verified src/main.au: 24 of 25 checks proved in 80 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-In fact the verifier had a complaint about Listing 16-13's `main` already,
-`cannot prove duration value in range` at the `Duration.ms` call, since
-`Duration.ms` itself checks that the number of milliseconds fits in a
-`Duration`. That was the same problem seen from the library's side. Now it
-is stated in our own words, and the error is the one we asked for. To the
-verifier, what
+Before this change the verifier had nothing to say about `timeout_ms`.
+`Duration.ms` accepts any number, a negative one included, and a client
+given a bad timeout returns an `io.Error`. The range was a rule we had in
+mind and had not written down. Now it is written, and the verifier holds
+`main` to it. To the verifier, what
 `json.decode_text` returns is a `Config` whose fields could hold anything,
 because the result of a library call is a value it knows nothing about. That
 is the right way to think about a file somebody else wrote. So `main` has to
@@ -65923,10 +65930,11 @@ checks are ours: every list index, every addition and subtraction, and the
 
 Be clear about what this proof covers. It says that `main` never hands
 `probe_timeout` a timeout outside the range we wrote, and that the counting
-cannot overflow or index past the end of a list. `Duration.ms` carries a
-range check the verifier knows about, but the proof says nothing about
-whether `process.run` or `http.Client` accept the value, because the
-verifier does not read library code. The range in the `requires` clause is our statement of what those calls need, and the run
+cannot overflow or index past the end of a list. The `ensures` line adds that
+the timeout it makes is positive and at most ten minutes. The proof says
+nothing about whether `process.run` or `http.Client` accept that value,
+because the verifier does not read library code. The range in the `requires`
+clause is our statement of what those calls need, and the run
 with *negative.json* is how we learned it. This is the pattern for every
 program in this chapter. The file, the child process, and the socket hand
 you values the verifier cannot see into. Test them once, where they arrive,
@@ -66452,7 +66460,6 @@ def fetch_once(url: str) -> Result[Fetched, io.Error]:
             return Result.Err(io.Error.Other(f"server said {response.status}"))
         return Result.Ok(Fetched.Body(try response.text()))
 
-@trusted("the attempt count and backoff arithmetic happen inside `control.retry`, which the verifier does not follow")
 def fetch(url: own str) -> Result[Fetched, io.Error]:
     return control.retry(lambda: fetch_once(url), max_attempts=4, initial_backoff=100ms)
 
@@ -66490,10 +66497,9 @@ counts the first try, so four attempts means at most three retries.
 `initial_backoff` is the wait before the second attempt, and each later
 wait is double the one before: 100, 200, and 400 milliseconds here.
 
-`fetch` carries a `@trusted` line. The attempt counter and the doubling
-backoff live inside `control.retry`, and the verifier reports an overflow
-check there that it can't follow from the call. Four attempts and a 100ms
-start can't overflow anything, which is the reason the marker gives.
+The verifier checks both numbers at the call. `control.retry` traps when
+`max_attempts` is below 1 or `initial_backoff` is negative, so a call that
+could pass either is reported before the program runs.
 
 The first call met two `503` responses and succeeded on the third attempt,
 after waiting 300 milliseconds in all. The second call was answered `404`
@@ -72238,7 +72244,6 @@ calendar. "How long did that take?" is a question for a stopwatch. The
 ```aura
 import time
 
-@trusted("subtracting two Durations is not modeled by the verifier yet; it is checked when the program runs")
 def main():
     now = time.now()
     print(now)
