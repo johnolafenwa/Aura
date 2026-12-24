@@ -1505,7 +1505,10 @@ fn unchecked_accesses(module: &crate::mir::MirModule) -> BTreeMap<String, usize>
         .iter()
         .map(|function| {
             let text = format!("{:?}", function.blocks);
-            let count = text.matches("Unchecked").count() + text.matches("checked: false").count();
+            let count = ["Unchecked", "checked: false", "%proved", "proved: true"]
+                .iter()
+                .map(|mark| text.matches(mark).count())
+                .sum();
             (crate::mir::public_function_name(&function.name), count)
         })
         .collect()
@@ -1571,6 +1574,61 @@ def main():
         assert!(proved["bump"] > plain["bump"], "{proved:?}");
         assert!(removed.bounds >= 2, "{removed:?}");
     }
+}
+
+#[test]
+fn a_proved_access_keeps_the_form_of_a_checked_one() {
+    if smt::SolverCommand::find(None).is_err() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI must install an SMT solver"
+        );
+        return;
+    }
+    // A fact before the access, or an unchecked op, would hide the shapes of
+    // code the ownership pass and native code make faster.
+    let source = r#"
+def pick(r: int64) -> int64:
+    requires 0 <= r
+    words = ["let", "value", "return"]
+    view word = words[r % 3]
+    sizes = [3, 5, 6]
+    return word.len() + sizes[r % 3]
+
+def main():
+    print(pick(4))
+"#;
+    let program = crate::check_source(source).expect("checks");
+    let (module, removed) = crate::mir::lower_with_proved_checks(&program, false, |module| {
+        let options = Options {
+            prove_sites: true,
+            ..Options::default()
+        };
+        verify_module(&program, module, &options).map(|report| report.proved_sites)
+    })
+    .expect("verifies");
+    assert_eq!(removed.bounds, 2, "{removed:?}");
+    let blocks = |module: &crate::mir::MirModule| {
+        let pick = module
+            .functions
+            .iter()
+            .find(|function| function.name == "pick")
+            .expect("the function");
+        format!("{:?}", pick.blocks)
+    };
+    let proved = blocks(&module);
+    assert_eq!(proved.matches("%proved").count(), 1, "{proved}");
+    assert_eq!(proved.matches("proved: true").count(), 1, "{proved}");
+    // Without the marks, the code is that of a build that keeps its checks.
+    let unmarked = proved
+        .replace("Some(\"%proved\")", "None")
+        .replace("proved: true", "proved: false")
+        .replace("trap: Proved", "trap: _");
+    let kept = blocks(&crate::mir::lower(&program))
+        .replace("trap: DivisionByZero", "trap: _")
+        .replace("trap: Overflow", "trap: _");
+    let unmarked = unmarked.replace("trap: Overflow", "trap: _");
+    assert_eq!(unmarked, kept);
 }
 
 #[test]
@@ -2722,6 +2780,28 @@ def single() -> float32:
 
 def main():
     print(single())
+"#,
+    );
+}
+
+#[test]
+fn float64_literals_a_loop_appends_to_a_list_of_float32_round_to_the_element_type() {
+    // The fact about what each pass appended once compared the `float64`
+    // term of `0.1` with a `float32` element, and the solver refused the
+    // query.
+    assert_proved(
+        r#"
+def singles(n: int64) -> list[float32]:
+    requires n >= 0
+    ensures len(result) == n
+    ensures forall(k in range(n), result[k] < 0.25)
+    mut out: list[float32] = []
+    for i in range(n):
+        out.append(0.1)
+    return out
+
+def main():
+    print(len(singles(3)))
 "#,
     );
 }

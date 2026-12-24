@@ -124,7 +124,7 @@ def main():
 
 `aura verify` proves all 6 checks, including the `assert`. An `assert` it
 cannot prove is reported as `AU5101` with a counterexample.
-`aura build --remove-proved-checks` leaves out each `assert` that is proved;
+`aura build` leaves out each `assert` that is proved;
 see [Trust](/manual/verification#trust).
 
 

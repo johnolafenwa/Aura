@@ -401,13 +401,13 @@ Code that checks such a value before using it verifies; code that trusts it
 does not. The [Verification](/manual/verification) page of the Manual lists
 what is modeled.
 
-`aura verify` changes nothing in the program. Every check it proved is
-still made when the program runs. To build a native binary without them,
-pass `--remove-proved-checks` to `aura build`, which runs the verifier and
-reports how many checks it removed:
+`aura verify` changes nothing in the program, and `aura run` still makes
+every check it proved. `aura build` leaves the proved ones out of the binary
+and reports how many it removed. `--keep-proved-checks` keeps them all:
 
 ```console
-$ aura build --remove-proved-checks -o scores src/main.au
+$ aura build -o scores src/main.au
+aura: proved 14 of 14 checks at level `strict`, 3 functions from the proof cache
 aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 aura: built `scores` with direct backend
 ```

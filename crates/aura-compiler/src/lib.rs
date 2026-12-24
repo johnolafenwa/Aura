@@ -476,6 +476,7 @@ pub fn lower_program_to_mir_with_proved_checks(
 ) -> Result<(MirModule, mir::ProvedChecks)> {
     let options = verify::Options {
         prove_sites: true,
+        sites_only: true,
         ..options.clone()
     };
     mir::lower_with_proved_checks(program, debug, |module| {

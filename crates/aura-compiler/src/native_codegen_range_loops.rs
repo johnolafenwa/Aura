@@ -279,7 +279,7 @@ fn affine_value<'f>(
             op: op @ (BinaryOp::Add | BinaryOp::Sub),
             left,
             right,
-            trap: ArithmeticTrap::None | ArithmeticTrap::Overflow,
+            trap: ArithmeticTrap::None | ArithmeticTrap::Overflow | ArithmeticTrap::Proved,
             ..
         } => {
             let (left_base, left) = affine(block, position, left, depth)?;

@@ -328,6 +328,86 @@ def main():
     );
 }
 
+/// The proved sites of each function in `names`, counted.
+fn sites_of(report: &Report, names: &[&str]) -> Vec<usize> {
+    names
+        .iter()
+        .map(|name| {
+            report
+                .proved_sites
+                .iter()
+                .filter(|(function, _, _)| function == name)
+                .count()
+        })
+        .collect()
+}
+
+#[test]
+fn a_build_asks_only_the_engine_past_the_undecided_limit() {
+    let source = r#"
+def next(x: int64) -> int64:
+    requires 0 <= x and x < 100
+    return x + 1
+
+def square(x: int64) -> int64:
+    requires -100 <= x and x <= 100
+    return x * x
+
+def main():
+    print(next(1) + square(2))
+"#;
+    let build = |undecided_limit| {
+        let options = Options {
+            prove_sites: true,
+            sites_only: true,
+            undecided_limit,
+            ..Options::default()
+        };
+        verify_with(source, &options)
+    };
+    let (Some(all), Some(engine_only)) = (build(None), build(Some(0))) else {
+        return;
+    };
+    let names = ["next", "square"];
+    assert_eq!(sites_of(&all, &names), [1, 1]);
+    // The product needs the solver, which is not asked.
+    assert_eq!(sites_of(&engine_only, &names), [1, 0]);
+}
+
+#[test]
+fn a_build_keeps_a_check_that_one_path_leaves_open() {
+    // `at` may read one past the end when `wrap` is false.
+    let source = r#"
+def at(xs: list[int64], i: int64, wrap: bool) -> int64:
+    requires 0 <= i and i <= len(xs)
+    mut k = i
+    if wrap:
+        k = 0
+    return xs[k]
+
+def safe(xs: list[int64], i: int64, wrap: bool) -> int64:
+    requires 0 <= i and i < len(xs)
+    mut k = i
+    if wrap:
+        k = 0
+    return xs[k]
+
+def main():
+    print(at([1], 0, false) + safe([1], 0, true))
+"#;
+    let options = Options {
+        prove_sites: true,
+        sites_only: true,
+        ..Options::default()
+    };
+    let Some(report) = verify_with(source, &options) else {
+        return;
+    };
+    assert_eq!(sites_of(&report, &["at", "safe"]), [0, 1]);
+    // A build reads the sites and nothing else.
+    assert!(report.obligations.is_empty(), "{:?}", report.obligations);
+}
+
 #[test]
 fn a_trusted_lemma_call_keeps_every_check_in_a_build() {
     let source = r#"

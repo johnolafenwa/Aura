@@ -270,7 +270,7 @@ fn proved_main(source: &str) -> MirFunction {
 
 #[test]
 fn a_read_at_a_proved_index_is_made() {
-    // The proof makes `keys()[1]` unchecked. A walk by slot would read the
+    // The proof leaves `keys()[1]` without its check. A walk by slot would read the
     // first key, not the second (wrong-key-after-bounds-removal).
     let function = proved_main(
         r#"
@@ -283,7 +283,13 @@ def main():
             .blocks
             .iter()
             .flat_map(|block| &block.instructions)
-            .any(|instruction| matches!(instruction, Instruction::IndexInRange { .. })),
+            .any(|instruction| matches!(
+                instruction,
+                Instruction::Assign {
+                    value: Rvalue::Call { args, .. },
+                    ..
+                } if crate::mir::checks::is_proved_read(args)
+            )),
         "the read should be proved"
     );
     assert_eq!(loops_of(&function), []);

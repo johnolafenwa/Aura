@@ -613,13 +613,15 @@ cannot prove, so we drop those for a moment to see the count:
 
 ```console
 $ aura verify src/main.au 2> /dev/null
-verified src/main.au: 13 of 22 checks proved in 11 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 15 of 26 checks proved in 11 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-Nine checks are unproved, and every one is an addition, subtraction, or
-multiplication that the verifier cannot show stays inside its integer type.
-One of them is a trap any user can reach from the command line, on the line
-that computes `deadline`:
+Eleven checks are unproved. Nine are an addition, subtraction, or
+multiplication that the verifier cannot show stays inside its type. The other
+two are waits, the `sleep` in `run_job` and the `reports.get` in `run_all`,
+which must not be given a negative time or more than 292 years. One of the
+nine is a trap any user can reach from the command line, on the line that
+computes `deadline`:
 
 ```console
 $ aura run src/main.au -- long.txt --deadline 9999999999999999
@@ -631,7 +633,7 @@ error[AU4002]: integer value `9999999999999999000` does not fit in `int64`
   = note: Aura call chain (innermost first): run_all at 175:1 -> main at 207:1
 ```
 
-The nine fall into three groups, and each group has its own fix.
+The eleven fall into four groups, and each group has its own fix.
 
 The first group is numbers the user typed. `--deadline` and `retries=` are
 parsed into integers, and nothing limits them afterwards. For the deadline,
@@ -686,7 +688,7 @@ def remaining_ms(budget: int64, elapsed: int64) -> int64:
 
 Look at the `ensures` clause of `remaining_ms`. It says the result is never
 negative, which is exactly what `reports.get(timeout=...)` demanded of us
-with a trap earlier in this section. The `max(..., 0)` we added then was a
+with a trap earlier in this section, so the wait is proved as well. The `max(..., 0)` we added then was a
 patch at one call. This is a statement about every call, and the verifier
 proves it from the body. In `run_all`, the `deadline` binding becomes a
 `budget` and a `started` reading, and `run_job` computes its `elapsed` with
@@ -701,17 +703,18 @@ how far the counter can go: `attempts` never passes `limit`, which
 `allowed_restarts` now promises is at most ten, and `failed` never passes
 `finished`, which never passes `total`.
 
-`aura verify --strict` asks for one thing more. A `Duration` counts
-nanoseconds in an `int64`, so building one can overflow too. Two places in
-the runner build durations from numbers that nothing limits:
-`Duration.seconds(job.timeout_s)` takes whatever the job file said, and
-`backoff * 2` doubles a `Duration`, which the verifier does not model yet.
-The timeout gets the same clamp as the deadline, to at most a day. The
-backoff moves into a plain `backoff_ms` counter that becomes a `Duration`
-only when we sleep, and doubling it stops at a minute. With at most ten
-restarts the longest wait is 51.2 seconds, so the cap never changes what the
-runner does, but it gives the loop a third `invariant`:
+The fourth group is the backoff. `backoff * 2` doubles a `Duration` on every
+pass, and nothing says where that stops, so neither the doubling nor the
+`sleep` is proved. The backoff moves into a plain `backoff_ms` counter that
+becomes a `Duration` only when we sleep, and doubling it stops at a minute.
+With at most ten restarts the longest wait is 51.2 seconds, so the cap never
+changes what the runner does, but it gives the loop a third `invariant`:
 `backoff_ms` stays between 0 and 60,000.
+
+One value is not in the count but deserves the same care.
+`Duration.seconds(job.timeout_s)` takes whatever the job file said, and a
+negative timeout makes no sense. It gets the same clamp as the deadline, to
+at most a day.
 
 ## The complete runner
 
@@ -995,13 +998,13 @@ Every check in it is now proved:
 
 ```console
 $ aura verify src/main.au
-verified src/main.au: 34 of 34 checks proved in 14 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 33 of 33 checks proved in 14 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-It is worth being exact about what those 34 checks are. They are the
-arithmetic, the list indexes, the contracts on our four helpers, and the three
-loop invariants: the parts of the runner that are plain computation. The
-proof says that none of them can trap, whatever the job file, the command
+It is worth being exact about what those 33 checks are. They are the
+arithmetic, the list indexes, the lengths of the two waits, the contracts on
+our four helpers, and the three loop invariants: the parts of the runner that
+are plain computation. The proof says that none of them can trap, whatever the job file, the command
 line, and the clock hand us. It does not say that the runner is correct.
 Queues, tasks, and child processes are values the verifier does not look
 inside, so the claims of this chapter that matter most, that every report is
@@ -1012,11 +1015,11 @@ thing that stops it at three in the morning.
 
 The runner is also a perfectly ordinary candidate for `aura build`, which
 turns it into a standalone native binary that takes its arguments directly.
-With every check proved, we can ask the build to leave the proved ones out:
+With every check proved, the build leaves most of them out:
 
 ```console
-$ aura build --remove-proved-checks -o target/jobrunner src/main.au
-aura: proved 34 of 34 checks at level `strict`, 14 functions from the proof cache
+$ aura build -o target/jobrunner src/main.au
+aura: proved 33 of 33 checks at level `strict`, 14 functions from the proof cache
 aura: 27 checks proved and removed (2 bounds, 18 arithmetic, 7 assertion)
 aura: built `target/jobrunner` with direct backend
 $ rm -f .flaky-count

@@ -431,7 +431,7 @@ Its parameters cannot be `mut`, and it returns nothing. The arguments of a
 lemma call written as a statement must be pure, since the call does not
 run. Because nothing checks an erased call when the program runs, a lemma
 or a lemma call that the verifier cannot prove keeps
-`aura build --remove-proved-checks` from removing any check.
+`aura build` from removing any check.
 
 A proof must end, since nothing runs it to notice one that does not. A
 lemma that calls itself, directly or through other lemmas, needs a
@@ -640,7 +640,7 @@ either may call `spec def` functions. Only ghost values, `assert`s, and
 loop clauses may read a ghost local; ordinary code that reads one, or
 assigns its name without `ghost`, reports `AU2048`. As with an erased
 lemma call, a ghost `assert` that the verifier cannot prove keeps
-`aura build --remove-proved-checks` from removing any check.
+`aura build` from removing any check.
 
 ## Callable Contracts
 

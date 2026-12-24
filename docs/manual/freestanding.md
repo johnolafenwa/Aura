@@ -340,7 +340,8 @@ export "C" def halve(value: int64) -> int64:
 ```
 
 `aura build --freestanding --remove-proved-checks` removes the checks that
-`aura verify` proves can never fail, as in a hosted build. See
+`aura verify` proves can never fail. A freestanding build is not verified
+first, so without the flag it keeps every check. See
 [Verification](/manual/verification#trust).
 
 ## Hardware Access

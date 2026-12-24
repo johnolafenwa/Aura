@@ -158,7 +158,7 @@ The rules for these declarations:
   `requires` at every call and assumes each `ensures` after it, without
   reading the C body. At run time, the program checks `requires` before the
   foreign call and `ensures` after it, stopping with `AU4009` when one fails.
-  `aura build --remove-proved-checks` keeps these foreign boundary checks. See
+  `aura build` keeps these foreign boundary checks, proved or not. See
   [Verification](/manual/verification#trust).
 - **Opaque handles.** An opaque declaration is written
   `extern "C" opaque class Name`. It has no fields, methods, body, or type

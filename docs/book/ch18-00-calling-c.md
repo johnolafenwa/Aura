@@ -997,7 +997,7 @@ error[AU4009]: `requires` clause failed: `numerator >= 0 and denominator > 0`
 (*src/guard.au* is the `div(17, 0)` program with the contract from Listing
 18-10 on the declaration.) A fault that killed the process is now a
 diagnostic with a line number. These boundary checks stay in the binary
-even under `aura build --remove-proved-checks`.
+even when the verifier proves them.
 
 One limit to know about today: a contract clause that uses an `as` cast,
 such as `count as int64 <= len(buffer)`, is checked at run time but is not

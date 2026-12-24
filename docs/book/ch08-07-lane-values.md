@@ -201,6 +201,7 @@ running it with `aura run`:
 
 ```console
 $ aura build -o energy src/main.au
+aura: 8 checks proved and removed (2 bounds, 6 arithmetic, 0 assertion)
 aura: built `energy` with direct backend
 $ ./energy
 1380.4646999999986
@@ -340,6 +341,7 @@ lets the compiler use them:
 
 ```console
 $ aura build --target-cpu x86-64-v3 -o energy src/main.au
+aura: 8 checks proved and removed (2 bounds, 6 arithmetic, 0 assertion)
 aura: built `energy` with direct backend
 ```
 

@@ -35,11 +35,10 @@ def clamp(x: int64, lo: int64, hi: int64) -> int64:
 call of `clamp` that the caller meets the `requires` clause. It also proves
 that the code cannot overflow an integer, divide by zero, index out of range,
 or read a missing key. A check it cannot prove is reported with the input
-that breaks it. The program also checks every contract at run time, so an
+that breaks it. The program checks what is not proved at run time, so an
 unproved fact still traps instead of going wrong silently. The VS Code
 extension runs the verifier on save and marks proved lines.
-`aura build --remove-proved-checks` drops the run-time checks that a proof
-makes unnecessary.
+`aura build` drops the run-time checks that a proof makes unnecessary.
 
 When the solver needs help, the help is written in Aura: a loop
 `invariant`, an `assert`, a `lemma def`, or a ghost value.
@@ -47,8 +46,8 @@ When the solver needs help, the help is written in Aura: a loop
 The verifier models integers, floats, lists, strings, dictionaries, sets,
 tuples, classes, enums, trait contracts, task starts, and trusted contracts
 on C functions. It does not yet model every library call or every language
-form. `aura verify` is a separate command today: `aura build` and `aura run`
-do not run it. [Verification](/manual/verification) lists what it proves and
+form. `aura build`, `aura run` and `aura test` verify the program first, and
+`aura verify` runs the proofs on their own. [Verification](/manual/verification) lists what it proves and
 what it treats as unknown, and [Contracts](/manual/contracts) defines the
 clauses.
 

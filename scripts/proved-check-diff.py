@@ -135,7 +135,8 @@ def check(aura, kind, path, source_root=ROOT):
             return dict(row, status="failed" if known or kind == "generated" else "skipped", reason=reason)
         with TemporaryDirectory() as tmp:
             paths = []
-            for label, flags in [("checked", []), ("removed", ["--remove-proved-checks"])]:
+            for label, flags in [("checked", ["--keep-proved-checks"]),
+                                 ("removed", ["--remove-proved-checks"])]:
                 stage = f"build {label}"
                 binary = Path(tmp) / (label + EXE)
                 paths.append(binary)
@@ -152,7 +153,7 @@ def check(aura, kind, path, source_root=ROOT):
                             b"requires a `main` function or top-level script" in build.stderr):
                         return dict(row, status="skipped", reason="support module")
                     raise ValueError(build.stderr[:512].decode(errors="replace"))
-                if flags:
+                if label == "removed":
                     count = re.search(rb"(\d+) checks proved and removed", build.stderr)
                     row["removed"] = int(count[1]) if count else 0
             # Only this example prints two tasks' intentionally unspecified
@@ -212,7 +213,11 @@ def main():
             if row["status"] == "failed":
                 print(json.dumps(row), file=sys.stderr, flush=True)
             print(json.dumps(row), file=report, flush=True)
-    print(f"{dict(counts)}, {removed} checks removed")
+    summary = f"{dict(counts)}, {removed} checks removed"
+    print(summary)
+    if os.getenv("GITHUB_ACTIONS"):
+        # Shown on the run's page, so the tally outlives the report file.
+        print(f"::notice title=Proved check comparison::{summary}")
     if not removed:
         print("No removed checks exercised", file=sys.stderr)
     return int(bool(counts["failed"]) or not removed)

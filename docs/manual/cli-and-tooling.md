@@ -26,11 +26,12 @@ aura check app.au
 | `aura run file.au` | Execute through the MIR runtime, which is the default backend. |
 | `aura run --backend mir\|direct\|auto file.au` | Choose the execution backend explicitly. |
 | `aura run file.au -- args...` | Execute with program arguments available through `sys.args()`. |
-| `aura build -o path file.au` | Verify, then build a native binary. |
+| `aura build -o path file.au` | Verify, then build a native binary without the bounds, overflow, divisor, and `assert` checks that are proved never to fail. See [Verification](/manual/verification#trust). |
 | `aura build --no-verify -o path file.au` | Build without verifying first; `aura run` and `aura test` take `--no-verify` too. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
-| `aura build --remove-proved-checks -o path file.au` | Build a native binary without the bounds, overflow, divisor, and `assert` checks `aura verify` proves can never fail. See [Verification](/manual/verification#trust). |
+| `aura build --keep-proved-checks -o path file.au` | Build a native binary that keeps every check, proved or not. |
+| `aura build --remove-proved-checks -o path file.au` | Spend as long as `aura verify` does on finding checks to remove. Also removes checks with `--no-verify` or `--freestanding`. |
 | `python3 scripts/proved-check-diff.py --sample` | From the source tree, [compare check removal](/manual/verification#comparing-check-removal) with checked native and MIR runs. |
 | `aura build --lib [--name c_name] [--header path.h] -o path file.au` | Build a shared (`.so`, `.dylib`, `.dll`) or static (`.a`, `.lib`) C library of the program's `export "C"` functions, and write its C header. See [C Libraries](/manual/c-libraries). |
 | `aura build --freestanding [--target name] [--kernel] -o path.o file.au` | Write one relocatable object with no dependency on the Aura runtime or an operating system. See [Freestanding Builds](/manual/freestanding). |

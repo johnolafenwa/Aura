@@ -706,8 +706,8 @@ error[AU5103]: no SMT solver found; install Z3 or cvc5 on PATH, or set AURA_SMT_
 Install one, with `brew install z3`, `apt install z3`, or
 `pip install z3-solver`, or point at one with `--solver path` or the
 `AURA_SMT_SOLVER` environment variable. The same code is reported when the
-path you gave does not exist. `aura build --remove-proved-checks` needs the
-solver too.
+path you gave does not exist. A plain `aura build` goes on without a solver,
+but one with `--remove-proved-checks` needs it too.
 
 ### `AU5104`: outside what the verifier models
 

@@ -13,8 +13,7 @@ use crate::native_backend::FreestandingTarget;
 use crate::native_backend::{
     types, AliasClass, Blk, CallConv, DataDescription, DataHandle, DebugEncoding, DebugRecord,
     DebugVariable, DefineError, FloatCC, FuncHandle, FuncRef, FunctionBackend, FunctionSource,
-    Inst, IntCC, Linkage, MemFlags, ModuleBackend, NoWrapOp, ScalarType, Signature, TrapCode, Val,
-    Var,
+    Inst, IntCC, Linkage, MemFlags, ModuleBackend, ScalarType, Signature, TrapCode, Val, Var,
 };
 use crate::native_runtime::{DirectFfiType, DIRECT_CALL_SAFEPOINT_INTERVAL};
 use crate::runtime_abi::{
@@ -7785,9 +7784,11 @@ impl<'a> FunctionCompiler<'a> {
                 projection,
                 span,
                 checked,
+                proved,
                 ..
             } => {
-                self.begin_element_loan(loan, source, selector, projection, *span, *checked)?;
+                let check = *checked && !*proved;
+                self.begin_element_loan(loan, source, selector, projection, *span, check)?;
             }
             Instruction::ReborrowElement {
                 loan,
@@ -9814,14 +9815,9 @@ impl<'a> FunctionCompiler<'a> {
         span: Option<Span>,
         trap: ArithmeticTrap,
     ) -> std::result::Result<Val, String> {
-        if trap == ArithmeticTrap::Proved {
-            let op = match op {
-                WideOverflowOp::Add => NoWrapOp::Add,
-                WideOverflowOp::Sub => NoWrapOp::Sub,
-                WideOverflowOp::Mul | WideOverflowOp::Div => NoWrapOp::Mul,
-            };
-            return Ok(self.builder.no_wrap(op, kind.is_signed(), left, right));
-        }
+        // A proved operation is not marked as one that does not wrap. LLVM
+        // would count the passes of more loops from that, and regroup loops
+        // that already work on several elements at once into slower ones.
         if !trap.checks_overflow() {
             return Ok(match op {
                 WideOverflowOp::Add => self.builder.iadd(left, right),
@@ -21216,7 +21212,7 @@ impl<'a> FunctionCompiler<'a> {
                 let index = self.load_word(args[0], int64, false)?;
                 let line = self.load_word(args[1], int32, false)?;
                 let column = self.load_word(args[2], int32, false)?;
-                let proven = op.is_unchecked();
+                let proven = op.is_unchecked() || crate::mir::checks::is_proved_read(mir_args);
                 if let ListOp::IndexScalar(kind) | ListOp::IndexScalarUnchecked(kind) = op {
                     // A scalar element comes back as raw bits, with no box.
                     let bits =
@@ -25667,6 +25663,7 @@ fn dict_str_clone(instructions: &[Instruction]) -> Option<(&str, &str, &str, Spa
         mutable: false,
         span,
         checked: true,
+        ..
     }, Instruction::Assign {
         target,
         value:

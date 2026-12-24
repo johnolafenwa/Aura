@@ -7,6 +7,12 @@ in this file.
 
 ## Unreleased
 
+- `aura build` leaves out the bounds, overflow, divisor, `assert` and
+  contract checks it proves can never fail, and prints how many. Pass
+  `--keep-proved-checks` to keep them all. `--debug`, `--no-verify`, level
+  `off` and `--freestanding` builds keep every check, and so does
+  `aura run`. `--remove-proved-checks` spends longer on finding checks to
+  remove. See [Trust](docs/manual/verification.md#trust).
 - `aura verify` accepts a negative `Duration`. It checks each wait instead:
   `sleep`, `select`, and the timeouts of tasks and queues need a duration
   that is not negative and at most 292 years. `Duration` comparisons and

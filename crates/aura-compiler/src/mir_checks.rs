@@ -699,9 +699,10 @@ impl ProvedChecks {
     }
 }
 
-/// Removes the checks `aura verify` proved: it puts an `IndexInRange` fact
-/// before each element read or loan proved in range and not negative, then
-/// marks what the facts cover, so those accesses skip their bounds check;
+/// Removes the checks `aura verify` proved: it marks each `list` element
+/// read or loan proved in range and not negative (see [`mark_proved_access`]),
+/// and puts an `IndexInRange` fact before each such fixed-array access, so
+/// those accesses skip their bounds check;
 /// it names trap `Proved` on each integer operation proved not to fail;
 /// and it turns each `assert` or clause check proved to hold into a jump
 /// past it. `proved` names sites by function, block, and position in
@@ -751,12 +752,63 @@ pub(crate) fn remove_proved_checks(
         facts.sort_by_key(|(position, _)| std::cmp::Reverse(*position));
         let instructions = &mut module.functions[function].blocks[block].instructions;
         for (position, fact) in facts {
-            instructions.insert(position, fact);
+            if !mark_proved_access(&mut instructions[position]) {
+                instructions.insert(position, fact);
+            }
             removed.bounds += 1;
         }
     }
     mark_covered_accesses(module);
     removed
+}
+
+/// The name `remove_proved_checks` gives the line argument of an element read
+/// it proves in range. A program cannot spell it, and it names no parameter.
+const PROVED_READ: &str = "%proved";
+
+/// Marks `instruction`, when it is a read `list.__index(index, line,
+/// column)` or a loan of `list[index]`, as one a proof put in range, and says
+/// whether it is.
+///
+/// The access keeps its checked form, and no fact covers it. The ownership
+/// pass and many passes of native code know a shape of code by the checked
+/// access it holds: a loop that checks its accesses once where it is
+/// entered, a byte read from a `str` in place, a list of constants that is
+/// only read. An unchecked access and its fact would hide those shapes, and
+/// the program would run slower without the check than with it. The emitter
+/// reads the mark and leaves the check out.
+fn mark_proved_access(instruction: &mut Instruction) -> bool {
+    match instruction {
+        Instruction::Assign {
+            value:
+                Rvalue::Call {
+                    callee:
+                        super::CallTarget::Runtime {
+                            op: RuntimeOp::List(op),
+                            ..
+                        },
+                    args,
+                    ..
+                },
+            ..
+        } if op.unchecked().is_some() && args.len() == 3 => {
+            args[1].name = Some(PROVED_READ.to_string());
+            true
+        }
+        Instruction::BeginElementLoan { proved, .. } => {
+            *proved = true;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether `args` are those of an element read a proof put in range.
+pub(crate) fn is_proved_read(args: &[MirArg]) -> bool {
+    matches!(args, [index, line, column]
+        if index.name.is_none()
+            && line.name.as_deref() == Some(PROVED_READ)
+            && column.name.is_none())
 }
 
 /// The block whose terminator is the only jump to `label`: a `Branch`

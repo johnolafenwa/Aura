@@ -989,7 +989,8 @@ pub enum Instruction {
     /// emits it after its bound check, because the iteration loan keeps the
     /// length fixed. The accesses it covers say so: an unchecked element
     /// read, an index advance with trap `None`, and an element loan with
-    /// `checked: false` (see `mir_checks.rs`). The interpreter checks the
+    /// `checked: false` (see `mir_checks.rs`). An access `aura verify` proved
+    /// in range needs no fact: it has a mark. The interpreter checks the
     /// claim.
     IndexInRange {
         list: String,
@@ -1021,6 +1022,11 @@ pub enum Instruction {
         /// that an `IndexInRange` covers skips the check.
         #[serde(default = "checked_by_default", skip_serializing_if = "is_checked")]
         checked: bool,
+        /// Whether a proof put the selector in range, so native code makes
+        /// no check although `checked` says that no fact covers the loan
+        /// (see `remove_proved_checks`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        proved: bool,
     },
     BeginReturnedLoan {
         loan: String,
@@ -1155,8 +1161,7 @@ pub enum ArithmeticTrap {
     Runtime,
     /// `aura verify` proved that the operation cannot fail, in place of an
     /// `Overflow`, `DivisionByZero`, or `DivisionByZeroOrOverflow` check:
-    /// no check, and a backend may tell its optimizer that the result does
-    /// not wrap. Only `aura build --remove-proved-checks` names it.
+    /// no check. Only `aura build` names it, when it removes proved checks.
     Proved,
 }
 
@@ -15170,6 +15175,7 @@ impl<'a> Lowerer<'a> {
                 mutable,
                 span,
                 checked: true,
+                proved: false,
             });
         }
     }
@@ -17167,6 +17173,7 @@ impl<'a> Lowerer<'a> {
                 mutable,
                 span,
                 checked: true,
+                proved: false,
             });
         }
     }
@@ -24531,6 +24538,7 @@ impl<'a> Lowerer<'a> {
             mutable: false,
             span,
             checked: true,
+            proved: false,
         });
         let key = self.new_typed_temp(key_ty.clone());
         self.emit(Instruction::Assign {
@@ -30561,6 +30569,7 @@ impl<'a> Lowerer<'a> {
                 mutable,
                 span,
                 checked: true,
+                proved: false,
             });
         }
         self.view_sources.insert(loan.clone(), collection);

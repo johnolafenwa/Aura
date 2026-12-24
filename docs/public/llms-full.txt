@@ -450,11 +450,10 @@ def clamp(x: int64, lo: int64, hi: int64) -> int64:
 call of `clamp` that the caller meets the `requires` clause. It also proves
 that the code cannot overflow an integer, divide by zero, index out of range,
 or read a missing key. A check it cannot prove is reported with the input
-that breaks it. The program also checks every contract at run time, so an
+that breaks it. The program checks what is not proved at run time, so an
 unproved fact still traps instead of going wrong silently. The VS Code
 extension runs the verifier on save and marks proved lines.
-`aura build --remove-proved-checks` drops the run-time checks that a proof
-makes unnecessary.
+`aura build` drops the run-time checks that a proof makes unnecessary.
 
 When the solver needs help, the help is written in Aura: a loop
 `invariant`, an `assert`, a `lemma def`, or a ghost value.
@@ -462,8 +461,8 @@ When the solver needs help, the help is written in Aura: a loop
 The verifier models integers, floats, lists, strings, dictionaries, sets,
 tuples, classes, enums, trait contracts, task starts, and trusted contracts
 on C functions. It does not yet model every library call or every language
-form. `aura verify` is a separate command today: `aura build` and `aura run`
-do not run it. [Verification](/manual/verification) lists what it proves and
+form. `aura build`, `aura run` and `aura test` verify the program first, and
+`aura verify` runs the proofs on their own. [Verification](/manual/verification) lists what it proves and
 what it treats as unknown, and [Contracts](/manual/contracts) defines the
 clauses.
 
@@ -1777,7 +1776,7 @@ maintained surface by area and states how it may change.
 - [Verification](/manual/verification): `aura verify`, which proves with an
   SMT solver, for every input, that contracts hold and that arithmetic,
   indexes, and key lookups cannot fail. It also covers the proof report,
-  what the verifier models, and `aura build --remove-proved-checks`.
+  what the verifier models, and which proved checks `aura build` leaves out.
 - [Spec Mutation Testing](/manual/spec-mutation) finds function body edits that still verify.
 - [Library Contracts](/manual/library-contracts): the contracts of standard
   library functions, and how to add one.
@@ -3301,7 +3300,7 @@ def main():
 
 `aura verify` proves all 6 checks, including the `assert`. An `assert` it
 cannot prove is reported as `AU5101` with a counterexample.
-`aura build --remove-proved-checks` leaves out each `assert` that is proved;
+`aura build` leaves out each `assert` that is proved;
 see [Trust](/manual/verification#trust).
 
 ## Backend Support
@@ -4589,11 +4588,12 @@ aura check app.au
 | `aura run file.au` | Execute through the MIR runtime, which is the default backend. |
 | `aura run --backend mir\|direct\|auto file.au` | Choose the execution backend explicitly. |
 | `aura run file.au -- args...` | Execute with program arguments available through `sys.args()`. |
-| `aura build -o path file.au` | Verify, then build a native binary. |
+| `aura build -o path file.au` | Verify, then build a native binary without the bounds, overflow, divisor, and `assert` checks that are proved never to fail. See [Verification](/manual/verification#trust). |
 | `aura build --no-verify -o path file.au` | Build without verifying first; `aura run` and `aura test` take `--no-verify` too. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
-| `aura build --remove-proved-checks -o path file.au` | Build a native binary without the bounds, overflow, divisor, and `assert` checks `aura verify` proves can never fail. See [Verification](/manual/verification#trust). |
+| `aura build --keep-proved-checks -o path file.au` | Build a native binary that keeps every check, proved or not. |
+| `aura build --remove-proved-checks -o path file.au` | Spend as long as `aura verify` does on finding checks to remove. Also removes checks with `--no-verify` or `--freestanding`. |
 | `python3 scripts/proved-check-diff.py --sample` | From the source tree, [compare check removal](/manual/verification#comparing-check-removal) with checked native and MIR runs. |
 | `aura build --lib [--name c_name] [--header path.h] -o path file.au` | Build a shared (`.so`, `.dylib`, `.dll`) or static (`.a`, `.lib`) C library of the program's `export "C"` functions, and write its C header. See [C Libraries](/manual/c-libraries). |
 | `aura build --freestanding [--target name] [--kernel] -o path.o file.au` | Write one relocatable object with no dependency on the Aura runtime or an operating system. See [Freestanding Builds](/manual/freestanding). |
@@ -9168,7 +9168,7 @@ Its parameters cannot be `mut`, and it returns nothing. The arguments of a
 lemma call written as a statement must be pure, since the call does not
 run. Because nothing checks an erased call when the program runs, a lemma
 or a lemma call that the verifier cannot prove keeps
-`aura build --remove-proved-checks` from removing any check.
+`aura build` from removing any check.
 
 A proof must end, since nothing runs it to notice one that does not. A
 lemma that calls itself, directly or through other lemmas, needs a
@@ -9377,7 +9377,7 @@ either may call `spec def` functions. Only ghost values, `assert`s, and
 loop clauses may read a ghost local; ordinary code that reads one, or
 assigns its name without `ghost`, reports `AU2048`. As with an erased
 lemma call, a ghost `assert` that the verifier cannot prove keeps
-`aura build --remove-proved-checks` from removing any check.
+`aura build` from removing any check.
 
 ## Callable Contracts
 
@@ -15300,7 +15300,7 @@ The rules for these declarations:
   `requires` at every call and assumes each `ensures` after it, without
   reading the C body. At run time, the program checks `requires` before the
   foreign call and `ensures` after it, stopping with `AU4009` when one fails.
-  `aura build --remove-proved-checks` keeps these foreign boundary checks. See
+  `aura build` keeps these foreign boundary checks, proved or not. See
   [Verification](/manual/verification#trust).
 - **Opaque handles.** An opaque declaration is written
   `extern "C" opaque class Name`. It has no fields, methods, body, or type
@@ -16957,7 +16957,8 @@ export "C" def halve(value: int64) -> int64:
 ```
 
 `aura build --freestanding --remove-proved-checks` removes the checks that
-`aura verify` proves can never fail, as in a hosted build. See
+`aura verify` proves can never fail. A freestanding build is not verified
+first, so without the flag it keeps every check. See
 [Verification](/manual/verification#trust).
 
 ## Hardware Access
@@ -34147,8 +34148,8 @@ method that only reads `self`, for each argument passed to a function, and
 for a function's result and `mut` parameters on return. Each function's
 proof assumes the same on its side, so a public getter, or a function that
 takes an `Account`, starts from an object that keeps its invariants. No run
-checks these places, so while one of them is unproved
-`aura build --remove-proved-checks` removes nothing.
+checks these places, so while one of them is unproved `aura build` removes
+nothing.
 
 The same holds for each such object inside a value that crosses a boundary:
 
@@ -34443,7 +34444,7 @@ trusted body, or fails its function.
 
 | Status | Meaning | At run time |
 | --- | --- | --- |
-| proved | Every check and contract clause of the function is proved. | Proved checks can be removed with `--remove-proved-checks`. |
+| proved | Every check and contract clause of the function is proved. | `aura build` leaves its proved checks out. |
 | runtime-checked | An implicit check (overflow, division, list index, `dict` key, `min` or `max` of an empty collection) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, an `Array` or `tensor` bounds or shape rule, or a [wait](#waits), that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). Also the `requires` of a decorated function where its decorators receive the body, which the body checks when it runs. | Those checks stop a run that breaks them. |
 | trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
 | failed | A written check is not proved: an `ensures`, `requires` at a call of your own code, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
@@ -34538,7 +34539,7 @@ def main():
 
 Write a reason a reader can check, such as the step the verifier does not
 model or the outside system the body relies on. The reason must be a string
-literal that is not empty. `--remove-proved-checks` removes no check of a
+literal that is not empty. `aura build` removes no check of a
 trusted body, and when a trusted body holds a check that a build would
 remove even unproved, such as a `lemma def` call's `requires`, it keeps
 every check of the program. A `spec def` takes no marker, and a `lemma def`
@@ -35396,28 +35397,51 @@ the function would hold for no reason.
 A check counts as proved only when the solver, or the built-in proof
 engine, shows that no input breaks it. `aura verify` itself removes nothing: every check stays in the program.
 
-`aura build --remove-proved-checks` builds a native binary without the
-checks that the verifier proves can never fail, and prints how many of each
-kind it removed:
+`aura build` leaves out the checks that the verifier proves can never fail,
+and prints how many of each kind it removed:
+
+```text
+aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
+```
+
+It removes:
 
 - the list bounds checks of element reads and element borrows
   (`view x = xs[i]`), when the index is proved to be in range and not
   negative, since an unchecked read does not count from the end of the list
 - the overflow and zero-divisor checks of integer `+`, `-`, `*`, `//`, `%`,
-  `/`, and negation; the native backend also tells LLVM that such a result
-  does not wrap, which lets it optimize the arithmetic around it
+  `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
 
 A check goes only when it is proved on every path that reaches it. A
 function's `requires` stays checked on entry, since a caller the verifier
-does not see may break it. The flag runs the verifier first, so it needs a
-solver, and it uses the proof cache. A `--debug` build keeps every check.
+does not see may break it. `aura run`, `aura test` and `aura bench` keep
+every check.
+
+| Build | Checks removed |
+| --- | --- |
+| `aura build`, also with `--lib` or `--target` | Those proved within a short limit. |
+| `aura build --keep-proved-checks` | None. |
+| `aura build --debug` | None. |
+| `aura build --no-verify`, or level `off` | None, since nothing was verified. |
+| `aura build --freestanding` | None, since no verification runs before it. |
+| Any of these but `--debug`, with `--remove-proved-checks` | Those proved within the limit of `aura verify`. |
+
+A plain build spends little time on a hard check. The solver gets about a
+second for each one, and after three checks of a function run out of time,
+only the [built-in engine](#the-built-in-proof-engine) answers for the rest
+of that function. A check with no answer stays in the program. The limit
+counts solver steps, and answers go into the [proof cache](#proof-cache), so
+the next build does not ask again. `--remove-proved-checks` waits as long as
+`aura verify` does, which can remove more checks and take minutes. It needs a
+solver.
 
 Removing a check moves the verifier and the solver into what the program
 trusts: a wrong proof would turn a trap into an out-of-bounds read, a
-wrapped integer, or a broken contract. So the
-flag is off by default for now. It becomes the default for release builds
-once differential testing of such builds against the interpreter covers it.
+wrapped integer, or a broken contract.
+[Differential tests](#comparing-check-removal) compare builds with and
+without the checks. Pass `--keep-proved-checks` when a program should not
+rely on proofs at run time.
 
 An assembly template can change registers and memory outside the verifier's
 model. When an entry file or an imported module contains `asm` or
@@ -35442,7 +35466,7 @@ extern "C" def clamp_index(i: int64, n: int64) -> int64:
 ```
 
 At run time, the program checks both clauses around the foreign call and keeps
-those checks under `--remove-proved-checks`. A wrong `ensures` still misleads
+those checks in every build. A wrong `ensures` still misleads
 static proofs that rely on it, so keep such a contract to what the C function
 guarantees.
 
@@ -35457,7 +35481,9 @@ cargo build --locked -p aura -p aura-runtime
 python3 scripts/proved-check-diff.py --sample
 ```
 
-Omit `--sample` to scan the run-pass fixtures and examples. Both runs
+The checked build passes `--keep-proved-checks` and the other one passes
+`--remove-proved-checks`, which removes every check a plain build can and
+more. Omit `--sample` to scan the run-pass fixtures and examples. Both runs
 include generated programs that exercise integer boundaries. Use
 `--aura PATH` to select another compiler and `--report PATH` to change
 the output file from `proved-check-diff.jsonl`.
@@ -37795,6 +37821,7 @@ compile it:
 ```console
 $ aura build -o target/word_count src/main.au
 aura: proved 11 of 11 checks at level `strict`, 4 functions from the proof cache
+aura: 7 checks proved and removed (0 bounds, 5 arithmetic, 2 assertion)
 aura: built `target/word_count` with direct backend
 $ ./target/word_count < poem.txt
     6 the
@@ -49754,6 +49781,7 @@ running it with `aura run`:
 
 ```console
 $ aura build -o energy src/main.au
+aura: 8 checks proved and removed (2 bounds, 6 arithmetic, 0 assertion)
 aura: built `energy` with direct backend
 $ ./energy
 1380.4646999999986
@@ -49893,6 +49921,7 @@ lets the compiler use them:
 
 ```console
 $ aura build --target-cpu x86-64-v3 -o energy src/main.au
+aura: 8 checks proved and removed (2 bounds, 6 arithmetic, 0 assertion)
 aura: built `energy` with direct backend
 ```
 
@@ -50220,10 +50249,9 @@ Write the comparison you mean.
 
 One more property of assertions matters a great deal: Aura never removes one
 that might fail. There's no release mode, optimization flag, or environment
-variable that strips assertions out, the way `python -O` does. The only way
-an `assert` leaves a program is `aura build --remove-proved-checks`, and it
-removes only the ones the verifier has proved can never be false, which could
-never have trapped anyway. Every other `assert` you write runs in every
+variable that strips assertions out, the way `python -O` does. `aura build`
+leaves out only the ones the verifier has proved can never be false, which
+could never have trapped anyway. Every other `assert` you write runs in every
 build. That makes assertions trustworthy for checking your own program's logic,
 and it also means they are the wrong tool for checking input from the outside
 world, as we'll see in [To trap or not to trap](/book/ch09-03-to-trap-or-not).
@@ -55511,9 +55539,10 @@ clamped number, the invariant is yours to write.
 
 ## Proofs and run-time checks
 
-A proof doesn't remove anything by default. Every contract and every bounds
-check stays in the compiled program, so a value that arrives from outside
-still meets the same checks while the program runs.
+A proof is also what lets a check go. `aura build` leaves out the bounds,
+overflow and contract checks it has proved can never fail. A function's
+`requires` always stays, so a value that arrives from outside still meets it
+while the program runs, and `aura run` keeps every check.
 
 What the verifier decides is whether the program may run at all. `aura run`,
 `aura build`, and `aura test` verify the program first, at a *verification
@@ -56711,14 +56740,12 @@ becomes part of typing the function. If you'd rather run it by hand, set
 
 ## Letting proofs pay for themselves
 
-A proof doesn't change the program by default. Every bounds check, overflow
-check, and contract stays in and runs. Once a check is proved, though,
-running it is wasted work, and `aura build --remove-proved-checks` builds a
-native binary without the ones the verifier proved. Here it is on the gift
-card program from Listing 11-19:
+Once a check is proved, running it is wasted work, so `aura build` makes a
+native binary without the bounds checks, overflow checks, and contracts the
+verifier proved. Here it is on the gift card program from Listing 11-19:
 
 ```console
-$ aura build --remove-proved-checks -o checkout src/main.au
+$ aura build -o checkout src/main.au
 aura: proved 28 of 28 checks at level `strict`, 4 functions from the proof cache
 aura: 16 checks proved and removed (2 bounds, 6 arithmetic, 8 assertion)
 aura: built `checkout` with direct backend
@@ -56727,17 +56754,17 @@ $ ./checkout
 251
 ```
 
-The flag runs the verifier first, then leaves out the list bounds checks,
-the overflow and zero-divisor checks, and the `assert`, `ensures`,
-`invariant`, and `decreases` checks that were proved on every path. A
-function's `requires` always stays, because code the verifier didn't see
-may call it. Anything unproved stays too, so the flag removes only what a
+The build leaves out the list bounds checks, the overflow and zero-divisor
+checks, and the `assert`, `ensures`, `invariant`, and `decreases` checks that
+were proved on every path. A function's `requires` always stays, because code the verifier didn't see
+may call it. Anything unproved stays too, so the build removes only what a
 proof covers.
 
-It's off by default, and the reason is trust. Removing a check means the
-binary relies on the verifier and the solver being right, where before they
-were only advisers. The [verification manual page](/manual/verification#trust)
-explains what is removed and what the flag takes on trust.
+Removing a check means the binary relies on the verifier and the solver being
+right, where under `aura run` they are only advisers. If you'd rather not take
+that on trust, `--keep-proved-checks` leaves every check in. The
+[verification manual page](/manual/verification#trust) explains what is
+removed and what the build then trusts.
 
 ## Summary
 
@@ -62361,12 +62388,12 @@ def main():
 
 ```console
 $ aura verify src/main.au
-verified src/main.au: 8 of 8 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 9 of 9 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 $ aura run src/main.au
 75%: nearly there
 ```
 
-Two of those eight checks are about the task boundary. At
+Two of those nine checks are about the task boundary. At
 `group.start(percent_done, 3, 4)` the verifier proves both `requires`
 clauses for the arguments the child will receive. And in the
 `TaskResult.Ready(percent)` arm it knows that `percent` is between 0 and
@@ -62387,7 +62414,7 @@ error[AU5101]: cannot prove `requires` of `percent_done` holds: `0 <= done and d
 10 |         task = group.start(percent_done, 5, 4)
    |         ^
   = note: in `main` (requires check)
-verified src/main.au: 7 of 8 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 8 of 9 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 $ aura run src/main.au
 failed: `requires` clause failed: `0 <= done and done <= total`
 ```
@@ -67232,12 +67259,11 @@ Fourteen checks, and none of them can fail for any input the contracts
 allow. That includes the calls in `main`: the verifier proved that both
 lists meet the `requires` clauses of `summarize`.
 
-`aura verify` removes nothing. Every check it proved is still in the
-program, and `aura build` still compiles each one into the binary. Once
-they are proved, you can ask the build to leave them out:
+`aura verify` changes nothing in the program, and `aura run` still makes
+every check it proved. `aura build` leaves them out:
 
 ```console
-$ aura build --remove-proved-checks -o scores src/main.au
+$ aura build -o scores src/main.au
 aura: proved 14 of 14 checks at level `strict`, 3 functions from the proof cache
 aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 aura: built `scores` with direct backend
@@ -67246,22 +67272,22 @@ week 1: 81
 week 2: no scores
 ```
 
-The flag runs the verifier as part of the build and reports what it took
-out: the bounds check on `values[i]`, the overflow and zero-divisor checks
-on the arithmetic, and the run-time checks of the `ensures` clause and the
-loop `invariant`. Seven is fewer than fourteen because the `requires`
+The build reports what it took out: the bounds check on `values[i]`, the
+overflow and zero-divisor checks on the arithmetic, and the run-time checks
+of the `ensures` clause and the loop `invariant`. Seven is fewer than fourteen because the `requires`
 clauses stay. A function's `requires` is checked on entry in every build,
 since some caller the verifier never saw might break it. A check that is not
 proved on every path that reaches it also stays, so a program that verifies
 only in part loses only the checks that were proved.
 
-Removing a check has a price, and it is why the flag is off by default.
-With the checks in, a mistake in the verifier or the solver costs nothing,
-because the program still traps. With them out, a wrong proof would turn a
-trap into an out-of-bounds read or a wrapped integer. The
+Removing a check has a price. With the checks in, a mistake in the verifier
+or the solver costs nothing, because the program still traps. With them out,
+a wrong proof would turn a trap into an out-of-bounds read or a wrapped
+integer. The
 [Verification](/manual/verification#trust) page of the Manual states exactly
-what is removed and what the build then trusts. A `--debug` build keeps
-every check whatever you pass.
+what is removed and what the build then trusts. Pass `--keep-proved-checks`
+to build with every check in place. A `--debug` build always keeps them, and
+so does one with `--no-verify`, which has no proofs to go by.
 
 Here is a reasonable routine for choosing between the commands:
 
@@ -67626,6 +67652,7 @@ Build it and time it with the shell's `time`:
 ```console
 $ aura build -o collatz collatz.au
 aura: proved 1 of 1 checks at level `contracts`
+aura: 1 checks proved and removed (0 bounds, 1 arithmetic, 0 assertion)
 aura: built `collatz` with direct backend
 $ time ./collatz
 837799 takes 524 steps
@@ -67644,8 +67671,8 @@ wraparound is a common source of wrong answers, and as this run shows, the
 checks do not stop an integer loop from running at native speed.
 
 The checks are also not fixed costs. A check that `aura verify` proves can
-never fail does not have to be in the binary, and
-`aura build --remove-proved-checks` leaves those out, as we saw in the
+never fail does not have to be in the binary, and `aura build` leaves those
+out, as we saw in the
 [first section](/book/ch17-01-run-and-build#proving-the-trap-away). For a
 proved addition or multiplication the build also tells LLVM that the result
 does not wrap, which lets the optimizer simplify the arithmetic around it.
@@ -67654,8 +67681,8 @@ The checks that matter in `collatz` do not qualify as written. Run
 two additions in the loop: it cannot prove that `3 * n + 1` or `count += 1`
 stays in range, and it is right to refuse, because nothing bounds `n`.
 Whether removing checks helps a program of yours is something to measure on
-that program, with its contracts in place, and this chapter has no numbers
-to offer for it.
+that program, by building it once more with `--keep-proved-checks`, and this
+chapter has no numbers to offer for it.
 
 Do not time `aura run` for questions like this. It executes the program's
 MIR, which is meant for a fast edit-and-run loop, not for speed. Even with a
@@ -67757,6 +67784,7 @@ def main():
 ```console
 $ aura build -o boxes boxes.au
 aura: proved 1 of 1 checks at level `contracts`
+aura: 2 checks proved and removed (0 bounds, 1 arithmetic, 1 assertion)
 aura: built `boxes` with direct backend
 $ AURA_RUNTIME_STATS=1 ./boxes
 2890
@@ -67804,6 +67832,7 @@ skipped:
 ```console
 $ AURA_NATIVE_KEEP_SYMBOLS=1 aura build -o collatz-prof collatz.au
 aura: proved 1 of 1 checks at level `contracts`
+aura: 1 checks proved and removed (0 bounds, 1 arithmetic, 0 assertion)
 aura: built `collatz-prof` with direct backend
 ```
 
@@ -67907,6 +67936,7 @@ already have whenever it runs. That keeps them in step when you later run
 
 ```console
 $ aura build --target x86_64-unknown-linux-musl -o hello-static src/main.au
+aura: 1 checks proved and removed (1 bounds, 0 arithmetic, 0 assertion)
 aura: built `hello-static` with direct backend for x86_64-unknown-linux-musl
 $ ./hello-static Ada
 hello, Ada
@@ -67981,6 +68011,7 @@ On Ubuntu the cross compiler is one package:
 ```console
 $ sudo apt install -y gcc-aarch64-linux-gnu
 $ aura build --target aarch64-unknown-linux-musl -o hello-arm64 src/main.au
+aura: 1 checks proved and removed (1 bounds, 0 arithmetic, 0 assertion)
 aura: built `hello-arm64` with direct backend for aarch64-unknown-linux-musl
 $ file hello-arm64
 hello-arm64: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, BuildID[sha1]=7c4c6ebcf6187fca508fd6ff33c5bbed3552cfe1, not stripped
@@ -68030,6 +68061,7 @@ on all of them. `--target-cpu` raises that floor:
 
 ```console
 $ aura build --target-cpu x86-64-v3 -o hello src/main.au
+aura: 1 checks proved and removed (1 bounds, 0 arithmetic, 0 assertion)
 aura: built `hello` with direct backend
 $ aura build --target-cpu haswell -o hello src/main.au
 aura: unknown target CPU `haswell`; this host accepts `generic`, `native`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4`
@@ -69093,7 +69125,7 @@ error[AU4009]: `requires` clause failed: `numerator >= 0 and denominator > 0`
 (*src/guard.au* is the `div(17, 0)` program with the contract from Listing
 18-10 on the declaration.) A fault that killed the process is now a
 diagnostic with a line number. These boundary checks stay in the binary
-even under `aura build --remove-proved-checks`.
+even when the verifier proves them.
 
 One limit to know about today: a contract clause that uses an `as` cast,
 such as `count as int64 <= len(buffer)`, is checked at run time but is not
@@ -69367,8 +69399,8 @@ verified sum.au: 5 of 5 checks proved in 1 functions (/usr/bin/z3 (Z3 version 5.
 ```
 
 Now the arithmetic cannot trap for any seed the contract allows. A proved
-check is one the object file does not need to carry, and the same flag that
-removes proved checks from a hosted binary works here:
+check is one the object file does not need to carry. A freestanding build
+isn't verified first, so it removes proved checks only when you ask:
 
 ```console
 $ aura build --freestanding --remove-proved-checks -o sum.o sum.au
@@ -71277,13 +71309,15 @@ cannot prove, so we drop those for a moment to see the count:
 
 ```console
 $ aura verify src/main.au 2> /dev/null
-verified src/main.au: 13 of 22 checks proved in 11 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 15 of 26 checks proved in 11 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-Nine checks are unproved, and every one is an addition, subtraction, or
-multiplication that the verifier cannot show stays inside its integer type.
-One of them is a trap any user can reach from the command line, on the line
-that computes `deadline`:
+Eleven checks are unproved. Nine are an addition, subtraction, or
+multiplication that the verifier cannot show stays inside its type. The other
+two are waits, the `sleep` in `run_job` and the `reports.get` in `run_all`,
+which must not be given a negative time or more than 292 years. One of the
+nine is a trap any user can reach from the command line, on the line that
+computes `deadline`:
 
 ```console
 $ aura run src/main.au -- long.txt --deadline 9999999999999999
@@ -71295,7 +71329,7 @@ error[AU4002]: integer value `9999999999999999000` does not fit in `int64`
   = note: Aura call chain (innermost first): run_all at 175:1 -> main at 207:1
 ```
 
-The nine fall into three groups, and each group has its own fix.
+The eleven fall into four groups, and each group has its own fix.
 
 The first group is numbers the user typed. `--deadline` and `retries=` are
 parsed into integers, and nothing limits them afterwards. For the deadline,
@@ -71349,7 +71383,7 @@ def remaining_ms(budget: int64, elapsed: int64) -> int64:
 
 Look at the `ensures` clause of `remaining_ms`. It says the result is never
 negative, which is exactly what `reports.get(timeout=...)` demanded of us
-with a trap earlier in this section. The `max(..., 0)` we added then was a
+with a trap earlier in this section, so the wait is proved as well. The `max(..., 0)` we added then was a
 patch at one call. This is a statement about every call, and the verifier
 proves it from the body. In `run_all`, the `deadline` binding becomes a
 `budget` and a `started` reading, and `run_job` computes its `elapsed` with
@@ -71364,17 +71398,18 @@ how far the counter can go: `attempts` never passes `limit`, which
 `allowed_restarts` now promises is at most ten, and `failed` never passes
 `finished`, which never passes `total`.
 
-`aura verify --strict` asks for one thing more. A `Duration` counts
-nanoseconds in an `int64`, so building one can overflow too. Two places in
-the runner build durations from numbers that nothing limits:
-`Duration.seconds(job.timeout_s)` takes whatever the job file said, and
-`backoff * 2` doubles a `Duration`, which the verifier does not model yet.
-The timeout gets the same clamp as the deadline, to at most a day. The
-backoff moves into a plain `backoff_ms` counter that becomes a `Duration`
-only when we sleep, and doubling it stops at a minute. With at most ten
-restarts the longest wait is 51.2 seconds, so the cap never changes what the
-runner does, but it gives the loop a third `invariant`:
+The fourth group is the backoff. `backoff * 2` doubles a `Duration` on every
+pass, and nothing says where that stops, so neither the doubling nor the
+`sleep` is proved. The backoff moves into a plain `backoff_ms` counter that
+becomes a `Duration` only when we sleep, and doubling it stops at a minute.
+With at most ten restarts the longest wait is 51.2 seconds, so the cap never
+changes what the runner does, but it gives the loop a third `invariant`:
 `backoff_ms` stays between 0 and 60,000.
+
+One value is not in the count but deserves the same care.
+`Duration.seconds(job.timeout_s)` takes whatever the job file said, and a
+negative timeout makes no sense. It gets the same clamp as the deadline, to
+at most a day.
 
 ## The complete runner
 
@@ -71640,13 +71675,13 @@ Every check in it is now proved:
 
 ```console
 $ aura verify src/main.au
-verified src/main.au: 34 of 34 checks proved in 14 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 33 of 33 checks proved in 14 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 ```
 
-It is worth being exact about what those 34 checks are. They are the
-arithmetic, the list indexes, the contracts on our four helpers, and the three
-loop invariants: the parts of the runner that are plain computation. The
-proof says that none of them can trap, whatever the job file, the command
+It is worth being exact about what those 33 checks are. They are the
+arithmetic, the list indexes, the lengths of the two waits, the contracts on
+our four helpers, and the three loop invariants: the parts of the runner that
+are plain computation. The proof says that none of them can trap, whatever the job file, the command
 line, and the clock hand us. It does not say that the runner is correct.
 Queues, tasks, and child processes are values the verifier does not look
 inside, so the claims of this chapter that matter most, that every report is
@@ -71657,11 +71692,11 @@ thing that stops it at three in the morning.
 
 The runner is also a perfectly ordinary candidate for `aura build`, which
 turns it into a standalone native binary that takes its arguments directly.
-With every check proved, we can ask the build to leave the proved ones out:
+With every check proved, the build leaves most of them out:
 
 ```console
-$ aura build --remove-proved-checks -o target/jobrunner src/main.au
-aura: proved 34 of 34 checks at level `strict`, 14 functions from the proof cache
+$ aura build -o target/jobrunner src/main.au
+aura: proved 33 of 33 checks at level `strict`, 14 functions from the proof cache
 aura: 27 checks proved and removed (2 bounds, 18 arithmetic, 7 assertion)
 aura: built `target/jobrunner` with direct backend
 $ rm -f .flaky-count
@@ -80626,13 +80661,13 @@ Code that checks such a value before using it verifies; code that trusts it
 does not. The [Verification](/manual/verification) page of the Manual lists
 what is modeled.
 
-`aura verify` changes nothing in the program. Every check it proved is
-still made when the program runs. To build a native binary without them,
-pass `--remove-proved-checks` to `aura build`, which runs the verifier and
-reports how many checks it removed:
+`aura verify` changes nothing in the program, and `aura run` still makes
+every check it proved. `aura build` leaves the proved ones out of the binary
+and reports how many it removed. `--keep-proved-checks` keeps them all:
 
 ```console
-$ aura build --remove-proved-checks -o scores src/main.au
+$ aura build -o scores src/main.au
+aura: proved 14 of 14 checks at level `strict`, 3 functions from the proof cache
 aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 aura: built `scores` with direct backend
 ```
@@ -81444,8 +81479,8 @@ error[AU5103]: no SMT solver found; install Z3 or cvc5 on PATH, or set AURA_SMT_
 Install one, with `brew install z3`, `apt install z3`, or
 `pip install z3-solver`, or point at one with `--solver path` or the
 `AURA_SMT_SOLVER` environment variable. The same code is reported when the
-path you gave does not exist. `aura build --remove-proved-checks` needs the
-solver too.
+path you gave does not exist. A plain `aura build` goes on without a solver,
+but one with `--remove-proved-checks` needs it too.
 
 ### `AU5104`: outside what the verifier models
 

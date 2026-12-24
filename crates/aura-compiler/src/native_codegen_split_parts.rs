@@ -308,6 +308,7 @@ pub(super) fn split_parts(function: &MirFunction) -> Vec<SplitPart> {
                 mutable: false,
                 span,
                 checked: true,
+                ..
             } if source == list && projection.is_empty() => (loan, *index, *span, false),
             Instruction::Assign {
                 target,

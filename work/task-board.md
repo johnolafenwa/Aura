@@ -2,6 +2,15 @@
 
 Last updated: 2026-12-23
 
+## Remove proved checks by default (in review)
+
+- Target: `aura build` leaves out the checks it proves, the last decision of
+  ADR-0220, once the differential tests cover the full corpus.
+- Done: ADR-0306, checkpoint 97, `--keep-proved-checks`, bounded solver
+  effort, manual, book and changelog.
+  [Work note](2026-12-23-remove-proved-checks-by-default.md)
+- Remaining: CI and a full comparison run on the branch.
+
 ## Verifier false failures (in review)
 
 - Target: correct programs that `aura verify` reported as unproved.

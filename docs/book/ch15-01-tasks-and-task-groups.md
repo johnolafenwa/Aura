@@ -531,12 +531,12 @@ def main():
 
 ```console
 $ aura verify src/main.au
-verified src/main.au: 8 of 8 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 9 of 9 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 $ aura run src/main.au
 75%: nearly there
 ```
 
-Two of those eight checks are about the task boundary. At
+Two of those nine checks are about the task boundary. At
 `group.start(percent_done, 3, 4)` the verifier proves both `requires`
 clauses for the arguments the child will receive. And in the
 `TaskResult.Ready(percent)` arm it knows that `percent` is between 0 and
@@ -557,7 +557,7 @@ error[AU5101]: cannot prove `requires` of `percent_done` holds: `0 <= done and d
 10 |         task = group.start(percent_done, 5, 4)
    |         ^
   = note: in `main` (requires check)
-verified src/main.au: 7 of 8 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+verified src/main.au: 8 of 9 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
 $ aura run src/main.au
 failed: `requires` clause failed: `0 <= done and done <= total`
 ```
