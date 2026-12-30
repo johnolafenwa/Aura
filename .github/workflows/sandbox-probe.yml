@@ -21,6 +21,6 @@ jobs:
         with: {toolchain: 1.95.0, components: clippy}
       - run: cargo test -p aura-runtime --test sandbox
       - if: always()
-        run: cargo test -p aura-runtime --lib sandbox::
+        run: "cargo test -p aura-runtime --lib sandbox::"
       - if: always()
         run: cargo clippy -p aura-runtime --all-targets
