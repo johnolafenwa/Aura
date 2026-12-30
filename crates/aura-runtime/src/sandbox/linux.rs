@@ -389,7 +389,9 @@ mod filter {
     pub const ARCHITECTURE: u32 = 0;
 
     /// Every call added to Linux after `mseal`, the newest one looked at
-    /// here, answers as an old kernel does.
+    /// here, answers as an old kernel does. A call up to this number is
+    /// allowed unless `DENIED` lists it, so before raising it, look at each
+    /// call in between and list those that reach outside the process.
     const NEWEST_KNOWN: u32 = 462;
 
     const NUMBER: u32 = 0;
@@ -460,7 +462,8 @@ mod filter {
         libc::SYS_migrate_pages,
         libc::SYS_move_pages,
         libc::SYS_get_robust_list,
-        // The network. The caller makes the connections.
+        // The network. The caller makes the connections. `socketpair` stays:
+        // its sockets reach only this process, and `child::connect` needs it.
         libc::SYS_socket,
         libc::SYS_connect,
         libc::SYS_bind,

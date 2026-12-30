@@ -105,6 +105,10 @@ mod cases {
         ),
         ("one_file_can_be_allowed", one_file_can_be_allowed),
         (
+            "the_caller_stays_private_when_every_file_is_allowed",
+            the_caller_stays_private_when_every_file_is_allowed,
+        ),
+        (
             "other_processes_are_out_of_reach",
             other_processes_are_out_of_reach,
         ),
@@ -697,6 +701,23 @@ mod cases {
         assert_eq!(try_("write", "a"), DENIED);
         assert_eq!(try_("write", "c"), "ok");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A call that may read every file still cannot read the caller's memory
+    /// or its environment through `/proc`.
+    fn the_caller_stays_private_when_every_file_is_allowed() {
+        if MACOS {
+            return;
+        }
+        let limits = Limits {
+            read: vec!["/".to_string()],
+            ..none()
+        };
+        for file in ["mem", "environ", "maps"] {
+            let path = format!("/proc/{}/{file}", std::process::id());
+            let answer = call("read", &path, limits.clone());
+            assert_eq!(answer, Ok("PermissionDenied".to_string()), "{file}");
+        }
     }
 
     fn other_processes_are_out_of_reach() {
