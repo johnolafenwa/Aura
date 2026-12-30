@@ -6977,6 +6977,12 @@ impl<'a> FunctionCompiler<'a> {
             "layout temporaries outlived the block before `{}`",
             block.label
         );
+        // Formatting a failed contract may call the runtime before
+        // the trap. Mark the whole failure edge cold before its first
+        // call splits the block to push the diagnostic frame.
+        if matches!(block.terminator, Terminator::AssertFail { .. }) {
+            self.builder.set_cold_block(block_id);
+        }
         self.remainder = None;
         self.enter_snapshot_block(&block.label);
         if let (

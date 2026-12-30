@@ -71,6 +71,7 @@ Last updated: 2026-12-30
   resolve a terminal enum case with a guarded integer read.
   Length-only reads of regex split pieces can use Unicode scalar
   counts. Mixed f-strings can share several text temporaries.
+  Contract failures can defer their frame until message creation.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -87,7 +88,9 @@ Last updated: 2026-12-30
   Streaming 30,000 lines used 30,251 boxes against 60,251.
   The interpreter took 281 ms against 321 ms in 21 rotations.
   All nine extra lookup cases and 432 split results matched MIR.
-  All 128 focused compiler tests passed. Regex scanning took 378 ms
+  All 137 focused compiler tests passed. The 25 diagnostic fixtures
+  for assertions, contracts and deferred frames matched byte for byte.
+  Regex scanning took 378 ms
   against 401 ms and CSV aggregation took 99 ms against 106 ms.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both

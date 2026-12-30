@@ -1594,3 +1594,25 @@ The public method and its contract are unchanged.
   Rust 325.48 ms. CSV aggregation took 98.70 ms against 106.41 ms,
   120.71 ms and 123.10 ms respectively. Its peak resident size fell
   from 34,724 to 31,592 KiB.
+
+## Deferring Diagnostic Frames For Contracts
+
+A failed assertion can build its message before the final trap.
+Marking just the trap as cold leaves some of the reporting calls on
+the ordinary path. Marking the block cold before its first instruction
+lets eligible functions push the diagnostic frame on the failing edge.
+The conditions, arithmetic checks and message evaluation stay intact.
+
+- The initial optimized object pushed a frame on entry. The test
+  checks that both a precondition and a postcondition keep their
+  detailed assertion calls but use the cold entry. All 137 focused
+  compiler tests passed. Optimized calendar helpers such as
+  `DateTime.local_seconds` now have only comparisons and arithmetic
+  on their successful path.
+- The 25 assertion, contract, invariant and deferred-frame fixtures
+  produced their exact expected diagnostics. The fixture builds used
+  `--no-verify` so the deliberately bad calls reached runtime.
+- In a 21-run comparison the CPU times of dates, SQL, CSV and the
+  spreadsheet differed by less than 2% in either direction. Some early
+  samples overlapped diagnostic checks. This is evidence of less work
+  on the generated success path, with no clear timing win in this set.

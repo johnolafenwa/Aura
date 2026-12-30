@@ -19709,6 +19709,37 @@ fn a_mutable_function_that_calls_out_gets_a_sink_free_body() {
 }
 
 #[test]
+fn contract_failures_defer_the_frame_until_the_failing_edge() {
+    for (source, callee) in [
+        (
+            include_str!("../tests/fixtures/run-fail/contract_requires_fails.au"),
+            "aura_fn_withdraw",
+        ),
+        (
+            include_str!("../tests/fixtures/run-fail/contract_ensures_fails.au"),
+            "aura_fn_next_up",
+        ),
+    ] {
+        let mir = lower_source_to_mir(source).expect("the contract lowers");
+        let object = emit_unoptimized_object(&mir).expect("the contract emits");
+        let calls = object_function_referenced_symbols(&object, callee);
+        assert!(
+            calls
+                .iter()
+                .any(|name| name.ends_with("aura_enter_deferred_frame_cold")),
+            "{callee}: {calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|name| name.ends_with("aura_direct_assert_fail_detailed")),
+            "{callee}: {calls:?}"
+        );
+        emit_host_object(&mir).expect("the checked function optimizes");
+    }
+}
+
+#[test]
 fn a_function_on_no_cycle_pushes_its_record_where_it_calls_out() {
     let source = include_str!("../tests/fixtures/run-fail/deferred_frames_name_every_caller.au");
     let mir = lower_source_to_mir(source).expect("the deferred frames should lower");
