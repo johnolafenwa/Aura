@@ -1522,25 +1522,31 @@ fn int32_overflow_message(value: i64) -> String {
 /// Generated code reads the list view and the shared lock in place (see
 /// [`DirectListLayout`]), and the reference counts and ledger owner (see
 /// [`DirectOwnershipLayout`]), so the layout is `repr(C)`. The fields fill
-/// 144 bytes, 4 of them padding after the slot and 8 at the end.
+/// 144 bytes on 64-bit hosts. A reader finds the access code, shape,
+/// length and data address in the first 32 bytes, next to the value.
 #[repr(C)]
 pub struct OpaqueValue {
-    value: UnsafeCell<Value>,
     /// The address of the first element of a `list` value or a rank-1
     /// `Array`, or 0 for any other value. Every write to a confined value
     /// refreshes it, so it is current whenever no access is in progress.
     list_elements: std::cell::Cell<usize>,
     /// The length of a `list` value or a rank-1 `Array`, or 0.
     list_len: std::cell::Cell<usize>,
-    /// Null while the value is confined to its creating thread. Once the
-    /// value is shared, the lock every access takes.
-    shared_lock: std::sync::atomic::AtomicPtr<RwLock<()>>,
+    /// The tag cell's tag this value last took the shape of, or null. A
+    /// tag through that cell then changes nothing, so generated code skips
+    /// the call when the cell holds this tag (Rust-speed step 5a). Every
+    /// write to the value, and every change of its type name, clears it.
+    shape_tag: AtomicPtr<RuntimeTypeTag>,
     ref_count: AtomicU32,
     /// A [`DirectListAccess`] code, or a plain layout's access code for a
     /// list that keeps values of that layout in place: what generated code
     /// may read in place from the list view. It is
     /// [`DirectListAccess::None`] once the value is shared.
     list_access: AtomicU32,
+    value: UnsafeCell<Value>,
+    /// Null while the value is confined to its creating thread. Once the
+    /// value is shared, the lock every access takes.
+    shared_lock: std::sync::atomic::AtomicPtr<RwLock<()>>,
     /// The frame stack of the task whose ledger links this value, or null.
     /// Only the thread the value is confined to reads the four ledger
     /// fields, and a shared value is never linked.
@@ -1562,11 +1568,6 @@ pub struct OpaqueValue {
     /// The value's index in the list of the ledger that links it.
     slot: std::cell::Cell<u32>,
     runtime_type_name: UnsafeCell<Option<RuntimeName>>,
-    /// The tag cell's tag this value last took the shape of, or null. A
-    /// tag through that cell then changes nothing, so generated code skips
-    /// the call when the cell holds this tag (Rust-speed step 5a). Every
-    /// write to the value, and every change of its type name, clears it.
-    shape_tag: AtomicPtr<RuntimeTypeTag>,
     /// For an `Array` with a list view, the address of the word that counts
     /// the holders of its buffer, or 0 (see
     /// [`crate::array_layout::ArrayBuf::holders_address`]). Generated code
@@ -12498,6 +12499,74 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_float64_window(
         return 0;
     }
     header.list_elements.get()
+}
+
+/// Gather the addresses and lengths of the scalar rows of a confined
+/// nested list. This view lives only for the read-only loop that asks
+/// for it. Every entry to a loop rebuilds the table, including after
+/// writes through an element loan that leave the outer list unchanged.
+///
+/// The auxiliary buffer uses the same two words as the string view,
+/// here counting elements. A list of boxes cannot have a string view.
+/// No row storage moves, and the outer list still lends real boxes.
+///
+/// # Safety
+///
+/// `outer` is null or a live box. No other access to it is in progress.
+/// Until the last use of the returned table generated code only reads
+/// the list and its rows. It never shares them or asks for another view.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_row_views(
+    outer: *mut OpaqueValue,
+    access: i64,
+) -> *const DirectStrViewEntry {
+    let miss = std::ptr::null();
+    // SAFETY: the caller supplies a live box or null.
+    let Some(header) = (unsafe { outer.as_ref() }) else {
+        return miss;
+    };
+    if !header.shared_lock.load(Ordering::Acquire).is_null()
+        || header.list_access.load(Ordering::Relaxed) != DirectListAccess::Boxes as u32
+        || !(64..=262_144).contains(&header.list_len.get())
+        || !(DirectListAccess::Int64 as i64..=DirectListAccess::Float32 as i64).contains(&access)
+        || access == DirectListAccess::Str as i64
+    {
+        return miss;
+    }
+    // SAFETY: the header belongs to this thread and nothing else reads
+    // its auxiliary view. As for a generated read, the view length can
+    // include initialized elements still to be adopted by the vector.
+    let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
+        return miss;
+    };
+    let rows = unsafe {
+        slice::from_raw_parts(
+            header.list_elements.get() as *const ElementBox,
+            header.list_len.get(),
+        )
+    };
+    let table = unsafe { &mut vector.str_view.get_or_create().entries };
+    table.clear();
+    if table.try_reserve(rows.len()).is_err() {
+        return miss;
+    }
+    for row in rows {
+        // SAFETY: the outer list holds a live reference to each box.
+        let row = unsafe { &*row.as_ptr() };
+        if !row.shared_lock.load(Ordering::Acquire).is_null() {
+            return miss;
+        }
+        let form = row.list_access.load(Ordering::Relaxed);
+        let len = row.list_len.get();
+        if form != access as u32 && !(len == 0 && form == DirectListAccess::Values as u32) {
+            return miss;
+        }
+        table.push(DirectStrViewEntry {
+            ptr: row.list_elements.get(),
+            len,
+        });
+    }
+    table.as_ptr()
 }
 
 /// Limits used by both the native grid range analysis and its entry guard.

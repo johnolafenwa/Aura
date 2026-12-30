@@ -270,3 +270,33 @@ errors and round trips over the supported dates. On one core the first
 date and time comparison gave 180.05 ms against 180.34 ms. This difference
 is too small to count as a win. Further measurements include the runtime
 header change below.
+
+## Repeated Reads Of Scalar Rows
+
+A read of a native list gets its data address, length, access code
+and shape from the first 32 bytes of the box. The runtime and compiler
+derive their shared offsets from the new layout. The box stays 144 bytes
+on 64-bit targets. The first comparison reduced spreadsheet CPU time
+from 72.46 to 63.12 ms. The results were mixed for other programs,
+including a 2% slowdown in SQL and 8% in the bytecode interpreter.
+
+A nested loop that revisits scalar rows of a local list can read their
+addresses and lengths from a table. The compiler checks the outer list
+and the uses of every row. A mutation or escape excludes the loop.
+The runtime declines small and very large tables, shared boxes and
+incompatible element storage. It rebuilds every entry on each visit to
+the loop. Every index still uses the original bounds logic. Failed
+guards use the actual element boxes.
+
+With the header held fixed, 25 interleaved runs on one core gave
+53.19 ms of CPU time against 60.96 ms without the row table. Checked
+Rust took 30.86 ms and release Rust took 28.60 ms. Separate comparisons
+at sizes 700, 1,200 and 1,800 reduced CPU time by 11%, 16% and 14%.
+
+- All 39 focused compiler tests passed. Runtime tests checked changed
+  rows, empty rows, shared outer and inner lists and mismatched types.
+- The fixture and generated visits matched in MIR and both native modes.
+  Both native modes report AU4003 for index -129 in a list of length 128.
+- The verifier proves 15 of 18 checks in the fixture. The length of the
+  list built by nested loops, the supplied indices and the accumulated
+  total are runtime-checked. The test exercises those checks.

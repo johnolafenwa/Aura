@@ -299,6 +299,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::VecElementMapGetStrPayload,
             RuntimeFn::VecElementMapGetLent,
             RuntimeFn::VecElementMapGetStrLent,
+            RuntimeFn::VecRowViews,
             RuntimeFn::VecInt64Grid,
             RuntimeFn::VecFloat64Window,
             RuntimeFn::VecFillScalar,

@@ -89,7 +89,7 @@ pub(super) fn root(place: &str) -> &str {
 }
 
 /// The roots `instruction` names, as targets, operands, or places it reads.
-fn mentioned_roots(instruction: &Instruction) -> HashSet<&str> {
+pub(super) fn mentioned_roots(instruction: &Instruction) -> HashSet<&str> {
     let mut mentions = Vec::new();
     instruction_place_mentions(instruction, &mut mentions);
     let mut roots = mentions.into_iter().map(root).collect::<HashSet<_>>();
@@ -1195,6 +1195,7 @@ pub(super) fn few_passes(
 /// the view's words inside it.
 #[derive(Clone, Debug)]
 pub(super) struct ListSnapshot {
+    pub(super) row_table: Option<rows::Table>,
     pub(super) region: ListSnapshotRegion,
     /// 1 while the words below are the list's view, 0 otherwise.
     pub(super) ok: Var,
@@ -1384,6 +1385,9 @@ impl FunctionCompiler<'_> {
     /// `handle`, the box root `name` holds, as a value of its own that the
     /// view reads of the block's loop know, when the block is in one.
     pub(super) fn snapshot_handle(&mut self, name: &str, handle: Val) -> Val {
+        if let Some(row) = self.row_handle(name, handle) {
+            return row;
+        }
         let Some(index) = self.snapshot_of_root(name) else {
             return handle;
         };
@@ -1505,6 +1509,9 @@ impl FunctionCompiler<'_> {
         for (pad, target, entering) in std::mem::take(&mut self.pending_snapshot_pads) {
             self.builder.switch_to_block(pad);
             self.builder.seal_block(pad);
+            for &index in &entering {
+                self.enter_row_table(index)?;
+            }
             let mut oks = Vec::new();
             let sources = entering
                 .iter()
@@ -1866,7 +1873,7 @@ impl FunctionCompiler<'_> {
     /// word of the box it reads, as the reads inside the loop do (see
     /// [`Self::list_view_word`]), so a store of an element or of another
     /// word between two reads of one word leaves the first read standing.
-    fn snapshot_view_words(
+    pub(super) fn snapshot_view_words(
         &mut self,
         handle: Val,
         layout: &aura_runtime::native_runtime::DirectListLayout,
@@ -2232,6 +2239,9 @@ impl FunctionCompiler<'_> {
     /// Reads `word` of the view of `list`: from the variable its loop keeps
     /// it in while that holds the view, and from the list otherwise.
     pub(super) fn list_view_word(&mut self, list: Val, word: ViewWord) -> Val {
+        if let Some(value) = self.row_word(list, word) {
+            return value;
+        }
         let layout = aura_runtime::native_runtime::direct_list_layout();
         let flags = MemFlags::trusted_in;
         let read = match word {

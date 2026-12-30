@@ -37785,3 +37785,66 @@ fn int64_grid_requires_checked_dimensions_values_and_separate_writable_storage()
         unsafe { release_value(list) };
     }
 }
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn native_read_headers_fit_in_the_first_32_bytes() {
+    let list = super::direct_list_layout();
+    let owner = super::direct_ownership_layout();
+    for (offset, width) in [
+        (list.elements_offset, 8),
+        (list.len_offset, 8),
+        (list.access_offset, 4),
+        (owner.shape_tag_offset, 8),
+    ] {
+        assert!(offset >= 0 && offset + width <= 32, "{offset} + {width}");
+    }
+    assert_eq!(std::mem::offset_of!(OpaqueValue, value), 32);
+}
+
+#[test]
+fn nested_scalar_reads_rebuild_row_views_and_decline_shared_or_small_lists() {
+    use super::{aura_direct_vec_row_views, DirectListAccess};
+    let list_of = |element: Type| Type::Named("list".to_string(), vec![element]);
+    let outer_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let inner_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let inner_type = super::canonical_runtime_type_name(&list_of(Type::named("int64")));
+    let outer_type = super::canonical_runtime_type_name(&list_of(list_of(Type::named("int64"))));
+    let outer =
+        super::aura_direct_vec_empty_tagged(&outer_cell, outer_type.as_ptr(), outer_type.len());
+    let project = |v| unsafe { aura_direct_vec_row_views(v, DirectListAccess::Int64 as i64) };
+    assert!(project(std::ptr::null_mut()).is_null());
+    assert!(project(outer).is_null());
+    let mut boxes = Vec::new();
+    for i in 0..256 {
+        let row =
+            super::aura_direct_vec_empty_tagged(&inner_cell, inner_type.as_ptr(), inner_type.len());
+        if i != 0 {
+            super::aura_direct_vec_push_in_place(row, super::aura_direct_box_i64(i));
+        }
+        super::aura_direct_vec_push_in_place(outer, row);
+        boxes.push(row);
+        if i == 3 {
+            assert!(project(outer).is_null());
+        }
+    }
+    let read = |i: usize| {
+        let views = project(outer);
+        assert!(!views.is_null());
+        let view = unsafe { &*views.add(i) };
+        assert_eq!(view.len, list_view_len(boxes[i]));
+        if view.len != 0 {
+            assert_eq!(unsafe { *(view.ptr as *const i64) }, i as i64);
+        }
+    };
+    read(0);
+    read(200);
+    assert!(unsafe { aura_direct_vec_row_views(outer, DirectListAccess::Bool as i64) }.is_null());
+    super::aura_direct_vec_push_in_place(boxes[200], super::aura_direct_box_i64(3));
+    read(200);
+    unsafe { super::share_direct_value(boxes[200]) };
+    assert!(project(outer).is_null());
+    unsafe { super::share_direct_value(outer) };
+    assert!(project(outer).is_null());
+    unsafe { release_value(outer) };
+}

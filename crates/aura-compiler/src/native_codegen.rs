@@ -3425,6 +3425,7 @@ impl<'a> NativeCodegen<'a> {
                 .as_ref()
                 .and_then(|proof| list_snapshots::few_passes(function, &region, proof));
             Some(list_snapshots::ListSnapshot {
+                row_table: None,
                 unroll,
                 array,
                 range,
@@ -3448,6 +3449,38 @@ impl<'a> NativeCodegen<'a> {
         .collect::<Vec<_>>();
         // The loops that read the view of a list in a field once.
         let mut list_snapshots = list_snapshots;
+        let row_views =
+            if !self.safepoints_enabled && !self.debug_info && self.freestanding.is_none() {
+                rows::plan(
+                    function,
+                    &mut list_snapshots,
+                    &lent_element_reads,
+                    |name| {
+                        let DirectType::Opaque(Type::Named(outer, args)) =
+                            variable_types.get(name)?
+                        else {
+                            return None;
+                        };
+                        let [Type::Named(inner, row)] = args.as_slice() else {
+                            return None;
+                        };
+                        if outer != "list" || inner != "list" || row.len() != 1 {
+                            return None;
+                        }
+                        ScalarElement::of(&row[0])
+                    },
+                    || {
+                        let var = Var(variable_index as u32);
+                        variable_index += 1;
+                        builder.declare_var(var, types::I64);
+                        let zero = builder.iconst(types::I64, 0);
+                        builder.def_var(var, zero);
+                        var
+                    },
+                )
+            } else {
+                rows::Views::default()
+            };
         let field_type = |place: &str| {
             let (root, field) = place.split_once('.')?;
             let Some(DirectType::Opaque(Type::Named(class, args))) = variable_types.get(root)
@@ -3512,6 +3545,7 @@ impl<'a> NativeCodegen<'a> {
                 .copied();
             let scalar = list_snapshots::region_scalar_element(function, &region);
             list_snapshots.push(list_snapshots::ListSnapshot {
+                row_table: None,
                 unroll: None,
                 array: None,
                 range: None,
@@ -3789,6 +3823,7 @@ impl<'a> NativeCodegen<'a> {
             class_check_snapshot: None,
             layout_checks: Vec::new(),
             list_snapshots,
+            row_views,
             spare_lists,
             snapshot_vals: HashMap::new(),
             entry_bounds: HashMap::new(),
@@ -5338,6 +5373,7 @@ struct FunctionCompiler<'a> {
     confined_instances: HashSet<String>,
     /// The loops that read a list's view once (see `list_snapshots`).
     list_snapshots: Vec<list_snapshots::ListSnapshot>,
+    row_views: rows::Views,
     /// The lists whose release keeps the box for the next empty list of
     /// their type, and the variable that holds the kept box or 0 (see
     /// `native_codegen_spare_lists`).
@@ -6220,6 +6256,7 @@ impl<'a> FunctionCompiler<'a> {
         value: &Rvalue,
     ) -> std::result::Result<(), String> {
         let target_ty = self.type_of_place(target)?;
+        self.begin_row_read(target);
         self.lend_element = true;
         self.lend_json_view = self.json_views.contains(target);
         let element_block = self.instance_element_blocks.get(target).copied();
@@ -6237,6 +6274,9 @@ impl<'a> FunctionCompiler<'a> {
         }
         let flag = self.lent_element_flag.take();
         let compiled = compiled?;
+        if self.row_views.lending.is_some() {
+            self.finish_row_read(target, compiled.values[0], address);
+        }
         let flag_var = self.lent_elements[target];
         if self.lent_payloads.contains(target)
             && !self.json_views.contains(target)
@@ -16886,12 +16926,14 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.append_block_param(join_block, types::I64);
         self.builder.append_block_param(join_block, types::I64);
         let instances = self.lend_instance_list.take();
-        if instances.is_some() {
-            // The address of the element's bytes, or 0.
+        let rows = self.row_views.lending;
+        let extra = instances.is_some() || rows.is_some();
+        if extra {
+            // The address of the instance block or the row view, or 0.
             self.builder.append_block_param(join_block, types::I64);
         }
         let null = self.builder.iconst(types::I64, 0);
-        let zero = instances.map(|_| null);
+        let zero = extra.then_some(null);
         if let Some((access, stride)) = instances {
             // A list that keeps the instances in place lends the element's
             // bytes, and no box: the local only reads scalar fields.
@@ -16936,7 +16978,11 @@ impl<'a> FunctionCompiler<'a> {
         let lent_box = self.builder.load(types::I64, flags, element, 0);
         let lent = self.builder.iconst(types::I64, 1);
         let mut words = vec![lent_box, lent];
-        words.extend(zero);
+        if let Some(table) = rows {
+            words.push(self.row_entry(table, position));
+        } else {
+            words.extend(zero);
+        }
         self.builder.jump(join_block, &words);
 
         self.builder.switch_to_block(slow_block);
@@ -16960,7 +17006,7 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
         let params = self.builder.block_params(join_block).to_vec();
-        if instances.is_some() {
+        if extra {
             self.lent_element_block = Some(params[2]);
         }
         Ok((params[0], params[1]))
@@ -27222,6 +27268,8 @@ mod module_state;
 mod quiet_sinks;
 #[path = "native_codegen_range_loops.rs"]
 mod range_loops;
+#[path = "native_codegen_rows.rs"]
+mod rows;
 #[path = "native_codegen_shadow_reads.rs"]
 mod shadow_reads;
 #[path = "native_codegen_str_chains.rs"]

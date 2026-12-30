@@ -21663,3 +21663,24 @@ def main():
     );
     assert!(!slow.contains("aura_direct_enum_new_children"));
 }
+
+#[test]
+fn nested_scalar_reads_require_an_unchanged_outer_list_and_unchanged_rows() {
+    let packs = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&mir).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_row_views")
+    };
+    let source = include_str!("../tests/fixtures/run-pass/nested_scalar_reads.au");
+    assert!(packs(source));
+    let visit = "        for i in visits:";
+    for edit in ["rows[0].append(10)", "rows.append([2])", "rows[0] = [123]"] {
+        let changed = source.replace(visit, &format!("        {edit}\n{visit}"));
+        assert!(!packs(&changed), "{edit}");
+    }
+    // A single traversal does not pay for a separate table.
+    assert!(!packs(&source.replace(
+        "    for _ in range(count):\n        for i in visits:\n            for value in rows[i]:\n                total += value",
+        "    for i in visits:\n        for value in rows[i]:\n            total += value * count"
+    )));
+}
