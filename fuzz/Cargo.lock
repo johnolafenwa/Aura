@@ -90,6 +90,7 @@ dependencies = [
  "num-traits",
  "png",
  "regex",
+ "regex-syntax",
  "rustls",
  "serde",
  "serde_json",

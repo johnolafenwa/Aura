@@ -11,6 +11,9 @@
 
 use super::*;
 use regex::Regex;
+#[path = "regex_runs.rs"]
+mod regex_runs;
+use regex_runs::Program;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -75,13 +78,13 @@ static PATTERNS: RwLock<Option<PatternTable>> = RwLock::new(None);
 
 #[derive(Default)]
 struct Compiled {
-    recent: Vec<(i64, Rc<Regex>)>,
+    recent: Vec<(i64, Rc<Program>)>,
     replace_next: usize,
-    all: HashMap<i64, Rc<Regex>>,
+    all: HashMap<i64, Rc<Program>>,
 }
 
 impl Compiled {
-    fn remember(&mut self, number: i64, regex: &Rc<Regex>) {
+    fn remember(&mut self, number: i64, regex: &Rc<Program>) {
         let entry = (number, Rc::clone(regex));
         if self.recent.len() < RECENT_PATTERNS {
             self.recent.push(entry);
@@ -91,7 +94,7 @@ impl Compiled {
         }
     }
 
-    fn keep(&mut self, number: i64, regex: &Rc<Regex>) {
+    fn keep(&mut self, number: i64, regex: &Rc<Program>) {
         if self.all.len() >= REGEX_CACHE_PATTERNS {
             self.all.clear();
         }
@@ -105,9 +108,9 @@ thread_local! {
 }
 
 /// Compiles `pattern`, or says why it is not a pattern.
-fn compile(pattern: &str) -> std::result::Result<Rc<Regex>, String> {
+fn compile(pattern: &str) -> std::result::Result<Rc<Program>, String> {
     Regex::new(pattern)
-        .map(Rc::new)
+        .map(|regex| Rc::new(Program::new(regex)))
         .map_err(|error| match error {
             regex::Error::CompiledTooBig(limit) => {
                 format!("the compiled pattern exceeds the {limit}-byte size limit")
@@ -166,7 +169,7 @@ fn pattern_text(number: i64) -> Result<Arc<str>> {
 /// The compiled program of pattern `number`. The program is shared, not
 /// cloned: a clone of a `Regex` starts with empty search scratch space and
 /// would rebuild it on every call.
-fn compiled(number: i64) -> Result<Rc<Regex>> {
+fn compiled(number: i64) -> Result<Rc<Program>> {
     if crate::builtin_limit::active() {
         return regex_eval::compiled(number);
     }
@@ -275,7 +278,7 @@ pub(crate) fn regex_scalar(operation: i64, number: i64, text: &str) -> Result<i6
     let regex = compiled(number)?;
     Ok(match operation {
         0 => i64::from(regex.is_match(text)),
-        1 => regex.find_iter(text).count() as i64,
+        1 => regex.count_in(text) as i64,
         _ => regex
             .capture_names()
             .position(|group| group == Some(text))
@@ -297,9 +300,7 @@ pub fn evaluate_regex_builtin(
     }
     Ok(match name {
         "regex::__aura_is_match" => Value::Bool(regex.is_match(text)),
-        "regex::__aura_count" => {
-            Value::Int(IntegerValue::from_i64(regex.find_iter(text).count() as i64))
-        }
+        "regex::__aura_count" => Value::Int(IntegerValue::from_i64(regex.count_in(text) as i64)),
         "regex::__aura_find" => {
             let int64 = || Type::named("int64");
             let found_type = || Type::Tuple(vec![Type::named("str"), int64(), int64()]);
@@ -323,6 +324,16 @@ pub fn evaluate_regex_builtin(
         }
         // The start and end of each match. `std/regex.au` slices the text.
         "regex::__aura_matches" => {
+            if let Some(runs) = regex.runs(text) {
+                let mut spans = Vec::new();
+                for range in runs {
+                    let start = range.start as i64;
+                    let end = range.end as i64;
+                    check_match_offsets(start, end, text.len() as i64)?;
+                    spans.extend([start, end]);
+                }
+                return Ok(int64_list(spans));
+            }
             let mut offsets = ScalarOffsets::new(text);
             let ascii = offsets.ascii;
             let length = std::cell::LazyCell::new(|| {
@@ -372,7 +383,21 @@ pub fn evaluate_regex_builtin(
                 .position(|group| group == Some(text))
                 .map_or(-1, |index| index as i64),
         )),
-        "regex::__aura_split" => str_list(regex.split(text).map(Value::string)),
+        "regex::__aura_split" => {
+            if let Some(runs) = regex.runs(text) {
+                let mut start = 0;
+                str_list(
+                    runs.chain(std::iter::once(text.len()..text.len()))
+                        .map(|range| {
+                            let part = Value::string(&text[start..range.start]);
+                            start = range.end;
+                            part
+                        }),
+                )
+            } else {
+                str_list(regex.split(text).map(Value::string))
+            }
+        }
         "regex::__aura_replace" | "regex::__aura_replace_all" => {
             let RegexArgument::Text(replacement) = argument else {
                 return Err(Diagnostic::coded(

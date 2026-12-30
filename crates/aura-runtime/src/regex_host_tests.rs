@@ -357,3 +357,81 @@ fn projected_matches_reject_invalid_scalar_offsets_before_iteration() {
     let positions = call("regex::__aura_matches", &["", "é🚀"]).unwrap();
     assert_eq!(items(&positions), int_values(&[0, 0, 1, 1, 2, 2]));
 }
+
+#[test]
+fn ascii_character_runs_agree_with_regex_on_every_short_input() {
+    for pattern in [
+        r"\d+",
+        r"[\p{L}_]{2,4}",
+        r"\s",
+        r"(?i:[a-z]+)",
+        r"\W{2,}",
+        r"[,;]\s*",
+        r"(?P<left>x+)([x1]?)",
+        r"[a-z][0-9]{0,2}",
+        r"(?-u:[x0]+)",
+        r".+",
+        r"(?s:.)",
+        r"([a-z]){2}",
+        r"[é-ê]+",
+    ] {
+        let program = compiled(number(pattern)).unwrap();
+        let regex = Regex::new(pattern).unwrap();
+        for code in 0..4096 {
+            let mut input = String::new();
+            let mut n = code;
+            for _ in 0..5 {
+                input.push([',', '1', 'x', 'A', ' ', '\n', ';', '\0'][n & 7]);
+                n >>= 3;
+            }
+            let expected: Vec<_> = regex.find_iter(&input).map(|m| m.range()).collect();
+            let runs = program.runs(&input).unwrap_or_else(|| panic!("{pattern}"));
+            assert_eq!(runs.collect::<Vec<_>>(), expected, "{pattern} on {input:?}");
+        }
+        let ascii: String = (0u8..=127).map(char::from).collect();
+        let expected: Vec<_> = regex.find_iter(&ascii).map(|m| m.range()).collect();
+        assert_eq!(program.runs(&ascii).unwrap().collect::<Vec<_>>(), expected);
+        assert_eq!(program.count_in(&ascii), expected.len());
+        assert!(program.runs("xñx").is_none());
+        assert_eq!(program.count_in("xñx"), regex.find_iter("xñx").count());
+    }
+}
+
+#[test]
+fn ascii_character_runs_decline_empty_lazy_anchored_and_multi_byte_repeats() {
+    for pattern in [
+        r"a*",
+        r"a+?",
+        r"^a",
+        r"\b\w+",
+        r"(xy)+",
+        r"ab+",
+        r"\p{L}*\d+",
+        r".\s*?",
+        r"a|bc",
+    ] {
+        let program = compiled(number(pattern)).unwrap();
+        assert!(program.runs("ab xyy").is_none(), "{pattern}");
+    }
+    for (pattern, input) in [
+        (r"\d+", "123:٤١:"),
+        (r"\w+", "abc☃d"),
+        (r"[,;]\s*", ";  xy,  ;"),
+        (r"\S+", ""),
+        (r"a*", "aba"),
+        (r"[^x]+", "x\nxx;"),
+        (r"\d{2,3}", "1 123456 1"),
+        (r"[a-z][0-9]?", "aba01"),
+    ] {
+        let re = Regex::new(pattern).unwrap();
+        let split = call("regex::__aura_split", &[pattern, input]).unwrap();
+        assert_eq!(texts(&split), re.split(input).collect::<Vec<_>>());
+        let matches = call("regex::__aura_matches", &[pattern, input]).unwrap();
+        let spans: Vec<_> = re
+            .find_iter(input)
+            .flat_map(|m| [m.start(), m.end()])
+            .map(|i| Value::Int(IntegerValue::from_i64(input[..i].chars().count() as i64)))
+            .collect();
+        assert_eq!(items(&matches), spans);
+    }
+}

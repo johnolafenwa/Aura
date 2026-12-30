@@ -564,3 +564,24 @@ on CPU 0 in 11 runs. A separate 15-run comparison on CPU 4 took
 233.17 ms against 256.26, with median peak memory of 32,352 KiB
 against 38,780. These builds also included a local index arithmetic
 experiment. The full suite is the comparison for the branch.
+
+## Character Runs
+
+For ASCII text the runtime can scan a nonempty greedy run of a character
+class, with an optional second run, using a membership table. The syntax
+tree comes from `regex-syntax`, already used by `regex`. Each compiled
+pattern caches its plan on first use. A failed run skips only a prefix
+too short to match. The optional tail accepts zero characters, so it
+never requires backtracking into the head.
+
+Count, match offsets and split can use the scanner. Captures and
+replacements still use the regex library. Non-ASCII inputs, anchors,
+patterns that can match an empty string, lazy repetition and evaluation
+under the builtin budget keep the general search. The match offsets pass
+the same postcondition check as the general path.
+
+The new tests first failed for lack of a scanner. They compare 13 patterns
+on 4,096 short inputs each, the full ASCII range and Unicode fallback.
+All 1,974 runtime tests passed. In 17 paired runs on CPU 4, regex scanning
+took 478.62 ms against 614.17. Checked Rust took 306.03 ms and release
+Rust took 304.20. Both input sizes matched the Rust output.
