@@ -3915,6 +3915,7 @@ impl<'a> NativeCodegen<'a> {
         {
             compiler.plan_split_parts(function);
             compiler.plan_split_loops(function);
+            compiler.plan_split_calls(function);
         }
         let return_ty = ensure_direct_type(
             &function.return_type,

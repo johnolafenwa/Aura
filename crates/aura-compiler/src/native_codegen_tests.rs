@@ -21775,3 +21775,27 @@ fn local_scalar_stacks_exclude_aliases_and_non_stack_mutations() {
         assert!(!uses_stack(&changed), "{modified}");
     }
 }
+
+#[test]
+fn split_word_calls_can_append_in_a_method_without_a_temporary_owner() {
+    let source = include_str!("../tests/fixtures/run-pass/split_word_calls.au");
+    let lends = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_gather");
+        calls
+            .iter()
+            .any(|name| name.contains("aura_view") && name.contains("aura_fn_Lines_add"))
+    };
+    assert!(lends(source));
+    for changed in [
+        source.replace(
+            "self.parts.append(piece)",
+            "self.parts.append(piece.to_upper())",
+        ),
+        source.replace("self.total +=", "print(piece)\n        self.total +="),
+        source.replace("word.clone()", "word.to_upper()"),
+    ] {
+        assert!(!lends(&changed), "{changed}");
+    }
+}

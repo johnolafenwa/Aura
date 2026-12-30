@@ -80,7 +80,11 @@ fn module() -> MirModule {
 }
 
 fn view(position: usize, pure: bool) -> ViewParam {
-    ViewParam { position, pure }
+    ViewParam {
+        position,
+        pure,
+        append: false,
+    }
 }
 
 #[test]

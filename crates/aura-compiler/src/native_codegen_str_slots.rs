@@ -70,6 +70,8 @@ pub(super) struct ViewParam {
     /// Whether the twin never loads its box, so a caller need not pass one
     /// it would have to make or look up.
     pub(super) pure: bool,
+    /// A by-value argument supplied only from a stable split walk.
+    append: bool,
 }
 
 /// What a function does with one of its `str` parameters.
@@ -347,6 +349,15 @@ fn read_str_loans(function: &MirFunction) -> HashSet<&str> {
 /// The functions of `module` that get a view twin, each with the
 /// parameters the twin takes as words, in order.
 pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> {
+    let mut views = borrowed_views(module);
+    split_calls::add_views(module, &mut views);
+    views
+}
+
+#[path = "native_codegen_split_calls.rs"]
+mod split_calls;
+
+fn borrowed_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> {
     let positions = module
         .functions
         .iter()
@@ -418,6 +429,7 @@ pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> 
             views.entry(name.to_string()).or_default().push(ViewParam {
                 position: *position,
                 pure: false,
+                append: false,
             });
         }
         views
@@ -485,6 +497,7 @@ pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> 
             .map(|param| ViewParam {
                 position: param.1,
                 pure: pure.contains(param),
+                append: false,
             })
             .collect::<Vec<_>>();
         params.sort_by_key(|param| param.position);
@@ -1559,10 +1572,11 @@ pub(super) struct StrSlot {
     /// For a parameter of a view twin, the box this body made for the
     /// owner, or 0. A local releases its owner itself.
     made: Option<Var>,
+    append: bool,
 }
 
 impl StrSlot {
-    /// Whether the slot is a parameter of a view twin.
+    /// Whether a borrowed parameter needs the twin to release its owner.
     pub(super) fn is_param(&self) -> bool {
         self.made.is_some()
     }
@@ -1573,6 +1587,7 @@ impl StrSlot {
             ptr,
             len,
             made: None,
+            append: false,
         }
     }
 }
@@ -1603,6 +1618,7 @@ pub(super) fn declare_local_slots<'a>(
                 ptr,
                 len,
                 made: None,
+                append: false,
             },
         );
     }
@@ -1629,14 +1645,19 @@ pub(super) fn bind_view_params(
     for (param, pair) in params.iter().zip(words.chunks(2)) {
         let ptr = declare(builder, pair[0]);
         let len = declare(builder, pair[1]);
-        let zero = builder.iconst(types::I64, 0);
-        let made = declare(builder, zero);
+        // A by-value argument uses the ordinary moves and releases in
+        // its body. Only a borrowed parameter needs cleanup on return.
+        let made = (!param.append).then(|| {
+            let zero = builder.iconst(types::I64, 0);
+            declare(builder, zero)
+        });
         slots.insert(
             function.params[param.position].name.clone(),
             StrSlot {
                 ptr,
                 len,
-                made: Some(made),
+                made,
+                append: param.append,
             },
         );
     }
@@ -1680,6 +1701,8 @@ pub(super) enum HeldWords {
     Slot(String),
     /// An element of a `list[str]` a loan selects.
     Loan(DirectViewAlternative),
+    /// A deferred copy whose original split walk is still live.
+    SplitCopy(String),
 }
 
 /// The words of one argument a call passes to a view twin.
@@ -2365,7 +2388,18 @@ impl FunctionCompiler<'_> {
             let argument = args
                 .get(param.position)
                 .filter(|argument| argument.writeback_place.is_none())?;
-            held.insert(param.position, self.words_of(&argument.value)?);
+            let words = if param.append {
+                let Operand::MovePlace(name) = &argument.value else {
+                    return None;
+                };
+                if !self.deferred_str_copies.contains_key(name) {
+                    return None;
+                }
+                HeldWords::SplitCopy(name.clone())
+            } else {
+                self.words_of(&argument.value)?
+            };
+            held.insert(param.position, words);
         }
         Some((twin.clone(), held))
     }
@@ -2412,6 +2446,20 @@ impl FunctionCompiler<'_> {
                     owner: self.builder.use_var(variable),
                     ptr: self.builder.use_var(slot.ptr),
                     len: self.builder.use_var(slot.len),
+                    released: None,
+                }
+            }
+            HeldWords::SplitCopy(name) => {
+                let words = self
+                    .deferred_str_copies
+                    .remove(name)
+                    .expect("checked by view_twin_call");
+                // The loop holds the bytes. The part has already released
+                // any box it materialized for another use.
+                ViewArgument {
+                    owner: self.builder.iconst(types::I64, 0),
+                    ptr: words.ptr,
+                    len: words.len,
                     released: None,
                 }
             }
@@ -2628,7 +2676,9 @@ impl FunctionCompiler<'_> {
         let Operand::MovePlace(place) = operand else {
             return false;
         };
-        let words = if self.word_copies.contains_key(place) {
+        let words = if self.word_copies.contains_key(place)
+            || self.str_slots.get(place).is_some_and(|slot| slot.append)
+        {
             let slot = self.str_slots[place];
             let variable = self.variables[place][0];
             let owner = self.builder.use_var(variable);

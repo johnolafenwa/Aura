@@ -23,7 +23,8 @@ Last updated: 2026-12-30
   checks end their element loans before a result moves. Read-only
   string copies can cross branches as views. Saved int64 slices can
   use two bytes per element after an exact range check. Private int64
-  stacks can keep the buffer and length in registers.
+  stacks can keep the buffer and length in registers. Methods that
+  append split parts can copy them directly into a string list.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example

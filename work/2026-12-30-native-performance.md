@@ -429,3 +429,27 @@ from 49.29 ms with eager length stores to 23.06 ms with deferred stores.
 The VM spent 33.34 and 32.92 ms respectively over 21 runs, against
 31.86 ms before either implementation. These exploratory measurements
 overlapped a compiler build. The VM result needs a separate investigation.
+
+## Passing Split Parts To Methods
+
+A loop over split text can pass an owned copy of a part to a method
+as its address and byte length. The method may check its byte length
+and move the text into a string list. The list copies the bytes at
+append. The split loop holds its input through the call, even after
+releasing a temporary it made for a part. Other calls use the ordinary
+owning method.
+
+The split fixture checks a skipped part, Unicode text, the resulting
+list after the walk and an ordinary call with a literal. The interpreter
+and both native modes agree. The fixture's two checks stay at runtime.
+The verifier does not model the byte length and cannot infer the list
+length after the method call. The code generation test also rejects
+a transformation of the part and a method that prints its argument.
+
+At size 500, the browser used 1,988,006 opaque boxes instead of
+2,207,505. Each count matched the number freed. The local 15-run
+comparison went from 282.59 to 275.82 ms. On the 34-program run,
+the browser was still 2.04 times the release Rust time. The full
+median was 1.007 with 17 wins against release Rust and 1.031 with
+16 wins against checked Rust. SQL was the slowest at 2.49 and 2.60.
+These development numbers include six scheduler-sensitive workloads.
