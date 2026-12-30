@@ -238,7 +238,21 @@ keep every observation.
 
 ### Build Times
 
-`scripts/bench-compile-time.py` times `aura build` with the direct backend
+`npm run check:build-times` times the first build of each subject and a build
+after an edit, with and without `--dev`. With Z3 on a 4-core Linux
+container, for the 460-line `sql_engine`:
+
+| Build | First build | After an edit |
+| --- | ---: | ---: |
+| `aura build` | 11.6 s | 3.0 s |
+| `aura build --dev` | 0.38 s | 0.35 s |
+
+Most of the first `aura build` proves which checks it can remove. A
+[development build](/manual/cli-and-tooling#development-builds) keeps them
+all. The first one on a machine also links the shared runtime, which takes
+about a second.
+
+`scripts/bench-compile-time.py` also timed `aura build` with the direct backend
 from an installed runtime. These medians come from the same container at
 `aa52bfc`:
 

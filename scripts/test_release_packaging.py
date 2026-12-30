@@ -102,12 +102,12 @@ class HostedWorkflowHardeningTests(unittest.TestCase):
         tools_manifest = json.loads(
             (REPO_ROOT / "packaging" / "vscode" / "package.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(tools_manifest["devDependencies"]["@vscode/vsce"], "4.0.0")
+        self.assertEqual(tools_manifest["devDependencies"]["@vscode/vsce"], "4.1.1")
         self.assertEqual(tools_manifest["devDependencies"]["ovsx"], "1.2.0")
         tools_lock = json.loads(
             (REPO_ROOT / "packaging" / "vscode" / "package-lock.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(tools_lock["packages"]["node_modules/@vscode/vsce"]["version"], "4.0.0")
+        self.assertEqual(tools_lock["packages"]["node_modules/@vscode/vsce"]["version"], "4.1.1")
         self.assertEqual(tools_lock["packages"]["node_modules/ovsx"]["version"], "1.2.0")
 
     def test_cargo_color_is_disabled_at_workflow_scope(self) -> None:
@@ -683,6 +683,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(self.workflow.count("id-token: write"), 1)
         self.assertIn("    environment: release-extension\n", publish_job)
         self.assertEqual(publish_job.count("OVSX_PAT: ${{ secrets.OVSX_TOKEN }}"), 1)
+        # A manual run from main uses main's publishing tools for any release.
+        self.assertIn("ref: ${{ github.sha }}", publish_job)
         # A Marketplace failure does not hold back Open VSX.
         self.assertIn("steps.marketplace.outcome == 'failure'", publish_job)
         self.assertIn("env.HAS_OVSX_TOKEN == 'true'", publish_job)
@@ -696,11 +698,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
             publish_job.index("vsce publish --oidc"),
         )
         self.assertIn(
-            './packaging/vscode/node_modules/.bin/vsce publish --oidc --packagePath "$VSIX_PATH"',
+            './packaging/vscode/node_modules/.bin/vsce publish --oidc --skip-duplicate --packagePath "$VSIX_PATH"',
             self.workflow,
         )
         self.assertIn(
-            './packaging/vscode/node_modules/.bin/ovsx publish "$VSIX_PATH"',
+            './packaging/vscode/node_modules/.bin/ovsx publish --skip-duplicate "$VSIX_PATH"',
             self.workflow,
         )
         self.assertNotIn('-p "$OVSX_TOKEN"', self.workflow)
@@ -800,7 +802,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.workflow,
         )
         self.assertIn("id: source", self.workflow)
-        self.assertEqual(self.workflow.count(immutable_ref), 5)
+        self.assertEqual(self.workflow.count(immutable_ref), 4)
         self.assertIn("needs: [release_identity, cli, target_packs, tools]", self.workflow)
         self.assertIn(
             "if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}",
