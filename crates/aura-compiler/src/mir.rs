@@ -24108,8 +24108,7 @@ impl<'a> Lowerer<'a> {
     /// module is known.
     fn lower_sandbox_run(&mut self, args: &[Argument], span: Span, result: &str) {
         let (limits, target_args) = (&args[0], &args[2..]);
-        let limits =
-            self.lower_expr_for_passing(&limits.value, None, ReceiverKind::Borrow);
+        let limits = self.lower_expr_for_passing(&limits.value, None, ReceiverKind::Borrow);
         let target = self
             .resolve_task_start_target(&args[1].value)
             .expect("the checker accepts only named functions in a sandbox");

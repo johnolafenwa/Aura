@@ -1,0 +1,5 @@
+error[AU2002]: `control.budget` takes a `Duration`, found `int64`
+ --> crates/aura-compiler/tests/fixtures/check-fail/control_budget_time_type.au:7:24
+  |
+7 |     _ = control.budget(5, one)
+  |                        ^

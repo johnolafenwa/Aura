@@ -1,0 +1,6 @@
+error[AU3008]: the result of type `Even` cannot cross into or out of a sandbox because `Even` has an `invariant`, which a value made by another process may not keep
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_invariant_result.au:12:39
+   |
+12 |     _ = sandbox.run(sandbox.Limits(), two)
+   |                                       ^
+  = help: pass data the function can copy: numbers, text, `None`, tuples, collections, and classes and enums made of them

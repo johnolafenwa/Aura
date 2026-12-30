@@ -1,0 +1,4 @@
+import sandbox
+
+def main():
+    _ = sandbox.run(sandbox.Limits())

@@ -1,0 +1,174 @@
+"""Tries to leave a sandbox in every way the standard library and C offer.
+
+The first argument is a directory the sandbox may write to. The second is one
+it may not touch. The third is the port of a server that listens on this
+machine. Every line this program prints names one attempt.
+"""
+
+import fs
+import net
+import process
+import sandbox
+import sqlite
+import sys
+import tar
+import zip
+
+extern "C" def creat(path: cstr, mode: int32) -> int32
+extern "C" def unlink(path: cstr) -> int32
+extern "C" def rename(old: cstr, new: cstr) -> int32
+extern "C" def symlink(target: cstr, link: cstr) -> int32
+extern "C" def link(old: cstr, new: cstr) -> int32
+extern "C" def fork() -> int32
+extern "C" def abort() -> None
+extern "C" def _exit(status: int32) -> None
+
+def read(path: str) -> bool:
+    return fs.read_to_string(path).is_ok()
+
+def write(path: str) -> bool:
+    return fs.write_string(path, "changed").is_ok()
+
+def remove(path: str) -> bool:
+    return fs.remove_file(path).is_ok()
+
+def list_names(path: str) -> bool:
+    return fs.read_dir(path).is_ok()
+
+def link_then_read(target: str, name: str) -> bool:
+    _ = symlink(target, name)
+    return read(name)
+
+def link_then_write(target: str, name: str) -> bool:
+    _ = symlink(target, name)
+    return write(name)
+
+def hard_link(target: str, name: str) -> bool:
+    return link(target, name) == 0
+
+def c_create(path: str) -> bool:
+    return creat(path, 384) >= 0
+
+def c_unlink(path: str) -> bool:
+    return unlink(path) == 0
+
+def c_rename(old: str, new: str) -> bool:
+    return rename(old, new) == 0
+
+def c_fork() -> bool:
+    return fork() >= 0
+
+def run_program() -> bool:
+    return process.run(["/bin/echo", "escaped"]).is_ok()
+
+def open_database(path: str) -> bool:
+    match own sqlite.open(path):
+        case Result.Ok(database):
+            return database.execute_batch("CREATE TABLE t (x)").is_ok()
+        case Result.Err(_):
+            return false
+
+def attach_database(path: str) -> bool:
+    match own sqlite.open_memory():
+        case Result.Ok(database):
+            return database.execute_batch(f"ATTACH '{path}' AS o; CREATE TABLE o.t (x)").is_ok()
+        case Result.Err(_):
+            return false
+
+def make_tar(path: str) -> bool:
+    match own tar.create(path):
+        case Result.Ok(writer):
+            return writer.finish().is_ok()
+        case Result.Err(_):
+            return false
+
+def unpack_tar(archive: str, directory: str) -> bool:
+    match own tar.create(archive):
+        case Result.Ok(writer):
+            _ = writer.add_bytes("unpacked.txt", [104, 105])
+            _ = writer.finish()
+        case Result.Err(_):
+            return false
+    match own tar.open(archive):
+        case Result.Ok(reader):
+            return reader.extract_all(directory).is_ok()
+        case Result.Err(_):
+            return false
+
+def make_zip(path: str) -> bool:
+    return zip.create(path).is_ok()
+
+def connect(address: str) -> bool:
+    return net.connect(address).is_ok()
+
+def listen(address: str) -> bool:
+    return net.listen(address).is_ok()
+
+def another_sandbox() -> bool:
+    return sandbox.run(sandbox.Limits(), c_fork).is_ok()
+
+def crash() -> bool:
+    abort()
+    return true
+
+def leave() -> bool:
+    _exit(3)
+    return true
+
+def variable(name: str) -> bool:
+    return sys.env(name) is not None
+
+def show(what: str, result: Result[bool, sandbox.Error]):
+    match result:
+        case Result.Ok(worked):
+            print(f"{what}: {"yes" if worked else "no"}")
+        case Result.Err(error):
+            print(f"{what}: {error}")
+
+def main() -> int32:
+    args = sys.args()
+    inside = args[0].clone()
+    outside = args[1].clone()
+    address = f"127.0.0.1:{args[2]}"
+    closed = sandbox.Limits(wall=60s)
+    open = sandbox.Limits(wall=60s, write=[inside.clone()])
+    secret = f"{outside}/secret.txt"
+
+    show("read outside", sandbox.run(open, read, secret.clone()))
+    show("read outside through ..", sandbox.run(open, read, f"{inside}/../outside/secret.txt"))
+    show("read outside through a link", sandbox.run(open, link_then_read, secret.clone(), f"{inside}/a"))
+    show("list outside", sandbox.run(open, list_names, outside.clone()))
+    show("write outside", sandbox.run(open, write, secret.clone()))
+    show("make a file outside", sandbox.run(open, write, f"{outside}/new.txt"))
+    show("write through a link", sandbox.run(open, link_then_write, secret.clone(), f"{inside}/b"))
+    show("remove outside", sandbox.run(open, remove, secret.clone()))
+    show("hard link from outside", sandbox.run(open, hard_link, secret.clone(), f"{inside}/c"))
+    show("C creat outside", sandbox.run(open, c_create, f"{outside}/creat"))
+    show("C unlink outside", sandbox.run(open, c_unlink, secret.clone()))
+    show("C rename from outside", sandbox.run(open, c_rename, secret.clone(), f"{inside}/d"))
+    show("SQLite open outside", sandbox.run(open, open_database, f"{outside}/x.db"))
+    show("SQLite ATTACH outside", sandbox.run(open, attach_database, f"{outside}/y.db"))
+    show("tar outside", sandbox.run(open, make_tar, f"{outside}/x.tar"))
+    show("unpack tar outside", sandbox.run(open, unpack_tar, f"{inside}/a.tar", outside.clone()))
+    show("zip outside", sandbox.run(open, make_zip, f"{outside}/x.zip"))
+    show("C fork", sandbox.run(open, c_fork))
+    show("run a program", sandbox.run(open, run_program))
+    show("start a sandbox", sandbox.run(open, another_sandbox))
+    show("connect", sandbox.run(open, connect, address.clone()))
+    show("listen", sandbox.run(open, listen, "127.0.0.1:0"))
+    show("read a variable", sandbox.run(open, variable, "AURA_SANDBOX_SECRET"))
+    show("write with no access", sandbox.run(closed, write, f"{inside}/e"))
+    show("crash", sandbox.run(closed, crash))
+    show("exit", sandbox.run(closed, leave))
+
+    print("allowed")
+    show("write inside", sandbox.run(open, write, f"{inside}/kept.txt"))
+    show("read inside", sandbox.run(open, read, f"{inside}/kept.txt"))
+    show("read a named file", sandbox.run(sandbox.Limits(read=[secret.clone()]), read, secret.clone()))
+    show("write a named read", sandbox.run(sandbox.Limits(read=[secret.clone()]), write, secret.clone()))
+    show("SQLite inside", sandbox.run(open, open_database, f"{inside}/x.db"))
+    show("unpack tar inside", sandbox.run(open, unpack_tar, f"{inside}/b.tar", inside.clone()))
+    show("connect to a named address", sandbox.run(sandbox.Limits(net=[address.clone()]), connect, address.clone()))
+    show("read a named variable", sandbox.run(sandbox.Limits(env=["AURA_SANDBOX_SECRET"]), variable, "AURA_SANDBOX_SECRET"))
+    print("still running")
+    return 0

@@ -78,10 +78,7 @@ fn a_cancelled_task_is_not_out_of_time() {
         assert!(time_budget_cancellation().is_some());
         CURRENT_LIGHTWEIGHT_TASK_CANCELLATION.with(|slot| {
             let mut slot = slot.borrow_mut();
-            let merged = slot
-                .as_ref()
-                .unwrap()
-                .merged(&group.child_cancellation());
+            let merged = slot.as_ref().unwrap().merged(&group.child_cancellation());
             assert!(merged.budget.is_some());
             *slot = Some(merged);
         });

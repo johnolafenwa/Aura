@@ -23,6 +23,7 @@ pub(super) mod frozen_tables;
 use crate::diag::Diagnostic;
 use crate::ffi::CCallback;
 use crate::native_backend::MemoryAccess;
+use crate::sema::recover::{BUDGET_BEGIN, BUDGET_END};
 
 /// The diagnostic code of a construct a freestanding build cannot compile.
 pub(crate) const UNSUPPORTED: &str = "AU2052";
@@ -998,6 +999,11 @@ fn check_function(
     };
     let mut span = function.span;
     for block in &function.blocks {
+        let budget = block.instructions.iter().any(|instruction| {
+            matches!(instruction, Instruction::Assign {
+                value: Rvalue::Call { callee: CallTarget::Runtime { op, .. }, .. }, ..
+            } if op.name() == BUDGET_BEGIN)
+        });
         for instruction in &block.instructions {
             let value = match instruction {
                 Instruction::SourceLocation { line, column } => {
@@ -1096,7 +1102,8 @@ fn check_function(
                 | Rvalue::TraitObjectTake { .. } => Some(("uses a trait object".to_string(), "")),
                 Rvalue::Try { .. } => Some(("uses `try`".to_string(), "")),
                 Rvalue::StartTask { recover: true, .. } => {
-                    Some(("calls `control.recover`".to_string(), ""))
+                    let name = if budget { "budget" } else { "recover" };
+                    Some((format!("calls `control.{name}`"), ""))
                 }
                 Rvalue::StartTask { .. } => Some(("starts a task".to_string(), "")),
                 Rvalue::VecLiteral { .. } | Rvalue::SetLiteral { .. } | Rvalue::MapLiteral { .. } => {
@@ -1335,6 +1342,9 @@ fn check_call(
             ..
         } if crate::freestanding_check_target() == Some(FreestandingTarget::Wasi) => None,
         CallTarget::Runtime { op, .. } => Some(match op.name() {
+            // The function `control.budget` runs is reported in their place.
+            BUDGET_BEGIN | BUDGET_END => return None,
+            "sandbox::__aura_call" => ("calls `sandbox.run`".to_string(), ""),
             name if name.starts_with("__") => ("reads or changes a collection".to_string(), ""),
             name => (format!("calls `{name}`"), ""),
         }),

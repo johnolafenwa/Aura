@@ -1,0 +1,106 @@
+"""Breaks each limit of a sandbox and shows that the caller keeps running."""
+
+import sandbox
+
+class Point:
+    x: int64
+    name: str
+
+enum Shape:
+    Dot(point: Point)
+    Empty
+
+const TABLE: list[int64] = [10, 20, 30]
+
+def add(a: int64, b: int64) -> int64:
+    print(f"inside {a} {b}")
+    return a + b
+
+def shapes(points: list[Point], extra: dict[str, int64]) -> (list[Shape], str | None):
+    mut out: list[Shape] = []
+    for point in points:
+        out.append(Shape.Dot(Point(point.x + extra["k"], point.name.clone())))
+    out.append(Shape.Empty)
+    return (out, "note")
+
+def table(index: int64) -> int64:
+    return TABLE[index]
+
+def recurse(n: int64) -> int64:
+    return recurse(n + 1) + 1
+
+def fill() -> int64:
+    mut text = "abcdefgh"
+    while true:
+        text = text + text
+    return 0
+
+def spin() -> None:
+    while true:
+        pass
+
+def wait() -> None:
+    sleep(60s)
+
+def nothing() -> int64 | None:
+    return None
+
+def square(n: int64) -> int64:
+    return n * n
+
+def many_tasks() -> int64:
+    mut total = 0
+    with group = TaskGroup():
+        mut tasks: list[Task[int64]] = []
+        for i in range(20):
+            tasks.append(group.start(square, i))
+        for task in own tasks:
+            match task.result():
+                case TaskResult.Ready(value):
+                    total += value
+                case _:
+                    total = -1
+    return total
+
+def kind[T](result: Result[T, sandbox.Error]) -> str:
+    match result:
+        case Result.Ok(_):
+            return "returned"
+        case Result.Err(error):
+            match error:
+                case sandbox.Error.Trapped(trap):
+                    return f"trapped {trap.code} {trap.message}"
+                case sandbox.Error.OutOfMemory(_):
+                    return "out of memory"
+                case sandbox.Error.OutOfCpu(_):
+                    return "out of CPU time"
+                case sandbox.Error.TimedOut(_):
+                    return "timed out"
+                case sandbox.Error.Exited(status):
+                    return f"exited with {status}"
+                case sandbox.Error.Crashed(signal):
+                    return f"crashed with signal {signal}"
+                case sandbox.Error.Unsupported(limit, _):
+                    return f"unsupported {limit}"
+                case sandbox.Error.Invalid(message):
+                    return f"invalid: {message}"
+                case sandbox.Error.Failed(message):
+                    return f"failed: {message}"
+
+def main() -> int32:
+    limits = sandbox.Limits(wall=60s)
+    print(sandbox.run(limits, add, 2, 3))
+    print(sandbox.run(limits, shapes, [Point(1, "a"), Point(2, "b")], {"k": 10}))
+    print(sandbox.run(limits, table, 1))
+    print(sandbox.run(limits, nothing))
+    print(sandbox.run(limits, many_tasks))
+    print(f"trap: {kind(sandbox.run(limits, table, 7))}")
+    print(f"recursion: {kind(sandbox.run(limits, recurse, 0))}")
+    print(f"memory: {kind(sandbox.run(sandbox.Limits(memory="64MB", wall=60s, allow_partial=true), fill))}")
+    print(f"cpu: {kind(sandbox.run(sandbox.Limits(cpu=200ms, wall=60s), spin))}")
+    print(f"wall: {kind(sandbox.run(sandbox.Limits(wall=200ms), spin))}")
+    print(f"sleep: {kind(sandbox.run(sandbox.Limits(wall=200ms), wait))}")
+    print(f"size: {kind(sandbox.run(sandbox.Limits(memory="lots"), nothing))}")
+    print(f"path: {kind(sandbox.run(sandbox.Limits(read=["/no/such/file"]), nothing))}")
+    print("still running")
+    return 0

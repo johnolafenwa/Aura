@@ -88,6 +88,116 @@ fn recover_rejects_invalid_targets_and_arguments() {
 }
 
 #[test]
+fn a_budget_ends_calls_that_take_too_long_and_leaves_the_rest_alone() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-pass/control_budget.au");
+    let output = run_path(&path).expect("the caller keeps running");
+    let expected = fs::read_to_string(path.with_extension("stdout")).expect("expected output");
+    assert_eq!(output.stdout, expected);
+}
+
+#[test]
+fn budget_and_sandbox_reject_invalid_targets_and_arguments() {
+    for (case, code, message) in [
+        (
+            "control_budget_argument_move",
+            "AU3001",
+            "moved value `values`",
+        ),
+        (
+            "control_budget_missing_target",
+            "AU2004",
+            "expects a time, a function",
+        ),
+        (
+            "control_budget_named_target",
+            "AU2004",
+            "positional arguments",
+        ),
+        (
+            "control_budget_time_type",
+            "AU2002",
+            "takes a `Duration`, found `int64`",
+        ),
+        (
+            "control_budget_type_args",
+            "AU2004",
+            "takes no type arguments",
+        ),
+        (
+            "sandbox_run_closure",
+            "AU3008",
+            "by its name, not a closure",
+        ),
+        ("sandbox_run_default_argument", "AU2004", "1 of 2 are given"),
+        (
+            "sandbox_run_drop_hook",
+            "AU3008",
+            "variant `One` of `Held`: `Lease` has a `__drop__`",
+        ),
+        ("sandbox_run_file_result", "AU3008", "sandbox because"),
+        (
+            "sandbox_run_invariant_result",
+            "AU3008",
+            "`Even` has an `invariant`",
+        ),
+        (
+            "sandbox_run_limits_type",
+            "AU2002",
+            "for `sandbox.run`: expected `sandbox.Limits`",
+        ),
+        (
+            "sandbox_run_missing_target",
+            "AU2004",
+            "expects limits and a function",
+        ),
+        (
+            "sandbox_run_named_limits",
+            "AU2004",
+            "takes the limits by position",
+        ),
+        ("sandbox_run_queue_argument", "AU3008", "is not plain data"),
+        (
+            "sandbox_run_trait_object",
+            "AU3008",
+            "out of a sandbox because `dyn Named`",
+        ),
+        ("sandbox_run_type_args", "AU2004", "takes no type arguments"),
+        (
+            "sandbox_run_type_parameter",
+            "AU3008",
+            "sandbox because type parameter `T`",
+        ),
+    ] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/check-fail/{case}.au"));
+        let error = check_path(&fixture).expect_err(case);
+        assert_eq!(error.code, code, "{case}: {error:?}");
+        assert!(error.message.contains(message), "{case}: {error:?}");
+    }
+}
+
+/// A program that embeds the interpreter is not one a sandbox can start again.
+#[test]
+fn a_sandboxed_call_is_refused_where_the_program_cannot_start_itself() {
+    let output = run_source(
+        r#"import sandbox
+def add(items: list[int64], more: int64 | None) -> int64:
+    return items.len()
+def main() -> int32:
+    match sandbox.run(sandbox.Limits(), add, [], None):
+        case Result.Err(sandbox.Error.Unsupported(limit, _)):
+            print(limit)
+        case other:
+            print(other)
+    return 0
+"#,
+    )
+    .expect("the caller gets an error value");
+    assert_eq!(output.stdout, "run\n");
+}
+
+#[test]
 fn public_sha256_hex_is_lowercase_and_preserves_leading_zeroes() {
     assert_eq!(
         sha256_hex(b""),

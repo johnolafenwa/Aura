@@ -570,6 +570,58 @@ def main():
 }
 
 #[test]
+fn sandbox_and_budget_analysis_reports_signatures_and_results() {
+    for (module, name, detail) in [
+        (
+            "sandbox",
+            "run",
+            "run(limits: sandbox.Limits, function, arguments...) -> Result[T, sandbox.Error]",
+        ),
+        (
+            "control",
+            "budget",
+            "budget(time: Duration, function, arguments...) -> Result[T, control.Trap]",
+        ),
+    ] {
+        let source = format!("import {module}\n\ndef main():\n    {module}.\n");
+        let members =
+            complete_source(&source, 3, 5 + module.len(), Some('.')).expect("the module's members");
+        let entry = members.iter().find(|entry| entry.name == name).expect(name);
+        assert_eq!(entry.detail, detail);
+        assert!(members.iter().all(|entry| !entry.name.starts_with("__")));
+    }
+    let analysis = analyze_source(
+        r#"import control
+import sandbox
+def named() -> bool:
+    return true
+def main():
+    flag = sandbox.run(sandbox.Limits(), named)
+    timed = control.budget(1s, named)
+    print(flag)
+    print(timed)
+"#,
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    for expected in [
+        "binding flag: Result[bool, sandbox.Error]",
+        "binding timed: Result[bool, control.Trap]",
+    ] {
+        assert!(
+            analysis
+                .occurrences
+                .iter()
+                .any(|item| item.hover.contains(expected)),
+            "missing {expected}"
+        );
+    }
+}
+
+#[test]
 fn math_analysis_completes_and_hovers_the_exact_public_surface() {
     let member_source = "import math\n\ndef main():\n    math.\n";
     let completions = complete_source(member_source, 3, 9, Some('.'))

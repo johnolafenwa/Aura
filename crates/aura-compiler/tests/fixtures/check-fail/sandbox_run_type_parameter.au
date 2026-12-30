@@ -1,0 +1,10 @@
+import sandbox
+
+def same[T](value: own T) -> T:
+    return value
+
+def boxed[T](value: own T) -> bool:
+    return sandbox.run(sandbox.Limits(), same, value).is_ok()
+
+def main():
+    print(boxed(1))

@@ -1,0 +1,7 @@
+error[AU3008]: result `Result[fs.File, io.Error]` cannot cross into or out of a sandbox because success payload of `Result[fs.File, io.Error]` -> `fs.File` is a host resource and is not Transfer
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_file_result.au:9:39
+  |
+9 |     _ = sandbox.run(sandbox.Limits(), open_log)
+  |                                       ^
+  = related crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_file_result.au:5:19: target return type is declared here
+  = help: pass data the function can copy: numbers, text, `None`, tuples, collections, and classes and enums made of them

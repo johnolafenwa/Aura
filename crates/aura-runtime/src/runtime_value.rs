@@ -9830,7 +9830,11 @@ fn yield_current_lightweight_wait(
     mut wait: TaskWaitRegistration,
 ) -> Option<RuntimeSchedulerWakeReason> {
     // A wait that listens for cancellation ends when the budget does.
-    let Some(budget) = wait.cancellation.as_ref().and_then(|context| context.budget) else {
+    let Some(budget) = wait
+        .cancellation
+        .as_ref()
+        .and_then(|context| context.budget)
+    else {
         return yield_current_lightweight_task(TaskYield::Wait(wait));
     };
     let end = budget.deadline();

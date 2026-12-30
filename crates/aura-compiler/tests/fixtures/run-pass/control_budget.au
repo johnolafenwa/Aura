@@ -1,0 +1,86 @@
+import control
+
+def add(a: int64, b: int64) -> int64:
+    return a + b
+
+def spin() -> int64:
+    mut n = 0
+    while true:
+        n = (n + 1) % 1000
+    return n
+
+def fib(n: int64) -> int64:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+def nap() -> str:
+    sleep(20s)
+    return "slept"
+
+def swallow() -> int64:
+    print(control.recover(spin).is_err())
+    print("still here")
+    return spin()
+
+def nested() -> int64:
+    match control.budget(20ms, spin):
+        case Result.Ok(n):
+            return n
+        case Result.Err(trap):
+            print(f"inner {trap.message}")
+    return 5
+
+def outer_first() -> int64:
+    print(control.budget(60s, spin).is_err())
+    return spin()
+
+def children() -> int64:
+    with TaskGroup() as group:
+        _ = group.start(spin)
+        _ = group.start(nap)
+    return 1
+
+class Guard:
+    name: str
+
+    def __enter__(mut self) -> None:
+        print("enter " + self.name)
+
+    def __exit__(mut self) -> None:
+        print("exit " + self.name)
+
+def guarded() -> int64:
+    with guard = Guard("budget"):
+        return spin()
+
+def fails(items: list[int64]) -> int64:
+    return items[3]
+
+def text(s: str) -> str:
+    return s + "!"
+
+def show[T](what: str, result: Result[T, control.Trap]):
+    match result:
+        case Result.Ok(v):
+            print(f"{what}: returned")
+            print(v)
+        case Result.Err(trap):
+            print(f"{what}: {trap.code} {trap.message}")
+
+def main() -> int32:
+    show("add", control.budget(60s, add, 2, 3))
+    show("text", control.budget(60s, text, "hi"))
+    show("spin", control.budget(200ms, spin))
+    show("fib", control.budget(200ms, fib, 60))
+    show("nap", control.budget(200ms, nap))
+    show("swallow", control.budget(200ms, swallow))
+    show("nested", control.budget(60s, nested))
+    show("outer", control.budget(200ms, outer_first))
+    show("children", control.budget(200ms, children))
+    show("guarded", control.budget(200ms, guarded))
+    show("fails", control.budget(60s, fails, [1]))
+    show("zero", control.budget(0s, spin))
+    show("again", control.budget(60s, add, 1, 1))
+    print("done")
+    return 0

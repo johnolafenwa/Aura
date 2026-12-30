@@ -1,0 +1,17 @@
+import sandbox
+import sys
+
+def one(n: int64) -> int64:
+    return n
+
+def main():
+    limits = sandbox.Limits(wall=60s)
+    start = sys.monotonic_time_ms()
+    for i in range(200):
+        assert sandbox.run(limits, one, i).is_ok()
+    print(sys.monotonic_time_ms() - start)
+    small = sandbox.Limits(memory="256MB", cpu=10s, wall=60s, read=["/tmp"], net=["*:443"], allow_partial=true)
+    again = sys.monotonic_time_ms()
+    for i in range(200):
+        assert sandbox.run(small, one, i).is_ok()
+    print(sys.monotonic_time_ms() - again)

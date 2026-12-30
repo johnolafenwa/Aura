@@ -1,0 +1,5 @@
+error[AU2002]: argument type mismatch for `sandbox.run`: expected `sandbox.Limits`, found `str`
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_limits_type.au:7:21
+  |
+7 |     _ = sandbox.run("64MB", one)
+  |                     ^

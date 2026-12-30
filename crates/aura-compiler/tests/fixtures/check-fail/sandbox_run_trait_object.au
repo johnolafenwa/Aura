@@ -1,0 +1,18 @@
+import sandbox
+
+trait Named:
+    def name(self) -> str
+
+class Cat:
+    age: int64
+
+impl Named for Cat:
+    def name(self) -> str:
+        return "cat"
+
+def describe(value: own dyn Named) -> str:
+    return value.name()
+
+def main():
+    cat: dyn Named = Cat(3)
+    _ = sandbox.run(sandbox.Limits(), describe, cat)

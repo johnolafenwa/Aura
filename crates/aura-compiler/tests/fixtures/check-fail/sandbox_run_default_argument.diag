@@ -1,0 +1,6 @@
+error[AU2004]: `sandbox.run` needs every argument of the function, and 1 of 2 are given
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_default_argument.au:7:17
+  |
+7 |     _ = sandbox.run(sandbox.Limits(), add, 1)
+  |                 ^
+  = help: give the arguments that have a default as well

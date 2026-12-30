@@ -1,0 +1,6 @@
+import sandbox
+
+def main():
+    extra = 2
+    add = lambda (value: int64): value + extra
+    _ = sandbox.run(sandbox.Limits(), add, 1)

@@ -1,0 +1,9 @@
+import fs
+import io
+import sandbox
+
+def open_log() -> Result[fs.File, io.Error]:
+    return fs.open("log.txt")
+
+def main():
+    _ = sandbox.run(sandbox.Limits(), open_log)

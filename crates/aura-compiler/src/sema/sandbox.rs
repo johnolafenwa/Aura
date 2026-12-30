@@ -19,6 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::properties::{copy_class_info_from_modules, copy_enum_info_from_modules};
 use super::{substitute_type, FunctionChecker, LocalBinding, Type};
 use crate::ast::{Argument, Expr, ExprKind, CLASS_INVARIANT_METHOD};
+use crate::call::{bind_call_arguments, callable_params_from_decl, CallConvention};
 use crate::diag::{Diagnostic, Result, Span};
 
 /// The builtin module that holds `run`.
@@ -36,10 +37,35 @@ pub(crate) const SANDBOXED: &str = "__aura_sandboxed";
 
 /// The type of the raw call for a function that returns `child_return`.
 pub(crate) fn raw_result_type(child_return: Type) -> Type {
-    Type::Named(
-        "Result".to_string(),
-        vec![child_return, Type::named("str")],
-    )
+    Type::Named("Result".to_string(), vec![child_return, Type::named("str")])
+}
+
+const PLAIN_DATA_HELP: &str =
+    "pass data the function can copy: numbers, text, `None`, tuples, collections, and classes and \
+     enums made of them";
+
+/// Names the call a program wrote in an error about the function that gives
+/// it a type.
+pub(crate) fn name_the_call(mut error: Diagnostic) -> Diagnostic {
+    let inner = format!("function `{SANDBOXED}`");
+    error.message = error.message.replace(&inner, "`sandbox.run`");
+    error
+}
+
+/// The function is checked as a task's function is; this puts an error of
+/// that check in terms of the sandbox.
+fn say_sandbox_for_task(mut error: Diagnostic) -> Diagnostic {
+    if error.code == "AU3008" {
+        error.message = error
+            .message
+            .replace("a task boundary", "into or out of a sandbox")
+            .replace("task ", "");
+        for note in &mut error.secondary_spans {
+            note.label = note.label.replace("task ", "");
+        }
+        error.help = vec![PLAIN_DATA_HELP.to_string()];
+    }
+    error
 }
 
 /// Rewrites `module.run(limits, args...)`, where `module` names the
@@ -108,7 +134,9 @@ impl FunctionChecker<'_> {
         locals: &mut HashMap<String, LocalBinding>,
     ) -> Result<Type> {
         let named = self.resolve_spawn_callable(&args[0].value).is_ok();
-        let child_return = self.type_check_task_target(args, 0, span, locals)?;
+        let call = self
+            .type_check_task_call(args, 0, span, locals)
+            .map_err(say_sandbox_for_task)?;
         if !named {
             return Err(Diagnostic::coded_at(
                 "AU3008",
@@ -133,21 +161,22 @@ impl FunctionChecker<'_> {
             )
             .with_help("give the arguments that have a default as well"));
         }
-        for argument in &args[1..] {
-            let ty = self.type_of_expr(&argument.value, &mut locals.clone())?;
-            self.require_sandbox_value(&ty, "an argument", false, argument.span)?;
+        let given = bind_call_arguments(
+            &callable.display_name,
+            &callable_params_from_decl(&callable.decl.params),
+            &args[1..],
+            span,
+            CallConvention::PositionalOrNamed,
+        )?;
+        for (ty, argument) in call.params.iter().zip(given) {
+            let span = argument.map_or(span, |argument| argument.span);
+            self.require_sandbox_value(ty, "an argument", false, span)?;
         }
-        self.require_sandbox_value(&child_return, "the result", true, args[0].span)?;
-        Ok(child_return)
+        self.require_sandbox_value(&call.return_type, "the result", true, args[0].span)?;
+        Ok(call.return_type)
     }
 
-    fn require_sandbox_value(
-        &self,
-        ty: &Type,
-        what: &str,
-        result: bool,
-        span: Span,
-    ) -> Result<()> {
+    fn require_sandbox_value(&self, ty: &Type, what: &str, result: bool, span: Span) -> Result<()> {
         let Some(reason) = self.sandbox_failure(ty, result, &mut BTreeSet::new()) else {
             return Ok(());
         };
@@ -156,10 +185,7 @@ impl FunctionChecker<'_> {
             span,
             format!("{what} of type `{ty}` cannot cross into or out of a sandbox because {reason}"),
         )
-        .with_help(
-            "pass data the function can copy: numbers, text, `None`, tuples, collections, and \
-             classes and enums made of them",
-        ))
+        .with_help(PLAIN_DATA_HELP))
     }
 
     /// Why a value of `ty` cannot be copied between processes. A result is
@@ -172,7 +198,9 @@ impl FunctionChecker<'_> {
         seen: &mut BTreeSet<String>,
     ) -> Option<String> {
         if ty.is_trait_object() {
-            return Some(format!("`{ty}` is a trait object, which hides what it holds"));
+            return Some(format!(
+                "`{ty}` is a trait object, which hides what it holds"
+            ));
         }
         let (name, args) = match ty {
             Type::Unit => return None,
@@ -226,7 +254,12 @@ impl FunctionChecker<'_> {
                     "`{ty}` has an `invariant`, which a value made by another process may not keep"
                 ));
             }
-            let types = class.decl.type_params.iter().cloned().zip(args.iter().cloned());
+            let types = class
+                .decl
+                .type_params
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned());
             let types = types.collect::<HashMap<_, _>>();
             return class.decl.fields.iter().find_map(|field| {
                 let ty = substitute_type(&class.fields.get(&field.name)?.ty, &types);
@@ -237,7 +270,12 @@ impl FunctionChecker<'_> {
         if let Some(info) = self.enums.get(name).or_else(|| {
             copy_enum_info_from_modules(name, self.imported_modules, self.module_registry)
         }) {
-            let types = info.decl.type_params.iter().cloned().zip(args.iter().cloned());
+            let types = info
+                .decl
+                .type_params
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned());
             let types = types.collect::<HashMap<_, _>>();
             return info.variants.iter().find_map(|(variant, payloads)| {
                 payloads.payloads.iter().find_map(|payload| {

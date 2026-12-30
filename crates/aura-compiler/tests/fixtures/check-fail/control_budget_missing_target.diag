@@ -1,0 +1,5 @@
+error[AU2004]: `control.budget` expects a time, a function, and the function's arguments
+ --> crates/aura-compiler/tests/fixtures/check-fail/control_budget_missing_target.au:4:17
+  |
+4 |     _ = control.budget(1s)
+  |                 ^

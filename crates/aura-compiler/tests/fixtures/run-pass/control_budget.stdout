@@ -1,0 +1,24 @@
+add: returned
+5
+text: returned
+hi!
+spin: AU4012 the call used more time than its budget of 200ms
+fib: AU4012 the call used more time than its budget of 200ms
+nap: AU4012 the call used more time than its budget of 200ms
+true
+still here
+swallow: AU4012 the call used more time than its budget of 200ms
+inner the call used more time than its budget of 20ms
+nested: returned
+5
+true
+outer: AU4012 the call used more time than its budget of 200ms
+children: AU4012 the call used more time than its budget of 200ms
+enter budget
+exit budget
+guarded: AU4012 the call used more time than its budget of 200ms
+fails: AU4003 list index `3` is out of bounds for length `1`
+zero: AU4012 the call used more time than its budget of 0ms
+again: returned
+2
+done

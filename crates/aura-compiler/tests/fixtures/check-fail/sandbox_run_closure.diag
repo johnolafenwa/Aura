@@ -1,0 +1,6 @@
+error[AU3008]: `sandbox.run` runs a function by its name, not a closure or a stored function
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_closure.au:6:39
+  |
+6 |     _ = sandbox.run(sandbox.Limits(), add, 1)
+  |                                       ^
+  = help: a sandbox starts the program again and has none of this function's variables; write a top-level `def` and pass what it needs as arguments

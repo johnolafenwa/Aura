@@ -1679,6 +1679,12 @@ fn pattern_contains_variant_shape(pattern: &Pattern) -> bool {
     }
 }
 
+/// What the check of a task start found.
+struct TaskCall {
+    params: Vec<Type>,
+    return_type: Type,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LocalFunctionBinding {
     Declaration,
@@ -8377,6 +8383,19 @@ impl<'a> FunctionChecker<'a> {
         span: crate::diag::Span,
         locals: &mut HashMap<String, LocalBinding>,
     ) -> Result<Type> {
+        self.type_check_task_call(args, target_index, span, locals)
+            .map(|call| call.return_type)
+    }
+
+    /// The same check, with the type each parameter of a named function has
+    /// in this call. A function value gives no parameter types.
+    fn type_check_task_call(
+        &self,
+        args: &[Argument],
+        target_index: usize,
+        span: crate::diag::Span,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<TaskCall> {
         let required_count = target_index + 1;
         let callable = match self.resolve_spawn_callable(&args[target_index].value) {
             Ok(callable) => callable,
@@ -8545,7 +8564,10 @@ impl<'a> FunctionChecker<'a> {
                 if closure_captures.is_some() || matches!(target_ty, Type::Callable(_)) {
                     self.consume_value_expr(&args[target_index].value, locals)?;
                 }
-                return Ok(checked_return);
+                return Ok(TaskCall {
+                    params: Vec::new(),
+                    return_type: checked_return,
+                });
             }
         };
         self.require_task_startable_function(
@@ -8667,7 +8689,10 @@ impl<'a> FunctionChecker<'a> {
                 "task target return type is declared here",
             )
         })?;
-        Ok(checked_callable.return_type)
+        Ok(TaskCall {
+            params: checked_callable.params,
+            return_type: checked_callable.return_type,
+        })
     }
 
     /// Checks one callable value against the owned storage type it packs
@@ -14459,7 +14484,9 @@ impl<'a> FunctionChecker<'a> {
                         // The call is two calls the checker already knows
                         // (see `sema::sandbox`).
                         let desugared = sandbox::desugar_run_call(object, args, span);
-                        return self.type_of_expr_hint(&desugared, locals, expected);
+                        return self
+                            .type_of_expr_hint(&desugared, locals, expected)
+                            .map_err(sandbox::name_the_call);
                     }
                     if namespace.path == sandbox::MODULE && field == sandbox::RUN_RAW {
                         let child_return = self.type_check_sandbox_target(args, span, locals)?;

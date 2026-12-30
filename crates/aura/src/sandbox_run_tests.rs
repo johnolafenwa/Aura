@@ -107,8 +107,14 @@ fn each_stop_says_why() {
         (Failure::OutOfCpu, "more CPU time"),
         (Failure::TimedOut, "ran longer"),
         (Failure::Crashed(11), "signal 11"),
-        (Failure::unsupported("memory", "why"), "cannot enforce `memory`: why"),
-        (Failure::unsupported("read", "why"), "cannot enforce `read`: why"),
+        (
+            Failure::unsupported("memory", "why"),
+            "cannot enforce `memory`: why",
+        ),
+        (
+            Failure::unsupported("read", "why"),
+            "cannot enforce `read`: why",
+        ),
         (Failure::Failed("broken".into()), "broken"),
         (Failure::Cancelled, "bad message"),
     ] {

@@ -7382,7 +7382,9 @@ unsafe extern "C-unwind" fn begin_sandboxed_main(
 /// with its value or its trap.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_sandboxed_function(child: &'static crate::sandbox::child::Child) -> ! {
-    use crate::sandbox::{child::native_target, host::decode_arguments, limits::Trap, wire::Target};
+    use crate::sandbox::{
+        child::native_target, host::decode_arguments, limits::Trap, wire::Target,
+    };
     let Target::Native {
         offset,
         code,
