@@ -22402,3 +22402,41 @@ fn adjacent_strings_compare_in_place_across_index_calculations() {
     );
     assert!(symbols(&with_call).contains("aura_direct_string_from_view"));
 }
+
+#[test]
+fn a_second_split_can_borrow_only_a_stable_outer_field() {
+    let list = |src: &str| {
+        let module = lower_source_to_mir(src).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        let symbols = exact_referenced_symbols(&object);
+        symbols.contains("aura_direct_string_split_literal")
+            || symbols.contains("aura_direct_string_split_literal_words")
+    };
+    let source = r#"
+def stamp(year: int64):
+    mut line = f"{year}-12-31,雪"
+    fields = line.split(",")
+    date = fields[0].split("-")
+    print(fields[1])
+    print(date[1])
+
+
+def main():
+    stamp(2026)
+"#;
+    assert!(!list(source));
+    // If the source is overwritten after the outer field's last use,
+    // the inner split must still see the old value.
+    assert!(list(&source.replace(
+        "print(date[1])",
+        "line = \"changed\"\n    print(date[1])\n    print(line)"
+    )));
+    // A second split of an arbitrary element cannot retain the list
+    // across a write. A split that escapes its block still makes a list.
+    assert!(list(&source.replace("print(date[1])", "print(date)")));
+    assert!(list(&source.replace(
+        "print(date[1])",
+        "if year > 0:\n        print(date[1])"
+    )));
+    assert!(list(&source.replace("print(fields[1])", "print(fields)")));
+}

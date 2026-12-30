@@ -52,10 +52,12 @@ Last updated: 2026-12-30
   share one sortable word when the full ordering fits. Comparing
   adjacent string elements can read their bytes directly. Repeated
   constant reads from one split can share a scan of its prefix.
+  A split inside a field can borrow the original text through
+  the last read.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,996 runtime tests, 107 focused
+  walk passed with the hosted budget. All 1,996 runtime tests, 116 focused
   compiler tests and 32 representation tests passed. A further
   dictionary test crossed the slot limit. Unicode output agreed across
   three execution modes. All 34 programs agreed with

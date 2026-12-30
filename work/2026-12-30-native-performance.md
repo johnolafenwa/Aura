@@ -1105,3 +1105,26 @@ range uses the per-read search.
   rotations. The original, permutation, packed and borrowed versions
   took 110.39, 87.42, 76.09 and 70.17 ms. Checked and release Rust
   took 88.18 and 84.97 ms. The harness compared every result.
+- In the 15-run stream I/O comparison, the median rose from 390.62
+  to 402.69 ms. This workload also compresses and authenticates the
+  file. Recheck the effect with isolated short fields.
+
+## A Split Within A Field
+
+When a field is a view of stable text, a second split can use its
+bytes. The compiler checks the longer lifetime against the original
+string and any backing list. It delays the release of the owner to
+the last read. If the parent needs a real list, the child falls back
+too. A change to the source, a read outside the block or a further
+level of nesting can still need a list.
+
+- The failing code test found a list allocation in a date field.
+  Two calls use five boxes against seven. The split fixture passed
+  in both native modes and MIR. Sixteen more cases matched MIR output
+  and matched the previous native output, errors and status in both
+  modes. Two missing fields retained AU4003 and the list length.
+- All 116 focused compiler tests passed. All 34 programs and both
+  generator probes built. CSV on 10,000 rows made and freed 31,558
+  boxes against 41,558. The same 21 rotations put CSV at 111.01 ms,
+  down from 140.57 ms. Checked and release Rust took 117.31 and
+  121.03 ms on the same input.
