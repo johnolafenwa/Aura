@@ -17303,6 +17303,19 @@ fn lookup_word_of(value: &Value) -> i64 {
     unbox_int64_of(value)
 }
 
+/// A lookup by a boxed string can use the same compact entry as a
+/// lookup by its bytes. Turning it into a Value would force every
+/// subsequent assignment to use the generic element path.
+#[inline]
+fn dict_word(map: &MapValue, key: &Value) -> Option<i64> {
+    if let Value::String(text) = key {
+        if let Some(found) = map.entries.get_text_word(text.as_str()) {
+            return found;
+        }
+    }
+    map.entries.value_of(key).map(lookup_word_of)
+}
+
 /// `aura_direct_map_get_payload` for a dict of `int64` values, as the two
 /// words of [`map_lookup_word`].
 ///
@@ -17327,7 +17340,9 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_word(
             Some(found) => unsafe { map_lookup_word(found.as_ref(), out) },
             // SAFETY: the caller's contract, and `key` is a live box.
             None => unsafe {
-                with_value(key, |key| map_lookup_word(map.entries.value_of(key), out))
+                let word = with_value(key, |key| dict_word(map, key));
+                out.write(word.unwrap_or(0));
+                i64::from(word.is_some())
             },
         })
     })
@@ -18045,6 +18060,32 @@ unsafe fn confined_map_value<'a>(
     Some(&entries.entries.at_slot(slot).1)
 }
 
+/// Borrow a confined map header and a confined or immutable key.
+///
+/// # Safety
+///
+/// Both arguments are null or live boxes. The caller keeps them live
+/// and excludes conflicting accesses for the duration of the borrow.
+#[inline(always)]
+unsafe fn confined_map_operands<'a>(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+) -> Option<(&'a OpaqueValue, &'a Value)> {
+    // SAFETY: both boxes are live. As for access_unlisted, a list
+    // would fail the type check before any elements are read.
+    let (map, key) = unsafe { (map.as_ref()?, key.as_ref()?) };
+    if map.shared_lock().is_some()
+        || key
+            .shared_lock()
+            .is_some_and(|lock| !std::ptr::eq(lock, &FROZEN_VALUE_LOCK))
+    {
+        return None;
+    }
+    // SAFETY: a frozen key is immutable and a confined one has no
+    // competing access.
+    Some((map, unsafe { &*key.value.get() }))
+}
+
 /// An existing slot under a short inline string. Like a generated list
 /// read this cannot re-enter Aura or unwind. The map must be confined.
 /// Its key may also be frozen. Writes require unique map storage.
@@ -18061,21 +18102,10 @@ unsafe fn confined_inline_slot(
     key: *mut OpaqueValue,
     mutable: bool,
 ) -> Option<*mut Value> {
-    // SAFETY: both boxes are live. As for access_unlisted, a list
-    // would fail the type check before any elements are read.
-    let (map, key) = unsafe { (map.as_ref()?, key.as_ref()?) };
-    if map.shared_lock().is_some()
-        || key
-            .shared_lock()
-            .is_some_and(|lock| !std::ptr::eq(lock, &FROZEN_VALUE_LOCK))
-    {
-        return None;
-    }
-    // SAFETY: a frozen key is immutable and a confined one has no
-    // competing access. The write requires distinct boxes.
-    let key_value = unsafe { &*key.value.get() };
+    // SAFETY: the caller's contract.
+    let (map, key_value) = unsafe { confined_map_operands(map, key) }?;
     if mutable {
-        if std::ptr::eq(map, key) {
+        if std::ptr::eq(map.value.get(), key_value) {
             return None;
         }
         // SAFETY: the caller excludes overlapping accesses to the map.
@@ -18101,10 +18131,18 @@ unsafe fn confined_inline_slot(
 /// The caller keeps both boxes live for this read.
 #[inline(always)]
 unsafe fn confined_inline_word(map: *mut OpaqueValue, key: *mut OpaqueValue) -> Option<i64> {
-    // SAFETY: both operands are borrowed for the duration of this read.
-    let slot = unsafe { confined_inline_slot(map, key, false) }?;
-    // SAFETY: the read ends before any other access to the map.
-    let Value::Int(integer) = (unsafe { &*slot }) else {
+    // SAFETY: the caller keeps both boxes live. The map is confined
+    // and all accesses here are reads.
+    let (header, key) = unsafe { confined_map_operands(map, key) }?;
+    let Value::Map(map) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    if let Value::String(text) = key {
+        if let Some(word) = map.entries.inline_text_word(text) {
+            return Some(word);
+        }
+    }
+    let Value::Int(integer) = map.entries.inline_value(key)? else {
         return None;
     };
     i64::try_from(integer.as_i128()?).ok()
@@ -18132,7 +18170,13 @@ fn map_index_int64_general(
     line: i64,
     column: i64,
 ) -> i64 {
-    map_index_scalar(map, key, line, column, lookup_word_of)
+    task_runtime_boundary(|| {
+        let found = with_map(map, |map| {
+            // SAFETY: generated code holds the key live for this lookup.
+            unsafe { with_value(key, |key| dict_word(map, key).ok_or_else(|| key.render())) }
+        });
+        found.unwrap_or_else(|key| missing_dict_key(&key, line, column))
+    })
 }
 
 /// `map[key]` for a dict of integer values narrower than 64 bits.

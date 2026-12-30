@@ -38450,3 +38450,95 @@ fn a_text_word_probe_lends_only_a_private_scalar_and_detaches_a_snapshot() {
         }
     }
 }
+
+#[test]
+fn boxed_word_reads_leave_a_compact_table_available_for_the_next_update() {
+    for shared in [false, true] {
+        for name in [
+            "",
+            "a\0",
+            "naïve🦀",
+            "a long string that needs more than inline storage",
+        ] {
+            let map = super::aura_direct_map_empty();
+            let key = string_value(name);
+            let other = string_value(&format!("{name}\0"));
+            super::aura_direct_map_set_index_int64_view(map, name.as_ptr(), name.len(), i64::MIN);
+            let copy = super::with_map(map, |m| m.entries.clone());
+            // SAFETY: all three handles stay live. The frozen key is freed
+            // only after the last read.
+            unsafe {
+                super::freeze_direct_value(key);
+                if shared {
+                    super::share_direct_value(map);
+                }
+                let mut result = 31;
+                assert_eq!(super::aura_direct_map_get_word(map, key, &mut result), 1);
+                assert_eq!(result, i64::MIN);
+                assert_eq!(super::aura_direct_map_get_word(map, other, &mut result), 0);
+                assert_eq!(result, 0);
+                assert_eq!(super::aura_direct_map_index_int64(map, key, 2, 3), i64::MIN);
+                super::aura_direct_map_set_index_int64_view(
+                    map,
+                    name.as_ptr(),
+                    name.len(),
+                    i64::MAX,
+                );
+                assert_eq!(
+                    super::with_map(map, |m| m.entries.get_text_word(name)),
+                    Some(Some(i64::MAX))
+                );
+                assert_eq!(copy.get_text_word(name), Some(Some(i64::MIN)));
+                release_value(map);
+                release_value(other);
+                super::free_frozen_direct_value(key);
+            }
+        }
+    }
+}
+
+#[test]
+fn boxed_word_reads_check_the_complete_short_name_before_using_a_slot() {
+    let map = super::aura_direct_map_empty();
+    // k9 and k31 can share the same one-byte hint. Nul suffixes
+    // also require comparing the lengths of the packed bytes.
+    let names = ["k9", "k31", "", "x", "x\0", "01234567", "λ", "ninebytes"];
+    for (i, name) in names.iter().enumerate() {
+        super::aura_direct_map_set_index_int64_view(map, name.as_ptr(), name.len(), i as i64);
+    }
+    let key = string_value("k9");
+    let alias = string_value("k31");
+    // SAFETY: the key boxes remain live through all reads.
+    unsafe {
+        assert_eq!(super::confined_inline_word(map, key), Some(0));
+        assert_ne!(super::confined_inline_word(map, alias), Some(0));
+        super::aura_direct_map_discard_view(map, b"k9".as_ptr(), 2);
+        assert_eq!(super::confined_inline_word(map, key), None);
+        assert_eq!(super::confined_inline_word(map, alias), Some(1));
+    }
+    super::aura_direct_map_set_index_int64_view(map, b"k9".as_ptr(), 2, 0);
+    for extra in [false, true] {
+        if extra {
+            super::aura_direct_map_set_index_int64_view(map, b"last".as_ptr(), 4, 9);
+        }
+        for (i, name) in names.iter().enumerate() {
+            let item = string_value(name);
+            assert_eq!(
+                super::aura_direct_map_index_int64(map, item, 1, 1),
+                i as i64
+            );
+            let slot = super::aura_direct_map_probe_text_word(map, name.as_ptr(), name.len(), 1);
+            assert!(slot.addr() > 1);
+            // SAFETY: the probe succeeded and the map is private and live.
+            unsafe {
+                assert_eq!(*slot, i as i64);
+                release_value(item);
+            }
+        }
+    }
+    unsafe {
+        release_value(key);
+        release_value(alias);
+        release_value(map);
+    }
+}

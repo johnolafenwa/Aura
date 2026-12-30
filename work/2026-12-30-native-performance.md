@@ -1288,3 +1288,35 @@ The addition still checks overflow at the original expression.
   word counting was 274.69 ms against 332.58 ms. SQL took 79.23 ms
   against 79.46 ms in 17 rotations. The comparison used the preceding
   compiler and runtime on the same inputs.
+
+## Checking Mixed Dictionary Operations
+
+The full comparison exposed a regression in the interpreter. The
+new representation passed individual counter and snapshot tests but
+interleaving reads through a string box and assignments made an update
+walk the full entry path. The interpreter took 982.69 ms against 329.56 ms
+at the cutoff and 314.28 ms for release Rust. Sampling attributed 10.7%
+to probing the element path and 9.0% to storing through it.
+
+The 11-rotation run on all 34 programs had a median of 0.927 times
+checked Rust and 0.988 times release Rust. It won 19 and 18 programs
+respectively, with all outputs matching. The maximum of 3.13 times
+release Rust fails the target. Excluding all five loopback programs
+gave medians of 0.926 and 0.980. Treat this as a regression run.
+
+Reads by a boxed string now consult the compact table before using
+ordinary entries. Up to eight counters keep the text and integer
+in a vector. A one-byte hint picks a candidate and the lookup checks
+every byte and the length. A collision uses the full scan. Adding
+a ninth key builds the hash table in insertion order.
+
+- Both mixed-operation tests failed before the fix. They cover shared
+  maps, copies, frozen strings, a hint collision, a trailing zero, a
+  long key, deletion and growth. All 65 focused tests and 2,008 runtime
+  tests passed. Clippy passed with warnings denied on both libraries.
+- The interpreter matched Rust and the previous native binary at
+  seven sizes, from 2 to 22,331. Four other programs agreed at 17
+  additional sizes. The interpreter took 292.15 ms against 973.66 ms
+  in 13 rotations on CPU 4. Checked and release Rust took 338.36 and
+  306.90 ms. Compilation of a separate test ran concurrently, so
+  check this again on an idle machine.

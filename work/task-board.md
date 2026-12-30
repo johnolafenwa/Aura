@@ -71,7 +71,12 @@ Last updated: 2026-12-30
   won 21 of 34 against each. The medians were 0.928 times checked
   Rust and 0.934 times release Rust. No ratio exceeded 1.78. Excluding
   all five loopback programs gave 19 wins out of 29 against each.
-- Remaining: reduce the remaining per-row SQL and browser
+  A later run exposed a 3.13 times release Rust regression in the
+  interpreter after mixing boxed string reads and entry updates.
+  Keeping boxed reads in the compact table restored the interpreter
+  to 292 ms against 307 ms for release Rust in a focused run. All
+  2,008 runtime tests passed.
+- Remaining: reduce the cost of chained replacements, SQL and browser
   costs, and verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
   experiments after mixed results. Dropped a change to arithmetic after

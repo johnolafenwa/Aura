@@ -541,6 +541,21 @@ impl<T> Default for Small<T> {
     }
 }
 
+impl<T> Small<T> {
+    /// The first slot with this byte. Subtract one from each byte and
+    /// look for a high bit that went from zero to one. A borrow can set
+    /// extra bits after the first match, never before it. The first
+    /// candidate thus preserves insertion order even for duplicate keys.
+    #[inline(always)]
+    fn first_name(&self, short: crate::text::ShortBytes) -> Option<usize> {
+        let different = u64::from_le_bytes(self.names) ^ u64::from_ne_bytes([short.hint_byte(); 8]);
+        let hits =
+            different.wrapping_sub(0x0101_0101_0101_0101) & !different & 0x8080_8080_8080_8080;
+        let slot = hits.trailing_zeros() as usize / 8;
+        (slot < self.entries.len()).then_some(slot)
+    }
+}
+
 impl<T: Keyed> Small<T> {
     fn from_entries(entries: Vec<T>) -> Self {
         let mut names = [0; INDEX_THRESHOLD];
@@ -573,19 +588,6 @@ impl<T: Keyed> Small<T> {
         self.names.copy_within(slot + 1.., slot);
         self.names[INDEX_THRESHOLD - 1] = 0;
         removed
-    }
-
-    /// The first slot with this byte. Subtract one from each byte and
-    /// look for a high bit that went from zero to one. A borrow can set
-    /// extra bits after the first match, never before it. The first
-    /// candidate thus preserves insertion order even for duplicate keys.
-    #[inline(always)]
-    fn first_name(&self, short: crate::text::ShortBytes) -> Option<usize> {
-        let different = u64::from_le_bytes(self.names) ^ u64::from_ne_bytes([short.hint_byte(); 8]);
-        let hits =
-            different.wrapping_sub(0x0101_0101_0101_0101) & !different & 0x8080_8080_8080_8080;
-        let slot = hits.trailing_zeros() as usize / 8;
-        (slot < self.entries.len()).then_some(slot)
     }
 
     /// An exact hit without visiting another entry or resolving a union.
