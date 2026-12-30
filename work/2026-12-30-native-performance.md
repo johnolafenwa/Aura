@@ -3054,3 +3054,30 @@ extra work in the loop or another clause keeps the scalar loop.
   used 0.194 times the peak memory across 33 alternating pairs. This
   combines bulk filling with the allocator's handling of untouched
   pages. It compares two builds of the same annotated Aura program.
+
+## Narrow Integer Sorts
+
+An unboxed int64 list with at least 16,384 elements can use two stable
+radix passes. The keys are offsets from the minimum. Two 11-bit digits
+cover spreads below 4,194,304 even across zero. The temporary allocation
+uses four bytes per item and 16 KiB for both histograms. Larger spreads,
+lists exceeding the counter width, monotone inputs and a failed scratch
+reservation leave the comparison sort in place. Equal inputs need no
+work.
+
+- An isolated trial favored two passes on narrow ranges. Wide ranges
+  that needed more passes and already sorted sequences favored the
+  comparison sort. The regression test failed on the missing helper.
+  All 21 list sort tests passed, including ranges near both signed
+  limits, snapshots, reverse sorts and rejected sizes and spreads.
+- The Aura probe proved all 16 checks. Three order statistics matched an
+  independent reference at seven sizes. At 350,000 values the program
+  took 0.730 times the prior wall time with an interval of 0.710 to
+  0.772 across 67 pairs. In 101 record sort pairs the time ratio was
+  0.983 with an interval of 0.953 to 1.001. The CPU ratio was 0.980
+  with an interval of 0.966 to 0.991. The older build included the
+  experimental decimal reader. Neither sort reads numbered keys.
+- A separate compiler trial prefetched a later element of a checked
+  list of handles. It did not establish a speedup. The SQL engine and
+  spreadsheet took 1.008 and 0.985 times the control over 51 pairs each.
+  Both intervals included one. No prefetch code ships.

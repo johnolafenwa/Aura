@@ -259,6 +259,71 @@ fn sort_integers<T: Ord>(values: &mut [T], reverse: bool) {
     }
 }
 
+/// Sort narrow int64 ranges in two stable passes. Eleven bits keep
+/// both histograms in 16 KiB. A wider range would need another pass,
+/// so leave it to the comparison sort. Keep that sort for runs it
+/// can recognize immediately, too.
+fn try_radix_sort(values: &mut [i64], reverse: bool) -> bool {
+    const BITS: usize = 11;
+    const RADIX: usize = 1 << BITS;
+    const MASK: usize = RADIX - 1;
+    let n = values.len();
+    if n < 16_384 || n > u32::MAX as usize || n > usize::MAX - 2 * RADIX {
+        return false;
+    }
+    let (mut min, mut max) = (values[0], values[0]);
+    for &v in &values[1..] {
+        min = min.min(v);
+        max = max.max(v);
+    }
+    if min == max {
+        return true;
+    }
+    if max.abs_diff(min) >= (RADIX * RADIX) as u64
+        || values.is_sorted()
+        || values.is_sorted_by(|a, b| a >= b)
+    {
+        return false;
+    }
+    // The spread fits in 22 bits even when the endpoints straddle zero.
+    // Store offsets from the minimum. All counts and positions fit u32.
+    let mut storage = Vec::<u32>::new();
+    if storage.try_reserve_exact(n + 2 * RADIX).is_err() {
+        return false;
+    }
+    storage.resize(n + 2 * RADIX, 0);
+    let (low, rest) = storage.split_at_mut(RADIX);
+    let (high, scratch) = rest.split_at_mut(RADIX);
+    for &v in values.iter() {
+        let key = (v - min) as usize;
+        low[key & MASK] += 1;
+        high[key >> BITS] += 1;
+    }
+    for histogram in [&mut *low, &mut *high] {
+        let mut start = 0;
+        for count in histogram {
+            let size = *count;
+            *count = start;
+            start += size;
+        }
+    }
+    for &v in values.iter() {
+        let key = (v - min) as usize;
+        let pos = &mut low[key & MASK];
+        scratch[*pos as usize] = key as u32;
+        *pos += 1;
+    }
+    for &key in scratch.iter() {
+        let pos = &mut high[key as usize >> BITS];
+        values[*pos as usize] = min + i64::from(key);
+        *pos += 1;
+    }
+    if reverse {
+        values.reverse();
+    }
+    true
+}
+
 /// The stable order of one unboxed integer form of keys, as
 /// [`sorted_positions`] gives it. A tie on the key falls back to the
 /// position, which is what a stable sort does, so the faster unstable sort
@@ -291,7 +356,11 @@ pub fn sort_elements(elements: &mut ListElements, reverse: bool) -> Result<()> {
     }
     elements.leave_instances();
     match elements {
-        ListElements::Int64(values) => sort_integers(values, reverse),
+        ListElements::Int64(values) => {
+            if !try_radix_sort(values, reverse) {
+                sort_integers(values, reverse)
+            }
+        }
         ListElements::Int8(values) => sort_integers(values, reverse),
         ListElements::Int16(values) => sort_integers(values, reverse),
         ListElements::PackedInt64(values) => sort_integers(values, reverse),

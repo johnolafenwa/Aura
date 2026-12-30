@@ -464,3 +464,52 @@ fn compact_text_sorts_use_exact_words_and_keep_the_original_positions_of_ties() 
         }
     }
 }
+
+#[test]
+fn large_int64_lists_use_two_passes_only_for_a_bounded_spread() {
+    let mut state = 9527_u64;
+    for (low, width) in [
+        (i64::MIN, 1),
+        (i64::MIN, 1024),
+        (-1023, 2048),
+        (-2300, 2049),
+        (i64::MAX - 300_000, 300_001),
+        (-900_000, 1 << 22),
+    ] {
+        let mut input = (0..32_769)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                low + (state % width) as i64
+            })
+            .collect::<Vec<_>>();
+        input[1] = low;
+        input[3] = low + (width - 1) as i64;
+        for reverse in [false, true] {
+            let mut expected = input.clone();
+            expected.sort_by(|a, b| directed(a.cmp(b), reverse));
+            let mut fast = input.clone();
+            assert!(try_radix_sort(&mut fast, reverse));
+            assert_eq!(fast, expected);
+            let mut list = ListElements::Int64(input.clone().into());
+            let before = list.clone();
+            sort_elements(&mut list, reverse).unwrap();
+            let (ListElements::Int64(sorted), ListElements::Int64(original)) = (list, before)
+            else {
+                panic!()
+            };
+            assert_eq!(&sorted[..], expected);
+            assert_eq!(&original[..], input);
+        }
+    }
+    for mut values in [
+        vec![5, -3, 1],
+        [i64::MAX, i64::MIN, 0].repeat(10_000),
+        [0, 1 << 22, 1].repeat(10_000),
+    ] {
+        let original = values.clone();
+        assert!(!try_radix_sort(&mut values, false));
+        assert_eq!(values, original);
+    }
+}

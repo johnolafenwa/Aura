@@ -22,8 +22,8 @@ Last updated: 2026-12-30
   and sentinel search loops.
   Find consecutive integer keys by offset. Request zeroed storage for
   large scalar fills. Keep bulk fills with a proved length invariant.
-  Sort short compact strings together with their
-  original positions.
+  Sort short compact strings together with their original positions.
+  Use two radix passes on large lists of nearby int64 values.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -50,10 +50,12 @@ Last updated: 2026-12-30
   probe counted 253 yields in all three builds.
   Both fill tests passed. A sparse eight-million-integer probe used
   0.194 times the prior peak memory across 33 pairs.
-  All 20 list sort tests passed. Sorting 100,000 records took 0.894
+  All 21 list sort tests passed. Sorting 100,000 records took 0.894
   times the previous wall time across 81 pairs.
   The annotated fill matched on six variants. All 61 checks proved.
-- Remaining: measure narrower integer sorts and the slower programs.
+  Sorting 350,000 nearby integers took 0.730 times the previous wall
+  time across 67 pairs.
+- Remaining: measure word normalization, slower programs and the full suite.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 
