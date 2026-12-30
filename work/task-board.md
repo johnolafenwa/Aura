@@ -33,7 +33,7 @@ Last updated: 2026-12-30
   program of 0.20.
 - Done: the package, tests, benchmark, manual page, ADR-0342, ADR-0343 and
   checkpoint 105. [Work note](2026-12-30-proved-decompressor.md)
-- Remaining: CI on the PR, and merge after 0.19.0 is published.
+- Remaining: CI on the PR.
 
 ## Trust page (in review)
 

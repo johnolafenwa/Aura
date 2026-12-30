@@ -1,6 +1,7 @@
 """Subjects, source edits, and summaries for the compile-time measurement."""
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location('compile_time_bench', Path(__file__).with_name('bench-compile-time.py'))
@@ -33,10 +34,20 @@ class CompileTimeBenchmarkTests(unittest.TestCase):
                                         'entry': 'one.au', 'args': ['1'], 'expected': 'one x'})
         self.assertNotIn('two', added)
 
+    def test_a_program_that_is_a_package_is_copied_with_its_dependencies(self):
+        subject = bench.load_subjects()['gunzip']
+        self.assertEqual((subject['source'], subject['entry']), ('benchmarks/cross_language/gunzip', 'src/main.au'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            copy = bench.copy_package(bench.ROOT / subject['source'], root)
+            self.assertTrue((copy / 'src/main.au').is_file())
+            self.assertTrue((root / 'examples/packages/inflate/src/gunzip.au').is_file())
+
     def test_every_marked_program_has_a_main_to_edit(self):
         for name, subject in bench.load_subjects().items():
             if subject['expected'] is not None:
-                source = (bench.ROOT / subject['source']).read_text()
+                path = bench.ROOT / subject['source']
+                source = (path / subject['entry'] if path.is_dir() else path).read_text()
                 self.assertIn('build time edit 1")\n', bench.edit_source(source, 1), name)
                 self.assertFalse(bench.edit_source(source, 1).endswith('build time edit 1")\n'), name)
 

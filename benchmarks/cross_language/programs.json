@@ -47,7 +47,8 @@
   "gunzip": {
     "check": ["500"],
     "bench": ["50000"],
-    "expected": "gunzip bytes=18418 total=739076 same=true"
+    "expected": "gunzip bytes=18418 total=739076 same=true",
+    "build_times": true
   },
   "hashing": {
     "check": ["10000"],
