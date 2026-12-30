@@ -988,6 +988,8 @@ pub(crate) trait FunctionBackend {
     fn iadd_imm(&mut self, value: Val, imm: i64) -> Val;
     fn isub(&mut self, left: Val, right: Val) -> Val;
     fn imul(&mut self, left: Val, right: Val) -> Val;
+    /// The high word of the full signed product of two 64-bit integers.
+    fn smul_high(&mut self, left: Val, right: Val) -> Val;
     fn imul_imm(&mut self, value: Val, imm: i64) -> Val;
     fn ineg(&mut self, value: Val) -> Val;
     fn sdiv(&mut self, left: Val, right: Val) -> Val;

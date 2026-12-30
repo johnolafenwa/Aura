@@ -1001,6 +1001,7 @@ enum BinaryOp {
     ElementAddress,
     Isub,
     Imul,
+    SmulHigh,
     Sdiv,
     Udiv,
     Srem,
@@ -2352,6 +2353,10 @@ impl FunctionBackend for LlvmFunction<'_> {
 
     fn imul(&mut self, left: Val, right: Val) -> Val {
         self.binary(BinaryOp::Imul, left, right)
+    }
+
+    fn smul_high(&mut self, left: Val, right: Val) -> Val {
+        self.binary(BinaryOp::SmulHigh, left, right)
     }
 
     fn imul_imm(&mut self, value: Val, imm: i64) -> Val {
@@ -4540,6 +4545,20 @@ impl<'ctx, 'm, 'o> FunctionLowerer<'ctx, 'm, 'o> {
             }
             BinaryOp::Isub => self.builder.build_int_sub(left, right, ""),
             BinaryOp::Imul => self.builder.build_int_mul(left, right, ""),
+            BinaryOp::SmulHigh => {
+                debug_assert_eq!(ty.get_bit_width(), 64);
+                let wide = self.context.i128_type();
+                let x = built(self.builder.build_int_s_extend(left, wide, ""))?;
+                let y = built(self.builder.build_int_s_extend(right, wide, ""))?;
+                let product = built(self.builder.build_int_mul(x, y, ""))?;
+                let high = built(self.builder.build_right_shift(
+                    product,
+                    wide.const_int(64, false),
+                    false,
+                    "",
+                ))?;
+                self.builder.build_int_truncate(high, ty, "")
+            }
             BinaryOp::Band => self.builder.build_and(left, right, ""),
             BinaryOp::Bor => self.builder.build_or(left, right, ""),
             BinaryOp::Bxor => self.builder.build_xor(left, right, ""),

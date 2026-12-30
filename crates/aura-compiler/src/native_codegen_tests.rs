@@ -1776,6 +1776,44 @@ def main() -> int32:
 }
 
 #[test]
+fn duration_pairs_widen_signed_counts_and_keep_independent_values_boxed() {
+    let compile = |body: &str| {
+        let source = format!("def total(x: int64, y: int64) -> Duration:\n{body}\n\ndef main():\n    print(total(-1, 3))\n");
+        let mir = lower_source_to_mir(&source).unwrap();
+        let validated = super::validated_for_emission(&mir).unwrap();
+        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", &source)
+            .unwrap()
+            .emit_ir()
+            .unwrap();
+        ir_definition(&ir, "aura_fn_total").to_string()
+    };
+    for expression in [
+        "Duration.seconds(x) + Duration.ms(y)",
+        "Duration.ms(x) - Duration.minutes(y)",
+        "Duration.minutes(x) + Duration.minutes(y * 2)",
+    ] {
+        let code = compile(&format!("    return {expression}"));
+        assert_eq!(
+            code.matches("@aura_direct_duration_literal(").count(),
+            1,
+            "{expression}"
+        );
+        assert!(!code.contains("@aura_direct_duration_from_i64("));
+        assert!(!code.contains("@aura_direct_binary_value_at("));
+    }
+    for body in [
+        "    a = Duration.ms(x)\n    print(a)\n    return a + Duration.seconds(y)",
+        "    return Duration.minutes(x) * y",
+        "    return Duration.seconds(x) // y",
+        "    return Duration.seconds(x) + (Duration.ms(y) + Duration.ms(x))",
+    ] {
+        let code = compile(body);
+        assert!(code.contains("@aura_direct_binary_value_at("), "{body}");
+        assert!(code.contains("@aura_direct_duration_from_i64("), "{body}");
+    }
+}
+
+#[test]
 fn direct_select_packages_variadic_sources_into_the_owned_tuple_abi() {
     let module = module_with_main_call_result_type(
         Rvalue::Call {

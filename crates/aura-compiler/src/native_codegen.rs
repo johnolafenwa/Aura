@@ -6861,6 +6861,7 @@ impl<'a> FunctionCompiler<'a> {
         self.enter_method_snapshot(function)?;
 
         let mut checked_at_exit = HashMap::new();
+        let references = durations::References::new(function);
         for label in order {
             let block = block_by_label.get(label.as_str()).ok_or_else(|| {
                 format!(
@@ -6901,6 +6902,7 @@ impl<'a> FunctionCompiler<'a> {
                 None
             };
             self.compile_block(
+                &references,
                 block,
                 return_ty,
                 fill,
@@ -6973,6 +6975,7 @@ impl<'a> FunctionCompiler<'a> {
 
     fn compile_block(
         &mut self,
+        references: &durations::References<'_>,
         block: &BasicBlock,
         return_ty: &DirectType,
         fill: Option<fills::Fill<'_>>,
@@ -7147,6 +7150,10 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             if !self.debugged && self.freestanding.is_none() {
+                if let Some(count) = self.combine_durations(references, block, instruction_index)? {
+                    skipped = count;
+                    continue;
+                }
                 if self.write_mixed_format(block, instruction_index)? {
                     skipped = 3;
                     continue;
@@ -27829,6 +27836,8 @@ fn collect_task_start_targets(
 
 #[path = "native_codegen_decimal_views.rs"]
 mod decimal_views;
+#[path = "native_codegen_durations.rs"]
+mod durations;
 #[path = "native_codegen_file_writes.rs"]
 mod file_writes;
 #[path = "native_codegen_fills.rs"]
@@ -27841,6 +27850,7 @@ mod format_parts;
 mod grids;
 #[path = "native_codegen_joins.rs"]
 mod joins;
+
 #[path = "native_codegen_modular.rs"]
 mod modular;
 #[path = "native_codegen_private_lists.rs"]

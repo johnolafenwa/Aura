@@ -86,7 +86,8 @@ Last updated: 2026-12-30
   list built for a join can start with literal strings. Formatted
   rows can supply the builder without a separate box.
   A bounded modular score and its running total can share a
-  group of eight input loads.
+  group of eight input loads. Sums and differences of two duration
+  constructors keep both counts and box the final result once.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -126,6 +127,8 @@ Last updated: 2026-12-30
   Modular totals matched 4,128 results and five overflow errors.
   Hashing took 0.898 times its previous wall time over 89 pairs.
   All 161 focused compiler tests passed.
+  Duration arithmetic matched 3,042 results and three error cases.
+  Date and time took 0.850 times its previous wall time over 53 pairs.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

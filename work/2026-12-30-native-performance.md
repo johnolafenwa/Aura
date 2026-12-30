@@ -1975,3 +1975,42 @@ failed guard. A partial final group runs there too.
   used 0.874 times the CPU time. A repeat over 89 pairs gave
   0.898 wall time with a bootstrap interval of 0.852 to 0.911
   and 0.889 CPU time. Peak memory stayed at 12,416 KiB.
+
+## Testing A Record Cursor
+
+A prototype carried a two-field copy record across a swap and
+kept both order comparisons. A test first saw four reads. Two
+remained after the change. All 16 fixture checks proved and
+162 focused compiler tests passed. Over 59 pairs graph paths
+took 0.997 times the previous wall time, with a bootstrap interval
+of 0.963 to 1.039. An equivalent conditional expression and a
+separate experiment removing the swap reloads also gave little
+change in CPU time. Dropped the record extension.
+
+## Pairs Of Durations
+
+A sum or difference of two durations made from signed 64-bit
+milliseconds, seconds or minutes needs one box. Native code saves the
+first count before evaluating the second. It multiplies each count by
+its unit in nanoseconds, then adds the two signed 128-bit products.
+Subtraction negates the unit of the second term. Even two products
+of 60 billion and the largest count magnitude sum to less than 2^101.
+The compiler checks that each operand temporary has exactly one
+definition and one use, counting cleanup and loan edges. Other uses
+keep the original boxes.
+
+- The first test found separate constructors. The new fixture
+  allocated and freed 19 boxes against a limit of nine. With the
+  change it allocates and frees nine. All 10 fixture checks proved.
+  The fixture and the arithmetic and conversion example matched
+  on MIR and both native modes.
+- All 3,042 combinations of units, signs and boundary counts matched
+  MIR and a separate integer calculation. A mutating count expression
+  preserved all nine lines of output. Two overflows and one division
+  by zero reported the same errors as MIR.
+- The date and time program used 4,009 boxes against 6,009 at 1,000
+  iterations. Over 53 pairs at the suite size, the median paired
+  time ratio was 0.850 with a bootstrap interval of 0.829 to 0.900.
+  CPU time was 0.877 and peak memory stayed at 12,416 KiB.
+- All 163 focused compiler tests passed, including a repeat after
+  changing the temporary counts to one pass per function.
