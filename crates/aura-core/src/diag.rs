@@ -752,6 +752,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "stopped by a sandbox",
     },
     DiagnosticCodeInfo {
+        code: "AU4012",
+        band: "runtime",
+        title: "time budget used up",
+    },
+    DiagnosticCodeInfo {
         code: "AU4030",
         band: "runtime",
         title: "module state outside freestanding execution",

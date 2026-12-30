@@ -22165,6 +22165,8 @@ host_builtin_entries! {
     owned "math::comb" => aura_host_math_comb(host_builtins::host_math_comb);
     owned "math::perm" => aura_host_math_perm(host_builtins::host_math_perm);
     owned "sandbox::__aura_call" => aura_host_sandbox_call(crate::sandbox::host::host_sandbox_call);
+    owned "control::__budget_begin" => aura_host_control_budget_begin(host_builtins::host_control_budget_begin);
+    owned "control::__budget_end" => aura_host_control_budget_end(host_builtins::host_control_budget_end);
     owned "control::__retry_validate" => aura_host_control_retry_validate(host_builtins::host_control_retry_validate);
     owned "control::__retry_next_backoff" => aura_host_control_retry_next_backoff(host_builtins::host_control_retry_next_backoff);
     owned "control::__retry_cancel_if_requested" => aura_host_control_retry_cancel_if_requested(host_builtins::host_control_retry_cancel_if_requested);
@@ -23291,7 +23293,12 @@ pub extern "C-unwind" fn aura_direct_cancelled() -> i64 {
 
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_yield_now() {
-    task_runtime_boundary(yield_now_with_runtime_scheduler)
+    task_runtime_boundary(|| {
+        yield_now_with_runtime_scheduler();
+        if let Some(trap) = crate::runtime_value::time_budget_trap() {
+            runtime_diagnostic_error(trap);
+        }
+    })
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
@@ -28806,7 +28813,11 @@ unsafe fn recover_direct_call(spawn: DirectTaskSpawn) -> *mut OpaqueValue {
                     unsafe { aura_direct_release_value(handle as *mut OpaqueValue) };
                 }
             }
-            unsafe { consume_direct_task_result(result_ptr, result_is_copy) }
+            let value = unsafe { consume_direct_task_result(result_ptr, result_is_copy) };
+            if let Some(trap) = crate::runtime_value::time_budget_trap() {
+                runtime_diagnostic_error(trap);
+            }
+            value
         }))
     };
     let locks = sync_host::mark_held_cells();
@@ -28829,6 +28840,7 @@ unsafe fn recover_direct_call(spawn: DirectTaskSpawn) -> *mut OpaqueValue {
         }
         Err(crate::runtime_value::IsolatedFailure::Trap(trap)) => {
             sync_host::abandon_held_cells_since(locks);
+            crate::runtime_value::time_budget_trap_caught();
             result_err(crate::runtime_value::recovered_trap_value(trap))
         }
         Err(crate::runtime_value::IsolatedFailure::Exit(exit)) => {
@@ -28983,6 +28995,11 @@ pub unsafe extern "C-unwind" fn aura_direct_recover_adopt(value: *mut OpaqueValu
 pub unsafe extern "C-unwind" fn aura_direct_recover_end(
     returned: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
+    // A call that returned after its budget trapped, and the call's ledger
+    // still owns what it returned.
+    if let Some(trap) = crate::runtime_value::time_budget_trap() {
+        task_runtime_boundary(|| runtime_diagnostic_error(trap));
+    }
     let moved = unregister_direct_owned_value(returned);
     let state = leave_recovered_call();
     if moved {
@@ -29108,6 +29125,7 @@ fn stop_exit_at_recovered_call() {
         match exit.into_trap() {
             Ok(trap) => {
                 sync_host::abandon_held_cells_since(locks);
+                crate::runtime_value::time_budget_trap_caught();
                 let result =
                     boxed_value(result_err(crate::runtime_value::recovered_trap_value(trap)));
                 RECOVERED_TRAP.with(|slot| slot.set(result));

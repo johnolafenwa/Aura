@@ -293,6 +293,8 @@ fn reduction_element_type(ty: &Type) -> Option<Type> {
 /// variants, or `control.recover(target, args...)`, which has no group.
 struct TaskStartCall<'a> {
     group: Option<&'a Expr>,
+    /// The time `control.budget` gives the call.
+    budget: Option<Operand>,
     stack_size: Option<&'a Expr>,
     target: &'a Expr,
     target_args: &'a [Argument],
@@ -24016,6 +24018,11 @@ impl<'a> Lowerer<'a> {
             .collect::<Vec<_>>();
         let lowered_args =
             self.lower_function_value_args(call.target_args, &capture_contracts, call.callee_span);
+        // The budget covers the call alone, not the arguments made for it.
+        let budgeted = call.budget.is_some();
+        if let Some(time) = call.budget {
+            self.emit_budget_operation(crate::sema::recover::BUDGET_BEGIN, Some(time));
+        }
         self.emit(Instruction::Assign {
             target: result.to_owned(),
             value: Rvalue::StartTask {
@@ -24029,6 +24036,40 @@ impl<'a> Lowerer<'a> {
                 span: call.span,
             },
         });
+        if budgeted {
+            self.emit_budget_operation(crate::sema::recover::BUDGET_END, None);
+        }
+    }
+
+    fn emit_budget_operation(&mut self, name: &str, time: Option<Operand>) {
+        let target = self.new_typed_temp(Type::Unit);
+        let args = time
+            .into_iter()
+            .map(|value| MirArg {
+                name: None,
+                value,
+                writeback_place: None,
+            })
+            .collect();
+        self.emit(Instruction::Assign {
+            target,
+            value: Rvalue::Call {
+                callee: CallTarget::Name(name.to_string()),
+                args,
+                type_args: Default::default(),
+            },
+        });
+    }
+
+    /// Whether `callee` names `control.budget`, with the expression that
+    /// names the module.
+    fn control_budget_callee<'e>(&self, callee: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Member { object, field } = &callee.kind else {
+            return None;
+        };
+        (field == crate::sema::recover::BUDGET
+            && self.infer_module_path(object).as_deref() == Some(crate::sema::recover::MODULE))
+        .then_some(&**object)
     }
 
     /// Which half of a `control.recover` call `callee` names, with the
@@ -27505,14 +27546,20 @@ impl<'a> Lowerer<'a> {
         if let Some(value) = self.lower_type_param_associated_call(expr, callee, args) {
             return value;
         }
-        if self.control_recover_callee(callee).is_some() {
+        let budget = self.control_budget_callee(callee).is_some();
+        if budget || self.control_recover_callee(callee).is_some() {
             // The runtime builds the whole `Result[T, control.Trap]`, so
             // the call is one instruction. Its type is the type of the two
             // calls the checker read it as (see `sema::recover`).
             let temp = self.new_temp_for_expr(expr);
+            let (time, args) = args.split_at(usize::from(budget));
+            let budget = time.first().map(|time| {
+                self.lower_expr_at_sequence_point(&time.value, Some(&Type::named("Duration")))
+            });
             self.lower_task_start(
                 TaskStartCall {
                     group: None,
+                    budget,
                     stack_size: None,
                     target: &args[0].value,
                     target_args: &args[1..],
@@ -28362,6 +28409,7 @@ impl<'a> Lowerer<'a> {
                     self.lower_task_start(
                         TaskStartCall {
                             group: Some(object),
+                            budget: None,
                             stack_size: has_stack_override.then(|| &args[0].value),
                             target: &args[usize::from(has_stack_override)].value,
                             target_args: &args[usize::from(has_stack_override) + 1..],
@@ -30852,6 +30900,13 @@ impl<'a> Lowerer<'a> {
             }
             if let Some(ty) = self.type_param_associated_call_type(expr) {
                 return Some(ty);
+            }
+            if let Some(module) = self.control_budget_callee(callee) {
+                return self.infer_expr_type(&crate::sema::recover::desugar_recover_call(
+                    module,
+                    args.get(1..)?,
+                    expr.span,
+                ));
             }
             match self.control_recover_callee(callee) {
                 Some((module, false)) => {

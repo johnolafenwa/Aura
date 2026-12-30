@@ -4765,6 +4765,21 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
             return_type: Type::named("Duration"),
         },
         HostBuiltinMetadata {
+            qualified_name: crate::sema::recover::BUDGET_BEGIN.to_string(),
+            params: vec![HostBuiltinParamMetadata {
+                name: "time".to_string(),
+                ty: Type::named("Duration"),
+                passing: ReceiverKind::Borrow,
+                required: true,
+            }],
+            return_type: Type::Unit,
+        },
+        HostBuiltinMetadata {
+            qualified_name: crate::sema::recover::BUDGET_END.to_string(),
+            params: Vec::new(),
+            return_type: Type::Unit,
+        },
+        HostBuiltinMetadata {
             qualified_name: "control::__retry_cancel_if_requested".to_string(),
             params: Vec::new(),
             return_type: Type::Unit,

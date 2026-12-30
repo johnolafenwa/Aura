@@ -5954,7 +5954,7 @@ struct TaskGroupState {
     cancel_flag: Arc<RuntimeWakeSignal>,
     failure_wake_flag: Arc<RuntimeWakeSignal>,
     completion_wake_flag: Arc<RuntimeWakeSignal>,
-    parent_flags: Arc<[Arc<RuntimeWakeSignal>]>,
+    parent: CancellationContext,
 }
 
 struct FileState {
@@ -6812,6 +6812,8 @@ enum TaskHandle {
 #[derive(Clone, Default)]
 pub struct CancellationContext {
     flags: Arc<[Arc<RuntimeWakeSignal>]>,
+    /// The time left to the call of `control.budget` the task runs.
+    budget: Option<time_budget::TimeBudget>,
 }
 
 struct ReactorRecvSubscription {
@@ -6915,6 +6917,12 @@ struct FdWaitRegistration {
 
 #[path = "task_preemption.rs"]
 mod task_preemption;
+#[path = "time_budget.rs"]
+mod time_budget;
+pub use time_budget::{
+    begin_time_budget, end_time_budget, time_budget_cancellation, time_budget_trap,
+    time_budget_trap_caught,
+};
 
 struct LightweightTaskContext {
     foreign_borrow: Cell<Option<blocking_foreign::ForeignBorrow>>,
@@ -6923,7 +6931,8 @@ struct LightweightTaskContext {
     /// Worker that owns the latest dispatch. The stack stays on its carrier.
     worker_index: Cell<usize>,
     yielder: Cell<*const Yielder<RuntimeSchedulerWakeReason, TaskYield>>,
-    cancellation: Option<CancellationContext>,
+    cancellation: RefCell<Option<CancellationContext>>,
+    budgets: time_budget::TaskBudgets,
     task_state: Weak<TaskState>,
     /// The queues this task already registered with, as a sender (`true`)
     /// or a receiver. A registration lasts while the task lives, so each
@@ -9364,7 +9373,7 @@ fn enter_lightweight_task_context(
     let previous_cancellation = CURRENT_LIGHTWEIGHT_TASK_CANCELLATION.with(|slot| {
         let mut slot = slot.borrow_mut();
         let previous = slot.clone();
-        *slot = context.cancellation.clone();
+        *slot = context.cancellation.borrow().clone();
         previous
     });
     LightweightTaskContextGuard {
@@ -9818,9 +9827,19 @@ fn yield_current_lightweight_task(wait: TaskYield) -> Option<RuntimeSchedulerWak
 }
 
 fn yield_current_lightweight_wait(
-    wait: TaskWaitRegistration,
+    mut wait: TaskWaitRegistration,
 ) -> Option<RuntimeSchedulerWakeReason> {
-    yield_current_lightweight_task(TaskYield::Wait(wait))
+    // A wait that listens for cancellation ends when the budget does.
+    let Some(budget) = wait.cancellation.as_ref().and_then(|context| context.budget) else {
+        return yield_current_lightweight_task(TaskYield::Wait(wait));
+    };
+    let end = budget.deadline();
+    wait.deadline = Some(wait.deadline.map_or(end, |deadline| deadline.min(end)));
+    let reason = yield_current_lightweight_task(TaskYield::Wait(wait));
+    if reason == Some(RuntimeSchedulerWakeReason::TimedOut) && budget.expired() {
+        return Some(RuntimeSchedulerWakeReason::Cancelled);
+    }
+    reason
 }
 
 fn yield_now_current_lightweight_task() -> Option<RuntimeSchedulerWakeReason> {
@@ -9907,6 +9926,14 @@ impl PendingTaskExit {
 }
 
 fn exit_current_lightweight_task(result: TaskExecutionResult) -> ! {
+    let result = match result {
+        // The call that used up its budget ends, not the task.
+        TaskExecutionResult::Cancelled => time_budget_cancellation()
+            .map_or(TaskExecutionResult::Cancelled, |trap| {
+                TaskExecutionResult::Ready(Err(trap))
+            }),
+        result => result,
+    };
     CURRENT_LIGHTWEIGHT_TASK_EXIT.with(|slot| *slot.borrow_mut() = Some(result));
     let _ = yield_current_lightweight_task(TaskYield::Exit);
     std::process::abort()
@@ -10661,7 +10688,8 @@ impl LightweightTaskScheduler {
             task_id,
             worker_index: Cell::new(self.worker_index),
             yielder: Cell::new(std::ptr::null()),
-            cancellation: request.cancellation,
+            cancellation: RefCell::new(request.cancellation),
+            budgets: time_budget::TaskBudgets::default(),
             task_state: Arc::downgrade(&request.state),
             registered_queue_roles: RefCell::new(Vec::new()),
             sync_holder: sync_host::HolderState::default(),
@@ -19199,10 +19227,18 @@ impl CancellationContext {
             .chain(other.flags.iter())
             .cloned()
             .collect();
-        CancellationContext { flags }
+        CancellationContext {
+            flags,
+            budget: time_budget::TimeBudget::earlier(self.budget, other.budget),
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
+        self.flagged() || self.budget.is_some_and(time_budget::TimeBudget::expired)
+    }
+
+    /// Whether something cancelled the task, whatever its budget says.
+    fn flagged(&self) -> bool {
         self.flags.iter().any(|flag| flag.load(Ordering::SeqCst))
     }
 
@@ -19235,7 +19271,7 @@ impl TaskGroupValue {
                 cancel_flag: Arc::new(RuntimeWakeSignal::new(false)),
                 failure_wake_flag: Arc::new(RuntimeWakeSignal::new(false)),
                 completion_wake_flag: Arc::new(RuntimeWakeSignal::new(false)),
-                parent_flags: parent.flags.clone(),
+                parent: parent.clone(),
             }),
         }
     }
@@ -19243,12 +19279,16 @@ impl TaskGroupValue {
     pub fn child_cancellation(&self) -> CancellationContext {
         let flags = self
             .inner
-            .parent_flags
+            .parent
+            .flags
             .iter()
             .chain([&self.inner.cancel_flag])
             .cloned()
             .collect();
-        CancellationContext { flags }
+        CancellationContext {
+            flags,
+            budget: self.inner.parent.budget,
+        }
     }
 
     pub fn queue_iteration_signal(&self) -> CancellationContext {
@@ -19258,6 +19298,7 @@ impl TaskGroupValue {
                 self.inner.failure_wake_flag.clone(),
                 self.inner.completion_wake_flag.clone(),
             ]),
+            budget: None,
         }
     }
 

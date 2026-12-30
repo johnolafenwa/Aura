@@ -1987,6 +1987,12 @@ impl<'a> AnalysisBuilder<'a> {
                         detail: recover::SIGNATURE.into(),
                         documentation: Some(recover::SUMMARY.into()),
                     });
+                    completions.push(AnalysisCompletion {
+                        name: recover::BUDGET.into(),
+                        kind: "function".into(),
+                        detail: recover::BUDGET_SIGNATURE.into(),
+                        documentation: Some(recover::BUDGET_SUMMARY.into()),
+                    });
                 }
                 if namespace.path == sandbox::MODULE {
                     completions.push(AnalysisCompletion {
@@ -4166,6 +4172,17 @@ impl<'a> AnalysisBuilder<'a> {
                     ty: None,
                 });
             }
+            if namespace.path == recover::MODULE && field == recover::BUDGET {
+                return Some(ResolvedMember {
+                    hover: format!(
+                        "```aura\nfunction {}\n```\n\n{}",
+                        recover::BUDGET_SIGNATURE,
+                        recover::BUDGET_SUMMARY
+                    ),
+                    definition: None,
+                    ty: None,
+                });
+            }
             if namespace.path == sandbox::MODULE && field == sandbox::RUN {
                 return Some(ResolvedMember {
                     hover: format!(
@@ -5944,9 +5961,10 @@ impl<'a> AnalysisBuilder<'a> {
                     if self
                         .module_namespace(path)
                         .is_some_and(|module| module.path == recover::MODULE)
-                        && field == recover::RECOVER
+                        && (field == recover::RECOVER || field == recover::BUDGET)
                     {
-                        let (target, arguments) = args.split_first()?;
+                        let skipped = usize::from(field == recover::BUDGET);
+                        let (target, arguments) = args.get(skipped..)?.split_first()?;
                         let value = self
                             .infer_call_type(&target.value, arguments, scope)
                             .or_else(|| match self.infer_expr_type(&target.value, scope)? {

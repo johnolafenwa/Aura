@@ -14395,6 +14395,40 @@ impl<'a> FunctionChecker<'a> {
                         let desugared = recover::desugar_recover_call(object, args, span);
                         return self.type_of_expr_hint(&desugared, locals, expected);
                     }
+                    if namespace.path == recover::MODULE && field == recover::BUDGET {
+                        if explicit_type_args.is_some() {
+                            return Err(Diagnostic::coded_at(
+                                "AU2004",
+                                span,
+                                "`control.budget` takes no type arguments; its result type comes from the function it runs",
+                            ));
+                        }
+                        let [time, target, ..] = args else {
+                            return Err(Diagnostic::coded_at(
+                                "AU2004",
+                                span,
+                                "`control.budget` expects a time, a function, and the function's arguments",
+                            ));
+                        };
+                        if let Some(named) = [time, target].iter().find(|arg| arg.name.is_some()) {
+                            return Err(Diagnostic::coded_at(
+                                "AU2004",
+                                named.span,
+                                "`control.budget` takes its time and its function as positional arguments",
+                            ));
+                        }
+                        let duration = Type::named("Duration");
+                        let found = self.type_of_expr_hint(&time.value, locals, Some(&duration))?;
+                        if found != duration {
+                            return Err(Diagnostic::coded_at(
+                                "AU2002",
+                                time.span,
+                                format!("`control.budget` takes a `Duration`, found `{found}`"),
+                            ));
+                        }
+                        let desugared = recover::desugar_recover_call(object, &args[1..], span);
+                        return self.type_of_expr_hint(&desugared, locals, expected);
+                    }
                     if namespace.path == recover::MODULE && field == recover::RECOVER_RAW {
                         if args.is_empty() {
                             return Err(Diagnostic::coded_at(

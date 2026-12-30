@@ -28,6 +28,17 @@ pub(crate) const RECOVER: &str = "recover";
 pub(crate) const SIGNATURE: &str = "recover(function, arguments...) -> Result[T, control.Trap]";
 pub(crate) const SUMMARY: &str =
     "Runs the function in the current task and returns its value or the trap that ended the call.";
+/// `control.budget`, which is `recover` with a limit on the call's time
+/// (ADR-0316).
+pub(crate) const BUDGET: &str = "budget";
+pub(crate) const BUDGET_SIGNATURE: &str =
+    "budget(time: Duration, function, arguments...) -> Result[T, control.Trap]";
+pub(crate) const BUDGET_SUMMARY: &str =
+    "Runs the function in the current task and returns its value or the trap that ended the call, \
+     which is `AU4012` when the call used up its time.";
+/// The operations around the call that start and end its budget.
+pub(crate) const BUDGET_BEGIN: &str = "control::__budget_begin";
+pub(crate) const BUDGET_END: &str = "control::__budget_end";
 /// The operation `recover` is rewritten to.
 pub(crate) const RECOVER_RAW: &str = "recover:raw";
 /// The function that turns the operation's result into `Result[T, Trap]`.

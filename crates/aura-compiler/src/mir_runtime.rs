@@ -4308,9 +4308,9 @@ impl MirRuntime {
     /// gave its turn back before its first operation would let a parent
     /// cancel it before it started. Like a loop safepoint, it does not
     /// observe cancellation.
-    fn call_safepoint(&mut self, function: &MirFunction) {
+    fn call_safepoint(&mut self, function: &MirFunction) -> Result<()> {
         if !self.safepoints_enabled || self.call_depth <= 1 {
-            return;
+            return Ok(());
         }
         let module = &self.module;
         let recursive = self
@@ -4318,11 +4318,13 @@ impl MirRuntime {
             .get_or_insert_with(|| Arc::new(crate::mir::recursion::recursive_functions(module)));
         if recursive.contains(&function.name) {
             yield_now_with_runtime_scheduler();
+            return crate::runtime_value::time_budget_trap().map_or(Ok(()), Err);
         }
+        Ok(())
     }
 
     fn execute_function(&mut self, function: &MirFunction, env: &mut Env) -> Result<Value> {
-        self.call_safepoint(function);
+        self.call_safepoint(function)?;
         let block_map = function
             .blocks
             .iter()
@@ -4541,6 +4543,9 @@ impl MirRuntime {
                     if *safepoint_fuel == 0 {
                         *safepoint_fuel = MIR_LOOP_SAFEPOINT_INTERVAL;
                         yield_now_with_runtime_scheduler();
+                        if let Some(trap) = crate::runtime_value::time_budget_trap() {
+                            return Err(trap);
+                        }
                     }
                 }
                 Ok(None)
@@ -7769,7 +7774,10 @@ impl MirRuntime {
     /// call chain starts at that function, so a trap it reports names the
     /// calls the recovery covers and nothing outside them.
     fn fork_for_recovered_call(&self) -> MirRuntime {
-        self.fork_for_child(self.cancellation.clone())
+        // `control.budget` puts its deadline in the task's own context.
+        let cancellation = crate::runtime_value::current_lightweight_task_cancellation()
+            .unwrap_or_else(|| self.cancellation.clone());
+        self.fork_for_child(cancellation)
     }
 
     /// This runtime's active calls, innermost first, followed by those of
@@ -7937,21 +7945,37 @@ impl MirRuntime {
             // they are. A cancelled task unwinds past this as a panic.
             let locks = crate::runtime_value::sync_host::mark_held_cells();
             let mut runtime = self.fork_for_recovered_call();
-            let outcome = if is_closure {
-                runtime.call_function_for_target(&function, None, bound_args, None)
-            } else {
-                runtime.call_function_for_value(
-                    &function,
-                    bound_args,
-                    &function_value.signature,
-                    None,
-                )
-            }
-            .and_then(|outcome| outcome.value.into_result());
+            let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                if is_closure {
+                    runtime.call_function_for_target(&function, None, bound_args, None)
+                } else {
+                    runtime.call_function_for_value(
+                        &function,
+                        bound_args,
+                        &function_value.signature,
+                        None,
+                    )
+                }
+                .and_then(|outcome| outcome.value.into_result())
+            }))
+            .unwrap_or_else(|payload| {
+                // A wait that a spent `control.budget` ended unwinds as a
+                // cancelled one does. The budget ends this call, not the task.
+                match crate::runtime_value::time_budget_cancellation() {
+                    Some(trap) if payload.is::<TaskCancelledSignal>() => Err(trap),
+                    _ => panic::resume_unwind(payload),
+                }
+            });
+            // A call that returns after its budget is late, not done.
+            let outcome = match crate::runtime_value::time_budget_trap() {
+                Some(trap) if outcome.is_ok() => Err(trap),
+                _ => outcome,
+            };
             return Ok(match outcome {
                 Ok(value) => crate::runtime_value::result_ok(value),
                 Err(trap) => {
                     crate::runtime_value::sync_host::abandon_held_cells_since(locks);
+                    crate::runtime_value::time_budget_trap_caught();
                     let trap = runtime.annotate_runtime_trap_once(trap);
                     crate::runtime_value::result_err(crate::runtime_value::recovered_trap_value(
                         trap,

@@ -477,6 +477,31 @@ pub fn host_control_retry_validate(
     Ok(Value::Unit)
 }
 
+/// Starts the time budget of the call that comes next (ADR-0316).
+pub fn host_control_budget_begin(
+    args: Vec<Value>,
+    _program_args: Option<&[String]>,
+) -> Result<Value> {
+    host_expect_arity("control::__budget_begin", &args, 1)?;
+    let Value::Duration(time) = args[0] else {
+        return Err(Diagnostic::coded(
+            "AU4001",
+            "control.budget time must be a Duration",
+        ));
+    };
+    crate::runtime_value::begin_time_budget(time);
+    Ok(Value::Unit)
+}
+
+pub fn host_control_budget_end(
+    args: Vec<Value>,
+    _program_args: Option<&[String]>,
+) -> Result<Value> {
+    host_expect_arity("control::__budget_end", &args, 0)?;
+    crate::runtime_value::end_time_budget();
+    Ok(Value::Unit)
+}
+
 pub fn host_control_retry_next_backoff(
     args: Vec<Value>,
     _program_args: Option<&[String]>,
@@ -1440,6 +1465,8 @@ pub fn host_builtin_function(name: &str) -> Option<HostBuiltinFn> {
         crate::sandbox::host::NAME => crate::sandbox::host::host_sandbox_call,
         "control::__retry_validate" => host_control_retry_validate,
         "control::__retry_next_backoff" => host_control_retry_next_backoff,
+        "control::__budget_begin" => host_control_budget_begin,
+        "control::__budget_end" => host_control_budget_end,
         "control::__retry_cancel_if_requested" => host_control_retry_cancel_if_requested,
         "sys::args" => host_sys_args,
         "sys::env" => host_sys_env,
