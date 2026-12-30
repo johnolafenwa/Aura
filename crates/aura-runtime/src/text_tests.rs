@@ -316,3 +316,33 @@ fn short_texts_of_every_length_are_copied_whole() {
         assert_eq!(Text::from_utf8(text.as_bytes()).as_ref(), Some(&built));
     }
 }
+
+#[test]
+fn a_borrowed_ascii_word_changes_only_letters_in_either_direction() {
+    for len in 0..=8 {
+        for pos in 0..len.max(1) {
+            for b in 0..=255u8 {
+                let mut data = *b"zA!b_09D";
+                data[pos] = b;
+                let bytes = &data[..len];
+                for upper in [false, true] {
+                    let text = Text::short_ascii_case(bytes, upper);
+                    if !bytes.is_ascii() {
+                        assert!(text.is_none());
+                        continue;
+                    }
+                    let text = text.unwrap();
+                    let expected = if upper {
+                        bytes.to_ascii_uppercase()
+                    } else {
+                        bytes.to_ascii_lowercase()
+                    };
+                    assert_eq!(text.as_bytes(), expected);
+                    assert!(text.is_ascii());
+                }
+            }
+        }
+    }
+    assert!(Text::short_ascii_case(b"ninechars", false).is_none());
+    assert!(Text::short_ascii_case("ßŵİ".as_bytes(), true).is_none());
+}

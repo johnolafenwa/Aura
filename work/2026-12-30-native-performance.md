@@ -3081,3 +3081,24 @@ work.
   list of handles. It did not establish a speedup. The SQL engine and
   spreadsheet took 1.008 and 0.985 times the control over 51 pairs each.
   Both intervals included one. No prefetch code ships.
+
+## Case Conversion Of A Borrowed Word
+
+A borrowed string of up to eight bytes can use one word for case
+conversion. The runtime first checks every high bit. Given ASCII,
+adding either threshold bias cannot carry to a neighboring byte.
+The high bits of the two sums differ exactly for letters in the range
+to change. Toggling one bit of those bytes produces the result. Longer
+strings and Unicode use the checked string conversion.
+
+- The test could not find the one-word operation at first. It varies
+  every byte at every position through eight bytes in each direction,
+  checks non-ASCII rejection and compares with the standard conversion.
+  All 14 focused tests passed, including the string size limit.
+- Word frequency took 0.896 times its previous wall time over 49
+  alternating pairs. The interval was 0.856 to 0.940. The CPU ratio
+  was 0.899. A borrowed case probe took 0.716 for short ASCII, 0.829
+  with longer ASCII words included and 0.988 for mixed Unicode over
+  39 pairs per input. The last interval included one. The probe's
+  addition remains runtime-checked because the verifier does not
+  model the length after case conversion.

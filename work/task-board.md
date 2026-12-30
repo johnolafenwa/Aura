@@ -23,7 +23,8 @@ Last updated: 2026-12-30
   Find consecutive integer keys by offset. Request zeroed storage for
   large scalar fills. Keep bulk fills with a proved length invariant.
   Sort short compact strings together with their original positions.
-  Use two radix passes on large lists of nearby int64 values.
+  Use two radix passes on large lists of nearby int64 values. Convert
+  the case of short borrowed ASCII strings in one word.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -55,7 +56,8 @@ Last updated: 2026-12-30
   The annotated fill matched on six variants. All 61 checks proved.
   Sorting 350,000 nearby integers took 0.730 times the previous wall
   time across 67 pairs.
-- Remaining: measure word normalization, slower programs and the full suite.
+  Word frequency took 0.896 times its prior wall time across 49 pairs.
+- Remaining: measure the full suite and test smaller dictionary allocations.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

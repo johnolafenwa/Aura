@@ -10691,6 +10691,11 @@ fn change_text_case(text: &mut crate::text::Text, upper: bool) {
 
 fn case_from_view(ptr: *const u8, len: usize, upper: bool) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
+        // SAFETY: the caller provides a live byte view as for literal_text.
+        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+        if let Some(text) = crate::text::Text::short_ascii_case(bytes, upper) {
+            return boxed_str_value(Value::String(text));
+        }
         let mut text = literal_text(ptr, len);
         change_text_case(&mut text, upper);
         boxed_str_value(Value::String(text))

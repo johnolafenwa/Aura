@@ -196,6 +196,31 @@ impl Text {
         Self(Repr::Heap { ascii, text })
     }
 
+    /// Copy and change case in one word. Only ASCII qualifies. Adding
+    /// either bias to an ASCII byte cannot carry into the next byte.
+    #[inline(always)]
+    pub(crate) fn short_ascii_case(bytes: &[u8], upper: bool) -> Option<Self> {
+        const HIGH: u64 = 0x8080_8080_8080_8080;
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        let ShortBytes { word, len, .. } = ShortBytes::of(bytes)?;
+        if word & HIGH != 0 {
+            return None;
+        }
+        // Only the letters to change reach 128 with the first bias
+        // but not with the second. Toggle their case bit.
+        let first = if upper { b'a' } else { b'A' };
+        let lo = ONES * u64::from(128 - first);
+        let hi = ONES * u64::from(128 - (first + 26));
+        let letters = ((word + lo) ^ (word + hi)) & HIGH;
+        let mut bytes = [0; INLINE_CAPACITY];
+        bytes[..8].copy_from_slice(&(word ^ (letters >> 2)).to_le_bytes());
+        Some(Self(Repr::Inline {
+            ascii: true,
+            len,
+            bytes,
+        }))
+    }
+
     /// Change only ASCII text in place. A Unicode case mapping can
     /// change the length and goes through the checked conversion.
     pub(crate) fn make_ascii_case(&mut self, upper: bool) -> bool {
