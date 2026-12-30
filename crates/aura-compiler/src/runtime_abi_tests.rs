@@ -294,6 +294,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::VecStrElementWords,
             RuntimeFn::VecPushStrLiterals,
             RuntimeFn::VecPushStrView,
+            RuntimeFn::VecPushBytesOr,
             RuntimeFn::VecExtendUtf8,
             RuntimeFn::VecPushInstance,
             RuntimeFn::VecLend,

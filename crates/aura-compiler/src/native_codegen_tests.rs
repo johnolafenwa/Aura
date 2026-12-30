@@ -22156,12 +22156,14 @@ fn appending_decoded_bytes_borrows_only_a_pure_success_path() {
     let borrows = |source: &str| {
         let mir = lower_source_to_mir(source).unwrap();
         let object = emit_host_object(&mir).unwrap();
-        exact_referenced_symbols(&object).contains("aura_direct_byte_text_view")
+        let symbols = exact_referenced_symbols(&object);
+        symbols.contains("aura_direct_byte_text_view")
+            || symbols.contains("aura_direct_vec_push_bytes_or")
     };
     assert!(borrows(source));
     let mut module = lower_source_to_mir(source).unwrap();
     assert!(module.borrowing.remove("read_token"));
-    assert!(!super::decoded::decoders(&module).contains("read_token"));
+    assert!(!super::decoded::decoders(&module).contains_key("read_token"));
     // A literal can put the function on a conservative call cycle.
     // Returning a literal on a decode error cannot reenter Aura.
     let named = source.replace("def main():", "def main():\n    print(\"read_token\")");
@@ -22180,6 +22182,46 @@ fn appending_decoded_bytes_borrows_only_a_pure_success_path() {
         source.replace("match own", "assert end > 0\n    match own"),
     ] {
         assert!(!borrows(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn decoded_byte_appends_only_merge_an_immediate_literal_fallback() {
+    let joined = include_str!("../tests/fixtures/run-pass/decoded_byte_appends.au");
+    let source = joined.replace("print(\"|\".join(tokens))", "print(tokens)");
+    let symbols = |s: &str| {
+        let mir = lower_source_to_mir(s).unwrap();
+        exact_referenced_symbols(&emit_unoptimized_object(&mir).unwrap())
+    };
+    // A private join needs valid UTF-8 before it consumes a view.
+    assert!(!symbols(joined).contains("aura_direct_vec_push_bytes_or"));
+    let merged = symbols(&source);
+    assert!(merged.contains("aura_direct_vec_push_bytes_or"));
+    assert!(!merged.contains("aura_direct_byte_text_view"));
+    let field = source
+        .replace(
+            "def main():",
+            "class Parts:\n    items: list[str] = []\n\ndef main():",
+        )
+        .replace("mut tokens: list[str] = []", "mut parts = Parts()")
+        .replace("tokens", "parts.items");
+    assert!(symbols(&field).contains("aura_direct_vec_push_bytes_or"));
+    for changed in [
+        source.replace(
+            "return \"invalid\"",
+            "print(start)\n            return \"invalid\"",
+        ),
+        source.replace("return \"invalid\"", "return f\"bad at {start}\""),
+        source.replace("return text", "return text.to_lower()"),
+        source.replace(
+            "tokens.append(read_token",
+            "tokens.append(\"ok\" + read_token",
+        ),
+    ] {
+        assert!(
+            !symbols(&changed).contains("aura_direct_vec_push_bytes_or"),
+            "{changed}"
+        );
     }
 }
 

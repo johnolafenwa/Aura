@@ -183,6 +183,11 @@ Last updated: 2026-12-30
   nine CLI backtrace tests. Both native modes matched 516 documents
   and six errors. JSON round-tripping took 45.67 ms against 121.08
   for checked Rust and 117.61 for release Rust in 25 rotations.
+  A string list can decode a slice directly when the error arm
+  returns a literal. All 180 focused compiler tests passed. MIR and
+  both native modes agreed on 4,282 slices and seven range failures.
+  The extra check disappeared from 213,398 SQL appends. The timing
+  interval included one.
 - Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

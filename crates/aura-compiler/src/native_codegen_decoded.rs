@@ -141,14 +141,18 @@ fn decoder(function: &MirFunction) -> Option<()> {
     .then_some(())
 }
 
-pub(super) fn decoders(module: &MirModule) -> HashSet<String> {
+/// A recognized decoder may have a literal fallback on malformed UTF-8.
+/// Analyze both arms once per function, independently of its call sites.
+pub(super) type Decoders = HashMap<String, Option<String>>;
+
+pub(super) fn decoders(module: &MirModule) -> Decoders {
     module
         .functions
         .iter()
         // Replacing the call must not skip a release in its prologue
         // or epilogue. The validated borrowing set guarantees this.
         .filter(|f| module.borrowing.contains(&f.name) && decoder(f).is_some())
-        .map(|f| f.name.clone())
+        .map(|f| (f.name.clone(), error_literal(f).map(str::to_owned)))
         .collect()
 }
 
@@ -176,11 +180,62 @@ pub(super) fn cannot_reenter(decoder: &MirFunction) -> bool {
     })
 }
 
+/// The successful path has already passed `decoder`. On a decode error,
+/// require an exact match on the same Result, its release and a literal.
+/// A call, effect or computed return must run at the original decoder.
+fn error_literal(function: &MirFunction) -> Option<&str> {
+    let find = |label: &str| function.blocks.iter().find(|b| b.label == label);
+    let Terminator::Match {
+        scrutinee: Operand::Place(result),
+        otherwise,
+        ..
+    } = &find(&function.entry)?.terminator
+    else {
+        return None;
+    };
+    let test = find(otherwise)?;
+    let Terminator::Match {
+        scrutinee: Operand::Place(error),
+        arms,
+        ..
+    } = &test.terminator
+    else {
+        return None;
+    };
+    let [arm] = arms.as_slice() else { return None };
+    if error != result
+        || !test.instructions.is_empty()
+        || arm.wildcard
+        || arm.enum_name.as_deref() != Some("Result")
+        || arm.variant_name.as_deref() != Some("Err")
+    {
+        return None;
+    }
+    let release = find(&arm.label)?;
+    let Terminator::Goto(label) = &release.terminator else {
+        return None;
+    };
+    if !matches!(release.instructions.as_slice(), [Instruction::Release { place }] if place == result)
+    {
+        return None;
+    }
+    let body = find(label)?;
+    let Terminator::Return(Operand::String(literal)) = &body.terminator else {
+        return None;
+    };
+    body.instructions.is_empty().then_some(literal)
+}
+
+pub(super) enum Consumer {
+    View,
+    AppendOr { receiver: String, fallback: String },
+}
+
 /// Restrict the borrow to an immediately following append. The compiler
 /// can lend the destination field between the two, but may not change
 /// the source, release it or pass control to another function.
-pub(super) fn appends(function: &MirFunction, decoders: &HashSet<String>) -> HashSet<String> {
-    let mut names = HashSet::new();
+pub(super) fn appends(function: &MirFunction, decoders: &Decoders) -> HashMap<String, Consumer> {
+    let mut names = HashMap::new();
     if decoders.is_empty() {
         return names;
     }
@@ -205,7 +260,7 @@ pub(super) fn appends(function: &MirFunction, decoders: &HashSet<String>) -> Has
             else {
                 continue;
             };
-            if !decoders.contains(name)
+            if !decoders.contains_key(name)
                 || !type_args.is_empty()
                 || !target.starts_with("%t")
                 || args.len() != 3
@@ -235,6 +290,7 @@ pub(super) fn appends(function: &MirFunction, decoders: &HashSet<String>) -> Has
                         callee:
                             CallTarget::Runtime {
                                 receiver: Some(Operand::Place(list)),
+                                receiver_place,
                                 ..
                             },
                         ..
@@ -247,7 +303,14 @@ pub(super) fn appends(function: &MirFunction, decoders: &HashSet<String>) -> Has
             if str_slots::appended_local(next) == Some(target)
                 && types.get(list.as_str()).copied() == Some(&strings)
             {
-                names.insert(target.clone());
+                let consumer = match (receiver_place, &decoders[name]) {
+                    (Some(receiver), Some(literal)) if receiver == list => Consumer::AppendOr {
+                        receiver: receiver.clone(),
+                        fallback: literal.to_owned(),
+                    },
+                    _ => Consumer::View,
+                };
+                names.insert(target.clone(), consumer);
             }
         }
     }
@@ -270,7 +333,7 @@ pub(super) fn appends(function: &MirFunction, decoders: &HashSet<String>) -> Has
     for p in all {
         *counts.entry(list_snapshots::root(p)).or_insert(0_usize) += 1;
     }
-    names.retain(|name| counts.get(name.as_str()) == Some(&2));
+    names.retain(|name, _| counts.get(name.as_str()) == Some(&2));
     names
 }
 
@@ -414,7 +477,7 @@ fn private_reads(
 pub(super) fn locals(
     module: &MirModule,
     f: &MirFunction,
-    decoders: &HashSet<String>,
+    decoders: &Decoders,
     tracked: impl Fn(&str) -> bool,
 ) -> HashMap<String, String> {
     let mut result = HashMap::new();
@@ -438,7 +501,7 @@ pub(super) fn locals(
             else {
                 continue;
             };
-            if !decoders.contains(name)
+            if !decoders.contains_key(name)
                 || !type_args.is_empty()
                 || args.len() != 3
                 || !args.iter().all(|arg| {
@@ -468,13 +531,76 @@ pub(super) fn locals(
     result
 }
 
+pub(super) struct PendingAppend {
+    temp: String,
+    owner: Val,
+    bytes: Val,
+    len: Val,
+    fallback: (Val, Val),
+}
+
 impl FunctionCompiler<'_> {
+    /// The append owns validation in this case. Branch to the original
+    /// decoder for shared or untyped storage and any endpoint that could
+    /// require normalization or a slice diagnostic.
+    fn append_slice(&mut self, list: Val, start: Val, end: Val, slow: Blk, fast: Blk) -> Val {
+        use list_snapshots::ViewWord;
+        let layout = aura_runtime::native_runtime::direct_list_layout();
+        let check = self.builder.create_block();
+        self.emit_list_access_check(
+            list,
+            aura_runtime::native_runtime::DirectListAccess::Uint8,
+            &layout,
+            slow,
+            check,
+        );
+        self.builder.switch_to_block(check);
+        self.builder.seal_block(check);
+        let len = self.list_view_word(list, ViewWord::Len);
+        let data = self.list_view_word(list, ViewWord::Elements);
+        // Both negative endpoints compare above every valid list length.
+        let ordered = self
+            .builder
+            .icmp(IntCC::UnsignedLessThanOrEqual, start, end);
+        let fits = self.builder.icmp(IntCC::UnsignedLessThanOrEqual, end, len);
+        let present = self.builder.icmp_imm(IntCC::NotEqual, data, 0);
+        let valid = self.builder.band(ordered, fits);
+        let valid = self.builder.band(valid, present);
+        self.builder.brif(valid, fast, &[], slow, &[]);
+        self.builder.switch_to_block(fast);
+        self.builder.seal_block(fast);
+        self.builder.iadd(data, start)
+    }
+
+    pub(super) fn push_decoded_bytes(&mut self, list: Val, operand: &Operand) -> bool {
+        let Some(append) = &self.pending_decoded_append else {
+            return false;
+        };
+        if !matches!(operand, Operand::MovePlace(name) if name == &append.temp) {
+            return false;
+        }
+        self.builder.call(
+            self.runtime[RuntimeFn::VecPushBytesOr],
+            &[
+                list,
+                append.bytes,
+                append.len,
+                append.fallback.0,
+                append.fallback.1,
+            ],
+        );
+        let owner = append.owner;
+        self.pending_decoded_append = None;
+        self.release_view_arguments(vec![owner]);
+        true
+    }
+
     pub(super) fn defer_decoded_text(
         &mut self,
         target: &str,
         value: &Rvalue,
     ) -> Result<bool, String> {
-        if !self.decoded_temporaries.contains(target) {
+        if !self.decoded_temporaries.contains_key(target) {
             return Ok(false);
         }
         let Rvalue::Call { args, .. } = value else {
@@ -511,19 +637,34 @@ impl FunctionCompiler<'_> {
             .into_iter()
             .map(|v| self.builder.use_var(v))
             .collect::<Vec<_>>();
-        let ptr = self
-            .builder
-            .call(self.runtime[RuntimeFn::ByteTextView], &args)
-            .results[0];
+        // A join or a named string reads an actual str. Only a single
+        // append with a literal error arm can consume unvalidated bytes.
+        let fallback = match &self.decoded_temporaries[target] {
+            Consumer::AppendOr { receiver, fallback }
+                if !self.private_joins.contains_key(receiver) =>
+            {
+                Some(fallback.clone())
+            }
+            _ => None,
+        };
         let fast = self.builder.create_block();
         let slow = self.builder.create_block();
         let join = self.builder.create_block();
         for _ in 0..3 {
             self.builder.append_block_param(join, types::I64);
         }
-        self.builder.brif(ptr, fast, &[], slow, &[]);
-        self.builder.switch_to_block(fast);
-        self.builder.seal_block(fast);
+        let ptr = if fallback.is_some() {
+            self.append_slice(args[0], args[1], args[2], slow, fast)
+        } else {
+            let ptr = self
+                .builder
+                .call(self.runtime[RuntimeFn::ByteTextView], &args)
+                .results[0];
+            self.builder.brif(ptr, fast, &[], slow, &[]);
+            self.builder.switch_to_block(fast);
+            self.builder.seal_block(fast);
+            ptr
+        };
         let zero = self.builder.iconst(types::I64, 0);
         let len = self.builder.isub(args[2], args[1]);
         self.builder.jump(join, &[zero, ptr, len]);
@@ -537,6 +678,16 @@ impl FunctionCompiler<'_> {
         self.builder.switch_to_block(join);
         self.builder.seal_block(join);
         let result = self.builder.block_params(join);
+        if let Some(literal) = fallback {
+            self.pending_decoded_append = Some(PendingAppend {
+                temp: target.to_owned(),
+                owner: result[0],
+                bytes: result[1],
+                len: result[2],
+                fallback: self.string_constant(literal.as_bytes())?,
+            });
+            return Ok(true);
+        }
         self.deferred_str_copies.insert(
             target.into(),
             str_slots::ViewArgument {

@@ -39101,3 +39101,33 @@ fn borrowed_dict_indices_copy_values_and_keep_missing_key_diagnostics() {
         }
     }
 }
+
+#[test]
+fn decoded_byte_appends_validate_once_and_copy_the_error_literal() {
+    let error = "λ: an invalid UTF-8 sequence in a long token";
+    let list = super::aura_direct_vec_empty();
+    let append = |bytes: &[u8]| unsafe {
+        super::aura_direct_vec_push_bytes_or(
+            list,
+            bytes.as_ptr(),
+            bytes.len(),
+            error.as_ptr(),
+            error.len(),
+        )
+    };
+    append(b"");
+    append("雪🌿".as_bytes());
+    append(&[0xc3]);
+    append(b"a\0b");
+    let long = "π".repeat(33);
+    append(long.as_bytes());
+    unsafe { super::share_direct_value(list) };
+    append(&[0xff, 0xc0, 0x80]);
+    append(b"done");
+    let expected = string_vec(&["", "雪🌿", error, "a\0b", &long, error, "done"]);
+    assert_eq!(unsafe { value_ref(list) }, unsafe { value_ref(expected) });
+    unsafe {
+        release_value(list);
+        release_value(expected);
+    }
+}

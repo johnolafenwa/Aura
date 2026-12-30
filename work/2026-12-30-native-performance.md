@@ -2508,3 +2508,38 @@ and the recursive call chain.
   45.67 ms against 135.44 before the change, 121.08 for checked Rust
   and 117.61 for release Rust.
 - Clippy passed with warnings denied on both libraries.
+
+## Decode Directly Into A String List
+
+For an immediate append, a byte decoder can pass its slice and
+a literal error result to the list. This removes the separate UTF-8
+check before the copy. An invalid slice of bytes supplies the same
+literal as the decoder. Any computation or effect in that arm keeps
+the original call. Negative endpoints, unavailable storage and range
+errors also run the original decoder. A join and a named local still
+require a validated text view.
+
+- The runtime operation was missing and the compiler test could not
+  find its call. Five focused runtime tests and 180 compiler tests
+  passed. The compiler rejects an effect or a formatted error result.
+  Raw bytes can reach only the matching append in the same block.
+- Four fixtures matched in MIR and both native modes. The new list
+  fixture proves three of four checks, including the result length.
+  The slice stays runtime-checked because it accepts arbitrary signed
+  endpoints. All three backends matched an independent check on
+  4,282 slices and seven range failures.
+- SQL made 213,398 combined calls in place of 426,796 separate calls.
+  Over 79 pairs the wall time ratio was 1.002, with interval 0.967
+  to 1.019. The browser did not use this path. In 25 rotations,
+  SQL took 73.79 ms against 41.61 for checked Rust and 42.01 for
+  release Rust. The browser took 248.92, 135.10 and 138.84 ms.
+- A focused test compared a literal fallback with a conditional
+  fallback, which keeps validation separate. Each run appended
+  100,000 tokens. Over 39 pairs the median time ratio was 0.985
+  for a six-byte token and 0.542 for 513 characters of mixed UTF-8.
+  This test measures repeated decoding, not the SQL workload.
+- All 2,047 runtime library tests passed. The 180 compiler tests
+  passed again after sharing the decoder analysis across callers.
+  A separate experiment returned a frozen string payload directly
+  in generated code. Over 115 SQL pairs its median ratio was 0.996
+  with interval 0.980 to 1.020. I kept the existing runtime check.

@@ -12997,21 +12997,51 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_view(
         crate::runtime_value::representation_stats::note_clone();
         // The copy is made before the list changes, since the bytes may
         // be an element of the same list.
-        let text = literal_text(ptr, len);
-        // SAFETY: generated code passes null or a live list.
-        if let Some((list, values)) = unsafe { str_push_storage(vec) } {
-            push_text_value(values, text);
-            show_values_view(list, values);
-            return;
-        }
-        let value = Value::String(text);
-        with_vector_mut(vec, |vector| {
-            if is_unknown_runtime_type(&vector.element_type) {
-                vector.element_type = SharedType::from(inferred_collection_type(&value));
-            }
-            push_str_element(&mut vector.elements, value);
-        });
+        push_copied_text(vec, literal_text(ptr, len));
     })
+}
+
+/// Decode a borrowed slice for a single append. On invalid UTF-8 the
+/// decoder would return the literal at `fallback`. Checking and copying
+/// the bytes in one pass avoids building an intermediate string.
+///
+/// # Safety
+///
+/// The destination is a live string list. Both byte ranges are valid
+/// for reads until the append and the fallback is valid UTF-8.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_push_bytes_or(
+    vec: *mut OpaqueValue,
+    ptr: *const u8,
+    len: usize,
+    fallback: *const u8,
+    fallback_len: usize,
+) {
+    task_runtime_boundary(|| {
+        crate::runtime_value::representation_stats::note_clone();
+        // SAFETY: the caller keeps the range readable through this copy.
+        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+        let text = crate::text::Text::from_utf8(bytes)
+            .unwrap_or_else(|| literal_text(fallback, fallback_len));
+        push_copied_text(vec, text);
+    })
+}
+
+#[inline(always)]
+fn push_copied_text(vec: *mut OpaqueValue, text: crate::text::Text) {
+    // SAFETY: generated code passes null or a live list.
+    if let Some((list, values)) = unsafe { str_push_storage(vec) } {
+        push_text_value(values, text);
+        show_values_view(list, values);
+        return;
+    }
+    let value = Value::String(text);
+    with_vector_mut(vec, |vector| {
+        if is_unknown_runtime_type(&vector.element_type) {
+            vector.element_type = SharedType::from(inferred_collection_type(&value));
+        }
+        push_str_element(&mut vector.elements, value);
+    });
 }
 
 /// Appends the `str` `value` to `elements`. A list of `Value`s takes it

@@ -857,7 +857,7 @@ struct NativeCodegen<'a> {
     /// The view twin of each function that has one, and its body without
     /// sinks when the function has such a body (see `str_slots`).
     view_twins: HashMap<String, str_slots::ViewTwin<FuncHandle>>,
-    byte_decoders: HashSet<String>,
+    byte_decoders: decoded::Decoders,
     function_thunks: HashMap<String, FuncHandle>,
     function_default_binders: HashMap<String, FuncHandle>,
     callable_shapes: HashMap<CallableShapeKey, CallableShape>,
@@ -1544,7 +1544,7 @@ impl<'a> NativeCodegen<'a> {
         // when only its error path recurses. Do not skip that check.
         let mut byte_decoders = decoded::decoders(module);
         for function in &module.functions {
-            if byte_decoders.contains(&function.name)
+            if byte_decoders.contains_key(&function.name)
                 && recursive_functions.contains(&function.name)
                 && !decoded::cannot_reenter(function)
             {
@@ -2863,14 +2863,18 @@ impl<'a> NativeCodegen<'a> {
             // Named views require a fresh, private source and exclude
             // all aliases. Immediate appends accept a wider set of lists.
             let mut temps = if self.safepoints_enabled {
-                HashSet::new()
+                HashMap::new()
             } else {
                 decoded::appends(function, &self.byte_decoders)
             };
-            temps.extend(locals.values().cloned());
+            temps.extend(
+                locals
+                    .values()
+                    .map(|temp| (temp.clone(), decoded::Consumer::View)),
+            );
             (locals, temps)
         } else {
-            (HashMap::new(), HashSet::new())
+            (HashMap::new(), HashMap::new())
         };
         let mut stored_copies = str_slots::stored_copies(function);
         stored_copies.extend(
@@ -3744,6 +3748,7 @@ impl<'a> NativeCodegen<'a> {
             counter_key_chains: HashMap::new(),
             word_copies,
             decoded_temporaries,
+            pending_decoded_append: None,
             decoded_locals,
             extended_bytes: str_slots::extended_bytes(function),
             indexed_bytes: str_slots::indexed_bytes(function),
@@ -5482,7 +5487,9 @@ struct FunctionCompiler<'a> {
     /// Local word slots for clones of elements in read-only list parameters.
     word_copies: HashMap<String, str_slots::WordCopy>,
     /// Decoder results lent to the next append or the named string slot.
-    decoded_temporaries: HashSet<String>,
+    decoded_temporaries: HashMap<String, decoded::Consumer>,
+    /// Unlike a string slot, these bytes may be invalid UTF-8.
+    pending_decoded_append: Option<decoded::PendingAppend>,
     decoded_locals: HashMap<String, String>,
     /// The temporaries that hold the bytes of a `str` only to extend a
     /// list with them (see [`str_slots::extended_bytes`]).
@@ -7390,6 +7397,11 @@ impl<'a> FunctionCompiler<'a> {
             )
             .and_then(|()| self.fill_snapshot_pads());
         self.layout_scratch.consumers.clear();
+        debug_assert!(
+            compiled.is_err() || self.pending_decoded_append.is_none(),
+            "a decoded slice outlived its immediate append in block `{}`",
+            block.label
+        );
         debug_assert!(
             self.layout_scratch.retained.is_empty(),
             "a retain outlived the end of block `{}`",
@@ -21805,7 +21817,8 @@ impl<'a> FunctionCompiler<'a> {
             }
             ListOp::Push
                 if element_ty == Type::named("str")
-                    && self.push_deferred_str_copy(list, &args[0].value) =>
+                    && (self.push_decoded_bytes(list, &args[0].value)
+                        || self.push_deferred_str_copy(list, &args[0].value)) =>
             {
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
