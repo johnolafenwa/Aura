@@ -117,8 +117,9 @@
   },
   "payments_ledger": {
     "check": ["2000"],
-    "bench": ["50000"],
-    "expected": "payments_ledger payments=2000 paid=1983 refused=17 opening=10249500 closing=10249500 room=9 checksum=121343820"
+    "bench": ["1000000"],
+    "expected": "payments_ledger payments=2000 paid=1983 refused=17 opening=10249500 closing=10249500 room=9 checksum=121343820",
+    "build_times": true
   },
   "pubsub_broker": {
     "check": ["1000"],

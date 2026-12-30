@@ -33,7 +33,9 @@ an unproved one.
 | Gzip decompressor, instructions | 1,577.3M | 1,475.2M |
 
 - The ledger states a `forall` invariant, `old(...)` copies and a recursive
-  `spec def`, all proved. A million payments take 45 ms. Each time is one run.
+  `spec def`, all proved. The times above are
+  one run each. The benchmark now makes 1,000,000 payments, which take 21 ms
+  in Aura, 17 ms in Rust and 725 ms in Python, the median of five runs.
 - Of the 34 older cross-language programs, 33 give the same machine code as
   0.19.0. The other, `sort_records`, runs 0.2% fewer instructions, because
   its imported module now loses checks too. Those programs state almost no

@@ -7,10 +7,10 @@
 # above its limit, and a checksum of the balances.
 #
 # The ledger is the one in examples/proofs/payments_ledger.au. `aura build`
-# proves that `pay` conserves the money and respects every limit. The build
-# drops the stop for a check that fails but still computes the conditions, some
-# of which read all 1,000 balances, so this program measures what proved
-# contracts cost at run time.
+# proves that `pay` conserves the money and respects every limit. Some of
+# the contracts read all 1,000 balances. The build leaves out what it proves,
+# conditions included, so this program shows that proved contracts cost
+# nothing at run time.
 import sys
 
 
