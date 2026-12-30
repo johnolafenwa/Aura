@@ -22849,6 +22849,32 @@ fn literal_replace_reads_its_arguments_where_the_program_keeps_them() {
 }
 
 #[test]
+fn formatted_parts_keep_integer_extremes_and_the_first_size_error() {
+    let word = "β\0🍀";
+    let parts = [
+        [i64::MIN as usize, usize::MAX],
+        [word.as_ptr() as usize, word.len()],
+        [0, usize::MAX],
+        [i64::MAX as usize, usize::MAX],
+    ];
+    // SAFETY: all words and their UTF-8 text live through the call.
+    let result = unsafe { super::aura_direct_format_parts(parts.as_ptr(), parts.len()) };
+    assert_eq!(
+        expect_string(result),
+        format!("{}{word}0{}", i64::MIN, i64::MAX)
+    );
+
+    let diagnostic = capture_direct_boundary_diagnostic(|| {
+        let text = "x".repeat(crate::runtime_value::MAX_STRING_BYTES);
+        let parts = [[text.as_ptr() as usize, text.len()], [0, usize::MAX]];
+        // SAFETY: the table and text stay live through the checked addition.
+        unsafe { super::aura_direct_format_parts(parts.as_ptr(), parts.len()) };
+    });
+    assert_eq!(diagnostic.code, "AU4005");
+    assert!(diagnostic.message.contains("allocation limit"));
+}
+
+#[test]
 fn direct_format_builder_reports_the_string_limit_and_format_errors() {
     let builder = super::aura_direct_format_begin("".as_ptr(), 0);
     let filler = "x".repeat(crate::runtime_value::MAX_STRING_BYTES);
@@ -38320,11 +38346,28 @@ fn formatted_file_writes_copy_before_waiting_and_report_closed_files() {
         assert!(error.is_null());
         bytes.fill(0);
     }
+    for word in ["α\0".to_string(), "🍀".repeat(70000)] {
+        let parts = [
+            [word.as_ptr() as usize, word.len()],
+            [i64::MIN as usize, usize::MAX],
+        ];
+        // SAFETY: both the table and the file are live for this write.
+        let error =
+            unsafe { super::aura_direct_file_write_parts_try(handle, parts.as_ptr(), parts.len()) };
+        assert!(error.is_null());
+        expected.extend_from_slice(word.as_bytes());
+        expected.extend_from_slice(i64::MIN.to_string().as_bytes());
+    }
     file.close();
     assert_eq!(std::fs::read(&path).unwrap(), expected);
     // SAFETY: the handle remains live even though its file is closed.
     unsafe {
         let error = aura_direct_file_write_view_try(handle, b"x".as_ptr(), 1);
+        assert!(!error.is_null());
+        assert!(value_ref(error).render().contains("Closed"));
+        release_value(error);
+        let parts = [[123, usize::MAX]];
+        let error = super::aura_direct_file_write_parts_try(handle, parts.as_ptr(), 1);
         assert!(!error.is_null());
         assert!(value_ref(error).render().contains("Closed"));
         release_value(error);

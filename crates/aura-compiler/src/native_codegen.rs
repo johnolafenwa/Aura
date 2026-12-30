@@ -7112,6 +7112,13 @@ impl<'a> FunctionCompiler<'a> {
             }
             if !self.debugged
                 && self.freestanding.is_none()
+                && self.write_mixed_format(block, instruction_index)?
+            {
+                skipped = 3;
+                continue;
+            }
+            if !self.debugged
+                && self.freestanding.is_none()
                 && self.write_integer_format(&block.instructions[instruction_index..])?
             {
                 skipped = 2;
@@ -12623,6 +12630,9 @@ impl<'a> FunctionCompiler<'a> {
         &mut self,
         parts: &[MirFormatPart],
     ) -> std::result::Result<ValueRef, String> {
+        if let Some(value) = self.format_simple_parts(parts)? {
+            return Ok(value);
+        }
         let (leading, rest) = match parts.split_first() {
             Some((MirFormatPart::Literal(text), rest)) => (text.as_str(), rest),
             _ => ("", parts),
@@ -27664,6 +27674,8 @@ mod file_writes;
 mod fills;
 #[path = "native_codegen_float_steps.rs"]
 mod float_steps;
+#[path = "native_codegen_format_parts.rs"]
+mod format_parts;
 #[path = "native_codegen_grids.rs"]
 mod grids;
 #[path = "native_codegen_joins.rs"]

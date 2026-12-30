@@ -9344,6 +9344,91 @@ fn i64_decimal(value: i64, digits: &mut [u8; I64_DECIMAL_BYTES]) -> &str {
     unsafe { str::from_utf8_unchecked(&digits[start..]) }
 }
 
+const FORMAT_STACK: usize = 192;
+
+/// Each part is a pointer and a UTF-8 byte length. The length usize::MAX
+/// instead marks a signed int64 held in the first word. Aura strings are
+/// bounded, so no string has that length.
+///
+/// # Safety
+///
+/// Every text pointer in `parts` has that many readable UTF-8 bytes.
+/// The result borrows only the caller's scratch space.
+unsafe fn format_parts<'a>(
+    parts: &[[usize; 2]],
+    scratch: &'a mut [u8; FORMAT_STACK],
+) -> std::borrow::Cow<'a, str> {
+    let mut used = 0;
+    let mut long = None;
+    for &[word, len] in parts {
+        let mut digits = [0; I64_DECIMAL_BYTES];
+        let text = if len == usize::MAX {
+            i64_decimal(word as i64, &mut digits)
+        } else if len == 0 {
+            ""
+        } else {
+            literal_str(word as *const u8, len)
+        };
+        if long.is_none() && text.len() <= scratch.len() - used {
+            scratch[used..used + text.len()].copy_from_slice(text.as_bytes());
+            used += text.len();
+        } else {
+            let output = long.get_or_insert_with(|| {
+                // SAFETY: the prefix contains only complete UTF-8 parts.
+                unsafe { std::str::from_utf8_unchecked(&scratch[..used]) }.to_owned()
+            });
+            if let Err(error) = append_string_checked(output, text) {
+                runtime_diagnostic_error(error);
+            }
+        }
+    }
+    match long {
+        Some(output) => std::borrow::Cow::Owned(output),
+        // SAFETY: as for the prefix above.
+        None => {
+            std::borrow::Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(&scratch[..used]) })
+        }
+    }
+}
+
+/// # Safety
+///
+/// `parts` points to `count` live pairs as described in [`format_parts`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_format_parts(
+    parts: *const [usize; 2],
+    count: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let mut scratch = [0; FORMAT_STACK];
+        // SAFETY: the caller supplied live words and referenced text.
+        let text = unsafe { format_parts(slice::from_raw_parts(parts, count), &mut scratch) };
+        boxed_value(Value::String(match text {
+            std::borrow::Cow::Borrowed(s) => s.into(),
+            std::borrow::Cow::Owned(s) => s.into(),
+        }))
+    })
+}
+
+/// # Safety
+///
+/// As for [`aura_direct_format_parts`]. The live file is separate from
+/// all text. Formatting and its checks finish before the write begins.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_file_write_parts_try(
+    file: *mut OpaqueValue,
+    parts: *const [usize; 2],
+    count: usize,
+) -> *mut OpaqueValue {
+    let mut scratch = [0; FORMAT_STACK];
+    // SAFETY: the input lives through formatting. The write reads only
+    // the independent result, which lives until the write completes.
+    let text = task_runtime_boundary(|| unsafe {
+        format_parts(slice::from_raw_parts(parts, count), &mut scratch)
+    });
+    unsafe { aura_direct_file_write_view_try(file, text.as_ptr(), text.len()) }
+}
+
 /// Write a short f-string into the caller's frame and return its byte
 /// length. The decimal part uses at most 20 bytes, including the sign.
 ///

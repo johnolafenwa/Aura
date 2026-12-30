@@ -22226,6 +22226,27 @@ fn private_plain_rows_group_only_pure_contiguous_projections() {
 }
 
 #[test]
+fn formatted_parts_require_evaluated_words_and_an_immediate_write() {
+    let symbols = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        exact_referenced_symbols(&emit_unoptimized_object(&mir).unwrap())
+    };
+    let text = include_str!("../tests/fixtures/run-pass/formatted_parts.au");
+    assert!(symbols(text).contains("aura_direct_format_parts"));
+    let write = include_str!("../tests/fixtures/run-pass/formatted_file_writes.au");
+    let mixed = write.replace("closed {first}", "{first} {path} {second}");
+    assert!(symbols(&mixed).contains("aura_direct_file_write_parts_try"));
+    for other in [
+        mixed.replace("{path}", "{first:04d}"),
+        mixed.replace("{path}", "{first > second}"),
+        mixed.replace("    try log.write_all(f\"{first} {path} {second}\")",
+            "    message = f\"{first} {path} {second}\"\n    print(message)\n    try log.write_all(message)"),
+    ] {
+        assert!(!symbols(&other).contains("aura_direct_file_write_parts_try"), "{other}");
+    }
+}
+
+#[test]
 fn formatted_file_writes_use_stack_words_only_for_bounded_immediate_text() {
     let source = include_str!("../tests/fixtures/run-pass/formatted_file_writes.au");
     let calls = |text: &str| {

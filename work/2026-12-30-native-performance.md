@@ -1512,3 +1512,26 @@ In a quieter repeat, streaming I/O took 443.83 ms versus 441.02 ms at
 the cutoff. Its CPU time was 414.95 versus 433.60 ms. The ray tracer
 took 32.35 ms against 30.49 ms on the earlier branch build, with CPU
 times of 30.68 and 30.40 ms. Both need a final full-suite comparison.
+
+## Formatting Integers And Text
+
+For an f-string with at least two plain integers and up to one text
+temporary, the native backend can pack four to sixteen evaluated
+parts into the caller's frame. Each part holds an integer or a byte
+range. A single helper copies them into 192 bytes of scratch space,
+growing a checked string for longer output. An immediate file write
+can read the completed buffer without boxing it. Formatting still
+finishes before the write can wait or report an error.
+
+- The initial code emitted neither helper. The new fixture proves both
+  checks and the two formatting fixtures agree across MIR and both
+  native check modes. Seven runtime tests and 124 focused compiler
+  tests passed. Cases include both int64 extremes, Unicode, embedded
+  zeros, growth, a closed file and AU4005 at the string limit.
+- Writing 30,000 lines took 30,251 runtime boxes, down from 60,251.
+  All were released. Streaming took 405.82 ms against 413.46 ms in
+  21 rotations on CPU 4. An early regex comparison went the other
+  way. With only the general formatter disabled and the same direct
+  file writes, the scanner used 494.97 ms of CPU against 466.75 ms
+  with both changes in 23 rotations. Streaming and SQL CPU times
+  differed by less than 1% in that comparison.

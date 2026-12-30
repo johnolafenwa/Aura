@@ -66,6 +66,8 @@ Last updated: 2026-12-30
   A literal counter increment and its matching insert can share one
   hash table search. Private row walks retain the two buffer addresses
   until the next append, grouped scatter or reinitialization.
+  F-strings with several integers and a text temporary can share
+  a formatting buffer with an immediate write.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -79,6 +81,7 @@ Last updated: 2026-12-30
   both profiles. The interpreter stayed below both Rust profiles.
   Further tests matched 19 row growth cases and four index diagnostics.
   Graph paths took 210 ms against 227 ms in 21 rotations.
+  Streaming 30,000 lines used 30,251 boxes against 60,251.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
