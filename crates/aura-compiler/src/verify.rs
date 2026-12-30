@@ -788,6 +788,11 @@ pub(crate) struct VerifyContext<'a> {
     decls: BTreeMap<String, &'a FunctionDecl>,
     extern_decls: BTreeMap<(String, String), &'a FunctionDecl>,
     spec_defs: BTreeMap<String, &'a FunctionDecl>,
+    /// The scalar module constants contracts can name, by the module that
+    /// names them and the name.
+    constants: BTreeMap<(String, String), exec::Val>,
+    /// The build-time value of each module constant that has one, by key.
+    frozen: BTreeMap<&'a str, &'a crate::const_eval::FrozenValue>,
     decl_modules_by_ptr: BTreeMap<usize, &'a str>,
     spec_return_by_ptr: BTreeMap<usize, &'a Type>,
     /// The parameter types of each module-level `spec def`.
@@ -1317,7 +1322,14 @@ impl<'a> VerifyContext<'a> {
             .into_iter()
             .map(|(key, (_, local))| (key, local))
             .collect();
+        let constants = spec::scalar_constants(program, module, decls.values().copied());
         let mut cx = Self {
+            constants,
+            frozen: module
+                .constants
+                .iter()
+                .filter_map(|constant| Some((constant.key.as_str(), constant.frozen.as_ref()?)))
+                .collect(),
             local_decls,
             functions: module
                 .functions
@@ -1628,6 +1640,12 @@ impl<'a> VerifyContext<'a> {
             .or_else(|| self.spec_defs.get(base).copied())
     }
 
+    /// The value of the scalar constant `name` in `module_name`.
+    fn constant(&self, module_name: &str, name: &str) -> Option<&exec::Val> {
+        self.constants
+            .get(&(module_name.to_string(), name.to_string()))
+    }
+
     pub(crate) fn class_invariant(&self, class: &str) -> Option<(&'a str, &[ContractClause])> {
         let normalized = class.replace("::", ".");
         self.class_invariants
@@ -1816,6 +1834,46 @@ fn verified_function(program: &Program, cx: &VerifyContext<'_>, function: &MirFu
     !cx.decl(&function.name).is_some_and(|decl| decl.spec)
 }
 
+/// Whether `function` belongs to another source module of the program and a
+/// build may leave out its proved checks. Its proof stands on the same
+/// ground as the entry module's: its own `requires`, which still run, and
+/// class invariants, whose every erased obligation the build also asks about.
+///
+/// The library's own modules keep their checks, so a build does not prove
+/// them again for each program. So does a trusted body, which nothing proves.
+fn imported_function_with_sites(
+    program: &Program,
+    cx: &VerifyContext<'_>,
+    function: &MirFunction,
+) -> bool {
+    let owner = cx.owner_module(function);
+    if owner == program.module_name
+        || crate::builtin_modules::is_builtin_root_module(owner)
+        || crate::builtin_modules::is_builtin_root_module(&function.module_name)
+    {
+        return false;
+    }
+    if function.name.contains("::__default_")
+        || generator_frame_function(function)
+        || spec::base_name(&function.name)
+            .ends_with(&format!(".{}", crate::ast::CLASS_INVARIANT_METHOD))
+        || cx.decl(&function.name).is_some_and(|decl| decl.spec)
+    {
+        return false;
+    }
+    // A lambda in a trusted function shares its trust.
+    let written_in = function
+        .name
+        .split_once("::__lambda_")
+        .or_else(|| function.name.split_once("::__bound_"))
+        .map_or(function.name.as_str(), |(outer, _)| outer);
+    ![function.name.as_str(), written_in].iter().any(|name| {
+        cx.entry_decl(name)
+            .and_then(|decl| decl.proof.as_ref())
+            .is_some_and(crate::ast::ProofMarker::is_trusted)
+    })
+}
+
 /// Whether `function` is the body lowering gives a function the runtime
 /// provides, which only forwards its arguments to the runtime.
 pub(crate) fn is_host_forwarder(cx: &VerifyContext<'_>, function: &MirFunction) -> bool {
@@ -1957,7 +2015,7 @@ pub fn verify_module(
     // For a build, the functions whose checks on entry may go, and each
     // call that proves what one of them checks.
     let entries = if options.prove_sites {
-        entry::candidates(&cx, module, &program.module_name)
+        entry::candidates(&cx, module)
     } else {
         BTreeMap::new()
     };
@@ -1990,11 +2048,19 @@ pub fn verify_module(
             (!is_top_level || !options.prove_sites) && verified_function(program, &cx, function);
         let is_auxiliary =
             !is_primary && !is_top_level && auxiliary_verified_function(program, &cx, function);
+        // A build leaves out proved checks in every module of the program,
+        // not only in the entry module.
+        let is_imported = !is_primary
+            && !is_auxiliary
+            && !is_top_level
+            && options.prove_sites
+            && imported_function_with_sites(program, &cx, function);
         // When removing proved checks, also check erased obligations of the
         // module body and imported functions so an unverified caller cannot
         // violate an erased callable contract or class invariant.
         let is_erased_only = !is_primary
             && !is_auxiliary
+            && !is_imported
             && options.prove_sites
             && (is_top_level
                 || (cx.owner_module(function) != program.module_name
@@ -2002,7 +2068,7 @@ pub fn verify_module(
                     && !spec::base_name(&function.name)
                         .ends_with(&format!(".{}", crate::ast::CLASS_INVARIANT_METHOD))
                     && !cx.decl(&function.name).is_some_and(|decl| decl.spec)));
-        if !is_primary && !is_auxiliary && !is_erased_only {
+        if !is_primary && !is_auxiliary && !is_imported && !is_erased_only {
             continue;
         }
         // A closure checked where it is called is run on its own only for
@@ -2212,15 +2278,29 @@ pub fn verify_module(
                 // report.
                 let sample = (floats && !options.sites_only)
                     .then(|| Lane::new(&mut sample_solver, &sample_start));
+                // An erased check left open keeps every check of the
+                // program, so a build with a short limit gives it the
+                // usual one.
+                let erased_only = options.sites_only && options.timeout_ms <= QUICK_TIMEOUT_MS;
+                let full_ms = if erased_only {
+                    Options::default().timeout_ms
+                } else {
+                    options.timeout_ms
+                };
+                let full_start = || match &command {
+                    Some(command) => smt::Solver::start(command, full_ms),
+                    None => Err(NO_SOLVER.to_string()),
+                };
                 // Only Z3 takes a new limit between queries.
                 let retry = (command
                     .as_ref()
                     .is_some_and(|command| command.kind == smt::SolverKind::Z3)
-                    && options.timeout_ms > QUICK_TIMEOUT_MS)
+                    && full_ms > QUICK_TIMEOUT_MS)
                     .then_some(Retry {
-                        quick_ms: QUICK_TIMEOUT_MS,
-                        full_ms: options.timeout_ms,
-                        start: &start,
+                        quick_ms: options.timeout_ms.min(QUICK_TIMEOUT_MS),
+                        full_ms,
+                        erased_only,
+                        start: &full_start,
                     });
                 let solved = solve(
                     main_lane,
@@ -2580,7 +2660,7 @@ fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String 
         hasher.update(text.len().to_le_bytes());
         hasher.update(text.as_bytes());
     };
-    part("aura-verify-cache-4");
+    part("aura-verify-cache-6");
     part(&smt::RLIMIT_PER_MS.to_string());
     part(version);
     // A run that keeps undecided answers keeps them apart from one that
@@ -2949,6 +3029,8 @@ struct Retry<'a> {
     quick_ms: u64,
     /// The limit of a check, in milliseconds.
     full_ms: u64,
+    /// Whether only an erased check gets the second attempt.
+    erased_only: bool,
     /// Starts a fresh solver with the full limit.
     start: &'a dyn Fn() -> std::result::Result<smt::Solver, String>,
 }
@@ -3163,7 +3245,7 @@ enum Effort {
     UntilOpen,
     /// For a build: none for a site that already has an open check, and
     /// only the built-in engine's answer once the solver has left
-    /// `undecided_limit` checks undecided.
+    /// `undecided_limit` checks undecided. An erased check is always asked.
     Sites {
         undecided_limit: Option<usize>,
     },
@@ -3238,9 +3320,10 @@ fn solve(
     let mut second_tries = SECOND_TRIES;
     let mut open_sites = BTreeSet::new();
     // For a build, one check can stand for several sites, each with a copy.
-    let mut answered: BTreeMap<(usize, &str, &str, &[usize]), usize> = BTreeMap::new();
+    let mut answered: BTreeMap<(usize, &str, &str, &[usize], bool), usize> = BTreeMap::new();
     let mut undecided = 0usize;
     for (number, obligation) in exec.obligations.iter().enumerate() {
+        let retry = retry.filter(|retry| !retry.erased_only || obligation.erased);
         // Once a check is not proved, a caller that needs all of them
         // proved learns nothing from the rest.
         if let (Effort::Sites { .. }, Some(last)) = (effort, number.checked_sub(1)) {
@@ -3333,6 +3416,8 @@ fn solve(
                 obligation.pc.as_str(),
                 goal.as_str(),
                 obligation.late.as_slice(),
+                // An erased check gets more time.
+                obligation.erased,
             );
             if let Some(&same) = answered.get(&asked) {
                 let status = statuses[same].clone();
@@ -3374,7 +3459,9 @@ fn solve(
             undecided_limit: Some(limit),
         } = effort
         {
-            if undecided >= limit {
+            // An erased check left open keeps every check of the program, so
+            // it is always asked.
+            if undecided >= limit && !obligation.erased {
                 statuses.push(Status::Unknown);
                 continue;
             }
@@ -3528,6 +3615,9 @@ mod tests_closures;
 #[cfg(test)]
 #[path = "verify_engine_tests.rs"]
 mod tests_engine;
+#[cfg(test)]
+#[path = "verify_imported_sites_tests.rs"]
+mod tests_imported_sites;
 #[cfg(test)]
 #[path = "verify_outcomes_tests.rs"]
 mod tests_outcomes;

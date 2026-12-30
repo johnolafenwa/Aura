@@ -5,13 +5,16 @@ use crate::verify::{verify_module, Options};
 /// `source` lowered for a build that leaves out what is proved, or `None`
 /// without a solver.
 fn removed(source: &str) -> Option<MirModule> {
+    removed_from(&crate::check_source(source).expect("checks"))
+}
+
+fn removed_from(program: &crate::Program) -> Option<MirModule> {
     let options = Options {
         prove_sites: true,
         ..Options::default()
     };
-    let program = crate::check_source(source).expect("checks");
-    let lowered = crate::mir::lower_with_proved_checks(&program, false, |module| {
-        verify_module(&program, module, &options).map(|report| report.proved_sites)
+    let lowered = crate::mir::lower_with_proved_checks(program, false, |module| {
+        verify_module(program, module, &options).map(|report| report.proved_sites)
     });
     let Ok((module, _)) = lowered else {
         assert!(
@@ -288,6 +291,59 @@ def main():
         });
         assert!(kept, "{what}: {module:?}");
     }
+}
+
+#[test]
+fn an_imported_function_loses_the_requires_its_callers_prove() {
+    let dir = std::env::temp_dir().join(format!("aura-entry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(
+        dir.join("parts.au"),
+        r#"
+public def first(xs: list[int64]) -> int64:
+    requires len(xs) > 0
+    return xs[0]
+
+public def second(xs: list[int64]) -> int64:
+    requires len(xs) > 1
+    return xs[1]
+
+public def guess(xs: list[int64]) -> int64:
+    return second(xs)
+"#,
+    )
+    .expect("writes");
+    let main = dir.join("main.au");
+    std::fs::write(
+        &main,
+        r#"
+from parts import first, guess, second
+
+def main():
+    xs = [1, 2, 3]
+    print(first(xs))
+    print(second(xs))
+    print(guess(xs))
+"#,
+    )
+    .expect("writes");
+    let program = crate::check_path(&main).expect("checks");
+    let _ = std::fs::remove_dir_all(&dir);
+    let Some(module) = removed_from(&program) else {
+        return;
+    };
+    let keeps = |name: &str| {
+        let found = module
+            .functions
+            .iter()
+            .find(|function| function.name.ends_with(name))
+            .expect("the function");
+        format!("{:?}", found.blocks).contains("kind: Requires")
+    };
+    assert!(!keeps("first"));
+    // `guess` proves nothing about its list.
+    assert!(keeps("second"));
 }
 
 #[test]

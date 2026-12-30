@@ -33,7 +33,7 @@ use super::{
     MirModule, Operand, ProofStep, Rvalue,
 };
 use crate::ast::{BinaryOp, UnaryOp};
-use crate::runtime_ops::RuntimeOp;
+use crate::runtime_ops::{ListOp, RuntimeOp};
 use crate::sema::Type;
 
 /// The numeric layout class of an operand: one of the types MIR computes
@@ -342,6 +342,34 @@ fn element_loan(instruction: &Instruction) -> Option<(&str, &str)> {
             projection,
             ..
         } if projection.is_empty() => Some((source, index)),
+        _ => None,
+    }
+}
+
+/// The list and index of a scalar store `list.__set_index(index, value, ..)`.
+fn element_store(instruction: &Instruction) -> Option<(&str, &str)> {
+    let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee:
+                    super::CallTarget::Runtime {
+                        op: RuntimeOp::List(ListOp::SetIndexScalar(_)),
+                        receiver: Some(Operand::Place(list)),
+                        ..
+                    },
+                args,
+                ..
+            },
+        ..
+    } = instruction
+    else {
+        return None;
+    };
+    match args.first() {
+        Some(MirArg {
+            value: Operand::Place(index),
+            ..
+        }) => Some((list, index)),
         _ => None,
     }
 }
@@ -800,12 +828,13 @@ pub(crate) fn remove_proved_checks(
 }
 
 /// The name `remove_proved_checks` gives the line argument of an element read
-/// it proves in range. A program cannot spell it, and it names no parameter.
+/// or scalar store it proves in range. A program cannot spell it, and it names no parameter.
 const PROVED_READ: &str = "%proved";
 
 /// Marks `instruction`, when it is a read `list.__index(index, line,
-/// column)` or a loan of `list[index]`, as one a proof put in range, and says
-/// whether it is.
+/// column)`, a scalar store `list.__set_index(index, value, line, column)`, or
+/// a loan of `list[index]`, as one a proof put in range, and says whether it
+/// is.
 ///
 /// The access keeps its checked form, and no fact covers it. The ownership
 /// pass and many passes of native code know a shape of code by the checked
@@ -832,6 +861,22 @@ fn mark_proved_access(instruction: &mut Instruction) -> bool {
             args[1].name = Some(PROVED_READ.to_string());
             true
         }
+        Instruction::Assign {
+            value:
+                Rvalue::Call {
+                    callee:
+                        super::CallTarget::Runtime {
+                            op: RuntimeOp::List(ListOp::SetIndexScalar(_)),
+                            ..
+                        },
+                    args,
+                    ..
+                },
+            ..
+        } if args.len() == 4 => {
+            args[2].name = Some(PROVED_READ.to_string());
+            true
+        }
         Instruction::BeginElementLoan { proved, .. } => {
             *proved = true;
             true
@@ -844,6 +889,15 @@ fn mark_proved_access(instruction: &mut Instruction) -> bool {
 pub(crate) fn is_proved_read(args: &[MirArg]) -> bool {
     matches!(args, [index, line, column]
         if index.name.is_none()
+            && line.name.as_deref() == Some(PROVED_READ)
+            && column.name.is_none())
+}
+
+/// Whether `args` are those of a scalar store a proof put in range.
+pub(crate) fn is_proved_store(args: &[MirArg]) -> bool {
+    matches!(args, [index, value, line, column]
+        if index.name.is_none()
+            && value.name.is_none()
             && line.name.as_deref() == Some(PROVED_READ)
             && column.name.is_none())
 }
@@ -997,7 +1051,9 @@ fn proved_change(
             target_position,
         ));
     }
-    let (list, index) = element_read(found).or_else(|| element_loan(found))?;
+    let (list, index) = element_read(found)
+        .or_else(|| element_loan(found))
+        .or_else(|| element_store(found))?;
     let fact = Instruction::IndexInRange {
         list: list.to_string(),
         index: index.to_string(),

@@ -245,7 +245,44 @@ fn is_integer_literal_expr(expr: &Expr) -> bool {
             op: UnaryOp::Neg,
             expr: inner,
         } => matches!(inner.kind, ExprKind::Int(_)),
+        // `1 if ready else 0` takes the type its context gives, as each of
+        // its literals does.
+        ExprKind::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => is_integer_literal_expr(then_expr) && is_integer_literal_expr(else_expr),
         _ => false,
+    }
+}
+
+/// An expression of integer literals alone, such as `(1 << 8)`. On the right
+/// of an integer the checker gives it that integer's type.
+fn is_integer_constant_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Group(inner) => is_integer_constant_expr(inner),
+        ExprKind::Unary {
+            op: UnaryOp::Neg | UnaryOp::BitNot,
+            expr: inner,
+        } => is_integer_constant_expr(inner),
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::FloorDiv
+                    | BinaryOp::Mod
+                    | BinaryOp::Pow
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+            ) && is_integer_constant_expr(left)
+                && is_integer_constant_expr(right)
+        }
+        _ => is_integer_literal_expr(expr),
     }
 }
 
@@ -452,6 +489,10 @@ fn adjusted_binary_operand_types(
         // `//` through trait dispatch.
         return (left_ty, right_ty);
     }
+    if crate::call::list_binary_result_type(BinaryOp::Mul, &left_ty, &right_ty).is_some() {
+        // `[0] * 16`: the count is a number of its own, not a list.
+        return (left_ty, right_ty);
+    }
     if left_ty != right_ty {
         if is_integer_literal_expr(left_expr) && is_float_type(&right_ty) {
             left_ty = right_ty.clone();
@@ -459,7 +500,11 @@ fn adjusted_binary_operand_types(
             right_ty = left_ty.clone();
         } else if is_integer_literal_expr(left_expr) || is_float_literal_expr(left_expr) {
             left_ty = right_ty.clone();
-        } else if is_integer_literal_expr(right_expr) || is_float_literal_expr(right_expr) {
+        } else if is_integer_literal_expr(right_expr)
+            || is_float_literal_expr(right_expr)
+            || (is_integer_constant_expr(right_expr)
+                && crate::sema::integer_type_bounds(&left_ty).is_some())
+        {
             right_ty = left_ty.clone();
         }
     }
@@ -14737,7 +14782,11 @@ impl<'a> Lowerer<'a> {
         if self.module_name == self.program.module_name {
             self.program.constants.get(name)
         } else {
-            self.current_module_namespace()?.all_constants.get(name)
+            let namespace = self.current_module_namespace()?;
+            namespace
+                .all_constants
+                .get(name)
+                .or_else(|| namespace.imported_constants.get(name))
         }
     }
 
@@ -23034,7 +23083,25 @@ impl<'a> Lowerer<'a> {
                         .and_then(|ty| sibling_literal_expected(right, ty))
                 });
                 let left = self.lower_expr_at_sequence_point(left, left_expected);
-                let right = self.lower_expr_with_expected(right, right_expected);
+                let mut lowered_right = self.lower_expr_with_expected(right, right_expected);
+                if let Some(ty) = left_ty.as_ref().filter(|ty| {
+                    is_integer_constant_expr(right)
+                        && !is_integer_literal_expr(right)
+                        && crate::sema::integer_type_bounds(ty).is_some()
+                }) {
+                    // `x >> (2 * 2)`: the constant takes the type of `x`.
+                    let typed = self.new_typed_temp(ty.clone());
+                    self.emit(Instruction::Assign {
+                        target: typed.clone(),
+                        value: Rvalue::Cast {
+                            value: lowered_right,
+                            ty: ty.clone(),
+                            span: right.span,
+                        },
+                    });
+                    lowered_right = Operand::Place(typed);
+                }
+                let right = lowered_right;
                 let temp = self.new_temp_for_expr(expr);
                 self.emit(Instruction::Assign {
                     target: temp.clone(),
@@ -23734,8 +23801,17 @@ impl<'a> Lowerer<'a> {
             self.emit_list_member_call(&result, "extend", vec![Operand::MovePlace(other)]);
             return Some(Operand::Place(result));
         }
-        // `list * n`: copy the list once, then append its elements `n` times.
         let list_on_left = sequence_builtin_element_type(&left_ty, false).is_some();
+        if let (true, ExprKind::List(items)) = (list_on_left, &left.kind) {
+            if let ([item], true) = (
+                items.as_slice(),
+                type_is_copy_in_program(&element_ty, self.program),
+            ) {
+                self.lower_repeated_value(expr.span, item, &element_ty, right, &result);
+                return Some(Operand::Place(result));
+            }
+        }
+        // `list * n`: copy the list once, then append its elements `n` times.
         let (list_expr, list_expr_ty, count_expr) = if list_on_left {
             (left, &left_ty, right)
         } else {
@@ -23812,6 +23888,70 @@ impl<'a> Lowerer<'a> {
         self.lower_for_with_body(&for_stmt, None, &mut lower_body);
         self.scoped_names.pop();
         Some(Operand::Place(result))
+    }
+
+    /// `[item] * n` for a Copy item: `n` appends of one value, the loop a
+    /// comprehension over `range(n)` runs.
+    fn lower_repeated_value(
+        &mut self,
+        span: Span,
+        item: &Expr,
+        element_ty: &Type,
+        count: &Expr,
+        result: &str,
+    ) {
+        let value = self.new_typed_temp(element_ty.clone());
+        let lowered = self.lower_expr_for_owned_value(item, Some(element_ty));
+        self.emit(Instruction::Assign {
+            target: value.clone(),
+            value: Rvalue::Use(lowered),
+        });
+        let count = self.lower_index_domain_expr(count);
+        let count = self.materialize_int64(count);
+        self.emit(Instruction::Assign {
+            target: result.to_string(),
+            value: Rvalue::VecLiteral {
+                elements: Vec::new(),
+                element_type: element_ty.clone(),
+            },
+        });
+        const COUNT: &str = "%repeat_count";
+        self.scoped_names.push(std::collections::HashMap::from([(
+            COUNT.to_string(),
+            count,
+        )]));
+        let name = |name: &str| Expr {
+            kind: ExprKind::Name(name.to_string()),
+            span,
+        };
+        let for_stmt = crate::ast::ForStmt {
+            contracts: Vec::new(),
+            target: BindingTarget::Name {
+                name: "_".to_string(),
+                span,
+            },
+            iterable: Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(name("range")),
+                    args: vec![Argument {
+                        name: None,
+                        value: name(COUNT),
+                        span,
+                    }],
+                },
+                span,
+            },
+            borrow_mode: None,
+            body: Vec::new(),
+            span,
+        };
+        let result = result.to_string();
+        let mut lower_body = |lowerer: &mut Self| {
+            let value = Operand::Place(value.clone());
+            lowerer.emit_vec_push(Operand::Place(result.clone()), &result, value);
+        };
+        self.lower_for_with_body(&for_stmt, None, &mut lower_body);
+        self.scoped_names.pop();
     }
 
     /// `value` in an `int64` temporary of its own, so later code reads the

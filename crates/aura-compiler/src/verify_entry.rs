@@ -36,6 +36,13 @@ fn runs_from_outside(name: &str) -> bool {
         || method == "close"
 }
 
+/// Whether `function` belongs to the program and not to the library.
+fn in_source_module(cx: &VerifyContext<'_>, function: &MirFunction) -> bool {
+    [cx.owner_module(function), &function.module_name]
+        .iter()
+        .all(|module| !crate::builtin_modules::is_builtin_root_module(module))
+}
+
 /// The sites in `function` that check what holds on entry: the failure of
 /// each `requires`, and the mark before its class invariant.
 fn entry_checks(function: &MirFunction) -> Vec<(usize, usize)> {
@@ -63,18 +70,18 @@ fn entry_checks(function: &MirFunction) -> Vec<(usize, usize)> {
     checks
 }
 
-/// The functions of the entry module that check something on entry, with
-/// those checks, when calls alone run them.
+/// The functions of the program's source modules that check something on
+/// entry, with those checks, when calls alone run them. The library keeps its
+/// checks, as `imported_function_with_sites` says.
 pub(super) fn candidates<'a>(
     cx: &VerifyContext<'_>,
     module: &'a MirModule,
-    entry: &str,
 ) -> BTreeMap<&'a str, Vec<(usize, usize)>> {
     let mut found: BTreeMap<&str, Vec<(usize, usize)>> = module
         .functions
         .iter()
         .filter(|function| {
-            cx.owner_module(function) == entry
+            in_source_module(cx, function)
                 && !runs_from_outside(&function.name)
                 && cx
                     .decl(&function.name)

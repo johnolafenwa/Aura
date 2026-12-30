@@ -1,0 +1,20 @@
+class Tally:
+    counts: list[int64]
+
+
+def flip(on: bool, x: uint32) -> uint32:
+    return x ^ (0xEDB88320 if on else 0)
+
+
+def main():
+    print(flip(true, 1))
+    byte = 5 as uint8
+    print((byte as uint64) * (1 << 8) + (2 ** 3 - 1))
+    print((7 as int32) % (1 + 1))
+    print((300 as uint16) >> (2 * 2))
+    mut counts = [0] * 4
+    counts[1] += 1
+    print(counts)
+    mut tally = Tally(counts=2 * [0])
+    tally.counts[1] += 5
+    print(tally.counts)

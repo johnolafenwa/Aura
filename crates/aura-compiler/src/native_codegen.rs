@@ -16990,12 +16990,14 @@ impl<'a> FunctionCompiler<'a> {
     /// place. Any other list, or an index out of range, calls `function`
     /// with `words`, which copies shared storage, converts the form, or
     /// reports the same diagnostic as before.
+    #[allow(clippy::too_many_arguments)]
     fn emit_scalar_list_write(
         &mut self,
         list: Val,
         index: Val,
         bits: Val,
         kind: ScalarElement,
+        proven: bool,
         function: FuncRef,
         words: &[Val],
     ) {
@@ -17011,7 +17013,11 @@ impl<'a> FunctionCompiler<'a> {
         self.emit_list_access_check(list, access, &layout, slow_block, fast_block);
         self.builder.switch_to_block(fast_block);
         self.builder.seal_block(fast_block);
-        let position = self.emit_list_view_bounds_check(list, index, &layout, slow_block);
+        let position = if proven {
+            index
+        } else {
+            self.emit_list_view_bounds_check(list, index, &layout, slow_block)
+        };
         // Room covers every element of unshared storage, and a list with
         // shared storage has none.
         let capacity = self.builder.uload32(
@@ -21307,7 +21313,8 @@ impl<'a> FunctionCompiler<'a> {
                 let column = self.load_word(args[3], int32, false)?;
                 let mut words = vec![list, index, bits, line, column];
                 self.push_runtime_call_words(call, &mut words);
-                self.emit_scalar_list_write(list, index, bits, kind, function, &words);
+                let proven = crate::mir::checks::is_proved_store(mir_args);
+                self.emit_scalar_list_write(list, index, bits, kind, proven, function, &words);
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }

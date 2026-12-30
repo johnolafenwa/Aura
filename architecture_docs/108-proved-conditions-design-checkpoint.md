@@ -25,7 +25,7 @@ conditions, and [ADR-0351](decisions/0351-callers-prove-entry-checks.md) the
 | A step inside the condition is open | Later proofs rely on that step having passed. |
 | The function is also a value, a task, a trait method or a C export | Those calls are not proved. |
 | A `@trusted` body calls the function | Its calls are not proved. |
-| The function is in an imported module | Removal looks at the entry module only. |
+| The function is in the standard library | Removal looks at source modules only. |
 | Any erased check of the program is open | The whole program keeps its checks. |
 
 ## Tests
@@ -37,6 +37,5 @@ still stop at a `requires` that one call does not prove.
 
 ## Gaps Left
 
-- Checks of imported modules stay.
 - An invariant check that the verifier adds where a value enters a queue or
   a shared cell has no mark, so it stays.

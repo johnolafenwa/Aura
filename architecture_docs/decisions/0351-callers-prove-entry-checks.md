@@ -25,8 +25,8 @@ proved.
 - Some functions can start without a mention: `main`, `close`, names with
   double underscores, trait methods and `export "C"` functions. They keep
   their checks.
-- Only functions of the entry module are looked at, as for every other
-  removal.
+- Functions of the program's source modules are looked at, as for every other
+  removal (ADR-0342). The standard library keeps its checks.
 - The checks stay when an erased check anywhere in the program is open, as
   in ADR-0306.
 
