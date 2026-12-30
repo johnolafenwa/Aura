@@ -211,6 +211,15 @@ file from a stranger. For small steps, call the function directly or use
   how large it is. It cannot read the names in a directory or the contents of
   a file.
 - A limit on `write` does not limit how much is written.
+- `net` allows a name, and the caller looks the name up when the function
+  connects. If the name leads to a machine on your own network, the function
+  reaches that machine. Allow a number such as `"203.0.113.7:443"` to fix the
+  target.
+- `read=["/"]` allows every file you can read, including keys and passwords.
+  Allow only the directories the function needs.
+- A C library that the program links is loaded before the limits start, so its
+  startup code runs without them. The sandbox holds the function, not the
+  program that calls it.
 - `cpu` and `wall` are checked every few milliseconds, so a function can run
   slightly longer than the limit.
 - The function starts with fresh module state.

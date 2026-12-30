@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use aura_core::types::Type;
 
 use super::*;
+use crate::runtime_value::TupleValue;
 
 fn limits(fields: Vec<(&str, Value)>) -> Value {
     Value::Instance(InstanceValue {
@@ -103,5 +104,50 @@ fn a_call_with_the_wrong_values_is_a_trap() {
         let error = host_sandbox_call(args, None).unwrap_err();
         assert_eq!(error.code, "AU4001");
         assert!(error.message.contains("sandbox.run"), "{}", error.message);
+    }
+}
+
+#[test]
+fn a_call_with_bad_types_is_a_trap() {
+    let function = std::sync::Arc::new(FunctionValue {
+        name: "one".to_string(),
+        signature: Type::Unit,
+        source_path: None,
+        entry_span: crate::diag::Span::new(1, 1),
+        direct_thunk: None,
+        direct_default_binder: None,
+        closure_environment: None,
+        direct_callable: None,
+    });
+    let args = vec![
+        Value::Unit,
+        Value::Function(function),
+        Value::Tuple(TupleValue {
+            element_types: Vec::new(),
+            elements: Vec::new(),
+        }),
+        Value::string("not types"),
+    ];
+    assert_eq!(host_sandbox_call(args, None).unwrap_err().code, "AU4001");
+}
+
+#[test]
+fn arguments_that_end_early_are_refused() {
+    let types = CallTypes {
+        params: vec![Type::named("bool")],
+        result: Type::Unit,
+        classes: BTreeMap::new(),
+        enums: BTreeMap::new(),
+    };
+    let whole = [&1u64.to_le_bytes()[..], &[1]].concat();
+    assert_eq!(
+        decode_arguments(&types, &whole),
+        Ok(vec![Value::Bool(true)])
+    );
+    for short in [&whole[..0], &whole[..8]] {
+        assert_eq!(
+            decode_arguments(&types, short),
+            Err("the arguments end early".to_string())
+        );
     }
 }

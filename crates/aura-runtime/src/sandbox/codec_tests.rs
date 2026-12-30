@@ -322,3 +322,47 @@ fn an_array_that_does_not_match_its_type_is_refused() {
         assert!(read(&bytes, ty.clone()).is_err(), "{ty}");
     }
 }
+
+/// A value whose class or enum is not as its type says.
+#[test]
+fn a_value_that_does_not_match_its_type_is_refused() {
+    let types = types();
+    let instance = |name: &str| {
+        Value::Instance(InstanceValue {
+            class_name: RuntimeName::from(name),
+            fields: InstanceFields::Map(BTreeMap::new()),
+        })
+    };
+    let variant = |name: &str| {
+        Value::EnumVariant(EnumVariantValue {
+            enum_name: RuntimeName::from("Shape"),
+            variant_name: RuntimeName::from(name),
+            payloads: Vec::new().into(),
+        })
+    };
+    for (value, ty) in [
+        (instance("shapes.Point"), "shapes.Point"),
+        (instance("Nothing"), "Nothing"),
+        (variant("Empty"), "Nothing"),
+        (variant("Star"), "Shape"),
+        (variant("Dot"), "Shape"),
+        (Value::Bool(true), "int64"),
+        (Value::Bool(true), "str"),
+    ] {
+        assert!(types.encode(&value, &named(ty)).is_err(), "{ty}");
+    }
+    assert!(types.decode(&[0; 8], &named("Nothing")).is_err());
+    assert!(types.decode(&9u64.to_le_bytes(), &named("Shape")).is_err());
+}
+
+#[test]
+fn a_union_that_does_not_hold_the_member_is_refused() {
+    let union = |members| Type::normalize_union(members, "test", &BTreeMap::new()).unwrap();
+    let wide = union(vec![named("int64"), named("str"), named("bool")]);
+    let Type::Union(all) = &wide else {
+        panic!("three members make a union");
+    };
+    let narrow = union(all.members[..2].to_vec());
+    let held = shared_union_value(Arc::new(wide.clone()), 2, Value::Bool(true));
+    assert!(types().encode(&held, &narrow).is_err());
+}
