@@ -27,3 +27,5 @@ vulnerability reporting for this repository. Include:
   `aura` compiler service.
 - Memory safety claims are provisional. The native C ABI and generated
   binaries do not yet have full fuzzing and sanitizer coverage.
+- Release builds leave out checks that `aura verify` proves.
+  [What Proofs Trust](docs/manual/trust.md) lists what those proofs rely on.

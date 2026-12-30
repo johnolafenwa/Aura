@@ -14,6 +14,9 @@ in this file.
   not optimize. Its binary runs on the machine that built it.
 - `aura build` generates code faster for programs that index lists. Code
   generation for `sql_engine` takes 0.34 s against 1.1 s.
+- The manual has a page on [what proofs trust](docs/manual/trust.md): every
+  part a proof relies on, the known gaps, and each trusted function of the
+  standard library with its reason.
 
 ## VS Code extension 0.19.0 — 2026-12-30
 
