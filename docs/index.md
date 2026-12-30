@@ -152,6 +152,8 @@ error[AU5101]: cannot prove `ensures` clause `not result or moved(old(self.balan
 [Contracts and proofs](/book/ch11-04-contracts-and-proofs)
 in the book teaches this step by step, and
 [Verification](/manual/verification) lists what the verifier models.
+[What Proofs Trust](/manual/trust) lists what a proof relies on and where it
+stops.
 
 ## Built For Agents And ML Infrastructure
 

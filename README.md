@@ -116,7 +116,8 @@ explains the project direction.
 - [Contracts](docs/manual/contracts.md) and
   [Verification](docs/manual/verification.md): `requires`, `ensures`, and
   invariants, checked at run time and proved for every input by
-  `aura verify`.
+  `aura verify`. [What Proofs Trust](docs/manual/trust.md) lists what those
+  proofs rely on.
 - [Examples](examples/README.md): the categorized library of runnable
   programs.
 - [Language Specification](docs/manual/language-specification.md) and
