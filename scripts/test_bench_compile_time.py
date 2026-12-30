@@ -47,7 +47,7 @@ class CompileTimeBenchmarkTests(unittest.TestCase):
         for name, subject in bench.load_subjects().items():
             if subject['expected'] is not None:
                 path = bench.ROOT / subject['source']
-            source = (path / subject['entry'] if path.is_dir() else path).read_text()
+                source = (path / subject['entry'] if path.is_dir() else path).read_text()
                 self.assertIn('build time edit 1")\n', bench.edit_source(source, 1), name)
                 self.assertFalse(bench.edit_source(source, 1).endswith('build time edit 1")\n'), name)
 
