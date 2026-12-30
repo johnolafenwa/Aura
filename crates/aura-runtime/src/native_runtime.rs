@@ -594,6 +594,8 @@ struct DirectRecoveredCall {
     generator_depth: usize,
     /// Locks the caller held before invoking the recovered function.
     locks: HeldCellMark,
+    /// Whether the caller runs a `with` exit after its budget was spent.
+    unwinding: bool,
     /// The caller's state, which the function's state stands in for.
     caller: Box<DirectTaskRuntimeState>,
 }
@@ -6708,6 +6710,7 @@ fn propagate_generator_drop_exit() {
             }
             crate::runtime_value::PendingGeneratorDropExit::Cancelled => {
                 if in_foreign_callback {
+                    crate::runtime_value::time_budget_unwinds();
                     drain_direct_cleanup_stack();
                     std::panic::panic_any(TaskCancelledSignal);
                 }
@@ -7441,7 +7444,7 @@ fn run_sandboxed_function(child: &'static crate::sandbox::child::Child) -> ! {
         })
         .map(std::thread::JoinHandle::join);
     match outcome {
-        Ok(Ok(Err(trap))) => child.finish_trap(&Trap::of(trap)),
+        Ok(Ok(Err(trap))) => child.finish_trap(Trap::of(trap)),
         _ => child.finish_failed("the runtime failed to run the function"),
     }
 }
@@ -28164,13 +28167,19 @@ where
     let timeout = crate::runtime_value::duration_to_host_timer(nanoseconds, "sleep duration")
         .map_err(direct_timer_diagnostic)?;
     sleep(timeout).map_err(direct_timer_diagnostic)?;
-    Ok(())
+    slept_within_budget()
+}
+
+/// A budget that ran out ended the sleep. The call ends here, so that its
+/// `with` exits still run in full.
+fn slept_within_budget() -> Result<(), Diagnostic> {
+    crate::runtime_value::time_budget_trap().map_or(Ok(()), Err)
 }
 
 fn checked_sleep_with_runtime_scheduler(timeout: StdDuration) -> Result<(), Diagnostic> {
     sleep_with_runtime_scheduler(timeout, Some(&current_cancellation()))
         .map_err(direct_timer_diagnostic)?;
-    Ok(())
+    slept_within_budget()
 }
 
 unsafe fn release_abandoned_direct_task_args(args_address: usize) {
@@ -28823,6 +28832,7 @@ unsafe fn recover_direct_call(spawn: DirectTaskSpawn) -> *mut OpaqueValue {
         }))
     };
     let locks = sync_host::mark_held_cells();
+    let unwinding = crate::runtime_value::time_budget_unwinding();
     let caller_state = &mut caller as *mut CallerState;
     let outcome = crate::runtime_value::run_isolated(
         body,
@@ -28842,7 +28852,7 @@ unsafe fn recover_direct_call(spawn: DirectTaskSpawn) -> *mut OpaqueValue {
         }
         Err(crate::runtime_value::IsolatedFailure::Trap(trap)) => {
             sync_host::abandon_held_cells_since(locks);
-            crate::runtime_value::time_budget_trap_caught();
+            crate::runtime_value::time_budget_trap_caught(unwinding);
             result_err(crate::runtime_value::recovered_trap_value(trap))
         }
         Err(crate::runtime_value::IsolatedFailure::Exit(exit)) => {
@@ -28864,6 +28874,7 @@ unsafe fn recover_direct_call(spawn: DirectTaskSpawn) -> *mut OpaqueValue {
 /// reason other than a trap. Returns the first trap raised by a cleanup
 /// exit instead of unwinding out of the caller's boundary.
 fn drain_cleanups_for_task_exit() -> Option<Diagnostic> {
+    crate::runtime_value::time_budget_unwinds();
     let failure = if direct_runtime_error_capture_enabled() {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(drain_direct_cleanup_stack)) {
             Ok(()) => None,
@@ -28931,6 +28942,7 @@ pub unsafe extern "C-unwind" fn aura_direct_recover_begin(
         .unwrap_or_else(|| boxed_direct_task_runtime_state(true, DirectTaskAncestry::default()));
     let generator_depth = crate::runtime_value::running_generator_depth();
     let locks = sync_host::mark_held_cells();
+    let unwinding = crate::runtime_value::time_budget_unwinding();
     DIRECT_TASK_RUNTIME_STATES.with(|states| {
         let mut states = states.borrow_mut();
         let caller = states.get_or_default(key);
@@ -28954,6 +28966,7 @@ pub unsafe extern "C-unwind" fn aura_direct_recover_begin(
             jump_buffer,
             generator_depth,
             locks,
+            unwinding,
             caller,
         });
         set_current_task_native_slot(frames.as_ptr().cast());
@@ -29104,9 +29117,14 @@ fn stop_exit_at_recovered_call() {
         let call = DIRECT_TASK_RUNTIME_STATES.with(|states| {
             let mut states = states.borrow_mut();
             let call = states.get_mut(key)?.recovered_call.as_ref()?;
-            Some((call.jump_buffer, call.generator_depth, call.locks))
+            Some((
+                call.jump_buffer,
+                call.generator_depth,
+                call.locks,
+                call.unwinding,
+            ))
         });
-        let Some((jump_buffer, began_at_depth, locks)) = call else {
+        let Some((jump_buffer, began_at_depth, locks, unwinding)) = call else {
             return;
         };
         if began_at_depth != generator_depth {
@@ -29127,7 +29145,7 @@ fn stop_exit_at_recovered_call() {
         match exit.into_trap() {
             Ok(trap) => {
                 sync_host::abandon_held_cells_since(locks);
-                crate::runtime_value::time_budget_trap_caught();
+                crate::runtime_value::time_budget_trap_caught(unwinding);
                 let result =
                     boxed_value(result_err(crate::runtime_value::recovered_trap_value(trap)));
                 RECOVERED_TRAP.with(|slot| slot.set(result));

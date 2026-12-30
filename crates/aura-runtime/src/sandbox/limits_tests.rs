@@ -49,26 +49,30 @@ fn a_path_must_exist() {
     assert!(message.contains("`/no/such/place` in `write`"), "{message}");
 }
 
+fn covers(rule: &NetRule, address: &str) -> bool {
+    Address::parse(address).is_some_and(|address| rule.allows(&address))
+}
+
 #[test]
 fn a_net_rule_covers_the_name_the_program_writes() {
     let rule = NetRule::parse("API.example.com:443").unwrap();
-    assert!(rule.allows("api.example.com:443"));
-    assert!(rule.allows("api.EXAMPLE.com.:443"));
-    assert!(!rule.allows("api.example.com:80"));
-    assert!(!rule.allows("example.com:443"));
-    assert!(!rule.allows("93.184.216.34:443"));
-    assert!(!rule.allows("api.example.com"));
-    assert!(!rule.allows("api.example.com:https"));
+    assert!(covers(&rule, "api.example.com:443"));
+    assert!(covers(&rule, "api.EXAMPLE.com.:443"));
+    assert!(!covers(&rule, "api.example.com:80"));
+    assert!(!covers(&rule, "example.com:443"));
+    assert!(!covers(&rule, "93.184.216.34:443"));
+    assert!(!covers(&rule, "api.example.com"));
+    assert!(!covers(&rule, "api.example.com:https"));
 
     let any_host = NetRule::parse("*:53").unwrap();
-    assert!(any_host.allows("1.1.1.1:53") && !any_host.allows("1.1.1.1:54"));
+    assert!(covers(&any_host, "1.1.1.1:53") && !covers(&any_host, "1.1.1.1:54"));
     let any_port = NetRule::parse("localhost:*").unwrap();
-    assert!(any_port.allows("localhost:9000") && !any_port.allows("elsewhere:9000"));
-    assert!(NetRule::parse("*").unwrap().allows("anywhere:1"));
+    assert!(covers(&any_port, "localhost:9000") && !covers(&any_port, "elsewhere:9000"));
+    assert!(covers(&NetRule::parse("*").unwrap(), "anywhere:1"));
 
     let v6 = NetRule::parse("[::1]:80").unwrap();
-    assert!(v6.allows("[0:0:0:0:0:0:0:1]:80"));
-    assert!(!v6.allows("::1:80"));
+    assert!(covers(&v6, "[0:0:0:0:0:0:0:1]:80"));
+    assert!(!covers(&v6, "::1:80"));
 }
 
 #[test]
@@ -82,12 +86,72 @@ fn a_net_rule_that_would_match_nothing_is_refused() {
         "a:b:c",
         "[::1:80",
         "x:99999",
+        "x:0",
+        "x:+80",
+        "[*]:80",
+        "[localhost]:80",
+        "[fe80::1%lo]:80",
+        "127.0.0.1.:80",
+        "127.1:80",
+        "x.0x7f:80",
+        "a b:80",
+        "a\0b:80",
+        "user@host:80",
+        "a..b:80",
     ] {
         assert!(
             invalid(NetRule::parse(entry)).contains("in `net`"),
             "{entry}"
         );
     }
+}
+
+#[test]
+fn an_address_reads_one_way() {
+    let rule = NetRule::parse("127.0.0.1:80").unwrap();
+    assert!(covers(&rule, "127.0.0.1:80"));
+    for address in [
+        "127.0.0.1.:80",
+        "[127.0.0.1]:80",
+        "127.0.0.1:+80",
+        "127.1:80",
+    ] {
+        assert!(!covers(&rule, address), "{address}");
+        assert_eq!(Address::parse(address), None, "{address}");
+    }
+    let resolve = |address| Address::parse(address).unwrap().resolve().unwrap();
+    assert_eq!(resolve("127.0.0.1:80"), ["127.0.0.1:80".parse().unwrap()]);
+    assert_eq!(resolve("[::1]:80"), ["[::1]:80".parse().unwrap()]);
+    assert!(resolve("localhost:80").iter().all(|at| at.port() == 80));
+}
+
+#[test]
+fn a_variable_that_loads_code_is_refused() {
+    assert_eq!(check_variable("HOME"), Ok("HOME".to_string()));
+    assert!(check_variable("LD_LIBRARY_PATH").is_ok());
+    for name in ["", "A=b", "A\0"] {
+        assert!(invalid(check_variable(name)).contains("is not the name"));
+    }
+    for name in ["LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES"] {
+        assert!(invalid(check_variable(name)).contains("load code"));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_trap_is_cut_to_a_size_that_crosses() {
+    let trap = Trap {
+        message: "é".repeat(100_000),
+        frames: vec!["\0".repeat(5_000); 5_000],
+        ..Trap::default()
+    }
+    .bounded();
+    assert_eq!((trap.message.len(), trap.frames.len()), (16 << 10, 100));
+    let bytes = serde_json::to_vec(&trap).unwrap();
+    assert!(bytes.len() < super::super::wire::most_bytes(super::super::wire::TRAP));
+    let mut text = "aé".to_string();
+    shorten(&mut text, 2);
+    assert_eq!(text, "a");
 }
 
 #[test]

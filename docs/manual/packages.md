@@ -59,7 +59,7 @@ wall = "30s"
 read = ["data"]
 ```
 
-The section has no effect without `--sandbox`, and only the entry package's section counts. [A Whole Program](/manual/sandbox#a-whole-program) lists the keys.
+The section has no effect without `--sandbox`, and only the entry package's section counts. `memory`, `cpu` and `wall` always apply then. Access to files, the network and environment variables, and `allow_partial`, apply only with `--package-grants`, so that a package cannot give itself access. [A Whole Program](/manual/sandbox#a-whole-program) lists the keys.
 
 ### FFI Opt-In
 

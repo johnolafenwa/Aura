@@ -9,8 +9,8 @@
 //!
 //! `codec` carries the values, `limits` holds what a call may use, `host`
 //! is the operation both ways of running a program call, `wire` has the
-//! messages, `supervisor` is the caller's side, and `child` the new
-//! process, which `linux` and `macos` lock down.
+//! messages, `supervisor` is the caller's side with `output` and `guard`,
+//! and `child` the new process, which `linux` and `macos` lock down.
 
 pub mod codec;
 pub mod host;
@@ -20,6 +20,10 @@ pub mod limits;
 pub mod child;
 #[cfg(all(coverage, any(target_os = "linux", target_os = "macos")))]
 mod coverage;
+#[cfg(target_os = "macos")]
+mod guard;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod output;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod supervisor;
 #[cfg(target_os = "linux")]

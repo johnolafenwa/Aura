@@ -13,19 +13,26 @@ use aura_core::integer::{IntegerKind, IntegerRepresentation, IntegerValue};
 use aura_core::types::{substitute_type_in_context, Type};
 use serde::{Deserialize, Serialize};
 
+use crate::collection_index::hash_value;
 use crate::runtime_value::{
     nominal_runtime_base_name, shared_union_value, ArrayStorage, ArrayValue, DictEntries,
     EnumVariantValue, InstanceFields, InstanceValue, ListElements, MapValue, RuntimeName,
     SetElements, SetValue, TupleValue, Value, VecValue,
 };
 
-/// The deepest value that crosses. The walk is recursive, so the limit keeps
-/// it within the stack of the thread that runs it.
-const MAX_DEPTH: usize = 2_000;
+/// The deepest value that crosses. A task has a small stack, and to compare,
+/// copy or print a value walks it recursively. The caller has to survive all
+/// of that with whatever the process sends.
+pub(super) const MAX_DEPTH: usize = 200;
 
-/// The most values the caller builds from one result. A value takes more
-/// memory than its bytes on the wire, at worst one for each byte.
-const MAX_VALUES: usize = 1 << 24;
+/// The most memory the caller builds one result in. A value takes more
+/// memory than its bytes on the wire, and one of an empty class takes none
+/// there.
+const MAX_MEMORY: usize = 1 << 30;
+
+/// The most work spent on comparing keys that hash alike. A process could
+/// send a set made of only those, which takes the square of its size.
+const MAX_COMPARED: usize = 1 << 24;
 
 /// The types of one sandboxed call, and what the classes and enums they
 /// reach are made of.
@@ -73,7 +80,9 @@ impl CallTypes {
     pub fn decode(&self, bytes: &[u8], ty: &Type) -> Outcome<Value> {
         let mut input = Input {
             bytes,
-            values_left: MAX_VALUES,
+            memory_left: MAX_MEMORY,
+            compares_left: MAX_COMPARED,
+            unions: Vec::new(),
         };
         let value = self.read(&mut input, ty, 0)?;
         if !input.bytes.is_empty() {
@@ -215,25 +224,25 @@ impl CallTypes {
                 "a value is nested more than {MAX_DEPTH} levels deep"
             ));
         }
-        input.values_left = input
-            .values_left
-            .checked_sub(1)
-            .ok_or_else(|| format!("the value holds more than {MAX_VALUES} values"))?;
+        input.charge(size_of::<Value>())?;
         let depth = depth + 1;
         match ty {
             Type::Unit => Ok(Value::Unit),
-            Type::Tuple(types) => Ok(Value::Tuple(TupleValue {
-                element_types: types.clone(),
-                elements: types
-                    .iter()
-                    .map(|ty| self.read(input, ty, depth))
-                    .collect::<Outcome<_>>()?,
-            })),
+            Type::Tuple(types) => {
+                input.charge(types.len() * size_of::<Type>())?;
+                Ok(Value::Tuple(TupleValue {
+                    element_types: types.clone(),
+                    elements: types
+                        .iter()
+                        .map(|ty| self.read(input, ty, depth))
+                        .collect::<Outcome<_>>()?,
+                }))
+            }
             Type::Union(union) => {
                 let index = input.len()?;
                 let member = union.members.get(index).ok_or_else(|| mismatch(ty))?;
                 let payload = self.read(input, member, depth)?;
-                Ok(shared_union_value(Arc::new(ty.clone()), index, payload))
+                Ok(shared_union_value(input.union(ty), index, payload))
             }
             Type::Named(name, args) => self.read_named(input, ty, name, args, depth),
             _ => Err(mismatch(ty)),
@@ -274,6 +283,7 @@ impl CallTypes {
             },
             ("str", []) => {
                 let bytes = input.byte_string()?;
+                input.charge(bytes.len())?;
                 let text = std::str::from_utf8(bytes).map_err(|_| mismatch(ty))?;
                 Ok(Value::string(text))
             }
@@ -303,8 +313,11 @@ impl CallTypes {
             ("set", [element]) => {
                 let count = input.count()?;
                 let mut elements = SetElements::new();
+                let mut keys = Keys::default();
                 for _ in 0..count {
+                    let before = input.bytes.len();
                     let item = self.read(input, element, depth)?;
+                    keys.add(&item, before, input)?;
                     if elements.contains_key(&item) {
                         return Err(mismatch(ty));
                     }
@@ -318,8 +331,11 @@ impl CallTypes {
             ("dict", [key_type, value_type]) => {
                 let count = input.count()?;
                 let mut entries = DictEntries::new();
+                let mut keys = Keys::default();
                 for _ in 0..count {
+                    let before = input.bytes.len();
                     let key = self.read(input, key_type, depth)?;
+                    keys.add(&key, before, input)?;
                     let value = self.read(input, value_type, depth)?;
                     if entries.contains_key(&key) {
                         return Err(mismatch(ty));
@@ -349,7 +365,9 @@ impl CallTypes {
         if let Some(class) = self.classes.get(name) {
             let types = substitutions(&class.type_params, args);
             let mut fields = BTreeMap::new();
+            input.charge(FIELDS_NODE * (1 + class.fields.len() / 6))?;
             for (field, field_type) in &class.fields {
+                input.charge(field.len())?;
                 let field_type = substitute_type(field_type, &types);
                 fields.insert(field.clone(), self.read(input, &field_type, depth)?);
             }
@@ -456,13 +474,57 @@ fn read_array(input: &mut Input<'_>, element: &Type) -> Outcome<Value> {
         .map_err(|error| error.message)
 }
 
-/// The bytes not read yet.
+/// What the map of a class's fields takes for the first few of them, and
+/// for each few more.
+const FIELDS_NODE: usize = 11 * (size_of::<String>() + size_of::<Value>());
+
+/// The bytes not read yet, and what is left of the limits.
 struct Input<'a> {
     bytes: &'a [u8],
-    values_left: usize,
+    memory_left: usize,
+    compares_left: usize,
+    /// The unions read so far: every value of one shares its type.
+    unions: Vec<Arc<Type>>,
+}
+
+/// How often each hash came up among the keys of one collection.
+#[derive(Default)]
+struct Keys(std::collections::HashMap<u64, usize>);
+
+impl Keys {
+    /// Counts what it takes to compare `key`, which began with `before`
+    /// bytes left, with the keys that hash alike.
+    fn add(&mut self, key: &Value, before: usize, input: &mut Input<'_>) -> Outcome<()> {
+        let alike = self.0.entry(hash_value(key)).or_default();
+        let size = 1 + (before - input.bytes.len()) / 8;
+        input.compares_left = alike
+            .checked_mul(size)
+            .and_then(|work| input.compares_left.checked_sub(work))
+            .ok_or("too many keys of a set or a dict are alike")?;
+        *alike += 1;
+        Ok(())
+    }
 }
 
 impl<'a> Input<'a> {
+    fn charge(&mut self, bytes: usize) -> Outcome<()> {
+        self.memory_left = self.memory_left.checked_sub(bytes).ok_or_else(|| {
+            format!(
+                "the value takes more than {} MiB of memory",
+                MAX_MEMORY >> 20
+            )
+        })?;
+        Ok(())
+    }
+
+    fn union(&mut self, ty: &Type) -> Arc<Type> {
+        if let Some(union) = self.unions.iter().find(|union| ***union == *ty) {
+            return union.clone();
+        }
+        self.unions.push(Arc::new(ty.clone()));
+        self.unions[self.unions.len() - 1].clone()
+    }
+
     fn take(&mut self, len: usize) -> Outcome<&'a [u8]> {
         if len > self.bytes.len() {
             return Err("the value ends early".to_string());

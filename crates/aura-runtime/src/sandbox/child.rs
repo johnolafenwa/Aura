@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use super::limits::{Failure, Trap};
-use super::supervisor::{lock, read_answer, CHANNEL_VARIABLE};
+use super::limits::{attempt, shorten, Failure, Trap};
+use super::supervisor::{lock, read_answer, CHANNEL_VARIABLE, LIBRARY_PATHS};
 use super::system;
 use super::wire::{self, ConnectRequest, Progress, Reader, Start, Target, Unsupported};
 
@@ -47,6 +47,8 @@ pub fn current() -> Option<&'static Child> {
 /// needs to distrust the process.
 pub fn enter(prepare: impl FnOnce(&Start, &[u8]) -> Result<(), String>) {
     HOST.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    super::guard::enter();
     let Some(channel) = take_channel() else {
         return;
     };
@@ -57,16 +59,21 @@ pub fn enter(prepare: impl FnOnce(&Start, &[u8]) -> Result<(), String>) {
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 1);
     }
-    system::close_descriptors_except(channel.as_raw_fd());
+    let closed = system::close_descriptors_except(channel.as_raw_fd());
     #[cfg(coverage)]
     super::coverage::open();
     let Some((start, body)) = read_start(&channel) else {
         // The caller is gone.
         exit(1);
     };
-    let locked = prepare(&start, &body)
-        .map_err(Failure::Failed)
+    let locked = attempt("close files", closed)
+        .and_then(|()| prepare(&start, &body).map_err(Failure::Failed))
         .and_then(|()| system::lock_down(&start.limits));
+    for name in LIBRARY_PATHS {
+        if !start.limits.env.iter().any(|kept| kept == name) {
+            std::env::remove_var(name);
+        }
+    }
     let child = CHILD.get_or_init(|| Child {
         start,
         body,
@@ -109,7 +116,7 @@ fn read_start(channel: &OwnedFd) -> Option<(Start, Vec<u8>)> {
     let mut reader = Reader::default();
     let message = loop {
         // The caller is trusted, so its message has no limit.
-        if let Some(message) = reader.take(usize::MAX).ok()? {
+        if let Some(message) = reader.take(|_| usize::MAX).ok()? {
             break message;
         }
         if reader.fill(channel.as_fd()).ok()? == Progress::End {
@@ -163,9 +170,14 @@ impl Child {
                 let message = serde_json::to_vec(&message).unwrap_or_default();
                 self.send_last(wire::UNSUPPORTED, &message)
             }
-            Failure::Failed(reason) => self.send_last(wire::FAILED, reason.as_bytes()),
-            other => self.send_last(wire::FAILED, format!("{other:?}").as_bytes()),
+            Failure::Failed(reason) => self.send_failed(reason),
+            other => self.send_failed(format!("{other:?}")),
         }
+    }
+
+    fn send_failed(&self, mut reason: String) -> ! {
+        shorten(&mut reason, wire::most_bytes(wire::FAILED));
+        self.send_last(wire::FAILED, reason.as_bytes())
     }
 
     /// The function runs next: its memory is counted from here, and the
@@ -187,14 +199,15 @@ impl Child {
         self.send_last(wire::RESULT, bytes)
     }
 
-    pub fn finish_trap(&self, trap: &Trap) -> ! {
+    pub fn finish_trap(&self, trap: Trap) -> ! {
         flush();
-        self.send_last(wire::TRAP, &serde_json::to_vec(trap).unwrap_or_default())
+        let trap = serde_json::to_vec(&trap.bounded()).unwrap_or_default();
+        self.send_last(wire::TRAP, &trap)
     }
 
     pub fn finish_failed(&self, reason: &str) -> ! {
         flush();
-        self.send_last(wire::FAILED, reason.as_bytes())
+        self.send_failed(reason.to_string())
     }
 
     /// Ends a program whose `main` returned `status`.

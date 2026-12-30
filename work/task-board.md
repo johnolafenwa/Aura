@@ -17,8 +17,7 @@ Last updated: 2026-12-30
 - Done: `sandbox.run`, `aura run --sandbox`, `control.budget`, ADR-0315 and
   ADR-0316, checkpoint 99, AU2152, AU4011, AU4012, manual, book and changelog.
   [Work note](2026-12-30-sandbox.md)
-- Remaining: CI, a security review, and Windows. This merges after 0.19.0 is
-  tagged.
+- Remaining: CI and Windows. A first security review is done and handled.
 
 ## Proved agent tools (in review)
 

@@ -45,6 +45,14 @@ pub fn sandboxed_program(
     })
 }
 
+impl SandboxedProgram {
+    /// Whether the program brings C libraries or assembly. Their own code can
+    /// run while they load, before any limit holds.
+    pub fn loads_native_code(&self) -> bool {
+        !self.module.foreign_link.is_blank()
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl SandboxedProgram {
     /// Runs the program, which this process holds after `enter_sandbox`.
@@ -53,6 +61,8 @@ impl SandboxedProgram {
             .expect("only a sandboxed process gets a program");
         let entry = Entry::Call(Box::new(move |runtime: &mut MirRuntime| {
             child.begin();
+            // The program's own code computes them, so they count.
+            runtime.initialize_module_constants()?;
             runtime.run_entry(None)
         }));
         run_validated_entry(self.module, entry, Some(stdout_sink), self.arguments, true)
@@ -138,6 +148,8 @@ fn run_sandboxed_function(
             .cloned()
             .unwrap_or_else(|| child.finish_failed("the program has no such function"));
         child.begin();
+        // The program's own code computes them, so they count.
+        runtime.initialize_module_constants()?;
         let value = runtime
             .call_function(&function, None, args)?
             .value
@@ -151,7 +163,7 @@ fn run_sandboxed_function(
         let _ = std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes());
     });
     match run_validated_entry(module, entry, Some(sink), Vec::new(), trusted_ffi) {
-        Err(trap) => child.finish_trap(&Trap::of(trap)),
+        Err(trap) => child.finish_trap(Trap::of(trap)),
         Ok(_) => child.finish_failed("the function ended without a value"),
     }
 }

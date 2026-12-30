@@ -26,7 +26,7 @@ aura check app.au
 | `aura run file.au` | Execute through the MIR runtime, which is the default backend. |
 | `aura run --backend mir\|direct\|auto file.au` | Choose the execution backend explicitly. |
 | `aura run file.au -- args...` | Execute with program arguments available through `sys.args()`. |
-| `aura run --sandbox [limits] file.au` | Run the program in a process that can use only what the limits allow, such as `--memory 512MB`, `--wall 30s` and `--read data`. See [A Whole Program](/manual/sandbox#a-whole-program). |
+| `aura run --sandbox [limits] file.au` | Run the program in a process that can use only what the limits allow, such as `--memory 512MB`, `--wall 30s` and `--read data`. The build uses no network, C libraries need `--allow-ffi`, and access that the package asks for needs `--package-grants`. See [A Whole Program](/manual/sandbox#a-whole-program). |
 | `aura build -o path file.au` | Verify, then build a native binary without the bounds, overflow, divisor, and `assert` checks that are proved never to fail. See [Verification](/manual/verification#trust). |
 | `aura build --no-verify -o path file.au` | Build without verifying first; `aura run` and `aura test` take `--no-verify` too. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |

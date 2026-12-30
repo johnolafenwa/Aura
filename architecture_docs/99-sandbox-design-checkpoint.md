@@ -29,10 +29,18 @@ inside a task ([ADR-0316](decisions/0316-time-budgets.md)).
 | memory | `RLIMIT_AS`, before the memory is used | the supervisor watches, after |
 | CPU and elapsed time | the supervisor | the supervisor |
 | connections | the supervisor connects and passes the socket | the same |
+| output | `output.rs` carries it from pipes | the same |
+| the end of the caller | a signal from the system | `guard.rs`, a process that waits for it |
 
 ## Gaps Left
 
 - Windows.
-- File metadata stays visible on both systems.
+- File metadata stays visible on both systems, and `/proc` does on Linux when a
+  call may read `/`.
+- macOS does not count mapped files or purgeable memory.
+- The search for a host name runs in the caller and cannot be stopped. The
+  number of such threads is bounded.
+- The compiler and the solver run outside the sandbox.
 - No limit on bytes written.
-- The security review.
+- Exit status 86 means that memory ran out, so a program that exits with it gets
+  the wrong message.

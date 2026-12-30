@@ -14,7 +14,7 @@ fn messages_arrive_whole_and_in_order() {
     let mut reader = Reader::default();
     let mut messages = Vec::new();
     while reader.fill(right.as_fd()).unwrap() != Progress::End {
-        while let Some(message) = reader.take(MAX_MESSAGE).unwrap() {
+        while let Some(message) = reader.take(most_bytes).unwrap() {
             messages.push(message);
         }
     }
@@ -35,7 +35,7 @@ fn a_descriptor_crosses_with_its_message() {
     let mut reader = Reader::default();
     assert_eq!(reader.fill(right.as_fd()).unwrap(), Progress::Read);
     let message = loop {
-        if let Some(message) = reader.take(10).unwrap() {
+        if let Some(message) = reader.take(most_bytes).unwrap() {
             break message;
         }
         reader.fill(right.as_fd()).unwrap();
@@ -53,15 +53,52 @@ fn a_descriptor_crosses_with_its_message() {
 #[test]
 fn a_message_over_the_limit_is_refused_before_it_is_read() {
     let (left, right) = socket_pair().unwrap();
-    let mut header = vec![RESULT];
-    header.extend_from_slice(&u64::MAX.to_le_bytes());
-    send_with_descriptor(left.as_raw_fd(), &header, None).unwrap();
-    let mut reader = Reader::default();
-    reader.fill(right.as_fd()).unwrap();
-    assert_eq!(
-        reader.take(MAX_MESSAGE).unwrap_err().kind(),
-        io::ErrorKind::InvalidData
-    );
+    for (tag, len) in [
+        (RESULT, u64::MAX),
+        (RESULT, MAX_RESULT as u64 + 1),
+        (READY, 1),
+        (STATUS, 5),
+        (CONNECT, 8 << 10),
+        (99, 1),
+    ] {
+        let mut header = vec![tag];
+        header.extend_from_slice(&len.to_le_bytes());
+        send_with_descriptor(left.as_raw_fd(), &header, None, 0).unwrap();
+        let mut reader = Reader::default();
+        reader.fill(right.as_fd()).unwrap();
+        assert_eq!(
+            reader.take(most_bytes).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}
+
+#[test]
+fn a_full_socket_waits_or_gives_up() {
+    let (left, right) = socket_pair().unwrap();
+    std::os::unix::net::UnixStream::from(left.try_clone().unwrap())
+        .set_nonblocking(true)
+        .unwrap();
+    let large = vec![0; 4 << 20];
+    let error = send(left.as_fd(), RESULT, &[&large], None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    drop(right);
+
+    let (left, right) = socket_pair().unwrap();
+    std::os::unix::net::UnixStream::from(left.try_clone().unwrap())
+        .set_nonblocking(true)
+        .unwrap();
+    let reader = std::cell::RefCell::new(Reader::default());
+    let wait = || reader.borrow_mut().fill(right.as_fd()).map(drop);
+    send_with(left.as_fd(), RESULT, &[&large], None, &wait).unwrap();
+    let mut reader = reader.into_inner();
+    let message = loop {
+        if let Some(message) = reader.take(most_bytes).unwrap() {
+            break message;
+        }
+        reader.fill(right.as_fd()).unwrap();
+    };
+    assert_eq!(message.payload, large);
 }
 
 #[test]

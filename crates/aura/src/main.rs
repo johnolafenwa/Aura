@@ -177,6 +177,11 @@ fn main() {
             let (diagnostic_format, input_args) = parse_diagnostic_format(input_args.to_vec());
             let (no_verify, input_args) = verify_gate::take_no_verify(input_args);
             let (sandbox, input_args) = sandbox_run::Settings::take(input_args);
+            if sandbox.is_some() {
+                // The program gets no connection it was not given, and nor
+                // does its package: what it depends on has to be here.
+                aura_compiler::set_offline_mode(true);
+            }
             let input_args = apply_target_cpu(input_args);
             let (mut run_backend, input_args) = parse_run_backend(input_args);
             if sandbox.is_some() && diagnostic_format == DiagnosticFormat::Json {
@@ -189,16 +194,16 @@ fn main() {
                 run_backend = RunBackend::Mir;
             }
             let input = read_input(&mut input_args.into_iter());
+            let sandbox = sandbox.map(|settings| {
+                settings
+                    .limits(Path::new(&input.path), native_cache_root().as_deref())
+                    .unwrap_or_else(|error| sandbox_run::fail(diagnostic_format, &input, &error))
+            });
             let _package = (run_backend != RunBackend::Mir)
                 .then(|| build_options::package_scope(Path::new(&input.path), diagnostic_format));
             diagnostic_options
                 .unwrap()
                 .before_build(&input, diagnostic_format);
-            let sandbox = sandbox.map(|settings| {
-                settings
-                    .limits(Path::new(&input.path))
-                    .unwrap_or_else(|error| sandbox_run::fail(diagnostic_format, &input, &error))
-            });
             verify_gate::verify_or_exit(&input.gate_entry(), diagnostic_format, no_verify);
             let mut json_native_fallback = None;
             if run_backend != RunBackend::Mir {
@@ -259,8 +264,8 @@ fn main() {
                     }
                 }
             }
-            if let Some(limits) = sandbox {
-                match sandbox_run::interpret(&input, program_args, limits, diagnostic_format) {
+            if let Some(sandbox) = sandbox {
+                match sandbox_run::interpret(&input, program_args, sandbox, diagnostic_format) {
                     Ok(status) => process::exit(status),
                     Err(error) => sandbox_run::fail(diagnostic_format, &input, &error),
                 }
@@ -2724,7 +2729,7 @@ fn parse_run_backend(args: Vec<String>) -> (RunBackend, Vec<String>) {
 fn run_through_native_backend(
     input: &Input,
     program_args: &[String],
-    sandbox: Option<&aura_compiler::sandbox::limits::Limits>,
+    sandbox: Option<&sandbox_run::Sandbox>,
     backend: RunBackend,
     report_progress: bool,
     capture_structured_diagnostics: bool,
@@ -2742,6 +2747,14 @@ fn run_through_native_backend(
         Err(error) => return NativeRunOutcome::Diagnostic(error),
     };
     mir.sandboxed = sandbox.is_some();
+    if let Some(sandbox) = sandbox {
+        // Asked before the linker reads any library of the package's.
+        let brings_some = !mir.foreign_link.is_blank();
+        if let Err(error) = sandbox_run::check_native_code(sandbox, brings_some) {
+            return NativeRunOutcome::Diagnostic(error);
+        }
+    }
+    let sandbox = sandbox.map(|sandbox| &sandbox.limits);
 
     let caching_available = native_cache_root().is_some();
     let mut launch_invalidated_entry = None;
@@ -7474,7 +7487,7 @@ fn usage_text() -> &'static str {
        or: aura <ast|ast-json|mir|analyze> <file.au>\n\
        or: aura <check|run|ast|ast-json|mir|analyze> --stdin <virtual-path>\n\
        or: aura run [--cfg name[=value]] [--backend mir|direct|auto] [--target-cpu <name>] [--offline] <file.au> [-- <program-args>...]\n\
-       or: aura run --sandbox [--memory <size>] [--cpu <time>] [--wall <time>] [--read <path>]... [--write <path>]... [--net <host:port>]... [--env <name>]... [--allow-partial] <file.au> [-- <program-args>...]\n\
+       or: aura run --sandbox [--memory <size>] [--cpu <time>] [--wall <time>] [--read <path>]... [--write <path>]... [--net <host:port>]... [--env <name>]... [--allow-partial] [--package-grants] [--allow-ffi] <file.au> [-- <program-args>...]\n\
        or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] <file.au>\n\
        or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] --stdin <virtual-path>\n\
        or: aura build -o <output> --lib [--name <c-name>] [--header <file.h>] [--cfg name[=value]] [--keep-proved-checks | --remove-proved-checks] [--offline] [--format human|json] <file.au>\n\

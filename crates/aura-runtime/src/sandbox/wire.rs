@@ -30,9 +30,22 @@ pub const STATUS: u8 = 8;
 
 const HEADER: usize = 9;
 
-/// The most bytes of one message the caller reads. The process may be under
-/// the control of what it runs, and the caller holds the bytes in memory.
-pub const MAX_MESSAGE: usize = 64 << 20;
+/// The most bytes of a function's value the caller reads. The process may be
+/// under the control of what it runs, and the caller holds the bytes in
+/// memory.
+pub const MAX_RESULT: usize = 64 << 20;
+
+/// The most bytes of each kind of message the caller reads.
+pub fn most_bytes(tag: u8) -> usize {
+    match tag {
+        STATUS => 4,
+        CONNECT => 4 << 10,
+        UNSUPPORTED | FAILED => 64 << 10,
+        TRAP => 1 << 20,
+        RESULT => MAX_RESULT,
+        _ => 0,
+    }
+}
 
 /// The most descriptors that wait for the message they came with.
 const MAX_WAITING_DESCRIPTORS: usize = 64;
@@ -97,22 +110,36 @@ pub fn send(
     payload: &[&[u8]],
     descriptor: Option<BorrowedFd<'_>>,
 ) -> io::Result<()> {
+    let full = || Err(io::ErrorKind::WouldBlock.into());
+    send_with(socket, tag, payload, descriptor, &full)
+}
+
+/// Sends one message. When the socket does not wait, `wait` runs each time
+/// it is full.
+pub fn send_with(
+    socket: BorrowedFd<'_>,
+    tag: u8,
+    payload: &[&[u8]],
+    descriptor: Option<BorrowedFd<'_>>,
+    wait: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
     let len = payload.iter().map(|part| part.len() as u64).sum::<u64>();
     let mut header = [0; HEADER];
     header[0] = tag;
     header[1..].copy_from_slice(&len.to_le_bytes());
     // The descriptor goes with the first byte the system takes.
-    let sent = send_with_descriptor(socket.as_raw_fd(), &header, descriptor)?;
-    write_all(socket.as_raw_fd(), &header[sent..])?;
-    payload
-        .iter()
-        .try_for_each(|part| write_all(socket.as_raw_fd(), part))
-}
-
-fn write_all(socket: RawFd, mut bytes: &[u8]) -> io::Result<()> {
-    while !bytes.is_empty() {
-        let sent = send_with_descriptor(socket, bytes, None)?;
-        bytes = &bytes[sent..];
+    let mut descriptor = descriptor;
+    for mut part in std::iter::once(&header[..]).chain(payload.iter().copied()) {
+        while !part.is_empty() {
+            match send_with_descriptor(socket.as_raw_fd(), part, descriptor, 0) {
+                Ok(sent) => {
+                    descriptor = None;
+                    part = &part[sent..];
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => wait()?,
+                Err(error) => return Err(error),
+            }
+        }
     }
     Ok(())
 }
@@ -121,11 +148,13 @@ fn write_all(socket: RawFd, mut bytes: &[u8]) -> io::Result<()> {
 #[repr(C, align(8))]
 struct ControlBuffer([u8; 64]);
 
-/// Sends some of `bytes`, never raising `SIGPIPE`.
+/// Sends some of `bytes`, never raising `SIGPIPE`. `flags` can say not to
+/// wait, whatever the socket is set to.
 pub fn send_with_descriptor(
     socket: RawFd,
     bytes: &[u8],
     descriptor: Option<BorrowedFd<'_>>,
+    flags: libc::c_int,
 ) -> io::Result<usize> {
     let mut part = libc::iovec {
         iov_base: bytes.as_ptr() as *mut libc::c_void,
@@ -151,7 +180,7 @@ pub fn send_with_descriptor(
                 .write_unaligned(descriptor.as_raw_fd());
         }
         loop {
-            let sent = libc::sendmsg(socket, &message, send_flags());
+            let sent = libc::sendmsg(socket, &message, flags | send_flags());
             if sent >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 break sent;
             }
@@ -210,6 +239,9 @@ pub fn receive_with_descriptors(
             }
             header = libc::CMSG_NXTHDR(&message, header);
         }
+        if message.msg_flags & libc::MSG_CTRUNC != 0 {
+            return Err(io::Error::other("too many descriptors in one message"));
+        }
         Ok(received)
     }
 }
@@ -218,6 +250,8 @@ pub fn receive_with_descriptors(
 #[derive(Default)]
 pub struct Reader {
     bytes: Vec<u8>,
+    /// How many of the bytes `take` has given out.
+    taken: usize,
     descriptors: VecDeque<OwnedFd>,
 }
 
@@ -232,6 +266,7 @@ pub enum Progress {
 impl Reader {
     /// Reads what has arrived, without waiting when the socket does not.
     pub fn fill(&mut self, socket: BorrowedFd<'_>) -> io::Result<Progress> {
+        self.bytes.drain(..std::mem::take(&mut self.taken));
         let mut chunk = [0; 64 << 10];
         match receive_with_descriptors(socket.as_raw_fd(), &mut chunk, &mut self.descriptors) {
             Ok(0) => Ok(Progress::End),
@@ -256,23 +291,24 @@ impl Reader {
         }
     }
 
-    /// The next whole message.
-    pub fn take(&mut self, max: usize) -> io::Result<Option<Message>> {
-        if self.bytes.len() < HEADER {
+    /// The next whole message. One longer than `most` allows for its tag is
+    /// refused as soon as its header is there.
+    pub fn take(&mut self, most: impl Fn(u8) -> usize) -> io::Result<Option<Message>> {
+        let waiting = &self.bytes[self.taken..];
+        let Some((header, rest)) = waiting.split_first_chunk::<HEADER>() else {
             return Ok(None);
-        }
-        let len = u64::from_le_bytes(self.bytes[1..HEADER].try_into().expect("eight bytes"));
+        };
+        let tag = header[0];
+        let len = u64::from_le_bytes(header[1..].try_into().expect("eight bytes"));
         let len = usize::try_from(len)
             .ok()
-            .filter(|len| *len <= max)
+            .filter(|len| *len <= most(tag))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a message is too large"))?;
-        if self.bytes.len() - HEADER < len {
+        let Some(payload) = rest.get(..len) else {
             return Ok(None);
-        }
-        let rest = self.bytes.split_off(HEADER + len);
-        let mut payload = std::mem::replace(&mut self.bytes, rest);
-        let tag = payload[0];
-        payload.drain(..HEADER);
+        };
+        let payload = payload.to_vec();
+        self.taken += HEADER + len;
         // Only this message carries a descriptor.
         let descriptor = (tag == CONNECT)
             .then(|| self.descriptors.pop_front())

@@ -14,7 +14,9 @@ in this file.
   memory limit holds only in part and needs `allow_partial=true`. See
   [Sandbox Module](docs/manual/sandbox.md).
 - `aura run --sandbox` runs a whole program under the same limits, from flags
-  or from `[sandbox]` in `Aura.toml`.
+  or from `[sandbox]` in `Aura.toml`. Access that the file asks for needs
+  `--package-grants`, a package with C libraries needs `--allow-ffi`, and the
+  build uses no network.
 - `control.budget(time, function, arguments...)` ends a call that takes too
   long, without a new process and on every system. See
   [`control.budget`](docs/manual/failure-recovery.md#control-budget).

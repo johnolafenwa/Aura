@@ -17,6 +17,18 @@ children: AU4012 the call used more time than its budget of 200ms
 enter budget
 exit budget
 guarded: AU4012 the call used more time than its budget of 200ms
+enter nap
+true
+true
+true
+exit nap
+careful nap: AU4012 the call used more time than its budget of 50ms
+enter spin
+true
+true
+true
+exit spin
+careful spin: AU4012 the call used more time than its budget of 50ms
 fails: AU4003 list index `3` is out of bounds for length `1`
 zero: AU4012 the call used more time than its budget of 0ms
 again: returned

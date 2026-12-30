@@ -1,0 +1,26 @@
+name: Sandbox on macOS
+on:
+  push:
+    branches: [claude/project-thread-sg6to1]
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 1}
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with: {toolchain: 1.95.0, components: clippy}
+      - run: cargo test -p aura-runtime --test sandbox
+      - if: always()
+        run: "cargo test -p aura-runtime --lib sandbox::"
+      - if: always()
+        run: cargo clippy -p aura-runtime --all-targets
