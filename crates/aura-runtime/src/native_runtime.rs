@@ -9834,6 +9834,25 @@ pub extern "C-unwind" fn aura_direct_string_affix_literal(
     })
 }
 
+/// Search a borrowed UTF-8 string for a literal without boxing the receiver.
+///
+/// # Safety
+///
+/// Both pointers span the stated numbers of live UTF-8 bytes.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_affix_view(
+    ptr: *const u8,
+    len: usize,
+    part_ptr: *const u8,
+    part_len: usize,
+    kind: i64,
+) -> i64 {
+    // SAFETY: the caller lends two valid UTF-8 slices for this call.
+    let text = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(ptr, len)) };
+    let part = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(part_ptr, part_len)) };
+    i64::from(affix_holds(text, part, kind))
+}
+
 /// Whether `text` contains `part`, starts with it (`kind` 1), or ends with
 /// it (`kind` 2).
 #[inline(always)]
@@ -9902,20 +9921,44 @@ pub extern "C-unwind" fn aura_direct_string_strip_literal(
         // SAFETY: generated code passes a live box.
         unsafe {
             with_value(value, |value| match value {
-                Value::String(text) => {
-                    let kept = if kind == 1 {
-                        text.strip_prefix(part)
-                    } else {
-                        text.strip_suffix(part)
-                    };
-                    kept.map_or(std::ptr::null_mut(), boxed_str_copy)
-                }
+                Value::String(text) => strip_text(text, part, kind),
                 other => runtime_error(format!(
                     "expected `str`, found `{}`",
                     value_type_name(other)
                 )),
             })
         }
+    })
+}
+
+fn strip_text(text: &str, part: &str, kind: i64) -> *mut OpaqueValue {
+    let kept = if kind == 1 {
+        text.strip_prefix(part)
+    } else {
+        text.strip_suffix(part)
+    };
+    kept.map_or(std::ptr::null_mut(), boxed_str_copy)
+}
+
+/// Return an independent copy after removing a prefix or suffix, or
+/// null on a miss. A matching empty remainder still has a box.
+///
+/// # Safety
+///
+/// Both pointers span the stated numbers of live UTF-8 bytes.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_strip_view(
+    ptr: *const u8,
+    len: usize,
+    part_ptr: *const u8,
+    part_len: usize,
+    kind: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller lends two valid UTF-8 slices for this call.
+        let text = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(ptr, len)) };
+        let part = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(part_ptr, part_len)) };
+        strip_text(text, part, kind)
     })
 }
 

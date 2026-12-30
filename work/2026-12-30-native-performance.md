@@ -724,3 +724,37 @@ each. The same run measured 1.301 and 1.104 at the cutoff. SQL and
 the browser still exceeded twice Rust's time. The broker and key-value
 server results changed sharply between runs. Treat their scheduler
 results separately from CPU improvements.
+
+## Read Decoded Text In Place
+
+A local string can borrow a successful UTF-8 decode from a private byte
+list. The compiler checks every path from the decode to the string's
+release. A use or release of the byte list in that window disqualifies
+the borrow. A recursive decoder keeps its entry checks. A bad slice or
+invalid UTF-8 takes the original call, including its error handling.
+
+A literal prefix, suffix or substring test can read a view. A strip
+returns an owned result. A trim can lend its result only when the read
+finishes before the receiver's original release.
+
+The first tests lacked the view operations and the object still called
+the boxed decoder. A task start disabled the read even for a private
+list. A second case copied the string once per trim. Both cases have
+regression tests. All 23 focused runtime, 61 compiler and 31
+representation tests passed. Four fixtures and 500 lines of Unicode
+output agreed across MIR and both native check modes. All three modes
+reported AU4003 at the same slice for a start of -7. The verifier
+proved four of five checks in the decoder fixture. The unrestricted
+slice endpoint keeps its runtime check because it can be negative.
+
+A 500-page run made 500 boxed slice decodes against 208,227 and
+1,528,325 boxes against 1,741,101. Both runs freed every box. With the
+same runtime and 21 paired runs on CPU 4, median CPU time was 265.84 ms
+against 268.96 for the browser, 53.78 against 56.30 for the spreadsheet
+and 94.07 against 90.38 for SQL. The allocation change buys little
+browser time by itself.
+
+We also tried folding repeated header tests in SQL's generated code.
+In 25 runs the original took 77.37 ms, the best variant 75.41 and
+reoptimizing the same code without a change took 75.59. Combining the
+changes took 77.42. We dropped the experiment.

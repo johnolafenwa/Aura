@@ -103,6 +103,12 @@ fn private_chain<'a>(function: &'a MirFunction, first: &'a Instruction) -> Optio
     parts.then_some(names)
 }
 
+/// The private split passes its receiver to the runtime as bytes.
+pub(super) fn reads_words(function: &MirFunction, inst: &Instruction) -> bool {
+    range_loops::assigned(inst).is_some_and(|(_, value)| split(value).is_some())
+        && private_chain(function, inst).is_some()
+}
+
 impl FunctionCompiler<'_> {
     pub(super) fn plan_split_pairs(&mut self, function: &MirFunction) {
         for inst in function.blocks.iter().flat_map(|b| &b.instructions) {

@@ -665,7 +665,8 @@ impl FunctionCompiler<'_> {
     /// keeps them (see [`split_parts`]), leaving out each whose receiver
     /// this body cannot hold still for the window: it must be an element
     /// slot of a list the window does not name and no `Lend` fills, a
-    /// borrowed parameter, or a local that owns its box. A list or a loan
+    /// borrowed parameter, a decoded view still in scope, or a local
+    /// that owns its box. A list or a loan
     /// that another way of compiling the function claims keeps its list
     /// too.
     pub(super) fn plan_split_parts(&mut self, function: &MirFunction) {
@@ -697,6 +698,10 @@ impl FunctionCompiler<'_> {
                         })
             } else if function.params.iter().any(|param| param.name == receiver) {
                 true
+            } else if self.decoded_locals.contains_key(receiver) {
+                // The decoder's source is stable only up to the original
+                // release. Never move that release past a read of the trim.
+                part.trim.is_some() && part.receiver_release.is_none()
             } else {
                 !self.str_slots.contains_key(receiver) && self.owns_counted_handle(receiver)
             };

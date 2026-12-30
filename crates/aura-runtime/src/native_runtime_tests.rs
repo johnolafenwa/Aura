@@ -38057,3 +38057,56 @@ fn owned_text_edits_reuse_only_unique_boxes_and_refresh_their_views() {
         assert_eq!(expect_string(edit(locked)), expected);
     }
 }
+
+#[test]
+fn text_view_search_and_strip_preserve_empty_and_multibyte_parts() {
+    for text in [
+        "",
+        "xétude",
+        "é",
+        "☀🦉☀",
+        "abc\0def",
+        "A long string outside inline storage.",
+    ] {
+        for part in ["", "é", "☀", "🦉", "x", "z", "abc", "def", ".", "\0", text] {
+            for (kind, expected) in [
+                (0, text.contains(part)),
+                (1, text.starts_with(part)),
+                (2, text.ends_with(part)),
+            ] {
+                // SAFETY: the UTF-8 slices remain live for these calls.
+                let found = unsafe {
+                    super::aura_direct_string_affix_view(
+                        text.as_ptr(),
+                        text.len(),
+                        part.as_ptr(),
+                        part.len(),
+                        kind,
+                    )
+                };
+                assert_eq!(found, i64::from(expected));
+                if kind != 0 {
+                    let rest = if kind == 1 {
+                        text.strip_prefix(part)
+                    } else {
+                        text.strip_suffix(part)
+                    };
+                    let kept = unsafe {
+                        super::aura_direct_string_strip_view(
+                            text.as_ptr(),
+                            text.len(),
+                            part.as_ptr(),
+                            part.len(),
+                            kind,
+                        )
+                    };
+                    if let Some(rest) = rest {
+                        assert_eq!(expect_string(kept), rest);
+                    } else {
+                        assert!(kept.is_null());
+                    }
+                }
+            }
+        }
+    }
+}

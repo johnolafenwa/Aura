@@ -1,6 +1,6 @@
-//! Eliminate the temporary string between decoding a byte slice and
-//! appending it. Only the success path of a known direct callee is
-//! replaced. A miss calls it at the original point, before the append.
+//! Borrow a decoded byte slice for an append or a read-only local.
+//! Replace only the success path of a known direct callee. A miss
+//! calls it at the original point.
 
 use super::*;
 use crate::mir::{instruction_place_mentions, terminator_place_mentions};
@@ -250,13 +250,252 @@ pub(super) fn appends(function: &MirFunction, decoders: &HashSet<String>) -> Has
     names
 }
 
+/// True when every mention of `local` in this call is as an immutable
+/// argument. A move, a projection or a writeback needs a real owner.
+fn borrowed_argument(module: &MirModule, value: &Rvalue, local: &str) -> bool {
+    let Rvalue::Call {
+        callee: CallTarget::Name(name),
+        args,
+        ..
+    } = value
+    else {
+        return false;
+    };
+    let Some(callee) = module.functions.iter().find(|f| &f.name == name) else {
+        return false;
+    };
+    if !module.borrowing.contains(name) || args.len() != callee.params.len() {
+        return false;
+    }
+    let mut read = false;
+    for (arg, param) in args.iter().zip(&callee.params) {
+        if arg.writeback_place.as_deref().map(list_snapshots::root) == Some(local) {
+            return false;
+        }
+        if let Operand::Place(p) | Operand::MovePlace(p) = &arg.value {
+            if list_snapshots::root(p) == local {
+                if p != local
+                    || !matches!(arg.value, Operand::Place(_))
+                    || arg.name.is_some()
+                    || param.passing != MirReceiverKind::Borrow
+                {
+                    return false;
+                }
+                read = true;
+            }
+        }
+    }
+    read
+}
+
+/// Only a fresh byte list and a single read-only string definition
+/// qualify. No code can keep an alias of the list to mutate through
+/// another name. The region walk below rules out even a release of it
+/// before the last use of the decoded bytes.
+fn private_reads(
+    module: &MirModule,
+    f: &MirFunction,
+    data: &str,
+    temp: &str,
+    local: &str,
+    call: &Instruction,
+    moved: &Instruction,
+) -> bool {
+    use list_snapshots::root;
+    use split_parts::named_places;
+    let mut initialized = false;
+    let mut read = false;
+    for block in &f.blocks {
+        if terminator_place_mentions(&block.terminator)
+            .iter()
+            .any(|p| [data, temp, local].contains(&root(p)))
+        {
+            return false;
+        }
+        for (i, inst) in block.instructions.iter().enumerate() {
+            if std::ptr::eq(call, inst) || std::ptr::eq(moved, inst) {
+                continue;
+            }
+            let names = named_places(inst);
+            let uses = |name| names.iter().any(|p| root(p) == name);
+            if uses(temp) {
+                return false;
+            }
+            if uses(data) {
+                match inst {
+                    Instruction::Release { place } if place == data => (),
+                    Instruction::Assign {
+                        target,
+                        value: Rvalue::Use(Operand::MovePlace(p)),
+                    } if target == data && !initialized => {
+                        let Some(Instruction::Assign { target, value }) = i
+                            .checked_sub(1)
+                            .and_then(|prev| block.instructions.get(prev))
+                        else {
+                            return false;
+                        };
+                        if p != target
+                            || !p.starts_with("%t")
+                            || str_slots::str_to_bytes(value).is_none()
+                        {
+                            return false;
+                        }
+                        initialized = true;
+                    }
+                    Instruction::Assign {
+                        target,
+                        value:
+                            Rvalue::Call {
+                                callee:
+                                    CallTarget::Runtime {
+                                        op:
+                                            RuntimeOp::List(
+                                                ListOp::Len
+                                                | ListOp::IndexScalar(_)
+                                                | ListOp::IndexScalarUnchecked(_),
+                                            ),
+                                        receiver: Some(Operand::Place(p)),
+                                        ..
+                                    },
+                                ..
+                            },
+                    } if p == data && root(target) != data => (),
+                    Instruction::Assign { target, value }
+                        if root(target) != data && borrowed_argument(module, value, data) =>
+                    {
+                        ()
+                    }
+                    _ => return false,
+                }
+            }
+            if uses(local) {
+                match inst {
+                    Instruction::Release { place } if place == local => (),
+                    Instruction::Assign { value, .. }
+                        if split_parts::reads_part(inst, local)
+                            && (matches!(value, Rvalue::Call {callee: CallTarget::Runtime {
+                            op: RuntimeOp::Str(_), receiver: Some(Operand::Place(p)), ..
+                        }, ..} if p == local)
+                                || borrowed_argument(module, value, local)) =>
+                    {
+                        read = true
+                    }
+                    _ => return false,
+                }
+            }
+        }
+    }
+    initialized && read
+}
+
+/// Each path starting just past `local = move temp` ends the borrow at
+/// a release of `local`. Stop on any mention of the byte list first.
+fn live_through_reads(
+    f: &MirFunction,
+    block: usize,
+    start: usize,
+    data: &str,
+    local: &str,
+) -> bool {
+    let mut pending = vec![(block, start)];
+    let mut seen = HashSet::new();
+    while let Some((index, begin)) = pending.pop() {
+        if !seen.insert((index, begin)) {
+            continue;
+        }
+        let block = &f.blocks[index];
+        let mut released = false;
+        for inst in &block.instructions[begin..] {
+            if matches!(inst, Instruction::Release {place} if place == local) {
+                released = true;
+                break;
+            }
+            if split_parts::named_places(inst)
+                .iter()
+                .any(|p| list_snapshots::root(p) == data)
+            {
+                return false;
+            }
+        }
+        if released {
+            continue;
+        }
+        for next in direct_terminator_successors(&block.terminator) {
+            let Some(to) = f.blocks.iter().position(|b| b.label == next) else {
+                return false;
+            };
+            pending.push((to, 0));
+        }
+    }
+    true
+}
+
+/// Keep the words returned by a successful decoder for a local read by
+/// several branches. The local owns the ordinary result on a miss.
+pub(super) fn locals(
+    module: &MirModule,
+    f: &MirFunction,
+    decoders: &HashSet<String>,
+    tracked: impl Fn(&str) -> bool,
+) -> HashMap<String, String> {
+    let mut result = HashMap::new();
+    if decoders.is_empty() || !module.borrowing.contains(&f.name) {
+        return result;
+    }
+    for (block, b) in f.blocks.iter().enumerate() {
+        for (i, pair) in b.instructions.windows(2).enumerate() {
+            let [Instruction::Assign {
+                target: temp,
+                value:
+                    Rvalue::Call {
+                        callee: CallTarget::Name(name),
+                        args,
+                        type_args,
+                    },
+            }, Instruction::Assign {
+                target: local,
+                value: Rvalue::Use(Operand::MovePlace(moved)),
+            }] = pair
+            else {
+                continue;
+            };
+            if !decoders.contains(name)
+                || !type_args.is_empty()
+                || args.len() != 3
+                || !args.iter().all(|arg| {
+                    arg.name.is_none()
+                        && arg.writeback_place.is_none()
+                        && matches!(&arg.value, Operand::Place(p) if !p.contains(['.', '[']))
+                })
+                || moved != temp
+                || !temp.starts_with("%t")
+                || local.contains(['.', '['])
+                || !tracked(local)
+                || f.params.iter().any(|p| p.name == *local)
+            {
+                continue;
+            }
+            let Operand::Place(data) = &args[0].value else {
+                continue;
+            };
+            if tracked(data)
+                && private_reads(module, f, data, temp, local, &pair[0], &pair[1])
+                && live_through_reads(f, block, i + 2, data, local)
+            {
+                result.insert(local.clone(), temp.clone());
+            }
+        }
+    }
+    result
+}
+
 impl FunctionCompiler<'_> {
-    pub(super) fn defer_decoded_append(
+    pub(super) fn defer_decoded_text(
         &mut self,
         target: &str,
         value: &Rvalue,
     ) -> Result<bool, String> {
-        if !self.decoded_appends.contains(target) {
+        if !self.decoded_temporaries.contains(target) {
             return Ok(false);
         }
         let Rvalue::Call { args, .. } = value else {

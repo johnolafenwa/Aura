@@ -36,13 +36,15 @@ Last updated: 2026-12-30
   Native integer dictionaries store pairs of words. Consecutive keys
   can use direct indexing until a gap or reinsertion. Sparse integer
   lookups recheck the full key of a candidate slot. Case conversion
-  can read a view or edit the last private copy in place.
+  can read a view or edit the last private copy in place. Private
+  byte lists can lend UTF-8 slices for read-only string operations.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,982 runtime tests, 53 focused
+  walk passed with the hosted budget. All 1,982 runtime tests, 61 focused
   compiler tests and 31 representation tests passed. A further
-  dictionary test crossed the slot limit. All 34 programs agreed with
+  dictionary test crossed the slot limit. Unicode output agreed across
+  three execution modes. All 34 programs agreed with
   the cutoff and both Rust profiles. Aura won 17 against each.
 - Remaining: reduce the cost of temporary strings, dictionary probes
   and boxed rows in the slowest programs. Remeasure the full

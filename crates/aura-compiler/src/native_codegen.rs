@@ -1533,6 +1533,10 @@ impl<'a> NativeCodegen<'a> {
             );
             callback_thunks.push((key, (entry_id, body_id)));
         }
+        // A decoder on a call cycle can have an entry safepoint even
+        // when only its error path recurses. Do not skip that check.
+        let mut byte_decoders = decoded::decoders(module);
+        byte_decoders.retain(|name| !recursive_functions.contains(name));
         Ok(Self {
             module,
             freestanding,
@@ -1564,7 +1568,7 @@ impl<'a> NativeCodegen<'a> {
             result_twins,
             result_slot_plan,
             view_twins,
-            byte_decoders: decoded::decoders(module),
+            byte_decoders,
             function_thunks,
             function_default_binders,
             callable_shapes,
@@ -2833,6 +2837,25 @@ impl<'a> NativeCodegen<'a> {
         } else {
             str_slots::word_copies(function, |name| explicit_locals.tracked.contains(name))
         };
+        let (decoded_locals, decoded_temporaries) = if !self.debug_info
+            && self.freestanding.is_none()
+            && self.module.ownership == crate::mir::MirOwnership::Explicit
+        {
+            let locals = decoded::locals(self.module, function, &self.byte_decoders, |name| {
+                explicit_locals.tracked.contains(name)
+            });
+            // Named views require a fresh, private source and exclude
+            // all aliases. Immediate appends accept a wider set of lists.
+            let mut temps = if self.safepoints_enabled {
+                HashSet::new()
+            } else {
+                decoded::appends(function, &self.byte_decoders)
+            };
+            temps.extend(locals.values().cloned());
+            (locals, temps)
+        } else {
+            (HashMap::new(), HashSet::new())
+        };
         let mut appended_copies = str_slots::appended_copies(function);
         appended_copies.extend(
             word_copies
@@ -2858,7 +2881,8 @@ impl<'a> NativeCodegen<'a> {
                 .lists
                 .keys()
                 .chain(integer_formats.values().map(|format| &format.local))
-                .chain(word_copies.keys()),
+                .chain(word_copies.keys())
+                .chain(decoded_locals.keys()),
             &mut variable_index,
         ));
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
@@ -3675,14 +3699,8 @@ impl<'a> NativeCodegen<'a> {
             },
             appended_copies,
             word_copies,
-            decoded_appends: if !self.safepoints_enabled
-                && !self.debug_info
-                && self.freestanding.is_none()
-            {
-                decoded::appends(function, &self.byte_decoders)
-            } else {
-                HashSet::new()
-            },
+            decoded_temporaries,
+            decoded_locals,
             extended_bytes: str_slots::extended_bytes(function),
             indexed_bytes: str_slots::indexed_bytes(function),
             deferred_byte_texts: HashMap::new(),
@@ -5346,7 +5364,9 @@ struct FunctionCompiler<'a> {
     appended_copies: HashMap<String, String>,
     /// Local word slots for clones of elements in read-only list parameters.
     word_copies: HashMap<String, str_slots::WordCopy>,
-    decoded_appends: HashSet<String>,
+    /// Decoder results lent to the next append or the named string slot.
+    decoded_temporaries: HashSet<String>,
+    decoded_locals: HashMap<String, String>,
     /// The temporaries that hold the bytes of a `str` only to extend a
     /// list with them (see [`str_slots::extended_bytes`]).
     extended_bytes: HashSet<String>,
@@ -7030,7 +7050,7 @@ impl<'a> FunctionCompiler<'a> {
             if let Some(receiver) = owned_string_receiver(&block.instructions[instruction_index..])
                 .filter(|receiver| {
                     self.owns_str_temporary(receiver)
-                        && !self.word_copies.contains_key(*receiver)
+                        && !self.str_slots.contains_key(*receiver)
                         && !self.view_places.contains_key(*receiver)
                         && !self.deferred_str_copies.contains_key(*receiver)
                 })
@@ -8272,8 +8292,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Instruction::Assign { target, .. } if self.defer_str_copy(target)? => {}
-            Instruction::Assign { target, value }
-                if self.defer_decoded_append(target, value)? => {}
+            Instruction::Assign { target, value } if self.defer_decoded_text(target, value)? => {}
             Instruction::Assign { target, value }
                 if self.defer_extended_bytes(target, value)? => {}
             Instruction::Assign { target, value } if self.defer_indexed_bytes(target, value)? => {}
@@ -20514,6 +20533,81 @@ impl<'a> FunctionCompiler<'a> {
         Ok(boxed)
     }
 
+    /// Read the receiver from its handle or from a pair of words. A
+    /// successful strip always returns its own string, even when empty.
+    fn compile_literal_affix(
+        &mut self,
+        op: RuntimeOp,
+        arg: &MirArg,
+        receiver: Val,
+        view_len: Option<Val>,
+    ) -> Result<Option<ValueRef>, String> {
+        let (RuntimeOp::Str(affix), Operand::String(literal)) = (op, &arg.value) else {
+            return Ok(None);
+        };
+        let (ptr, len) = self.string_constant(literal.as_bytes())?;
+        let strip = matches!(affix, StrOp::StripPrefix | StrOp::StripSuffix);
+        let kind = match affix {
+            StrOp::StartsWith | StrOp::StripPrefix => 1,
+            StrOp::EndsWith | StrOp::StripSuffix => 2,
+            StrOp::Contains => 0,
+            _ => return Ok(None),
+        };
+        let kind = self.builder.iconst(types::I64, kind);
+        let call = |this: &mut Self| {
+            let helper = match (strip, view_len.is_some()) {
+                (false, false) => RuntimeFn::StringAffixLiteral,
+                (true, false) => RuntimeFn::StringStripLiteral,
+                (false, true) => RuntimeFn::StringAffixView,
+                (true, true) => RuntimeFn::StringStripView,
+            };
+            let helper = this.runtime[helper];
+            if let Some(n) = view_len {
+                this.builder.call(helper, &[receiver, n, ptr, len, kind])
+            } else {
+                this.builder.call(helper, &[receiver, ptr, len, kind])
+            }
+        };
+        if !strip {
+            return Ok(Some(ValueRef {
+                values: call(self).results,
+                ty: DirectType::Scalar(ScalarKind::Bool),
+            }));
+        }
+        // The inline `str | None` the call gives back, with the index
+        // of its `str` member.
+        let kept_ty = DirectType::Opaque(Type::named("str"));
+        let inline = op
+            .result_type(Some(&Type::named("str")), &[])
+            .and_then(|ty| direct_type(&ty, &self.classes))
+            .and_then(|ty| match ty {
+                DirectType::Union(union) if union.members.len() == 2 => {
+                    let kept = union
+                        .members
+                        .iter()
+                        .position(|member| member.ty == kept_ty)?;
+                    Some((union, kept as i64))
+                }
+                _ => None,
+            });
+        if let Some((union, kept_index)) = inline {
+            let call = call(self);
+            let kept = call.results[0];
+            let missing = self.builder.icmp_imm(IntCC::Equal, kept, 0);
+            let kept_tag = self.builder.iconst(types::I64, kept_index);
+            let none_tag = self.builder.iconst(types::I64, 1 - kept_index);
+            let tag = self.builder.select(missing, none_tag, kept_tag);
+            let stripped = ValueRef {
+                values: vec![tag, kept],
+                ty: DirectType::Union(union),
+            };
+            self.mark_temporary_union_owned(&stripped);
+            return Ok(Some(stripped));
+        }
+
+        Ok(None)
+    }
+
     /// Emits a resolved runtime operation on its loaded receiver. The op
     /// names the helper and its immediate words; this code decides only how
     /// each value is laid out in machine words.
@@ -20609,80 +20703,12 @@ impl<'a> FunctionCompiler<'a> {
                 Type::Named("list".to_string(), vec![Type::named("str")]),
             ));
         }
-        if let (
-            RuntimeOp::Str(affix @ (StrOp::Contains | StrOp::StartsWith | StrOp::EndsWith)),
-            [MirArg {
-                value: Operand::String(literal),
-                ..
-            }],
-        ) = (op, args)
-        {
-            // A literal argument is read where the program keeps it.
-            let object = self.ensure_opaque(object)?;
-            let (ptr, len) = self.string_constant(literal.as_bytes())?;
-            let kind = match affix {
-                StrOp::StartsWith => 1,
-                StrOp::EndsWith => 2,
-                _ => 0,
-            };
-            let kind = self.builder.iconst(types::I64, kind);
-            let found = self.builder.call(
-                self.runtime[RuntimeFn::StringAffixLiteral],
-                &[object.values[0], ptr, len, kind],
-            );
-            return Ok(ValueRef {
-                values: found.results,
-                ty: DirectType::Scalar(ScalarKind::Bool),
-            });
-        }
-        if let (
-            RuntimeOp::Str(affix @ (StrOp::StripPrefix | StrOp::StripSuffix)),
-            [MirArg {
-                value: Operand::String(literal),
-                ..
-            }],
-        ) = (op, args)
-        {
-            // The inline `str | None` the call gives back, with the index
-            // of its `str` member.
-            let kept_ty = DirectType::Opaque(Type::named("str"));
-            let inline = op
-                .result_type(Some(&Type::named("str")), &[])
-                .and_then(|ty| direct_type(&ty, &self.classes))
-                .and_then(|ty| match ty {
-                    DirectType::Union(union) if union.members.len() == 2 => {
-                        let kept = union
-                            .members
-                            .iter()
-                            .position(|member| member.ty == kept_ty)?;
-                        Some((union, kept as i64))
-                    }
-                    _ => None,
-                });
-            if let Some((union, kept_index)) = inline {
-                // A literal argument is read where the program keeps it,
-                // and the helper returns the box of the text kept, or
-                // null: the payload word of the union, whose tag follows
-                // from it, so no box is made for the union.
-                let object = self.ensure_opaque(object)?;
-                let (ptr, len) = self.string_constant(literal.as_bytes())?;
-                let kind = i64::from(affix == StrOp::StripPrefix);
-                let kind = self.builder.iconst(types::I64, kind);
-                let call = self.builder.call(
-                    self.runtime[RuntimeFn::StringStripLiteral],
-                    &[object.values[0], ptr, len, kind],
-                );
-                let kept = call.results[0];
-                let missing = self.builder.icmp_imm(IntCC::Equal, kept, 0);
-                let kept_tag = self.builder.iconst(types::I64, kept_index);
-                let none_tag = self.builder.iconst(types::I64, 1 - kept_index);
-                let tag = self.builder.select(missing, none_tag, kept_tag);
-                let stripped = ValueRef {
-                    values: vec![tag, kept],
-                    ty: DirectType::Union(union),
-                };
-                self.mark_temporary_union_owned(&stripped);
-                return Ok(stripped);
+        if let [arg] = args {
+            if str_slots::literal_affix(op, arg) {
+                let object = self.ensure_opaque(object.clone())?;
+                if let Some(value) = self.compile_literal_affix(op, arg, object.values[0], None)? {
+                    return Ok(value);
+                }
             }
         }
         match op {

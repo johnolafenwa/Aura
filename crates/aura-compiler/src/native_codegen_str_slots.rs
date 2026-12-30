@@ -64,6 +64,21 @@ fn splits_by_literal(op: RuntimeOp, separator: &MirArg) -> bool {
     op == RuntimeOp::Str(StrOp::Split) && matches!(separator.value, Operand::String(_))
 }
 
+/// An affix search or strip that accepts a borrowed receiver.
+pub(super) fn literal_affix(op: RuntimeOp, arg: &MirArg) -> bool {
+    matches!(
+        op,
+        RuntimeOp::Str(
+            StrOp::Contains
+                | StrOp::StartsWith
+                | StrOp::EndsWith
+                | StrOp::StripPrefix
+                | StrOp::StripSuffix
+        )
+    ) && matches!(&arg.value, Operand::String(_))
+        && arg.writeback_place.is_none()
+}
+
 /// One parameter a view twin takes as words.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ViewParam {
@@ -187,7 +202,12 @@ fn param_uses(
                         [key],
                     ) => candidate(receiver).is_none() && candidate(&key.value).is_some(),
                     (op, []) => receiver_view_read(*op).is_some(),
-                    (op, [separator]) => splits_by_literal(*op, separator),
+                    (op, [separator]) => {
+                        splits_by_literal(*op, separator)
+                            || literal_affix(*op, separator)
+                            || (*op == RuntimeOp::Str(StrOp::SplitOnce)
+                                && split_pairs::reads_words(function, instruction))
+                    }
                     _ => false,
                 },
                 // The bytes of a `str` are copied from its words.
@@ -436,6 +456,7 @@ fn borrowed_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> {
         }
         views
     };
+    let decoders = decoded::decoders(module);
     let kept = crate::mir::ownership::kept_arguments(module);
     let explicit = crate::mir::ownership::explicit_locals(module);
     let mut entered = HashSet::<&str>::new();
@@ -443,6 +464,9 @@ fn borrowed_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> {
         let loans = read_str_loans(caller);
         let own = positions.get(caller.name.as_str());
         let tracked = explicit.get(&caller.name).map(|locals| &locals.tracked);
+        let decoded = decoded::locals(module, caller, &decoders, |place| {
+            tracked.is_some_and(|tracked| tracked.contains(place))
+        });
         let formats = integer_formats(
             caller,
             |place| tracked.is_some_and(|tracked| tracked.contains(place)),
@@ -479,6 +503,7 @@ fn borrowed_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> {
                         || matches!(operand, Operand::Place(place)
                         if loans.contains(place.as_str())
                             || elements.lists.contains_key(place.as_str())
+                            || decoded.contains_key(place.as_str())
                             || formats.values().any(|format| format.local == *place)
                             || own.is_some_and(|own| {
                                 own.get(place.as_str()).is_some_and(|position| {
@@ -1119,7 +1144,10 @@ fn reads_words(
                 [key],
             ) => is_local(&key.value),
             (op, []) => is_local(receiver) && receiver_view_read(*op).is_some(),
-            (op, [separator]) => is_local(receiver) && splits_by_literal(*op, separator),
+            (op, [separator]) => {
+                is_local(receiver)
+                    && (splits_by_literal(*op, separator) || literal_affix(*op, separator))
+            }
             _ => false,
         },
         Rvalue::FormatString { parts } => parts
@@ -2049,6 +2077,12 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         };
         if let [separator] = args {
+            if literal_affix(*op, separator) {
+                if let Some((ptr, len)) = self.str_slot_words(receiver) {
+                    return self.compile_literal_affix(*op, separator, ptr, Some(len));
+                }
+                return Ok(None);
+            }
             let (Operand::String(separator), Some((ptr, len))) =
                 (&separator.value, self.str_slot_words(receiver))
             else {
@@ -3032,7 +3066,7 @@ impl FunctionCompiler<'_> {
         self.str_slots.retain(|local, _| !dropped.contains(local));
     }
 
-    /// A clone of a loaned element may be a view or an owned box.
+    /// A clone of a loaned element or a decoded byte slice may be a view or an owned box.
     /// Keep its owner until the local is released or moved.
     pub(super) fn compile_word_copy(
         &mut self,
@@ -3046,6 +3080,7 @@ impl FunctionCompiler<'_> {
             .word_copies
             .get(target)
             .is_some_and(|copy| &copy.temp == temp)
+            && self.decoded_locals.get(target) != Some(temp)
         {
             return Ok(false);
         }

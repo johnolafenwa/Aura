@@ -21954,3 +21954,124 @@ fn owned_text_edits_require_the_last_read_of_a_private_string() {
         "aura_direct_string_to_lower_owned"
     ));
 }
+
+#[test]
+fn decoded_text_reads_end_before_mutation_and_escape() {
+    let source = include_str!("../tests/fixtures/run-pass/decoded_text_reads.au");
+    let calls = |source: &str, name: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        object_function_referenced_symbols(&object, name)
+    };
+    let inspect = calls(source, "aura_fn_inspect");
+    for needed in [
+        "aura_direct_byte_text_view",
+        "aura_direct_string_affix_view",
+        "aura_direct_string_strip_view",
+        "aura_direct_string_to_upper_view",
+    ] {
+        assert!(
+            inspect.iter().any(|s| s.ends_with(needed)),
+            "{needed}: {inspect:?}"
+        );
+    }
+    assert!(!calls(source, "aura_fn_snapshot")
+        .iter()
+        .any(|s| s.ends_with("aura_direct_byte_text_view")));
+    for changed in [
+        // The source dies on the successful branch before the strip.
+        source.replace("                print(data.len())\n", ""),
+        source.replace(
+            "result = token.to_upper()",
+            "print(data.len())\n    result = token.to_upper()",
+        ),
+        source.replace("result = token.to_upper()", "result = token"),
+        source.replace("return value", "print(value)\n            return value"),
+    ] {
+        assert!(
+            !calls(&changed, "aura_fn_inspect")
+                .iter()
+                .any(|s| s.ends_with("aura_direct_byte_text_view")),
+            "{changed}"
+        );
+    }
+}
+
+#[test]
+fn decoded_text_reads_in_task_programs_keep_recursive_safepoints() {
+    let source = include_str!("../tests/fixtures/run-pass/decoded_text_reads.au");
+    let concurrent = format!(
+        r#"{}
+def worker() -> int32:
+    mut n: int32 = 0
+    while n < 9000:
+        n += 1
+    return n
+
+
+def main():
+    with TaskGroup() as group:
+        task = group.start(worker)
+        print(inspect("Göttingen!", 0, 11))
+        match task.result():
+            case TaskResult.Ready(value):
+                print(value)
+            case _:
+                print(0)
+"#,
+        source.split("def main()").next().unwrap()
+    );
+    let borrows = |source: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(source).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_inspect")
+            .iter()
+            .any(|s| s.ends_with("aura_direct_byte_text_view"))
+    };
+    assert!(borrows(&concurrent));
+    // The failure path can put the decoder on a call cycle. Its entry
+    // must still participate in stack checks and scheduling.
+    let recursive = concurrent.replace("return \"invalid\"", "return decode(data, start, start)");
+    assert!(!borrows(&recursive));
+}
+
+#[test]
+fn decoded_text_reads_lend_a_trim_only_within_the_original_lifetime() {
+    let decoder = include_str!("../tests/fixtures/run-pass/decoded_text_reads.au")
+        .split("def inspect")
+        .next()
+        .unwrap();
+    let source = format!(
+        r#"{decoder}
+def trimmed(source: str) -> str:
+    data = source.to_bytes()
+    word = decode(data, 0, data.len())
+    mut result = ""
+    if word.trim() != "":
+        result = word.to_lower()
+    print(data.len())
+    return result
+
+
+def released(source: str) -> int64:
+    data = source.to_bytes()
+    word = decode(data, 0, data.len())
+    answer = word.trim().byte_len()
+    print(data.len())
+    return answer
+
+
+def main():
+    print(trimmed("   "))
+    print(trimmed("  ÖK "))
+    print(released(" Hé "))
+"#
+    );
+    let object = emit_unoptimized_object(&lower_source_to_mir(&source).unwrap()).unwrap();
+    for (name, borrowed) in [("aura_fn_trimmed", true), ("aura_fn_released", false)] {
+        let calls = object_function_referenced_symbols(&object, name);
+        let calls = |helper| calls.iter().any(|s| s.ends_with(helper));
+        assert!(calls("aura_direct_byte_text_view"), "{name}");
+        assert_eq!(calls("aura_direct_str_trim_view"), borrowed, "{name}");
+        assert_eq!(calls("aura_direct_string_trim"), !borrowed, "{name}");
+    }
+}

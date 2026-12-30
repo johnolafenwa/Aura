@@ -148,6 +148,8 @@ runtime_functions! {
     StringContains => ("aura_direct_string_contains", [I64, I64], Some(I64)),
     StringStartsWith => ("aura_direct_string_starts_with", [I64, I64], Some(I64)),
     StringEndsWith => ("aura_direct_string_ends_with", [I64, I64], Some(I64)),
+    StringAffixView => ("aura_direct_string_affix_view", [I64, I64, I64, I64, I64], Some(I64)),
+    StringStripView => ("aura_direct_string_strip_view", [I64, I64, I64, I64, I64], Some(I64)),
     StringAffixLiteral => ("aura_direct_string_affix_literal", [I64, I64, I64, I64], Some(I64)),
     StringStripLiteral => ("aura_direct_string_strip_literal", [I64, I64, I64, I64], Some(I64)),
     StringReplaceLiteral => ("aura_direct_string_replace_literal", [I64, I64, I64, I64, I64], Some(I64)),
