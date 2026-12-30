@@ -2630,6 +2630,12 @@ unsafe fn follow_inline_block(header: &OpaqueValue) {
             payloads: VariantPayloads::Typed(typed),
             ..
         }) if typed.is_inline() => header.list_elements.set(typed.data()),
+        Value::Vec(vector)
+            if matches!(&vector.elements, ListElements::Boxes(boxes)
+            if !matches!(boxes, crate::list_elements::BoxList::Heap(_))) =>
+        {
+            header.list_elements.set(vector.elements.as_ptr());
+        }
         // A short text lies inside the value, so its words are taken where
         // the box now holds it.
         // SAFETY: the caller's contract, and the text is the box's.
@@ -12041,7 +12047,8 @@ unsafe fn grow_box_list(vec: *mut OpaqueValue, element: ElementBox) -> Option<El
     if is_unknown_runtime_type(&vector.element_type) {
         return Some(element);
     }
-    let ListElements::Boxes(boxes) = &mut vector.elements else {
+    let ListElements::Boxes(crate::list_elements::BoxList::Heap(boxes)) = &mut vector.elements
+    else {
         return Some(element);
     };
     let Some(boxes) = boxes.unshared_mut() else {
@@ -21672,6 +21679,23 @@ unsafe fn adopt_only_box(boxed: *mut OpaqueValue) -> Option<ElementBox> {
     // holder's first read of the box has nothing to take in.
     if header.list_capacity.load(Ordering::Relaxed) != 0 {
         header.adopt_appended_elements();
+    }
+    // Pack short rows of variants once, after construction. Excluding
+    // rows of other lists keeps deep copies independent of nesting depth.
+    if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Boxes as u32
+        && (1..=4).contains(&header.list_len.get())
+    {
+        // SAFETY: the reference being transferred is unique and confined.
+        if let Value::Vec(row) = unsafe { &mut *header.value.get() } {
+            let variants = matches!(&row.elements, ListElements::Boxes(boxes)
+                if boxes.iter().all(|b| matches!(b.value(), Value::EnumVariant(_))));
+            if variants && row.elements.pack_box_row() {
+                header.list_elements.set(row.elements.as_ptr());
+                header
+                    .list_capacity
+                    .store(row.elements.len() as u32, Ordering::Relaxed);
+            }
+        }
     }
     unregister_direct_owned_value(boxed);
     #[cfg(all(debug_assertions, not(test)))]

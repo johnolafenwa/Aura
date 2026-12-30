@@ -1343,3 +1343,52 @@ fn clearing_an_unshared_list_of_values_keeps_modest_room_and_nothing_else() {
     numbers.push(int(3));
     assert_eq!(numbers.get(0).map(Cow::into_owned), Some(int(3)));
 }
+
+#[test]
+fn short_box_rows_move_into_the_list_and_spill_without_copying_elements() {
+    let mut list = ListElements::new();
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let element = ElementBox::new(int(i));
+        handles.push(element.as_ptr());
+        list.push_box(element);
+    }
+    let shared = list.clone();
+    assert!(!list.pack_box_row());
+    drop(shared);
+    assert!(list.pack_box_row());
+    let check = |list: &ListElements| {
+        let (form, ptr, len, _) = list.view();
+        assert_eq!(form, ListForm::Boxes);
+        let base = std::ptr::from_ref(list) as usize;
+        assert!(ptr >= base && ptr + len * size_of::<usize>() <= base + size_of::<ListElements>());
+        assert_eq!(list.to_vec(), (0..4).map(int).collect::<Vec<_>>());
+    };
+    check(&list);
+    let mut copy = list.clone();
+    check(&copy);
+    copy.replace(2, int(100));
+    copy.reverse();
+    assert_eq!(copy.remove(1), int(100));
+    assert_eq!(copy.to_vec(), vec![int(3), int(1), int(0)]);
+    check(&list);
+    for (i, original) in handles.iter().enumerate() {
+        assert_eq!(list.lend(i).unwrap().as_ptr(), *original);
+    }
+    list.push_box(ElementBox::new(int(4)));
+    assert!(!list.pack_box_row());
+    assert_eq!(list.to_vec(), (0..5).map(int).collect::<Vec<_>>());
+    for (i, original) in handles.iter().enumerate() {
+        assert_eq!(list.lend(i).unwrap().as_ptr(), *original);
+    }
+    for len in 0..=4 {
+        let mut row = ListElements::new();
+        for i in 0..len {
+            row.push_box(ElementBox::new(int(i)));
+        }
+        assert_eq!(row.pack_box_row(), len != 0);
+        assert_eq!(row.into_vec(), (0..len).map(int).collect::<Vec<_>>());
+    }
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(size_of::<Value>(), 64);
+}

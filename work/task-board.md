@@ -19,10 +19,12 @@ Last updated: 2026-12-30
   visits to scalar rows can share a table of addresses and lengths.
   Small dictionaries can lend a matching entry without allocating.
   Appending decoded bytes can avoid an intermediate string box.
+  Short rows of variants keep their handles in the list value. Contract
+  checks end their element loans before a result moves.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,966 runtime tests, 40 focused
+  walk passed with the hosted budget. All 1,967 runtime tests, 40 focused
   compiler tests and 29 representation tests passed.
 - Remaining: reduce the cost of temporary strings, dictionary probes
   and boxed rows in the slowest programs. Remeasure the full

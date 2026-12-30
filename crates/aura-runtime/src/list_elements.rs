@@ -13,8 +13,9 @@
 //! which one a list uses. Generated code reads and writes the scalar and
 //! typed forms in place, and lends the boxes of the boxed form.
 //!
-//! Every form sits in a [`SharedVec`], so a clone shares the storage and the
-//! first write through a shared handle copies it.
+//! Heap buffers use [`SharedVec`], so a clone shares the storage and the
+//! first write through a shared handle copies it. A short row of boxed
+//! elements can keep its handles in the list and copies those on a clone.
 
 use std::borrow::Cow;
 use std::collections::TryReserveError;
@@ -67,6 +68,10 @@ impl BoolByte {
     }
 }
 
+#[path = "list_box_storage.rs"]
+mod box_storage;
+pub use box_storage::BoxList;
+
 /// The elements of a `list`, in one of the forms the module docs describe.
 #[derive(Clone)]
 pub enum ListElements {
@@ -90,7 +95,7 @@ pub enum ListElements {
     /// of copying the element. A list of `Value`s takes this form when
     /// generated code first lends one of its elements (see
     /// [`ListElements::lend`]), and keeps it through edits.
-    Boxes(SharedVec<ElementBox>),
+    Boxes(BoxList),
     /// Boxed, so the typed form keeps every list one pointer and a tag.
     Typed(Box<TypedElements>),
     /// Instances of one class kept in place, each in its block's bytes
@@ -1200,7 +1205,11 @@ impl ListElements {
                 } else {
                     ListForm::Boxes
                 };
-                let room = unshared_capacity(boxes);
+                let room = if boxes.is_shared() {
+                    0
+                } else {
+                    boxes.capacity()
+                };
                 (form, boxes.as_ptr() as usize, boxes.len(), room)
             }
             Self::Typed(typed) => typed.view(),
@@ -1400,6 +1409,15 @@ impl ListElements {
         }
     }
 
+    /// The handles of a short boxed row can move into its list on
+    /// transfer. Shared storage stays shared.
+    pub(crate) fn pack_box_row(&mut self) -> bool {
+        match self {
+            Self::Boxes(boxes) => boxes.pack(),
+            _ => false,
+        }
+    }
+
     /// Lends element `index`: the box that holds it, which stays where it
     /// is until the list changes. A list of `Value`s moves its elements
     /// into boxes first, copying them when another list shares the storage,
@@ -1442,8 +1460,10 @@ impl ListElements {
     /// boxes, keeps the box; any other form takes the value out of it.
     pub fn push_box(&mut self, element: ElementBox) {
         match self {
-            Self::Boxes(boxes) => boxes.push(element),
-            _ if self.is_empty() => *self = Self::Boxes(SharedVec::from(vec![element])),
+            Self::Boxes(boxes) => boxes.growable().push(element),
+            _ if self.is_empty() => {
+                *self = Self::Boxes(BoxList::Heap(SharedVec::from(vec![element])))
+            }
             _ => self.push(element.into_value()),
         }
     }
@@ -1451,7 +1471,7 @@ impl ListElements {
     #[inline]
     pub fn push(&mut self, value: Value) {
         if let Self::Boxes(boxes) = self {
-            boxes.push(ElementBox::new(value));
+            boxes.growable().push(ElementBox::new(value));
             return;
         }
         self.leave_instances();
@@ -1613,7 +1633,7 @@ impl ListElements {
             self,
             values => values.pop().map(Element::value),
             Self::Values(values) => values.pop(),
-            Self::Boxes(boxes) => boxes.pop().map(ElementBox::into_value),
+            Self::Boxes(boxes) => boxes.growable().pop().map(ElementBox::into_value),
             Self::Typed(typed) => typed.pop(),
             Self::Instances(_) => unreachable!("the list left the instance form"),
         )
@@ -1672,7 +1692,7 @@ impl ListElements {
             },
             Self::Values(_) | Self::Instances(_) => false,
             Self::Boxes(boxes) => {
-                boxes.insert(index, ElementBox::new(value));
+                boxes.growable().insert(index, ElementBox::new(value));
                 return;
             },
             Self::Typed(typed) => {
@@ -1709,7 +1729,7 @@ impl ListElements {
             self,
             values => values.remove(index).value(),
             Self::Values(values) => values.remove(index),
-            Self::Boxes(boxes) => boxes.remove(index).into_value(),
+            Self::Boxes(boxes) => boxes.growable().remove(index).into_value(),
             Self::Typed(typed) => typed.remove(index),
             Self::Instances(_) => unreachable!("the list left the instance form"),
         )
@@ -1830,7 +1850,7 @@ impl ListElements {
         same_scalar_forms!(
             (&mut *self, other),
             (values, more) => values.extend_from_slice(&more),
-            (Self::Boxes(boxes), Self::Boxes(more)) => boxes.extend(more),
+            (Self::Boxes(boxes), Self::Boxes(more)) => boxes.growable().extend(more),
             (Self::Typed(typed), Self::Typed(more)) if std::ptr::eq(typed.layout, more.layout) => {
                 typed.words.extend_from_slice(&more.words)
             },
@@ -1896,7 +1916,7 @@ impl ListElements {
             Self::Uint32(values) => Self::Uint32(values.drain(start..end).collect()),
             Self::Uint64(values) => Self::Uint64(values.drain(start..end).collect()),
             Self::Float32(values) => Self::Float32(values.drain(start..end).collect()),
-            Self::Boxes(boxes) => Self::Boxes(boxes.drain(start..end).collect()),
+            Self::Boxes(boxes) => Self::Boxes(boxes.growable().drain(start..end).collect()),
             Self::Typed(typed) => {
                 let stride = typed.stride();
                 Self::Typed(Box::new(TypedElements {
@@ -1932,7 +1952,7 @@ impl ListElements {
                 values.splice(index..index, more.iter().copied());
             },
             (Self::Boxes(boxes), Self::Boxes(more)) => {
-                boxes.splice(index..index, more);
+                boxes.growable().splice(index..index, more);
             },
             (Self::Typed(typed), Self::Typed(more)) if std::ptr::eq(typed.layout, more.layout) => {
                 let at = index * typed.stride();

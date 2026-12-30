@@ -2057,7 +2057,47 @@ fn appended_typed_variants_keep_their_own_boxes() {
         aura_direct_vec_push_in_place(list, boxed_value(variant(prefix, "Circle", vec![])));
         assert_eq!(boxes().len(), 2);
         assert_ne!(boxes()[1], first);
-        unsafe { aura_direct_release_value(list) };
+        for _ in 0..2 {
+            aura_direct_vec_push_in_place(list, unsafe { aura_direct_enum_new_typed(cell, 1) });
+        }
+        use crate::native_runtime::with_value;
+        let handles = boxes();
+        let outer = boxed_value(Value::Vec(crate::runtime_value::VecValue {
+            element_type: unsafe {
+                with_value(list, crate::native_runtime::inferred_collection_type)
+            }
+            .into(),
+            elements: crate::list_elements::ListElements::new(),
+            str_view: Default::default(),
+        }));
+        aura_direct_vec_push_in_place(outer, list);
+        let check = |value: &Value| {
+            let (_, ptr, len, _, _) = list_view_of(value);
+            let start = std::ptr::from_ref(value) as usize;
+            assert_eq!(len, 4);
+            assert!(ptr >= start && ptr + 4 * size_of::<usize>() <= start + size_of::<Value>());
+        };
+        unsafe {
+            with_value(list, |row| {
+                check(row);
+                let Value::Vec(vector) = row else {
+                    unreachable!()
+                };
+                let crate::list_elements::ListElements::Boxes(values) = &vector.elements else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    values.iter().map(ElementBox::as_ptr).collect::<Vec<_>>(),
+                    handles
+                );
+            })
+        };
+        let copy = boxed_value(unsafe { value_ref(list) });
+        unsafe { aura_direct_release_value(outer) };
+        unsafe { with_value(copy, check) };
+        aura_direct_vec_push_in_place(copy, unsafe { aura_direct_enum_new_typed(cell, 1) });
+        assert_eq!(unsafe { with_value(copy, list_view_of) }.2, 5);
+        unsafe { aura_direct_release_value(copy) };
     });
 }
 

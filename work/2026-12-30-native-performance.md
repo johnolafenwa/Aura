@@ -349,3 +349,19 @@ on failure.
 MIR ran both paths of the short-circuit check and a precondition on an
 owned argument. The row program passed in MIR and both native modes,
 including the build that retains proved checks. All 11 checks proved.
+
+## Short Rows Of Variants
+
+An unshared row of one to four boxed variants can keep the handles in
+its existing list value when ownership transfers to a holder. A resize
+moves the handles back to a vector. Other lists keep their storage.
+A value still takes 64 bytes on the 64-bit target.
+
+- All 1,967 runtime tests passed. The native test checks that a transfer
+  keeps the actual boxes, copying yields a valid independent row, and
+  growth preserves all fields. The row fixture checks a write after a
+  slice and a read of both versions.
+- At 10,000 rows, 19 interleaved runs cut SQL CPU time by 4% and peak
+  resident memory from 17,468 to 15,288 KiB. Over 11 runs on another
+  core, CPU time rose 4% at 4,000 rows and fell 5% at 10,000 and 8% at
+  18,000. Small results depend on the allocation and cache costs.
