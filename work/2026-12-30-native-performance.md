@@ -475,3 +475,30 @@ for 128 reads. A second probe used 6 boxes instead of 109 for 100
 clones. Both freed every box. All 1,971 runtime tests passed, including
 byte equality, embedded zeroes, concurrent publication, extraction and
 mutation of a copy.
+
+## Grouped Modular Arithmetic
+
+A loop that only computes `state = (state * a + value) % m` over a
+scalar list can reduce eight values at once. The compiler requires
+positive constants, derives the eight coefficients and checks both
+the scalar intermediates and the grouped sum against the int64 limit.
+The native loop checks the list view and the starting state. It checks
+the elements too when their type leaves the upper bound open. On a
+miss it replays the remaining work from the first unprocessed element.
+A partial group always uses the original loop. The optimization excludes
+debug builds, freestanding programs and loops that need task safepoints.
+
+Within a block, a floor remainder by a positive constant survives a
+shift by a whole number of moduli. The shift must fit for every possible
+remainder. The original checked addition or subtraction stays in place.
+
+The 49 focused compiler tests passed. The fixture proves 14 of 15 checks.
+The integer addition with an unrestricted element fails verification and
+stays runtime-checked. All 476 generated cases matched the interpreter
+and Python in both native check modes. These cases included negative
+seeds and elements, short tails and failed guards after complete groups.
+The overflow probes reported AU4002 with the original operands. A further
+280 shift tests covered negative dividends, both int64 limits and a
+modulus large enough to overflow the addition. The generated wrap
+function uses one remainder instead of two. Its four checks proved.
+The argument index in the test driver depends on unmodeled `sys.args`.

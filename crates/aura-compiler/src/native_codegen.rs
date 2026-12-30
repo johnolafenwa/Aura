@@ -3334,15 +3334,16 @@ impl<'a> NativeCodegen<'a> {
                     && !lookup_slots.contains(list)
                     && !lent_places.contains(list)
             });
-        let (fills, steps, grid) =
+        let (fills, steps, grid, modular_folds) =
             if !self.safepoints_enabled && !self.debug_info && self.freestanding.is_none() {
                 (
                     fills::plans(function),
                     float_steps::plans(self.module, function),
                     grids::plan(function),
+                    modular::plans(function),
                 )
             } else {
-                (HashMap::new(), HashMap::new(), None)
+                (HashMap::new(), HashMap::new(), None, HashMap::new())
             };
         let list_snapshots = list_snapshots::list_snapshot_regions(
             function,
@@ -3840,6 +3841,7 @@ impl<'a> NativeCodegen<'a> {
             reusable_array_temporaries: reusable_array_temporaries(function),
             array_binary_reuse: 0,
             nonnegative_locals: nonnegative::nonnegative_locals(function),
+            remainder: None,
             nonnegative_dividend: false,
             nonnegative_divisor: false,
             shaped_boxes: HashSet::new(),
@@ -3854,6 +3856,7 @@ impl<'a> NativeCodegen<'a> {
             row_views,
             spare_lists,
             scalar_stacks: HashMap::new(),
+            modular_folds,
             snapshot_vals: HashMap::new(),
             entry_bounds: HashMap::new(),
             current_snapshot_label: String::new(),
@@ -5420,6 +5423,8 @@ struct FunctionCompiler<'a> {
     spare_lists: Option<(spare_lists::SpareListPlan, Var)>,
     /// Confined int64 stacks whose only mutations are push and pop.
     scalar_stacks: HashMap<String, stacks::Stack>,
+    /// Entry blocks for grouped reductions over integers.
+    modular_folds: HashMap<String, modular::Fold>,
     /// The list boxes the block being compiled reads views of from its
     /// loops' variables, with the index of each one's snapshot.
     snapshot_vals: HashMap<Val, usize>,
@@ -5770,6 +5775,8 @@ struct FunctionCompiler<'a> {
     /// The locals that never hold a negative value (see
     /// `nonnegative::nonnegative_locals`).
     nonnegative_locals: HashSet<String>,
+    /// Last constant remainder computed in this block.
+    remainder: Option<modular::Remainder>,
     /// Whether the dividend of the floor division or remainder being
     /// compiled is such a local.
     nonnegative_dividend: bool,
@@ -6859,6 +6866,7 @@ impl<'a> FunctionCompiler<'a> {
             "layout temporaries outlived the block before `{}`",
             block.label
         );
+        self.remainder = None;
         self.enter_snapshot_block(&block.label);
         if let (
             Some(id),
@@ -7118,6 +7126,9 @@ impl<'a> FunctionCompiler<'a> {
             consuming_operands(crate::mir::ownership::terminator_roles(&block.terminator));
         if !matches!(block.terminator, Terminator::Return(_)) {
             self.release_unconsumed_retains();
+        }
+        if let Some(fold) = self.modular_folds.remove(&block.label) {
+            self.emit_modular_fold(fold)?;
         }
         if let Some(fill) = fill {
             self.emit_scalar_fill(fill)?;
@@ -11408,14 +11419,18 @@ impl<'a> FunctionCompiler<'a> {
                     BinaryOp::Sub => WideOverflowOp::Sub,
                     _ => WideOverflowOp::Mul,
                 };
-                arithmetic(self.compile_wide_integer_overflowing(
+                let result = self.compile_wide_integer_overflowing(
                     kind,
                     overflow_op,
                     left,
                     right,
                     span,
                     trap,
-                )?)
+                )?;
+                if kind.is_signed() && self.remainder.is_some() {
+                    self.note_remainder_shift(op, left, right, result);
+                }
+                arithmetic(result)
             }
             BinaryOp::FloorDiv => {
                 self.emit_int_division_guard_for(trap, right, span)?;
@@ -11448,7 +11463,7 @@ impl<'a> FunctionCompiler<'a> {
                     // remainder is 0 for every dividend, as it must be.
                     // Unbranched, the division dominates a `//` of the
                     // same operands after it, and the two share it.
-                    arithmetic(self.compile_signed_floor_divmod(left, right, false))
+                    arithmetic(self.signed_remainder(left, right))
                 } else {
                     arithmetic(self.builder.urem(left, right))
                 }
@@ -27297,6 +27312,8 @@ mod fills;
 mod float_steps;
 #[path = "native_codegen_grids.rs"]
 mod grids;
+#[path = "native_codegen_modular.rs"]
+mod modular;
 #[path = "native_codegen_reachability.rs"]
 mod reachability;
 #[path = "native_codegen_result_slots.rs"]

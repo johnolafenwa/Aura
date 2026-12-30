@@ -21799,3 +21799,66 @@ fn split_word_calls_can_append_in_a_method_without_a_temporary_owner() {
         assert!(!lends(&changed), "{changed}");
     }
 }
+
+#[test]
+fn modular_folds_require_a_bounded_recurrence_without_side_effects() {
+    let groups = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let function = module.functions.iter().find(|f| f.name == "score").unwrap();
+        super::modular::plans(function).len()
+    };
+    let source = "def score(data: list[int64], seed: int64) -> int64:\n    mut acc = seed\n    for value in data:\n        acc = (acc * 37 + value) % 101\n    return acc\n\ndef main():\n    print(score([1, 2, 3], 0))\n";
+    assert_eq!(groups(source), 1);
+    let bytes = source
+        .replace("int64]", "uint8]")
+        .replace("+ value", "+ (value as int64)");
+    assert_eq!(groups(&bytes), 1);
+    for other in [
+        source.replace("acc = (", "print(acc)\n        acc = ("),
+        source.replace("acc = (", "assert value < 10\n        acc = ("),
+        source.replace("37 + value", "37 - value"),
+        source.replace("37 +", "seed +"),
+        source.replace("% 101", "% seed"),
+        source.replace("% 101", "% -101"),
+        source.replace("% 101", "% 9223372036854775807"),
+        source.replace("37 +", "9223372036854775807 +"),
+        source.replace("+ value", "+ acc"),
+        bytes.replace("value as int64", "(value + 1) as int64"),
+    ] {
+        assert_eq!(groups(&other), 0, "{other}");
+    }
+}
+
+#[test]
+fn shifted_remainders_preserve_negative_inputs_and_checked_adds() {
+    let count = |expr: &str| {
+        let source = format!("def wrap(x: int64) -> int64:\n    return {expr}\n\ndef main():\n    print(wrap(-17))\n");
+        let mir = lower_source_to_mir(&source).unwrap();
+        let validated = super::validated_for_emission(&mir).unwrap();
+        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", &source)
+            .unwrap()
+            .emit_ir()
+            .unwrap();
+        let body = ir_definition(&ir, "aura_fn_wrap");
+        body.lines()
+            .filter(|s| s.contains("= srem i64 ") || s.contains("= urem i64 "))
+            .count()
+    };
+    for expr in [
+        "(x % 97 + 97) % 97",
+        "(x % 97 - 194) % 97",
+        "(291 + x % 97) % 97",
+        "(x % 97) % 97",
+    ] {
+        assert_eq!(count(expr), 1, "{expr}");
+    }
+    for expr in [
+        "(x % 97 + 96) % 97",
+        "(x % 97 + 97) % 101",
+        "(x % 97 + x) % 97",
+        "(97 - x % 97) % 97",
+        "(x % 4611686018427387905 + 4611686018427387905) % 4611686018427387905",
+    ] {
+        assert_eq!(count(expr), 2, "{expr}");
+    }
+}
