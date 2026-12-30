@@ -903,5 +903,20 @@ signed index at its original location.
 - 84 generated updates across lengths 1 through 65, three fallback cases
   and eight failures matched MIR with proved checks kept and removed.
   The failures include both endpoints of the int64 range for reads and
-  writes. All 66 focused compiler tests passed before the final fixture
-  contracts. The next test run includes those contracts.
+  writes. The focused compiler run includes the final fixture contracts.
+
+## Appending A Moved Payload
+
+The native compiler can keep a list in its field across an append and
+the release of a variant whose only payload has moved. It checks for
+the move in the same block and keeps the order of releases. A second
+payload could own a resource, so that case still takes the field out.
+
+- The object test first missed the in-place restore. It also checks
+  the fallback for a variant with a second payload. All 69 focused
+  compiler tests passed. Strict verification proved both checks in
+  the fixture. MIR and both native check settings agree.
+- The seven-row program used 19 boxes against 26. Printing the rows
+  still copies seven elements. Reading the count instead used 18 boxes
+  and cloned no elements. At the SQL benchmark size the native program
+  avoided 11,941 pairs of field takes and puts.

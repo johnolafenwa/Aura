@@ -2908,7 +2908,7 @@ impl<'a> NativeCodegen<'a> {
                 _ => false,
             },
         );
-        let field_lend_temps = classes::field_lend_temps(function, |instruction| {
+        let mut field_lend_temps = classes::field_lend_temps(function, |instruction| {
             let Instruction::Assign {
                 value:
                     Rvalue::Call {
@@ -2932,6 +2932,12 @@ impl<'a> NativeCodegen<'a> {
                 _ => false,
             }
         });
+        classes::include_empty_variant_releases(
+            function,
+            &variable_types,
+            &self.enums,
+            &mut field_lend_temps,
+        );
         // A local of a Copy type the MIR never releases holds a box all the
         // same, which `release_boxed_copy_roots` releases by its flag.
         let owns_its_word = |place: &str| {

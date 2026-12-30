@@ -22244,3 +22244,26 @@ fn private_fixed_lists_exclude_aliases_growing_lists_and_other_assignments() {
         );
     }
 }
+
+#[test]
+fn moved_payload_append_can_lend_a_field_across_an_empty_variant_release() {
+    let source = include_str!("../tests/fixtures/run-pass/moved_payload_append.au");
+    let in_place = |text: &str| {
+        let module = lower_source_to_mir(text).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_instance_restore_field")
+    };
+    assert!(in_place(source));
+    // A second payload can own a live resource until the release.
+    let remaining = source
+        .replace(
+            "Line(items: list[int64])",
+            "Line(items: list[int64], note: str)",
+        )
+        .replace("case Entry.Line(items)", "case Entry.Line(items, _)")
+        .replace(
+            "Line(items=[i, i + 1])",
+            "Line(items=[i, i + 1], note=\"owned\")",
+        );
+    assert!(!in_place(&remaining));
+}

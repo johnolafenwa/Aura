@@ -42,14 +42,17 @@ Last updated: 2026-12-30
   benchmark uses 12 runtime boxes for 200,000 nodes. A pure loop
   grouping contiguous record fields can count and scatter in two passes.
   Immediate writes of short integer f-strings use the caller’s frame.
+  Private fixed-length int64 lists can use the caller's frame.
+  An append can keep its field in place across an empty variant release.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,988 runtime tests, 64 focused
+  walk passed with the hosted budget. All 1,991 runtime tests, 69 focused
   compiler tests and 31 representation tests passed. A further
   dictionary test crossed the slot limit. Unicode output agreed across
   three execution modes. All 34 programs agreed with
-  the cutoff and both Rust profiles. Aura won 17 against each.
+  the cutoff and both Rust profiles. Aura won 19 against each in
+  the last pilot. SQL still exceeded twice each Rust time.
 - Remaining: reduce the cost of temporary strings, dictionary probes
   and boxed rows in the slowest programs. Remeasure the full
   suite on both Rust profiles. Discarded prefetch and zero-fill
