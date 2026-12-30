@@ -269,25 +269,27 @@ fn hash_numbers(pairs: impl Iterator<Item = (String, i64)>, next: usize) -> Buck
 
 /// Each key holds up to seven UTF-8 bytes and one length byte. Equal
 /// words mean equal names, including embedded or trailing zero bytes.
-/// Keep the keys and values in insertion order. The index is only a
-/// hint, so a collision cannot hide a key.
+/// Give a key its preferred slot when free. A collision or deletion
+/// can leave a key anywhere else, so a miss checks the whole array.
+/// Keep insertion order separately so the first read of a key and
+/// its counter can use the hash directly.
 #[derive(Clone, Debug, Default)]
 struct Packed {
     keys: [u64; INDEX_THRESHOLD],
     values: [i64; INDEX_THRESHOLD],
-    hints: [u8; 32],
+    order: [u8; INDEX_THRESHOLD],
     len: usize,
 }
 
 impl Packed {
     #[inline(always)]
-    fn hint(key: u64) -> usize {
-        (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 59) as usize
+    fn preferred(key: u64) -> usize {
+        (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (u64::BITS - INDEX_THRESHOLD.ilog2())) as usize
     }
 
     #[inline(always)]
     fn slot(&self, key: u64) -> Option<usize> {
-        let i = self.hints[Self::hint(key)] as usize;
+        let i = Self::preferred(key);
         if self.keys[i] == key {
             return Some(i);
         }
@@ -312,9 +314,13 @@ impl Packed {
         if self.len == INDEX_THRESHOLD {
             return false;
         }
-        self.keys[self.len] = key;
-        self.values[self.len] = value;
-        self.hints[Self::hint(key)] = self.len as u8;
+        let mut i = Self::preferred(key);
+        if self.keys[i] != 0 {
+            i = self.scan(0).expect("a non-full table has an empty slot");
+        }
+        self.keys[i] = key;
+        self.values[i] = value;
+        self.order[self.len] = i as u8;
         self.len += 1;
         true
     }
@@ -322,26 +328,25 @@ impl Packed {
     fn remove(&mut self, key: &str) -> Option<i64> {
         let i = self.find(key)?;
         let value = self.values[i];
-        self.keys.copy_within(i + 1..self.len, i);
-        self.values.copy_within(i + 1..self.len, i);
+        self.keys[i] = 0;
+        let rank = self.order[..self.len]
+            .iter()
+            .position(|&slot| usize::from(slot) == i)
+            .expect("a live key has an insertion position");
+        self.order.copy_within(rank + 1..self.len, rank);
         self.len -= 1;
-        self.keys[self.len] = 0;
-        for (i, &key) in self.keys[..self.len].iter().enumerate() {
-            self.hints[Self::hint(key)] = i as u8;
-        }
         Some(value)
     }
 
     fn pairs(&self) -> impl Iterator<Item = (Text, i64)> + '_ {
-        self.keys[..self.len]
-            .iter()
-            .zip(&self.values)
-            .map(|(key, &value)| {
-                let bytes = key.to_le_bytes();
-                let key = Text::from_utf8(&bytes[..usize::from(bytes[7] - 1)])
-                    .expect("key copied from UTF-8");
-                (key, value)
-            })
+        self.order[..self.len].iter().map(|&slot| {
+            let i = usize::from(slot);
+            let bytes = self.keys[i].to_le_bytes();
+            let value = self.values[i];
+            let key = Text::from_utf8(&bytes[..usize::from(bytes[7] - 1)])
+                .expect("key copied from UTF-8");
+            (key, value)
+        })
     }
 
     fn expand(&self) -> Small<(Text, i64)> {
@@ -824,6 +829,34 @@ fn consecutive_numbered_keys_skip_the_hash_table_until_a_gap_or_deletion() {
                 Value::Int(IntegerValue::from_i64(42))
             ))
         );
+    }
+}
+
+#[test]
+fn short_counter_words_fit_eight_pairs_and_one_order_byte_each() {
+    assert!(std::mem::size_of::<Packed>() <= 144);
+    let mut table = Packed::default();
+    // Choose eight names with the same top three hash bits.
+    let names = (0..1000)
+        .map(|n| format!("key{n}"))
+        .filter_map(|name| {
+            let key = ShortBytes::of(name.as_bytes())?.packed()?;
+            (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 61 == 2).then_some((name, key))
+        })
+        .take(INDEX_THRESHOLD)
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), INDEX_THRESHOLD);
+    for (i, &(_, key)) in names.iter().enumerate() {
+        assert!(table.put(key, i as i64));
+    }
+    for (i, (name, key)) in names.iter().enumerate() {
+        assert_eq!(table.remove(name), Some(i as i64));
+        assert_eq!(table.find(name), None);
+        assert!(table.put(*key, -(i as i64)));
+    }
+    for (i, (name, value)) in table.pairs().enumerate() {
+        assert_eq!(name.as_str(), names[i].0);
+        assert_eq!(value, -(i as i64));
     }
 }
 

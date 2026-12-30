@@ -2204,3 +2204,24 @@ of passing a full runtime value. It passed 28 focused tests.
 None of six programs had a conclusive change in 39 pairs. In 61 more
 pairs the CPU ratios were 0.992 for word frequency, 1.002 for sorting
 records and 0.998 for CSV aggregation. Dropped the change.
+
+## Small Counter Slots
+
+Eight short keys and their counts use eight preferred slots. Insertion
+order takes a separate byte per entry. A miss checks the whole array,
+including after deleting a colliding entry. Short inline text keeps
+zeros past its length in the first word. Clearing a text resets those
+bytes. Reads can then use the whole word without masking it first.
+
+Both new tests failed before the change. One checked the 144-byte
+size and a group of eight collisions. The other found leftover bytes
+after clearing a text. All 94 focused tests passed after the change.
+The previous layout occupied 168 bytes on this host. Clippy passed
+on both libraries with warnings denied.
+
+In 49 pairs the interpreter won 30. Cache simulation and word frequency
+were close to parity. In a second comparison the interpreter won 67 of
+99 pairs. The median paired ratio was 0.968 for wall time and 0.965
+for CPU time. The wall time interval was 0.956 to 0.988. Peak resident
+memory stayed at 12,416 KiB. Sampling attributed 25% to the inline
+lookup and 0.5% to collision scans.

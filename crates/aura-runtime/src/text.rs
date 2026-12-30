@@ -67,6 +67,8 @@ enum Repr {
     Inline {
         ascii: bool,
         len: u8,
+        // If len < 8, the first word is zero-padded. Construction
+        // zeroes unused bytes, appends only grow and clear resets it.
         bytes: [u8; INLINE_CAPACITY],
     },
     Heap {
@@ -280,7 +282,7 @@ impl Text {
             Repr::Inline { len, bytes, .. } if *len <= 8 => {
                 let mask = ShortBytes::mask(*len);
                 Some(ShortBytes {
-                    word: first_word(bytes) & mask,
+                    word: first_word(bytes),
                     mask,
                     len: *len,
                 })
@@ -312,7 +314,7 @@ impl Text {
             Repr::Inline { len, bytes, .. } if *len <= 8 => {
                 let mask = ShortBytes::mask(*len);
                 Some(ShortBytes {
-                    word: first_word(bytes) & mask,
+                    word: first_word(bytes),
                     mask,
                     len: *len,
                 })
@@ -482,7 +484,8 @@ impl Text {
 
     pub fn clear(&mut self) {
         match &mut self.0 {
-            Repr::Inline { ascii, len, .. } => {
+            Repr::Inline { ascii, len, bytes } => {
+                bytes[..8].fill(0);
                 *len = 0;
                 *ascii = true;
             }

@@ -1,6 +1,28 @@
 use super::Text;
 
 #[test]
+fn a_short_inline_word_has_zero_padding_even_after_reuse() {
+    let mut text = Text::from("previous bytes");
+    for name in ["", "h", "aa", "Π", "g\0", "hi\0\0", "🍀✓", "12345678"] {
+        text.clear();
+        text.push_str(name);
+        for copy in [&text, &text.clone()] {
+            let super::Repr::Inline { bytes, .. } = &copy.0 else {
+                panic!("expected inline text");
+            };
+            let mut word = [0; 8];
+            word[..name.len()].copy_from_slice(name.as_bytes());
+            assert_eq!(super::first_word(bytes), u64::from_le_bytes(word));
+            let key = copy.inline_short_bytes().unwrap().packed();
+            assert_eq!(
+                key,
+                super::ShortBytes::of(name.as_bytes()).unwrap().packed()
+            );
+        }
+    }
+}
+
+#[test]
 fn the_flag_follows_every_change() {
     let mut text = Text::from("abc");
     assert!(text.is_ascii());

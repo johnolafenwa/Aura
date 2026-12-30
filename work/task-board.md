@@ -89,6 +89,8 @@ Last updated: 2026-12-30
   group of eight input loads. Sums and differences of two duration
   constructors keep both counts and box the final result once.
   Small text counters pack complete keys of up to seven bytes.
+  An eight-entry table can address a key and its value together
+  and keep insertion order in eight bytes.
   Proved polynomial sums over a range can use a formula, including
   sums that select or skip a remainder. A helper's precondition
   can guard the full range before a sum uses that helper's body.
@@ -146,7 +148,9 @@ Last updated: 2026-12-30
   took 1.015 times its corresponding loop over 49 rotations.
   Sums through helpers proved 160 checks and matched 1,002 results.
   They took 1.012 times their corresponding loop over 67 rotations.
-- Remaining: compare short counter layouts and text allocations, then
+  The smaller table passed 94 focused tests. The interpreter won 67
+  of 99 pairs at 0.968 times the prior wall time.
+- Remaining: measure the common lookup path and text allocations, then
   rerun the suite and profile the slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
