@@ -1536,7 +1536,14 @@ impl<'a> NativeCodegen<'a> {
         // A decoder on a call cycle can have an entry safepoint even
         // when only its error path recurses. Do not skip that check.
         let mut byte_decoders = decoded::decoders(module);
-        byte_decoders.retain(|name| !recursive_functions.contains(name));
+        for function in &module.functions {
+            if byte_decoders.contains(&function.name)
+                && recursive_functions.contains(&function.name)
+                && !decoded::cannot_reenter(function)
+            {
+                byte_decoders.remove(&function.name);
+            }
+        }
         Ok(Self {
             module,
             freestanding,

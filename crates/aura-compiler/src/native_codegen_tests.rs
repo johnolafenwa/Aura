@@ -21697,6 +21697,17 @@ fn appending_decoded_bytes_borrows_only_a_pure_success_path() {
     let mut module = lower_source_to_mir(source).unwrap();
     assert!(module.borrowing.remove("read_token"));
     assert!(!super::decoded::decoders(&module).contains("read_token"));
+    // A literal can put the function on a conservative call cycle.
+    // Returning a literal on a decode error cannot reenter Aura.
+    let named = source.replace("def main():", "def main():\n    print(\"read_token\")");
+    let named_module = lower_source_to_mir(&named).unwrap();
+    assert!(crate::mir::recursion::recursive_functions(&named_module).contains("read_token"));
+    assert!(borrows(&named));
+    let recursive = named.replace(
+        "return \"invalid\"",
+        "return read_token(data, start, start)",
+    );
+    assert!(!borrows(&recursive));
     for changed in [
         source.replace("return text", "return text.to_upper()"),
         source.replace("return text", "print(text)\n            return text"),

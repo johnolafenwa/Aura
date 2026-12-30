@@ -758,3 +758,11 @@ We also tried folding repeated header tests in SQL's generated code.
 In 25 runs the original took 77.37 ms, the best variant 75.41 and
 reoptimizing the same code without a change took 75.59. Combining the
 changes took 77.42. We dropped the experiment.
+
+The SQL regression involved 213,398 extra boxed decodes. The conservative
+recursion graph treats even a string literal that names a function as
+a possible escape. A regression test printed the decoder's name and lost
+the optimization. The native compiler accepts that decoder when its
+entry only slices and decodes, and the remaining blocks only unpack or
+return values. An actual recursive error arm still needs the entry
+check. Both tests passed with 61 other focused compiler cases.

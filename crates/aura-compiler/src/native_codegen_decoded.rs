@@ -152,6 +152,30 @@ pub(super) fn decoders(module: &MirModule) -> HashSet<String> {
         .collect()
 }
 
+/// The call graph treats any occurrence of a function name as a
+/// potential escape. For a recognized decoder, the two calls in its
+/// entry only read a byte slice and validate UTF-8. If the remaining
+/// blocks only unpack the result and return, no call can reenter Aura,
+/// even on the error path.
+pub(super) fn cannot_reenter(decoder: &MirFunction) -> bool {
+    decoder.blocks.iter().all(|block| {
+        block.label == decoder.entry
+            || (matches!(
+                block.terminator,
+                Terminator::Goto(_) | Terminator::Match { .. } | Terminator::Return(_)
+            ) && instructions(block).iter().all(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Release { .. }
+                        | Instruction::Assign {
+                            value: Rvalue::Use(_) | Rvalue::VariantPayload { .. },
+                            ..
+                        }
+                )
+            }))
+    })
+}
+
 /// Restrict the borrow to an immediately following append. The compiler
 /// can lend the destination field between the two, but may not change
 /// the source, release it or pass control to another function.
