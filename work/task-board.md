@@ -28,7 +28,7 @@ Last updated: 2026-12-30
   modes matched MIR on 1,350 lists, 3,264 regex replacement lengths
   and 3,200 escaping cases. Template rendering used 830,000 fewer boxes
   and took 0.886 times its prior wall time across 63 pairs.
-- Remaining: measure compact dictionary access and the slower programs.
+- Remaining: measure small dictionary access and the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

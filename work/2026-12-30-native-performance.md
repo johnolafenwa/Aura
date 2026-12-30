@@ -2731,3 +2731,18 @@ and safepoint builds keep the call.
   All were freed. The byte count of 24,538,410 and checksum of
   497,128,416 matched. The paired wall time ratio was 0.886, with
   a bootstrap interval of 0.860 to 0.905.
+
+## Reading Compact Numbered Keys
+
+After promotion to a dense index, a dictionary can check the prefix
+and at most five decimal digits directly. A leading zero is allowed
+only on the number zero. Each byte must be an ASCII digit. Conversion
+to a slot still checks the 16-bit limit.
+
+The first test lacked the decimal reader. It now checks every slot,
+all other byte values in each digit position and several prefixes.
+The focused runtime suite passed. On the least recently used cache
+benchmark, 107 alternating pairs took 0.964 times the old CPU time.
+The bootstrap interval was 0.946 to 0.992. The wall time ratio was
+1.010 with a wide interval of 0.735 to 1.215. Neither time measure
+showed a clear change on the ledger, interpreter or word counter.

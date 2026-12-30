@@ -175,8 +175,38 @@ struct IndexedNumbers {
 impl IndexedNumbers {
     const SAMPLE: usize = 1024;
 
+    /// A slot uses at most five decimal digits. Check each byte and
+    /// accumulate in u32 so only the final conversion can overflow.
+    #[inline]
+    fn decimal(bytes: &[u8]) -> Option<u16> {
+        #[inline]
+        fn digit(b: u8) -> Option<u32> {
+            let d = b.wrapping_sub(b'0');
+            (d < 10).then_some(u32::from(d))
+        }
+        if bytes.len() > 1 && bytes[0] == b'0' {
+            return None;
+        }
+        let n = match *bytes {
+            [a] => digit(a)?,
+            [a, b] => digit(a)? * 10 + digit(b)?,
+            [a, b, c] => digit(a)? * 100 + digit(b)? * 10 + digit(c)?,
+            [a, b, c, d] => digit(a)? * 1000 + digit(b)? * 100 + digit(c)? * 10 + digit(d)?,
+            [a, b, c, d, e] => {
+                digit(a)? * 10000 + digit(b)? * 1000 + digit(c)? * 100 + digit(d)? * 10 + digit(e)?
+            }
+            _ => return None,
+        };
+        u16::try_from(n).ok()
+    }
+
+    #[inline]
     fn suffix(prefix: &str, key: &str) -> Option<u16> {
-        u16::try_from(Numbered::number(key.strip_prefix(prefix)?)?).ok()
+        let (head, digits) = key.as_bytes().split_at_checked(prefix.len())?;
+        if !short_bytes_eq(head, prefix.as_bytes()) {
+            return None;
+        }
+        Self::decimal(digits)
     }
 
     /// Called with a full sequence of insertion positions and no holes.
@@ -1127,5 +1157,52 @@ fn indexed_numbered_counters_refuse_mixed_or_sparse_samples() {
         );
         assert_eq!(dict.get_text_word("k/19"), Some(None));
         assert_eq!(dict.get_text_word(bad), Some(Some(19)));
+    }
+}
+
+#[test]
+fn compact_decimal_keys_accept_exactly_one_spelling_of_each_suffix() {
+    for n in 0..=u16::MAX {
+        let text = n.to_string();
+        assert_eq!(IndexedNumbers::decimal(text.as_bytes()), Some(n));
+        assert_eq!(IndexedNumbers::decimal(format!("0{n}").as_bytes()), None);
+    }
+    for bad in [
+        "", "+1", "-2", "65536", "99999", "100000", "１", "١", "42 ", "2\0",
+    ] {
+        assert_eq!(IndexedNumbers::decimal(bad.as_bytes()), None, "{bad:?}");
+    }
+    // Every byte position must reject a nondigit, including punctuation
+    // whose low four bits match those of an ASCII digit.
+    for n in 1..=5 {
+        for i in 0..n {
+            for b in 0..=255_u8 {
+                if !b.is_ascii_digit() {
+                    let mut digits = [b'1'; 5];
+                    digits[i] = b;
+                    assert_eq!(IndexedNumbers::decimal(&digits[..n]), None, "{digits:?}");
+                }
+            }
+        }
+    }
+    for prefix in [
+        "",
+        "a",
+        "ab",
+        "α0",
+        "word",
+        "中🦀",
+        "number: ",
+        "a longer prefix than sixteen bytes/",
+    ] {
+        assert_eq!(
+            IndexedNumbers::suffix(prefix, &format!("{prefix}919")),
+            Some(919)
+        );
+        assert_eq!(
+            IndexedNumbers::suffix(prefix, &format!("?{prefix}919")),
+            None
+        );
+        assert_eq!(IndexedNumbers::suffix(prefix, prefix), None);
     }
 }
