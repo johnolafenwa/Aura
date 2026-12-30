@@ -209,6 +209,10 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
                     | RuntimeFn::StringStripLiteral
                     | RuntimeFn::StringReplaceLiteral
                     | RuntimeFn::StringReplaceLiteralOwned
+                    | RuntimeFn::StringToLowerView
+                    | RuntimeFn::StringToUpperView
+                    | RuntimeFn::StringToLowerOwned
+                    | RuntimeFn::StringToUpperOwned
                     | RuntimeFn::StringSplitLiteral
                     | RuntimeFn::StringSplitLiteralWords
                     | RuntimeFn::StringSplitPartWords

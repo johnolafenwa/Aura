@@ -194,6 +194,34 @@ impl Text {
         Self(Repr::Heap { ascii, text })
     }
 
+    /// Change only ASCII text in place. A Unicode case mapping can
+    /// change the length and goes through the checked conversion.
+    pub(crate) fn make_ascii_case(&mut self, upper: bool) -> bool {
+        match &mut self.0 {
+            Repr::Inline {
+                ascii: true,
+                len,
+                bytes,
+            } => {
+                let bytes = &mut bytes[..usize::from(*len)];
+                if upper {
+                    bytes.make_ascii_uppercase()
+                } else {
+                    bytes.make_ascii_lowercase()
+                }
+            }
+            Repr::Heap { ascii: true, text } => {
+                if upper {
+                    text.make_ascii_uppercase()
+                } else {
+                    text.make_ascii_lowercase()
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// The text with each ASCII letter mapped by `map`, such as
     /// `u8::to_ascii_lowercase`, or `None` when the text is not ASCII.
     pub fn map_ascii(&self, map: fn(&u8) -> u8) -> Option<Text> {

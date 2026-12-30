@@ -28,7 +28,7 @@ def find(name: str, row: dict[str, str]) -> str:
         case Lookup.Found(value):
             return value.clone()
         case Lookup.Missing:
-            return name.to_upper()
+            return name.replace("a", "A")
 
 def passes(text: str) -> int64:
     return kind(text)
@@ -39,21 +39,24 @@ def relays(text: str, row: dict[str, str]) -> str:
 def shouts(text: str) -> str:
     return text.to_upper()
 
+def replaces(text: str) -> str:
+    return text.replace("a", "A")
+
 def lonely(text: str) -> bool:
     return text == "alone"
 
 def taken(text: own str) -> bool:
     return text == "taken"
 
-def upper_first(text: str) -> int64:
-    size = text.to_upper().len()
+def box_first(text: str) -> int64:
+    size = text.replace("a", "A").len()
     if text == "a":
         return size
     return 0
 
 def loops(text: str, count: int64) -> int64:
     if count == 0:
-        return shouts(text).len()
+        return replaces(text).len()
     return loops(text, count - 1)
 
 def main():
@@ -68,10 +71,11 @@ def main():
     print(passes("x"))
     print(relays(words[1], row))
     print(shouts(words[0]))
+    print(replaces(words[0]))
     print(lonely(local))
     print(taken("taken"))
     print(loops(words[0], 2))
-    print(upper_first(words[0]))
+    print(box_first(words[0]))
 "#;
 
 fn module() -> MirModule {
@@ -92,8 +96,12 @@ fn a_function_that_reads_the_bytes_of_a_str_parameter_gets_a_view_twin() {
     let views = plan_views(&module());
     let mut twins = views.keys().map(String::as_str).collect::<Vec<_>>();
     twins.sort_unstable();
-    assert_eq!(twins, ["find", "kind", "passes", "relays", "same", "size"]);
+    assert_eq!(
+        twins,
+        ["find", "kind", "passes", "relays", "same", "shouts", "size"]
+    );
     assert_eq!(views["kind"], [view(0, true)]);
+    assert_eq!(views["shouts"], [view(0, true)]);
     assert_eq!(views["size"], [view(0, true)]);
     assert_eq!(views["same"], [view(0, true), view(1, true)]);
     assert_eq!(views["passes"], [view(0, true)]);
@@ -109,11 +117,11 @@ fn a_parameter_some_path_loads_as_a_box_is_not_pure() {
 #[test]
 fn a_function_gets_no_view_twin_without_a_read_of_the_bytes_or_a_call_with_words() {
     let views = plan_views(&module());
-    // `shouts` only passes its text to an operation that takes the box,
+    // `replaces` only passes its text to an operation that takes the box,
     // no call of `lonely` has its argument as words, `taken` owns its
-    // parameter, `loops` only passes its text on to `shouts`, and
-    // `upper_first` takes the box of its text before it reads the bytes.
-    for function in ["shouts", "lonely", "taken", "loops", "upper_first", "main"] {
+    // parameter, `loops` only passes its text on to `replaces`, and
+    // `box_first` takes the box of its text before it reads the bytes.
+    for function in ["replaces", "lonely", "taken", "loops", "box_first", "main"] {
         assert!(!views.contains_key(function), "`{function}` has no twin");
     }
 }
@@ -135,7 +143,14 @@ fn the_runtime_operations_that_read_a_str_receiver_from_its_bytes() {
         receiver_view_read(RuntimeOp::Str(StrOp::ByteLen)),
         Some(ViewRead::ByteLen)
     );
-    assert_eq!(receiver_view_read(RuntimeOp::Str(StrOp::ToUpper)), None);
+    assert_eq!(
+        receiver_view_read(RuntimeOp::Str(StrOp::ToUpper)),
+        Some(ViewRead::NewBox(RuntimeFn::StringToUpperView))
+    );
+    assert_eq!(
+        receiver_view_read(RuntimeOp::Str(StrOp::ToLower)),
+        Some(ViewRead::NewBox(RuntimeFn::StringToLowerView))
+    );
     assert_eq!(receiver_view_read(RuntimeOp::List(ListOp::Len)), None);
 }
 
@@ -233,7 +248,10 @@ class Tokens:
         return self.code(text)
 
     def keeps(mut self, text: str):
-        self.texts.append(text.to_upper())
+        self.texts.append(text.replace("a", "A"))
+
+    def fold(mut self, text: str):
+        self.texts.append(text.to_lower())
 
 def main():
     mut tokens = Tokens(pos=0, texts=["a"])
@@ -241,6 +259,7 @@ def main():
     print(tokens.code(tokens.texts[0]))
     print(tokens.relay("b"))
     tokens.keeps("c")
+    tokens.fold("D")
 "#;
 
 #[test]
@@ -251,8 +270,17 @@ fn a_method_that_reads_the_bytes_of_a_str_parameter_gets_a_view_twin() {
     let mut twins = views.keys().map(String::as_str).collect::<Vec<_>>();
     twins.sort_unstable();
     // `keeps` only boxes its text.
-    assert_eq!(twins, ["Tokens.code", "Tokens.is_word", "Tokens.relay"]);
+    assert_eq!(
+        twins,
+        [
+            "Tokens.code",
+            "Tokens.fold",
+            "Tokens.is_word",
+            "Tokens.relay"
+        ]
+    );
     assert_eq!(views["Tokens.is_word"], [view(0, true)]);
+    assert_eq!(views["Tokens.fold"], [view(0, true)]);
     assert_eq!(views["Tokens.code"], [view(0, true)]);
     assert_eq!(views["Tokens.relay"], [view(0, true)]);
 }
@@ -266,6 +294,9 @@ def kind(text: str) -> int64:
 def shout(text: str) -> str:
     return text.to_upper()
 
+def replace(text: str) -> str:
+    return text.replace("b", "B")
+
 def main():
     words = ["a", "b"]
     mut total = 0
@@ -273,6 +304,8 @@ def main():
         total += kind(word)
     for word in words:
         print(shout(word))
+    for word in words:
+        print(replace(word))
     for word in words:
         if word == "b":
             total += 1
@@ -295,10 +328,11 @@ fn a_loop_variable_read_through_its_bytes_is_an_element_slot() {
         crate::mir::ownership::callee_borrowed_operands(instruction, |name| kept.get(name))
     };
     let slots = element_slots(main, |_| true, borrowed, &views);
-    // The variable passed to `kind` is a slot, the one only passed to
-    // `shout`, which boxes it, is not, and the one compared with a literal
-    // is a loan of the element already.
-    assert_eq!(slots.lists.len(), 1, "{slots:?}");
+    // Both `kind` and `shout` can read an element in place. The call
+    // of `replace` uses a box and the literal comparison has a loan.
+    assert_eq!(views["shout"], [view(0, true)]);
+    assert!(!views.contains_key("replace"));
+    assert_eq!(slots.lists.len(), 2, "{slots:?}");
     assert!(slots.lists.values().all(|list| list == "words"));
     assert!(element_slots(main, |_| false, borrowed, &views)
         .lists

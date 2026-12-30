@@ -38008,3 +38008,52 @@ fn word_dictionaries_keep_native_pairs_until_a_generic_read() {
         };
     }
 }
+
+#[test]
+fn owned_text_edits_reuse_only_unique_boxes_and_refresh_their_views() {
+    let lower = |value| unsafe { super::aura_direct_string_to_lower_owned(value) };
+    let upper = |value| unsafe { super::aura_direct_string_to_upper_owned(value) };
+    for original in [
+        "",
+        "  PROSE  ",
+        "  abcdefghijklmnopqrstuvwxyz0123456789Ω ",
+        "  abcdefghijklmnopqrstuvwxyz0123456789 ",
+        " \u{2002}İΣß🚀\u{2002}",
+        "   ",
+    ] {
+        let value = string_value(original);
+        let expected = original;
+        for (view, changed) in [
+            (
+                super::aura_direct_string_to_upper_view(original.as_ptr(), original.len()),
+                expected.to_uppercase(),
+            ),
+            (
+                super::aura_direct_string_to_lower_view(original.as_ptr(), original.len()),
+                expected.to_lowercase(),
+            ),
+        ] {
+            assert_eq!(expect_string(view), changed);
+        }
+        assert_eq!(lower(value), value);
+        let expected = expected.to_lowercase();
+        assert_eq!(text_view_words(value), Some(expected.clone()));
+        assert_eq!(upper(value), value);
+        assert_eq!(text_view_words(value), Some(expected.to_uppercase()));
+        assert_eq!(expect_string(value), expected.to_uppercase());
+    }
+    for (edit, expected) in [
+        (lower as fn(*mut OpaqueValue) -> *mut OpaqueValue, " mixed "),
+        (upper, " MIXED "),
+    ] {
+        let shared = string_value(" MixEd ");
+        unsafe { retain_value(shared) };
+        let result = edit(shared);
+        assert_ne!(result, shared);
+        assert_eq!(expect_string(result), expected);
+        assert_eq!(expect_string(shared), " MixEd ");
+        let locked = string_value(" MixEd ");
+        unsafe { super::share_direct_value(locked) };
+        assert_eq!(expect_string(edit(locked)), expected);
+    }
+}

@@ -34,13 +34,14 @@ Last updated: 2026-12-30
   The runtime groups allocations of short rows after seeing one stored.
   A private split at a literal can return two handles directly.
   Native integer dictionaries store pairs of words. Consecutive keys
-  can use direct indexing until a gap or reinsertion.
+  can use direct indexing until a gap or reinsertion. Case conversion
+  can read a view or edit the last private copy in place.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,979 runtime tests, 51 focused
-  compiler tests and 31 representation tests passed. A further snapshot
-  check passed with the focused dictionary tests.
+  walk passed with the hosted budget. All 1,979 runtime tests, 53 focused
+  compiler tests and 31 representation tests passed. The additional
+  snapshot and case conversion tests passed in focused runs.
 - Remaining: reduce the cost of temporary strings, dictionary probes
   and boxed rows in the slowest programs. Remeasure the full
   suite on both Rust profiles. Discarded prefetch and zero-fill

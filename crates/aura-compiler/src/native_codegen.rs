@@ -3770,7 +3770,7 @@ impl<'a> NativeCodegen<'a> {
             emptied_store_root: None,
             str_append_root: None,
             appended_slice: false,
-            owned_replace_receiver: None,
+            owned_string_receiver: None,
             owned_clone_receiver: None,
             str_view_wanted: false,
             str_view_found: None,
@@ -5592,9 +5592,9 @@ struct FunctionCompiler<'a> {
     str_append_root: Option<String>,
     /// The next instruction moves the current slice into a collection.
     appended_slice: bool,
-    /// The `str` temporary whose box the current instruction's literal
-    /// `replace` takes over, as [`owned_replace_receiver`] finds it.
-    owned_replace_receiver: Option<String>,
+    /// The string whose box the current instruction can take over.
+    /// See [`owned_string_receiver`].
+    owned_string_receiver: Option<String>,
     /// The `str` temporary whose box the `clone` being compiled takes
     /// over, as [`owned_clone_receiver`] finds it.
     owned_clone_receiver: Option<String>,
@@ -7027,17 +7027,22 @@ impl<'a> FunctionCompiler<'a> {
                     continue;
                 }
             }
-            if let Some(receiver) = owned_replace_receiver(&block.instructions[instruction_index..])
-                .filter(|receiver| self.owns_str_temporary(receiver))
+            if let Some(receiver) = owned_string_receiver(&block.instructions[instruction_index..])
+                .filter(|receiver| {
+                    self.owns_str_temporary(receiver)
+                        && !self.word_copies.contains_key(*receiver)
+                        && !self.view_places.contains_key(*receiver)
+                        && !self.deferred_str_copies.contains_key(*receiver)
+                })
             {
-                // The replace takes the temporary's box, so the release
+                // The string operation takes the receiver's box, so the release
                 // after it has nothing left to release.
-                self.owned_replace_receiver = Some(receiver.to_string());
+                self.owned_string_receiver = Some(receiver.to_string());
                 let compiled =
                     self.compile_instruction(&block.label, instruction_index, instruction);
-                // A replace compiled some other way left the box where it
+                // A call compiled some other way left the box where it
                 // was, for the release to free.
-                let taken = self.owned_replace_receiver.take().is_none();
+                let taken = self.owned_string_receiver.take().is_none();
                 compiled?;
                 skipped = usize::from(taken);
                 continue;
@@ -20537,6 +20542,19 @@ impl<'a> FunctionCompiler<'a> {
                 return self.finish_join(list);
             }
         }
+        if let RuntimeOp::Str(case @ (StrOp::ToLower | StrOp::ToUpper)) = op {
+            if let Some(receiver) = self.owned_string_receiver.take() {
+                let text = self.take_place(&receiver)?;
+                let text = self.transfer_owned_opaque_value(&text);
+                let helper = if case == StrOp::ToLower {
+                    RuntimeFn::StringToLowerOwned
+                } else {
+                    RuntimeFn::StringToUpperOwned
+                };
+                let call = self.builder.call(self.runtime[helper], &[text]);
+                return Ok(self.owned_opaque_result(call.results, Type::named("str")));
+            }
+        }
         if let (
             RuntimeOp::Str(StrOp::Replace),
             [MirArg {
@@ -20554,7 +20572,7 @@ impl<'a> FunctionCompiler<'a> {
             let (to_ptr, to_len) = self.string_constant(to.as_bytes())?;
             // The step before in a chain of replaces hands its box over to
             // become the result.
-            let (helper, text) = match self.owned_replace_receiver.take() {
+            let (helper, text) = match self.owned_string_receiver.take() {
                 Some(receiver) => {
                     let text = self.take_place(&receiver)?;
                     let text = self.transfer_owned_opaque_value(&text);
@@ -25840,18 +25858,17 @@ fn rendered_str_root(instructions: &[Instruction]) -> Option<&str> {
         .then_some(first.as_str())
 }
 
-/// The temporary `%t` of `instructions` that start `x = %t.replace("a",
-/// "b"); Release(%t)`, the form each later step of a chain of literal
-/// replaces takes: the step is the last to read the temporary, so it may
-/// take the temporary's box for its result.
-fn owned_replace_receiver(instructions: &[Instruction]) -> Option<&str> {
+/// A case conversion may take the last reference to a local or a
+/// temporary. A literal replacement takes only a temporary. No other
+/// instruction can read the receiver between the call and its release.
+fn owned_string_receiver(instructions: &[Instruction]) -> Option<&str> {
     let [Instruction::Assign {
         target,
         value:
             Rvalue::Call {
                 callee:
                     CallTarget::Runtime {
-                        op: RuntimeOp::Str(StrOp::Replace),
+                        op: RuntimeOp::Str(op),
                         receiver: Some(Operand::Place(receiver)),
                         ..
                     },
@@ -25862,14 +25879,23 @@ fn owned_replace_receiver(instructions: &[Instruction]) -> Option<&str> {
     else {
         return None;
     };
-    let literal = |argument: &MirArg| matches!(argument.value, Operand::String(_));
-    (receiver == released
-        && receiver != target
-        && receiver.starts_with('%')
-        && !receiver.contains('.')
-        && args.len() == 2
-        && args.iter().all(literal))
-    .then_some(receiver.as_str())
+    if receiver != released || receiver == target || receiver.contains('.') || target.contains('.')
+    {
+        return None;
+    }
+    match op {
+        StrOp::ToLower | StrOp::ToUpper if args.is_empty() => Some(receiver),
+        StrOp::Replace
+            if receiver.starts_with('%')
+                && args.len() == 2
+                && args
+                    .iter()
+                    .all(|argument| matches!(argument.value, Operand::String(_))) =>
+        {
+            Some(receiver)
+        }
+        _ => None,
+    }
 }
 
 /// The temporary `%t` of `instructions` that start `x = %t.clone()` and

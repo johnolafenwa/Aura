@@ -669,3 +669,32 @@ With the same program objects and only the runtime relinked, SQL took
 85.20 ms against 98.18 over 23 runs. Reversing the build order gave
 80.10 against 83.93 over 25 runs. LZW took 56.58 against 55.47 and
 53.68 against 52.68. Its small, sparse maps need a separate look.
+
+## Case Conversion
+
+A read-only case conversion accepts a string view. A conversion followed
+by the release of an owned local or temporary takes that reference.
+Only one confined owner allows an in-place edit. Shared strings keep
+their original contents. Unicode conversion keeps the checked expansion
+and contextual mapping. Editing a box refreshes the cached byte view.
+
+The new tests first lacked the runtime operations and the generated
+code called the boxed operations. The focused tests passed for 21
+runtime cases, 53 compiler cases and 31 representation cases. Five
+fixtures agreed across MIR and both native check modes. The new
+`owned_text_edits` fixture proved its contract. An older fixture,
+`str_params_travel_as_words`, asserts a bound on the length of an
+uppercase string. The verifier does not model that mapping. It reports
+AU5104 and AU5151. The build with `--no-verify` kept the assertion at
+runtime and matched MIR.
+
+For 500 browser pages the change removed 150,398 boxes and 97,330
+clones. All 1,741,101 remaining boxes were freed. With the same runtime
+and 19 paired runs on CPU 4, median CPU time was 222.15 ms against
+223.47. The spreadsheet took 46.65 against 48.69, and SQL took 78.32
+against 81.28. Small differences can reflect code layout.
+
+We also tested keeping one empty buffer from a private list of 8 to 256
+strings for the next list. The browser took 258.26 ms against 250.58.
+SQL and word counts changed by less than one percent. We dropped the
+buffer cache.

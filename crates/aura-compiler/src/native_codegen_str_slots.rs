@@ -50,6 +50,8 @@ pub(super) enum ViewRead {
 pub(super) fn receiver_view_read(op: RuntimeOp) -> Option<ViewRead> {
     match op {
         RuntimeOp::Value(ValueOp::Clone) => Some(ViewRead::NewBox(RuntimeFn::StringFromView)),
+        RuntimeOp::Str(StrOp::ToLower) => Some(ViewRead::NewBox(RuntimeFn::StringToLowerView)),
+        RuntimeOp::Str(StrOp::ToUpper) => Some(ViewRead::NewBox(RuntimeFn::StringToUpperView)),
         RuntimeOp::Str(StrOp::ByteLen) => Some(ViewRead::ByteLen),
         _ => None,
     }

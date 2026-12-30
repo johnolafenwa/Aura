@@ -10362,19 +10362,8 @@ pub unsafe extern "C-unwind" fn aura_direct_string_replace_literal_owned(
     to_len: usize,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        // SAFETY: the caller owns a reference, so the box is live, and a
-        // count of one cannot grow while it holds the only reference.
-        let confined = unsafe { value.as_ref() }.and_then(|header| {
-            if header.ref_count.load(Ordering::Acquire) != 1 || header.shared_lock().is_some() {
-                return None;
-            }
-            // SAFETY: no other access to a confined box with one reference
-            // is in progress. A `str`'s view is refreshed below where it changes.
-            match unsafe { &mut *header.value.get() } {
-                Value::String(text) => Some((header, text)),
-                _ => None,
-            }
-        });
+        // SAFETY: the caller owns a reference and no other access is live.
+        let confined = unsafe { unique_text(value) };
         let Some((header, text)) = confined else {
             let replaced =
                 aura_direct_string_replace_literal(value, from_ptr, from_len, to_ptr, to_len);
@@ -10391,6 +10380,105 @@ pub unsafe extern "C-unwind" fn aura_direct_string_replace_literal_owned(
         }
         value
     })
+}
+
+/// The text of a confined box with one counted reference.
+///
+/// # Safety
+///
+/// The caller owns a reference to the live box. No other access can
+/// overlap the returned borrow. After an edit, refresh its text view.
+unsafe fn unique_text<'a>(
+    value: *mut OpaqueValue,
+) -> Option<(&'a OpaqueValue, &'a mut crate::text::Text)> {
+    // SAFETY: the caller's reference keeps the box live. A count of
+    // one cannot grow under our only reference to a confined box.
+    let header = unsafe { value.as_ref() }?;
+    if header.ref_count.load(Ordering::Acquire) != 1 || header.shared_lock().is_some() {
+        return None;
+    }
+    // SAFETY: the caller excludes other access during this borrow.
+    match unsafe { &mut *header.value.get() } {
+        Value::String(text) => Some((header, text)),
+        _ => None,
+    }
+}
+
+fn change_text_case(text: &mut crate::text::Text, upper: bool) {
+    if !text.make_ascii_case(upper) {
+        *text = crate::text_methods::change_case_checked(text, upper)
+            .unwrap_or_else(|error| runtime_diagnostic_error(error))
+            .into();
+    }
+}
+
+fn case_from_view(ptr: *const u8, len: usize, upper: bool) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let mut text = literal_text(ptr, len);
+        change_text_case(&mut text, upper);
+        boxed_str_value(Value::String(text))
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_string_to_lower_view(
+    ptr: *const u8,
+    len: usize,
+) -> *mut OpaqueValue {
+    case_from_view(ptr, len, false)
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_string_to_upper_view(
+    ptr: *const u8,
+    len: usize,
+) -> *mut OpaqueValue {
+    case_from_view(ptr, len, true)
+}
+
+/// # Safety
+///
+/// The caller owns a reference and no access to the box is in progress.
+unsafe fn case_owned(value: *mut OpaqueValue, upper: bool) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        if let Some((header, text)) = unsafe { unique_text(value) } {
+            change_text_case(text, upper);
+            // SAFETY: the edited text still lies in its unique box.
+            unsafe { refresh_text_view(header, text) };
+            return value;
+        }
+        let new = if upper {
+            aura_direct_string_to_upper(value)
+        } else {
+            aura_direct_string_to_lower(value)
+        };
+        // SAFETY: the caller gave us a reference to release.
+        unsafe { aura_direct_release_value(value) };
+        new
+    })
+}
+
+/// # Safety
+///
+/// The caller transfers one reference to a live string box.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_to_lower_owned(
+    value: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe { case_owned(value, false) }
+}
+
+/// # Safety
+///
+/// The caller transfers one reference to a live string box.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_to_upper_owned(
+    value: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe { case_owned(value, true) }
 }
 
 #[cfg_attr(not(coverage), no_mangle)]

@@ -16347,17 +16347,17 @@ fn owned_replace_receiver_needs_a_released_temporary_and_literals() {
         .expect("swap");
     let instructions = &swap.blocks[0].instructions;
     // The first step reads the parameter, which the function does not own.
-    assert_eq!(super::owned_replace_receiver(instructions), None);
+    assert_eq!(super::owned_string_receiver(instructions), None);
     let second = &instructions[1..];
-    let receiver = super::owned_replace_receiver(second).expect("the second step");
+    let receiver = super::owned_string_receiver(second).expect("the second step");
     assert!(receiver.starts_with('%'), "{receiver}");
     // Without the release, something later may still read the temporary.
-    assert_eq!(super::owned_replace_receiver(&second[..1]), None);
+    assert_eq!(super::owned_string_receiver(&second[..1]), None);
     let mut other_release = second.to_vec();
     other_release[1] = Instruction::Release {
         place: "text".to_string(),
     };
-    assert_eq!(super::owned_replace_receiver(&other_release), None);
+    assert_eq!(super::owned_string_receiver(&other_release), None);
     let mut computed = second.to_vec();
     let Instruction::Assign {
         value: Rvalue::Call { args, .. },
@@ -16367,7 +16367,7 @@ fn owned_replace_receiver_needs_a_released_temporary_and_literals() {
         panic!("the second step is a call");
     };
     args[0].value = Operand::Place("text".to_string());
-    assert_eq!(super::owned_replace_receiver(&computed), None);
+    assert_eq!(super::owned_string_receiver(&computed), None);
 }
 
 #[test]
@@ -21930,4 +21930,27 @@ fn split_pairs_elide_only_private_destructured_results() {
     ] {
         assert!(!direct(&changed, "aura_fn_unpack"), "{changed}");
     }
+}
+
+#[test]
+fn owned_text_edits_require_the_last_read_of_a_private_string() {
+    let source = include_str!("../tests/fixtures/run-pass/owned_text_edits.au");
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let uses = |name: &str, helper: &str| {
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|s| s.ends_with(helper))
+    };
+    for helper in [
+        "aura_direct_string_to_lower_view",
+        "aura_direct_string_to_upper_owned",
+    ] {
+        assert!(uses("aura_fn_folded", helper), "{helper}");
+    }
+    assert!(uses("aura_fn_choose", "aura_direct_string_to_lower_owned"));
+    assert!(!uses(
+        "aura_fn_original",
+        "aura_direct_string_to_lower_owned"
+    ));
 }
