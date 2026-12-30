@@ -3244,3 +3244,49 @@ original dictionary entry changes.
   The CPU ratio was 0.867. All eight checks proved. Template rendering
   took 1.009 times its control in 57 pairs. The intervals included
   one for it, SQL, the browser and the document database.
+
+## Deleting Consecutive Integer Keys
+
+A dictionary whose integer keys once formed a run can keep looking
+them up by offset after a removal. A hole already answers a miss.
+Track the number of live entries separately from the next physical
+slot. Appending the next key can extend the run. Reinserting a key
+into the middle must preserve insertion order, so it builds the
+usual table and appends. Compaction also switches to that table.
+Building it walks only occupied slots. If a generic read already
+built it, deletions remove the key from both indexes.
+
+- Two tests first saw an index allocation. All 141 focused tests
+  passed with the new representation. Cases include deletion from
+  a copied dictionary, a cached table, typed keys, signed endpoints,
+  compaction and insertion order. A separate program proved all 14
+  checks. MIR and native builds before and after the change matched
+  an independent count for 30 sizes from 1 through 2,051.
+- The timed program inserts 150,000 string values, deletes every
+  seventh entry starting at three and probes 1.8 million keys. In
+  33 quiet pairs it took 0.716 times its control with an interval
+  from 0.685 to 0.747. The CPU ratio was 0.718. Median peak memory
+  fell from 25,344 to 20,996 KiB. The intervals included one for
+  SQL, the ledger and the cache.
+- Under load the document database took 1.103 times the control
+  across 41 pairs. In 61 quiet rotations with the control and two
+  later builds, this change took 0.986 times the control. The wall
+  time interval ran from 0.912 to 1.013. Its CPU ratio was 0.989.
+  A later build including the replacement change took 0.991 times
+  the control. The slower result did not repeat.
+
+## Reading Short Keys From Heap Storage
+
+A trial gave each counter representation an explicit tag and let a
+recursive leaf read a short key from a string on the heap. The
+first test missed an empty key. All 86 focused tests passed after
+the change. In 61 pairs the interpreter took 1.068 times its control
+with an interval of 1.028 to 1.109. The small dictionary probe took
+0.994 times its control across 39 pairs. Dropped both changes.
+
+All 3,452 compiler library tests passed on the build before the
+dictionary join work. A quiet repeat of the string result copy
+took 0.872 times its control over 31 pairs.
+In this repeat the template renderer took 1.033 times its control
+with an interval from 1.028 to 1.042. Compare the full renderer
+against both controls when evaluating the join.

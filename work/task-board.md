@@ -27,7 +27,8 @@ Last updated: 2026-12-30
   the case of short borrowed ASCII strings in one word. Write escaped
   text into the space a private join reserves for it. Look up borrowed
   keys in a private numbered dictionary without entering a task boundary.
-  Copy a dictionary string directly into its lookup result.
+  Copy a dictionary string directly into its lookup result. Preserve
+  integer offsets after sparse dictionary deletions.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -70,8 +71,12 @@ Last updated: 2026-12-30
   Both native modes and MIR matched all 144 dictionary string results.
   String reads took 0.867 times their control over 39 pairs. The JSON
   offset trial gave no clear gain and was dropped.
-- Remaining: repeat sparse deletions without competing builds and check
-  short dictionary keys and unobserved text in private joins.
+  The deletion probe took 0.716 times its control across 33 quiet
+  pairs. The database ratio was 0.986 in 61 quiet rotations. The
+  alternative short key representation slowed the interpreter and
+  was dropped. All 3,452 compiler tests passed before the join work.
+- Remaining: check dictionary text in private joins and literal writes.
+  Repeat template rendering against both string copy builds.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

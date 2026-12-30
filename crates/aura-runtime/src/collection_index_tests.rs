@@ -2438,3 +2438,114 @@ fn consecutive_integer_entries_need_no_hash_table_until_they_leave_the_run() {
         assert!(!compact(&gap));
     }
 }
+
+#[test]
+fn consecutive_integer_deletions_keep_offsets_until_a_slot_moves() {
+    let implicit =
+        |d: &DictEntries| matches!(&d.storage, Storage::Large(l) if l.index.is_implicit());
+    for first in [i64::MIN, -912, 0, i64::MAX - 4096] {
+        let mut entries = DictEntries::new();
+        for i in 0..4096 {
+            entries.insert_i64(first + i, int(-i));
+        }
+        let snapshot = entries.clone();
+        assert_eq!(entries.remove_i64(first.wrapping_sub(1)), None);
+        assert!(implicit(&entries));
+        for i in (0..4095).step_by(5) {
+            let k = first + i;
+            let removed = if i % 2 == 0 {
+                entries.remove_i64(k)
+            } else {
+                entries.remove(&int(k))
+            };
+            assert_eq!(removed, Some((int(k), int(-i))));
+            assert_eq!(entries.remove_i64(k), None);
+            assert_eq!(entries.position(&int(k)), None);
+            assert_eq!(snapshot.position_i64(k), Some(i as usize));
+            assert!(implicit(&entries));
+        }
+        assert_eq!(entries.len(), 4096 - 819);
+        assert_eq!(entries.insert_i64(first + 4094, int(76)), Some(int(-4094)));
+        assert_eq!(
+            entries.remove_i64(first + 4095),
+            Some((int(first + 4095), int(-4095)))
+        );
+        assert_eq!(entries.insert_i64(first + 4095, int(22)), None);
+        assert_eq!(entries.insert_i64(first + 4096, int(23)), None);
+        assert!(implicit(&entries));
+        assert!(implicit(&snapshot));
+        let remaining: Vec<_> = (0..4097)
+            .filter(|i| *i >= 4095 || i % 5 != 0)
+            .map(|i| int(first + i))
+            .collect();
+        assert_eq!(keys(&entries), remaining);
+        let mut mixed = entries.clone();
+        mixed.push_new((text("other"), int(91)));
+        assert_eq!(mixed.value_of_str("other"), Some(&int(91)));
+        assert_eq!(mixed.value_of_i64(first + 4094), Some(&int(76)));
+        assert_eq!(mixed.position_i64(first + 5), None);
+        assert_eq!(mixed.len(), remaining.len() + 1);
+        let mut packed = entries.clone();
+        assert_eq!(
+            packed.shift_remove_index(0),
+            Some((int(first + 1), int(-1)))
+        );
+        assert_eq!(keys(&packed), remaining[1..]);
+        let copied = DictEntries::cloned_from(entries.iter().cloned().collect(), &entries);
+        for (i, key) in remaining.iter().enumerate() {
+            assert_eq!(copied.position(key), Some(i));
+            assert_eq!(packed.position(key), i.checked_sub(1));
+        }
+        assert_eq!(entries.insert_i64(first + 5, int(333)), None);
+        assert_eq!(
+            entries.get(remaining.len()),
+            Some(&(int(first + 5), int(333)))
+        );
+        assert_eq!(entries.position_i64(first + 10), None);
+        assert_eq!(entries.value_of_i64(first + 4096), Some(&int(23)));
+        assert_eq!(entries.len(), remaining.len() + 1);
+        entries.clear();
+        assert_eq!(entries.position_i64(first + 5), None);
+    }
+}
+
+#[test]
+fn consecutive_integer_holes_pack_after_half_the_slots_are_removed() {
+    let mut entries = DictEntries::new();
+    for i in 0..256 {
+        entries.insert_i64(i, int(-i));
+    }
+    for k in 0..128 {
+        assert!(entries.remove_i64(k).is_some());
+    }
+    assert!(matches!(&entries.storage, Storage::Large(l) if l.index.is_implicit() && l.holes==128));
+    assert_eq!(entries.remove_i64(128), Some((int(128), int(-128))));
+    assert!(matches!(&entries.storage, Storage::Large(l) if l.holes==0));
+    for k in 0..256 {
+        assert_eq!(entries.position_i64(k), (k as usize).checked_sub(129));
+    }
+}
+
+#[test]
+fn a_cached_integer_index_forgets_deleted_offsets_on_detach() {
+    let mut entries = DictEntries::new();
+    for i in 0..256 {
+        entries.insert_i64(i, int(-i));
+    }
+    entries.remove_i64(5);
+    assert_eq!(entries.position_str("absent"), None);
+    assert!(
+        matches!(&entries.storage, Storage::Large(l) if matches!(&l.index, KeyIndex::Consecutive { hashes, .. } if hashes.get().is_some()))
+    );
+    let snapshot = entries.clone();
+    let key = Value::Int(IntegerValue::from_typed_signed(7, IntegerKind::Int32).unwrap());
+    assert_eq!(entries.remove(&key), Some((int(7), int(-7))));
+    assert_eq!(entries.position_i64(7), None);
+    assert_eq!(snapshot.position_i64(7), Some(7));
+    entries.insert_str("field", int(47));
+    assert_eq!(entries.len(), 255);
+    assert_eq!(entries.position(&key), None);
+    assert_eq!(entries.position_i64(5), None);
+    assert_eq!(entries.value_of_i64(255), Some(&int(-255)));
+    assert_eq!(entries.value_of_str("field"), Some(&int(47)));
+}

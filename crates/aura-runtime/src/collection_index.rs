@@ -821,14 +821,15 @@ impl<T> LazyEntries<T> {
 
 type HashIndex = HashTable<(u64, usize)>;
 
-/// Consecutive integer keys name their own slot. Only a generic probe
-/// needs their hashes. Keep the slots themselves so references, snapshots
-/// and iteration use exactly the same representation as other dictionaries.
+/// Consecutive integer keys name their own slot until a key moves.
+/// Deletion leaves an empty slot that an offset lookup already checks.
+/// Only a generic probe or a change of layout needs the hashes.
 #[derive(Clone, Debug)]
 enum KeyIndex {
     Hashed(HashIndex),
     Consecutive {
         first: i64,
+        /// Live entries. The next key is determined by the slot count.
         len: usize,
         hashes: OnceLock<HashIndex>,
     },
@@ -847,31 +848,40 @@ impl KeyIndex {
         }
     }
 
-    // All keys in the run fit i64. Only a checked successor can extend it.
+    // Only a checked successor extends the run. Before a write or
+    // compaction, each occupied slot still names its original key.
     #[cold]
-    fn build(first: i64, len: usize) -> HashIndex {
+    fn build<T>(first: i64, len: usize, slots: &[Option<T>]) -> HashIndex {
         let mut table = HashTable::with_capacity(len);
-        for slot in 0..len {
+        for (slot, entry) in slots.iter().enumerate() {
+            if entry.is_none() {
+                continue;
+            }
             let hash = hash_i64(first + slot as i64);
             table.insert_unique(hash, (hash, slot), |&(hash, _)| hash);
         }
+        debug_assert_eq!(table.len(), len);
         table
     }
 
-    fn table(&self) -> &HashIndex {
+    fn table<T>(&self, slots: &[Option<T>]) -> &HashIndex {
         match self {
             Self::Hashed(index) => index,
             Self::Consecutive { first, len, hashes } => {
-                hashes.get_or_init(|| Self::build(*first, *len))
+                hashes.get_or_init(|| Self::build(*first, *len, slots))
             }
         }
     }
 
     /// A write through the hash table ends the run. Reuse any hashes
     /// built by generic readers.
-    fn table_mut(&mut self) -> &mut HashIndex {
+    fn table_mut<T>(&mut self, slots: &[Option<T>]) -> &mut HashIndex {
         if let Self::Consecutive { first, len, hashes } = self {
-            *self = Self::Hashed(hashes.take().unwrap_or_else(|| Self::build(*first, *len)));
+            *self = Self::Hashed(
+                hashes
+                    .take()
+                    .unwrap_or_else(|| Self::build(*first, *len, slots)),
+            );
         }
         let Self::Hashed(index) = self else {
             unreachable!()
@@ -1094,18 +1104,21 @@ impl<T: Keyed> Large<T> {
         // The entry the index names is kept as the probe checks it, so it
         // is neither looked up nor tested again.
         let mut found = None;
-        let probed = self.index.table().find(hash, |&(entry_hash, slot)| {
-            if entry_hash != hash {
-                return false;
-            }
-            match self.slots.get(slot) {
-                Some(Some(entry)) if key_is_i64(entry.key(), integer) => {
-                    found = Some((slot, entry));
-                    true
+        let probed = self
+            .index
+            .table(&self.slots)
+            .find(hash, |&(entry_hash, slot)| {
+                if entry_hash != hash {
+                    return false;
                 }
-                _ => false,
-            }
-        });
+                match self.slots.get(slot) {
+                    Some(Some(entry)) if key_is_i64(entry.key(), integer) => {
+                        found = Some((slot, entry));
+                        true
+                    }
+                    _ => false,
+                }
+            });
         match (probed, found) {
             (Some(_), Some((slot, entry))) => {
                 self.cursor.set_hashed(slot);
@@ -1154,7 +1167,7 @@ impl<T> Large<T> {
     #[inline(always)]
     fn find_hashed(&self, hash: u64, matches: impl Fn(usize, &T) -> bool) -> Option<usize> {
         self.index
-            .table()
+            .table(&self.slots)
             .find(hash, |&(entry_hash, slot)| {
                 entry_hash == hash
                     && self.slots[slot]
@@ -1164,18 +1177,27 @@ impl<T> Large<T> {
             .map(|&(_, slot)| slot)
     }
 
-    /// Takes the entry out of `slot`, which `(hash, slot)` indexes, and
-    /// leaves a hole.
-    fn take_slot(&mut self, slot: usize, hash: u64) -> T {
+    /// Takes the entry out of `slot` and leaves a hole. Compute a
+    /// missing hash only when there is a table to update.
+    fn take_slot(&mut self, slot: usize, hash: Option<u64>) -> T
+    where
+        T: Keyed,
+    {
         let removed = self.slots[slot]
             .take()
             .expect("the index names only slots that hold an entry");
-        if let Ok(found) = self
-            .index
-            .table_mut()
-            .find_entry(hash, |&(_, candidate)| candidate == slot)
-        {
-            found.remove();
+        let table = match &mut self.index {
+            KeyIndex::Hashed(index) => Some(index),
+            KeyIndex::Consecutive { len, hashes, .. } => {
+                *len -= 1;
+                hashes.get_mut()
+            }
+        };
+        if let Some(table) = table {
+            let hash = hash.unwrap_or_else(|| hash_value(removed.key()));
+            if let Ok(found) = table.find_entry(hash, |&(_, candidate)| candidate == slot) {
+                found.remove();
+            }
         }
         self.holes += 1;
         while let Some(None) = self.slots.last() {
@@ -1190,7 +1212,7 @@ impl<T> Large<T> {
 
     /// Closes every hole, keeping the order of the entries.
     fn pack(&mut self) {
-        let mut index = std::mem::take(self.index.table_mut());
+        let mut index = std::mem::take(self.index.table_mut(&self.slots));
         self.pack_index(&mut index);
         self.index = KeyIndex::Hashed(index);
         self.slots.retain(Option::is_some);
@@ -1322,6 +1344,9 @@ impl<T: Clone> UnionEntries<T> {
         // union and will use that same slot immediately after detaching.
         let mut result = (*self.left).clone();
         let offset = result.slots.len();
+        let additional = self.len - result.index.len();
+        let index = result.index.table_mut(&result.slots);
+        index.reserve(additional, |&(hash, _)| hash);
         result.slots.reserve(self.right_end);
         for slot in 0..self.right_end {
             let value = if self.has_right_slot(slot) {
@@ -1332,18 +1357,9 @@ impl<T: Clone> UnionEntries<T> {
             result.slots.push(value);
         }
         result.holes = result.slots.len() - self.len;
-        let additional = self.len - result.index.len();
-        result
-            .index
-            .table_mut()
-            .reserve(additional, |&(hash, _)| hash);
-        for &(hash, slot) in self.right.index.table() {
+        for &(hash, slot) in self.right.index.table(&self.right.slots) {
             if self.has_right_slot(slot) {
-                result.index.table_mut().insert_unique(
-                    hash,
-                    (hash, offset + slot),
-                    |&(hash, _)| hash,
-                );
+                index.insert_unique(hash, (hash, offset + slot), |&(hash, _)| hash);
             }
         }
         result
@@ -1772,7 +1788,7 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     pub fn cloned_from(entries: Vec<T>, source: &Self) -> Self {
         match source.eager() {
             EagerRef::Large(large) if entries.len() == source.len() => {
-                let mut index = large.index.table().clone();
+                let mut index = large.index.table(&large.slots).clone();
                 large.pack_index(&mut index);
                 Self {
                     storage: Storage::Large(EntriesArc::new(Large {
@@ -1978,11 +1994,9 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                 let hint = (slot == 255 || large.hint_slots.is_some())
                     .then(|| hint_word(entry.key()))
                     .flatten();
+                let table = large.index.table_mut(&large.slots);
                 large.slots.push(Some(entry));
-                large
-                    .index
-                    .table_mut()
-                    .insert_unique(hash, (hash, slot), |&(hash, _)| hash);
+                table.insert_unique(hash, (hash, slot), |&(hash, _)| hash);
                 if let Some(word) = hint {
                     large.note_hint(word, slot);
                 }
@@ -1994,6 +2008,11 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     /// and keeps the order of the rest. A large collection may keep a hole
     /// where the entry was, which makes [`Self::get`] scan.
     pub fn remove(&mut self, key: &Value) -> Option<T> {
+        if let (Value::Int(n), Storage::Large(large)) = (key, &self.storage) {
+            if matches!(large.index, KeyIndex::Consecutive { .. }) {
+                return self.remove_i64(i64::try_from(n.as_i128()?).ok()?);
+            }
+        }
         let (slot, hash) = self.probe(|| hash_value(key), |candidate| key_equals(candidate, key));
         Some(self.remove_slot(slot?, hash, false))
     }
@@ -2001,6 +2020,12 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     /// [`Self::remove`] of the entry under an integer key equal to
     /// `integer`, without building the key.
     pub fn remove_i64(&mut self, integer: i64) -> Option<T> {
+        if let Storage::Large(large) = &self.storage {
+            if matches!(large.index, KeyIndex::Consecutive { .. }) {
+                let (slot, _) = large.lookup_i64(integer)?;
+                return Some(self.remove_slot(slot, None, false));
+            }
+        }
         let (slot, hash) = self.probe(
             || hash_i64(integer),
             |candidate| key_is_i64(candidate, integer),
@@ -2040,14 +2065,6 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
             EagerMut::Small(entries) => return EntriesArc::make_mut(entries).remove(slot),
             EagerMut::Large(large) => {
                 let large = EntriesArc::make_mut(large);
-                let hash = hash.unwrap_or_else(|| {
-                    hash_value(
-                        large.slots[slot]
-                            .as_ref()
-                            .expect("a slot from a lookup holds an entry")
-                            .key(),
-                    )
-                });
                 let removed = large.take_slot(slot, hash);
                 if pack && large.holes > 0 {
                     large.pack();
@@ -2250,11 +2267,12 @@ impl DictEntries {
                     .checked_sub(*first)
                     .and_then(|d| usize::try_from(d).ok())
                 {
-                    if slot < *len {
-                        let entry = large.slots[slot].as_mut().expect("a run has no holes");
+                    if let Some(Some(entry)) = large.slots.get_mut(slot) {
                         return Some(std::mem::replace(&mut entry.1, value));
                     }
-                    if slot == *len && hashes.get().is_none() {
+                    // Reinserting an interior key must append at the end,
+                    // so only the next physical slot can extend this run.
+                    if slot == large.slots.len() && hashes.get().is_none() {
                         large
                             .slots
                             .push(Some((Value::Int(IntegerValue::from_i64(key)), value)));
@@ -2266,7 +2284,7 @@ impl DictEntries {
             let hash = hash_i64_after_miss(key);
             let found = large
                 .index
-                .table()
+                .table(&large.slots)
                 .find(hash, |&(entry_hash, slot)| {
                     entry_hash == hash
                         && large.slots[slot]
@@ -2281,15 +2299,13 @@ impl DictEntries {
             // The room is made before the entry is built, so the entry is
             // written where it goes instead of being built aside and
             // moved there.
+            let table = large.index.table_mut(&large.slots);
             large.slots.reserve(1);
             large.slots.spare_capacity_mut()[0]
                 .write(Some((Value::Int(IntegerValue::from_i64(key)), value)));
             // SAFETY: the slot after the last one was just written.
             unsafe { large.slots.set_len(slot + 1) };
-            large
-                .index
-                .table_mut()
-                .insert_unique(hash, (hash, slot), |&(hash, _)| hash);
+            table.insert_unique(hash, (hash, slot), |&(hash, _)| hash);
             large.note_hint(key as u64, slot);
             return None;
         }
@@ -2382,7 +2398,7 @@ impl SetElements {
             )
         };
         let mut share_right = true;
-        for &(hash, slot) in right.index.table() {
+        for &(hash, slot) in right.index.table(&right.slots) {
             let element = right.slots[slot].as_ref().expect("indexed set entry");
             share_right &= shareable(element);
             let found = left.find_hashed(hash, |_, candidate| key_equals(candidate, element));
