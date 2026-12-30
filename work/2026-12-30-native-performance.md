@@ -2800,3 +2800,35 @@ usual write and diagnostics.
   one graph run. All three follow-up variants had intervals including
   one in 45 rotations. Forwarding unchanged return fields through LLVM
   calls also gave mixed results on regular expression matching.
+
+## Small Class Instances
+
+A typed class instance keeps up to five words of fields inside the
+runtime value when eight-byte alignment suffices. Larger blocks and
+those requiring stricter alignment keep their allocation. Copies move
+the bytes and retain their field boxes. Each new box takes its field
+address after the final move. On this 64-bit host a value still takes
+64 bytes and its box takes 144.
+
+- The initial regression found a separate allocation for five words.
+  It checks the address in both construction paths, clones and moves,
+  the sixth word and text that outlives the original instance.
+  All 23 focused tests passed. The runtime suites passed 2,069 tests
+  before the tag fix and 2,068 after it and the ASCII experiment's
+  removal. They included the experimental dictionary calls.
+- Nine fixtures matched their expected output under MIR and both
+  native check modes. They exercise field loans, tasks, drop hooks,
+  list copies, strings and swaps.
+- In 55 pairs creating and reading 120,000 records, the median
+  wall time ratio was 0.936 with a bootstrap interval from 0.908
+  to 0.984. Median peak memory went from 77,820 to 72,188 KiB.
+  All six checks on this probe proved. The browser, SQL, order book
+  and spreadsheet wall time intervals included one. The spreadsheet
+  CPU time ratio was 1.051 with an interval from 1.029 to 1.072.
+- Both native modes matched the 11,248,563 output bytes from MIR on
+  918 cases with two through nine fields, list growth, copies,
+  reversal and nested writes. The verifier did not prove that a
+  copied list keeps its length through every field write in a loop.
+  The 18 affected bounds checks stayed in the first program. With
+  explicit index guards, all 54 checks proved. The verifier also
+  reported six unused preconditions limiting the test sizes.

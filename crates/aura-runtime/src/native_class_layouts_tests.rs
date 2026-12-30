@@ -229,8 +229,7 @@ fn a_block_of_scalars_and_boxes_drops_by_releasing_its_boxes() {
     assert!(book.drops_boxes_only);
     let fields = typed_book("DropBoxes", FIRST_TEST_ACCESS + 0x200);
     let title = fields
-        .data
-        .as_ptr()
+        .data()
         .wrapping_add(book.field("title").expect("a field").offset);
     // SAFETY: the slot holds the title's box, which the block owns.
     let boxed = unsafe { (*title.cast::<Option<ElementBox>>()).as_ref() }
@@ -1705,4 +1704,62 @@ fn a_registered_class_layout_read_names_the_exact_reason_it_found_none() {
         unsafe { super::registered_class_layout(std::ptr::null()) }.unwrap_err(),
         "direct runtime received a null layout cell"
     );
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn small_instance_blocks_follow_the_value_without_growing_its_box() {
+    use crate::native_runtime::{allocate_box, boxed_typed_instance, release_untracked_value};
+    use std::mem::size_of;
+    in_task(|| {
+        assert_eq!(size_of::<Value>(), 64);
+        assert_eq!(size_of::<OpaqueValue>(), 144);
+        for count in [5_u32, 6, 2] {
+            let name = format!("BlockSize{count}");
+            let mut env = LayoutEnv::default();
+            let mut fields = vec![("title".into(), Type::named("str"))];
+            fields.extend((1..count).map(|i| (format!("n{i}"), Type::named("int64"))));
+            env.classes.insert(
+                name.clone(),
+                ClassDefinition {
+                    type_params: vec![],
+                    fields,
+                },
+            );
+            let encoded = encode_descriptor(&Type::named(&name), &env).unwrap();
+            let layout =
+                register_class_layout(&encoded, FIRST_TEST_ACCESS + 0x3a0 + count).unwrap();
+            let check = |boxed: *mut OpaqueValue| {
+                let h = unsafe { &*boxed };
+                let start = h.value.get() as usize;
+                let data = h.list_elements.get();
+                assert_eq!(h.list_access.load(Ordering::Relaxed), layout.access());
+                assert_eq!(
+                    data >= start && data + layout.size() <= start + size_of::<Value>(),
+                    count <= 5,
+                    "{count} words"
+                );
+                assert_eq!(data, list_view_of(unsafe { &*h.value.get() }).1);
+                assert_eq!(data % 8, 0);
+            };
+            let direct = boxed_typed_instance(layout);
+            check(direct);
+            let title = "🐈 a title that needs its own allocation";
+            let title_slot = layout.field("title").unwrap().offset;
+            let holder = boxed_value(text(title));
+            let slot =
+                unsafe { (&*direct).list_elements.get() + title_slot } as *mut Option<ElementBox>;
+            unsafe { aura_direct_instance_put_field(slot, holder) };
+            assert_eq!(field_of(direct, "title"), text(title));
+            let copied = boxed_value(unsafe { value_ref(direct) }.clone());
+            check(copied);
+            let moved = allocate_box(OpaqueValue::new(unsafe { value_ref(copied) }.clone(), None));
+            check(moved);
+            unsafe { aura_direct_release_value(direct) };
+            assert_eq!(field_of(copied, "title"), text(title));
+            unsafe { aura_direct_release_value(copied) };
+            assert_eq!(field_of(moved, "title"), text(title));
+            unsafe { release_untracked_value(moved) };
+        }
+    });
 }

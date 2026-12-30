@@ -2505,8 +2505,8 @@ fn boxed_value_with_type(value: Value, runtime_type_name: Option<RuntimeName>) -
     let boxed = new_box_block();
     // The header is written where it will live, so making a box moves the
     // value once and the header not at all. The view is worked out once,
-    // from the value where the box holds it: a `str`'s words and a
-    // variant's block may lie in the value itself, so a view taken before
+    // from the value where the box holds it. Text, instance fields and
+    // variant payloads can lie in the value itself, so a view taken before
     // the move would have to be taken again (see `follow_inline_block`).
     // SAFETY: the block is new, sized and aligned for a box, and nothing
     // else reads it yet.
@@ -2555,8 +2555,8 @@ fn untracked_boxed_value(value: Value, runtime_type_name: Option<RuntimeName>) -
 /// writes a box: the header is written once, from the allocator's inline
 /// path, and the view is worked out once from the value where the box
 /// holds it. `show_placed_view` there sets what `OpaqueValue::new` and
-/// `follow_inline_block` together set: the view of the value, a `str`'s
-/// words and a variant's block where they lie in the box, and no room.
+/// `follow_inline_block` together set. The view points to the final
+/// location of any inline text, fields or payloads and has no room.
 /// It links no ledger.
 #[inline(always)]
 fn placed_untracked_box(value: Value, runtime_type_name: Option<RuntimeName>) -> *mut OpaqueValue {
@@ -2579,8 +2579,7 @@ fn placed_untracked_box(value: Value, runtime_type_name: Option<RuntimeName>) ->
 
 fn allocate_box(value: OpaqueValue) -> *mut OpaqueValue {
     let value = Box::into_raw(Box::new(value));
-    // A variant that keeps its block in itself moved with the box's value,
-    // so the view points at the block where it now lies.
+    // Inline blocks moved with the value. Point the view at their new address.
     // SAFETY: the box is new and nothing else reads it yet.
     unsafe { follow_inline_block(&*value) };
     #[cfg(coverage)]
@@ -2589,8 +2588,8 @@ fn allocate_box(value: OpaqueValue) -> *mut OpaqueValue {
     value
 }
 
-/// Points `header`'s view at the block of the variant it holds when the
-/// variant keeps the block in itself (see `TypedPayloads::is_inline`).
+/// Points the view of text, inline fields or inline payloads at their
+/// final address inside the box.
 ///
 /// # Safety
 ///
@@ -2599,6 +2598,10 @@ fn allocate_box(value: OpaqueValue) -> *mut OpaqueValue {
 unsafe fn follow_inline_block(header: &OpaqueValue) {
     // SAFETY: the caller's contract.
     match unsafe { &*header.value.get() } {
+        Value::Instance(InstanceValue {
+            fields: InstanceFields::Typed(typed),
+            ..
+        }) if typed.is_inline() => header.list_elements.set(typed.data() as usize),
         Value::EnumVariant(EnumVariantValue {
             payloads: VariantPayloads::Typed(typed),
             ..
@@ -22021,13 +22024,13 @@ unsafe fn empty_list_field_box(
 ///
 /// The box is written here, so the view is set without working it out
 /// from a value of any kind: `show_placed_view` of an instance kept in its
-/// class's layout sets the view's elements to the block's address, which
-/// lies on the heap and moves with no value, no length, no holders, and
-/// the layout's access code, which is never `None`.
+/// class's layout sets the view's elements to the block's address at
+/// its final location, no length, no holders, and the layout's access
+/// code, which is never `None`.
 #[inline(always)]
 pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueValue {
     let fields = TypedFields::new(layout);
-    let view = (layout.access(), fields.data() as usize, 0, 0, 0);
+    let view = (layout.access(), 0, 0, 0, 0);
     debug_assert_ne!(view.0, DirectListAccess::None as u32);
     let tag = layout.type_tag();
     let boxed = new_box_block();
@@ -22042,7 +22045,16 @@ pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueV
             Some(tag.name.clone()),
             view,
         ));
-        (*boxed)
+        let header = &*boxed;
+        let Value::Instance(InstanceValue {
+            fields: InstanceFields::Typed(fields),
+            ..
+        }) = &*header.value.get()
+        else {
+            unreachable!("the box holds the typed instance just written")
+        };
+        header.list_elements.set(fields.data() as usize);
+        header
             .shape_tag
             .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
     }
