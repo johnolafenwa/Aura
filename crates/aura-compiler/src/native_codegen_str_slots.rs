@@ -2232,6 +2232,38 @@ impl FunctionCompiler<'_> {
         ))
     }
 
+    /// Match a literal at one end of a UTF-8 view. The byte length
+    /// guard dominates both the suffix offset and every load. Matching
+    /// the complete literal also ensures a character boundary.
+    pub(super) fn short_literal_affix(
+        &mut self,
+        ptr: Val,
+        len: Val,
+        literal: &[u8],
+        suffix: bool,
+    ) -> Result<Val, String> {
+        let check = self.builder.create_block();
+        let ready = self.builder.create_block();
+        self.builder.append_block_param(ready, types::I64);
+        let size = literal.len() as i64;
+        let too_short = self.builder.icmp_imm(IntCC::UnsignedLessThan, len, size);
+        let zero = self.builder.iconst(types::I64, 0);
+        self.builder.brif(too_short, ready, &[zero], check, &[]);
+        self.builder.switch_to_block(check);
+        self.builder.seal_block(check);
+        let start = if suffix {
+            let offset = self.builder.iadd_imm(len, -size);
+            self.builder.iadd(ptr, offset)
+        } else {
+            ptr
+        };
+        let equal = self.emit_literal_bytes_equal(start, literal)?;
+        self.builder.jump(ready, &[equal]);
+        self.builder.switch_to_block(ready);
+        self.builder.seal_block(ready);
+        Ok(self.builder.block_params(ready)[0])
+    }
+
     /// Whether the `literal.len()` bytes at `ptr` are `literal`, as 0 or 1.
     /// A short literal is compared in the words both hold.
     pub(super) fn emit_literal_bytes_equal(

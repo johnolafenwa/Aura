@@ -22606,6 +22606,35 @@ fn owned_text_edits_require_the_last_read_of_a_private_string() {
     ));
 }
 
+#[cfg(target_endian = "little")]
+#[test]
+fn short_literal_affixes_use_only_the_guarded_bytes_of_the_receiver() {
+    let source = include_str!("../tests/fixtures/run-pass/literal_affix_reads.au");
+    let calls = |source: &str| {
+        let mir = lower_source_to_mir(source).expect("affix tests lower");
+        let object = emit_unoptimized_object(&mir).expect("affix tests emit");
+        exact_referenced_symbols(&object)
+    };
+    let short = calls(source);
+    for name in [
+        "aura_direct_string_affix_literal",
+        "aura_direct_string_affix_view",
+        "aura_direct_bytes_equal",
+    ] {
+        assert!(!short.contains(name), "{name} still called");
+    }
+    // Exercise both a boxed trim result and a parameter with a view entry.
+    let long = calls(
+        &source
+            .replace("0123456789abcdef", "0123456789abcdefg")
+            .replace("αb", "0123456789abcdefg"),
+    );
+    assert!(long.contains("aura_direct_string_affix_literal"));
+    assert!(long.contains("aura_direct_string_affix_view"));
+    let search = calls(&source.replace("starts_with(", "contains("));
+    assert!(search.contains("aura_direct_string_affix_literal"));
+}
+
 #[test]
 fn decoded_text_reads_end_before_mutation_and_escape() {
     let source = include_str!("../tests/fixtures/run-pass/decoded_text_reads.au");

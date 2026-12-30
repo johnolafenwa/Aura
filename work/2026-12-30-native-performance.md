@@ -2746,3 +2746,24 @@ benchmark, 107 alternating pairs took 0.964 times the old CPU time.
 The bootstrap interval was 0.946 to 0.992. The wall time ratio was
 1.010 with a wide interval of 0.735 to 1.215. Neither time measure
 showed a clear change on the ledger, interpreter or word counter.
+
+## Literal Prefixes And Suffixes
+
+For a prefix or suffix of up to 16 bytes, little-endian native builds
+compare the literal bytes in place. A length check precedes both the
+suffix offset and the loads. An empty literal always matches. A longer
+literal, substring search or strip operation keeps its runtime call.
+
+- The first object test found both affix calls. Testing the longer
+  literal needed a separate borrowed parameter and boxed trim result.
+  All ten focused compiler tests passed. The three fixture contracts
+  proved and the CLI passed all 38 representation tests.
+- Both native modes and MIR matched 23,976 prefix and suffix results
+  from an independent implementation. These cover raw and trimmed
+  text, zero bytes, Unicode and lengths on both sides of the limit.
+- In 51 pairs, checking 3.5 million paths won every pair. The paired
+  median wall time ratio was 0.740 with a bootstrap interval from
+  0.691 to 0.775. Word frequency measured 0.901 in the same build.
+  The intervals for the browser and regex scanning included one.
+  Other dictionary experiments were in this build and the machine
+  was sharing CPU with the compiler tests.

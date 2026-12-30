@@ -20933,7 +20933,6 @@ impl<'a> FunctionCompiler<'a> {
         let (RuntimeOp::Str(affix), Operand::String(literal)) = (op, &arg.value) else {
             return Ok(None);
         };
-        let (ptr, len) = self.string_constant(literal.as_bytes())?;
         let strip = matches!(affix, StrOp::StripPrefix | StrOp::StripSuffix);
         let kind = match affix {
             StrOp::StartsWith | StrOp::StripPrefix => 1,
@@ -20941,6 +20940,22 @@ impl<'a> FunctionCompiler<'a> {
             StrOp::Contains => 0,
             _ => return Ok(None),
         };
+        if !strip && kind != 0 && literal.len() <= 16 && cfg!(target_endian = "little") {
+            let equal = if literal.is_empty() {
+                self.builder.iconst(types::I64, 1)
+            } else {
+                let (text, size) = match view_len {
+                    Some(size) => (receiver, size),
+                    None => self.str_box_words(receiver),
+                };
+                self.short_literal_affix(text, size, literal.as_bytes(), kind == 2)?
+            };
+            return Ok(Some(ValueRef {
+                values: vec![equal],
+                ty: DirectType::Scalar(ScalarKind::Bool),
+            }));
+        }
+        let (ptr, len) = self.string_constant(literal.as_bytes())?;
         let kind = self.builder.iconst(types::I64, kind);
         let call = |this: &mut Self| {
             let helper = match (strip, view_len.is_some()) {
