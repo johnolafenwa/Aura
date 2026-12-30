@@ -20,6 +20,15 @@ Last updated: 2026-12-30
 - Remaining: CI, a security review, and Windows. This merges after 0.19.0 is
   tagged.
 
+## Proved agent tools (in review)
+
+- Target: run a function that an agent wrote once it is proved against the
+  host's contract, in a sandbox. Headline example for 0.20.
+- Done: `examples/agents/proved_tools`, ADR-0346, checkpoint 107,
+  `npm run bench:proved-tools`, a verifier fix for opaque specs in loops.
+  [Work note](2026-12-30-proved-agent-tools.md)
+- Remaining: CI, a run with a live model, and the sandbox PR it builds on.
+
 ## Remove proved checks by default (in review)
 
 - Target: `aura build` leaves out the checks it proves, the last decision of

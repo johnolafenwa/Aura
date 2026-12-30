@@ -1,0 +1,73 @@
+"""Decides whether an agent's code may be built.
+
+The verifier proves what the code returns. It does not say when the code runs,
+or whether a function skipped its proof, so the checks here cover those two.
+"""
+
+
+# What may start at the left margin. A module binding is not on the list,
+# because its value is computed when the program starts, outside the sandbox.
+public const STARTS = [
+    " ",
+    "#",
+    ")",
+    "\"\"\"",
+    "import ",
+    "from ",
+    "def ",
+    "public def ",
+    "spec def ",
+    "lemma def ",
+    "class ",
+    "enum ",
+    "@allow(",
+    "@trusted(",
+]
+
+
+# Opaque, so that a proof about many lines does not look inside the text.
+public opaque spec def begins(line: str, start: str) -> bool:
+    return line.starts_with(start)
+
+
+def begins_with(line: str, start: str) -> bool:
+    ensures result == begins(line, start)
+    reveal begins
+    return line.starts_with(start)
+
+
+public opaque spec def allowed(line: str, starts: list[str]) -> bool:
+    return line == "" or exists(start in starts, begins(line, start))
+
+
+def is_allowed(line: str, starts: list[str]) -> bool:
+    ensures result == allowed(line, starts)
+    reveal allowed
+    if line == "":
+        return true
+    for i in range(len(starts)):
+        invariant forall(j in range(i), not begins(line, starts[j]))
+        if begins_with(line, starts[i]):
+            return true
+    return false
+
+
+public def runs_on_import(lines: list[str], starts: list[str]) -> int64:
+    """The index of the first line that could run when the module loads, or -1."""
+    ensures result == -1 or (0 <= result and result < len(lines))
+    ensures result != -1 or forall(line in lines, allowed(line, starts))
+    for i in range(len(lines)):
+        invariant forall(j in range(i), allowed(lines[j], starts))
+        if not is_allowed(lines[i], starts):
+            return i
+    return -1
+
+
+public def all_true(proved: list[bool]) -> bool:
+    """True when there is an entry and every one is true."""
+    ensures result == (len(proved) > 0 and forall(one in proved, one))
+    for i in range(len(proved)):
+        invariant forall(j in range(i), proved[j])
+        if not proved[i]:
+            return false
+    return len(proved) > 0

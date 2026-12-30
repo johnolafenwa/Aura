@@ -39,6 +39,7 @@ REPORT_SCHEMA_VERSION = 1
 SUBJECTS = {
     'hello_world': ('examples/basics/hello_world.au', 'hello_world.au'),
     'reference_agent': ('examples/agents/tool_runner', 'src/main.au'),
+    'proved_tools': ('examples/agents/proved_tools', 'src/main.au'),
     'unix_tls_roundtrip': ('examples/io/unix_tls_roundtrip.au', 'unix_tls_roundtrip.au'),
 }
 LINK_WRAPPER = '''#!{python}

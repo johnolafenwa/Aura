@@ -452,6 +452,12 @@ impl Exec<'_> {
         })
     }
 
+    /// Whether `symbol` is a name `spec_application` declared. It is looked
+    /// up and not read off its spelling, since a variable can be named `spec`.
+    pub(super) fn is_spec_name(&self, symbol: &str) -> bool {
+        self.spec_names.values().any(|(name, _)| name == symbol)
+    }
+
     /// The `:pattern` the `trigger=` terms of `clauses` give, evaluated in
     /// `inner` where the clauses' targets are bound: `None` when there are
     /// none.

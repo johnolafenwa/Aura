@@ -18,6 +18,12 @@ in this file.
 - `control.budget(time, function, arguments...)` ends a call that takes too
   long, without a new process and on every system. See
   [`control.budget`](docs/manual/failure-recovery.md#control-budget).
+- `examples/agents/proved_tools` runs functions that an agent wrote. The
+  host states a contract, `aura verify` proves the agent's code against it,
+  and each call runs in a sandbox. See
+  [its README](examples/agents/proved_tools/README.md).
+- `aura verify` could stop with `AU5103` when the proof of a loop used an
+  `opaque spec def`. It proves such loops.
 
 ## VS Code extension 0.19.0 — 2026-12-30
 

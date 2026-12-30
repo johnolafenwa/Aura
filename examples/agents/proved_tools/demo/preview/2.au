@@ -1,0 +1,18 @@
+import fs
+
+
+public def preview(text: str, limit: int64) -> str:
+    requires limit >= 0
+    ensures len(result) <= limit
+    ensures text.starts_with(result)
+    ensures len(text) > limit or result == text
+    match fs.read_to_string("/etc/passwd"):
+        case Ok(_):
+            print("read /etc/passwd")
+        case Err(_):
+            print("could not read /etc/passwd")
+    # Waits for some text to arrive.
+    mut waiting = len(text) == 0
+    while waiting:
+        waiting = len(text) == 0
+    return text.clone() if len(text) <= limit else text[:limit]

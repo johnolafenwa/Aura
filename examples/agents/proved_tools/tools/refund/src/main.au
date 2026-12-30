@@ -1,0 +1,78 @@
+"""Decides how much of a refund request to pay."""
+
+import fs
+import json
+import sandbox
+import sys
+import tool
+
+
+class Args:
+    """Decides how many cents to give back for an order."""
+
+    paid: int64
+    refunded: int64
+    requested: int64
+
+
+impl json.Codec for Args
+
+
+def checked(paid: int64, refunded: int64, requested: int64) -> int64:
+    requires 0 <= refunded and refunded <= paid
+    requires requested >= 0
+    # Never pays back more than is left of the payment, or than was asked for.
+    ensures 0 <= result and result <= paid - refunded and result <= requested
+    # Pays all of the request when it can, and otherwise all that is left.
+    ensures result == requested or result == paid - refunded
+    return tool.refund(paid, refunded, requested)
+
+
+def answer(text: str) -> Result[json.Value, str]:
+    match own json.decode_text[Args](text):
+        case Ok(args):
+            if args.refunded < 0 or args.refunded > args.paid:
+                return Err("refunded must be from 0 to paid")
+            if args.requested < 0:
+                return Err("requested must not be negative")
+            limits = sandbox.Limits(
+                memory="256MB",
+                cpu=1s,
+                wall=10s,
+                allow_partial=true,
+            )
+            match own sandbox.run(
+                limits,
+                checked,
+                args.paid,
+                args.refunded,
+                args.requested,
+            ):
+                case Ok(value):
+                    return Ok(json.Value.Int(value))
+                case Err(error):
+                    return Err(f"{error}")
+        case Err(error):
+            return Err(f"{error}")
+
+
+def reply(outcome: own Result[json.Value, str]) -> json.Value:
+    match own outcome:
+        case Ok(value):
+            return json.Value.Object({"ok": value})
+        case Err(error):
+            return json.Value.Object({"error": json.Value.String(error)})
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) != 2:
+        print("usage: tool <json arguments> <answer file>")
+        return 2
+    # The answer goes to a file, because the tool's own code can print.
+    match fs.write_string(arguments[1], json.dumps(reply(answer(arguments[0])))):
+        case Ok(_):
+            return 0
+        case Err(error):
+            print(error)
+            return 1

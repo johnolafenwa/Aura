@@ -94,6 +94,44 @@ $ aura run --sandbox --memory 512MB --wall 30s --read data report.au
 A package can keep its limits in *Aura.toml* under `[sandbox]`, so the command
 stays short and the limits are reviewed along with the code.
 
+## A function that an agent wrote
+
+A limit tells us what code cannot do. It says nothing about whether the answer
+is right. For a function that an agent writes, we would like both, and a
+contract gives us the other half.
+
+Suppose an agent writes the function that decides a refund. We keep the
+contract in a function of our own, and call the agent's code from it:
+
+```aura fragment
+def checked(paid: int64, refunded: int64, requested: int64) -> int64:
+    requires 0 <= refunded and refunded <= paid
+    requires requested >= 0
+    ensures 0 <= result and result <= paid - refunded and result <= requested
+    ensures result == requested or result == paid - refunded
+    return tool.refund(paid, refunded, requested)
+```
+
+The agent writes `tool.refund` with a contract of its own, and it is free to
+write a poor one. That does it no good, because the verifier has to prove our
+`ensures` from whatever the agent promised. If the promise is too weak, the
+proof of `checked` fails. Once everything is proved, we pass `checked` to
+`sandbox.run` like any other function.
+
+*examples/agents/proved_tools* in the repository is this idea as a whole
+program. It asks an agent for code, sends each failed proof back with inputs
+that show the problem, and builds the tool only when nothing is left open. Its
+demo replays recorded attempts:
+
+```console
+$ aura run examples/agents/proved_tools/src/main.au -- demo examples/agents/proved_tools /tmp/proved-tools
+```
+
+One of those attempts is worth a look. It is proved, and it never returns when
+the text is empty. A proof speaks about the values a function returns, so a
+function that returns nothing breaks no promise. The sandbox stops it when its
+CPU time runs out, and that is why we want both.
+
 ## Only the time
 
 A process takes about 3 ms to start on Linux and 20 ms on macOS. That is

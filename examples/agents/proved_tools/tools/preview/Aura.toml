@@ -1,0 +1,7 @@
+[package]
+name = "preview"
+version = "0.0.0"
+edition = "2026"
+
+[verify]
+level = "strict"

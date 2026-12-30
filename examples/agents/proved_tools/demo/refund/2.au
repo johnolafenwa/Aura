@@ -1,0 +1,4 @@
+public def refund(paid: int64, refunded: int64, requested: int64) -> int64:
+    requires requested >= 0
+    ensures result <= requested
+    return requested
