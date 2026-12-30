@@ -6,7 +6,7 @@ Last updated: 2026-12-30
 
 - Target: a release build leaves out the whole condition of a proved check,
   and the `requires` that every caller proves.
-- Done: ADR-0350, ADR-0351, checkpoint 108, two differential programs,
+- Done: ADR-0350, ADR-0351, checkpoint 108, a differential program,
   manual, book and changelog.
   [Work note](2026-12-30-proved-checks-cost-nothing.md)
 - Remaining: CI on the PR.

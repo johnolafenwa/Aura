@@ -20,7 +20,8 @@ an unproved one.
   every use of it is a proved call. See
   [ADR-0351](../architecture_docs/decisions/0351-callers-prove-entry-checks.md).
 - A build asks the solver once for two sites with the same question.
-- The differential tests gained `whole_conditions` and `trap_requires`.
+- The differential tests gained `whole_conditions`, and
+  `build_verification.rs` a program that must still stop at a `requires`.
 - Manual, book and changelog. The removal counts in the book are those of
   the new build.
 

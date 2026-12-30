@@ -179,8 +179,7 @@ def check(aura, kind, path, source_root=ROOT):
                             removed == dict(checked, stdout=expected.replace(before, after))):
                         return dict(row, status="expected failure", finding=finding, diff=delta)
                 return dict(row, diff=delta)
-            expected = {"trap_zero.au": "AU4004", "trap_overflow.au": "AU4002",
-                        "trap_requires.au": "AU4009"}
+            expected = {"trap_zero.au": "AU4004", "trap_overflow.au": "AU4002"}
             if kind == "generated" and baseline["trap"] != expected.get(path.name):
                 raise ValueError(f"expected trap {expected.get(path.name)}, got {baseline['trap']}")
             if baseline["exit"] < 0:

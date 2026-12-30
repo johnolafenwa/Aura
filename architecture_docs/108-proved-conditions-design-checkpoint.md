@@ -31,9 +31,10 @@ conditions, and [ADR-0351](decisions/0351-callers-prove-entry-checks.md) the
 ## Tests
 
 `mir_check_regions_tests.rs` has a test for each case that keeps a check, and
-for each kind of code that goes. The differential tests gained two programs.
-`whole_conditions` loses every condition of a class. `trap_requires` must
-still stop at a `requires` that one call does not prove.
+for each kind of code that goes. The differential tests gained
+`whole_conditions`, which loses every condition of a class. A test in
+`build_verification.rs` checks that a release build still stops at a
+`requires` that one call does not prove.
 
 ## Gaps Left
 

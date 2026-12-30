@@ -106,23 +106,3 @@ def main():
     print(ledger.cents)
     print(ledger.money())
 """
-
-    # `largest` is also called from a function that proves nothing about
-    # its argument, so the check on entry must stay and stop that call.
-    yield "trap_requires", """def largest(xs: list[int64], at: int64) -> int64:
-    requires 0 <= at and at < len(xs)
-    requires forall(x in xs, x <= xs[at])
-    ensures forall(x in xs, x <= result)
-    return xs[at]
-
-
-@trusted("the caller picks the place")
-def guess(xs: list[int64], at: int64) -> int64:
-    return largest(xs, at)
-
-
-def main():
-    xs = [1, 2, 3]
-    assert largest(xs, 2) >= 1
-    print(guess(xs, 1))
-"""
