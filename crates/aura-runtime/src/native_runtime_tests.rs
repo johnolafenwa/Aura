@@ -38323,3 +38323,45 @@ fn direct_runtime_key_order_preserves_lists_and_stable_ties() {
     assert_eq!(expect_vec_ints(list), vec![10, 11, 12, 13]);
     assert_eq!(expect_vec_ints(keys), vec![2, 1, 2, 1]);
 }
+
+#[test]
+fn split_ends_scan_one_prefix_and_write_only_available_positions() {
+    let long = "a,β,,z".repeat(4000);
+    for text in [
+        "",
+        ",",
+        "one",
+        ",α,β,,",
+        "a\0b,0,zz",
+        "é🦀,,x",
+        long.as_str(),
+    ] {
+        for sep in [b',', b'x', 0] {
+            let all: Vec<_> = text
+                .match_indices(sep as char)
+                .map(|(i, _)| i as i64)
+                .chain(std::iter::once(text.len() as i64))
+                .collect();
+            for limit in 0..=16 {
+                let mut ends = [-1_i64; 18];
+                let written = unsafe {
+                    super::aura_direct_string_split_ends(
+                        text.as_ptr(),
+                        text.len(),
+                        i64::from(sep),
+                        limit,
+                        ends.as_mut_ptr().add(1),
+                    )
+                };
+                assert_eq!(written, all.len().min(limit));
+                assert_eq!(ends[0], -1_i64);
+                assert_eq!(&ends[1..=written], &all[..written]);
+                assert!(ends[written + 1..].iter().all(|&word| word == -1_i64));
+                for (k, part) in text.split(sep as char).take(limit).enumerate() {
+                    let start = if k == 0 { 0 } else { ends[k] + 1 };
+                    assert_eq!(&text[start as usize..ends[k + 1] as usize], part);
+                }
+            }
+        }
+    }
+}

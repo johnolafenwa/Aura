@@ -2136,16 +2136,9 @@ fn a_split_read_at_known_positions_finds_its_parts_in_the_text() {
         "aura_view_aura_fn_second",
         "aura_fn_both",
         "aura_view_aura_fn_both",
-        "aura_fn_lengths",
-        "aura_view_aura_fn_lengths",
-        "aura_fn_fresh",
         "aura_fn_kept",
         "aura_fn_short",
         "aura_view_aura_fn_short",
-        // Parts handed to calls made for their effect.
-        "aura_fn_noted",
-        "aura_view_aura_fn_noted",
-        "aura_fn_noted_short",
     ] {
         assert!(calls(name, "aura_direct_string_split_part_words"), "{name}");
         for list in [
@@ -2154,6 +2147,24 @@ fn a_split_read_at_known_positions_finds_its_parts_in_the_text() {
         ] {
             assert!(!calls(name, list), "{name} calls {list}");
         }
+    }
+    // Repeated positions with a one-byte separator share a bounded
+    // prefix scan. A read of a missing part still traps at the read.
+    for name in [
+        "aura_fn_lengths",
+        "aura_view_aura_fn_lengths",
+        "aura_fn_fresh",
+        // Parts handed to calls made for their effect.
+        "aura_fn_noted",
+        "aura_view_aura_fn_noted",
+        "aura_fn_noted_short",
+    ] {
+        assert!(calls(name, "aura_direct_string_split_ends"), "{name}");
+        assert!(
+            !calls(name, "aura_direct_string_split_part_words"),
+            "{name}"
+        );
+        assert!(calls(name, "aura_direct_vec_bounds"), "{name}");
     }
     // A trim whose text is read and released in its block makes no text.
     for name in [

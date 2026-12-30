@@ -163,6 +163,7 @@ runtime_functions! {
     StringSplitLiteral => ("aura_direct_string_split_literal", [I64, I64, I64], Some(I64)),
     StringSplitLiteralWords => ("aura_direct_string_split_literal_words", [I64, I64, I64, I64], Some(I64)),
     SplitPair => ("aura_direct_split_pair", [I64, I64, I64, I64, I64], Some(I64)),
+    StringSplitEnds => ("aura_direct_string_split_ends", [I64, I64, I64, I64, I64], Some(I64)),
     StringSplitPartWords => ("aura_direct_string_split_part_words", [I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
     StringReplace => ("aura_direct_string_replace", [I64, I64, I64], Some(I64)),
     StringToLowerView => ("aura_direct_string_to_lower_view", [I64, I64], Some(I64)),

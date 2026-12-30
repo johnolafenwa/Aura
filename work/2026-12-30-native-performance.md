@@ -1076,3 +1076,32 @@ a slow read stays live until the comparison finishes.
   no calls to box views, against 193,748 such calls. At 10,000
   records it uses 20,017 boxes against 40,015. Both runs freed them
   all. The full suite and both generator programs compiled.
+
+## One Scan For Several Split Fields
+
+A split at one ASCII byte can save the byte ends of the requested
+prefix on the stack. The helper scans through the highest requested
+index and returns the number of positions it wrote. Native code still
+checks each index at its original read. A short result reports the
+exact length. The first field is always present, even for empty text.
+
+The compiler accepts two or more reads with constant indices from
+zero to 15. It reserves at most 1 KiB across all such splits in a
+function. A single read, a wider separator or an index outside that
+range uses the per-read search.
+
+- The initial tests lacked the helper and showed repeated calls to
+  the per-read search. The runtime test compares every prefix through
+  16 fields with the standard split operation. It checks both ends
+  of the output buffer, Unicode, empty fields and a long input.
+- All 1,996 runtime tests and 107 focused compiler tests passed. The
+  existing split fixture and 12 extra programs agreed with MIR and
+  the preceding native compiler in both check modes. Four intentional
+  failures preserved partial output, exit status, AU4003 and the exact
+  location. One prints four fields before requesting field 15 from a
+  list of length 15.
+- With 21 rotations on CPU 4, the median CSV time fell from 152.92
+  to 140.57 ms. The preceding sort experiments also held up in 31
+  rotations. The original, permutation, packed and borrowed versions
+  took 110.39, 87.42, 76.09 and 70.17 ms. Checked and release Rust
+  took 88.18 and 84.97 ms. The harness compared every result.

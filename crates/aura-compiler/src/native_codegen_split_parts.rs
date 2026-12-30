@@ -5,7 +5,8 @@
 //! list is only ever read at known positions, in the block that makes it,
 //! native code makes no list: each read finds its part in the text and
 //! holds it as words (see `str_slots`), the way a loaned element of a
-//! `list[str]` is held.
+//! `list[str]` is held. Repeated reads at small indices can share a
+//! single scan of the prefix, keeping only the field ends.
 //!
 //! The words point into the text that was split, so the text must stay as
 //! it is from the split to the end of the last read: the **window**. A
@@ -600,6 +601,16 @@ pub(super) fn split_parts(function: &MirFunction) -> Vec<SplitPart> {
     found.into_iter().map(|(_, part)| part).collect()
 }
 
+/// An exclusive end for each available field in a bounded prefix.
+/// For a one-byte separator every start after the first is the previous
+/// end plus one. Only reads of a present field may load these slots.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Ends {
+    byte: u8,
+    limit: i64,
+    slot: crate::native_backend::Slot,
+}
+
 /// What native code does at one instruction of a split whose list is never
 /// made.
 #[derive(Clone, Debug)]
@@ -608,7 +619,9 @@ pub(super) enum Step {
     Split {
         receiver: String,
         ptr: Var,
+        // Byte length for individual reads or the count returned by the scan.
         len: Var,
+        ends: Option<Ends>,
     },
     /// A trim: find the text without its whitespace in the receiver.
     Trim {
@@ -626,7 +639,9 @@ pub(super) enum Step {
         index: i64,
         span: Span,
         ptr: Var,
+        // Byte length for individual reads or the count returned by the scan.
         len: Var,
+        ends: Option<Ends>,
     },
     /// A loan's end: release the box a read made of the part, and at the
     /// window's end the receiver, when its release was put off.
@@ -747,7 +762,27 @@ impl FunctionCompiler<'_> {
         let planned = planned
             .into_iter()
             .filter_map(|(reads, part)| reads.then_some(part));
+        // Bound the extra stack reservation to one KiB per function.
+        let mut slots_left = 128;
         for part in planned {
+            let ends = match part.separator.as_bytes() {
+                [byte] if part.loans.len() >= 2 && part.trim.is_none() => part
+                    .loans
+                    .iter()
+                    .map(|loan| loan.index)
+                    .max()
+                    .filter(|&last| last < 16 && last < slots_left)
+                    .map(|last| {
+                        let limit = last + 1;
+                        slots_left -= limit;
+                        Ends {
+                            byte: *byte,
+                            limit,
+                            slot: self.builder.create_sized_stack_slot((limit * 8) as u32, 3),
+                        }
+                    }),
+                _ => None,
+            };
             let declare = |this: &mut Self| {
                 let variable = Var(this.next_variable_index as u32);
                 this.next_variable_index += 1;
@@ -765,6 +800,7 @@ impl FunctionCompiler<'_> {
                         receiver: part.receiver.clone(),
                         ptr,
                         len,
+                        ends,
                     },
                 );
             }
@@ -788,6 +824,7 @@ impl FunctionCompiler<'_> {
                         span: loan.span,
                         ptr,
                         len,
+                        ends,
                     },
                 };
                 self.split_part_steps.insert(at(loan.begin), begin);
@@ -881,6 +918,56 @@ impl FunctionCompiler<'_> {
         }
     }
 
+    fn read_split_end(
+        &mut self,
+        ends: Ends,
+        text: Val,
+        count: Val,
+        index: i64,
+        span: Span,
+    ) -> (Val, Val) {
+        debug_assert!((0..ends.limit).contains(&index));
+        // The first field always exists, including for empty input.
+        // The helper reports a short count without trapping. Diagnose
+        // the missing position only here, after all preceding effects.
+        if index != 0 {
+            let bad = self
+                .builder
+                .icmp_imm(IntCC::UnsignedLessThanOrEqual, count, index);
+            let fail = self.builder.create_block();
+            let present = self.builder.create_block();
+            self.builder.set_cold_block(fail);
+            self.builder.brif(bad, fail, &[], present, &[]);
+            self.builder.switch_to_block(fail);
+            self.builder.seal_block(fail);
+            let position = self.builder.iconst(types::I64, index);
+            let (line, column) = self.span_values(Some(span));
+            self.builder.call(
+                self.runtime[RuntimeFn::VecBounds],
+                &[position, count, line, column],
+            );
+            self.builder.trap(TrapCode::User(2));
+            self.builder.switch_to_block(present);
+            self.builder.seal_block(present);
+        }
+        let base = self.builder.stack_addr(types::I64, ends.slot, 0);
+        let offset = (index * 8) as i32;
+        let end = self
+            .builder
+            .load(types::I64, MemFlags::trusted(), base, offset);
+        if index == 0 {
+            return (text, end);
+        }
+        let prev = self
+            .builder
+            .load(types::I64, MemFlags::trusted(), base, offset - 8);
+        let start = self.builder.iadd_imm(prev, 1);
+        (
+            self.builder.iadd(text, start),
+            self.builder.isub(end, start),
+        )
+    }
+
     /// Compiles the instruction at `index` of the block `label` when it is
     /// a step of a split whose list is never made.
     pub(super) fn compile_split_part_step(
@@ -901,10 +988,28 @@ impl FunctionCompiler<'_> {
         self.split_part_done.insert((label.to_string(), index));
         match step {
             Step::Nothing => {}
-            Step::Split { receiver, ptr, len } => {
-                let words = self.split_receiver_words(&receiver)?;
-                self.builder.def_var(ptr, words.0);
-                self.builder.def_var(len, words.1);
+            Step::Split {
+                receiver,
+                ptr,
+                len,
+                ends,
+            } => {
+                let (text, bytes) = self.split_receiver_words(&receiver)?;
+                self.builder.def_var(ptr, text);
+                let bound = if let Some(ends) = ends {
+                    let byte = self.builder.iconst(types::I64, i64::from(ends.byte));
+                    let limit = self.builder.iconst(types::I64, ends.limit);
+                    let out = self.builder.stack_addr(types::I64, ends.slot, 0);
+                    self.builder
+                        .call(
+                            self.runtime[RuntimeFn::StringSplitEnds],
+                            &[text, bytes, byte, limit, out],
+                        )
+                        .results[0]
+                } else {
+                    bytes
+                };
+                self.builder.def_var(len, bound);
             }
             Step::Trim {
                 receiver,
@@ -932,7 +1037,15 @@ impl FunctionCompiler<'_> {
                 span,
                 ptr,
                 len,
+                ends,
             } => {
+                if let Some(ends) = ends {
+                    let count = self.builder.use_var(len);
+                    let text = self.builder.use_var(ptr);
+                    let (start, size) = self.read_split_end(ends, text, count, index, span);
+                    self.define_str_slot(&loan, start, size)?;
+                    return Ok(true);
+                }
                 let (separator_ptr, separator_len) = self.string_constant(separator.as_bytes())?;
                 let (line, column) = self.span_values(Some(span));
                 let index = self.builder.iconst(types::I64, index);

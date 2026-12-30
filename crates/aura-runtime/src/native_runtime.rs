@@ -10125,6 +10125,36 @@ pub extern "C-unwind" fn aura_direct_string_split_literal_words(
     })
 }
 
+/// Write up to `limit` exclusive byte ends of fields split at one
+/// ASCII byte. A field starts just after the previous end. The count
+/// is exact when a requested field is missing, so the caller can check
+/// each index where it was originally read.
+///
+/// # Safety
+///
+/// `ptr` addresses `len` UTF-8 bytes, `separator` is an ASCII byte, and
+/// `out` points to separate writable storage for `limit` words.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_split_ends(
+    ptr: *const u8,
+    len: usize,
+    separator: i64,
+    limit: usize,
+    out: *mut i64,
+) -> usize {
+    // SAFETY: the caller holds the string through this read.
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+    let mut ends = memchr::memchr_iter(separator as u8, bytes).chain(std::iter::once(len));
+    for i in 0..limit {
+        let Some(end) = ends.next() else {
+            return i;
+        };
+        // SAFETY: i is below the caller's capacity.
+        unsafe { out.add(i).write(end as i64) };
+    }
+    limit
+}
+
 /// The bytes of part `index` of the `len` UTF-8 bytes at `ptr` split by
 /// the literal `separator`, with their length at `out`: what element
 /// `index` of the list `split` makes would hold, read where the text keeps
