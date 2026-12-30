@@ -2543,3 +2543,27 @@ require a validated text view.
   A separate experiment returned a frozen string payload directly
   in generated code. Over 115 SQL pairs its median ratio was 0.996
   with interval 0.980 to 1.020. I kept the existing runtime check.
+
+## Full Comparison After JSON And Decode Changes
+
+At `34d1e21b` the 34 programs passed both input checks in all
+four builds. The pilot rotated the executables over 11 repetitions,
+pinning 28 programs to CPU 4 and leaving six scheduler-sensitive
+programs free to use the machine. Other builds shared the host.
+
+| Comparison | Median | Wins | Median without five loopback programs | Wins without loopback |
+| --- | ---: | ---: | ---: | ---: |
+| Checked Rust | 0.824 | 25/34 | 0.816 | 21/29 |
+| Release Rust | 0.831 | 24/34 | 0.817 | 20/29 |
+| 0.19 cutoff | 0.759 | 29/34 | 0.695 | 26/29 |
+
+The cutoff took 1.161 times checked Rust and 1.253 times release
+Rust at the median. The largest ratios on the branch were 1.928
+and 1.899 for the browser. SQL took 1.543 and 1.702. JSON took
+0.389 and 0.409. The task pool took 1.114 times the cutoff.
+
+Within-program resampling gave median intervals of 0.798 to 0.889
+and 0.806 to 0.896 for the two Rust profiles. The corresponding
+interval for the largest release ratio reached 2.260. The point
+estimates meet the targets on this run. The slowest comparisons
+remain sensitive to the scheduler and the host load.

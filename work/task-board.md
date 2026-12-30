@@ -188,6 +188,11 @@ Last updated: 2026-12-30
   both native modes agreed on 4,282 slices and seven range failures.
   The extra check disappeared from 213,398 SQL appends. The timing
   interval included one.
+  At `34d1e21b` all 34 programs agreed across four builds.
+  Eleven runs gave medians of 0.824 times checked Rust and 0.831
+  times release Rust, with 25 and 24 wins. The browser had the
+  highest ratios at 1.928 and 1.899. Removing the five loopback
+  programs gave medians of 0.816 and 0.817.
 - Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
