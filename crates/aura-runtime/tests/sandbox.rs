@@ -687,8 +687,10 @@ mod cases {
             use std::os::fd::AsRawFd;
             libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0);
         }
-        // Only the socket to the caller is left.
-        assert_eq!(call("descriptors", "", none()).unwrap(), "1");
+        // Only the socket to the caller is left, and the file a coverage
+        // build writes to.
+        let left = if cfg!(coverage) { "2" } else { "1" };
+        assert_eq!(call("descriptors", "", none()).unwrap(), left);
     }
 
     fn a_cancelled_call_ends_its_process() {

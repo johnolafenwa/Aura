@@ -10,7 +10,7 @@ use aura_compiler::mir_runtime::{sandboxed_program, SandboxedProgram};
 use aura_compiler::sandbox::limits::{
     parse_memory, parse_time, resolve_path, Failure, Limits, NetRule,
 };
-use serde_json::{json, Value as JsonValue};
+use serde_json::json;
 
 use super::{print_usage_and_exit, source_diagnostics, DiagnosticFormat, Input};
 
@@ -232,7 +232,7 @@ pub(super) fn run_program(program: SandboxedProgram) -> ! {
     let sink = std::sync::Arc::new(|chunk: &str| super::write_stdout(chunk));
     child.finish_status(match program.run(sink) {
         Ok(output) => {
-            source_diagnostics::json_outcome(JsonValue::Null);
+            source_diagnostics::json_outcome(serde_json::Value::Null);
             match output.value {
                 super::Value::Int(code) => code.as_i128().unwrap_or(1) as i32,
                 _ => 0,

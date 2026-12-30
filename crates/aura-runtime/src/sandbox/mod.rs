@@ -18,6 +18,8 @@ pub mod limits;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod child;
+#[cfg(all(coverage, any(target_os = "linux", target_os = "macos")))]
+mod coverage;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod supervisor;
 #[cfg(target_os = "linux")]

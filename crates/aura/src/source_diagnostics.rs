@@ -204,6 +204,7 @@ pub(super) fn held_warnings() -> &'static [StructuredDiagnostic] {
     WARNINGS.get().map_or(&[], Vec::as_slice)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn hold_warnings(warnings: Vec<StructuredDiagnostic>) {
     if !warnings.is_empty() {
         let _ = WARNINGS.set(warnings);

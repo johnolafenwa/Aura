@@ -122,6 +122,8 @@ fn spawn(start: &Start, launch: &Launch, channel: OwnedFd) -> io::Result<Child> 
         "LD_LIBRARY_PATH",
         "DYLD_LIBRARY_PATH",
         "DYLD_FRAMEWORK_PATH",
+        #[cfg(coverage)]
+        super::coverage::FILE_VARIABLE,
     ];
     for name in passed
         .into_iter()

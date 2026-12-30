@@ -58,6 +58,8 @@ pub fn enter(prepare: impl FnOnce(&Start, &[u8]) -> Result<(), String>) {
         libc::mallopt(libc::M_ARENA_MAX, 1);
     }
     system::close_descriptors_except(channel.as_raw_fd());
+    #[cfg(coverage)]
+    super::coverage::open();
     let Some((start, body)) = read_start(&channel) else {
         // The caller is gone.
         exit(1);
@@ -152,6 +154,9 @@ impl Child {
     /// Sends the message that ends the call, and ends the process. The
     /// caller stops reading after it.
     fn send_last(&self, tag: u8, payload: &[u8]) -> ! {
+        // The caller ends the process once it has the message.
+        #[cfg(coverage)]
+        super::coverage::write();
         let sent = self.send(tag, payload);
         exit(i32::from(sent.is_err()))
     }
@@ -243,6 +248,8 @@ fn flush() {
 }
 
 fn exit(status: i32) -> ! {
+    #[cfg(coverage)]
+    super::coverage::write();
     // SAFETY: ends the process.
     unsafe { libc::_exit(status) }
 }

@@ -25,7 +25,12 @@ pub fn host_sandbox_call(args: Vec<Value>, _program_args: Option<&[String]>) -> 
 /// Runs the call. `program` gives the bytes of the program an interpreter
 /// runs. Without it the function is native code of this program.
 pub fn call(args: Vec<Value>, program: Option<&dyn Fn() -> Vec<u8>>) -> Result<Value> {
-    let malformed = || Diagnostic::coded("AU4001", "a `sandbox.run` call has an argument of the wrong kind");
+    let malformed = || {
+        Diagnostic::coded(
+            "AU4001",
+            "a `sandbox.run` call has an argument of the wrong kind",
+        )
+    };
     let [limits, function, arguments, types] =
         <[Value; 4]>::try_from(args).map_err(|_| malformed())?;
     let (Value::Function(function), Value::Tuple(arguments), Value::String(types)) =

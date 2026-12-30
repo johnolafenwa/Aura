@@ -1,0 +1,21 @@
+import sandbox
+
+def one(n: int64) -> int64:
+    return n
+
+def tries(name: str, limits: sandbox.Limits, count: int64) -> None:
+    mut failed = 0
+    for i in range(count):
+        match sandbox.run(limits, one, i):
+            case Result.Ok(_):
+                pass
+            case Result.Err(error):
+                failed += 1
+                print(f"{name} {i}: {error}")
+    print(f"{name}: {failed} of {count} failed")
+
+def main():
+    tries("plain", sandbox.Limits(wall=60s), 1500)
+    tries("memory", sandbox.Limits(memory="256MB", allow_partial=true), 3000)
+    tries("cpu", sandbox.Limits(cpu=10s), 1500)
+    tries("files", sandbox.Limits(read=["/tmp"], net=["*:443"]), 1500)

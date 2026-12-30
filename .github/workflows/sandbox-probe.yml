@@ -5,22 +5,7 @@ on:
 permissions:
   contents: read
 jobs:
-  mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_TEST_DEBUG: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-    steps:
-      - uses: actions/checkout@v4
-        with: {fetch-depth: 1}
-      - run: sw_vers; cargo test -p aura-runtime --test sandbox
-      - run: cargo test -p aura-runtime --lib sandbox
-  programs:
+  stress:
     strategy:
       fail-fast: false
       matrix:
@@ -28,7 +13,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
-      CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
@@ -36,11 +20,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with: {toolchain: 1.95.0, components: clippy}
       - run: bash scripts/install-llvm.sh
-      - run: cargo test -p aura --test sandbox_command
-      - run: cargo test -p aura --bin aura sandbox
-      - run: cargo clippy -p aura-runtime -p aura-compiler -p aura -- -D warnings
-      - name: Time one call
-        run: |
-          cargo build --release -p aura -p aura-runtime
-          target/release/aura build --no-verify -o cost .github/sandbox-probe/cost.au
-          for i in 1 2 3; do ./cost; done
+      - run: cargo build -p aura
+      - run: target/debug/aura build --no-verify -o stress .github/sandbox-probe/stress.au
+      - run: ./stress
