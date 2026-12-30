@@ -39632,3 +39632,55 @@ fn a_string_map_payload_copies_short_heap_text_into_its_result_box() {
     assert_eq!(unsafe { super::consume_value(other) }, Value::Bool(true));
     assert_eq!(super::GENERAL_LOOKUP_COPIES.get(), 1);
 }
+
+#[test]
+fn private_joins_read_confined_dictionary_text_before_releasing_the_borrow() {
+    let table =
+        crate::text_methods::literal_replace_table(&[("&", "&amp;"), ("<", "&lt;")]).unwrap();
+    let add = |builder, map, fallback, key: &str, replacements: &[u8]| {
+        super::aura_direct_try_join_map_text(
+            builder,
+            map,
+            fallback,
+            key.as_ptr(),
+            key.len(),
+            replacements.as_ptr(),
+            replacements.len(),
+        )
+    };
+    let none = std::ptr::null_mut();
+    let row = string_map(&[("x", "λ<&"), ("", ""), ("x\0", "end")]);
+    let defaults = string_map(&[("x", "hidden"), ("α", "猫&")]);
+    let builder = super::aura_direct_join_buffer_begin(b"|".as_ptr(), 1);
+    assert_eq!(add(builder, row, defaults, "", &[]), 1);
+    assert_eq!(add(builder, row, defaults, "x", &table), 1);
+    assert_eq!(add(builder, row, none, "x\0", &[]), 1);
+    assert_eq!(add(builder, row, none, "α", &[]), 0);
+    assert_eq!(add(builder, row, defaults, "α", &table), 1);
+    assert_eq!(add(builder, row, defaults, "both absent", &[]), 0);
+    let list = string_vec(&["head"]);
+    assert_eq!(add(list, row, defaults, "x", &[]), 0);
+    assert_eq!(
+        direct_text_list(unsafe { super::consume_value(list) }),
+        ["head"]
+    );
+    let long = "&".repeat(crate::runtime_value::MAX_STRING_BYTES / 5 + 1);
+    let too_long = string_map(&[("x", &long)]);
+    assert_eq!(add(builder, too_long, defaults, "x", &table), 0);
+    unsafe {
+        release_value(too_long);
+        super::share_direct_value(defaults);
+    }
+    assert_eq!(add(builder, row, defaults, "α", &[]), 0);
+    assert_eq!(add(builder, row, defaults, "x", &[]), 1);
+    unsafe { super::share_direct_value(row) };
+    assert_eq!(add(builder, row, none, "x", &[]), 0);
+    unsafe {
+        release_value(row);
+        release_value(defaults);
+    }
+    assert_eq!(
+        expect_string(super::aura_direct_join_buffer_finish(builder)),
+        "|λ&lt;&amp;|end|猫&amp;|λ<&"
+    );
+}

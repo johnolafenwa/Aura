@@ -1509,6 +1509,7 @@ impl<'a> NativeCodegen<'a> {
         if safepoints_enabled {
             program_shapes.regex_replacements.clear();
             program_shapes.replacement_helpers.clear();
+            program_shapes.map_selections.clear();
         }
         let shape_keepers = element_loans::receiver_shape_keepers(module, &method_receivers);
         program_shapes.set_field_only_methods(
@@ -7232,6 +7233,14 @@ impl<'a> FunctionCompiler<'a> {
                     continue;
                 }
                 if !self.private_joins.is_empty() {
+                    if !self.program_shapes.map_selections.is_empty() {
+                        if let Some(count) =
+                            self.join_map_text(references, block, instruction_index)?
+                        {
+                            skipped = count;
+                            continue;
+                        }
+                    }
                     if !self.program_shapes.replacement_helpers.is_empty() {
                         if let Some(count) =
                             self.join_replaced(references, block, instruction_index)?
@@ -28073,6 +28082,8 @@ mod list_snapshots;
 mod lookups;
 #[path = "native_codegen_machine.rs"]
 mod machine;
+#[path = "native_codegen_map_joins.rs"]
+mod map_joins;
 #[path = "native_codegen_math.rs"]
 mod math;
 #[path = "native_codegen_module_state.rs"]

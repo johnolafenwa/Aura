@@ -47,6 +47,7 @@ pub(super) struct ProgramShapes {
     collection_methods: HashMap<String, crate::diag::Span>,
     pub(super) regex_replacements: HashMap<String, bool>,
     pub(super) replacement_helpers: HashMap<String, Vec<u8>>,
+    pub(super) map_selections: HashMap<String, super::map_joins::Selection>,
 }
 
 impl ProgramShapes {
@@ -63,6 +64,11 @@ impl ProgramShapes {
                 shapes
                     .collection_methods
                     .insert(function.name.clone(), function.span);
+            }
+            if let Some(selection) = super::map_joins::selection(function) {
+                shapes
+                    .map_selections
+                    .insert(function.name.clone(), selection);
             }
             if let Some(table) = super::replacements::replacement_helper(function) {
                 shapes

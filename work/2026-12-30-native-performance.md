@@ -3290,3 +3290,41 @@ took 0.872 times its control over 31 pairs.
 In this repeat the template renderer took 1.033 times its control
 with an interval from 1.028 to 1.042. Compare the full renderer
 against both controls when evaluating the join.
+
+## Joining Text From Dictionaries
+
+A helper returning a cloned text entry from a borrowed dictionary
+can feed an append-only join directly. A second form matches the
+result of a lookup and clones the entry in a fallback dictionary on
+a miss. The compiler checks the key, both return paths, parameters,
+releases and the single use of each result. It can also recognize
+a call to a literal replacement helper before the append.
+
+The runtime copies the text while the dictionary is borrowed.
+The append never exposes the bytes or modifies the dictionary.
+It checks replacement sizes before writing. A missing entry,
+shared access, an active builtin limit or a real list passed from
+another caller goes through the original call sequence. Debugging,
+task safepoints and freestanding builds retain the calls.
+
+- The compiler test first found no direct append. The runtime test
+  lacked the operation. All twelve focused compiler and interface
+  tests and three join tests passed. Repeated reads with a fallback
+  produced 109 boxes at 100 iterations and 19 at ten before the
+  change. The representation test now finds equal counts. All boxes
+  were freed.
+- The fixture checks writes visible after an append, an empty part,
+  a real list and Unicode. A generated case compared 1,156 rows and
+  2,552,992 bytes against an independent implementation. MIR and
+  both native modes agreed. The two missing-key tests reported
+  AU4003. Oversized replacements and joins reported AU4005.
+  Native spans, messages and frames matched the originals.
+  The fixture leaves two key presence checks runtime-checked.
+  An arbitrary input dictionary can lack the requested key.
+- At 10,000 pages the renderer made 840,000 direct appends from
+  dictionary entries. Box counts fell from 1,920,050 to 1,080,050.
+  Both runs freed every box. Retains fell from 600,000 to zero.
+  Across 51 pairs it took 0.823 times the previous wall time with
+  an interval from 0.768 to 0.849. It also took 0.886 times the
+  build before the string copy change in 45 pairs. That interval
+  ran from 0.856 to 0.963.

@@ -28,7 +28,8 @@ Last updated: 2026-12-30
   text into the space a private join reserves for it. Look up borrowed
   keys in a private numbered dictionary without entering a task boundary.
   Copy a dictionary string directly into its lookup result. Preserve
-  integer offsets after sparse dictionary deletions.
+  integer offsets after sparse dictionary deletions. Read text from a
+  borrowed dictionary directly into an append-only join.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -75,8 +76,10 @@ Last updated: 2026-12-30
   pairs. The database ratio was 0.986 in 61 quiet rotations. The
   alternative short key representation slowed the interpreter and
   was dropped. All 3,452 compiler tests passed before the join work.
-- Remaining: check dictionary text in private joins and literal writes.
-  Repeat template rendering against both string copy builds.
+  The join removed 840,000 boxes from template rendering. The renderer
+  took 0.823 times its control and 0.886 times the build before the
+  string copy change. Both native modes and MIR matched 1,156 rows.
+- Remaining: check literal dictionary writes and local joins.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

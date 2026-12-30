@@ -22431,6 +22431,38 @@ fn private_string_joins_follow_only_append_only_arguments_through_recursion() {
 }
 
 #[test]
+fn private_joins_take_a_borrowed_dictionary_result_only_for_exact_reads() {
+    let source = include_str!("../tests/fixtures/run-pass/dictionary_into_join.au");
+    let direct = |source: &str, name: &str| {
+        let mir = lower_source_to_mir(source).expect("dictionary join lowers");
+        let object = emit_unoptimized_object(&mir).expect("dictionary join emits");
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_try_join_map_text"))
+    };
+    assert!(direct(source, "aura_fn_write_escaped"));
+    assert!(direct(source, "aura_fn_write_raw"));
+    for changed in [
+        source.replace("    match local.get", "    print(key)\n    match local.get"),
+        source.replace("return value.clone()", "return value.to_upper()"),
+        source.replace("defaults[key]", "defaults[\"x\"]"),
+        source.replace("local.get(key)", "local.get(\"x\")"),
+        source.replace("    return text.replace", "    print(text)\n    return text.replace"),
+        source.replace(
+            "        out.append(escaped(resolve(name, local, defaults)))",
+            "        text = resolve(name, local, defaults)\n        print(text)\n        out.append(escaped(text))",
+        ),
+        source.replace("    for name in names:", "    print(out.len())\n    for name in names:"),
+    ] {
+        assert!(!direct(&changed, "aura_fn_write_escaped"), "{changed}");
+    }
+    assert!(!direct(
+        &source.replace("return table[key]", "print(key)\n    return table[key]"),
+        "aura_fn_write_raw",
+    ));
+}
+
+#[test]
 fn private_string_joins_can_take_exact_replacement_helpers() {
     let source = include_str!("../tests/fixtures/run-pass/replace_into_join.au");
     let direct = |source: &str, name: &str| {

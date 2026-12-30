@@ -200,6 +200,75 @@ unsafe fn append_to_buffer(
     ));
 }
 
+/// A forwarded parameter can also hold a real list. The ordinary call
+/// handles that case and preserves the frames seen by a builtin limit.
+#[inline]
+fn private_buffer(builder: *mut OpaqueValue) -> bool {
+    !crate::builtin_limit::active()
+        // SAFETY: all callers hold a live join parameter.
+        && matches!(unsafe { confined_unlisted_value(builder) }, Some(Value::Tuple(_)))
+}
+
+/// The caller holds a private builder disjoint from both borrowed inputs.
+/// Check every replacement before committing the append.
+#[inline]
+unsafe fn append_replaced(builder: *mut OpaqueValue, input: &str, table: &[u8]) -> i64 {
+    let Ok(plan) = text_methods::checked_replacement(input, table) else {
+        return 0;
+    };
+    // SAFETY: the borrow lasts through the entire write.
+    unsafe { append_to_buffer(builder, plan.len(), |out| plan.write_to(out)) };
+    1
+}
+
+/// Read a text entry and append it while its dictionary is borrowed.
+/// A null fallback means only the first dictionary is available. A miss
+/// in both, a shared input or a failed replacement leaves the builder
+/// untouched so the caller can run the original functions.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_try_join_map_text(
+    builder: *mut OpaqueValue,
+    map: *mut OpaqueValue,
+    fallback: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+    table_ptr: *const u8,
+    table_len: usize,
+) -> i64 {
+    if !private_buffer(builder) {
+        return 0;
+    }
+    task_runtime_boundary(|| {
+        let key = literal_str(key_ptr, key_len);
+        for source in [map, fallback] {
+            // SAFETY: the caller holds each non-null dictionary for
+            // reading. A null pointer or a shared value yields None.
+            let Some(Value::Map(dict)) = (unsafe { confined_unlisted_value(source) }) else {
+                return 0;
+            };
+            let Some(value) = dict.entries.value_of_str(key) else {
+                continue;
+            };
+            let Value::String(text) = value else {
+                return 0;
+            };
+            // SAFETY: the append-only tuple is separate from both
+            // dictionaries. Neither the key nor the text escapes the call.
+            if table_len == 0 {
+                unsafe {
+                    append_to_buffer(builder, text.len(), |out| write_part(out, text.as_bytes()))
+                };
+                return 1;
+            }
+            // SAFETY: nonempty tables are literal replacement plans
+            // in the caller's static data.
+            let table = unsafe { slice::from_raw_parts(table_ptr, table_len) };
+            return unsafe { append_replaced(builder, text.as_str(), table) };
+        }
+        0
+    })
+}
+
 /// A failed replacement needs the original helper's frame. Return
 /// zero before changing the builder in that case. A join failure
 /// still belongs to the final join, even after a successful replace.
@@ -211,14 +280,7 @@ pub extern "C-unwind" fn aura_direct_try_join_replaced(
     table_ptr: *const u8,
     table_len: usize,
 ) -> i64 {
-    // SAFETY: a forwarded parameter can also hold a real list. Let
-    // the normal call handle that case, including a shared list.
-    if crate::builtin_limit::active()
-        || !matches!(
-            unsafe { confined_unlisted_value(builder) },
-            Some(Value::Tuple(_))
-        )
-    {
+    if !private_buffer(builder) {
         return 0;
     }
     task_runtime_boundary(|| {
@@ -226,13 +288,8 @@ pub extern "C-unwind" fn aura_direct_try_join_replaced(
         // by literal_replace_table for this exact helper.
         let table = unsafe { slice::from_raw_parts(table_ptr, table_len) };
         let input = literal_str(input, input_len);
-        let Ok(plan) = text_methods::checked_replacement(input, table) else {
-            return 0;
-        };
-        // SAFETY: the input and table are separate from the private
-        // tuple. The caller holds both until the write completes.
-        unsafe { append_to_buffer(builder, plan.len(), |out| plan.write_to(out)) };
-        1
+        // SAFETY: the input and table are separate from the private tuple.
+        unsafe { append_replaced(builder, input, table) }
     })
 }
 

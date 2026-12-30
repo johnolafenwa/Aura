@@ -90,7 +90,7 @@ pub(super) fn replacement_helper(function: &MirFunction) -> Option<Vec<u8>> {
 }
 
 impl FunctionCompiler<'_> {
-    fn ordinary_replacement_input(&self, name: &str) -> bool {
+    pub(super) fn ordinary_join_input(&self, name: &str) -> bool {
         !self.str_slots.contains_key(name)
             && !self.deferred_str_copies.contains_key(name)
             && !self.deferred_reads.contains(name)
@@ -162,7 +162,7 @@ impl FunctionCompiler<'_> {
             || !self.owns_counted_handle(temp)
             || references.count(temp) != 2
             || input.contains('.')
-            || !(self.ordinary_replacement_input(input) || self.str_slots.contains_key(input))
+            || !(self.ordinary_join_input(input) || self.str_slots.contains_key(input))
             || self.deferred_str_copies.contains_key(input)
             || self.variable_types.get(input) != Some(&text)
         {
@@ -225,7 +225,7 @@ impl FunctionCompiler<'_> {
             return Ok(0);
         };
         let source = first.source;
-        if !self.ordinary_replacement_input(source)
+        if !self.ordinary_join_input(source)
             || source.contains('.')
             || source == first.target
             || self.deferred_element_retain.is_some()
@@ -242,7 +242,7 @@ impl FunctionCompiler<'_> {
                 || next.source != target
                 || next.target == source
                 || next.target == target
-                || !self.ordinary_replacement_input(target)
+                || !self.ordinary_join_input(target)
                 || !self.owns_str_temporary(target)
                 || steps.len() == 16
             {
@@ -253,7 +253,7 @@ impl FunctionCompiler<'_> {
             rest = tail;
         }
         if steps.len() == 1
-            || !self.ordinary_replacement_input(target)
+            || !self.ordinary_join_input(target)
             || !self.owns_str_temporary(target)
         {
             return Ok(0);

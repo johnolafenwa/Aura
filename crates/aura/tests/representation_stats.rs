@@ -1125,3 +1125,38 @@ def main():
     };
     assert_eq!(sample(100), sample(10));
 }
+
+#[test]
+fn joining_dictionary_text_allocates_no_box_per_read() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def escape(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;")
+
+def choose_text(first: dict[str, str], second: dict[str, str], key: str) -> str:
+    match first.get(key):
+        case Lookup.Found(s):
+            return s.clone()
+        case Lookup.Missing:
+            return second[key].clone()
+
+def write(out: mut list[str], names: list[str], first: dict[str, str], second: dict[str, str]):
+    for i in range({n}):
+        out.append(escape(choose_text(first, second, names[i % 2])))
+
+def render() -> str:
+    mut parts: list[str] = []
+    write(parts, ["sky", "sea"], {{"sky": "<β"}}, {{"sea": "&海"}})
+    return ".".join(parts)
+
+def main():
+    print(render())
+"#
+        );
+        let (out, stats) = run_with_stats("repr-dictionary-join", &source, "direct");
+        assert_eq!(out, format!("{}\n", vec!["&lt;β.&amp;海"; n / 2].join(".")));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(sample(100), sample(10));
+}
