@@ -2567,3 +2567,34 @@ and 0.806 to 0.896 for the two Rust profiles. The corresponding
 interval for the largest release ratio reached 2.260. The point
 estimates meet the targets on this run. The slowest comparisons
 remain sensitive to the scheduler and the host load.
+
+## Counting Regex Replacement Characters
+
+When the only use of a regex replacement is its length, the native
+backend counts Unicode scalars during expansion. The original string
+builder and the counter share the same group expansion and byte limit.
+On a failed expansion or an active builtin budget, the original method
+runs at the call site. Its diagnostic includes the method's frame.
+A named result with any other use still holds a string.
+
+- The new fixture initially called the string-producing operation
+  three times. The runtime counter did not exist. The representation
+  test counted 107 boxes for 100 calls and 17 for ten.
+- All 21 regex runtime tests passed, including an exact 64 MiB result
+  and a final byte that exceeds the limit. The compiler initially
+  missed a release after the call. It now emits that release at the
+  join. The new test, the split regression and the runtime operation
+  coverage check all passed.
+- The replacement and split fixtures passed in MIR and both native
+  modes. The two replacement length contracts proved. Adding a length
+  to an arbitrary total stays runtime-checked for overflow. Each
+  native mode matched the interpreter on 3,264 length checks across
+  captures, empty matches, Unicode and group references.
+- The representation test reports constant box counts with all
+  boxes freed. An over-limit expansion produced AU4005 with the same
+  message and three frames in MIR and direct execution.
+- The scan used 200,000 direct counts. With the same runtime, 47
+  alternating pairs gave a wall time ratio of 0.948 and interval
+  0.913 to 0.964. In 21 rotations the scan took 303.01 ms against
+  326.93 before the change, 288.63 for checked Rust and 276.92 for
+  release Rust.

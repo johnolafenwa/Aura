@@ -29444,6 +29444,40 @@ pub extern "C-unwind" fn aura_direct_regex_replace(
     })
 }
 
+/// The scalar length of a replacement whose output is never read.
+/// A negative result asks the caller to run the original method, so the
+/// diagnostic uses the same source location and frames. With a builtin
+/// budget only that method may charge the operation.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_regex_replacement_length(
+    number: i64,
+    text: *mut OpaqueValue,
+    replacement: *mut OpaqueValue,
+    all: i64,
+) -> i64 {
+    if crate::builtin_limit::active() {
+        return -1;
+    }
+    task_runtime_boundary(|| {
+        let name = if all == 0 {
+            "regex::__aura_replace"
+        } else {
+            "regex::__aura_replace_all"
+        };
+        direct_text(name, text, |text| {
+            direct_text(name, replacement, |replacement| {
+                crate::runtime_value::regex_host::regex_replacement_length(
+                    number,
+                    text,
+                    replacement,
+                    all != 0,
+                )
+                .unwrap_or(-1)
+            })
+        })
+    })
+}
+
 /// The builtin each `aura_direct_regex_search` operation runs.
 const DIRECT_REGEX_SEARCHES: [&str; 6] = [
     "regex::__aura_find",

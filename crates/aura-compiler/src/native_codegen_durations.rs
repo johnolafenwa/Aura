@@ -73,6 +73,10 @@ impl<'a> References<'a> {
     }
 
     fn private(&self, name: &str) -> bool {
+        self.count(name) == 2
+    }
+
+    pub(super) fn count(&self, name: &str) -> usize {
         let counts = self.counts.get_or_init(|| {
             let mut counts = HashMap::new();
             let mut places = Vec::new();
@@ -90,7 +94,7 @@ impl<'a> References<'a> {
             }
             counts
         });
-        counts.get(name) == Some(&2)
+        counts.get(name).copied().unwrap_or(0)
     }
 }
 

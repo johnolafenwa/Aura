@@ -1048,3 +1048,29 @@ fn json_preorder_visits_use_constant_boxes_on_a_parsed_document() {
     };
     assert_eq!(sample(120), sample(2));
 }
+
+#[test]
+fn length_only_regex_replacement_keeps_no_string_box_per_call() {
+    let measure = |n: i64| {
+        let source = format!(
+            r#"import regex
+
+def main():
+    match regex.compile(r"([a-z]+)=([0-9]+)"):
+        case Result.Ok(pattern):
+            mut total = 0
+            for _ in range({n}):
+                result = pattern.replace_all("a=10 b=2", "$2☀$1")
+                total += result.len()
+            print(total)
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)
+"#
+        );
+        let (out, stats) = run_with_stats("repr-regex-length", &source, "direct");
+        assert_eq!(out, format!("{}\n", 8 * n));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(measure(100), measure(10));
+}

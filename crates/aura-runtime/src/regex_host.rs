@@ -453,19 +453,6 @@ fn replacement_too_long() -> Diagnostic {
     )
 }
 
-/// Appends `piece` to `output` when the result stays inside the string
-/// limit, reserving the room fallibly.
-fn push_bounded(output: &mut String, piece: &str) -> Result<()> {
-    if output.len().saturating_add(piece.len()) > MAX_STRING_BYTES {
-        return Err(replacement_too_long());
-    }
-    if output.try_reserve(piece.len()).is_err() {
-        return Err(Diagnostic::coded("AU4005", "string allocation failed"));
-    }
-    output.push_str(piece);
-    Ok(())
-}
-
 /// A group reference at the start of `replacement`, which begins with
 /// `$`: the group and the length of the reference. The syntax is the
 /// `regex` crate's: `$name` takes the longest run of letters, digits and
@@ -489,13 +476,57 @@ fn group_reference(replacement: &str) -> Option<(&str, usize)> {
 /// repeated over many matches is refused before it is built.
 fn bounded_replace(regex: &Program, text: &str, replacement: &str, all: bool) -> Result<String> {
     let mut output = String::new();
+    expand_replacement(regex, text, replacement, all, |piece| {
+        output
+            .try_reserve(piece.len())
+            .map_err(|_| Diagnostic::coded("AU4005", "string allocation failed"))?;
+        output.push_str(piece);
+        Ok(())
+    })?;
+    Ok(output)
+}
+
+/// Count the same Unicode scalars as `str.len()` without keeping the
+/// output. Each piece ends on a scalar boundary, even for empty matches.
+pub(crate) fn regex_replacement_length(
+    number: i64,
+    text: &str,
+    replacement: &str,
+    all: bool,
+) -> Result<i64> {
+    let regex = compiled(number)?;
+    let mut scalars = 0;
+    expand_replacement(&regex, text, replacement, all, |piece| {
+        scalars += piece.chars().count() as i64;
+        Ok(())
+    })?;
+    Ok(scalars)
+}
+
+/// Enforce the output byte limit before handing each piece to either
+/// consumer. A shorter character count must never bypass this check.
+fn expand_replacement(
+    regex: &Program,
+    text: &str,
+    replacement: &str,
+    all: bool,
+    mut write: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    let mut bytes = 0usize;
+    let mut push = |piece: &str| {
+        bytes = bytes.saturating_add(piece.len());
+        if bytes > MAX_STRING_BYTES {
+            return Err(replacement_too_long());
+        }
+        write(piece)
+    };
     let mut last = 0;
     if let Some(runs) = regex.capture_runs(text) {
         for groups in runs {
             let found = groups.range();
-            push_bounded(&mut output, &text[last..found.start])?;
+            push(&text[last..found.start])?;
             last = found.end;
-            push_replacement(&mut output, replacement, |name| {
+            push_replacement(&mut push, replacement, |name| {
                 let index = name
                     .parse::<usize>()
                     .ok()
@@ -509,9 +540,9 @@ fn bounded_replace(regex: &Program, text: &str, replacement: &str, all: bool) ->
     } else {
         for captures in regex.captures_iter(text) {
             let found = captures.get(0).expect("a match has group 0");
-            push_bounded(&mut output, &text[last..found.start()])?;
+            push(&text[last..found.start()])?;
             last = found.end();
-            push_replacement(&mut output, replacement, |name| {
+            push_replacement(&mut push, replacement, |name| {
                 match name.parse::<usize>() {
                     Ok(index) => captures.get(index),
                     Err(_) => captures.name(name),
@@ -523,34 +554,33 @@ fn bounded_replace(regex: &Program, text: &str, replacement: &str, all: bool) ->
             }
         }
     }
-    push_bounded(&mut output, &text[last..])?;
-    Ok(output)
+    push(&text[last..])
 }
 
 /// Both search paths expand the same references and check the size
 /// before appending each piece.
 fn push_replacement<'t>(
-    output: &mut String,
+    push: &mut impl FnMut(&str) -> Result<()>,
     mut rest: &str,
     group: impl Fn(&str) -> Option<&'t str>,
 ) -> Result<()> {
     while let Some(at) = rest.find('$') {
-        push_bounded(output, &rest[..at])?;
+        push(&rest[..at])?;
         rest = &rest[at..];
         if rest.as_bytes().get(1) == Some(&b'$') {
-            push_bounded(output, "$")?;
+            push("$")?;
             rest = &rest[2..];
             continue;
         }
         let Some((name, length)) = group_reference(rest) else {
-            push_bounded(output, "$")?;
+            push("$")?;
             rest = &rest[1..];
             continue;
         };
         rest = &rest[length..];
-        push_bounded(output, group(name).unwrap_or(""))?;
+        push(group(name).unwrap_or(""))?;
     }
-    push_bounded(output, rest)
+    push(rest)
 }
 
 /// `regex::__aura_compile`: the number of `pattern` and an empty text, or

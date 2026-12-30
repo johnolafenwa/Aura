@@ -193,6 +193,10 @@ Last updated: 2026-12-30
   times release Rust, with 25 and 24 wins. The browser had the
   highest ratios at 1.928 and 1.899. Removing the five loopback
   programs gave medians of 0.816 and 0.817.
+  Regex replacements consumed only for length count characters
+  during expansion. All 21 regex runtime tests passed. MIR and both
+  native modes agreed on 3,264 lengths. The scan took 0.948 times
+  its previous wall time in 47 pairs.
 - Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

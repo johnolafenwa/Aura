@@ -501,3 +501,33 @@ fn json_preorder_failures_replay_from_the_original_accumulator() {
         }
     }
 }
+
+#[test]
+fn regex_replacement_length_replays_the_original_byte_limit_diagnostic() {
+    let source = r#"import regex
+
+def measure(pattern: regex.Regex, text: str, replacement: str) -> int64:
+    result = pattern.replace_all(text, replacement)
+    return result.len()
+
+def main():
+    match regex.compile("x"):
+        case Result.Ok(pattern):
+            print(measure(pattern, "x".repeat(1025), "🚩".repeat(16384)))
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)
+"#;
+    let path = write_source("regex-length-limit", source);
+    let mir = run_json_path(&path, "mir");
+    let direct = run_json_path(&path, "direct");
+    let _ = fs::remove_file(&path);
+    let diagnostic = &direct["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "AU4005", "{diagnostic}");
+    assert!(diagnostic["message"]
+        .as_str()
+        .unwrap()
+        .contains("regex replacement"));
+    for key in ["call_frames", "span", "message"] {
+        assert_eq!(diagnostic[key], mir["diagnostics"][0][key], "{key}");
+    }
+}

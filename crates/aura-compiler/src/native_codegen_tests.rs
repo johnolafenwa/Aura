@@ -23340,3 +23340,40 @@ fn json_preorder_visits_require_exact_child_iteration_and_local_arithmetic() {
         assert!(!eligible(&changed), "accepted {new}");
     }
 }
+
+#[test]
+fn regex_replacement_lengths_remove_only_the_unobserved_string() {
+    let source = include_str!("../tests/fixtures/run-pass/regex_replacement_lengths.au");
+    let optimized = |src: &str| {
+        let mir = lower_source_to_mir(src).unwrap();
+        let symbols = exact_referenced_symbols(&emit_unoptimized_object(&mir).unwrap());
+        symbols.contains("aura_direct_regex_replacement_length")
+    };
+    assert!(optimized(source));
+
+    let sample = r#"import regex
+
+def main():
+    match regex.compile("x"):
+        case Result.Ok(pattern):
+            result = pattern.replace_all("xx", "π")
+            print(result.len())
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)
+"#;
+    assert!(optimized(sample));
+    assert!(optimized(&sample.replace(
+        "result = pattern.replace_all(\"xx\", \"π\")\n            print(result.len())",
+        "print(pattern.replace(\"xx\", \"π\").len())"
+    )));
+    for usage in [
+        "print(result)",
+        "print(result.byte_len())",
+        "print(result.len())\n            print(result)",
+    ] {
+        assert!(
+            !optimized(&sample.replace("print(result.len())", usage)),
+            "{usage}"
+        );
+    }
+}

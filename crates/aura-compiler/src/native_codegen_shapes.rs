@@ -45,6 +45,7 @@ pub(super) struct ProgramShapes {
     pub(super) numeric_union_projections: HashMap<String, (String, usize, crate::ffi::FfiScalar)>,
     /// Only compiler-supplied methods have no user source path.
     collection_methods: HashMap<String, crate::diag::Span>,
+    pub(super) regex_replacements: HashMap<String, bool>,
 }
 
 impl ProgramShapes {
@@ -61,6 +62,9 @@ impl ProgramShapes {
                 shapes
                     .collection_methods
                     .insert(function.name.clone(), function.span);
+            }
+            if let Some(all) = super::regex_replacements::standard_method(function) {
+                shapes.regex_replacements.insert(function.name.clone(), all);
             }
             let name = function.name.as_str();
             if let Some(projection) = super::foreign_reads::numeric_projection(function) {

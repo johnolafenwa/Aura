@@ -586,3 +586,45 @@ fn separated_runs_keep_the_same_capture_values_replacements_and_limits() {
     .unwrap();
     assert!(program.capture_runs(text).is_some());
 }
+
+#[test]
+fn replacement_lengths_match_expansion_and_enforce_the_byte_limit() {
+    for (pattern, text) in [
+        (
+            r"(?P<a>[a-z]+)@([a-z]+)\.example",
+            "甲 a@b.example c@de.example π",
+        ),
+        (r"(?P<a>\w+)(?:/(\w+))?", "猫/☀ x/🍀 é𐐀 z/β"),
+        (r"x*", "a🙂xe\u{301}"),
+        ("", ""),
+        ("absent", "🙂🚩"),
+    ] {
+        let id = number(pattern);
+        let regex = Regex::new(pattern).unwrap();
+        for replacement in ["", "$0", "${a}$$$2!", "$2/$1", "$", "$nope", "𝄞${0}é"] {
+            for all in [false, true] {
+                let expected = if all {
+                    regex.replace_all(text, replacement)
+                } else {
+                    regex.replace(text, replacement)
+                };
+                assert_eq!(
+                    regex_replacement_length(id, text, replacement, all).unwrap(),
+                    expected.chars().count() as i64,
+                    "{pattern:?} {text:?} {replacement:?} {all}"
+                );
+            }
+        }
+    }
+
+    let block = "🚩".repeat(1024);
+    let exact = "x".repeat(MAX_STRING_BYTES / block.len());
+    let pattern = number("x");
+    assert_eq!(
+        regex_replacement_length(pattern, &exact, &block, true).unwrap(),
+        (MAX_STRING_BYTES / 4) as i64
+    );
+    let error = regex_replacement_length(pattern, &(exact + "a"), &block, true).unwrap_err();
+    assert_eq!(error, replacement_too_long());
+    assert!(regex_replacement_length(-1, "bad", "", false).is_err());
+}

@@ -1506,6 +1506,9 @@ impl<'a> NativeCodegen<'a> {
             module,
             callable_shapes.keys().map(|key| key.function.as_str()),
         );
+        if safepoints_enabled {
+            program_shapes.regex_replacements.clear();
+        }
         let shape_keepers = element_loans::receiver_shape_keepers(module, &method_receivers);
         program_shapes.set_field_only_methods(
             module
@@ -7188,6 +7191,14 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             if !self.debugged && self.freestanding.is_none() {
+                if !self.program_shapes.regex_replacements.is_empty() {
+                    if let Some(count) =
+                        self.regex_replacement_length(references, block, instruction_index)?
+                    {
+                        skipped = count;
+                        continue;
+                    }
+                }
                 if let Some(count) = self.combine_durations(references, block, instruction_index)? {
                     skipped = count;
                     continue;
@@ -28023,6 +28034,9 @@ mod math;
 mod module_state;
 #[path = "native_codegen_quiet_sinks.rs"]
 mod quiet_sinks;
+#[path = "native_codegen_regex_replacements.rs"]
+mod regex_replacements;
+
 #[path = "native_codegen_range_loops.rs"]
 mod range_loops;
 #[path = "native_codegen_rows.rs"]

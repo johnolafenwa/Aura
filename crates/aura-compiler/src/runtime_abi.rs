@@ -614,6 +614,7 @@ runtime_functions! {
     SyncCellPutWord => ("aura_direct_sync_cell_put_word", [I64, I64, I64], None),
     RegexScalar => ("aura_direct_regex_scalar", [I64, I64, I64], Some(I64)),
     RegexSearch => ("aura_direct_regex_search", [I64, I64, I64], Some(I64)),
+    RegexReplacementLength => ("aura_direct_regex_replacement_length", [I64, I64, I64, I64], Some(I64)),
     RegexReplace => ("aura_direct_regex_replace", [I64, I64, I64, I64], Some(I64)),
     TimeRfc3339 => ("aura_direct_time_rfc3339", [I64, I64, I64], Some(I64)),
     TimeFormat => ("aura_direct_time_format", [I64, I64, I64, I64], Some(I64)),
