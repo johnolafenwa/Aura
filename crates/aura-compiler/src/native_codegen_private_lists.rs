@@ -28,10 +28,7 @@ impl<'a> Uses<'a> {
             for (i, inst) in block.instructions.iter().enumerate() {
                 for name in named_places(inst) {
                     let entries = sites.entry(root(name)).or_default();
-                    if !entries
-                        .last()
-                        .is_some_and(|last| (last.0, last.1) == (b, i))
-                    {
+                    if entries.last().is_none_or(|last| (last.0, last.1) != (b, i)) {
                         entries.push((b, i, inst));
                     }
                 }

@@ -74,14 +74,14 @@ fn candidates(
                     }
                     initialized = true;
                 }
-                Instruction::BeginElementLoan { source, loan, .. } if root(source) == list => {
-                    if inside
-                        || !block.instructions[i + 1..]
-                            .iter()
-                            .any(|x| matches!(x, Instruction::EndLoan { loan: end } if end == loan))
-                    {
-                        return None;
-                    }
+                Instruction::BeginElementLoan { source, loan, .. }
+                    if root(source) == list
+                        && (inside
+                            || !block.instructions[i + 1..].iter().any(
+                                |x| matches!(x, Instruction::EndLoan { loan: end } if end == loan),
+                            )) =>
+                {
+                    return None;
                 }
                 Instruction::Assign {
                     target,

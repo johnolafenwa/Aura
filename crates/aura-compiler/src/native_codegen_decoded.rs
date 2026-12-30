@@ -385,10 +385,7 @@ fn private_reads(
                             },
                     } if p == data && root(target) != data => (),
                     Instruction::Assign { target, value }
-                        if root(target) != data && borrowed_argument(module, value, data) =>
-                    {
-                        ()
-                    }
+                        if root(target) != data && borrowed_argument(module, value, data) => {}
                     _ => return false,
                 }
             }

@@ -3298,10 +3298,10 @@ impl FunctionCompiler<'_> {
         let Rvalue::Use(Operand::MovePlace(temp)) = value else {
             return Ok(false);
         };
-        if !self
+        if self
             .word_copies
             .get(target)
-            .is_some_and(|copy| &copy.temp == temp)
+            .is_none_or(|copy| &copy.temp != temp)
             && self.decoded_locals.get(target) != Some(temp)
         {
             return Ok(false);
