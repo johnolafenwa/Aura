@@ -59,7 +59,7 @@ Last updated: 2026-12-30
   input when its exact spelling matches. Growing buffers reuse free
   larger blocks from the current thread and from other threads.
   A dictionary can keep a string key and an int64 counter in one
-  bucket and lend the counter directly to the update. A chain of
+  32-byte bucket on x86-64 and lend the counter to the update. A chain of
   literal replacements can compose a byte table and allocate once.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or

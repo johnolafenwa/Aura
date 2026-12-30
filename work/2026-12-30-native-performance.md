@@ -1346,3 +1346,28 @@ storage. The table is constant data and the result needs one box.
 - In 19 alternating runs on CPU 4, template rendering took 273.30 ms
   against 355.95 ms before the change. Rust took 249.30 ms with
   overflow checks and 251.56 ms in release mode.
+
+## Packing String Counters
+
+A bucket keeps up to 18 bytes of key text with the counter and its
+position in insertion order. Longer keys use an owned string slice.
+Positions outside the 32-bit range use a separate full-width record.
+The bucket takes 32 bytes on the test host. The layout test first
+measured 48 bytes. The tests include trailing zeros, Unicode, long
+keys, deletion, growth, snapshots and full-width positions.
+
+In 19 alternating runs, word counting took 219.68 ms against 232.96 ms
+and peak memory fell from 30,780 to 22,668 KiB. Checked and release Rust
+took 160.60 and 167.81 ms. All 67 focused tests passed. The interpreter,
+SQL engine, cache, word count and CSV aggregate also agreed with the
+previous version and checked Rust at 24 other sizes.
+
+## Testing Additional LLVM Passes
+
+A separate experiment linked the optimized LLVM modules of 12 programs
+and ran the full optimization pipeline again. It also tested a second
+pass on each module independently. All outputs matched. The merged
+version improved graph paths from 274 to 216 ms and bank ledger from
+31 to 26 ms. It slowed the browser from 286 to 326 ms and the spreadsheet
+from 56 to 62 ms. The extra local passes slowed SQL from 81 to 89 ms.
+Keep the existing compilation units and pass schedule.

@@ -2232,3 +2232,37 @@ fn large_text_word_tables_may_be_shared_and_then_updated() {
     assert_eq!(values[3000], (text("1-雪"), int(-42)));
     assert_eq!(old.into_vec().len(), 10000);
 }
+
+#[test]
+fn text_word_buckets_keep_short_long_and_zero_padded_keys_distinct_during_compaction() {
+    let mut entries = DictEntries::default();
+    let mut expected = Vec::new();
+    for i in 0..600i64 {
+        let key = match i % 5 {
+            0 => format!("{i:018}"),
+            1 => format!("{i:017}\0"),
+            2 => format!("{i:019}"),
+            3 => format!("🦀🦀🦀🦀{i}"),
+            _ => format!("{}:{i}", "a very long string ".repeat(3)),
+        };
+        entries.set_text_word(key.as_str(), i);
+        expected.push((key, i));
+    }
+    let copy = entries.clone();
+    for (key, value) in expected.drain(0..520) {
+        assert_eq!(entries.take_text_word(&key), Some(Some(value)));
+        assert_eq!(copy.get_text_word(&key), Some(Some(value)));
+    }
+    for (key, value) in &mut expected {
+        *value = -*value;
+        *entries.text_word_mut(key).unwrap().unwrap() = *value;
+        assert_eq!(entries.get_text_word(key), Some(Some(*value)));
+    }
+    assert_eq!(
+        entries.iter().cloned().collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|(k, v)| (text(k), int(*v)))
+            .collect::<Vec<_>>()
+    );
+}

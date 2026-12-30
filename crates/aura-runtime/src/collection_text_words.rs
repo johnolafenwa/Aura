@@ -7,11 +7,87 @@
 use super::*;
 use crate::text::{ShortBytes, Text};
 
+/// The insertion position shares a word with the length and discriminant.
+/// Eighteen key bytes then fit beside the count in a 32-byte bucket on
+/// a 64-bit host. A longer key owns its UTF-8 string. A position past
+/// the compact range stays full width.
+#[derive(Clone, Debug)]
+enum OrderedKey {
+    Short {
+        bytes: [u8; 18],
+        len: u8,
+        order: u32,
+    },
+    Long {
+        text: Box<str>,
+        order: u32,
+    },
+    Wide(Box<(Text, usize)>),
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
-    key: Text,
+    key: OrderedKey,
     value: i64,
-    order: usize,
+}
+
+impl Entry {
+    fn new(key: impl AsRef<str> + Into<Text>, value: i64, order: usize) -> Self {
+        let text = key.as_ref();
+        let key = match u32::try_from(order) {
+            Ok(order) if text.len() <= 18 => {
+                let mut bytes = [0; 18];
+                bytes[..text.len()].copy_from_slice(text.as_bytes());
+                OrderedKey::Short {
+                    bytes,
+                    len: text.len() as u8,
+                    order,
+                }
+            }
+            Ok(order) => OrderedKey::Long {
+                text: key.into().into_string().into_boxed_str(),
+                order,
+            },
+            Err(_) => OrderedKey::Wide(Box::new((key.into(), order))),
+        };
+        Self { key, value }
+    }
+
+    #[inline(always)]
+    fn bytes(&self) -> &[u8] {
+        match &self.key {
+            OrderedKey::Short { bytes, len, .. } => &bytes[..*len as usize],
+            OrderedKey::Long { text, .. } => text.as_bytes(),
+            OrderedKey::Wide(pair) => pair.0.as_bytes(),
+        }
+    }
+
+    #[inline(always)]
+    fn matches(&self, key: &str) -> bool {
+        short_bytes_eq(self.bytes(), key.as_bytes())
+    }
+
+    fn hash(&self) -> u64 {
+        let (k0, k1) = hash_keys();
+        KeyedHasher::hash_bytes(k0, k1, self.bytes())
+    }
+
+    fn order(&self) -> usize {
+        match &self.key {
+            OrderedKey::Short { order, .. } | OrderedKey::Long { order, .. } => *order as usize,
+            OrderedKey::Wide(pair) => pair.1,
+        }
+    }
+
+    fn reorder(&mut self, index: usize) {
+        // Removing gaps can only decrease each position.
+        match &mut self.key {
+            OrderedKey::Short { order, .. } | OrderedKey::Long { order, .. } => {
+                *order = u32::try_from(index).expect("compaction only lowers positions");
+            }
+            OrderedKey::Wide(pair) => pair.1 = index,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -103,28 +179,22 @@ impl<T> TextWords<T> {
             let next = small.len();
             let mut table = HashTable::with_capacity(next * 2);
             for (order, (key, value)) in small.entries.drain(..).enumerate() {
-                table.insert_unique(hash_str(key.as_str()), Entry { key, value, order }, |e| {
-                    hash_str(e.key.as_str())
-                });
+                table.insert_unique(
+                    hash_str(key.as_str()),
+                    Entry::new(key, value, order),
+                    Entry::hash,
+                );
             }
             self.buckets = Buckets::Large { table, next };
         }
         let Buckets::Large { table, next } = &mut self.buckets else {
             unreachable!()
         };
-        let entry = table.entry(
-            hash_str(text),
-            |e| e.key.as_str() == text,
-            |e| hash_str(e.key.as_str()),
-        );
+        let entry = table.entry(hash_str(text), |e| e.matches(text), Entry::hash);
         match entry {
             hashbrown::hash_table::Entry::Occupied(mut slot) => slot.get_mut().value = value,
             hashbrown::hash_table::Entry::Vacant(slot) => {
-                slot.insert(Entry {
-                    key: key.into(),
-                    value,
-                    order: *next,
-                });
+                slot.insert(Entry::new(key, value, *next));
                 *next += 1;
             }
         }
@@ -139,20 +209,18 @@ impl<T> TextWords<T> {
             }
             Buckets::Large { table, next } => (table, next),
         };
-        let slot = table
-            .find_entry(hash_str(key), |e| e.key.as_str() == key)
-            .ok()?;
+        let slot = table.find_entry(hash_str(key), |e| e.matches(key)).ok()?;
         let (entry, _) = slot.remove();
         // Bound the space needed to recover insertion order after churn.
         if *next > 2 * table.len() + 64 {
             let mut order = Vec::with_capacity(*next);
             order.resize_with(*next, || None);
             for e in table.iter_mut() {
-                let index = e.order;
+                let index = e.order();
                 order[index] = Some(e);
             }
             for (index, e) in order.into_iter().flatten().enumerate() {
-                e.order = index;
+                e.reorder(index);
             }
             *next = table.len();
         }
@@ -161,9 +229,9 @@ impl<T> TextWords<T> {
 }
 
 fn materialize(buckets: &Buckets) -> Eager<(Value, Value)> {
-    let pair = |key: &Text, value| {
+    let pair = |key: Text, value| {
         (
-            Value::String(key.clone()),
+            Value::String(key),
             Value::Int(IntegerValue::from_i64(value)),
         )
     };
@@ -171,7 +239,7 @@ fn materialize(buckets: &Buckets) -> Eager<(Value, Value)> {
         Buckets::Small(small) => {
             return small
                 .iter()
-                .map(|(k, v)| pair(k, *v))
+                .map(|(k, v)| pair(k.clone(), *v))
                 .collect::<DictEntries>()
                 .into_eager()
         }
@@ -179,12 +247,17 @@ fn materialize(buckets: &Buckets) -> Eager<(Value, Value)> {
     };
     let mut order = vec![None; next];
     for e in table.iter() {
-        order[e.order] = Some(e);
+        order[e.order()] = Some(e);
     }
     order
         .into_iter()
         .flatten()
-        .map(|e| pair(&e.key, e.value))
+        .map(|e| {
+            pair(
+                Text::from_utf8(e.bytes()).expect("key copied from UTF-8"),
+                e.value,
+            )
+        })
         .collect::<DictEntries>()
         .into_eager()
 }
@@ -213,7 +286,7 @@ impl DictEntries {
         Some(match &words.buckets {
             Buckets::Small(small) => small.counter_slot(key).map(|i| &small.entries[i].1),
             Buckets::Large { table, .. } => table
-                .find(hash_str(key), |e| e.key.as_str() == key)
+                .find(hash_str(key), |e| e.matches(key))
                 .map(|e| &e.value),
         })
     }
@@ -232,7 +305,7 @@ impl DictEntries {
         Some(match &mut words.buckets {
             Buckets::Small(small) => small.counter_slot(key).map(|i| &mut small.entries[i].1),
             Buckets::Large { table, .. } => table
-                .find_mut(hash_str(key), |e| e.key.as_str() == key)
+                .find_mut(hash_str(key), |e| e.matches(key))
                 .map(|e| &mut e.value),
         })
     }
@@ -260,4 +333,21 @@ impl DictEntries {
         };
         Some(TextWords::unobserved_mut(words)?.remove(key))
     }
+}
+
+#[test]
+fn short_text_counter_buckets_fit_in_thirty_two_bytes() {
+    assert!(std::mem::size_of::<Entry>() <= 32);
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn counter_order_can_exceed_the_compact_range() {
+    let position = u32::MAX as usize + 1;
+    let mut entry = Entry::new("🍀", i64::MAX, position);
+    assert_eq!(entry.order(), position);
+    assert!(entry.matches("🍀"));
+    entry.reorder(7);
+    assert_eq!(entry.order(), 7);
+    assert_eq!(entry.value, i64::MAX);
 }
