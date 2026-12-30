@@ -3032,3 +3032,25 @@ too many bits retain their comparison paths.
   regions into separate functions for pattern matching. Over 49 pairs
   CPU time was 0.992 and the wall time ratio was 1.066. Both intervals
   included one. The extra pass is out.
+
+## Proved Length Invariants
+
+An explicit length invariant binds the range index before testing the
+limit. A proof removes the assertion but leaves the length comparison.
+A scalar fill can pass this calculation when it reads only the length
+of the destination and copies of the index. The original header still
+runs after the fill. A live assertion, use of the index as the item,
+extra work in the loop or another clause keeps the scalar loop.
+
+- The planner test expected one fill and found none. All eight focused
+  tests passed after the change. They include an invariant that fails
+  for long lists and a body that prints the index.
+- Six variants proved all 61 checks. Both native modes and a reference
+  agreed at seven sizes from 1 to 9,102. MIR matched at 127. The normal
+  build used a fill with either operand order and a parameter as the
+  repeated value. The build retaining proved checks kept every loop.
+- With the same runtime and a proved length invariant, the sparse probe
+  of eight million integers took 0.040 times the prior wall time and
+  used 0.194 times the peak memory across 33 alternating pairs. This
+  combines bulk filling with the allocator's handling of untouched
+  pages. It compares two builds of the same annotated Aura program.

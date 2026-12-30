@@ -21,7 +21,8 @@ Last updated: 2026-12-30
   tables in parts. Compare 16 bytes at a time in bounded, counted
   and sentinel search loops.
   Find consecutive integer keys by offset. Request zeroed storage for
-  large scalar fills. Sort short compact strings together with their
+  large scalar fills. Keep bulk fills with a proved length invariant.
+  Sort short compact strings together with their
   original positions.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
@@ -51,8 +52,8 @@ Last updated: 2026-12-30
   0.194 times the prior peak memory across 33 pairs.
   All 20 list sort tests passed. Sorting 100,000 records took 0.894
   times the previous wall time across 81 pairs.
-- Remaining: test proved length invariants on fills, narrower integer
-  sorts and the slower programs.
+  The annotated fill matched on six variants. All 61 checks proved.
+- Remaining: measure narrower integer sorts and the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

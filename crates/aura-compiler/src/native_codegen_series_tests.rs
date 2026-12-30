@@ -177,3 +177,52 @@ fn proved_range_sums_guard_every_scalar_helper_and_reject_unresolved_paths() {
     let filtered = helper.replace("x < 1_000_000", "x < 1_000_000 and x % 3 != 0");
     assert!(sums(&prove(&filtered)).is_empty());
 }
+
+#[test]
+fn scalar_fill_accepts_a_proved_length_invariant_and_keeps_checked_loops() {
+    if !has_solver() {
+        return;
+    }
+    let source = r#"
+def filled(n: int64, x: int64) -> list[int64]:
+    requires n >= 0
+    ensures result.len() == n
+    mut values: list[int64] = []
+    for i in range(n):
+        invariant values.len() == i
+        values.append(x)
+    return values
+
+def main():
+    print(filled(1000, 3).len())
+"#;
+    let count = |module: &MirModule| {
+        let f = module
+            .functions
+            .iter()
+            .find(|f| f.name == "filled")
+            .unwrap();
+        super::super::fills::plans(f).len()
+    };
+    assert_eq!(count(&lower_source_to_mir(source).unwrap()), 0);
+    assert_eq!(count(&prove(source)), 1);
+    assert_eq!(
+        count(&prove(
+            &source.replace("values.append(x)", "values.append(i)")
+        )),
+        0
+    );
+    assert_eq!(
+        count(&prove(
+            &source.replace("values.len() == i", "values.len() < 5")
+        )),
+        0
+    );
+    assert_eq!(
+        count(&prove(&source.replace(
+            "values.append(x)",
+            "print(i)\n        values.append(x)"
+        ))),
+        0
+    );
+}

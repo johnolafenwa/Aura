@@ -65,7 +65,14 @@ pub(super) fn counted_loop<'a>(
     entry: &'a BasicBlock,
     blocks: &HashMap<&str, &'a BasicBlock>,
 ) -> Option<CountedLoop<'a>> {
-    let range = range_head(entry, blocks)?;
+    single_body(entry, blocks, range_head(entry, blocks)?)
+}
+
+fn single_body<'a>(
+    entry: &'a BasicBlock,
+    blocks: &HashMap<&str, &'a BasicBlock>,
+    range: CountedLoop<'a>,
+) -> Option<CountedLoop<'a>> {
     let [.., start, _] = entry.instructions.as_slice() else {
         return None;
     };
@@ -87,6 +94,16 @@ pub(super) fn range_head<'a>(
     entry: &'a BasicBlock,
     blocks: &HashMap<&str, &'a BasicBlock>,
 ) -> Option<CountedLoop<'a>> {
+    let header = next(entry, blocks)?;
+    parse_head(entry, blocks, header, header)
+}
+
+fn parse_head<'a>(
+    entry: &'a BasicBlock,
+    blocks: &HashMap<&str, &'a BasicBlock>,
+    header: &'a BasicBlock,
+    condition: &'a BasicBlock,
+) -> Option<CountedLoop<'a>> {
     let [.., start, end] = entry.instructions.as_slice() else {
         return None;
     };
@@ -96,8 +113,7 @@ pub(super) fn range_head<'a>(
     let (limit, Rvalue::Use(_)) = assignment(end)? else {
         return None;
     };
-    let header = next(entry, blocks)?;
-    let [test] = header.instructions.as_slice() else {
+    let [test] = condition.instructions.as_slice() else {
         return None;
     };
     let (
@@ -116,7 +132,7 @@ pub(super) fn range_head<'a>(
         condition: Operand::Place(cond),
         then_label,
         ..
-    } = &header.terminator
+    } = &condition.terminator
     else {
         return None;
     };
@@ -125,8 +141,12 @@ pub(super) fn range_head<'a>(
     }
 
     let step = *blocks.get(then_label.as_str())?;
-    let [bind, increment] = step.instructions.as_slice() else {
-        return None;
+    let (bind, increment) = match step.instructions.as_slice() {
+        [bind, increment] if std::ptr::eq(header, condition) => (bind, increment),
+        [increment] if !std::ptr::eq(header, condition) => {
+            (header.instructions.first()?, increment)
+        }
+        _ => return None,
     };
     let (binding, Rvalue::Use(Operand::Place(index))) = assignment(bind)? else {
         return None;
@@ -158,11 +178,58 @@ pub(super) fn range_head<'a>(
     })
 }
 
+/// A range with an invariant binds its index before testing the limit.
+/// Removing a proved check leaves a jump and the calculation of its
+/// predicate. Only skip copies, the length of the very list being
+/// filled and comparisons of those integers. The final header still
+/// runs, overwriting every temporary even on a complete bulk fill.
+fn length_clause(header: &BasicBlock, list: &str, binding: &str, reserved: &[&str]) -> Option<()> {
+    use super::private_lists::list_call;
+    let [_, rest @ ..] = header.instructions.as_slice() else {
+        return None;
+    };
+    let mut integers = vec![binding];
+    for inst in rest {
+        let (target, value) = assignment(inst)?;
+        if !target.starts_with("%t")
+            || target.contains(['.', '['])
+            || reserved.contains(&target)
+            || target == list
+        {
+            return None;
+        }
+        match value {
+            Rvalue::Use(Operand::Place(from)) if integers.contains(&from.as_str()) => {}
+            Rvalue::Call { .. }
+                if matches!(
+                    list_call(inst), Some((_, ListOp::Len, receiver, [])) if receiver == list
+                ) => {}
+            Rvalue::Binary {
+                op: BinaryOp::Eq,
+                left: Operand::Place(left),
+                right: Operand::Place(right),
+                ..
+            } if integers.contains(&left.as_str())
+                && integers.contains(&right.as_str())
+                && std::ptr::eq(inst, rest.last()?) =>
+            {
+                return Some(())
+            }
+            _ => return None,
+        }
+        integers.push(target);
+    }
+    None
+}
+
 fn plan<'a>(
     function: &'a MirFunction,
     entry: &'a BasicBlock,
     blocks: &HashMap<&str, &'a BasicBlock>,
 ) -> Option<Fill<'a>> {
+    let header = next(entry, blocks)?;
+    let condition = next(header, blocks).unwrap_or(header);
+    let range = parse_head(entry, blocks, header, condition)?;
     let CountedLoop {
         header,
         step,
@@ -171,7 +238,7 @@ fn plan<'a>(
         limit,
         flag,
         binding,
-    } = counted_loop(entry, blocks)?;
+    } = single_body(entry, blocks, range)?;
     // An append statement discards the unit result. A comprehension
     // leaves it unused.
     let [copy, append, tail @ ..] = body.instructions.as_slice() else {
@@ -204,6 +271,9 @@ fn plan<'a>(
         return None;
     }
     let temps = [cursor, limit, flag, binding, saved, result];
+    if !std::ptr::eq(header, condition) {
+        length_clause(header, list, binding, &temps)?;
+    }
     for (i, name) in temps.iter().enumerate() {
         if !name.starts_with("%t") || temps[..i].contains(name) || *name == list {
             return None;
