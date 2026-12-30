@@ -3853,6 +3853,7 @@ impl<'a> NativeCodegen<'a> {
             list_snapshots,
             row_views,
             spare_lists,
+            scalar_stacks: HashMap::new(),
             snapshot_vals: HashMap::new(),
             entry_bounds: HashMap::new(),
             current_snapshot_label: String::new(),
@@ -3885,6 +3886,13 @@ impl<'a> NativeCodegen<'a> {
             runtime: runtime_refs,
         };
 
+        if !self.safepoints_enabled
+            && !self.debug_info
+            && self.freestanding.is_none()
+            && self.module.ownership == crate::mir::MirOwnership::Explicit
+        {
+            compiler.plan_stacks(function, &fills);
+        }
         compiler.retain_str_element_slots(|compiler, local, list| {
             compiler.result_slots.contains_key(local)
                 || compiler.lent_places.contains(local)
@@ -5409,6 +5417,8 @@ struct FunctionCompiler<'a> {
     /// their type, and the variable that holds the kept box or 0 (see
     /// `native_codegen_spare_lists`).
     spare_lists: Option<(spare_lists::SpareListPlan, Var)>,
+    /// Confined int64 stacks whose only mutations are push and pop.
+    scalar_stacks: HashMap<String, stacks::Stack>,
     /// The list boxes the block being compiled reads views of from its
     /// loops' variables, with the index of each one's snapshot.
     snapshot_vals: HashMap<Val, usize>,
@@ -7763,6 +7773,10 @@ impl<'a> FunctionCompiler<'a> {
             return Ok(());
         }
         if let Instruction::Assign { target, .. } = instruction {
+            // A stack literal can execute again on a loop backedge.
+            if let Some(&stack) = self.scalar_stacks.get(target) {
+                self.clear_stack(stack);
+            }
             // A part of a `json.Value` literal that is built as a tape
             // emits nothing, and the literal's root builds the tape.
             let at = |nests: &HashMap<String, HashSet<usize>>| {
@@ -21258,6 +21272,28 @@ impl<'a> FunctionCompiler<'a> {
             Some(Operand::String(text)) if element_ty == Type::named("str") => Some(text),
             _ => None,
         };
+        let stack = receiver_place
+            .and_then(|p| self.scalar_stacks.get(p))
+            .copied();
+        if let Some(stack) = stack {
+            match op {
+                ListOp::Len | ListOp::IsEmpty => {
+                    let len = self.stack_len(stack, list);
+                    if op == ListOp::IsEmpty {
+                        let zero = self.builder.iconst(types::I64, 0);
+                        return Ok(self.boolean_from_icmp(IntCC::Equal, len, zero));
+                    }
+                    return Ok(ValueRef {
+                        values: vec![len],
+                        ty: DirectType::Scalar(int64),
+                    });
+                }
+                ListOp::IndexScalar(_) | ListOp::IndexScalarUnchecked(_) => {
+                    self.publish_stack(stack, list)
+                }
+                _ => {}
+            }
+        }
         match op {
             ListOp::Slice | ListOp::SliceStep => {
                 self.compile_slice_runtime_op(runtime_op, object, mir_args)
@@ -21291,7 +21327,11 @@ impl<'a> FunctionCompiler<'a> {
                 // A field's or an element's own box takes the scalar in
                 // place too: the runtime takes it in when it next reaches
                 // the box through its holder.
-                self.emit_scalar_list_push(list, bits, kind, function, &words);
+                if let Some(stack) = stack {
+                    self.push_stack(stack, list, bits, function, &words);
+                } else {
+                    self.emit_scalar_list_push(list, bits, kind, function, &words);
+                }
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -21377,7 +21417,11 @@ impl<'a> FunctionCompiler<'a> {
                     .filter(|_| self.integer_constant(index) == Some(-1) && !self.holds_field_box())
                 {
                     // `pop()` of a scalar comes back as raw bits, with no box.
-                    let bits = self.emit_scalar_list_pop(list, kind);
+                    let bits = if let Some(stack) = stack {
+                        self.pop_stack(stack, list)
+                    } else {
+                        self.emit_scalar_list_pop(list, kind)
+                    };
                     self.store_receiver_back(receiver_place, &object)?;
                     let value = if kind.is_float() {
                         self.builder.bitcast(types::F64, bits)
@@ -21388,6 +21432,10 @@ impl<'a> FunctionCompiler<'a> {
                         values: vec![value],
                         ty: element_direct_ty,
                     });
+                }
+                if let Some(stack) = stack {
+                    self.publish_stack(stack, list);
+                    self.clear_stack(stack);
                 }
                 if self.integer_constant(index) == Some(-1) && !self.holds_field_box() {
                     if let Some(record) = self.plain_record(&element_direct_ty)? {
@@ -27258,6 +27306,8 @@ mod spare_lists;
 mod split_loops;
 #[path = "native_codegen_split_parts.rs"]
 mod split_parts;
+#[path = "native_codegen_stacks.rs"]
+mod stacks;
 #[path = "native_codegen_str_slots.rs"]
 mod str_slots;
 

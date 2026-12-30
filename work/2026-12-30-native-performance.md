@@ -403,3 +403,29 @@ limit is still charged at eight bytes per item.
   cover both signed boundaries, int64 extremes, late outliers, refused
   allocations, copies and widening writes. The fixture passed in MIR
   and both native modes with all 32 checks proved.
+
+## Private Scalar Stacks
+
+A private list of int64 values initialized with `[]` can keep its length,
+capacity and buffer address in registers. The list must have both append
+and final-element pop. Its only other operations can be length, emptiness,
+indexing and release. A second assignment, a loan, a non-final pop or
+passing the list to another function rules it out. Every execution of
+the initializer clears the saved view. Growth, fallback and indexing
+publish the current length before reading the header. Only a confined
+int64 buffer with exclusive room enables inline push and pop.
+
+The new fixture agrees on the interpreter and both native check modes.
+It proves 14 of 17 checks. Arithmetic that depends on the values of
+popped elements stays runtime-checked. A separate test reused a growing
+stack four times at each of twelve sizes and mixed positive and negative
+indices. All runs agreed. The empty pop and index 5 after shrinking to
+five elements both report AU4003 and the correct current length. All 45
+focused compiler tests passed.
+
+A local test filled a stack with 1,024 pairs, popped and subtracted each
+pair and repeated 12,000 times. Over 25 alternating runs the median fell
+from 49.29 ms with eager length stores to 23.06 ms with deferred stores.
+The VM spent 33.34 and 32.92 ms respectively over 21 runs, against
+31.86 ms before either implementation. These exploratory measurements
+overlapped a compiler build. The VM result needs a separate investigation.

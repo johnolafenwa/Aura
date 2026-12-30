@@ -22,11 +22,12 @@ Last updated: 2026-12-30
   Short rows of variants keep their handles in the list value. Contract
   checks end their element loans before a result moves. Read-only
   string copies can cross branches as views. Saved int64 slices can
-  use two bytes per element after an exact range check.
+  use two bytes per element after an exact range check. Private int64
+  stacks can keep the buffer and length in registers.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,968 runtime tests, 44 focused
+  walk passed with the hosted budget. All 1,968 runtime tests, 45 focused
   compiler tests and 29 representation tests passed.
 - Remaining: reduce the cost of temporary strings, dictionary probes
   and boxed rows in the slowest programs. Remeasure the full

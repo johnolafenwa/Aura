@@ -21748,3 +21748,30 @@ fn only_int64_slices_immediately_saved_in_lists_use_snapshot_storage() {
         assert!(!has_snapshot(source), "{source}");
     }
 }
+
+#[test]
+fn local_scalar_stacks_exclude_aliases_and_non_stack_mutations() {
+    let uses_stack = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let routine = mir.functions.iter().find(|f| f.name == "exercise").unwrap();
+        super::stacks::candidates(routine)
+            .iter()
+            .any(|s| s == "stack")
+    };
+    let source = include_str!("../tests/fixtures/run-pass/local_scalar_stack.au");
+    assert!(uses_stack(source));
+    for modified in [
+        "stack.reverse()",
+        "print(stack)",
+        "print(stack[:])",
+        "stack = [1]",
+        "print(stack.pop(0))",
+        "stack[0] = 8",
+    ] {
+        let changed = source.replace(
+            "stack.append(42)",
+            &format!("stack.append(42)\n    {modified}"),
+        );
+        assert!(!uses_stack(&changed), "{modified}");
+    }
+}
