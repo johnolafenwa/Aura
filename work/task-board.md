@@ -14,9 +14,10 @@ Last updated: 2026-12-30
   formatted integers. Corrected nested fills and checked LZW output.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
-  clones. All 44 operation probes agree with checked Rust.
-- Remaining: test short nested lists, repeat the example walk, measure
-  the full suite and address the remaining slow programs.
+  clones. All 44 operation probes agree with checked Rust. The example
+  walk passed with the hosted budget.
+- Remaining: validate repeated numeric updates and key lookup shortcuts,
+  measure the full suite and address the remaining slow programs.
 
 ## Remove proved checks by default (in review)
 

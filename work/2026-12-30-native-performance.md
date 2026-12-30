@@ -141,14 +141,36 @@ gets storage of its own. The native and MIR fixture covers both signed
 limits, a Unicode prefix and a returned error. At 50,000 operations this
 saves 100,000 boxes in the ledger and 50,000 in the LRU cache.
 
-A dictionary with 256 to 65,535 integer slots can keep a 16 KiB table of
-candidate slots. It checks the key before accepting a candidate. A miss
+An integer key or a string of up to eight bytes can use a 16 KiB
+shortcut table once a dictionary reaches 256 entries. Each candidate
+holds a short tag and a 16-bit slot number. Packing discards the table. It checks the key before accepting a candidate. A miss
 still goes through the keyed index. Both the sequential search and the
 candidate table require unique keys. The collection and formatting tests
-pass, including duplicate keys and stale slots after deletion.
+pass, including duplicate keys and stale slots after deletion. A borrowed
+short key in an eight-key dictionary reads one candidate in the
+regression test. The runtime suite passes all 1,955 tests.
+
+In a 15-run sample on one core, discarding the table after packing cut
+LRU time from 42.52 to 38.08 ms. The same build took 23.48 ms in the
+ledger against 28.88 and 29.01 ms for checked and release Rust. Timing
+samples for the whole suite remain the basis for any overall result.
 
 The 33 focused compiler tests pass. The broader compiler run found a
 test that required two closures for an immediately consumed generator.
 It now checks that case and a stored generator separately. The example
-walk exceeded the local per-example budget while other tests ran. Repeat
-it with the repository's hosted budget.
+walk passed on its own with the repository's hosted budget.
+
+## Experiments
+
+Keeping four integers inside a nested list saved its first allocation.
+A 19-run comparison at the suite size found a 2% slowdown in the
+spreadsheet. Repeats on another core and other sizes varied from a
+12% gain to an 11% slowdown. Discarded the extra list form.
+
+A separate experiment gave LLVM the disjointness facts for the numeric
+lists in the five-body program. On one core, 21 runs took a median
+20.2 ms of CPU time against 22.2 ms without that information. Checking
+the storage once for the whole sequence of steps allowed the compiler
+to keep coordinates in registers. A prototype took 15.7 ms against
+15.3 ms for Rust in a second comparison. Neither experiment changes
+the program in the benchmark suite.

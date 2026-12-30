@@ -485,12 +485,32 @@ impl ShortBytes {
         (self.word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as u8 ^ self.len
     }
 
-    fn of(bytes: &[u8]) -> Option<Self> {
+    /// A word for speculative slot selection. Varying suffixes contribute
+    /// to the low bits. A hit still has to match the full key.
+    #[inline(always)]
+    pub(crate) fn hint_word(self) -> u64 {
+        self.word.swap_bytes() ^ (u64::from(self.len) << 32)
+    }
+
+    #[inline(always)]
+    pub(crate) fn of(bytes: &[u8]) -> Option<Self> {
         let len = u8::try_from(bytes.len()).ok().filter(|len| *len <= 8)?;
-        let word = bytes
-            .iter()
-            .rev()
-            .fold(0_u64, |word, byte| (word << 8) | u64::from(*byte));
+        // Overlap two reads for lengths between powers of two. The
+        // common bytes have the same bits in each word.
+        let n = bytes.len();
+        let word = match len {
+            0 => 0,
+            1 => u64::from(bytes[0]),
+            2..=3 => {
+                u64::from(u16::from_le_bytes([bytes[0], bytes[1]]))
+                    | (u64::from(bytes[n - 1]) << ((n - 1) * 8))
+            }
+            _ => {
+                let first = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+                let last = u32::from_le_bytes(bytes[n - 4..].try_into().unwrap());
+                u64::from(first) | (u64::from(last) << ((n - 4) * 8))
+            }
+        };
         Some(Self {
             word,
             mask: Self::mask(len),

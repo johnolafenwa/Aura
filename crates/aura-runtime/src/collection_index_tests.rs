@@ -1753,6 +1753,13 @@ fn short_name_lookups_touch_only_matching_candidates_and_follow_slot_changes() {
     reads.set(0);
     assert_eq!(entries.position_scanning_small(&text("omega")), Some(7));
     assert_eq!(reads.get(), 1, "a hit should read a single candidate");
+    reads.set(0);
+    assert_eq!(entries.position_str("omega"), Some(7));
+    assert_eq!(
+        reads.get(),
+        1,
+        "a borrowed key should read a single candidate"
+    );
 
     let inline = |name: &str| Value::String(name.into());
     let entries = IndexedEntries::from_iter(
@@ -1816,7 +1823,7 @@ fn short_name_lookups_touch_only_matching_candidates_and_follow_slot_changes() {
 #[test]
 fn a_large_integer_dict_checks_its_shortcut_against_the_live_entry() {
     let hint = |dict: &DictEntries, key| match &dict.storage {
-        Storage::Large(large) => large.integer_slot(key),
+        Storage::Large(large) => large.hinted_slot(key as u64),
         _ => None,
     };
     let mut entries = DictEntries::new();
@@ -1863,4 +1870,42 @@ fn a_dictionary_with_repeated_keys_keeps_its_first_integer() {
         assert_eq!(entries.value_of_i64(key), Some(&int(key)));
     }
     assert_eq!(entries.value_of_i64(0), Some(&int(0)));
+}
+
+#[test]
+fn short_name_lookups_recheck_candidates_after_removal_and_packing() {
+    let mut entries = DictEntries::new();
+    for i in 0..512 {
+        entries.insert_str(&format!("P{i}"), int(i));
+    }
+    let Storage::Large(large) = &entries.storage else {
+        panic!()
+    };
+    assert!(
+        large.hint_slots.is_some(),
+        "expected a direct slot table for short names"
+    );
+    let original = entries.clone();
+    entries.remove_str("P511");
+    entries.insert_str("P511\0", int(-1));
+    assert_eq!(entries.position_str("P511"), None);
+    assert_eq!(entries.value_of(&text("P511\0")), Some(&int(-1)));
+    for i in 0..300 {
+        entries.remove_str(&format!("P{i}"));
+    }
+    let Storage::Large(large) = &entries.storage else {
+        panic!()
+    };
+    assert!(large.hint_slots.is_none(), "packing changes slot numbers");
+    for i in 0..512 {
+        let name = format!("P{i}");
+        let expected = (300..511).contains(&i).then(|| int(i));
+        assert_eq!(entries.value_of_str(&name), expected.as_ref());
+        assert_eq!(entries.value_of(&text(&name)), expected.as_ref());
+        assert_eq!(original.value_of_str(&name), Some(&int(i)));
+    }
+    for name in ["", "é", "b\0", "\0", "12345678", "123456789", "日本"] {
+        entries.insert_str(name, int(2));
+        assert_eq!(entries.value_of(&text(name)), Some(&int(2)));
+    }
 }

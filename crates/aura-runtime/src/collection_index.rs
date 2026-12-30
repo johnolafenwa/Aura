@@ -806,8 +806,8 @@ struct Large<T> {
     /// entries in order, such as `for key in d.keys(): d.lookup(key)`,
     /// finds the next key in the slot after it without hashing.
     cursor: LookupCursor,
-    /// Candidate slots for repeated integer queries, checked against the key.
-    integer_slots: Option<Box<[u32]>>,
+    /// Candidates for integer and short string queries. Always compare the key.
+    hint_slots: Option<Box<[u32]>>,
 }
 
 /// [`Large::cursor`]: a word any thread may overwrite, since a wrong hint
@@ -862,12 +862,23 @@ impl LookupCursor {
 /// How many slots after the last one found a lookup tries before it hashes.
 const CURSOR_REACH: usize = 3;
 
-/// Spread nearby integers over 4096 hints by multiplicative indexing.
-/// Sixteen further bits usually avoid a load from an unrelated slot.
+/// Spread words over 4096 hints by multiplicative indexing. Sixteen
+/// further bits usually avoid a load from an unrelated slot.
 #[inline(always)]
-fn integer_hint(integer: i64) -> (usize, u32) {
-    let mixed = (integer as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+fn slot_hint(word: u64) -> (usize, u32) {
+    let mixed = word.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     ((mixed >> 52) as usize, (mixed >> 36) as u16 as u32)
+}
+
+fn hint_word(key: &Value) -> Option<u64> {
+    match key {
+        Value::String(text) => text.short_bytes().map(|short| short.hint_word()),
+        Value::Int(key) => match key.representation() {
+            IntegerRepresentation::Signed(wide) => i64::try_from(wide).ok().map(|i| i as u64),
+            IntegerRepresentation::Unsigned(wide) => i64::try_from(wide).ok().map(|i| i as u64),
+        },
+        _ => None,
+    }
 }
 
 impl<T: Keyed> Large<T> {
@@ -876,46 +887,49 @@ impl<T: Keyed> Large<T> {
     /// below is required even when the short tags match. Packing,
     /// replacement and deletion can all leave a stale slot behind.
     #[inline(always)]
-    fn integer_slot(&self, integer: i64) -> Option<usize> {
-        let slots = self.integer_slots.as_ref()?;
-        let (bucket, tag) = integer_hint(integer);
+    fn hinted_slot(&self, word: u64) -> Option<usize> {
+        let slots = self.hint_slots.as_ref()?;
+        let (bucket, tag) = slot_hint(word);
         let entry = slots[bucket];
-        (entry >> 16 == tag).then_some((entry as u16).wrapping_sub(1) as usize)
+        (entry != 0 && entry >> 16 == tag).then_some((entry as u16).wrapping_sub(1) as usize)
+    }
+
+    #[inline(always)]
+    fn name_slot(&self, short: crate::text::ShortBytes) -> Option<usize> {
+        let slot = self.hinted_slot(short.hint_word())?;
+        let entry = self.slots.get(slot)?.as_ref()?;
+        match entry.key() {
+            Value::String(candidate) if candidate.has_short_bytes(short) => Some(slot),
+            _ => None,
+        }
     }
 
     /// Small tables rarely save enough probes to pay for the extra
     /// space. Start with a table at 256 entries and stop at the limit
     /// of a 16-bit slot. The ordinary keyed index always stays current.
-    fn note_integer(&mut self, integer: i64, slot: usize) {
+    fn note_hint(&mut self, word: u64, slot: usize) {
         if slot >= u16::MAX as usize {
-            self.integer_slots = None;
+            self.hint_slots = None;
             return;
         }
-        if let Some(hints) = &mut self.integer_slots {
-            let (bucket, tag) = integer_hint(integer);
+        if let Some(hints) = &mut self.hint_slots {
+            let (bucket, tag) = slot_hint(word);
             hints[bucket] = (tag << 16) | (slot as u32 + 1);
         } else if slot == 255 && self.index.len() == self.slots.len() {
-            self.start_integer_hints();
+            self.start_hints();
         }
     }
 
     #[cold]
-    fn start_integer_hints(&mut self) {
+    fn start_hints(&mut self) {
         let mut hints = vec![0; 4096].into_boxed_slice();
         for (slot, entry) in self.slots.iter().enumerate() {
-            let Some(Value::Int(key)) = entry.as_ref().map(Keyed::key) else {
-                continue;
-            };
-            let key = match key.representation() {
-                IntegerRepresentation::Signed(wide) => i64::try_from(wide).ok(),
-                IntegerRepresentation::Unsigned(wide) => i64::try_from(wide).ok(),
-            };
-            if let Some(word) = key {
-                let (bucket, tag) = integer_hint(word);
+            if let Some(word) = entry.as_ref().and_then(|entry| hint_word(entry.key())) {
+                let (bucket, tag) = slot_hint(word);
                 hints[bucket] = (tag << 16) | (slot as u32 + 1);
             }
         }
-        self.integer_slots = Some(hints);
+        self.hint_slots = Some(hints);
     }
 
     /// The slot and entry of an integer key equal to `integer`, by the same
@@ -937,7 +951,7 @@ impl<T: Keyed> Large<T> {
                 }
             }
         }
-        if let Some(slot) = self.integer_slot(integer) {
+        if let Some(slot) = self.hinted_slot(integer as u64) {
             if let Some(Some(entry)) = self.slots.get(slot) {
                 if key_is_i64(entry.key(), integer) {
                     return Some((slot, entry));
@@ -1046,6 +1060,9 @@ impl<T> Large<T> {
         self.pack_index(&mut index);
         self.index = index;
         self.slots.retain(Option::is_some);
+        // Packing renumbers slots. Drop the shortcut in a table with
+        // heavy deletion instead of probing stale candidates after every pack.
+        self.hint_slots = None;
         self.holes = 0;
     }
 
@@ -1603,7 +1620,7 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                         index,
                         holes: 0,
                         cursor: LookupCursor::default(),
-                        integer_slots: None,
+                        hint_slots: None,
                     })),
                 }
             }
@@ -1655,17 +1672,32 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                     .iter()
                     .position(|entry| key_has_bytes(entry.key(), bytes, key));
             }
-            let bytes = text.as_bytes();
-            return self.lookup(
-                || hash_str(text.as_str()),
-                |candidate| key_has_bytes(candidate, bytes, key),
-            );
+            return self.position_str(text.as_str());
         }
         self.lookup(|| hash_value(key), |candidate| key_equals(candidate, key))
     }
 
     /// [`Self::position`] of a `str` key holding `text`, without building it.
+    #[inline]
     pub fn position_str(&self, text: &str) -> Option<usize> {
+        if let Storage::Small(entries) = &self.storage {
+            if let Some(short) = crate::text::ShortBytes::of(text.as_bytes()) {
+                let first = entries.first_name(short)?;
+                return entries[first..]
+                    .iter()
+                    .position(|entry| key_is_str(entry.key(), text))
+                    .map(|offset| first + offset);
+            }
+        }
+        if let Storage::Large(large) = &self.storage {
+            if large.hint_slots.is_some() {
+                if let Some(short) = crate::text::ShortBytes::of(text.as_bytes()) {
+                    if let Some(slot) = large.name_slot(short) {
+                        return Some(slot);
+                    }
+                }
+            }
+        }
         self.lookup(|| hash_str(text), |candidate| key_is_str(candidate, text))
     }
 
@@ -1778,10 +1810,16 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                 let large = EntriesArc::make_mut(large);
                 let slot = large.slots.len();
                 let hash = hash.unwrap_or_else(|| hash_value(entry.key()));
+                let hint = (slot == 255 || large.hint_slots.is_some())
+                    .then(|| hint_word(entry.key()))
+                    .flatten();
                 large.slots.push(Some(entry));
                 large
                     .index
                     .insert_unique(hash, (hash, slot), |&(hash, _)| hash);
+                if let Some(word) = hint {
+                    large.note_hint(word, slot);
+                }
             }
         }
     }
@@ -1932,7 +1970,7 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
             index,
             holes: 0,
             cursor: LookupCursor::default(),
-            integer_slots: None,
+            hint_slots: None,
         }));
     }
 }
@@ -2030,7 +2068,7 @@ impl DictEntries {
             large
                 .index
                 .insert_unique(hash, (hash, slot), |&(hash, _)| hash);
-            large.note_integer(key, slot);
+            large.note_hint(key as u64, slot);
             return None;
         }
         match self.probe(
