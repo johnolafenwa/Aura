@@ -39060,3 +39060,31 @@ fn literal_replace_chains_return_a_new_value_and_borrow_the_input() {
         assert_eq!(expect_string(input), original);
     }
 }
+
+#[test]
+fn borrowed_dict_indices_copy_values_and_keep_missing_key_diagnostics() {
+    let entries = [("é", "accent"), ("", "empty"), ("a\0b", "nul"), ("空", "")];
+    let map = string_map(&entries);
+    for (key, expected) in entries {
+        let result = super::aura_direct_map_index_view(map, key.as_ptr(), key.len(), 9, 17);
+        assert_eq!(expect_string(result), expected);
+        unsafe { release_value(result) };
+    }
+    unsafe { release_value(map) };
+    for key in ["a\0c", "字", "", "\n`quoted`"] {
+        for (line, col) in [(0, 0), (9, 17)] {
+            let missing = |view| {
+                capture_direct_boundary_diagnostic(move || {
+                    let map = string_map(&[("k", "v")]);
+                    if view {
+                        super::aura_direct_map_index_view(map, key.as_ptr(), key.len(), line, col);
+                    } else {
+                        super::aura_direct_map_index(map, string_value(key), line, col);
+                    }
+                })
+            };
+            let actual = missing(true);
+            assert_eq!(format!("{actual:?}"), format!("{:?}", missing(false)));
+        }
+    }
+}

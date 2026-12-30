@@ -23236,3 +23236,33 @@ fn cloned_words_cross_edits_only_while_the_source_list_is_stable() {
         assert!(!borrowed(&other), "{other}");
     }
 }
+
+#[test]
+fn borrowed_dict_indices_need_no_key_box_on_an_immediate_string_copy() {
+    let source = r#"
+def item(labels: dict[str, str], key: str) -> str:
+    return labels[key].clone()
+
+
+def main():
+    keys = ["é", "a"]
+    labels = {"a": "one", "é": "two"}
+    view name = keys[0]
+    print(item(labels, name))
+"#;
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let calls = object_function_referenced_symbols(&object, "aura_view_aura_fn_item");
+    assert!(
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_map_index_view")),
+        "{calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_string_from_view")),
+        "{calls:?}"
+    );
+}

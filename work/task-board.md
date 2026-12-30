@@ -169,6 +169,9 @@ Last updated: 2026-12-30
   List copies with optional edits passed 174 focused tests and
   matched an independent reference on 2,290 words. Word frequency
   saved another 347,943 boxes with inconclusive timing.
+  Immediate copies with borrowed string indices passed 176 focused
+  tests, 234 lookups and five misses. Rendering 100 pages saved
+  2,400 boxes and clones. Timing was inconclusive.
 - Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

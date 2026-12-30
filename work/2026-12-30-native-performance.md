@@ -2391,3 +2391,21 @@ one logical copy per element.
   freed them all. The wall time ratio was 0.978 over 61 pairs and
   0.990 over a further 127. Both intervals included parity. This
   is an allocation reduction with inconclusive timing.
+
+## String Indices In Immediate Copies
+
+A read of `table[key].clone()` from a string dictionary can use a
+parameter or a borrowed list element directly. The runtime copies
+the result under the dictionary borrow. On a miss it reports the
+same key and span after dropping that borrow.
+
+- The compiler test first found a key box. The runtime test first
+  lacked the entry point. The ABI order assertion caught a misplaced
+  expectation. Both targeted runtime tests and all 176 focused
+  compiler tests passed after the change.
+- Both native modes agreed with MIR on 234 lookups and five misses.
+  The cases included empty, long, quoted and non-ASCII keys.
+- Rendering 100 pages used 27,550 boxes against 29,950. Both
+  programs freed all of them. Clones fell from 12,709 to 10,309.
+  The wall time ratio over 59 pairs was 0.986. Its interval of
+  0.955 to 1.005 includes parity.

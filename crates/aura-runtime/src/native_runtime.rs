@@ -18300,18 +18300,30 @@ pub extern "C-unwind" fn aura_direct_map_index(
                     .ok_or_else(|| key.render())
             })
         });
-        let value = match value {
-            Ok(value) => value,
-            Err(rendered_key) => {
-                let message = format!("dict key `{rendered_key}` was not present");
-                match runtime_span(line, column) {
-                    Some(span) => {
-                        runtime_diagnostic_error(Diagnostic::coded_at("AU4003", span, message))
-                    }
-                    None => runtime_diagnostic_error(Diagnostic::coded("AU4003", message)),
-                }
-            }
-        };
+        let value = value.unwrap_or_else(|key| missing_dict_key(&key, line, column));
+        boxed_value(direct_array_result(value, line, column))
+    })
+}
+
+/// A string index held as bytes. Copy the value while the dictionary
+/// is borrowed and report a miss after releasing that borrow, as the
+/// boxed-key entry point does.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_map_index_view(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+    line: i64,
+    column: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let key = literal_str(key_ptr, key_len);
+        let value = with_map(map, |map| {
+            map.entries
+                .value_of_str(key)
+                .map(try_clone_array_containing_value)
+        })
+        .unwrap_or_else(|| missing_dict_key(key, line, column));
         boxed_value(direct_array_result(value, line, column))
     })
 }

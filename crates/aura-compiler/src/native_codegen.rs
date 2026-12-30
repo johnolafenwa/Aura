@@ -10994,16 +10994,29 @@ impl<'a> FunctionCompiler<'a> {
                 && !codegen.loan_locals.contains(place)
                 && matches!(codegen.local_type(place), Ok(DirectType::Opaque(found)) if found == *ty)
         };
-        if !plain(self, map, &dict) || !plain(self, key, &text) || !plain(self, target, &text) {
+        let selector = Operand::Place(key.to_string());
+        if !plain(self, map, &dict)
+            || !plain(self, target, &text)
+            || !(plain(self, key, &text) || self.holds_place_words(&selector))
+        {
             return Ok(false);
         }
         let map = self.load_place(map)?.values[0];
-        let key = self.load_place(key)?.values[0];
         let (line, column) = self.span_operands(span);
-        let call = self
-            .builder
-            .call(self.runtime[RuntimeFn::MapIndex], &[map, key, line, column]);
-        let copy = self.owned_opaque_result(call.results, text);
+        let result = if let Some(found) = self.call_with_held_str_key(
+            &selector,
+            map,
+            self.runtime[RuntimeFn::MapIndexView],
+            &[line, column],
+        )? {
+            vec![found]
+        } else {
+            let key = self.load_place(key)?.values[0];
+            self.builder
+                .call(self.runtime[RuntimeFn::MapIndex], &[map, key, line, column])
+                .results
+        };
+        let copy = self.owned_opaque_result(result, text);
         self.store_place(target, copy)?;
         Ok(true)
     }
