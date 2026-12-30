@@ -172,7 +172,8 @@ When the time runs out:
 
 1. A wait ends at once: `sleep`, a queue, a task, a timer or a socket.
 2. A loop or a call that is computing stops at its next check.
-3. The `with` exits run and every value the call owned is released.
+3. The `with` exits run to their end and every value the call owned is released.
+   A budget that an exit sets for a call of its own starts afresh.
 
 A task that the function started has the same deadline. Inside another
 budget, the shorter one counts. A `control.recover` inside the call cannot

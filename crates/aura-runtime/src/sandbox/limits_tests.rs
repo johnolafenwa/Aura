@@ -137,6 +137,7 @@ fn a_variable_that_loads_code_is_refused() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_trap_is_cut_to_a_size_that_crosses() {
     let trap = Trap {

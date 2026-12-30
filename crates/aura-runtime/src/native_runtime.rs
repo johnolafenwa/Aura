@@ -28167,13 +28167,19 @@ where
     let timeout = crate::runtime_value::duration_to_host_timer(nanoseconds, "sleep duration")
         .map_err(direct_timer_diagnostic)?;
     sleep(timeout).map_err(direct_timer_diagnostic)?;
-    Ok(())
+    slept_within_budget()
+}
+
+/// A budget that ran out ended the sleep. The call ends here, so that its
+/// `with` exits still run in full.
+fn slept_within_budget() -> Result<(), Diagnostic> {
+    crate::runtime_value::time_budget_trap().map_or(Ok(()), Err)
 }
 
 fn checked_sleep_with_runtime_scheduler(timeout: StdDuration) -> Result<(), Diagnostic> {
     sleep_with_runtime_scheduler(timeout, Some(&current_cancellation()))
         .map_err(direct_timer_diagnostic)?;
-    Ok(())
+    slept_within_budget()
 }
 
 unsafe fn release_abandoned_direct_task_args(args_address: usize) {

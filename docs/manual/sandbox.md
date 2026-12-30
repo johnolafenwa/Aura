@@ -21,8 +21,9 @@ Sandboxes work on Linux and macOS. See [What Each System Enforces](#what-each-sy
 
 ::: warning
 A sandbox contains mistakes: a runaway loop, a memory leak, a wrong path. It
-has not had a security review, so do not use it yet as the only thing between
-hostile code and your machine.
+is built to hold hostile code too, and what a first security review found has
+been fixed. It is still new, so do not make it the only thing between hostile
+code and your machine. Read [Limits Of A Sandbox](#limits-of-a-sandbox) first.
 :::
 
 ## sandbox.run
@@ -56,22 +57,29 @@ of memory and time, and no files, network or environment variables.
 | `cpu` | `Duration \| None` | `None` | The most CPU time, added over all threads. |
 | `wall` | `Duration \| None` | `None` | The most time from start to end. |
 | `read` | `list[str]` | `[]` | Files and directories the function can read. |
-| `write` | `list[str]` | `[]` | Files and directories it can read, change, create and remove. |
+| `write` | `list[str]` | `[]` | Files it can read and change, and directories in which it can also create and remove files. |
 | `net` | `list[str]` | `[]` | Addresses it can connect to, as `"host:port"`. |
 | `env` | `list[str]` | `[]` | Environment variables it can see. |
 | `allow_partial` | `bool` | `false` | Accepts a limit that this system holds only in part. |
 
 - **Memory.** Write a whole number and a unit. `KB`, `MB` and `GB` are powers
   of 1000. `KiB`, `MiB` and `GiB` are powers of 1024. The least is `1MiB`.
-- **Files.** A directory covers everything inside it. Each path must exist
+- **Files.** A directory covers everything inside it. A single file in `write`
+  can be read and changed, but not removed or replaced. Each path must exist
   when the call starts. A relative path starts from the current directory.
-  Links are followed first, so the limit applies to the real file.
+  Links are followed first, so the limit applies to the real file. The function
+  can create files and directories. It cannot create links or change who may
+  use a file.
 - **Network.** `*` stands for any host or any port, as in
   `"api.example.com:443"`, `"*:443"` or `"localhost:*"`. The name must match
-  what the function writes. A rule for `localhost` does not cover `127.0.0.1`.
+  what the function writes, apart from upper and lower case. A rule for
+  `localhost` does not cover `127.0.0.1`. An entry that is not a host and a
+  port, such as `*.example.com:443`, gives `Invalid`.
   The function can open TCP connections, also through `http`. It cannot listen
   or send UDP packets.
-- **Environment.** A name that is not set in the caller stays unset.
+- **Environment.** A name that is not set in the caller stays unset. The
+  variables that change how the system loads libraries, such as `LD_PRELOAD`,
+  give `Invalid`.
 
 The function can always read the system's time zone files. It can never start
 another program or another sandbox.
@@ -114,16 +122,19 @@ from code that the sandbox does not trust.
 - An argument that is not Copy moves into the call, as it does with
   `TaskGroup.start`. Pass `value.clone()` to keep it.
 
-What the function prints goes to the caller's output. Files that it changed
-before a limit stopped it stay changed.
+What the function prints goes to the caller's output through a pipe, so the
+function has no terminal. Files that it changed before a limit stopped it stay
+changed.
 
-A result can take up to 64 MiB. A larger one gives `Failed`.
+A result can take up to 64 MiB on its way back and 1 GiB in the caller's
+memory, and nest up to 200 levels deep. A larger or deeper one gives `Failed`.
 
 ### Tasks
 
 A call blocks its task, not the thread, so other tasks keep running and
-several sandboxes can run at once. Cancelling the task ends the process. The
-function can start tasks of its own, which share its limits.
+several sandboxes can run at once. Cancelling the task ends the process, and so
+does the end of the program that made the call. The function can start tasks of
+its own, which share its limits.
 
 ## A Whole Program
 
@@ -141,17 +152,41 @@ aura run --sandbox --memory 512MB --wall 30s --read data report.au
 | `--net HOST:PORT` | An address to connect to. Repeat the flag for more. |
 | `--env NAME` | An environment variable. Repeat the flag for more. |
 | `--allow-partial` | Accepts limits that this system holds only in part. |
+| `--package-grants` | Also allows what the package's own `[sandbox]` section asks for. |
+| `--allow-ffi` | Lets a package with C libraries or assembly run. |
 
 Without other flags the program can compute, read its input and print. The
 source files are read before the limits begin, so they need no `--read`.
+
+Nothing of the program runs before the limits hold, with these consequences:
+
+- The build uses no network. Git dependencies must be downloaded already, which
+  `aura deps update` does.
+- A package with C libraries or assembly is refused with `AU2152`. The system
+  runs the startup code of a C library before the limits begin, so pass
+  `--allow-ffi` only for libraries you trust.
+
+The compiler itself is not in the sandbox. It reads the program's source files,
+and its limits on proofs bound the time that takes.
 
 The limits can also stand in the package's `Aura.toml`:
 
 <<< ../../examples/sandbox/plugin/Aura.toml{toml}
 
-The keys are the names of the flags, with `allow_partial = true` for the last
-one. Paths start at the directory of `Aura.toml`. The section applies only with
-`--sandbox`, and a flag on the command line replaces the key of the same name.
+The keys are the names of the limits, with `allow_partial = true` for
+`--allow-partial`. Paths start at the directory of `Aura.toml`. The section
+applies only with `--sandbox`, and a flag on the command line replaces the key
+of the same name.
+
+A package can always limit itself further, so its `memory`, `cpu` and `wall`
+apply. It cannot give itself access. Its `read`, `write`, `net`, `env` and
+`allow_partial` apply only with `--package-grants`, and without that flag a
+note says that they were left out. Read the section before you pass the flag to
+a package that someone else wrote:
+
+```bash
+aura run --sandbox --package-grants examples/sandbox/plugin/src/main.au
+```
 
 The program's exit status is passed on. A program that a limit stopped ends
 with status 1 and the error `AU4011`. A limit that is not written correctly is
@@ -177,14 +212,20 @@ returns `Error.Unsupported`, which names it, and the function does not run.
 
 **Linux** needs Landlock, which came with Linux 5.13 and must be turned on.
 Most distributions turn it on. The system refuses memory above the limit
-before the program can use it.
+before the program can use it. A C library that starts a thread while it loads
+makes the call `Failed`, because the limits could not hold that thread.
 
 **macOS** has no dependable memory limit for one process. Aura watches the
 process and stops it after it goes over, so a program that allocates quickly
 can go past the limit first. In our tests an Aura program that filled lists
 stopped within 11 MB of its 256 MB limit. Four threads that wrote memory as
-fast as they could got up to 137 MB past it. Pass `allow_partial=true` to
-accept that.
+fast as they could got up to 137 MB past it. Files that C code maps into memory
+and memory that it offers back to the system do not count. Pass
+`allow_partial=true` to accept that.
+
+The first call of a program on macOS also starts a small process named
+`aura-sandbox-guard`. It ends the sandboxes if the program is killed, and ends
+with the program.
 
 **Windows** returns `Unsupported` for every sandbox. `control.budget` works
 there.
@@ -207,19 +248,30 @@ file from a stranger. For small steps, call the function directly or use
 
 ## Limits Of A Sandbox
 
-- On both systems, code in a sandbox can still ask whether a file exists and
-  how large it is. It cannot read the names in a directory or the contents of
-  a file.
+- On both systems, code in a sandbox can still ask whether a file exists, how
+  large it is, who owns it and where a link leads. It cannot read the names in
+  a directory or the contents of a file.
+- Text from the sandbox can hold control sequences, as any program's can. A
+  terminal that shows it may change its colors, its title or what it displays.
 - A limit on `write` does not limit how much is written.
 - `net` allows a name, and the caller looks the name up when the function
   connects. If the name leads to a machine on your own network, the function
   reaches that machine. Allow a number such as `"203.0.113.7:443"` to fix the
   target.
 - `read=["/"]` allows every file you can read, including keys and passwords.
+  On Linux it also shows the command lines of other programs, through `/proc`.
   Allow only the directories the function needs.
-- A C library that the program links is loaded before the limits start, so its
-  startup code runs without them. The sandbox holds the function, not the
-  program that calls it.
+- Give `write` a directory of its own, not the shared temporary directory or
+  one that holds programs. Whatever runs or opens those files next trusts what
+  the sandbox wrote. macOS goes by the name of a path, so a directory that
+  another program moves to that name while the function runs is open to it.
+- With `sandbox.run`, a C library that the program links is loaded before the
+  limits start, so its startup code runs without them. The sandbox holds the
+  function, not the program that calls it.
+- `memory` counts what the process has to itself. The system also keeps a
+  little memory for its open files and pipes, which does not count.
+- Check a result before you act on it. Its type is right, but its values are
+  whatever the code in the sandbox chose, also in private fields.
 - `cpu` and `wall` are checked every few milliseconds, so a function can run
   slightly longer than the limit.
 - The function starts with fresh module state.

@@ -6233,7 +6233,9 @@ impl MirRuntime {
             };
             sleep_with_runtime_scheduler(duration, Some(&self.cancellation))
                 .map_err(timer_error_to_diagnostic)?;
-            return Ok(Value::Unit);
+            // A budget that ran out ended the sleep. The call ends here, so
+            // that its `with` exits still run in full.
+            return crate::runtime_value::time_budget_trap().map_or(Ok(Value::Unit), Err);
         }
 
         if name == "select" {

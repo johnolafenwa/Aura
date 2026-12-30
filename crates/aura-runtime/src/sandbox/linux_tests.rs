@@ -36,6 +36,12 @@ const ALLOWED: u32 = libc::SECCOMP_RET_ALLOW;
 const DENIED: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
 const MISSING: u32 = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
 
+/// The C library decides how wide the number of a request is.
+#[allow(clippy::unnecessary_cast)]
+fn answer_device(request: libc::Ioctl) -> u32 {
+    answer(libc::SYS_ioctl, [1, request as u64, 0, 0, 0, 0])
+}
+
 #[test]
 fn the_filter_answers_each_kind_of_call() {
     let none = [0; 6];
@@ -93,14 +99,8 @@ fn the_filter_reads_the_arguments_that_matter() {
         answer(libc::SYS_sendmsg, [3, 0, fast_open, 0, 0, 0]),
         DENIED
     );
-    assert_eq!(
-        answer(libc::SYS_ioctl, [0, libc::TIOCSTI, 0, 0, 0, 0]),
-        DENIED
-    );
-    assert_eq!(
-        answer(libc::SYS_ioctl, [0, libc::TIOCGWINSZ, 0, 0, 0, 0]),
-        ALLOWED
-    );
+    assert_eq!(answer_device(libc::TIOCSTI), DENIED);
+    assert_eq!(answer_device(libc::TIOCGWINSZ), ALLOWED);
 }
 
 #[test]
@@ -178,9 +178,8 @@ fn an_open_file_sends_no_signals() {
     ] {
         assert_eq!(request(refused, 1), DENIED, "{refused}");
     }
-    let device = |request: u64| answer(libc::SYS_ioctl, [1, request, 0, 0, 0, 0]);
     for allowed in [libc::TCGETS, libc::FIONBIO, libc::FIONREAD, libc::FIOCLEX] {
-        assert_eq!(device(allowed), ALLOWED);
+        assert_eq!(answer_device(allowed), ALLOWED);
     }
     for refused in [
         libc::TCSETS,
@@ -192,7 +191,7 @@ fn an_open_file_sends_no_signals() {
         0x8902, // SIOCSPGRP
         0x8912, // SIOCGIFCONF
     ] {
-        assert_eq!(device(refused), DENIED, "{refused:#x}");
+        assert_eq!(answer_device(refused), DENIED, "{refused:#x}");
     }
     let option = |level: i32, option: i32| {
         answer(

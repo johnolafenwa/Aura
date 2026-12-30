@@ -92,7 +92,11 @@ $ aura run --sandbox --memory 512MB --wall 30s --read data report.au
 ```
 
 A package can keep its limits in *Aura.toml* under `[sandbox]`, so the command
-stays short and the limits are reviewed along with the code.
+stays short and the limits are reviewed along with the code. Limits on time and
+memory apply at once. Access is different, because a stranger's package would
+happily ask for all of it, so Aura grants what the file asks for only when you
+add `--package-grants`. For the same reason the build stays off the network, and
+a package that brings C libraries is refused until you pass `--allow-ffi`.
 
 ## Only the time
 
@@ -122,9 +126,14 @@ its memory limit before it is stopped, so Aura refuses that limit there until
 you accept it with `allow_partial=true`. On Windows a sandbox returns an
 `Unsupported` error and runs nothing.
 
-Sandboxes are also new, and nobody has yet tried in earnest to break out of
-one. Use them against mistakes, which is what most bad code turns out to be.
-Do not make one the only wall between a stranger's program and your machine.
+Sandboxes are also new. A first security review found holes, which are closed
+now, and it would be rash to call it the last. Use them against mistakes, which
+is what most bad code turns out to be. Do not make one the only wall between a
+stranger's program and your machine.
+
+Two habits help. Give the function a directory of its own to write in, because
+whatever opens those files next will trust what it finds. And look at a result
+before acting on it: the compiler vouches for its type, not for its values.
 The [Sandbox Module](/manual/sandbox) page has every limit, every error and
 the table of what each system enforces.
 

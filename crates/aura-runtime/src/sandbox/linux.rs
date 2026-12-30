@@ -817,11 +817,12 @@ mod filter {
         // write. Emptying one that is opened only to read needs none before
         // Landlock 3, and neither does opening a device with no access
         // before Landlock 5.
-        for (call, flags) in [
+        let opens = &[
             #[cfg(target_arch = "x86_64")]
             (libc::SYS_open, 1),
             (libc::SYS_openat, 2),
-        ] {
+        ];
+        for &(call, flags) in opens {
             for_call(
                 &mut program,
                 call,
