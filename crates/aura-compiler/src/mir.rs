@@ -23676,8 +23676,17 @@ impl<'a> Lowerer<'a> {
             self.emit_list_member_call(&result, "extend", vec![Operand::MovePlace(other)]);
             return Some(Operand::Place(result));
         }
-        // `list * n`: copy the list once, then append its elements `n` times.
         let list_on_left = sequence_builtin_element_type(&left_ty, false).is_some();
+        if let (true, ExprKind::List(items)) = (list_on_left, &left.kind) {
+            if let ([item], true) = (
+                items.as_slice(),
+                type_is_copy_in_program(&element_ty, self.program),
+            ) {
+                self.lower_repeated_value(expr.span, item, &element_ty, right, &result);
+                return Some(Operand::Place(result));
+            }
+        }
+        // `list * n`: copy the list once, then append its elements `n` times.
         let (list_expr, list_expr_ty, count_expr) = if list_on_left {
             (left, &left_ty, right)
         } else {
@@ -23754,6 +23763,70 @@ impl<'a> Lowerer<'a> {
         self.lower_for_with_body(&for_stmt, None, &mut lower_body);
         self.scoped_names.pop();
         Some(Operand::Place(result))
+    }
+
+    /// `[item] * n` for a Copy item: `n` appends of one value, the loop a
+    /// comprehension over `range(n)` runs.
+    fn lower_repeated_value(
+        &mut self,
+        span: Span,
+        item: &Expr,
+        element_ty: &Type,
+        count: &Expr,
+        result: &str,
+    ) {
+        let value = self.new_typed_temp(element_ty.clone());
+        let lowered = self.lower_expr_for_owned_value(item, Some(element_ty));
+        self.emit(Instruction::Assign {
+            target: value.clone(),
+            value: Rvalue::Use(lowered),
+        });
+        let count = self.lower_index_domain_expr(count);
+        let count = self.materialize_int64(count);
+        self.emit(Instruction::Assign {
+            target: result.to_string(),
+            value: Rvalue::VecLiteral {
+                elements: Vec::new(),
+                element_type: element_ty.clone(),
+            },
+        });
+        const COUNT: &str = "%repeat_count";
+        self.scoped_names.push(std::collections::HashMap::from([(
+            COUNT.to_string(),
+            count,
+        )]));
+        let name = |name: &str| Expr {
+            kind: ExprKind::Name(name.to_string()),
+            span,
+        };
+        let for_stmt = crate::ast::ForStmt {
+            contracts: Vec::new(),
+            target: BindingTarget::Name {
+                name: "_".to_string(),
+                span,
+            },
+            iterable: Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(name("range")),
+                    args: vec![Argument {
+                        name: None,
+                        value: name(COUNT),
+                        span,
+                    }],
+                },
+                span,
+            },
+            borrow_mode: None,
+            body: Vec::new(),
+            span,
+        };
+        let result = result.to_string();
+        let mut lower_body = |lowerer: &mut Self| {
+            let value = Operand::Place(value.clone());
+            lowerer.emit_vec_push(Operand::Place(result.clone()), &result, value);
+        };
+        self.lower_for_with_body(&for_stmt, None, &mut lower_body);
+        self.scoped_names.pop();
     }
 
     /// `value` in an `int64` temporary of its own, so later code reads the

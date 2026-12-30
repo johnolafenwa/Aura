@@ -1,0 +1,35 @@
+import deflate
+import fs
+import sys
+import time
+
+
+@trusted("timing driver")
+def main() -> int32:
+    args = sys.args()
+    if len(args) < 3:
+        return 2
+    match fs.read_bytes(args[0]):
+        case Result.Ok(data):
+            mut best = Duration.seconds(100)
+            for i in range(9):
+                started = time.monotonic()
+                match deflate.inflate(data, 1 << 32):
+                    case Result.Ok(out):
+                        took = time.monotonic() - started
+                        if took < best:
+                            best = took
+                        if i == 0:
+                            print(out.len())
+                            match fs.write_bytes(args[1], out):
+                                case Result.Ok(_):
+                                    pass
+                                case Result.Err(_):
+                                    return 3
+                    case Result.Err(error):
+                        print(error)
+                        return 1
+            print(best)
+            return 0
+        case Result.Err(_):
+            return 2

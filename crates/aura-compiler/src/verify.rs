@@ -786,6 +786,11 @@ pub(crate) struct VerifyContext<'a> {
     decls: BTreeMap<String, &'a FunctionDecl>,
     extern_decls: BTreeMap<(String, String), &'a FunctionDecl>,
     spec_defs: BTreeMap<String, &'a FunctionDecl>,
+    /// The scalar module constants contracts can name, by the module that
+    /// names them and the name.
+    constants: BTreeMap<(String, String), exec::Val>,
+    /// The build-time value of each module constant that has one, by key.
+    frozen: BTreeMap<&'a str, &'a crate::const_eval::FrozenValue>,
     decl_modules_by_ptr: BTreeMap<usize, &'a str>,
     spec_return_by_ptr: BTreeMap<usize, &'a Type>,
     /// The parameter types of each module-level `spec def`.
@@ -1315,7 +1320,14 @@ impl<'a> VerifyContext<'a> {
             .into_iter()
             .map(|(key, (_, local))| (key, local))
             .collect();
+        let constants = spec::scalar_constants(program, module, decls.values().copied());
         let mut cx = Self {
+            constants,
+            frozen: module
+                .constants
+                .iter()
+                .filter_map(|constant| Some((constant.key.as_str(), constant.frozen.as_ref()?)))
+                .collect(),
             local_decls,
             functions: module
                 .functions
@@ -1626,6 +1638,12 @@ impl<'a> VerifyContext<'a> {
             .or_else(|| self.spec_defs.get(base).copied())
     }
 
+    /// The value of the scalar constant `name` in `module_name`.
+    fn constant(&self, module_name: &str, name: &str) -> Option<&exec::Val> {
+        self.constants
+            .get(&(module_name.to_string(), name.to_string()))
+    }
+
     pub(crate) fn class_invariant(&self, class: &str) -> Option<(&'a str, &[ContractClause])> {
         let normalized = class.replace("::", ".");
         self.class_invariants
@@ -1814,6 +1832,46 @@ fn verified_function(program: &Program, cx: &VerifyContext<'_>, function: &MirFu
     !cx.decl(&function.name).is_some_and(|decl| decl.spec)
 }
 
+/// Whether `function` belongs to another source module of the program and a
+/// build may leave out its proved checks. Its proof stands on the same
+/// ground as the entry module's: its own `requires`, which still run, and
+/// class invariants, whose every erased obligation the build also asks about.
+///
+/// The library's own modules keep their checks, so a build does not prove
+/// them again for each program. So does a trusted body, which nothing proves.
+fn imported_function_with_sites(
+    program: &Program,
+    cx: &VerifyContext<'_>,
+    function: &MirFunction,
+) -> bool {
+    let owner = cx.owner_module(function);
+    if owner == program.module_name
+        || crate::builtin_modules::is_builtin_root_module(owner)
+        || crate::builtin_modules::is_builtin_root_module(&function.module_name)
+    {
+        return false;
+    }
+    if function.name.contains("::__default_")
+        || generator_frame_function(function)
+        || spec::base_name(&function.name)
+            .ends_with(&format!(".{}", crate::ast::CLASS_INVARIANT_METHOD))
+        || cx.decl(&function.name).is_some_and(|decl| decl.spec)
+    {
+        return false;
+    }
+    // A lambda in a trusted function shares its trust.
+    let written_in = function
+        .name
+        .split_once("::__lambda_")
+        .or_else(|| function.name.split_once("::__bound_"))
+        .map_or(function.name.as_str(), |(outer, _)| outer);
+    ![function.name.as_str(), written_in].iter().any(|name| {
+        cx.entry_decl(name)
+            .and_then(|decl| decl.proof.as_ref())
+            .is_some_and(crate::ast::ProofMarker::is_trusted)
+    })
+}
+
 /// Whether `function` is the body lowering gives a function the runtime
 /// provides, which only forwards its arguments to the runtime.
 pub(crate) fn is_host_forwarder(cx: &VerifyContext<'_>, function: &MirFunction) -> bool {
@@ -1980,11 +2038,19 @@ pub fn verify_module(
             (!is_top_level || !options.prove_sites) && verified_function(program, &cx, function);
         let is_auxiliary =
             !is_primary && !is_top_level && auxiliary_verified_function(program, &cx, function);
+        // A build leaves out proved checks in every module of the program,
+        // not only in the entry module.
+        let is_imported = !is_primary
+            && !is_auxiliary
+            && !is_top_level
+            && options.prove_sites
+            && imported_function_with_sites(program, &cx, function);
         // When removing proved checks, also check erased obligations of the
         // module body and imported functions so an unverified caller cannot
         // violate an erased callable contract or class invariant.
         let is_erased_only = !is_primary
             && !is_auxiliary
+            && !is_imported
             && options.prove_sites
             && (is_top_level
                 || (cx.owner_module(function) != program.module_name
@@ -1992,7 +2058,7 @@ pub fn verify_module(
                     && !spec::base_name(&function.name)
                         .ends_with(&format!(".{}", crate::ast::CLASS_INVARIANT_METHOD))
                     && !cx.decl(&function.name).is_some_and(|decl| decl.spec)));
-        if !is_primary && !is_auxiliary && !is_erased_only {
+        if !is_primary && !is_auxiliary && !is_imported && !is_erased_only {
             continue;
         }
         // A closure checked where it is called is run on its own only for
