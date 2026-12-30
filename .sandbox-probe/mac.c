@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <libproc.h>
+#include <sys/random.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 extern char **environ;
@@ -54,7 +55,7 @@ int main(int argc,char**argv){
     char*av[]={"/usr/bin/true",0};pid_t q; T("posix_spawn",posix_spawn(&q,"/usr/bin/true",0,0,av,environ)); T("fork",fork()); T("exec",execv("/usr/bin/true",av)); T("kill parent",kill(parent,0));
     pthread_t t; T("pthread",pthread_create(&t,0,thr,0));
     char d; struct iovec io={&d,1}; char cb[CMSG_SPACE(4)]; struct msghdr m={0}; m.msg_iov=&io;m.msg_iovlen=1;m.msg_control=cb;m.msg_controllen=sizeof cb; T("recvmsg",recvmsg(up[1],&m,0)); int fd=*(int*)CMSG_DATA(CMSG_FIRSTHDR(&m)); T("write passed",write(fd,"hi",2)); char b[8]; T("read passed",read(fd,b,8));
-    struct sockaddr un={0};un.sa_len=sizeof un;un.sa_family=AF_UNSPEC; T("disconnect",disconnectx(fd,SAE_ASSOCID_ANY,SAE_CONNID_ANY)); T("reconnect",connect(fd,(void*)&a,sizeof a));
+    struct sockaddr un={0};un.sa_len=sizeof un;un.sa_family=AF_UNSPEC; T("af_unspec",connect(fd,(void*)&un,sizeof un)); T("disconnect",disconnectx(fd,SAE_ASSOCID_ANY,SAE_CONNID_ANY)); T("reconnect",connect(fd,(void*)&a,sizeof a));
     int ks=getpriority(PRIO_PROCESS,0); T("ncpu",sysconf(_SC_NPROCESSORS_ONLN)); unsigned char rnd[8]; T("getentropy",getentropy(rnd,8)); T("isatty",isatty(1)); T("shm_open",shm_open("/sbx",O_CREAT|O_RDWR,0600));
     (void)ks; _exit(0);
   }
