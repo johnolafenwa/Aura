@@ -18,7 +18,7 @@ Last updated: 2026-12-30
   suffixes in place after checking the length. Replace text in a
   private list without rebuilding its string view. Keep up to five
   words of class fields inside each value. Grow large string counter
-  tables in parts.
+  tables in parts. Compare 16 bytes at a time in simple search loops.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -37,8 +37,10 @@ Last updated: 2026-12-30
   took 0.621 times the previous wall time across 65 pairs.
   Both native modes matched MIR on 918 class and list cases.
   Word frequency used 33% less peak memory in 69 pairs. All 3,447
-  compiler tests through the regex length change passed.
-- Remaining: test byte search loops and measure the slower programs.
+  compiler tests through the regex length change passed. Both native
+  modes matched MIR on 1,100 byte searches. The task probe yielded
+  170 times with both builds and the scalar control.
+- Remaining: measure short searches, integer keys and the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

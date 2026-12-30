@@ -3933,6 +3933,14 @@ impl<'a> NativeCodegen<'a> {
             private_joins: HashMap::new(),
             sorted_walks: HashMap::new(),
             split_pairs: HashMap::new(),
+            byte_searches: if self.freestanding.is_none()
+                && !self.debug_info
+                && cfg!(target_endian = "little")
+            {
+                byte_search::plans(function)
+            } else {
+                HashMap::new()
+            },
             modular_folds,
             series,
             snapshot_vals: HashMap::new(),
@@ -5589,6 +5597,8 @@ struct FunctionCompiler<'a> {
     recursive_leaves: Option<recursive_leaves::Plan>,
     /// Locally destructured optional pairs produced by split_once.
     split_pairs: HashMap<String, split_pairs::Pair>,
+    /// Loop headers that can advance over a run of nonmatching bytes.
+    byte_searches: HashMap<String, byte_search::Search>,
     /// Entry blocks for grouped reductions over integers.
     modular_folds: HashMap<String, modular::Fold>,
     series: HashMap<String, series::Series>,
@@ -7046,6 +7056,9 @@ impl<'a> FunctionCompiler<'a> {
         }
         self.remainder = None;
         self.enter_snapshot_block(&block.label);
+        if let Some(search) = self.byte_searches.remove(&block.label) {
+            self.emit_byte_search(search)?;
+        }
         if let (
             Some(id),
             Terminator::AssertFail {
@@ -27973,6 +27986,8 @@ mod grids;
 #[path = "native_codegen_joins.rs"]
 mod joins;
 
+#[path = "native_codegen_byte_search.rs"]
+mod byte_search;
 #[path = "native_codegen_json_walks.rs"]
 mod json_walks;
 #[path = "native_codegen_modular.rs"]

@@ -3586,7 +3586,72 @@ impl<'ctx, 'm, 'o> FunctionLowerer<'ctx, 'm, 'o> {
         }
     }
 
-    /// Lowers one access of the `mem` module. A result is zero-extended
+    /// Compare all lanes at once. On a little-endian target the first
+    /// byte becomes bit zero, so a sentinel in bit 16 also handles a miss.
+    fn find_byte16(
+        &self,
+        pointer: PointerValue<'ctx>,
+        needle: IntValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, String> {
+        let byte = self.context.i8_type();
+        let word = self.context.i32_type();
+        let lanes = byte.vec_type(16);
+        let loaded = built(self.builder.build_load(lanes, pointer, ""))?;
+        loaded
+            .as_instruction_value()
+            .ok_or("missing byte search load")?
+            .set_alignment(1)
+            .map_err(|_| "invalid byte search alignment")?;
+        let needle = built(self.builder.build_int_truncate(needle, byte, ""))?;
+        let first = built(self.builder.build_insert_element(
+            lanes.const_zero(),
+            needle,
+            word.const_zero(),
+            "",
+        ))?;
+        let repeated = built(self.builder.build_shuffle_vector(
+            first,
+            first,
+            word.vec_type(16).const_zero(),
+            "",
+        ))?;
+        let matches = built(self.builder.build_int_compare(
+            IntPredicate::EQ,
+            loaded.into_vector_value(),
+            repeated,
+            "",
+        ))?;
+        let mask = built(
+            self.builder
+                .build_bit_cast(matches, self.context.i16_type(), ""),
+        )?
+        .into_int_value();
+        let bits = built(self.builder.build_int_z_extend(mask, word, ""))?;
+        let sentinel = built(
+            self.builder
+                .build_or(bits, word.const_int(1 << 16, false), ""),
+        )?;
+        let cttz = Intrinsic::find("llvm.cttz")
+            .and_then(|op| op.get_declaration(self.object.module, &[word.into()]))
+            .ok_or_else(|| "LLVM has no llvm.cttz intrinsic".to_string())?;
+        let call = built(self.builder.build_call(
+            cttz,
+            &[
+                sentinel.into(),
+                self.context.bool_type().const_int(1, false).into(),
+            ],
+            "",
+        ))?;
+        let Some(BasicValueEnum::IntValue(index)) = call.try_as_basic_value().basic() else {
+            return Err("llvm.cttz returned no integer".into());
+        };
+        built(
+            self.builder
+                .build_int_z_extend(index, self.context.i64_type(), ""),
+        )
+    }
+
+    /// Lowers one memory access. A result is zero-extended
     /// to a word.
     fn memory_access(
         &self,
@@ -3707,6 +3772,7 @@ impl<'ctx, 'm, 'o> FunctionLowerer<'ctx, 'm, 'o> {
                 let previous = built(self.builder.build_extract_value(pair, 0, ""))?;
                 widen(previous.into_int_value())
             }
+            MemoryAccess::FindByte16 => self.find_byte16(pointer, self.int(operands[1])?).map(Some),
             MemoryAccess::WideCopy {
                 volatile_read,
                 volatile_write,

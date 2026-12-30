@@ -23471,3 +23471,37 @@ fn concatenating_a_formatted_suffix_skips_only_its_private_result() {
         "{observed:?}"
     );
 }
+
+#[test]
+#[cfg(target_endian = "little")]
+fn byte_search_loops_only_skip_pure_nonmatching_steps() {
+    let source = include_str!("../tests/fixtures/run-pass/byte_search_loop.au");
+    let uses_skip = |source: &str| {
+        let mir = lower_source_to_mir(source).expect("search lowers");
+        let validated = super::validated_for_emission(&mir).expect("search validates");
+        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+            .expect("codegen initializes")
+            .emit_ir()
+            .expect("search emits");
+        ir.contains("icmp eq <16 x i8>") && ir.contains("llvm.cttz.i32")
+    };
+    assert!(uses_skip(source));
+    assert!(uses_skip(
+        &source.replace("data[i] == needle", "needle == data[i]")
+    ));
+    // An extra test on the hit path does not change what a miss does.
+    assert!(uses_skip(
+        &source.replace("data[i] == needle", "data[i] == needle and i > 0")
+    ));
+    for changed in [
+        source.replace("i += 1", "i += 2"),
+        source.replace("i += 1", "print(i)\n        i += 1"),
+        source.replace("data[i] == needle", "data[i] != needle"),
+        source.replace("data[i] == needle", "data[i + 1] == needle"),
+        source.replace("i < data.len()", "i <= data.len()"),
+        source.replace("i < data.len()", "i < data.len() - 1"),
+        source.replace("data[i] == needle", "data[i] == needle or i > 0"),
+    ] {
+        assert!(!uses_skip(&changed), "{changed}");
+    }
+}

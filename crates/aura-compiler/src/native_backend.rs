@@ -157,11 +157,14 @@ pub(crate) fn host_module_backend() -> Result<Box<dyn ModuleBackend>, String> {
     Ok(Box::new(llvm::LlvmModule::for_host()?))
 }
 
-/// An access the `mem` module makes at a raw address (ADR-0095).
+/// A raw memory access, including the operations of `mem` (ADR-0095).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryAccess {
     /// Compute an address plus a displacement in units of the element size.
     PointerOffset,
+    /// The first lane equal to a byte, or 16. The address covers
+    /// sixteen initialized bytes at any alignment on a little-endian target.
+    FindByte16,
     WideCopy {
         volatile_read: bool,
         volatile_write: bool,

@@ -2889,3 +2889,46 @@ and 0.993 times the cutoff across 77 pairs. Both intervals included
 one. The document database took 1.052 times the cutoff over 43 pairs
 with a wall time interval of 1.023 to 1.152. Its CPU time interval
 included one.
+
+## Larger Word Counts
+
+The first size sweep showed a slowdown at 3.5 million words. A second
+measurement rotated the two builds for 27 matched pairs per size.
+Outputs matched at the check and timed sizes. At 1.5 million words
+peak memory fell from 45,660 to 30,720 KiB. At 3.5 million it fell
+from 49,360 to 45,084 KiB. Every pair used less memory at both sizes.
+The ratios of wall time were 0.950 and 1.045. Both intervals included
+one, as did the interval at 100,000 words. The memory gain varies with
+the number of distinct keys and the point at which a table grows.
+
+## Searching Byte Lists
+
+A native loop that scans a list of bytes for an equal byte can compare
+16 bytes per step. The compiler checks the length test, the read and
+the whole path on a miss. Only the index may change there. It checks
+the type of the direct list view before loading any bytes. The final
+vector can overlap an earlier vector only where the earlier test found
+no match. Each load lies within the list and the current scheduler
+budget. The scalar loop still handles a match, negative indices, short
+tails, other layouts and every yielding iteration.
+
+- The first compiler test missed both operand orders. A helper call
+  after the first scalar miss saved time on long runs and cost too
+  much on short ones. Its inline replacement emits a vector comparison
+  and counts the trailing zero bits of a mask with a sentinel. The new
+  test failed against the helper build. All seven focused compiler and
+  ABI tests passed with the inline comparison. The runtime ABI stays
+  unchanged.
+- The fixture proved all 20 checks. Both native modes and MIR matched
+  an independent reference on 1,100 searches across all byte values,
+  negative and oversized starts, multiple vector lengths and long runs.
+  The test program proved 1,248 of 1,248 checks. A second program
+  proved all 101 checks and made 96 searches with tasks enabled.
+  Instrumenting the yield function across threads counted 170 calls
+  in each native mode and the scalar control.
+- With 200,000 separators per run, the inline loop took 0.834 times
+  the earlier wall time at 10 bytes per gap, 0.610 at 20, 0.407 at
+  64 and 0.156 at 500. It took 1.108 at zero and 1.051 at two.
+  These measurements used 39 alternating pairs per gap up to 64
+  and 21 pairs at 500. At 64 the build keeping proved checks took
+  0.491 times the previous wall time over 31 pairs.
