@@ -23,3 +23,10 @@ def main():
     leaf = Term.Pair(left=Term.Slot(index=1), right=Term.Name(key="n"))
     tree = Term.Pair(left=leaf, right=Term.Const(value=3))
     print(calc(tree, vars, cells))
+    mut counters: dict[str, int64] = {}
+    counters["small"] = -9223372036854775807 - 1
+    counters["other"] = 0
+    edge = Term.Pair(left=Term.Name(key="small"), right=Term.Name(key="other"))
+    print(calc(edge, counters, cells))
+    counters["small"] = 9223372036854775807
+    print(calc(edge, counters, cells))

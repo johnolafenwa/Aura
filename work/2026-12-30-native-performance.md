@@ -2036,3 +2036,21 @@ can still start a numbered sequence or a hash table.
   time ratio was 0.910. The intervals for word frequency, SQL, the LRU
   cache and the document database all included one over 25 pairs each.
   These preliminary comparisons shared the machine with compiler tests.
+
+## Returning Dictionary Values
+
+The recursive lookup fixture exercises both signed limits. Using the
+minimum integer to mean "retry the lookup" let a hit return one word
+without a pointer. The two implementations agreed on the fixture.
+The trial matched four more results and five errors, including missing
+keys, bad indices and overflow. One of the fixture's four checks proved.
+The recursive function accepts arbitrary keys, indices and operands, so
+membership, bounds and addition remain runtime-checked.
+
+I kept the fixture and dropped the calling convention change. Median
+paired time ratios for the interpreter were 1.013 over 57 pairs and
+0.981 over 75 pairs. Both intervals included one. I also dropped two
+attempts to inline the regex state transition and a word-sized ASCII
+decoder. Inlining the full transition grew the caller from 26,723 to
+207,336 bytes. The smaller version gave inconclusive times. The decoder
+passed 14 tests but took 1.034 times the previous SQL time over 67 pairs.
