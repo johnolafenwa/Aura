@@ -1343,10 +1343,11 @@ It removes:
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
 
-Removing an `assert` or a contract check removes the stop, and not always
-the work before it. The program may still compute the condition, along with
-the copies that `old(...)` makes. For example, a proved `forall` over a list
-can still visit every element on each call.
+Removing an `assert` or a clause removes the stop on failure, not the work of
+its condition. The program still computes a proved `forall`, class invariant,
+`old(...)` copy or `spec def` call unless LLVM finds that the result is unused
+and drops it. A `forall` over a list can cost as much as in a build that keeps
+the check, so avoid one in a function that runs in a hot loop.
 
 A check goes only when it is proved on every path that reaches it. A
 function's `requires` stays checked on entry, since a caller the verifier
@@ -1376,7 +1377,8 @@ trusts: a wrong proof would turn a trap into an out-of-bounds read, a
 wrapped integer, or a broken contract.
 [Differential tests](#comparing-check-removal) compare builds with and
 without the checks. Pass `--keep-proved-checks` when a program should not
-rely on proofs at run time.
+rely on proofs at run time. [What Proofs Trust](/manual/trust) lists every
+trusted part and the known gaps.
 
 An assembly template can change registers and memory outside the verifier's
 model. When an entry file or an imported module contains `asm` or

@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- The manual has a page on [what proofs trust](docs/manual/trust.md): every
+  part a proof relies on, the known gaps, and each trusted function of the
+  standard library with its reason.
+
 ## VS Code extension 0.19.0 — 2026-12-30
 
 - Bundles language server 0.19.0. The semantic interface version stays 20.
@@ -24,7 +28,7 @@ in this file.
 
 Aura 0.19.0 makes proof part of every build. `aura build`, `aura run` and
 `aura test` verify the program first, each function has a proof status, and
-a release build drops the stops it proves can never be reached. Release
+a release build leaves out the checks it proves can never fail. Release
 archives carry the Z3 solver, so nothing else needs installing. Types can
 state ranges and tensor shapes, proofs can be written step by step, and the
 whole standard library is proved or trusted with a reason. New packages
@@ -53,8 +57,7 @@ Things that change existing programs:
   `--keep-proved-checks` to keep them all. `--debug`, `--no-verify`, level
   `off` and `--freestanding` builds keep every check, and so does
   `aura run`. `--remove-proved-checks` spends longer on finding checks to
-  remove. The condition of a removed `assert` or contract check may still be
-  computed, so a `forall` over a long list still takes time. See [Trust](docs/manual/verification.md#trust).
+  remove. See [Trust](docs/manual/verification.md#trust).
 - `aura verify` accepts a negative `Duration`. It checks each wait instead:
   `sleep`, `select`, and the timeouts of tasks and queues need a duration
   that is not negative and at most 292 years. `Duration` comparisons and

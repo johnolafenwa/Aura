@@ -8,9 +8,16 @@ Last updated: 2026-12-30
 - Done: versions, changelog, trusted publishing to the Marketplace, install
   guides for Homebrew, apt and Chocolatey.
   [Work note](2026-12-30-v0.19.0-preview-release.md)
-- Published on 2026-12-30: GitHub, Open VSX and Homebrew. Chocolatey is in
-  review.
-- Remaining: the Visual Studio Marketplace, which needs a newer `vsce`.
+- Remaining: CI, benchmark results, the tag, and the Release run.
+
+## Trust page (in review)
+
+- Target: one public page with everything Aura's proofs trust and their
+  known gaps.
+- Done: [What Proofs Trust](../docs/manual/trust.md), its generated list of
+  trusted library functions, ADR-0340.
+  [Work note](2026-12-30-trust-page.md)
+- Remaining: CI. Merge after 0.19.0 is published.
 
 ## Remove proved checks by default (in review)
 

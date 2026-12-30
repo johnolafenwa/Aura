@@ -237,9 +237,7 @@ clamped number, the invariant is yours to write.
 A proof is also what lets a check go. `aura build` leaves out the bounds,
 overflow and contract checks it has proved can never fail. A function's
 `requires` always stays, so a value that arrives from outside still meets it
-while the program runs, and `aura run` keeps every check. The program may
-still compute the condition of a contract whose check is gone, so a `forall`
-over a long list keeps its cost.
+while the program runs, and `aura run` keeps every check.
 
 What the verifier decides is whether the program may run at all. `aura run`,
 `aura build`, and `aura test` verify the program first, at a *verification
