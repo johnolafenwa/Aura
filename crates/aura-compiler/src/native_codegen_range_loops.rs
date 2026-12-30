@@ -160,6 +160,18 @@ pub(super) fn changes(instruction: &Instruction, name: &str) -> bool {
         })
 }
 
+/// The locals `instruction` changes: each `name` for which [`changes`] is
+/// true.
+pub(super) fn changed_roots(instruction: &Instruction) -> Vec<&str> {
+    let target = assigned(instruction).map(|(target, _)| root(target));
+    instruction_accesses(instruction)
+        .into_iter()
+        .filter(|(_, access)| !matches!(access, Access::Read | Access::Consume))
+        .map(|(place, _)| root(place))
+        .chain(target)
+        .collect()
+}
+
 /// Whether anything but plain reads and assignments reaches the local
 /// `name`: a loan, a closure or a task that captures it, a cleanup, or a
 /// call that writes it back.
