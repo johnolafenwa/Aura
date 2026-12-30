@@ -11,6 +11,23 @@ with release Rust. Aim for a median time ratio of at most 1, at least 18
 wins and no program above 2. Measure direct generator reductions against
 plain loops separately, with a target ratio of at most 1.10.
 
+## Branch Result
+
+The [34-program comparison](2026-12-30-native-performance.csv) at
+`33f5a704` measured a median of 0.815 times checked Rust and 0.823
+times release Rust. Aura won 24 and 23 programs respectively. It
+took 0.707 times the 0.19 cutoff at the median. Each ratio compares
+the median of 11 elapsed times for the same program and input.
+Lower is better. These measurements predate the two final changes
+to literal key writes and local joins.
+
+The run used Linux x86-64 on an Intel Xeon Platinum 8573C and Rust
+1.95.0. The [comparison details](#comparison-after-dictionary-joins)
+cover CPU affinity, variability and the loopback subset. The main
+remaining gaps include the browser, SQL and the spreadsheet.
+The [benchmark guide](../benchmarks/cross_language/README.md)
+explains how to run both Rust profiles on another host.
+
 ## Work
 
 At the cutoff, summing filtered squares over a million integers took
@@ -3375,3 +3392,32 @@ call other functions without shortening the literal's lifetime.
   0.985 to 1.060. The intervals also included one for the document
   database, SQL engine, LRU cache and interpreter. Compiler tests
   ran on other cores.
+
+## Local Joins Of Dictionary Text
+
+A private list that collects dictionary text for a literal join
+can use the same buffer as an append-only parameter. The compiler
+checks the subscript's loan, the clone, each use of the temporary
+and the end of the loan. It also accepts the same read in a borrowed
+helper and an optional helper that replaces literals. A prior entry
+probe, an observed intermediate value or a contract on the helper
+keeps the ordinary read.
+
+- The first compiler run found no direct append for a local list.
+  The allocation test first counted 506 boxes at 100 iterations
+  and 56 at ten. The counts agree after the change. All 16 focused
+  compiler and interface tests and three representation tests passed.
+- Both native modes and MIR agreed with an independent implementation
+  on 3,468 rows and 2,337,976 bytes. All five diagnostic comparisons
+  preserved the code, message, span and native frames. Three missing
+  entries reported AU4003. Oversized replacements and joins reported
+  AU4005. Both native modes also passed the 1,156-row comparison for
+  joins through a mutable parameter.
+- The fixture keeps three key presence checks at run time. The
+  timing probe proved four of five checks. Its dictionary parameter
+  can also lack the requested key.
+- A probe that appended the raw and escaped values 10,000 times
+  reduced allocations from 50,008 boxes to eight. Both versions
+  released every box. At 350,000 iterations the probe took 0.482
+  times its control in 43 alternating pairs. The interval ran
+  from 0.454 to 0.503. Compiler and runtime tests ran on other cores.

@@ -1182,3 +1182,29 @@ fn literal_dictionary_assignments_do_not_clone_the_key_on_every_write() {
     };
     assert_eq!(sample(100), sample(10));
 }
+
+#[test]
+fn local_dictionary_joins_allocate_no_box_per_read() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def escape(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;")
+
+def render(table: dict[str, str], key: str) -> str:
+    mut parts: list[str] = []
+    for _ in range({n}):
+        parts.append(table[key].clone())
+        parts.append(escape(table[key].clone()))
+    return "/".join(parts)
+
+def main():
+    print(render({{"k": "猫<&"}}, "k"))
+"#
+        );
+        let (out, stats) = run_with_stats("repr-local-dictionary-join", &source, "direct");
+        assert_eq!(out, format!("{}\n", vec!["猫<&/猫&lt;&amp;"; n].join("/")));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(sample(100), sample(10));
+}

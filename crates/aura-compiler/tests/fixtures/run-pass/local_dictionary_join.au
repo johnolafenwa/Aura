@@ -1,0 +1,35 @@
+def escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;")
+
+
+def read(table: dict[str, str], key: str) -> str:
+    return table[key].clone()
+
+
+def raw(keys: list[str], table: dict[str, str]) -> str:
+    mut parts: list[str] = []
+    for key in keys:
+        parts.append(table[key].clone())
+    return "|".join(parts)
+
+
+def escaped(keys: list[str], table: dict[str, str]) -> str:
+    mut parts = ["first"]
+    for key in keys:
+        parts.append(escape(table[key].clone()))
+    return "•".join(parts)
+
+
+def via_helper(keys: list[str], table: dict[str, str]) -> str:
+    mut parts: list[str] = []
+    for key in keys:
+        parts.append(read(table, key))
+    return ",".join(parts)
+
+
+def main():
+    names = ["α", "cat", "", "α"]
+    table = {"α": "β&", "cat": "<猫", "": ""}
+    print(raw(names, table))
+    print(escaped(names, table))
+    print(via_helper(names, table))

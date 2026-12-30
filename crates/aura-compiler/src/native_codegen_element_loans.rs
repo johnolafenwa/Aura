@@ -3738,7 +3738,7 @@ pub(super) fn shadow_entry_copy_loans<'f>(
 
 /// The place `instruction` clones or copies into a new value, when it is
 /// such a call: `d[k].clone()` lowers to one on the entry loan.
-fn clone_receiver(instruction: &Instruction) -> Option<&str> {
+pub(super) fn clone_receiver(instruction: &Instruction) -> Option<&str> {
     match instruction {
         Instruction::Assign {
             value:

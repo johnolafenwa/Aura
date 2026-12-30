@@ -3932,6 +3932,7 @@ impl<'a> NativeCodegen<'a> {
             private_rows: private_rows::Rows::default(),
             recursive_leaves: None,
             private_joins: HashMap::new(),
+            has_map_joins: false,
             sorted_walks: HashMap::new(),
             split_pairs: HashMap::new(),
             byte_searches: if self.freestanding.is_none()
@@ -3995,6 +3996,9 @@ impl<'a> NativeCodegen<'a> {
             // or value shared with another task is changed.
             compiler.plan_private_lists(function);
             compiler.plan_joins(function, &self.join_plan);
+            if !self.safepoints_enabled {
+                compiler.plan_map_joins(function);
+            }
             compiler.plan_sorted_walks(function);
             compiler.plan_split_pairs(function);
         }
@@ -5591,6 +5595,7 @@ struct FunctionCompiler<'a> {
     private_lists: HashMap<String, private_lists::Fixed>,
     /// Locals observed only by appends and one final literal join.
     private_joins: HashMap<String, joins::Join>,
+    has_map_joins: bool,
     /// A private permutation with exactly the lifetime of the sorted
     /// portion of a record copy's use.
     sorted_walks: HashMap<String, Var>,
@@ -7233,7 +7238,7 @@ impl<'a> FunctionCompiler<'a> {
                     continue;
                 }
                 if !self.private_joins.is_empty() {
-                    if !self.program_shapes.map_selections.is_empty() {
+                    if self.has_map_joins {
                         if let Some(count) =
                             self.join_map_text(references, block, instruction_index)?
                         {

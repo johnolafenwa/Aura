@@ -22446,6 +22446,7 @@ fn private_joins_take_a_borrowed_dictionary_result_only_for_exact_reads() {
         source.replace("    match local.get", "    print(key)\n    match local.get"),
         source.replace("return value.clone()", "return value.to_upper()"),
         source.replace("defaults[key]", "defaults[\"x\"]"),
+        source.replace("return defaults[key]", "return local[key]"),
         source.replace("local.get(key)", "local.get(\"x\")"),
         source.replace("    return text.replace", "    print(text)\n    return text.replace"),
         source.replace(
@@ -22460,6 +22461,47 @@ fn private_joins_take_a_borrowed_dictionary_result_only_for_exact_reads() {
         &source.replace("return table[key]", "print(key)\n    return table[key]"),
         "aura_fn_write_raw",
     ));
+}
+
+#[test]
+fn local_dictionary_joins_accept_only_the_unobserved_part() {
+    let source = include_str!("../tests/fixtures/run-pass/local_dictionary_join.au");
+    let direct = |source: &str, name: &str| {
+        let mir = lower_source_to_mir(source).expect("local dictionary join lowers");
+        let object = emit_unoptimized_object(&mir).expect("local dictionary join emits");
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_try_join_map_text"))
+    };
+    for name in ["aura_fn_raw", "aura_fn_escaped", "aura_fn_via_helper"] {
+        assert!(direct(source, name), "{name}");
+    }
+    for changed in [
+        source.replace(
+            "parts.append(table[key].clone())",
+            "parts.append(table[key].to_upper())",
+        ),
+        source.replace(
+            "parts.append(table[key].clone())",
+            "part = table[key].clone()\n        print(part)\n        parts.append(part)",
+        ),
+        source.replace(
+            "    return \"|\".join",
+            "    print(parts.len())\n    return \"|\".join",
+        ),
+    ] {
+        assert!(!direct(&changed, "aura_fn_raw"), "{changed}");
+    }
+    let guarded = source.replace(
+        "    return table[key]",
+        "    requires key != \"cat\"\n    return table[key]",
+    );
+    assert!(!direct(&guarded, "aura_fn_via_helper"));
+    let effect = source.replace(
+        "    return text.replace",
+        "    print(text)\n    return text.replace",
+    );
+    assert!(!direct(&effect, "aura_fn_escaped"));
 }
 
 #[test]

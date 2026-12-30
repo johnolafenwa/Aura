@@ -4,90 +4,28 @@ Last updated: 2026-12-30
 
 ## 0.20 Native Performance (in progress)
 
-- Target: speed up ordinary Aura programs from the 0.19 source cutoff
-  `d99a2145` on `codex/0.20-optimization`. Compare the same 34 programs
-  against checked Rust and release Rust. Keep checked arithmetic, proof
-  obligations, ownership and diagnostics.
-- Done: fuse scalar generator reductions, prove bounded polynomial sums,
-  group private rows and use compact storage for enums, lists and small
-  dictionaries. Borrow text across reads, join private strings directly
-  and avoid building unobserved JSON and regex results. Store typed, matched
-  and split strings without whole value tags. Format private suffixes
-  directly into a string addition. Append literal replacement results
-  directly into private joins. Compare short literal prefixes and
-  suffixes in place after checking the length. Replace text in a
-  private list without rebuilding its string view. Keep up to five
-  words of class fields inside each value. Grow large string counter
-  tables in parts. Compare 16 bytes at a time in bounded, counted
-  and sentinel search loops.
-  Find consecutive integer keys by offset. Request zeroed storage for
-  large scalar fills. Keep bulk fills with a proved length invariant.
-  Sort short compact strings together with their original positions.
-  Use two radix passes on large lists of nearby int64 values. Convert
-  the case of short borrowed ASCII strings in one word. Write escaped
-  text into the space a private join reserves for it. Look up borrowed
-  keys in a private numbered dictionary without entering a task boundary.
-  Copy a dictionary string directly into its lookup result. Preserve
-  integer offsets after sparse dictionary deletions. Read text from a
-  borrowed dictionary directly into an append-only join. Update a
-  dictionary with a literal key without cloning it.
-  The [work note](2026-12-30-native-performance.md) records the
-  implementation, experiments, measurements and limits.
-- Verification: all 44 operation probes matched checked Rust. The filtered
-  generator ran within 1.1 times the direct loop without per-item boxes.
-  At `4666be60` all 34 programs matched in four builds. Eleven runs gave
-  medians of 0.832 times checked Rust and 0.849 times release Rust, with
-  23 and 24 wins. The largest ratios were 1.761 and 1.783. Excluding the
-  five loopback programs gave medians of 0.832 and 0.837. These figures
-  predate the counter change. All 2,068 runtime tests and ten
-  backtrace tests passed. Clippy passed on both libraries. Both native
-  modes matched MIR on 1,350 lists, 3,264 regex replacement lengths
-  and 3,200 escaping cases. Template rendering used 830,000 fewer boxes
-  and took 0.886 times its prior wall time across 63 pairs. All 38
-  representation tests passed. Both native modes and MIR matched
-  23,976 prefix and suffix results. The private replacement probe
-  took 0.621 times the previous wall time across 65 pairs.
-  Both native modes matched MIR on 918 class and list cases.
-  Word frequency used 33% less peak memory in 69 pairs. All 3,447
-  compiler tests through the regex length change passed. Both native
-  modes matched MIR on 1,100 byte searches. The task probe yielded
-  170 times with both builds and the scalar control. The integer-key
-  probe took 0.893 times the previous wall time over 39 pairs.
-  The counted and sentinel variants matched on 1,801 cases. The task
-  probe counted 253 yields in all three builds.
-  Both fill tests passed. A sparse eight-million-integer probe used
-  0.194 times the prior peak memory across 33 pairs.
-  All 21 list sort tests passed. Sorting 100,000 records took 0.894
-  times the previous wall time across 81 pairs.
-  The annotated fill matched on six variants. All 61 checks proved.
-  Sorting 350,000 nearby integers took 0.730 times the previous wall
-  time across 67 pairs.
-  Word frequency took 0.896 times its prior wall time across 49 pairs.
-  With compiler tests running, all 34 outputs matched at `a00b24b2`.
-  Medians were 0.939 times checked Rust and 0.925 times release Rust.
-  The template renderer took 0.959 times its previous wall time over
-  49 pairs. Both native modes matched MIR on 3,200 escaping cases.
-  The larger counter layout slowed the interpreter and was dropped.
-  All 23 text lookup tests passed. The cache took 0.935 times its
-  previous wall time over 89 pairs.
-  Both native modes and MIR matched all 144 dictionary string results.
-  String reads took 0.867 times their control over 39 pairs. The JSON
-  offset trial gave no clear gain and was dropped.
-  The deletion probe took 0.716 times its control across 33 quiet
-  pairs. The database ratio was 0.986 in 61 quiet rotations. The
-  alternative short key representation slowed the interpreter and
-  was dropped. All 3,452 compiler tests passed before the join work.
-  The join removed 840,000 boxes from template rendering. The renderer
-  took 0.823 times its control and 0.886 times the build before the
-  string copy change. Both native modes and MIR matched 1,156 rows.
-  In a quiet comparison at `33f5a704` all 34 outputs agreed.
-  The medians were 0.815 times checked Rust and 0.823 times release
-  Rust, with 24 and 23 wins. The largest ratios were 1.730 and
-  1.894. The literal key probe took 0.822 times its control across
-  39 pairs. Both native modes matched MIR on 320 results.
-- Remaining: check local joins and the slowest workloads.
-  Repeat the compiler, representation, example and comparison checks
-  on the final build.
+- Target: optimize ordinary Aura programs on `codex/0.20-optimization`
+  from the 0.19 source cutoff `d99a2145`. Preserve checked arithmetic,
+  proof obligations, ownership and diagnostics.
+- Done: fuse scalar generator reductions, prove bounded sums, group
+  private rows and use compact representations for enums, lists and
+  dictionaries. Borrow string views and append dictionary text directly
+  to private joins. The [work note](2026-12-30-native-performance.md)
+  records the changes, alternatives and checks.
+- Results: the [34-program run](2026-12-30-native-performance.csv)
+  at `33f5a704` matched all outputs. Median elapsed time was 0.815
+  times checked Rust, 0.823 times release Rust and 0.707 times the
+  cutoff. Aura won 24 and 23 programs against Rust. The largest
+  ratios were 1.730 and 1.894. The generator stayed within 1.10
+  times the plain loop. The run predates the two changes to literal
+  key writes and local joins.
+- Verification: all 44 operation probes matched checked Rust. All
+  3,452 compiler tests passed before the dictionary join work.
+  Sixteen focused compiler tests, 41 representation tests and
+  12 benchmark tests passed. Both native modes agreed with MIR on
+  3,468 local joins and 320 dictionary results.
+- Remaining: measure private stacks initialized with values, finish
+  verification and publish the branch.
 
 ## Remove proved checks by default (in review)
 

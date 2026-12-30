@@ -252,9 +252,7 @@ impl FunctionCompiler<'_> {
             target = next.target;
             rest = tail;
         }
-        if steps.len() == 1
-            || !self.ordinary_join_input(target)
-            || !self.owns_str_temporary(target)
+        if steps.len() == 1 || !self.ordinary_join_input(target) || !self.owns_str_temporary(target)
         {
             return Ok(0);
         }
