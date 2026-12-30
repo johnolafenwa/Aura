@@ -166,8 +166,14 @@ pub fn limit_memory(_limit: u64) -> Result<(), Failure> {
 /// The names of files and their sizes stay visible, as on Linux. Of the
 /// system's settings a process sees what describes the processor and the
 /// system's version, not its name, its connections or other processes.
+///
+/// The default leaves out the three below it. The first would show the
+/// arguments and the environment of the caller.
 const PROFILE: &str = r#"(version 1)
 (deny default)
+(deny process-info*)
+(deny iokit-get-properties)
+(deny nvram*)
 (allow file-read-metadata)
 (allow sysctl-read
   (sysctl-name-prefix "hw.")
