@@ -96,9 +96,10 @@ stays short and the limits are reviewed along with the code.
 
 ## Only the time
 
-A process costs a few milliseconds to start. That is nothing next to a plug-in
-and far too much for a small step inside a loop. When time is all you want to
-limit, `control.budget` does it inside the task you are in:
+A process takes about 3 ms to start on Linux and 20 ms on macOS. That is
+nothing next to a plug-in and far too much for a small step inside a loop. When
+time is all you want to limit, `control.budget` does it inside the task you are
+in:
 
 <<< ../../examples/sandbox/time_budget.au{aura}
 

@@ -181,9 +181,10 @@ before the program can use it.
 
 **macOS** has no dependable memory limit for one process. Aura watches the
 process and stops it after it goes over, so a program that allocates quickly
-can go past the limit first. In our tests a program with a limit of 256 MB
-reached 263 MB on macOS 15 and 377 MB on macOS 26. Pass `allow_partial=true`
-to accept that.
+can go past the limit first. In our tests an Aura program that filled lists
+stopped within 11 MB of its 256 MB limit. Four threads that wrote memory as
+fast as they could got up to 137 MB past it. Pass `allow_partial=true` to
+accept that.
 
 **Windows** returns `Unsupported` for every sandbox. `control.budget` works
 there.
@@ -195,7 +196,10 @@ returns `Unsupported`. [Freestanding](/manual/freestanding) and
 
 ## Cost Of A Call
 
-TBD
+Each call starts a process, which takes about 3 ms on Linux and 20 ms on
+macOS. We measured 200 calls of an empty function: on Linux 6.18 with a
+2.1 GHz Xeon, and on GitHub's virtual machines with macOS 15 and macOS 26. A
+real Mac may be faster. Copying large arguments and results adds to that.
 
 Use a sandbox for work that is worth a process: a plugin, one request, one
 file from a stranger. For small steps, call the function directly or use

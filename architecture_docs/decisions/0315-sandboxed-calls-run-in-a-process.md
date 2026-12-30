@@ -46,7 +46,7 @@ rights, and C code in a task can do anything the program can.
 
 ## Consequences
 
-- A call costs the start of a process, a few milliseconds.
+- A call costs the start of a process: about 3 ms on Linux, 20 ms on macOS.
 - The function has fresh module state and only plain data.
 - Windows returns `Unsupported`. Job objects and AppContainer can follow.
 - A sandbox is not described as safe against hostile code until a security
