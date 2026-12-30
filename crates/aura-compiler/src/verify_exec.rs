@@ -4321,17 +4321,15 @@ impl<'a> Exec<'a> {
             }
             // The program computed the constant before it started, and
             // nothing writes to it.
-            Rvalue::ModuleConstant { key, .. } => {
-                match self.cx.frozen.get(key.as_str()).copied() {
-                    Some(FrozenValue::List(element_type, items)) => {
-                        let Some(value) = self.frozen_list(element_type, items) else {
-                            return fresh_target(self);
-                        };
-                        value
-                    }
-                    _ => return fresh_target(self),
+            Rvalue::ModuleConstant { key, .. } => match self.cx.frozen.get(key.as_str()).copied() {
+                Some(FrozenValue::List(element_type, items)) => {
+                    let Some(value) = self.frozen_list(element_type, items) else {
+                        return fresh_target(self);
+                    };
+                    value
                 }
-            }
+                _ => fresh_target(self),
+            },
             Rvalue::VecLiteral {
                 elements,
                 element_type,

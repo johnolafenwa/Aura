@@ -500,10 +500,10 @@ fn adjusted_binary_operand_types(
             right_ty = left_ty.clone();
         } else if is_integer_literal_expr(left_expr) || is_float_literal_expr(left_expr) {
             left_ty = right_ty.clone();
-        } else if is_integer_literal_expr(right_expr) || is_float_literal_expr(right_expr) {
-            right_ty = left_ty.clone();
-        } else if is_integer_constant_expr(right_expr)
-            && crate::sema::integer_type_bounds(&left_ty).is_some()
+        } else if is_integer_literal_expr(right_expr)
+            || is_float_literal_expr(right_expr)
+            || (is_integer_constant_expr(right_expr)
+                && crate::sema::integer_type_bounds(&left_ty).is_some())
         {
             right_ty = left_ty.clone();
         }

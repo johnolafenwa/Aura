@@ -2265,8 +2265,7 @@ pub fn verify_module(
                 // An erased check left open keeps every check of the
                 // program, so a build with a short limit gives it the
                 // usual one.
-                let erased_only =
-                    options.sites_only && options.timeout_ms <= QUICK_TIMEOUT_MS;
+                let erased_only = options.sites_only && options.timeout_ms <= QUICK_TIMEOUT_MS;
                 let full_ms = if erased_only {
                     Options::default().timeout_ms
                 } else {
@@ -3576,11 +3575,11 @@ mod tests;
 #[path = "verify_closures_tests.rs"]
 mod tests_closures;
 #[cfg(test)]
-#[path = "verify_imported_sites_tests.rs"]
-mod tests_imported_sites;
-#[cfg(test)]
 #[path = "verify_engine_tests.rs"]
 mod tests_engine;
+#[cfg(test)]
+#[path = "verify_imported_sites_tests.rs"]
+mod tests_imported_sites;
 #[cfg(test)]
 #[path = "verify_outcomes_tests.rs"]
 mod tests_outcomes;

@@ -1055,8 +1055,12 @@ booleans, with each integer type's range as a check:
   `Result` or of another enum, because a contract may not contain `match`
 - `min(xs)` and `max(xs)` also when the list is a field, as in
   `max(self.items)`
-- `len`, `abs`, `min`, and `max` of integers, list `append`, `pop`, `clear`,
-  element reads and writes, and `copy`
+- `len`, `abs`, `min`, and `max` of integers, list `append`, `extend`, `pop`,
+  `clear`, element reads and writes, `copy`, `xs + ys`, and `[x] * n`
+- module constants whose value is known before the program starts: integers
+  and `bool` in contracts and code, and lists of integers in code. In a
+  contract, a constant is not modeled when any parameter or local in the
+  program has its name
 - integer bit operations and shifts up to 64 bits. `<<` and `>>` are
   exact, with the count and lost-bits checks of the run time; `>>` keeps
   the sign. `&`, `|`, `^`, and `~` are exact, of literals and of values
@@ -1336,12 +1340,16 @@ aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 
 It removes:
 
-- the list bounds checks of element reads and element borrows
-  (`view x = xs[i]`), when the index is proved to be in range and not
-  negative, since an unchecked read does not count from the end of the list
+- the list bounds checks of element reads, element borrows
+  (`view x = xs[i]`), and writes of a number or `bool` (`xs[i] = v`), when
+  the index is proved to be in range and not negative, since an unchecked
+  access does not count from the end of the list
 - the overflow and zero-divisor checks of integer `+`, `-`, `*`, `//`, `%`,
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
+
+This covers every source module of the program, dependencies included, but
+not the standard library or the body of a `@trusted` function.
 
 A check goes only when it is proved on every path that reaches it. A
 function's `requires` stays checked on entry, since a caller the verifier
@@ -1362,7 +1370,9 @@ second for each one, and after three checks of a function run out of time,
 only the [built-in engine](#the-built-in-proof-engine) answers for the rest
 of that function. A check with no answer stays in the program. The limit
 counts solver steps, and answers go into the [proof cache](#proof-cache), so
-the next build does not ask again. `--remove-proved-checks` waits as long as
+the next build does not ask again. A check that no run makes, such as a class
+invariant at a function boundary, gets the full limit of `aura verify`, since
+one of these left open keeps every check in the program. `--remove-proved-checks` waits as long as
 `aura verify` does, which can remove more checks and take minutes. It needs a
 solver.
 

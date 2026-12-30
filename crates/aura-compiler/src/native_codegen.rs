@@ -16990,6 +16990,7 @@ impl<'a> FunctionCompiler<'a> {
     /// place. Any other list, or an index out of range, calls `function`
     /// with `words`, which copies shared storage, converts the form, or
     /// reports the same diagnostic as before.
+    #[allow(clippy::too_many_arguments)]
     fn emit_scalar_list_write(
         &mut self,
         list: Val,

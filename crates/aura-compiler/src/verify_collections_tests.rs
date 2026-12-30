@@ -1170,7 +1170,6 @@ fn a_check_that_does_not_read_a_sorted_list_is_decided_without_its_facts() {
     );
 }
 
-
 #[test]
 fn extended_and_repeated_lists_keep_their_elements() {
     assert_proved(
@@ -1228,7 +1227,11 @@ def past(first: list[int64]) -> int64:
 def main():
     pass
 "#,
-        &["4 ensures failed", "10 index in range failed", "15 index in range failed"],
+        &[
+            "4 ensures failed",
+            "10 index in range failed",
+            "15 index in range failed",
+        ],
     );
 }
 
