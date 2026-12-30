@@ -17,6 +17,7 @@ on:
       - 'scripts/check_doc_examples.py'
       - 'examples/**'
       - 'scripts/generate_llms.py'
+      - 'scripts/generate_trust_list.py'
   pull_request:
     paths:
       - '**/*.md'
@@ -32,6 +33,7 @@ on:
       - 'scripts/check_doc_examples.py'
       - 'examples/**'
       - 'scripts/generate_llms.py'
+      - 'scripts/generate_trust_list.py'
   workflow_dispatch:
 
 permissions:
@@ -58,6 +60,9 @@ jobs:
 
       - name: Install npm dependencies
         run: npm ci
+
+      - name: Check the trusted function list
+        run: npm run docs:trust:check
 
       - name: Check LLM documentation
         run: npm run docs:llms:check

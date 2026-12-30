@@ -29,6 +29,9 @@ in this file.
 - Fixed programs refused after they passed `aura check`: an unsigned value
   combined with `a if c else b` of two literals, and an integer combined with
   a constant expression, as in `x * (1 << 8)` or `x >> (2 * 2)`.
+- The manual has a page on [what proofs trust](docs/manual/trust.md): every
+  part a proof relies on, the known gaps, and each trusted function of the
+  standard library with its reason.
 
 ## VS Code extension 0.19.0 — 2026-12-30
 

@@ -16,7 +16,16 @@ Last updated: 2026-12-30
   program of 0.20.
 - Done: the package, tests, benchmark, manual page, ADR-0342, ADR-0343 and
   checkpoint 105. [Work note](2026-12-30-proved-decompressor.md)
-- Remaining: CI on the PR, and merge after 0.19.0 is published.
+- Remaining: CI on the PR.
+
+## Trust page (in review)
+
+- Target: one public page with everything Aura's proofs trust and their
+  known gaps.
+- Done: [What Proofs Trust](../docs/manual/trust.md), its generated list of
+  trusted library functions, ADR-0340.
+  [Work note](2026-12-30-trust-page.md)
+- Remaining: CI. Merge after 0.19.0 is published.
 
 ## Remove proved checks by default (in review)
 

@@ -115,6 +115,8 @@ and the divisor is never zero. When a check cannot be proved, the report
 gives the input that breaks it. [Contracts and proofs](/book/ch11-04-contracts-and-proofs)
 in the book teaches this step by step, and
 [Verification](/manual/verification) lists what the verifier models.
+[What Proofs Trust](/manual/trust) lists what a proof relies on and where it
+stops.
 
 ## Built For Agents And ML Infrastructure
 
