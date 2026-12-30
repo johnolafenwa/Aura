@@ -3856,6 +3856,7 @@ impl<'a> NativeCodegen<'a> {
             row_views,
             spare_lists,
             scalar_stacks: HashMap::new(),
+            private_joins: HashMap::new(),
             modular_folds,
             snapshot_vals: HashMap::new(),
             entry_bounds: HashMap::new(),
@@ -3895,6 +3896,12 @@ impl<'a> NativeCodegen<'a> {
             && self.module.ownership == crate::mir::MirOwnership::Explicit
         {
             compiler.plan_stacks(function, &fills);
+        }
+        if !self.debug_info
+            && self.freestanding.is_none()
+            && self.module.ownership == crate::mir::MirOwnership::Explicit
+        {
+            compiler.plan_joins(function);
         }
         compiler.retain_str_element_slots(|compiler, local, list| {
             compiler.result_slots.contains_key(local)
@@ -5423,6 +5430,8 @@ struct FunctionCompiler<'a> {
     spare_lists: Option<(spare_lists::SpareListPlan, Var)>,
     /// Confined int64 stacks whose only mutations are push and pop.
     scalar_stacks: HashMap<String, stacks::Stack>,
+    /// Locals observed only by appends and one final literal join.
+    private_joins: HashMap<String, joins::Join>,
     /// Entry blocks for grouped reductions over integers.
     modular_folds: HashMap<String, modular::Fold>,
     /// The list boxes the block being compiled reads views of from its
@@ -7785,6 +7794,9 @@ impl<'a> FunctionCompiler<'a> {
             return Ok(());
         }
         if let Instruction::Assign { target, .. } = instruction {
+            if self.private_joins.contains_key(target) {
+                return self.begin_join(target);
+            }
             // A stack literal can execute again on a loop backedge.
             if let Some(&stack) = self.scalar_stacks.get(target) {
                 self.clear_stack(stack);
@@ -20507,6 +20519,18 @@ impl<'a> FunctionCompiler<'a> {
             require_bound_args(op, args)?;
         }
         if let (
+            RuntimeOp::Str(StrOp::Join),
+            [MirArg {
+                value: Operand::Place(list),
+                ..
+            }],
+        ) = (op, args)
+        {
+            if self.private_joins.contains_key(list) {
+                return self.finish_join(list);
+            }
+        }
+        if let (
             RuntimeOp::Str(StrOp::Replace),
             [MirArg {
                 value: Operand::String(from),
@@ -21288,6 +21312,15 @@ impl<'a> FunctionCompiler<'a> {
             Some(Operand::String(text)) if element_ty == Type::named("str") => Some(text),
             _ => None,
         };
+        if op == ListOp::Push {
+            if let Some(join) = receiver_place
+                .and_then(|name| self.private_joins.get(name))
+                .cloned()
+            {
+                self.push_join_part(join, list, &args[0].value)?;
+                return Ok(unit_value(&mut *self.builder));
+            }
+        }
         let stack = receiver_place
             .and_then(|p| self.scalar_stacks.get(p))
             .copied();
@@ -27312,6 +27345,8 @@ mod fills;
 mod float_steps;
 #[path = "native_codegen_grids.rs"]
 mod grids;
+#[path = "native_codegen_joins.rs"]
+mod joins;
 #[path = "native_codegen_modular.rs"]
 mod modular;
 #[path = "native_codegen_reachability.rs"]

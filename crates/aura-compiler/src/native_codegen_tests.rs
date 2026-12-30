@@ -21709,7 +21709,10 @@ fn appending_decoded_bytes_borrows_only_a_pure_success_path() {
 
 #[test]
 fn cloned_words_cross_branches_only_from_stable_list_parameters() {
-    let source = include_str!("../tests/fixtures/run-pass/word_branches.au");
+    // Keep the list observable so the append exercises list storage
+    // even when an unobserved list would stream to the join.
+    let source = include_str!("../tests/fixtures/run-pass/word_branches.au")
+        .replace("    return", "    print(words.len())\n    return");
     let borrowed = |source: &str| {
         let mir = lower_source_to_mir(source).unwrap();
         let object = emit_unoptimized_object(&mir).unwrap();
@@ -21718,7 +21721,7 @@ fn cloned_words_cross_branches_only_from_stable_list_parameters() {
             .iter()
             .any(|s| s.ends_with("aura_direct_vec_push_str_view"))
     };
-    assert!(borrowed(source));
+    assert!(borrowed(&source));
     for other in [
         source.replace("if i == 0:", "print(word)\n        if i == 0:"),
         source
@@ -21860,5 +21863,36 @@ fn shifted_remainders_preserve_negative_inputs_and_checked_adds() {
         "(x % 4611686018427387905 + 4611686018427387905) % 4611686018427387905",
     ] {
         assert_eq!(count(expr), 2, "{expr}");
+    }
+}
+
+#[test]
+fn private_string_joins_accept_only_an_unobserved_list_and_constant_separator() {
+    let source = "def gather(words: list[str], sep: str) -> str:\n    mut parts: list[str] = []\n    for word in words:\n        parts.append(word.clone())\n    return \"|\".join(parts)\n\ndef main():\n    print(gather([\"ab\", \"cd\"], \"*\"))\n";
+    let streams = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_gather");
+        calls
+            .iter()
+            .any(|name| name.contains("aura_direct_join_push"))
+            && !calls
+                .iter()
+                .any(|name| name.contains("aura_direct_string_join"))
+    };
+    assert!(streams(source));
+    for changed in [
+        source.replace("\"|\".join", "sep.join"),
+        source.replace("    return", "    print(parts.len())\n    return"),
+        source.replace("    return", "    print(\"*\".join(parts))\n    return"),
+        source.replace("    return", "    parts.reverse()\n    return"),
+        source.replace("    return", "    print(parts)\n    return"),
+        source.replace("    return", "    parts = []\n    return"),
+        source.replace(
+            "    return",
+            "    extra = parts[-1].clone()\n    parts.append(extra)\n    return",
+        ),
+    ] {
+        assert!(!streams(&changed), "{changed}");
     }
 }

@@ -167,6 +167,8 @@ runtime_functions! {
     StringStripPrefix => ("aura_direct_string_strip_prefix", [I64, I64], Some(I64)),
     StringStripSuffix => ("aura_direct_string_strip_suffix", [I64, I64], Some(I64)),
     StringTrim => ("aura_direct_string_trim", [I64], Some(I64)),
+    JoinPush => ("aura_direct_join_push", [I64, I64, I64, I64, I64, I64], Some(I64)),
+    JoinFinish => ("aura_direct_join_finish", [I64, I64], Some(I64)),
     StringJoin => ("aura_direct_string_join", [I64, I64], Some(I64)),
     StringScalarAt => ("aura_direct_string_scalar_at", [I64, I64], Some(I64)),
     TextCodec => ("aura_direct_text_codec", [I64, I64, I64], Some(I64)),

@@ -502,3 +502,65 @@ The overflow probes reported AU4002 with the original operands. A further
 modulus large enough to overflow the addition. The generated wrap
 function uses one remainder instead of two. Its four checks proved.
 The argument index in the test driver depends on unmodeled `sys.args`.
+
+## Isolated Comparisons
+
+These are development measurements of the unchanged benchmark inputs.
+The harness pins the process to CPU 0, rotates execution order, compares
+the output at the check and timed sizes and takes the median wall time.
+Rust uses the repository's cross-language and release profiles. The
+earlier Aura build is `51a13674`. The later one is `d45fdca9`.
+
+| Program | Runs | Earlier ms | Later ms | Rust checked ms | Rust release ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQL | 15 | 105.05 | 88.51 | 41.62 | 41.53 |
+| Interpreter | 15 | 252.01 | 250.50 | 318.67 | 289.80 |
+| Markdown | 25 | 62.93 | 49.18 | 56.44 | 56.31 |
+| Image filters | 25 | 31.60 | 23.28 | 43.03 | 32.55 |
+| Spreadsheet | 25 | 58.50 | 54.15 | 30.91 | 29.45 |
+
+The interpreter took 297.22 ms with string sharing and the old lookup.
+A separate SQL experiment omitted the capacity read on a path that
+requires boxed elements. It took 89.15 ms against 87.20 for an identical
+rebuild with the read. The branch keeps the original check.
+
+## Short String Lists
+
+The branch keeps the ordinary representation of string lists. An experiment
+used 16-byte slots for strings of up to 15 bytes and switched to general
+storage on a longer value. The storage tests covered growth, snapshots,
+sorting, non-ASCII text, embedded zero bytes and the switch on assignment.
+A test caught a stale string view after the switch. All 1,975 runtime tests
+passed after the correction.
+
+That experiment cost more than it saved. In 19 paired runs SQL took
+96.19 ms against 96.67, the browser took 300.52 against 289.29 and
+regex scanning took 645.46 against 600.18. I removed the experiment.
+
+## Private String Joins
+
+An empty local string list can build the final text as the program
+appends parts. The compiler requires one join with a literal separator
+followed by release of the list. A read, a second assignment, a second
+join, a loan or another mutation retains the list. The builder receives
+the bytes of both owned and borrowed parts. It remembers whether an
+empty part has already arrived. A size error waits until the join.
+
+The object tests failed before the optimization. They cover a dynamic
+separator, escapes, reads, a second join and mutations. The fixture
+`private_string_joins.au` proves 14 of 14 checks. It and three related
+fixtures agree on MIR, native and native with `--keep-proved-checks`.
+A separate probe appended three 32 MiB strings. It returned early without
+an error and reported AU4005 when the join ran, on all three paths.
+The native runs freed all seven boxes on return and all six on error.
+All 1,972 runtime tests and 31 representation tests passed.
+
+In 21 paired runs on CPU 0, Markdown took 44.05 ms against 50.97 and
+used 235,762 boxes against 272,149. Checked Rust took 58.26 ms and
+release Rust took 58.92. The browser used 10,332 fewer boxes, with
+mixed timings. It took 285.91 ms against 292.63 on CPU 0 and 277.84
+against 265.41 on CPU 4. Word counting took 724.96 ms against 510.60
+on CPU 0 in 11 runs. A separate 15-run comparison on CPU 4 took
+233.17 ms against 256.26, with median peak memory of 32,352 KiB
+against 38,780. These builds also included a local index arithmetic
+experiment. The full suite is the comparison for the branch.

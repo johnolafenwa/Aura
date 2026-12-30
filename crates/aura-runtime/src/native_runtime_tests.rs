@@ -37896,3 +37896,36 @@ fn inline_slots_accept_frozen_text_keys_but_require_a_confined_map() {
         super::free_frozen_direct_value(frozen);
     }
 }
+
+#[test]
+fn private_joins_remember_empty_parts_and_delay_a_limit_error_until_the_join() {
+    let builder = super::aura_direct_format_begin("".as_ptr(), 0);
+    let mut state = 0;
+    for part in ["", "α", "", "tail"] {
+        state = super::aura_direct_join_push(
+            builder,
+            state,
+            "•".as_ptr(),
+            3,
+            part.as_ptr(),
+            part.len(),
+        );
+    }
+    let joined = super::aura_direct_join_finish(builder, state);
+    assert_eq!(expect_string(joined), "•α••tail");
+
+    let diagnostic = capture_direct_boundary_diagnostic(|| {
+        let large = "z".repeat(crate::runtime_value::MAX_STRING_BYTES / 2);
+        let builder = super::aura_direct_format_begin("".as_ptr(), 0);
+        let append = |state, part: &str| {
+            super::aura_direct_join_push(builder, state, ",".as_ptr(), 1, part.as_ptr(), part.len())
+        };
+        let first = append(0, &large);
+        let over = append(first, &large);
+        assert!(over < 0);
+        assert_eq!(append(over, "still evaluated"), over);
+        super::aura_direct_join_finish(builder, over);
+    });
+    assert_eq!(diagnostic.code, "AU4005");
+    assert!(diagnostic.message.contains("allocation limit"));
+}

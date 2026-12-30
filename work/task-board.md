@@ -27,11 +27,13 @@ Last updated: 2026-12-30
   append split parts can copy them directly into a string list.
   Repeated variants with one short text field can share frozen values.
   Bounded modular reductions can group eight inputs. Repeated floor
-  remainders can share a result across a checked shift.
+  remainders can share a result across a checked shift. An unobserved
+  local list of strings can build the result of a single literal join
+  directly. A size error still occurs at the join.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,971 runtime tests, 49 focused
+  walk passed with the hosted budget. All 1,972 runtime tests, 51 focused
   compiler tests and 31 representation tests passed.
 - Remaining: reduce the cost of temporary strings, dictionary probes
   and boxed rows in the slowest programs. Remeasure the full

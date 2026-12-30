@@ -2673,8 +2673,22 @@ impl FunctionCompiler<'_> {
     /// Appends the deferred copy `operand` moves to the `list[str]` `list`
     /// from its bytes, when it is one.
     pub(super) fn push_deferred_str_copy(&mut self, list: Val, operand: &Operand) -> bool {
-        let Operand::MovePlace(place) = operand else {
+        let Some(words) = self.take_deferred_str_copy(operand) else {
             return false;
+        };
+        self.builder.call(
+            self.runtime[RuntimeFn::VecPushStrView],
+            &[list, words.ptr, words.len],
+        );
+        self.release_view_arguments(words.released.into_iter().collect());
+        true
+    }
+
+    /// A consumer that copies the bytes must release the owner, if any,
+    /// after using the words.
+    pub(super) fn take_deferred_str_copy(&mut self, operand: &Operand) -> Option<ViewArgument> {
+        let Operand::MovePlace(place) = operand else {
+            return None;
         };
         let words = if self.word_copies.contains_key(place)
             || self.str_slots.get(place).is_some_and(|slot| slot.append)
@@ -2690,17 +2704,10 @@ impl FunctionCompiler<'_> {
                 len: self.builder.use_var(slot.len),
                 released: Some(owner),
             }
-        } else if let Some(words) = self.deferred_str_copies.remove(place.as_str()) {
-            words
         } else {
-            return false;
+            self.deferred_str_copies.remove(place.as_str())?
         };
-        self.builder.call(
-            self.runtime[RuntimeFn::VecPushStrView],
-            &[list, words.ptr, words.len],
-        );
-        self.release_view_arguments(words.released.into_iter().collect());
-        true
+        Some(words)
     }
 
     /// Keeps the words of the `str` whose bytes `value` copies into
