@@ -2932,3 +2932,30 @@ tails, other layouts and every yielding iteration.
   These measurements used 39 alternating pairs per gap up to 64
   and 21 pairs at 500. At 64 the build keeping proved checks took
   0.491 times the previous wall time over 31 pairs.
+
+## Consecutive Integer Keys
+
+An integer store after promotion checks whether the current keys and
+the new key form a consecutive run. On a match, the offset from the
+first key gives the slot. The dictionary keeps all keys and values in
+insertion order. It can answer an integer lookup without allocating or
+hashing, including one with a boxed key. A generic query can build the
+hashes on demand. A gap, removal or other structural write through the
+hash table returns to ordinary indexed storage.
+
+- The first test could not find the implicit index. The boxed lookup
+  test then caught a read that rebuilt the index. Tests cover 4,096
+  keys at five starting points including both limits, overwrites, gaps,
+  snapshots, mixed keys, deletion and reinsertion.
+- The 80 collection tests passed. A runtime test that waits for a
+  blocking worker failed when all threads shared a single CPU. It
+  passed in isolation and all 2,068 runtime tests passed with normal
+  scheduling. The timeout and the test are unchanged.
+- A label dictionary with 150,000 keys and 1.8 million probes took
+  0.893 times the previous wall time over 39 alternating pairs.
+  The interval was 0.774 to 0.992. All 12 checks proved after guarding
+  the command line index. This measurement predates the boxed lookup
+  change. The document database took 1.014 times the previous wall
+  time over 41 pairs with an interval of 0.883 to 1.106. The intervals
+  also included one for the ledger, interpreter, cache, SQL engine,
+  spreadsheet and graph traversal, each over 29 pairs.

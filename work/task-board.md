@@ -19,6 +19,7 @@ Last updated: 2026-12-30
   private list without rebuilding its string view. Keep up to five
   words of class fields inside each value. Grow large string counter
   tables in parts. Compare 16 bytes at a time in simple search loops.
+  Find consecutive integer keys by offset.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -27,7 +28,7 @@ Last updated: 2026-12-30
   medians of 0.832 times checked Rust and 0.849 times release Rust, with
   23 and 24 wins. The largest ratios were 1.761 and 1.783. Excluding the
   five loopback programs gave medians of 0.832 and 0.837. These figures
-  predate the counter change. All 2,061 runtime tests and ten
+  predate the counter change. All 2,068 runtime tests and ten
   backtrace tests passed. Clippy passed on both libraries. Both native
   modes matched MIR on 1,350 lists, 3,264 regex replacement lengths
   and 3,200 escaping cases. Template rendering used 830,000 fewer boxes
@@ -39,8 +40,9 @@ Last updated: 2026-12-30
   Word frequency used 33% less peak memory in 69 pairs. All 3,447
   compiler tests through the regex length change passed. Both native
   modes matched MIR on 1,100 byte searches. The task probe yielded
-  170 times with both builds and the scalar control.
-- Remaining: measure short searches, integer keys and the slower programs.
+  170 times with both builds and the scalar control. The integer-key
+  probe took 0.893 times the previous wall time over 39 pairs.
+- Remaining: test counted and sentinel searches and measure the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

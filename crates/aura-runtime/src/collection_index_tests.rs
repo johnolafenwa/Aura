@@ -1862,7 +1862,8 @@ fn a_large_integer_dict_checks_its_shortcut_against_the_live_entry() {
         _ => None,
     };
     let mut entries = DictEntries::new();
-    for key in 0..512 {
+    // Swap two keys to exercise the hashed representation.
+    for key in [1, 0].into_iter().chain(2..512) {
         entries.insert_i64(key, int(1000 - key));
     }
     let mut original = entries.clone();
@@ -2385,5 +2386,55 @@ fn packed_sparse_word_pairs_bound_probes_and_survive_growth() {
     assert_eq!(grown.get_word_pair(0), Some(Some(-1)));
     for i in 1..9000 {
         assert_eq!(grown.get_word_pair(i * 131), Some(Some(i)));
+    }
+}
+
+#[test]
+fn consecutive_integer_entries_need_no_hash_table_until_they_leave_the_run() {
+    let compact = |entries: &DictEntries| matches!(&entries.storage, Storage::Large(large) if large.index.is_implicit());
+    for first in [i64::MIN, -2000, 0, 42, i64::MAX - 4095] {
+        let mut entries = DictEntries::new();
+        for i in 0..4096 {
+            assert_eq!(entries.insert_i64(first + i, int(-i)), None);
+        }
+        assert!(compact(&entries));
+        let snapshot = entries.clone();
+        for i in (0..4096).rev().step_by(17) {
+            assert_eq!(
+                entries.indexed_value_of_i64(first + i),
+                Some(Some(&int(-i)))
+            );
+            assert_eq!(entries.insert_i64(first + i, int(i)), Some(int(-i)));
+            assert_eq!(snapshot.position_i64(first + i), Some(i as usize));
+            assert_eq!(snapshot.value_of_i64(first + i), Some(&int(-i)));
+        }
+        for key in [first.wrapping_sub(1), first.wrapping_add(4096)] {
+            assert_eq!(entries.indexed_value_of_i64(key), Some(None));
+        }
+        assert!(compact(&entries));
+        assert_eq!(entries.value_of(&int(first + 4095)), Some(&int(4095)));
+        assert!(
+            compact(&entries),
+            "a boxed integer probe should use the same slots"
+        );
+        assert_eq!(
+            entries.remove_i64(first + 1),
+            Some((int(first + 1), int(-1)))
+        );
+        assert_eq!(entries.insert_i64(first + 1, int(88)), None);
+        assert_eq!(entries.get(4095), Some(&(int(first + 1), int(88))));
+        assert_eq!(entries.value_of_i64(first + 2), Some(&int(-2)));
+        assert_eq!(snapshot.value_of_i64(first + 1), Some(&int(-1)));
+        assert!(compact(&snapshot));
+        let mut mixed = snapshot.clone();
+        mixed.insert_str("field", int(17));
+        assert_eq!(mixed.value_of_str("field"), Some(&int(17)));
+        assert_eq!(mixed.value_of_i64(first + 123), Some(&int(-123)));
+        let mut gap = snapshot;
+        let other = first.wrapping_add(8192);
+        assert_eq!(gap.insert_i64(other, int(42)), None);
+        assert_eq!(gap.value_of_i64(other), Some(&int(42)));
+        assert_eq!(gap.value_of(&int(first)), Some(&int(0)));
+        assert!(!compact(&gap));
     }
 }
