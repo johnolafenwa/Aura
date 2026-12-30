@@ -58,10 +58,10 @@ use crate::runtime_value::{
     queue_receive_closed, queue_receive_item, queue_receive_timed_out, read_file_limited,
     recv_for_registered_producers_iteration, recv_for_task_group_iteration, render_float,
     render_float32, result_err, result_ok, round_float_to_int64, round_numeric_value,
-    run_blocking_io, run_lightweight_root_task_with_forced_exit_cleanup, select_runtime_values,
-    send_error_cancelled, send_error_closed, send_error_full, send_error_timed_out,
-    set_current_task_native_slot, sleep_with_runtime_scheduler, slice_text, slice_text_step,
-    slice_vec_owned, slice_vec_owned_step, spawn_lightweight_task_with_cancellation,
+    run_blocking_io, run_native_root_task, select_runtime_values, send_error_cancelled,
+    send_error_closed, send_error_full, send_error_timed_out, set_current_task_native_slot,
+    sleep_with_runtime_scheduler, slice_text, slice_text_step, slice_vec_owned,
+    slice_vec_owned_step, spawn_lightweight_task_with_cancellation,
     spawn_lightweight_task_with_cancellation_and_forced_exit_cleanup_and_stack_and_result_repeatability_registered,
     task_group_cleanup_should_cancel, task_result_cancelled, task_result_error, task_result_ready,
     task_result_timed_out, try_array_buffer, try_clone_array_containing_value, wait_all_cancelled,
@@ -7293,6 +7293,21 @@ pub extern "C-unwind" fn aura_direct_runtime_init(
 
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_run_root(thunk_ptr: i64) -> i32 {
+    unsafe { run_root(thunk_ptr, false) }
+}
+
+/// Runs a program with no reachable task start. The runtime thread can
+/// host the sole worker unless the user requested a worker count.
+///
+/// # Safety
+///
+/// A nonzero pointer must identify the generated main thunk.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_run_serial_root(thunk_ptr: i64) -> i32 {
+    unsafe { run_root(thunk_ptr, true) }
+}
+
+unsafe fn run_root(thunk_ptr: i64, serial: bool) -> i32 {
     task_runtime_boundary(|| {
         if thunk_ptr == 0 {
             runtime_error("invalid direct root thunk pointer");
@@ -7305,7 +7320,7 @@ pub unsafe extern "C-unwind" fn aura_direct_run_root(thunk_ptr: i64) -> i32 {
             }
         }
         let module_constant_cleanup = ModuleConstantCleanup;
-        let result = run_direct_root_task(thunk);
+        let result = run_direct_root_task(thunk, serial);
         // The report counts the boxes the program left, so the module
         // constants go first.
         drop(module_constant_cleanup);
@@ -7322,9 +7337,12 @@ pub unsafe extern "C-unwind" fn aura_direct_run_root(thunk_ptr: i64) -> i32 {
     })
 }
 
-fn run_direct_root_task(thunk: NativeThunk) -> std::result::Result<Value, Diagnostic> {
+fn run_direct_root_task(
+    thunk: NativeThunk,
+    serial: bool,
+) -> std::result::Result<Value, Diagnostic> {
     unsafe {
-        run_direct_root_task_with_forced_exit_cleanup(thunk, || {
+        run_direct_root_task_with_forced_exit_cleanup(serial, thunk, || {
             discard_current_direct_task_runtime_state();
         })
     }
@@ -7341,6 +7359,7 @@ fn run_direct_root_task(thunk: NativeThunk) -> std::result::Result<Value, Diagno
 /// been reset when the callback runs, and it must not panic because scheduler
 /// teardown must continue retiring the remaining task records.
 unsafe fn run_direct_root_task_with_forced_exit_cleanup<C>(
+    serial: bool,
     thunk: NativeThunk,
     forced_exit_cleanup: C,
 ) -> std::result::Result<Value, Diagnostic>
@@ -7350,7 +7369,8 @@ where
     std::thread::Builder::new()
         .stack_size(DIRECT_RUNTIME_STACK_SIZE)
         .spawn(move || unsafe {
-            run_lightweight_root_task_with_forced_exit_cleanup(
+            run_native_root_task(
+                serial,
                 move || {
                     with_direct_task_runtime_scope(|| {
                         with_cancellation_scope(CancellationContext::default(), || {
@@ -12390,6 +12410,29 @@ pub extern "C-unwind" fn aura_direct_vec_push_scalar(vec: *mut OpaqueValue, bits
     })
 }
 
+/// Initializes a fresh scalar list in one allocation. The return value
+/// is the number of loop iterations completed. Zero leaves the generated
+/// loop to take its usual path, including on a failed reservation.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_fill_scalar(
+    vec: *mut OpaqueValue,
+    bits: i64,
+    kind: i64,
+    count: i64,
+) -> i64 {
+    // Bound speculative allocation even if the loop limit is enormous.
+    if !(1..=16_777_216).contains(&count) {
+        return 0;
+    }
+    // SAFETY: generated code passes null or a live box with no access
+    // in progress. Shared boxes are refused before accessing their data.
+    if unsafe { grow_scalar_list_by::<true>(vec, bits, kind, count as usize) } {
+        count
+    } else {
+        0
+    }
+}
+
 /// The whole of a scalar append for the list generated code's inline
 /// append found full: a confined list that keeps scalars of `kind` unboxed
 /// in storage no other list shares. It takes in what generated code
@@ -12404,6 +12447,18 @@ pub extern "C-unwind" fn aura_direct_vec_push_scalar(vec: *mut OpaqueValue, bits
 /// calling thread with no access to it in progress.
 #[inline]
 unsafe fn grow_scalar_list(vec: *mut OpaqueValue, bits: i64, kind: i64) -> bool {
+    unsafe { grow_scalar_list_by::<false>(vec, bits, kind, 1) }
+}
+
+/// Same safety requirements as `grow_scalar_list`. A fill only accepts
+/// an empty list. Single appends keep the usual geometric growth.
+#[inline]
+unsafe fn grow_scalar_list_by<const FILL: bool>(
+    vec: *mut OpaqueValue,
+    bits: i64,
+    kind: i64,
+    count: usize,
+) -> bool {
     use DirectScalarKind as K;
     // SAFETY: the caller's contract.
     let Some(header) = (unsafe { vec.as_ref() }) else {
@@ -12411,6 +12466,9 @@ unsafe fn grow_scalar_list(vec: *mut OpaqueValue, bits: i64, kind: i64) -> bool 
     };
     // A shared or frozen value has a lock, and takes it on the general path.
     if !header.shared_lock.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    if FILL && header.list_len.get() != 0 {
         return false;
     }
     let Some(kind) = K::from_code(kind) else {
@@ -12438,13 +12496,20 @@ unsafe fn grow_scalar_list(vec: *mut OpaqueValue, bits: i64, kind: i64) -> bool 
                 }
             }
             let value = $value;
-            if values.capacity() == 0 {
-                // A list's first storage is one small block, made with no
-                // growth: room for four elements, or the sixteen bytes the
-                // smallest block has.
-                *values = Vec::with_capacity((16 / std::mem::size_of_val(&value)).max(4));
+            if FILL {
+                if !values.is_empty() || values.try_reserve_exact(count).is_err() {
+                    return false;
+                }
+                values.resize(count, value);
+            } else {
+                if values.capacity() == 0 {
+                    // A list's first storage is one small block, made with no
+                    // growth: room for four elements, or the sixteen bytes the
+                    // smallest block has.
+                    *values = Vec::with_capacity((16 / std::mem::size_of_val(&value)).max(4));
+                }
+                values.push(value);
             }
-            values.push(value);
             header.list_elements.set(values.as_ptr() as usize);
             header.list_len.set(values.len());
             header.list_capacity.store(

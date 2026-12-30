@@ -1,0 +1,244 @@
+//! Fill a fresh list in one allocation before a counted loop. Leave the
+//! loop intact. Its cursor starts at the number of elements the runtime
+//! filled, or zero when it declines. A negative limit already skips it.
+//!
+//! The caller excludes debugger builds and programs with task starts.
+//! The matched loop does no work except one scalar append per iteration.
+//! Its cursor cannot overflow: it advances from zero only below an int64
+//! limit. No read or write of a view moves ahead of the loop.
+
+use super::*;
+use crate::mir::{instruction_place_mentions, terminator_place_mentions};
+
+pub(super) struct Fill<'a> {
+    list: &'a str,
+    cursor: &'a str,
+    limit: &'a str,
+    item: &'a Operand,
+    element: &'a Type,
+    kind: ScalarElement,
+}
+
+fn next<'a>(block: &BasicBlock, blocks: &HashMap<&str, &'a BasicBlock>) -> Option<&'a BasicBlock> {
+    let Terminator::Goto(label) = &block.terminator else {
+        return None;
+    };
+    blocks.get(label.as_str()).copied()
+}
+
+fn assignment(instruction: &Instruction) -> Option<(&str, &Rvalue)> {
+    match instruction {
+        Instruction::Assign { target, value } => Some((target, value)),
+        _ => None,
+    }
+}
+
+pub(super) fn plan<'a>(
+    function: &MirFunction,
+    entry: &'a BasicBlock,
+    blocks: &HashMap<&str, &'a BasicBlock>,
+) -> Option<Fill<'a>> {
+    // Lowering freezes the range endpoint before entering the loop.
+    let [before @ .., zero, end] = entry.instructions.as_slice() else {
+        return None;
+    };
+    let (cursor, Rvalue::Use(Operand::Int(0))) = assignment(zero)? else {
+        return None;
+    };
+    let (limit, Rvalue::Use(_)) = assignment(end)? else {
+        return None;
+    };
+    let header = next(entry, blocks)?;
+    let [test] = header.instructions.as_slice() else {
+        return None;
+    };
+    let (
+        flag,
+        Rvalue::Binary {
+            op: BinaryOp::Less,
+            left: Operand::Place(left),
+            right: Operand::Place(right),
+            ..
+        },
+    ) = assignment(test)?
+    else {
+        return None;
+    };
+    let Terminator::Branch {
+        condition: Operand::Place(cond),
+        then_label,
+        ..
+    } = &header.terminator
+    else {
+        return None;
+    };
+    if left != cursor || right != limit || cond != flag {
+        return None;
+    }
+
+    let step = *blocks.get(then_label.as_str())?;
+    let [bind, increment] = step.instructions.as_slice() else {
+        return None;
+    };
+    let (binding, Rvalue::Use(Operand::Place(index))) = assignment(bind)? else {
+        return None;
+    };
+    let (
+        updated,
+        Rvalue::Binary {
+            op: BinaryOp::Add,
+            left: Operand::Place(previous),
+            right: Operand::Int(1),
+            ..
+        },
+    ) = assignment(increment)?
+    else {
+        return None;
+    };
+    if index != cursor || updated != cursor || previous != cursor {
+        return None;
+    }
+    let body = next(step, blocks)?;
+    let back = next(body, blocks)?;
+    if !matches!(&back.instructions[..], [Instruction::Safepoint])
+        || next(back, blocks)?.label != header.label
+    {
+        return None;
+    }
+    // An append statement discards the unit result. A comprehension
+    // leaves it unused.
+    let [copy, append, tail @ ..] = body.instructions.as_slice() else {
+        return None;
+    };
+    let (saved, Rvalue::Use(item)) = assignment(copy)? else {
+        return None;
+    };
+    let (
+        result,
+        Rvalue::Call {
+            callee:
+                CallTarget::Runtime {
+                    op: RuntimeOp::List(ListOp::PushScalar(kind)),
+                    receiver: Some(Operand::Place(list)),
+                    receiver_place: Some(receiver),
+                },
+            args,
+            ..
+        },
+    ) = assignment(append)?
+    else {
+        return None;
+    };
+    if receiver != list
+        || !matches!(args.as_slice(), [MirArg {value: Operand::Place(arg), writeback_place: None, ..}] if arg == saved)
+        || !(tail.is_empty()
+            || matches!(tail, [Instruction::Eval { value: Operand::Place(discarded) }] if discarded == result))
+    {
+        return None;
+    }
+    // Only scalar copies may separate the empty literal and the range.
+    let mut setup = before.iter().rev();
+    let (target, literal) = setup.find_map(|instruction| match assignment(instruction) {
+        Some((temp, Rvalue::Use(_))) if temp.starts_with("%t") => None,
+        other => Some(other),
+    })??;
+    let Rvalue::VecLiteral {
+        elements,
+        element_type: element,
+    } = literal
+    else {
+        return None;
+    };
+    if target != list
+        || !elements.is_empty()
+        || ScalarElement::of(element)? != *kind
+        || function.params.iter().any(|param| param.name == *list)
+    {
+        return None;
+    }
+
+    let temps = [cursor, limit, flag, binding, saved, result];
+    for (i, name) in temps.iter().enumerate() {
+        if !name.starts_with("%t") || temps[..i].contains(name) || *name == list {
+            return None;
+        }
+    }
+    let ty = |name: &str| {
+        function
+            .local_types
+            .iter()
+            .find(|local| local.name == name)
+            .map(|local| &local.ty)
+    };
+    let int = Type::named("int64");
+    if ty(cursor)? != &int || ty(limit)? != &int || ty(binding)? != &int || ty(saved)? != element {
+        return None;
+    }
+    match item {
+        Operand::Int(_) | Operand::Bool(_) | Operand::Float(_) => {}
+        Operand::Place(name) if !name.starts_with('%') && ty(name)? == element => {}
+        _ => return None,
+    }
+
+    // The skipped assignments must be invisible on exit. Source-level
+    // uses of the induction variable also rule out a fill.
+    let mut mentions = Vec::new();
+    for block in &function.blocks {
+        if [&step.label, &body.label, &header.label].contains(&&block.label) {
+            continue;
+        }
+        mentions.clear();
+        for instruction in &block.instructions {
+            instruction_place_mentions(instruction, &mut mentions);
+        }
+        mentions.extend(terminator_place_mentions(&block.terminator));
+        if mentions
+            .iter()
+            .any(|name| [binding, saved, result].contains(name))
+        {
+            return None;
+        }
+    }
+    Some(Fill {
+        list,
+        cursor,
+        limit,
+        item,
+        element,
+        kind: *kind,
+    })
+}
+
+impl FunctionCompiler<'_> {
+    pub(super) fn emit_scalar_fill(&mut self, fill: Fill<'_>) -> Result<(), String> {
+        if let Operand::Place(name) = fill.item {
+            if self.view_places.contains_key(name) || !self.variables.contains_key(name) {
+                return Ok(());
+            }
+        }
+        let list = self.load_place(fill.list)?.values[0];
+        let limit = self.load_place(fill.limit)?.values[0];
+        let ty = ensure_direct_type(fill.element, &self.classes, "scalar fill")?;
+        let loaded = self.load_operand_with_integer_hint(fill.item, ty.scalar_kind())?;
+        let value = self.coerce_value(loaded, &ty)?.values[0];
+        let bits = if fill.kind.is_float() {
+            self.builder.bitcast(types::I64, value)
+        } else {
+            value
+        };
+        let mut words = vec![list, bits];
+        self.push_runtime_call_words(
+            RuntimeOp::List(ListOp::PushScalar(fill.kind)).runtime_call(),
+            &mut words,
+        );
+        words.push(limit);
+        let filled = self.runtime_call_results(self.runtime[RuntimeFn::VecFillScalar], &words);
+        self.store_place(
+            fill.cursor,
+            ValueRef {
+                values: filled,
+                ty: DirectType::Scalar(ScalarKind::Int64),
+            },
+        )
+    }
+}

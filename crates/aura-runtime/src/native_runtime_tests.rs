@@ -9951,83 +9951,91 @@ unsafe extern "C-unwind" fn direct_task_waits_while_holding_arguments(
 
 #[test]
 fn native_runtime_direct_root_forced_exit_discards_state_once_but_normal_return_does_not_clean() {
-    let normal_cleanup_count = Arc::new(AtomicUsize::new(0));
-    let normal_cleanup_probe = normal_cleanup_count.clone();
-    let normal = unsafe {
-        super::run_direct_root_task_with_forced_exit_cleanup(direct_root_returns_unit, move || {
-            normal_cleanup_probe.fetch_add(1, Ordering::SeqCst);
-        })
-    };
-    assert_eq!(
-        normal.expect("normal direct root should complete"),
-        Value::Unit
-    );
-    assert_eq!(
-        normal_cleanup_count.load(Ordering::SeqCst),
-        0,
-        "normal root return must unwind its scope and must not run forced cleanup"
-    );
+    for serial in [false, true] {
+        let normal_cleanup_count = Arc::new(AtomicUsize::new(0));
+        let normal_cleanup_probe = normal_cleanup_count.clone();
+        let normal = unsafe {
+            super::run_direct_root_task_with_forced_exit_cleanup(
+                serial,
+                direct_root_returns_unit,
+                move || {
+                    normal_cleanup_probe.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        };
+        assert_eq!(
+            normal.expect("normal direct root should complete"),
+            Value::Unit
+        );
+        assert_eq!(
+            normal_cleanup_count.load(Ordering::SeqCst),
+            0,
+            "normal root return must unwind its scope and must not run forced cleanup"
+        );
 
-    let external = string_value("owned by a trapping direct root frame");
-    DIRECT_ROOT_TEST_OWNED_VALUE.store(external as usize, Ordering::Release);
-    let forced_cleanup_count = Arc::new(AtomicUsize::new(0));
-    let forced_cleanup_probe = forced_cleanup_count.clone();
-    let failed = unsafe {
-        super::run_direct_root_task_with_forced_exit_cleanup(
-            direct_root_traps_with_owned_value,
-            move || {
-                forced_cleanup_probe.fetch_add(1, Ordering::SeqCst);
-                super::discard_current_direct_task_runtime_state();
-            },
-        )
-    }
-    .expect_err("trapping direct root should fail through the scheduler boundary");
-    assert_eq!(failed.message, "division by zero");
-    assert_eq!(
-        forced_cleanup_count.load(Ordering::SeqCst),
-        1,
-        "a forced direct-root exit must run scheduler-owned cleanup exactly once"
-    );
-    assert_eq!(
+        let external = string_value("owned by a trapping direct root frame");
+        DIRECT_ROOT_TEST_OWNED_VALUE.store(external as usize, Ordering::Release);
+        let forced_cleanup_count = Arc::new(AtomicUsize::new(0));
+        let forced_cleanup_probe = forced_cleanup_count.clone();
+        let failed = unsafe {
+            super::run_direct_root_task_with_forced_exit_cleanup(
+                serial,
+                direct_root_traps_with_owned_value,
+                move || {
+                    forced_cleanup_probe.fetch_add(1, Ordering::SeqCst);
+                    super::discard_current_direct_task_runtime_state();
+                },
+            )
+        }
+        .expect_err("trapping direct root should fail through the scheduler boundary");
+        assert_eq!(failed.message, "division by zero");
+        assert_eq!(
+            forced_cleanup_count.load(Ordering::SeqCst),
+            1,
+            "a forced direct-root exit must run scheduler-owned cleanup exactly once"
+        );
+        assert_eq!(
         unsafe { &*external }.ref_count.load(Ordering::Acquire),
         1,
         "root forced cleanup must release the reference retained by the abandoned generated frame"
     );
-    DIRECT_ROOT_TEST_OWNED_VALUE.store(0, Ordering::Release);
-    unsafe {
-        release_value(external);
-    }
+        DIRECT_ROOT_TEST_OWNED_VALUE.store(0, Ordering::Release);
+        unsafe {
+            release_value(external);
+        }
 
-    let cancelled_external = string_value("owned by a cancelled direct root frame");
-    DIRECT_ROOT_TEST_OWNED_VALUE.store(cancelled_external as usize, Ordering::Release);
-    let cancellation_cleanup_count = Arc::new(AtomicUsize::new(0));
-    let cancellation_cleanup_probe = cancellation_cleanup_count.clone();
-    let cancelled = unsafe {
-        super::run_direct_root_task_with_forced_exit_cleanup(
-            direct_root_cancels_with_owned_value,
-            move || {
-                cancellation_cleanup_probe.fetch_add(1, Ordering::SeqCst);
-                super::discard_current_direct_task_runtime_state();
-            },
-        )
-    }
-    .expect_err("cancelled direct root should exit through the scheduler boundary");
-    assert_eq!(cancelled.message, "root Aura task was cancelled");
-    assert_eq!(
-        cancellation_cleanup_count.load(Ordering::SeqCst),
-        1,
-        "direct-root cancellation must run scheduler-owned cleanup exactly once"
-    );
-    assert_eq!(
-        unsafe { &*cancelled_external }
-            .ref_count
-            .load(Ordering::Acquire),
-        1,
-        "root cancellation cleanup must release the abandoned frame's retained reference"
-    );
-    DIRECT_ROOT_TEST_OWNED_VALUE.store(0, Ordering::Release);
-    unsafe {
-        release_value(cancelled_external);
+        let cancelled_external = string_value("owned by a cancelled direct root frame");
+        DIRECT_ROOT_TEST_OWNED_VALUE.store(cancelled_external as usize, Ordering::Release);
+        let cancellation_cleanup_count = Arc::new(AtomicUsize::new(0));
+        let cancellation_cleanup_probe = cancellation_cleanup_count.clone();
+        let cancelled = unsafe {
+            super::run_direct_root_task_with_forced_exit_cleanup(
+                serial,
+                direct_root_cancels_with_owned_value,
+                move || {
+                    cancellation_cleanup_probe.fetch_add(1, Ordering::SeqCst);
+                    super::discard_current_direct_task_runtime_state();
+                },
+            )
+        }
+        .expect_err("cancelled direct root should exit through the scheduler boundary");
+        assert_eq!(cancelled.message, "root Aura task was cancelled");
+        assert_eq!(
+            cancellation_cleanup_count.load(Ordering::SeqCst),
+            1,
+            "direct-root cancellation must run scheduler-owned cleanup exactly once"
+        );
+        assert_eq!(
+            unsafe { &*cancelled_external }
+                .ref_count
+                .load(Ordering::Acquire),
+            1,
+            "root cancellation cleanup must release the abandoned frame's retained reference"
+        );
+        DIRECT_ROOT_TEST_OWNED_VALUE.store(0, Ordering::Release);
+        unsafe {
+            release_value(cancelled_external);
+        }
     }
 }
 
@@ -23954,11 +23962,11 @@ unsafe extern "C-unwind" fn coverage_native_runtime_root_trap(
 #[test]
 fn coverage_native_runtime_root_wrapper_runs_normal_and_forced_cleanup_paths() {
     assert_eq!(
-        super::run_direct_root_task(direct_root_returns_unit)
+        super::run_direct_root_task(direct_root_returns_unit, false)
             .expect("the direct root wrapper must preserve a normal unit return"),
         Value::Unit
     );
-    let diagnostic = super::run_direct_root_task(coverage_native_runtime_root_trap)
+    let diagnostic = super::run_direct_root_task(coverage_native_runtime_root_trap, false)
         .expect_err("a trapped direct root must return its structured diagnostic");
     assert_eq!(diagnostic.code, "AU4004");
     assert_eq!(diagnostic.message, "division by zero");
@@ -24941,6 +24949,25 @@ fn direct_runtime_type_patterns_decode_and_match_callable_and_view_contracts() {
 
 #[test]
 fn direct_root_entry_runs_thunks_in_process_and_reports_return_kinds() {
+    // Returning from an executable frees its process-wide frozen values.
+    // Another test can still be using a unit variant in the parent.
+    const HELPER: &str = "direct-root-entry";
+    if std::env::var("AURA_DIRECT_RUNTIME_HELPER").as_deref() != Ok(HELPER) {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("native_runtime::tests::direct_root_entry_runs_thunks_in_process_and_reports_return_kinds")
+            .arg("--nocapture")
+            .env("AURA_DIRECT_RUNTIME_HELPER", HELPER)
+            .env_remove("AURA_WORKERS")
+            .output()
+            .expect("isolated root entry test should run");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     unsafe extern "C-unwind" fn root_returns_seven(
         _args: *const i64,
         _arg_count: usize,
@@ -24960,20 +24987,25 @@ fn direct_root_entry_runs_thunks_in_process_and_reports_return_kinds() {
         super::runtime_error("root trap")
     }
 
-    assert_eq!(
-        unsafe { super::aura_direct_run_root(root_returns_seven as *const () as usize as i64) },
-        7
-    );
-    assert_eq!(
-        unsafe { super::aura_direct_run_root(root_returns_unit as *const () as usize as i64) },
-        0
-    );
-    assert_eq!(
-        capture_direct_boundary_error_message(|| unsafe {
-            super::aura_direct_run_root(root_traps as *const () as usize as i64);
-        }),
-        "root trap"
-    );
+    for run in [
+        super::aura_direct_run_root,
+        super::aura_direct_run_serial_root,
+    ] {
+        assert_eq!(
+            unsafe { run(root_returns_seven as *const () as usize as i64) },
+            7
+        );
+        assert_eq!(
+            unsafe { run(root_returns_unit as *const () as usize as i64) },
+            0
+        );
+        assert_eq!(
+            capture_direct_boundary_error_message(move || unsafe {
+                run(root_traps as *const () as usize as i64);
+            }),
+            "root trap"
+        );
+    }
 }
 
 #[test]
@@ -37595,4 +37627,62 @@ fn file_seek_tell_and_truncate_track_the_program_position() {
     expect_unit(super::aura_direct_file_close(reader));
     unsafe { release_value(reader) };
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn native_scalar_fill_checks_shape_length_and_unshared_storage() {
+    let mut lists = Vec::new();
+    for (element, kind, bits) in [
+        ("int64", 0, -7),
+        ("float64", 1, 1.25f64.to_bits() as i64),
+        ("bool", 2, 1),
+        ("int8", 3, -5),
+        ("int16", 4, -10),
+        ("int32", 5, -12),
+        ("uint8", 6, 255),
+        ("uint16", 7, 60_000),
+        ("uint32", 8, 7),
+        ("uint64", 9, -1),
+        ("float32", 10, 1.5f64.to_bits() as i64),
+    ] {
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let ty = Type::Named("list".to_owned(), vec![Type::named(element)]);
+        let tag = super::canonical_runtime_type_name(&ty);
+        let list = super::aura_direct_vec_empty_tagged(&cell, tag.as_ptr(), tag.len());
+        for count in [-4, 0, i64::MAX] {
+            assert_eq!(
+                super::aura_direct_vec_fill_scalar(list, bits, kind, count),
+                0
+            );
+        }
+        assert_eq!(
+            super::aura_direct_vec_fill_scalar(list, bits, (kind + 1) % 11, 8),
+            0
+        );
+        assert_eq!(list_view_len(list), 0);
+        assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, kind, 65), 65);
+        assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, kind, 65), 0);
+        assert_eq!(list_view_len(list), 65);
+        for index in [0, 3, 64] {
+            assert_eq!(
+                super::aura_direct_vec_index_scalar(list, index, kind),
+                bits,
+                "{element}"
+            );
+        }
+        super::aura_direct_vec_push_scalar(list, bits, kind);
+        assert_eq!(list_view_len(list), 66);
+        lists.push(list);
+    }
+    assert_eq!(
+        super::aura_direct_vec_fill_scalar(std::ptr::null_mut(), 0, 0, 10),
+        0
+    );
+    let locked = super::aura_direct_vec_empty();
+    unsafe { super::share_direct_value(locked) };
+    assert_eq!(super::aura_direct_vec_fill_scalar(locked, 0, 0, 512), 0);
+    lists.push(locked);
+    for list in lists {
+        unsafe { release_value(list) };
+    }
 }

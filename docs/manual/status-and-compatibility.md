@@ -167,7 +167,7 @@ There is no `Channel`, statement-form `select`, bare `spawn`, or detached task. 
 
 Both backends [preempt tasks at scheduling checks](/manual/concurrency#workers-and-scheduling) after a 5 ms slice.
 
-- The default worker count is the available parallelism reported by the host. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
+- Native executables with no reachable task start default to one worker. Other programs default to host parallelism. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
 - An idle worker can take a child before it starts or schedule a preempted task. Its stack stays on the original operating system thread.
 - `yield_now()` gives runnable tasks a turn without waiting for the end of a slice.
 - Compiler-inserted checks on every loop backedge keep a tight loop from starving ready timers, Queue operations, and sockets on the same worker indefinitely. Ordinary loop tails and `continue` take part. `break` and `return` bypass the backedge. The entry of every function on a call cycle carries the same check, so deep recursion with no loop yields too.

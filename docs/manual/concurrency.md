@@ -46,7 +46,8 @@ child before it starts or take over scheduling a preempted task. The
 task's stack stays on its original operating system thread. Tasks whose
 stacks share a thread still run one at a time.
 
-By default, Aura uses the available parallelism the host reports.
+A native executable with no reachable task start runs on one worker by
+default. Otherwise Aura uses the available parallelism the host reports.
 Set `AURA_WORKERS=1` to run tasks on one worker. The override accepts
 integers from 1 through 4096, even above the host default. The runtime
 rejects empty, signed, whitespace-padded, nonnumeric or out-of-range

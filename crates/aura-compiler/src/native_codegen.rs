@@ -3799,7 +3799,9 @@ impl<'a> NativeCodegen<'a> {
             compiler.blocks.insert(function.entry.clone(), body);
         }
         compiler.prepare_union_read_buffers(function);
-        compiler.compile_reachable_blocks(function, &return_ty)?;
+        let allow_fills =
+            !self.safepoints_enabled && !self.debug_info && self.freestanding.is_none();
+        compiler.compile_reachable_blocks(function, &return_ty, allow_fills)?;
         // A function on a call cycle pushes its record where a way first
         // calls out, warm or not.
         // A function on a call cycle defers its record past the calls of
@@ -4311,7 +4313,12 @@ impl<'a> NativeCodegen<'a> {
         builder.switch_to_block(entry_block);
         builder.seal_block(entry_block);
         self.emit_runtime_setup(builder)?;
-        let run_root = builder.import_function(self.runtime[RuntimeFn::RunRoot]);
+        let root = if self.safepoints_enabled {
+            RuntimeFn::RunRoot
+        } else {
+            RuntimeFn::RunSerialRoot
+        };
+        let run_root = builder.import_function(self.runtime[root]);
         let entry_thunk_ref = builder.import_function(entry_thunk_id);
         let thunk_ptr = builder.func_addr(types::I64, entry_thunk_ref);
         let result = builder.call(run_root, &[thunk_ptr]);
@@ -6526,6 +6533,7 @@ impl<'a> FunctionCompiler<'a> {
         &mut self,
         function: &MirFunction,
         return_ty: &DirectType,
+        allow_fills: bool,
     ) -> std::result::Result<(), String> {
         let reachable = self.blocks.keys().cloned().collect::<HashSet<_>>();
         let order = direct_reverse_postorder(function, &reachable)?;
@@ -6587,7 +6595,12 @@ impl<'a> FunctionCompiler<'a> {
                 _ => None,
             };
             let first_block = self.builder.block_count();
-            self.compile_block(block, return_ty)?;
+            let fill = if allow_fills {
+                fills::plan(function, block, &block_by_label)
+            } else {
+                None
+            };
+            self.compile_block(block, return_ty, fill)?;
             if let (Some(checked), Terminator::Goto(_) | Terminator::Match { .. }) =
                 (self.checked_variant.take(), &block.terminator)
             {
@@ -6656,6 +6669,7 @@ impl<'a> FunctionCompiler<'a> {
         &mut self,
         block: &BasicBlock,
         return_ty: &DirectType,
+        fill: Option<fills::Fill<'_>>,
     ) -> std::result::Result<(), String> {
         let block_id = *self.blocks.get(&block.label).ok_or_else(|| {
             format!(
@@ -6923,6 +6937,9 @@ impl<'a> FunctionCompiler<'a> {
             consuming_operands(crate::mir::ownership::terminator_roles(&block.terminator));
         if !matches!(block.terminator, Terminator::Return(_)) {
             self.release_unconsumed_retains();
+        }
+        if let Some(fill) = fill {
+            self.emit_scalar_fill(fill)?;
         }
         let compiled = self
             .compile_terminator(&block.label, &block.terminator, return_ty)
@@ -27029,6 +27046,8 @@ fn collect_task_start_targets(
     targets
 }
 
+#[path = "native_codegen_fills.rs"]
+mod fills;
 #[path = "native_codegen_reachability.rs"]
 mod reachability;
 #[path = "native_codegen_result_slots.rs"]

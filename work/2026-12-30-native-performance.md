@@ -55,3 +55,33 @@ runtime-checked overflow or an unmodeled result.
   for release Rust. The generator and loop also agree at nine input
   sizes from zero to one million with proved checks kept and removed.
   The small differences between these times vary across runs.
+
+## Startup And Scalar Lists
+
+A native executable with no reachable task start runs the root coroutine
+on the runtime thread. It keeps the scheduler, reactor, cancellation,
+stack limits and cleanup. An explicit worker count still takes precedence.
+The generated program for a task group still requests the worker pool.
+
+A counted loop that fills a fresh list with copies of a single scalar
+tries one reservation and a typed fill. Debug builds, other loop bodies
+and programs with task starts keep the original loop. The helper returns
+the number of iterations completed, zero if it declines. This leaves the
+ordinary loop available for negative limits, shared storage, an unexpected
+element type and reservations over 16,777,216 items.
+
+The cutoff object called the push helper for both the explicit loop and
+a comprehension. Three runtime tests pass for all eleven scalar kinds,
+normal and forced exits, and cancellation.
+
+The explicit loop, comprehension and child-task cases agree on the MIR
+and native backends. The first two native objects call the fill helper.
+The child task keeps the regular append and worker pool. On this host
+`strace` counts one new thread instead of five for the serial program.
+`AURA_WORKERS=3` gives the runtime thread and three workers. Invalid input
+still fails with `AU4006`.
+
+A parallel run exposed an interaction between two runtime tests. A test
+ending a native executable freed frozen constants while an enum test
+still used one. The root-entry test runs in a separate process, like
+the module constant tests. The pair passes together on three reruns.

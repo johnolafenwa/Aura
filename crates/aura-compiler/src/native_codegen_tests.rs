@@ -21472,3 +21472,47 @@ def main() -> int32:
         );
     }
 }
+
+#[test]
+fn native_scalar_fill_and_serial_root_only_for_independent_loops() {
+    let references = |source| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&module).unwrap();
+        object_referenced_symbols(&object)
+    };
+    let has = |symbols: &BTreeSet<String>, name: &str| symbols.iter().any(|s| s.ends_with(name));
+    let simple = references(include_str!("../tests/fixtures/run-pass/scalar_fill.au"));
+    assert!(has(&simple, "aura_direct_run_serial_root"), "{simple:?}");
+    assert!(has(&simple, "aura_direct_vec_fill_scalar"), "{simple:?}");
+    let comprehension = references("def main():\n    print([1 for _ in range(50)])\n");
+    assert!(
+        has(&comprehension, "aura_direct_vec_fill_scalar"),
+        "{comprehension:?}"
+    );
+    let task = references(
+        r#"
+def worker(n: int64) -> int64:
+    mut values: list[int64] = []
+    for _ in range(n):
+        values.append(0)
+    return len(values)
+
+def main():
+    with TaskGroup() as group:
+        t = group.start(worker, 4)
+        print(t.result())
+"#,
+    );
+    assert!(has(&task, "aura_direct_run_root"), "{task:?}");
+    assert!(!has(&task, "aura_direct_vec_fill_scalar"), "{task:?}");
+    for push in [
+        "xs.append(i)",
+        "xs.append(i * i)",
+        "xs.append(v)\n        v += 1",
+        "if i != 0:\n            xs.append(0)",
+    ] {
+        let source = format!("def main():\n    mut v = 0\n    mut xs: list[int64] = []\n    for i in range(10):\n        {push}\n    print(xs)\n");
+        let calls = references(&source);
+        assert!(!has(&calls, "aura_direct_vec_fill_scalar"), "{source}");
+    }
+}

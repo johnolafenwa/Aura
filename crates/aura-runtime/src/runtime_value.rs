@@ -11636,6 +11636,7 @@ fn run_lightweight_root_task_on_workers_with_faults(
         entry,
         forced_exit_cleanup,
         faults,
+        false,
     )
 }
 
@@ -11646,6 +11647,7 @@ fn run_lightweight_root_task_on_coordinator(
     entry: LightweightTaskEntry,
     forced_exit_cleanup: Option<Box<dyn FnOnce() + Send>>,
     faults: LightweightWorkerFaults,
+    inline_worker: bool,
 ) -> std::result::Result<Value, Diagnostic> {
     let worker_count = workers.inboxes.len();
     // The root task runs the whole program. Child tasks keep the small
@@ -11667,23 +11669,26 @@ fn run_lightweight_root_task_on_coordinator(
     for worker_index in 0..worker_count {
         let workers_for_thread = workers.clone();
         let root_for_thread = root.clone();
-        let builder = thread::Builder::new().name(format!("aura-worker-{worker_index}"));
-        let spawn_result = if let Some(error) = faults.thread_spawn_error(worker_index) {
-            Err(error)
-        } else {
-            builder.spawn(move || {
-                let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                    if faults.should_panic_worker(worker_index) {
-                        panic!("injected Aura worker panic");
-                    }
-                    match LightweightTaskScheduler::new_for_worker(
-                        worker_index,
-                        workers_for_thread.clone(),
-                        faults,
-                    ) {
-                        Ok(mut scheduler) => scheduler.run_worker(&root_for_thread),
-                        Err(error) => {
-                            workers_for_thread.fail(error);
+        let work = move || {
+            let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                if faults.should_panic_worker(worker_index) {
+                    panic!("injected Aura worker panic");
+                }
+                match LightweightTaskScheduler::new_for_worker(
+                    worker_index,
+                    workers_for_thread.clone(),
+                    faults,
+                ) {
+                    Ok(mut scheduler) => scheduler.run_worker(&root_for_thread),
+                    Err(error) => {
+                        workers_for_thread.fail(error);
+                        while let Some(request) = workers_for_thread.take_request(worker_index) {
+                            if let Some(diagnostic) = cancel_unadmitted_lightweight_task(request) {
+                                workers_for_thread.fail(diagnostic);
+                            }
+                        }
+                        workers_for_thread.mark_cleanup_complete(worker_index);
+                        while !workers_for_thread.cleanup_is_globally_complete() {
                             while let Some(request) = workers_for_thread.take_request(worker_index)
                             {
                                 if let Some(diagnostic) =
@@ -11692,43 +11697,43 @@ fn run_lightweight_root_task_on_coordinator(
                                     workers_for_thread.fail(diagnostic);
                                 }
                             }
-                            workers_for_thread.mark_cleanup_complete(worker_index);
-                            while !workers_for_thread.cleanup_is_globally_complete() {
-                                while let Some(request) =
-                                    workers_for_thread.take_request(worker_index)
-                                {
-                                    if let Some(diagnostic) =
-                                        cancel_unadmitted_lightweight_task(request)
-                                    {
-                                        workers_for_thread.fail(diagnostic);
-                                    }
-                                }
-                                thread::yield_now();
-                            }
+                            thread::yield_now();
                         }
                     }
-                }));
-                if let Err(payload) = outcome {
-                    workers_for_thread.fail(Diagnostic::new(format!(
-                        "internal error: Aura worker {worker_index} panicked: {}",
-                        task_panic_message(&*payload)
-                    )));
+                }
+            }));
+            if let Err(payload) = outcome {
+                workers_for_thread.fail(Diagnostic::new(format!(
+                    "internal error: Aura worker {worker_index} panicked: {}",
+                    task_panic_message(&*payload)
+                )));
+                while let Some(request) = workers_for_thread.take_request(worker_index) {
+                    if let Some(diagnostic) = cancel_unadmitted_lightweight_task(request) {
+                        workers_for_thread.fail(diagnostic);
+                    }
+                }
+                workers_for_thread.mark_cleanup_complete(worker_index);
+                while !workers_for_thread.cleanup_is_globally_complete() {
                     while let Some(request) = workers_for_thread.take_request(worker_index) {
                         if let Some(diagnostic) = cancel_unadmitted_lightweight_task(request) {
                             workers_for_thread.fail(diagnostic);
                         }
                     }
-                    workers_for_thread.mark_cleanup_complete(worker_index);
-                    while !workers_for_thread.cleanup_is_globally_complete() {
-                        while let Some(request) = workers_for_thread.take_request(worker_index) {
-                            if let Some(diagnostic) = cancel_unadmitted_lightweight_task(request) {
-                                workers_for_thread.fail(diagnostic);
-                            }
-                        }
-                        thread::yield_now();
-                    }
+                    thread::yield_now();
                 }
-            })
+            }
+        };
+        if inline_worker {
+            debug_assert_eq!(worker_count, 1);
+            work();
+            break;
+        }
+        let spawn_result = if let Some(error) = faults.thread_spawn_error(worker_index) {
+            Err(error)
+        } else {
+            thread::Builder::new()
+                .name(format!("aura-worker-{worker_index}"))
+                .spawn(work)
         };
         match spawn_result {
             Ok(worker) => threads.push(worker),
@@ -11844,8 +11849,35 @@ where
     F: FnOnce() -> std::result::Result<Value, Diagnostic> + Send + 'static,
     C: FnOnce() + Send + 'static,
 {
+    unsafe { run_native_root_task(false, entry, forced_exit_cleanup) }
+}
+
+/// # Safety
+///
+/// Same cleanup requirements as `run_lightweight_root_task_with_forced_exit_cleanup`.
+/// A serial entry runs on its own runtime thread with no active scheduler.
+pub(crate) unsafe fn run_native_root_task<F, C>(
+    serial: bool,
+    entry: F,
+    forced_exit_cleanup: C,
+) -> std::result::Result<Value, Diagnostic>
+where
+    F: FnOnce() -> std::result::Result<Value, Diagnostic> + Send + 'static,
+    C: FnOnce() + Send + 'static,
+{
     crate::runtime_config::validate_runtime_configuration()?;
     install_lightweight_task_panic_hook();
+    // Keep the coroutine, reactor, cancellation and teardown paths. A
+    // program that cannot start children has no work for other workers.
+    if serial && std::env::var_os("AURA_WORKERS").is_none() {
+        return run_lightweight_root_task_on_coordinator(
+            LightweightWorkerCoordinator::new(1),
+            Box::new(entry),
+            Some(Box::new(forced_exit_cleanup)),
+            LightweightWorkerFaults::default(),
+            true,
+        );
+    }
     run_lightweight_root_task_on_workers(
         lightweight_worker_count()?,
         Box::new(entry),

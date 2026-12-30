@@ -250,7 +250,8 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
     // entries by slot, and a dict literal is sized once and filled entry by
     // entry. A callable element is called, or copied as its inline words,
     // where the list keeps it. A constructed instance is appended from its
-    // words where the list keeps instances in place.
+    // words where the list keeps instances in place. A counted loop can
+    // fill a fresh scalar list with one value in a single call.
     let uncovered = RuntimeFn::ALL
         .iter()
         .copied()
@@ -298,6 +299,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::VecElementMapGetStrPayload,
             RuntimeFn::VecElementMapGetLent,
             RuntimeFn::VecElementMapGetStrLent,
+            RuntimeFn::VecFillScalar,
             RuntimeFn::VecSetIndexDiscarded,
             RuntimeFn::MapEmptyTagged,
             RuntimeFn::MapGetPayload,
