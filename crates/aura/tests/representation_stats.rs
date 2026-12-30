@@ -1074,3 +1074,26 @@ def main():
     };
     assert_eq!(measure(100), measure(10));
 }
+
+#[test]
+fn private_format_suffix_needs_only_the_prefix_and_final_result() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def main():
+    mut size: int64 = 0
+    for i in range({n}):
+        line = f"{{i}} of {{{n}}}: " + f"{{i}} / {{i}}."
+        size += line.byte_len()
+    print(size)
+"#
+        );
+        let expected: usize = (0..n)
+            .map(|i| format!("{i} of {n}: {i} / {i}.").len())
+            .sum();
+        let (out, stats) = run_with_stats("repr-format-suffix", &source, "direct");
+        assert_eq!(out, format!("{expected}\n"));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert!(sample(100) <= sample(10) + 2 * 90);
+}

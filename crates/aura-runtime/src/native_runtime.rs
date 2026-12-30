@@ -9395,6 +9395,31 @@ pub unsafe extern "C-unwind" fn aura_direct_format_parts(
     })
 }
 
+/// Concatenate a string and a private formatted suffix. Finish the
+/// suffix first so its own size error precedes any error at the `+`.
+/// The result never borrows the prefix or the formatting scratch space.
+///
+/// # Safety
+///
+/// `left` addresses `left_len` live UTF-8 bytes. The table meets the
+/// requirements of [`aura_direct_format_parts`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_concat_format_parts(
+    left: *const u8,
+    left_len: usize,
+    parts: *const [usize; 2],
+    count: usize,
+    line: i64,
+    column: i64,
+) -> *mut OpaqueValue {
+    let mut scratch = [0; FORMAT_STACK];
+    // SAFETY: the caller supplied live words and referenced text.
+    let suffix = task_runtime_boundary(|| unsafe {
+        format_parts(slice::from_raw_parts(parts, count), &mut scratch)
+    });
+    aura_direct_concat_str_words(left, left_len, suffix.as_ptr(), suffix.len(), line, column)
+}
+
 /// Format a whole part before adding it to a private join. Even
 /// when the join has a pending size error, the formatting itself may
 /// fail first. Only the join's own error waits for the final join.

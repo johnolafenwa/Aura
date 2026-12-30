@@ -39245,3 +39245,46 @@ fn packed_text_lists_copy_a_slice_and_charge_for_whole_list_loans() {
     assert_eq!(vector.elements.form(), ListForm::Boxes);
     assert_eq!(*vector.elements.at(15), Value::string("β15"));
 }
+
+#[test]
+fn concatenated_format_parts_finish_the_suffix_before_the_sum() {
+    let prefix = "a\0β";
+    for n in [0, 1, 28, 29, 190, 192, 193, 300] {
+        let text = "猫".repeat(n);
+        let parts = [
+            [text.as_ptr() as usize, text.len()],
+            [i64::MIN as usize, usize::MAX],
+        ];
+        // SAFETY: the prefix, parts and formatted text outlive the call.
+        let result = unsafe {
+            super::aura_direct_concat_format_parts(
+                prefix.as_ptr(),
+                prefix.len(),
+                parts.as_ptr(),
+                parts.len(),
+                9,
+                7,
+            )
+        };
+        assert_eq!(expect_string(result), format!("{prefix}{text}{}", i64::MIN));
+    }
+    for overflow_suffix in [false, true] {
+        let diagnostic = capture_direct_boundary_diagnostic(move || {
+            let text = "x".repeat(crate::runtime_value::MAX_STRING_BYTES);
+            let parts = [[text.as_ptr() as usize, text.len()], [0, usize::MAX]];
+            // SAFETY: the prefix and both pairs stay live through the call.
+            unsafe {
+                super::aura_direct_concat_format_parts(
+                    b"x".as_ptr(),
+                    1,
+                    parts.as_ptr(),
+                    1 + usize::from(overflow_suffix),
+                    9,
+                    7,
+                )
+            };
+        });
+        assert_eq!(diagnostic.code, "AU4005");
+        assert_eq!(diagnostic.span == Some(Span::new(9, 7)), !overflow_suffix);
+    }
+}

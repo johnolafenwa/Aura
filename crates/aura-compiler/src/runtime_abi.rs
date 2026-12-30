@@ -195,6 +195,7 @@ runtime_functions! {
     FormatPushAscii => ("aura_direct_format_push_ascii", [I64, I64, I64], None),
     FormatPushI64 => ("aura_direct_format_push_i64", [I64, I64], None),
     FormatViewI64 => ("aura_direct_format_view_i64", [I64, I64, I64, I64], Some(I64)),
+    ConcatFormatParts => ("aura_direct_concat_format_parts", [I64, I64, I64, I64, I64, I64], Some(I64)),
     FormatParts => ("aura_direct_format_parts", [I64, I64], Some(I64)),
     FileWritePartsTry => ("aura_direct_file_write_parts_try", [I64, I64, I64], Some(I64)),
     FormatBeginI64 => ("aura_direct_format_begin_i64", [I64, I64, I64, I64], Some(I64)),

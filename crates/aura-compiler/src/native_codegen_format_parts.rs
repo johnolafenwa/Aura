@@ -7,12 +7,33 @@ use super::*;
 enum Destination {
     String,
     File(Val),
+    Concat {
+        ptr: Val,
+        len: Val,
+        span: Span,
+    },
     Join {
         builder: Val,
         state: Val,
         separator: Val,
         size: Val,
     },
+}
+
+/// A private format can cross the releases of its own inputs. No
+/// other cleanup may run between the format and its consumer.
+fn input_releases(parts: &[MirFormatPart], rest: &[Instruction]) -> Option<usize> {
+    let mut releases = 0;
+    for part in parts {
+        if let MirFormatPart::Value(Operand::Place(name)) = part {
+            if !matches!(rest.get(releases), Some(Instruction::Release { place }) if place == name)
+            {
+                return None;
+            }
+            releases += 1;
+        }
+    }
+    Some(releases)
 }
 
 impl FunctionCompiler<'_> {
@@ -102,6 +123,13 @@ impl FunctionCompiler<'_> {
         }
         let count = self.builder.iconst(types::I64, parts.len() as i64);
         let call = match destination {
+            Destination::Concat { ptr, len, span } => {
+                let (line, column) = self.span_values(Some(span));
+                self.builder.call(
+                    self.runtime[RuntimeFn::ConcatFormatParts],
+                    &[ptr, len, base, count, line, column],
+                )
+            }
             Destination::Join {
                 builder,
                 state,
@@ -134,6 +162,85 @@ impl FunctionCompiler<'_> {
         Ok(Some(self.owned_opaque_result(result, Type::named("str"))))
     }
 
+    /// Finish the formatted right side of `left + f"..."` in scratch
+    /// space. Both operands have already been evaluated. Only the result
+    /// of the addition escapes. Its size check keeps the binary span.
+    pub(super) fn concat_mixed_format(
+        &mut self,
+        references: &durations::References<'_>,
+        block: &BasicBlock,
+        index: usize,
+    ) -> Result<Option<usize>, String> {
+        let [Instruction::Assign {
+            target: suffix,
+            value: Rvalue::FormatString { parts },
+        }, rest @ ..] = &block.instructions[index..]
+        else {
+            return Ok(None);
+        };
+        if self.deferred_element_retain.is_some() || parts.len() < 3 {
+            return Ok(None);
+        }
+        let Some(releases) = input_releases(parts, rest) else {
+            return Ok(None);
+        };
+        let [Instruction::Assign {
+            target,
+            value:
+                Rvalue::Binary {
+                    op: BinaryOp::Add,
+                    left: Operand::Place(left),
+                    right: Operand::Place(right),
+                    span,
+                    ..
+                },
+        }, Instruction::Release { place: drop_left }, Instruction::Release { place: drop_right }, ..] =
+            &rest[releases..]
+        else {
+            return Ok(None);
+        };
+        // The right side occurs in its definition, this addition and
+        // its release. A borrowed place or another use needs the box.
+        if right != suffix
+            || drop_right != suffix
+            || left != drop_left
+            || left == suffix
+            || target == left
+            || target == suffix
+            || ![left, suffix, target].into_iter().all(|place| {
+                place.starts_with("%t")
+                    && self.owns_str_temporary(place)
+                    && self.owns_counted_handle(place)
+            })
+            || self.deferred_str_copies.contains_key(left)
+            || self.spliced_formats.contains_key(left)
+            || references.count(suffix) != 3
+            || !self.simple_parts(parts)
+        {
+            return Ok(None);
+        }
+        self.shaped_boxes.clear();
+        self.fresh_str_copies.clear();
+        let prefix = self.load_root(left)?.values[0];
+        let (ptr, len) = self.str_box_words(prefix);
+        let result = self.call_format_parts(
+            parts,
+            Destination::Concat {
+                ptr,
+                len,
+                span: *span,
+            },
+        )?;
+        let value = self.owned_opaque_result(result, Type::named("str"));
+        self.store_root(target, value)?;
+        self.release_all_temporary_owned();
+        for (i, release) in rest[..releases].iter().enumerate() {
+            self.compile_instruction(&block.label, index + i + 1, release)?;
+        }
+        self.compile_instruction(&block.label, index + releases + 2, &rest[releases + 1])?;
+        Ok(Some(releases + 3))
+    }
+
     /// An unobserved format moved into a private list can supply its
     /// bytes directly to the join. Match only releases of its own string
     /// inputs. In particular, no call or cleanup can see the builder.
@@ -152,16 +259,9 @@ impl FunctionCompiler<'_> {
         if !text.starts_with("%t") || !self.owns_str_temporary(text) || !self.simple_parts(parts) {
             return Ok(None);
         }
-        let mut releases = 0;
-        for part in parts {
-            if let MirFormatPart::Value(Operand::Place(name)) = part {
-                if !matches!(rest.get(releases), Some(Instruction::Release { place }) if place == name)
-                {
-                    return Ok(None);
-                }
-                releases += 1;
-            }
-        }
+        let Some(releases) = input_releases(parts, rest) else {
+            return Ok(None);
+        };
         let Some(Instruction::Assign {
             target: result,
             value:

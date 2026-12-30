@@ -7207,6 +7207,12 @@ impl<'a> FunctionCompiler<'a> {
                     skipped = count;
                     continue;
                 }
+                if let Some(count) =
+                    self.concat_mixed_format(references, block, instruction_index)?
+                {
+                    skipped = count;
+                    continue;
+                }
                 if self.write_mixed_format(block, instruction_index)? {
                     skipped = 3;
                     continue;

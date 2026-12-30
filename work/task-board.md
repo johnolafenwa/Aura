@@ -12,7 +12,8 @@ Last updated: 2026-12-30
   group private rows and use compact storage for enums, lists and small
   dictionaries. Borrow text across reads, join private strings directly
   and avoid building unobserved JSON and regex results. Store matched
-  and split strings without whole value tags.
+  and split strings without whole value tags. Format private suffixes
+  directly into a string addition.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -24,7 +25,7 @@ Last updated: 2026-12-30
   predate the latest string work. All 2,056 runtime tests and ten
   backtrace tests passed. Clippy passed on both libraries. Both native
   modes matched MIR on 1,350 lists and 3,264 regex replacement lengths.
-- Remaining: measure private formatted strings and the slower programs.
+- Remaining: measure typed string lists and the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

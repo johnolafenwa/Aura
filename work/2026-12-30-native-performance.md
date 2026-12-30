@@ -2641,3 +2641,25 @@ also accept the packed form.
   The memory result applies to large retained lists. Neither program
   showed a reliable wall time improvement. Ten programs matched the
   previous build and both Rust profiles over 17 rotations.
+
+## Formatting Into An Addition
+
+When a string addition consumes a private formatted suffix, the
+compiler formats the evaluated parts into scratch space. It keeps the
+left operand alive until the addition finishes. Another use of the
+suffix, an unexpected release or a borrowed result keeps the ordinary
+calls. The runtime checks the formatted length before the combined
+length, so an error still points to the operation that failed.
+
+- The first tests found the extra addition call and the extra boxes.
+  Seven compiler tests, the runtime cases and the representation
+  test passed. The fixture proved all ten checks. Both native modes
+  matched MIR on 4,320 cases. Both AU4005 failures matched the
+  original diagnostics and frames.
+- For 100,000 rows the program allocated 200,003 boxes instead of
+  300,003 and freed all of them. At 350,000 rows, median paired wall
+  time was 0.876 of the previous build over 61 pairs. The new build
+  won 53 pairs. The full regex scan measured 1.003 with an interval
+  from 0.980 to 1.049. It showed no reliable improvement.
+- The interpreter with packed split and match results also matched
+  the original interpreter on the 1,350 lists above.

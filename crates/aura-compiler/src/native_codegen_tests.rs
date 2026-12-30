@@ -23377,3 +23377,35 @@ def main():
         );
     }
 }
+
+#[test]
+fn concatenating_a_formatted_suffix_skips_only_its_private_result() {
+    let source = include_str!("../tests/fixtures/run-pass/joined_format_suffix.au");
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let calls = |name: &str| object_function_referenced_symbols(&object, name);
+    let has = |symbols: &BTreeSet<String>, name: &str| {
+        symbols.iter().any(|symbol| symbol.ends_with(name))
+    };
+    for name in ["aura_fn_row", "aura_fn_ordered"] {
+        let symbols = calls(name);
+        assert!(
+            has(&symbols, "aura_direct_concat_format_parts"),
+            "{name}: {symbols:?}"
+        );
+        assert!(
+            !has(&symbols, "aura_direct_concat_str_words"),
+            "{name}: {symbols:?}"
+        );
+    }
+    let observed = calls("aura_fn_observed");
+    assert!(
+        !has(&observed, "aura_direct_concat_format_parts"),
+        "{observed:?}"
+    );
+    assert!(has(&observed, "aura_direct_format_parts"), "{observed:?}");
+    assert!(
+        has(&observed, "aura_direct_concat_str_words"),
+        "{observed:?}"
+    );
+}
