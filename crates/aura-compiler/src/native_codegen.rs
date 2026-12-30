@@ -20447,6 +20447,58 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.block_params(done)
     }
 
+    /// A local receiver holding only scalars, text and lists of those
+    /// values has no way back to the distinct instance owning `place`.
+    /// The only argument must itself be borrowed and contain no object
+    /// references or callbacks. Other receivers keep their field copies.
+    fn independent_field_argument(
+        &self,
+        receiver: Option<&str>,
+        place: &str,
+        argument: &DirectType,
+    ) -> bool {
+        let (Some(receiver), Some((owner, field))) = (receiver, place.split_once('.')) else {
+            return false;
+        };
+        if receiver == owner
+            || receiver.contains(['.', '['])
+            || field.contains(['.', '['])
+            || !self.owns_counted_handle(receiver)
+            || self.loan_locals.contains(owner)
+            || self.view_places.contains_key(owner)
+        {
+            return false;
+        }
+        let Some(DirectType::Opaque(Type::Named(name, params))) = self.variable_types.get(receiver)
+        else {
+            return false;
+        };
+        let Some(DirectType::Opaque(Type::Named(outer, _))) = self.variable_types.get(owner) else {
+            return false;
+        };
+        if name == outer || !self.classes.contains_key(outer) {
+            return false;
+        }
+        let Some(class) = self.classes.get(name) else {
+            return false;
+        };
+        let leaf = |ty: &Type| {
+            matches!(ty, Type::Named(n, args)
+                if args.is_empty() && (n == "str" || ScalarKind::of_name(n).is_some()))
+        };
+        let plain_argument = matches!(argument, DirectType::Opaque(Type::Named(n, args))
+            if (n == "dict" && args.len() == 2 || n == "list" && args.len() == 1)
+                && args.iter().all(leaf));
+        params.is_empty()
+            && class.type_params.is_empty()
+            && plain_argument
+            && class.fields.iter().all(|f| {
+                leaf(&f.ty)
+                    || matches!(&f.ty, Type::Named(n, a)
+                    if n == "list" && a.len() == 1 && leaf(&a[0]))
+            })
+    }
+
     /// Calls the method `function` MIR resolved for a member call, with
     /// the receiver first. A `mut self` receiver writes back to its place.
     fn compile_method_call(
@@ -20544,6 +20596,14 @@ impl<'a> FunctionCompiler<'a> {
                         .contains(&std::ptr::from_ref(&argument.value)) =>
                 {
                     self.take_place(place)?
+                }
+                Operand::Place(place)
+                    if borrowed
+                        && args.len() == 1
+                        && expected.len() == 2
+                        && self.independent_field_argument(receiver_place, place, &expected[1]) =>
+                {
+                    self.load_borrowed_field_argument(&argument.value, &expected[1])?
                 }
                 operand => match expected.get(index + 1) {
                     Some(expected_ty) => self.load_operand_for_target(operand, expected_ty)?,

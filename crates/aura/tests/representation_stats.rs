@@ -933,3 +933,41 @@ def main():
     assert_eq!(direct.opaque_boxes, direct.freed_boxes, "{direct:?}");
     assert!(direct.opaque_boxes < 32, "{direct:?}");
 }
+
+#[test]
+fn borrowed_dictionary_fields_can_be_read_by_an_independent_mutable_receiver() {
+    let source = r#"
+class Cursor:
+    keys: list[str]
+    index: int64
+
+    def read(mut self, values: dict[str, int64]) -> int64:
+        key = self.keys[self.index].clone()
+        self.index += 1
+        return values[key]
+
+
+class Scores:
+    values: dict[str, int64]
+
+    def total(self, count: int64) -> int64:
+        requires count >= 0 and count <= 100
+        mut cursor = Cursor(keys=["a", "b"], index=0)
+        mut score = 0
+        for _ in range(count):
+            cursor.index = 0
+            score += cursor.read(self.values)
+            score += cursor.read(self.values)
+        return score
+
+
+def main() -> int32:
+    scores = Scores(values={"a": 31, "b": -7})
+    print(scores.total(80))
+    return 0
+"#;
+    let (_, direct) = assert_both_backends("repr-method-field-reads", source, "1920\n");
+    assert_eq!(direct.cloned_elements, 0, "copied the scores during a read");
+    // At most one key per read, plus the fixed setup.
+    assert!(direct.opaque_boxes <= 175, "{} boxes", direct.opaque_boxes);
+}

@@ -940,3 +940,23 @@ clone and a frozen release can update their counters directly.
   differed by 0.5 percent. The least recently used cache went from
   8 percent slower to 2.5 percent faster on the repeat. These small
   changes do not establish a general runtime speedup.
+
+## Borrowing A Field For A Method Call
+
+An independent local receiver can borrow a dictionary or list from a
+different class while updating its own state. The single argument must
+be read-only and contain only scalar or string entries. The local can
+hold scalars, strings and lists of these. A second argument, a receiver
+with another object, a loan or an uncertain owner keeps the normal read.
+
+- The initial cursor test copied 320 entries in 160 calls. It copies
+  zero with the new path. All 32 representation tests passed before
+  adding the distinct class guard. The cursor test passed again with it.
+  Object tests cover both collections and the three excluded shapes.
+- The SQL parser can advance while reading the engine's columns.
+  A call counter measured 7,966 field copies against 27,966.
+  In 31 rotating runs, the same runtime with this compiler took 76.10 ms
+  of median CPU time against 81.04 ms before borrowing. Release Rust
+  took 40.63 ms and checked Rust 41.90 ms. The browser took 217.54 ms
+  against 124.57 and 124.39 ms. These are local measurements for two
+  programs ahead of the final suite.

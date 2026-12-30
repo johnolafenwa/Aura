@@ -22267,3 +22267,71 @@ fn moved_payload_append_can_lend_a_field_across_an_empty_variant_release() {
         );
     assert!(!in_place(&remaining));
 }
+
+#[test]
+fn a_borrowed_field_requires_an_independent_method_receiver() {
+    let source = r#"
+class Cursor:
+    keys: list[str]
+    index: int64
+
+    def read(mut self, values: dict[str, int64]) -> int64:
+        self.index += 1
+        return values["a"]
+
+
+class Scores:
+    values: dict[str, int64]
+
+    def total(self) -> int64:
+        mut cursor = Cursor(keys=["a"], index=0)
+        return cursor.read(self.values)
+
+
+def main():
+    scores = Scores(values={"a": 31})
+    print(scores.total())
+"#;
+    let copies = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let symbols = exact_referenced_symbols(&object);
+        assert!(symbols.contains("aura_direct_instance_get_field"));
+        symbols.contains("aura_direct_instance_copy_field")
+    };
+    assert!(!copies(source));
+    let lists = source
+        .replace("dict[str, int64]", "list[int64]")
+        .replace("values[\"a\"]", "values[0]")
+        .replace("{\"a\": 31}", "[31]");
+    assert!(!copies(&lists));
+    let same_type = r#"
+class Cursor:
+    keys: list[int64]
+    index: int64
+
+    def read(mut self, values: list[int64]) -> int64:
+        self.index += 1
+        return values[0]
+
+    def total(self) -> int64:
+        mut cursor = Cursor(keys=[42], index=0)
+        return cursor.read(self.keys)
+
+def main():
+    print(Cursor(keys=[31], index=0).total())
+"#;
+    assert!(copies(same_type));
+    let nested = source
+        .replace("index: int64", "index: int64\n    other: Scores")
+        .replace("index=0)", "index=0, other=Scores(values={\"a\": 0}))");
+    assert!(copies(&nested));
+    let extra = source
+        .replace(
+            "values: dict[str, int64])",
+            "values: dict[str, int64], step: int64)",
+        )
+        .replace("self.index += 1", "self.index += step")
+        .replace("read(self.values)", "read(self.values, 1)");
+    assert!(copies(&extra));
+}
