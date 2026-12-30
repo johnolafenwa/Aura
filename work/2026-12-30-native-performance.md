@@ -1230,3 +1230,27 @@ head is a hint. The allocator still takes the lock to claim a batch.
 - With counters off, the regex scan of 600,000 lines used 4,376 KiB
   against 78,956 KiB on the same program objects. This run measured the
   local pool change. The final build also checks the shared pool.
+
+## Capturing Separated Runs
+
+For an ASCII input, a pattern such as `([a-z]+)=(\d+)` can find its
+first separator and read whole groups directly from the text. Each
+run must be greedy and nonempty. Its separator starts with a byte the
+run cannot consume. The first separator byte cannot occur inside any
+run. These restrictions avoid backtracking and bound rescans. The
+pattern may have at most eight fields. Unicode inputs, nested captures,
+unrecognized patterns and limited builtin calls use the regex library.
+
+The match records the byte offsets of group zero and each participating
+group. Captures and replacement share the search. Both replacement paths
+expand the same numeric and named references and enforce the size limit
+as they append each piece.
+
+- The regression first failed for the missing iterator. All 19 focused
+  tests passed. Eight patterns each agreed with the regex library on all
+  4,096 six-character inputs over a four-character alphabet, plus directed
+  comparisons of failed prefixes, suffixes and overlapping candidates.
+- On CPU 4, the scan took 437.55 ms against 493.06 ms in 17 rotations.
+  Checked Rust took 330.66 ms and release Rust took 339.62 ms. The
+  separate match program took 72.40 ms against 72.97 ms. These timings
+  preceded the buffer reuse fix above.

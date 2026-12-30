@@ -31,6 +31,7 @@ Last updated: 2026-12-30
   local list of strings can build the result of a single literal join
   directly. A size error still occurs at the join. Regex match offsets,
   counts and splits can scan simple character runs on ASCII text.
+  Captures and replacement can follow runs with literal separators.
   The runtime groups allocations of short rows after seeing one stored.
   A private split at a literal can return two handles directly.
   Native integer dictionaries store pairs of words. Consecutive keys

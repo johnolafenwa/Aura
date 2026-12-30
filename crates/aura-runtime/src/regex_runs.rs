@@ -2,7 +2,8 @@
 //! trailing run need no general search automaton. Ask the same syntax
 //! library as regex for the class, including case folding, Unicode
 //! categories and set operations. Group contents are immaterial only
-//! when the caller asks for whole match spans.
+//! when the caller asks for whole match spans. For runs separated by
+//! fixed literals, a second plan keeps the spans of whole-run groups.
 
 use regex_syntax::hir::{Class, Hir, HirKind};
 use std::cell::OnceCell;
@@ -11,6 +12,7 @@ use std::ops::{Deref, Range};
 pub(super) struct Program {
     regex: regex::Regex,
     plan: OnceCell<Option<Plan>>,
+    captures: OnceCell<Option<CapturePlan>>,
 }
 
 impl Deref for Program {
@@ -26,12 +28,25 @@ impl Program {
         Self {
             regex,
             plan: OnceCell::new(),
+            captures: OnceCell::new(),
         }
     }
 
     pub(super) fn count_in(&self, text: &str) -> usize {
         self.runs(text)
             .map_or_else(|| self.regex.find_iter(text).count(), Iterator::count)
+    }
+
+    pub(super) fn capture_runs<'r, 't>(&'r self, text: &'t str) -> Option<CaptureRuns<'r, 't>> {
+        if crate::builtin_limit::active() {
+            return None;
+        }
+        let plan = self
+            .captures
+            .get_or_init(|| CapturePlan::compile(&self.regex))
+            .as_ref()?;
+        text.is_ascii()
+            .then_some(CaptureRuns { plan, text, pos: 0 })
     }
 
     pub(super) fn runs<'a>(&'a self, text: &'a str) -> Option<Runs<'a>> {
@@ -171,5 +186,144 @@ impl Iterator for Runs<'_> {
             return Some(start..self.pos);
         }
         None
+    }
+}
+
+/// Restrict the number of fields so the offsets fit on the stack.
+const MAX_FIELDS: usize = 8;
+
+struct Field {
+    atom: Atom,
+    captured: bool,
+    after: Box<[u8]>,
+}
+
+/// Nonempty greedy runs, with literal separators and an optional literal
+/// suffix. For example, `([a-z]+)=(\d+)` or `(\d+)-(\d+)-(\d+)`.
+struct CapturePlan {
+    fields: Vec<Field>,
+    marker: u8,
+}
+
+impl CapturePlan {
+    fn compile(regex: &regex::Regex) -> Option<Self> {
+        if regex.as_str().len() > 256 {
+            return None;
+        }
+        let hir = regex_syntax::parse(regex.as_str()).ok()?;
+        let HirKind::Concat(parts) = hir.kind() else {
+            return None;
+        };
+        let mut fields = Vec::new();
+        let mut groups = 1;
+        for pair in parts.chunks(2) {
+            let captured = matches!(pair[0].kind(), HirKind::Capture(_));
+            groups += usize::from(captured);
+            let atom = Atom::compile(&pair[0])?;
+            if atom.min == 0 || atom.max != usize::MAX || fields.len() == MAX_FIELDS {
+                return None;
+            }
+            let after = match pair.get(1).map(Hir::kind) {
+                None => Box::default(),
+                // The run can never swallow the first byte of the
+                // separator, so the greedy end cannot require backtracking.
+                Some(HirKind::Literal(lit))
+                    if lit.0.is_ascii() && !atom.members[*lit.0.first()? as usize] =>
+                {
+                    lit.0.clone()
+                }
+                _ => return None,
+            };
+            fields.push(Field {
+                atom,
+                captured,
+                after,
+            });
+        }
+        // Count all groups, including any nested in a repeated atom.
+        // Only a capture around an entire run has the span we computed.
+        if groups != regex.captures_len() || fields.len() < 2 {
+            return None;
+        }
+        let marker = fields[0].after[0];
+        // Failed candidates may rescan fields. No run can cross the
+        // next marker, bounding the work per byte by the field count.
+        if fields.iter().any(|f| f.atom.members[marker as usize]) {
+            return None;
+        }
+        Some(Self { fields, marker })
+    }
+}
+
+pub(super) struct CaptureRuns<'r, 't> {
+    plan: &'r CapturePlan,
+    text: &'t str,
+    pos: usize,
+}
+
+pub(super) struct Captured<'t> {
+    text: &'t str,
+    offsets: [(usize, usize); MAX_FIELDS + 1],
+    count: usize,
+}
+
+impl<'t> Captured<'t> {
+    pub(super) fn range(&self) -> Range<usize> {
+        let (start, end) = self.offsets[0];
+        start..end
+    }
+    pub(super) fn len(&self) -> usize {
+        self.count
+    }
+    pub(super) fn get(&self, index: usize) -> Option<&'t str> {
+        let &(start, end) = self.offsets[..self.count].get(index)?;
+        Some(&self.text[start..end])
+    }
+}
+
+impl<'t> Iterator for CaptureRuns<'_, 't> {
+    type Item = Captured<'t>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let bytes = self.text.as_bytes();
+        let first = &self.plan.fields[0].atom;
+        'search: loop {
+            let marker = self.pos + memchr::memchr(self.plan.marker, &bytes[self.pos..])?;
+            // Only the longest run immediately before the separator can
+            // win. A shorter suffix starts later and has the same tail.
+            let mut start = marker;
+            while start > self.pos && first.members[bytes[start - 1] as usize] {
+                start -= 1;
+            }
+            self.pos = marker + 1;
+            if marker - start < first.min {
+                continue;
+            }
+            let mut offsets = [(0, 0); MAX_FIELDS + 1];
+            let mut count = 1;
+            let mut at = start;
+            for (i, field) in self.plan.fields.iter().enumerate() {
+                let end = if i == 0 {
+                    marker
+                } else {
+                    field.atom.end(bytes, at)
+                };
+                if end - at < field.atom.min || !bytes[end..].starts_with(&field.after) {
+                    continue 'search;
+                }
+                if field.captured {
+                    offsets[count] = (at, end);
+                    count += 1;
+                }
+                at = end + field.after.len();
+            }
+            offsets[0] = (start, at);
+            self.pos = at;
+            return Some(Captured {
+                text: self.text,
+                offsets,
+                count,
+            });
+        }
     }
 }

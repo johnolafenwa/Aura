@@ -435,3 +435,131 @@ fn ascii_character_runs_decline_empty_lazy_anchored_and_multi_byte_repeats() {
         assert_eq!(items(&matches), spans);
     }
 }
+
+#[test]
+fn captures_of_separated_runs_agree_with_regex() {
+    for pattern in [
+        r"(?P<key>[a-z]+)=(\d+)",
+        r"([a-z]+)@([a-z]+)\.example",
+        r"(?P<word>\w+)@(\w+)",
+        r"(x+)=(a+)",
+        r"([ab]+)::([xy]+)::([01]+)!",
+        r"([ab]{2,})=\d+:(\w+)",
+        r"(?i:(\p{L}+))=(\d+)",
+        r"(?-u:([ab]+)=([0-9]+))",
+    ] {
+        let program = compiled(number(pattern)).unwrap();
+        let regex = Regex::new(pattern).unwrap();
+        let check = |text: &str| {
+            let mut ranges = program
+                .capture_runs(text)
+                .unwrap_or_else(|| panic!("{pattern}"));
+            for groups in regex.captures_iter(text) {
+                let found = ranges
+                    .next()
+                    .unwrap_or_else(|| panic!("{pattern} on {text:?}"));
+                assert_eq!(found.range(), groups.get(0).unwrap().range());
+                assert_eq!(found.len(), groups.len());
+                for i in 0..=groups.len() {
+                    assert_eq!(
+                        found.get(i),
+                        groups.get(i).map(|m| m.as_str()),
+                        "{pattern} on {text:?}"
+                    );
+                }
+            }
+            assert!(ranges.next().is_none(), "{pattern} on {text:?}");
+        };
+        for text in [
+            "",
+            "@",
+            "ab=12:xy a=4 ab=42:y2 ab=1234:0",
+            "a@b@c d@e",
+            "a@b@c.examplef@g.example x@aa.bad",
+            "ab::y::10!bbb::xy::0!",
+            "B=1 a=2 b=33",
+            "x=axa=axxx=aa",
+            "x=11:a xxx=11:zz",
+        ] {
+            check(text);
+        }
+        for mut n in 0..4096 {
+            let text: String = (0..6)
+                .map(|_| {
+                    let c = ['x', 'a', '=', '1'][n & 3];
+                    n >>= 2;
+                    c
+                })
+                .collect();
+            check(&text);
+        }
+        assert!(program.capture_runs("abc=１２").is_none());
+    }
+}
+
+#[test]
+fn capture_runs_fall_back_on_ambiguous_boundaries_empty_and_nested_groups() {
+    for pattern in [
+        r"(a*)=(a+)",
+        r"(a+?)=(x+)",
+        r"(a+)=(x*)",
+        r"^(a+)=(x+)",
+        r"([a=]+)=(x+)",
+        r"(a+)=([a=]+)!",
+        r"(a+)=(x+)x",
+        r"((a)+)=(x+)",
+        r"(a)+(x+)",
+        r"(a){2,}=(x+)",
+        r"(a{1,3})=(b+)",
+        r"([a-z]+)=(\w+)\b",
+        r"(a+)(x+)",
+        r"(a+)=(b+)|(x+)=(x+)",
+        r"(a+)=(b+)(?:=x)?",
+        r"(a+)=(x+)=(a+)=(x+)=(a+)=(x+)=(a+)=(x+)=(a+)",
+    ] {
+        let program = compiled(number(pattern)).unwrap();
+        assert!(program.capture_runs("aaa=xaa").is_none(), "{pattern}");
+    }
+}
+
+#[test]
+fn separated_runs_keep_the_same_capture_values_replacements_and_limits() {
+    let pattern = r"(?P<first>[a-z]+)@([a-z]+)\.example";
+    let regex = Regex::new(pattern).unwrap();
+    let id = number(pattern);
+    let program = compiled(id).unwrap();
+    let text = "ab@c.example z@k@w.examplea@b.example";
+    let groups =
+        evaluate_regex_builtin("regex::__aura_captures", id, text, RegexArgument::None).unwrap();
+    let expected: Vec<_> = ["ab@c.example", "ab", "c", "y", "y", "y"]
+        .into_iter()
+        .map(Value::string)
+        .collect();
+    assert_eq!(items(&groups), expected);
+    for text in [text, "abc", "x@b.exampleéa@y.example"] {
+        for replacement in [
+            "$0/$1/$2",
+            "${first} $$ $2x $first",
+            "$2/$1",
+            "${+1}$",
+            "",
+            "$99$",
+            "λ",
+        ] {
+            assert_eq!(
+                bounded_replace(&program, text, replacement, true).unwrap(),
+                regex.replace_all(text, replacement)
+            );
+            assert_eq!(
+                bounded_replace(&program, text, replacement, false).unwrap(),
+                regex.replace(text, replacement)
+            );
+        }
+    }
+    crate::builtin_limit::with_allowance(256, || {
+        assert!(program.capture_runs(text).is_none());
+        Ok(())
+    })
+    .unwrap();
+    assert!(program.capture_runs(text).is_some());
+}

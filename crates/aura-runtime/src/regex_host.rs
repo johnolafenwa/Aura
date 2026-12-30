@@ -360,6 +360,18 @@ pub fn evaluate_regex_builtin(
         "regex::__aura_captures" => {
             // Each group's text, then for each group `y` when it took part
             // in the match and `` when it did not. Empty without a match.
+            if let Some(mut runs) = regex.capture_runs(text) {
+                let Some(groups) = runs.next() else {
+                    return Ok(str_list(std::iter::empty()));
+                };
+                // All groups of a separated run participate.
+                let n = groups.len();
+                return Ok(str_list(
+                    (0..n)
+                        .map(|i| Value::string(groups.get(i).expect("a group of this match")))
+                        .chain((0..n).map(|_| Value::string("y"))),
+                ));
+            }
             let mut groups = Vec::new();
             if let Some(captures) = regex.captures(text) {
                 groups.reserve(captures.len() * 2);
@@ -465,46 +477,70 @@ fn group_reference(replacement: &str) -> Option<(&str, usize)> {
 /// by `replacement` with its group references expanded. The result grows
 /// piece by piece and stops at the string limit, so a large replacement
 /// repeated over many matches is refused before it is built.
-fn bounded_replace(regex: &Regex, text: &str, replacement: &str, all: bool) -> Result<String> {
+fn bounded_replace(regex: &Program, text: &str, replacement: &str, all: bool) -> Result<String> {
     let mut output = String::new();
     let mut last = 0;
-    let literal = !replacement.contains('$');
-    for captures in regex.captures_iter(text) {
-        let found = captures.get(0).expect("a match has group 0");
-        push_bounded(&mut output, &text[last..found.start()])?;
-        last = found.end();
-        if literal {
-            push_bounded(&mut output, replacement)?;
-        } else {
-            let mut rest = replacement;
-            while let Some(at) = rest.find('$') {
-                push_bounded(&mut output, &rest[..at])?;
-                rest = &rest[at..];
-                if rest.as_bytes().get(1) == Some(&b'$') {
-                    push_bounded(&mut output, "$")?;
-                    rest = &rest[2..];
-                    continue;
-                }
-                let Some((group, length)) = group_reference(rest) else {
-                    push_bounded(&mut output, "$")?;
-                    rest = &rest[1..];
-                    continue;
-                };
-                rest = &rest[length..];
-                let value = match group.parse::<usize>() {
-                    Ok(index) => captures.get(index),
-                    Err(_) => captures.name(group),
-                };
-                push_bounded(&mut output, value.map_or("", |value| value.as_str()))?;
+    if let Some(runs) = regex.capture_runs(text) {
+        for groups in runs {
+            let found = groups.range();
+            push_bounded(&mut output, &text[last..found.start])?;
+            last = found.end;
+            push_replacement(&mut output, replacement, |name| {
+                let index = name
+                    .parse::<usize>()
+                    .ok()
+                    .or_else(|| regex.capture_names().position(|group| group == Some(name)))?;
+                groups.get(index)
+            })?;
+            if !all {
+                break;
             }
-            push_bounded(&mut output, rest)?;
         }
-        if !all {
-            break;
+    } else {
+        for captures in regex.captures_iter(text) {
+            let found = captures.get(0).expect("a match has group 0");
+            push_bounded(&mut output, &text[last..found.start()])?;
+            last = found.end();
+            push_replacement(&mut output, replacement, |name| {
+                match name.parse::<usize>() {
+                    Ok(index) => captures.get(index),
+                    Err(_) => captures.name(name),
+                }
+                .map(|value| value.as_str())
+            })?;
+            if !all {
+                break;
+            }
         }
     }
     push_bounded(&mut output, &text[last..])?;
     Ok(output)
+}
+
+/// Both search paths expand the same references and check the size
+/// before appending each piece.
+fn push_replacement<'t>(
+    output: &mut String,
+    mut rest: &str,
+    group: impl Fn(&str) -> Option<&'t str>,
+) -> Result<()> {
+    while let Some(at) = rest.find('$') {
+        push_bounded(output, &rest[..at])?;
+        rest = &rest[at..];
+        if rest.as_bytes().get(1) == Some(&b'$') {
+            push_bounded(output, "$")?;
+            rest = &rest[2..];
+            continue;
+        }
+        let Some((name, length)) = group_reference(rest) else {
+            push_bounded(output, "$")?;
+            rest = &rest[1..];
+            continue;
+        };
+        rest = &rest[length..];
+        push_bounded(output, group(name).unwrap_or(""))?;
+    }
+    push_bounded(output, rest)
 }
 
 /// `regex::__aura_compile`: the number of `pattern` and an empty text, or
