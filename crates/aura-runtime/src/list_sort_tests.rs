@@ -360,3 +360,77 @@ fn large_lists_sort_like_the_standard_stable_sort() {
         .collect::<Vec<_>>();
     assert_eq!(rendered(&values), expected);
 }
+
+#[test]
+fn packed_orders_check_the_whole_key_and_keep_ties_in_both_directions() {
+    let mut ints = (0..4000)
+        .map(|i| (i * 71 % 137) - 68_i64)
+        .collect::<Vec<_>>();
+    let words = [
+        b"ab".as_slice(),
+        b"abc",
+        b"a\0b",
+        b"",
+        "é".as_bytes(),
+        b"abcd",
+    ];
+    let mut texts = (0..4096)
+        .map(|i| words[(i * 7) % words.len()])
+        .collect::<Vec<_>>();
+    for reverse in [false, true] {
+        let mut expected = (0..ints.len()).collect::<Vec<_>>();
+        expected.sort_by(|&a, &b| directed(ints[a].cmp(&ints[b]), reverse));
+        assert_eq!(packed_integer_order(&ints, reverse), Some(expected.clone()));
+        assert_eq!(integer_key_positions(&ints, reverse), expected);
+        let mut expected = (0..texts.len()).collect::<Vec<_>>();
+        expected.sort_by(|&a, &b| directed(texts[a].cmp(texts[b]), reverse));
+        assert_eq!(packed_text_order(&texts, reverse), Some(expected.clone()));
+        assert_eq!(str_positions(&texts, reverse), expected);
+    }
+    // A full span without constant low bits leaves no room for positions.
+    ints[0] = i64::MIN;
+    ints[1] = i64::MAX;
+    assert_eq!(packed_integer_order(&ints, false), None);
+    texts[0] = b"a\0";
+    texts[1] = b"a";
+    assert_eq!(packed_text_order(&texts, false), None);
+    texts[0] = b"abcdefgh1";
+    texts[1] = b"abcdefgh2";
+    assert_eq!(packed_text_order(&texts, true), None);
+    for reverse in [false, true] {
+        let mut expected = (0..ints.len()).collect::<Vec<_>>();
+        expected.sort_by(|&a, &b| directed(ints[a].cmp(&ints[b]), reverse));
+        assert_eq!(integer_key_positions(&ints, reverse), expected);
+        let mut expected = (0..texts.len()).collect::<Vec<_>>();
+        expected.sort_by(|&a, &b| directed(texts[a].cmp(texts[b]), reverse));
+        assert_eq!(str_positions(&texts, reverse), expected);
+    }
+}
+
+#[test]
+fn packed_orders_use_only_bits_that_can_be_recovered_exactly() {
+    for count in [256usize, 257, 1023, 1024, 1025, 4096] {
+        let position_bits = (count - 1).ilog2() + 1;
+        let largest = u64::MAX >> position_bits;
+        let mut values = vec![0_u64; count];
+        values[2] = 1;
+        values[0] = largest;
+        let mut expected = (0..count).collect::<Vec<_>>();
+        expected.sort_by_key(|&i| values[i]);
+        assert_eq!(packed_integer_order(&values, false), Some(expected));
+        values[0] += 1;
+        assert!(packed_integer_order(&values, false).is_none());
+        values[0] -= 1;
+        for i in &mut values {
+            *i <<= 8;
+        }
+        let mut expected = (0..count).collect::<Vec<_>>();
+        expected.sort_by_key(|&i| std::cmp::Reverse(values[i]));
+        assert_eq!(packed_integer_order(&values, true), Some(expected));
+        values.fill(u64::MAX);
+        assert_eq!(
+            packed_integer_order(&values, true),
+            Some((0..count).collect())
+        );
+    }
+}

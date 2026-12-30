@@ -1033,3 +1033,24 @@ same lifetime as the sorted copy.
   against 100.81 ms with the same runtime and physical permutation.
   Checked Rust took 79.75 ms and release Rust took 80.18 ms. These
   are wall medians from 31 rotating runs pinned to one processor.
+
+## Stable Sorting In One Word
+
+For at least 256 keys, the sorter tries to fit the key and original
+position into one 64-bit word. Subtracting the smallest integer
+works across zero. Short strings use a zero-padded big-endian word
+only when it holds the entire string and the last byte is nonzero.
+The empty string sorts first in ascending order. Every discarded
+bit must be constant across the input. Reverse order complements
+the key and leaves the original position alone. The usual comparator
+handles wider keys and ambiguous padding.
+
+- The initial tests failed on the missing packing operations. They
+  check signed and unsigned endpoints, powers of two, duplicate keys,
+  reverse order, embedded zero bytes, multibyte characters, and shared
+  prefixes longer than eight bytes against a stable reference sort.
+- All 1,995 runtime tests and 103 focused compiler tests passed.
+- With the same program objects, the record sort took 73.42 ms
+  against 85.96 ms without packing. Checked Rust took 82.93 ms and
+  release Rust 81.94 ms. These are medians of 31 rotating runs on
+  CPU 4. All four outputs agreed with the expected checksums.

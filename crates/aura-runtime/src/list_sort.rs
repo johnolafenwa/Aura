@@ -3,7 +3,7 @@
 //! `list.sort()` and `list.sort(key=...)` sort here when the elements or
 //! keys are integers, floats, `Duration`s, or `str`s, which order without
 //! user code. Both backends call these functions, so they sort the same
-//! way. The sorts are stable merge sorts (Rust's `sort_by`), so equal
+//! way. All paths produce a stable order, so equal
 //! elements or keys keep their input order in both directions, and
 //! `reverse` sorts by the mirrored order instead of reversing the result.
 //!
@@ -124,12 +124,61 @@ fn str_prefix(bytes: &[u8]) -> u64 {
     u64::from_be_bytes(word)
 }
 
+/// Use a single sortable word when the key and its position both fit.
+/// Discard only bits shared by *all* keys at either end of the word.
+/// Complementing the key alone keeps ties in input order in both directions.
+fn packed_positions(mut words: Vec<u64>, reverse: bool) -> Option<Vec<usize>> {
+    let first = *words.first()?;
+    let varying = words.iter().fold(0, |mask, word| mask | (word ^ first));
+    if varying == 0 {
+        return Some((0..words.len()).collect());
+    }
+    let bits = (words.len() - 1).ilog2() + 1;
+    let low = varying.trailing_zeros();
+    if varying.leading_zeros() + low < bits {
+        return None;
+    }
+    let flip = if reverse { u64::MAX } else { 0 };
+    for (position, key) in words.iter_mut().enumerate() {
+        *key = (((*key ^ flip) >> low) << bits) | position as u64;
+    }
+    words.sort_unstable();
+    let mask = (1u64 << bits) - 1;
+    Some(words.into_iter().map(|v| (v & mask) as usize).collect())
+}
+
+fn packed_text_order(texts: &[&[u8]], reverse: bool) -> Option<Vec<usize>> {
+    // A trailing zero can tie a shorter key's padding. A longer string
+    // could need a comparison beyond the eight bytes we keep.
+    if texts.len() < 256 || texts.iter().any(|t| t.len() > 8 || t.last() == Some(&0)) {
+        return None;
+    }
+    packed_positions(texts.iter().map(|text| str_prefix(text)).collect(), reverse)
+}
+
+fn packed_integer_order<T: Ord + Copy + Into<i128>>(
+    keys: &[T],
+    reverse: bool,
+) -> Option<Vec<usize>> {
+    if keys.len() < 256 {
+        return None;
+    }
+    // Subtract the minimum so a narrow range across zero also fits.
+    // All integer element types span at most u64::MAX.
+    let min = (*keys.iter().min()?).into();
+    let words = keys.iter().map(|&key| (key.into() - min) as u64).collect();
+    packed_positions(words, reverse)
+}
+
 /// The positions of the `str`s whose bytes `texts` holds, in the stable
 /// order of those bytes. Each position is sorted with the first eight
 /// bytes of its `str` beside it, so most comparisons read one word, and a
 /// tie on the whole `str` falls back to the position, so the faster
 /// unstable sort gives the stable order.
 fn str_positions(texts: &[&[u8]], reverse: bool) -> Vec<usize> {
+    if let Some(order) = packed_text_order(texts, reverse) {
+        return order;
+    }
     let mut pairs = texts
         .iter()
         .enumerate()
@@ -194,7 +243,10 @@ fn sort_integers<T: Ord>(values: &mut [T], reverse: bool) {
 /// [`sorted_positions`] gives it. A tie on the key falls back to the
 /// position, which is what a stable sort does, so the faster unstable sort
 /// can run.
-fn integer_key_positions<T: Ord + Copy>(keys: &[T], reverse: bool) -> Vec<usize> {
+fn integer_key_positions<T: Ord + Copy + Into<i128>>(keys: &[T], reverse: bool) -> Vec<usize> {
+    if let Some(order) = packed_integer_order(keys, reverse) {
+        return order;
+    }
     let mut pairs = keys.iter().copied().zip(0..keys.len()).collect::<Vec<_>>();
     pairs.sort_unstable_by(|(left, left_at), (right, right_at)| {
         directed(left.cmp(right), reverse).then(left_at.cmp(right_at))

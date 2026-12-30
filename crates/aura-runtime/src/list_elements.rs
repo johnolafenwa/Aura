@@ -603,6 +603,12 @@ trait Element: Copy + PartialEq {
 #[repr(transparent)]
 pub struct PackedInt64(pub(crate) i16);
 
+impl From<PackedInt64> for i128 {
+    fn from(value: PackedInt64) -> Self {
+        i128::from(value.0)
+    }
+}
+
 impl Element for PackedInt64 {
     fn value(self) -> Value {
         i64::from(self.0).value()

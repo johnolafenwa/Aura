@@ -48,11 +48,12 @@ Last updated: 2026-12-30
   key lookups, membership tests and frozen text can skip runtime calls
   for locking. F-strings can use stable local text and borrowed bytes.
   A private copy of sorted records can keep the stable permutation
-  and read each record by position.
+  and read each record by position. Small keys and positions can
+  share one sortable word when the full ordering fits.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,991 runtime tests, 102 focused
+  walk passed with the hosted budget. All 1,995 runtime tests, 103 focused
   compiler tests and 32 representation tests passed. A further
   dictionary test crossed the slot limit. Unicode output agreed across
   three execution modes. All 34 programs agreed with
