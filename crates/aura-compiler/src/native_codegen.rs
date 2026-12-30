@@ -5074,7 +5074,8 @@ fn direct_terminator_successors(terminator: &Terminator) -> Vec<&str> {
 }
 
 /// A private source can back a read-only view when every path leaves
-/// the source alone until it releases the view or exits the function.
+/// the source alone until it releases the view, moves it into another
+/// list or exits the function.
 /// The caller separately excludes aliases and uses by terminators.
 fn source_stable_until_release(
     f: &MirFunction,
@@ -5101,6 +5102,13 @@ fn source_stable_until_release(
                 .any(|p| list_snapshots::root(p) == source)
             {
                 return false;
+            }
+            // A list append copies the bytes before the owner is
+            // released. Check the destination first: appending to
+            // the source itself can invalidate a view as it grows.
+            if str_slots::appended_local(inst) == Some(local) {
+                released = true;
+                break;
             }
         }
         if released {
@@ -12820,6 +12828,7 @@ impl<'a> FunctionCompiler<'a> {
         };
         if !matches!(value, Rvalue::FormatString { .. } | Rvalue::Binary { .. })
             || !self.tracked_roots.contains(&root)
+            || self.str_slots.contains_key(&root)
             || self.loan_locals.contains(&root)
             || self.lent_places.contains(&root)
             || self.lent_elements.contains_key(&root)

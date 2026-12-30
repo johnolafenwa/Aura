@@ -23206,3 +23206,33 @@ fn literal_replace_chains_need_byte_patterns_and_nondecreasing_lengths() {
         assert!(!uses_table(body), "{body}");
     }
 }
+
+#[test]
+fn cloned_words_cross_edits_only_while_the_source_list_is_stable() {
+    let source = include_str!("../tests/fixtures/run-pass/edited_words.au");
+    let borrowed = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_select_words");
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_string_to_upper_view"))
+            && calls
+                .iter()
+                .any(|s| s.ends_with("aura_direct_vec_push_str_view"))
+    };
+    assert!(borrowed(source));
+    for extra in [
+        "pool.append(\"move\")",
+        "pool[0] = \"overwrite\"",
+        "print(word)",
+        "word = \"other\"",
+        "if i == 0:\n            pool.clear()",
+    ] {
+        let other = source.replace(
+            "if i % 3 == 0:",
+            &format!("{extra}\n        if i % 3 == 0:"),
+        );
+        assert!(!borrowed(&other), "{other}");
+    }
+}

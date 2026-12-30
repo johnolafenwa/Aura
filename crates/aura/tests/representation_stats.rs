@@ -1005,3 +1005,30 @@ def main() -> int32:
     // At most one key per read, plus the fixed setup.
     assert!(direct.opaque_boxes <= 175, "{} boxes", direct.opaque_boxes);
 }
+
+#[test]
+fn unchanged_word_copies_need_no_boxes_along_unedited_paths() {
+    let source = include_str!("../../aura-compiler/tests/fixtures/run-pass/edited_words.au");
+    let sample = |n: i64| {
+        let mut source = source
+            .split("def main")
+            .next()
+            .unwrap()
+            .replace("i % 3 == 0", "i == 0")
+            .replace("i % 5 == 0", "i == 1")
+            .replace("i % 2 == 1", "i == 2");
+        source.push_str(&format!(
+            "def main():\n    print(select_words({n}).len())\n"
+        ));
+        let (out, stats) = run_with_stats("repr-edited-words", &source, "direct");
+        assert_eq!(out, format!("{n}\n"));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats
+    };
+    let short = sample(4);
+    let long = sample(400);
+    assert_eq!(long.opaque_boxes, short.opaque_boxes);
+    // The destination list still copies each string into its own
+    // storage. Only the temporary box goes away.
+    assert_eq!((short.clones, long.clones), (4, 400));
+}

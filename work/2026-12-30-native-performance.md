@@ -2362,3 +2362,32 @@ interval of 0.883 to 0.956. Both programs used 12,416 KiB.
 Moving a common guard outside two adjacent branches and combining
 two stores with a select gave a record sort ratio of 1.005 in 99
 pairs. No branch rewrite was retained.
+
+## Word Copies With Optional Edits
+
+A cloned word can keep the bytes of an element in a private list.
+Every path must leave the source alone until the local releases
+the bytes or appends them to a separate list. Changing case or
+adding a literal produces a new text owner at that operation. A
+parameter must be borrowed immutably. The compiler checks the
+source and destination of each operation.
+
+The new object test first found neither view operation. It accepts
+the two case and suffix paths and rejects a growing list, a store,
+a print, another assignment and a conditional clear. The box test
+first counted 403 versus seven boxes for 400 versus four words.
+Both sizes use the same number of boxes after the change. The
+destination still copies one text per element, so the test counts
+one logical copy per element.
+
+- The focused compiler suite passed 174 tests. The new fixture
+  proved ten of ten checks. It and three other fixtures matched
+  expected output in MIR and both native modes.
+- Twenty calls selecting 2,290 words agreed with an independent
+  reference in all three modes. They included Unicode case
+  expansions, empty and long strings, source growth, replacement
+  and repeated clears. The native programs freed all 2,691 boxes.
+- Word frequency used 778,415 boxes against 1,126,358. Both builds
+  freed them all. The wall time ratio was 0.978 over 61 pairs and
+  0.990 over a further 127. Both intervals included parity. This
+  is an allocation reduction with inconclusive timing.

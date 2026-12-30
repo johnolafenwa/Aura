@@ -166,6 +166,9 @@ Last updated: 2026-12-30
   Borrowing string parts across integer methods saved three boxes
   per log line. Regex scanning took 0.928 times its previous
   wall time over 57 pairs.
+  List copies with optional edits passed 174 focused tests and
+  matched an independent reference on 2,290 words. Word frequency
+  saved another 347,943 boxes with inconclusive timing.
 - Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

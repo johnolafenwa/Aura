@@ -1451,10 +1451,102 @@ fn concat_side(operand: &Operand) -> bool {
     }
 }
 
-/// A named clone of a string from an immutable list parameter can keep
-/// the element's bytes after its loan ends. Only immutable selections
-/// may name the source. A format reads the bytes, and an append makes
-/// its own copy before giving up any owner the slow path returned.
+/// A local list built from a literal and appends never escapes. A
+/// separate path check excludes growth or release while a copy still
+/// borrows a string from it.
+fn private_word_list(f: &MirFunction, list: &str) -> bool {
+    use super::list_snapshots::root;
+    let mut made = false;
+    for block in &f.blocks {
+        if terminator_place_mentions(&block.terminator)
+            .iter()
+            .any(|p| root(p) == list)
+        {
+            return false;
+        }
+        for inst in &block.instructions {
+            if !split_parts::named_places(inst)
+                .iter()
+                .any(|p| root(p) == list)
+            {
+                continue;
+            }
+            match inst {
+                Instruction::Assign {
+                    target,
+                    value: Rvalue::VecLiteral { .. },
+                } if target == list && !made => made = true,
+                Instruction::BeginElementLoan {
+                    source,
+                    mutable: false,
+                    ..
+                } if source == list => (),
+                Instruction::Release { place } if place == list => (),
+                Instruction::Assign {
+                    target,
+                    value:
+                        Rvalue::Call {
+                            callee:
+                                CallTarget::Runtime {
+                                    op: RuntimeOp::List(ListOp::Push | ListOp::Len),
+                                    receiver: Some(Operand::Place(p)),
+                                    receiver_place: Some(place),
+                                },
+                            ..
+                        },
+                } if root(target) != list && p == list && place == list => (),
+                _ => return false,
+            }
+        }
+    }
+    made
+}
+
+/// These edits read the old bytes before releasing their owner and
+/// replacing both the bytes and owner with a newly allocated result.
+fn word_edit(chunk: &[Instruction], local: &str) -> bool {
+    let [Instruction::Assign {
+        target: temp,
+        value,
+    }, Instruction::Release { place }, Instruction::Assign {
+        target,
+        value: Rvalue::Use(Operand::MovePlace(moved)),
+    }] = chunk
+    else {
+        return false;
+    };
+    if place != local
+        || target != local
+        || temp != moved
+        || temp == local
+        || !temp.starts_with("%t")
+    {
+        return false;
+    }
+    match value {
+        Rvalue::Call {
+            callee:
+                CallTarget::Runtime {
+                    op: RuntimeOp::Str(StrOp::ToLower | StrOp::ToUpper),
+                    receiver: Some(Operand::Place(p)),
+                    receiver_place: Some(receiver),
+                },
+            args,
+            ..
+        } => p == local && receiver == local && args.is_empty(),
+        Rvalue::Binary {
+            op: BinaryOp::Add,
+            left: Operand::Place(p),
+            right: Operand::String(_),
+            ..
+        } => p == local,
+        _ => false,
+    }
+}
+
+/// A named clone from a stable list can keep the element's bytes
+/// after its loan ends. A format reads the bytes, an edit replaces
+/// them and an append copies them before giving up any owner.
 pub(super) struct WordCopy {
     pub(super) temp: String,
     pub(super) loan: String,
@@ -1467,14 +1559,14 @@ pub(super) fn word_copies(
     use super::list_snapshots::root;
     let mut copies = HashMap::new();
     let strings = Type::Named("list".into(), vec![Type::named("str")]);
-    let source_list = |list: &str| {
+    let parameter = |list: &str| {
         function
             .params
             .iter()
             .any(|p| p.name == list && p.passing == MirReceiverKind::Borrow && p.ty == strings)
     };
-    for block in &function.blocks {
-        for chunk in block.instructions.windows(4) {
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (index, chunk) in block.instructions.windows(4).enumerate() {
             let [Instruction::BeginElementLoan {
                 loan,
                 source,
@@ -1490,7 +1582,6 @@ pub(super) fn word_copies(
             };
             if end != loan
                 || !projection.is_empty()
-                || !source_list(source)
                 || !temp.starts_with("%t")
                 || !tracked(local)
                 || local.contains('.')
@@ -1505,17 +1596,49 @@ pub(super) fn word_copies(
             {
                 continue;
             }
-            let selected = |name: &str| [source, local, temp].iter().any(|v| root(name) == **v);
+            let from_param = parameter(source);
+            if !from_param
+                && (!tracked(source)
+                    || function.params.iter().any(|p| p.name == *source)
+                    || !function
+                        .local_types
+                        .iter()
+                        .any(|l| l.name == *source && l.ty == strings)
+                    || !private_word_list(function, source)
+                    || !source_stable_until_release(
+                        function,
+                        block_index,
+                        index + 4,
+                        source,
+                        local,
+                    ))
+            {
+                continue;
+            }
+            // The path check and the private-list check above cover
+            // every use of a local source, including uses before the copy.
+            let selected = |name: &str| {
+                let name = root(name);
+                name == local || name == temp || (from_param && name == source)
+            };
             let mut mentions = Vec::new();
             let mut read = false;
             let safe = function.blocks.iter().all(|b| {
                 if terminator_place_mentions(&b.terminator).into_iter().any(selected) {
                     return false;
                 }
-                b.instructions.iter().all(|inst| {
-                    if std::ptr::eq(inst,copy) || std::ptr::eq(inst,&chunk[2])
-                        || matches!(inst, Instruction::Release {place} if place == local) {
-                        return true;
+                let mut rest = b.instructions.as_slice();
+                while let Some((inst, tail)) = rest.split_first() {
+                    if rest.get(..3).is_some_and(|edit| word_edit(edit, local)) {
+                        rest = &rest[3..];
+                        continue;
+                    }
+                    rest = tail;
+                    if std::ptr::eq(inst, copy)
+                        || std::ptr::eq(inst, &chunk[2])
+                        || matches!(inst, Instruction::Release {place} if place == local)
+                    {
+                        continue;
                     }
                     if matches!(inst, Instruction::Assign {target,..} if selected(target)) {
                         return false;
@@ -1523,11 +1646,11 @@ pub(super) fn word_copies(
                     mentions.clear();
                     instruction_place_mentions(inst, &mut mentions);
                     let mut uses = mentions.iter().copied().filter(|v| selected(v));
-                    let Some(place) = uses.next() else { return true };
-                    if let Instruction::Assign {value:Rvalue::FormatString {parts},..} = inst {
+                    let Some(place) = uses.next() else { continue };
+                    if let Instruction::Assign {value: Rvalue::FormatString {parts}, ..} = inst {
                         // Repeated plain interpolations can read the same
-                        // immutable view. Account for every mention so a
-                        // format specifier or a different role still blocks it.
+                        // immutable view. Count every use so a format
+                        // specifier or a different role still blocks it.
                         let plain = parts.iter().filter(|part|
                             matches!(part, MirFormatPart::Value(Operand::Place(name)) if name == local)
                         ).count();
@@ -1535,20 +1658,22 @@ pub(super) fn word_copies(
                             return false;
                         }
                         read = true;
-                        return true;
+                        continue;
                     }
                     if uses.next().is_some() {
                         return false;
                     }
-                    if place == source {
-                        return matches!(inst, Instruction::BeginElementLoan {source: list, mutable: false, ..} if list == source);
+                    if place == source && matches!(inst, Instruction::BeginElementLoan {
+                        source: list, mutable: false, ..
+                    } if list == source) {
+                        continue;
                     }
-                    if place == local && appended_local(inst) == Some(local) {
-                        read = true;
-                        return true;
+                    if place != local || appended_local(inst) != Some(local) {
+                        return false;
                     }
-                    false
-                })
+                    read = true;
+                }
+                true
             });
             if read && safe {
                 copies.insert(
@@ -3554,12 +3679,9 @@ impl FunctionCompiler<'_> {
         let Rvalue::Use(Operand::MovePlace(temp)) = value else {
             return Ok(false);
         };
-        if self
-            .word_copies
-            .get(target)
-            .is_none_or(|copy| &copy.temp != temp)
-            && self.decoded_locals.get(target) != Some(temp)
-        {
+        // Every move to a word copy is its initial clone or the
+        // result of a word_edit. The latter always owns its box.
+        if !self.word_copies.contains_key(target) && self.decoded_locals.get(target) != Some(temp) {
             return Ok(false);
         }
         let (ptr, len, owner) = if let Some(words) = self.deferred_str_copies.remove(temp) {
