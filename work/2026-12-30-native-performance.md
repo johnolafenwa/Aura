@@ -1206,3 +1206,27 @@ the writer's depth limit all keep the normal path.
 - With the same program objects on CPU 4, 23 rotations took 146.51 ms
   against 182.09 ms. Checked and release Rust took 132.48 and
   128.75 ms. The program checks each round trip byte for byte.
+
+## Reusing Free Blocks During Growth
+
+A new capture path exposed an allocator issue. Repeatedly cutting a
+small buffer and growing it in place left one free larger block behind
+on each iteration. Measuring with runtime counters enabled hid this
+effect by changing the order of allocations.
+
+A buffer at the end of a chunk grows in place only when the destination
+size has no spare. A local spare or a returned batch from another thread
+sends the request through the normal allocation and copy path. The shared
+head is a hint. The allocator still takes the lock to claim a batch.
+
+- The new regression failed before the change. The test supplies its own
+  shared head so unrelated tests cannot affect its result. All 14 standalone
+  tests and 18 focused runtime tests passed. The runtime suite passed all
+  2,006 tests with the pending dictionary and capture changes.
+- In 600,000 grow and free cycles from 64 to 128 bytes, peak resident
+  memory fell from 76,116 to 1,084 KiB. Returning the buffers on a second
+  thread exposed the same issue with shared spares. In 144 batches of
+  4,096, peak memory fell from 74,960 to 1,728 KiB with the shared check.
+- With counters off, the regex scan of 600,000 lines used 4,376 KiB
+  against 78,956 KiB on the same program objects. This run measured the
+  local pool change. The final build also checks the shared pool.

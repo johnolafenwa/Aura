@@ -55,7 +55,8 @@ Last updated: 2026-12-30
   A split inside a field can borrow the original text through
   the last read. Stores into string lists and dictionary key updates
   can pass bytes directly. A compact JSON dump can reuse the parsed
-  input when its exact spelling matches.
+  input when its exact spelling matches. Growing buffers reuse free
+  larger blocks from the current thread and from other threads.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
