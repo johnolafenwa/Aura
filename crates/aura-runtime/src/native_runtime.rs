@@ -4075,7 +4075,7 @@ fn list_view_of(value: &Value) -> (u32, usize, usize, u32, usize) {
             VariantPayloads::Typed(typed) => {
                 (typed.layout().access(), typed.data(), typed.variant(), 0, 0)
             }
-            VariantPayloads::Json(node) => (JSON_TAPE_ACCESS, node.address(), 0, 0, 0),
+            VariantPayloads::Json(node) => (JSON_TAPE_ACCESS, node.address(), node.span(), 0, 0),
             VariantPayloads::Values(_) => EMPTY_VALUE_VIEW,
         },
         // The words of a `str`. A short text lies inside the value, so a
@@ -4095,7 +4095,8 @@ fn list_view_of(value: &Value) -> (u32, usize, usize, u32, usize) {
 /// The access code of a box that holds a `json.Value` in a parsed
 /// document's tape. Its view's elements are the address of the value's
 /// node, whose tag byte lies at [`crate::json_tape::NODE_TAG_OFFSET`] and
-/// scalar at [`crate::json_tape::NODE_SCALAR_OFFSET`]. The code lies
+/// scalar at [`crate::json_tape::NODE_SCALAR_OFFSET`]. The length counts
+/// nodes in the subtree, including the root and all object keys. The code lies
 /// between the list forms and the first plain layout's code.
 pub const JSON_TAPE_ACCESS: u32 = 0xF0;
 

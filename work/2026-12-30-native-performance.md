@@ -2466,3 +2466,45 @@ All 12 text method tests passed. With 51 pairs each, the template and
 Markdown wall ratios were 0.985 and 1.028. Both intervals included one.
 This saves a backing allocation for short changed results. The runtime
 comparison also included JSON metadata and the final integer pair store.
+
+## Read-Only JSON Traversal
+
+A parsed document stores 16-byte nodes in preorder. Each object stores a
+key before its value. One padding byte distinguishes keys. The box view
+names the exact span of the subtree so a walk starting at a child stays
+inside that child.
+
+A function can accumulate int64 fields in one pass if it matches every
+variant, applies only local scalar updates and recursively visits each
+child once in order. Object lookups must use the key of that very
+iteration. The compiler checks the loop edges, releases and writeback.
+It keeps the original calls for other layouts, task safepoints, debug
+builds, freestanding code and callers with write-through arguments.
+
+The loop reads the decoded byte lengths and numeric payloads. The
+integer operations remain checked. Until success every change is private.
+An overflow or a possible rounding error takes the original function
+with the original arguments. This preserves partial updates, diagnostics
+and the recursive call chain.
+
+- The allocation test first counted 1,100 boxes on 120 objects and
+  24 on two. Both sizes now use the same number. The initial tests
+  lacked the key marker and compiler plan. Nine changes to the visit
+  independently prevent the plan.
+- All 101 focused runtime tests and 179 focused compiler tests passed.
+  All nine CLI backtrace tests passed, including replay after partial
+  updates, integer overflow and an out-of-range round. MIR and native
+  diagnostics agreed on the message, location and six call frames.
+- Four fixtures passed in MIR and both native modes. The recursive
+  fixture proves one of eight checks. Six unbounded arithmetic checks
+  and one check depending on the unmodeled byte length remain
+  runtime-checked. Both native modes agreed with an independent traversal
+  on 516 documents and trapped on six out-of-range inputs. MIR also
+  checked 14 documents and the six failures. Integral decimal JSON
+  numbers count as integers in the reference.
+- Two JSON rounds used 15,529 boxes against 68,457. All were freed.
+  In 71 pairs with the same runtime, the wall time ratio was 0.351
+  with interval 0.334 to 0.359. In 25 rotations the benchmark took
+  45.67 ms against 135.44 before the change, 121.08 for checked Rust
+  and 117.61 for release Rust.
+- Clippy passed with warnings denied on both libraries.

@@ -23266,3 +23266,35 @@ def main():
         "{calls:?}"
     );
 }
+
+#[test]
+fn json_preorder_visits_require_exact_child_iteration_and_local_arithmetic() {
+    let source = include_str!("../tests/fixtures/run-pass/json_preorder.au");
+    let eligible = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let walk = mir.functions.iter().find(|f| f.name == "visit").unwrap();
+        super::json_walks::plan(walk, &["digits", "bytes", "groups", "other"]).is_some()
+    };
+    assert!(eligible(source));
+    for (old, new) in [
+        ("entries.lookup(name)", "entries.lookup(\"fixed\")"),
+        ("total.groups += 1", "print(total.groups)"),
+        ("total.bytes += s.byte_len()", "total.bytes += s.len()"),
+        ("total.other += 10", "total.other += total.digits // 2"),
+        ("visit(child, total)", "visit(node, total)"),
+        ("visit(child, total)", "total.other += 1"),
+        ("pass", "print(0)"),
+        (
+            "for child in children:\n                visit(child, total)",
+            "for child in children:\n                visit(child, total)\n            total.other += 1",
+        ),
+        (
+            "for child in children:\n                visit(child, total)",
+            "for child in children:\n                visit(child, total)\n                visit(child, total)",
+        ),
+    ] {
+        let changed = source.replace(old, new);
+        assert_ne!(source, changed);
+        assert!(!eligible(&changed), "accepted {new}");
+    }
+}

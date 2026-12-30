@@ -15,6 +15,37 @@ fn root(source: &str) -> JsonNode {
     JsonNode::root(tape(source))
 }
 
+#[test]
+fn json_preorder_separates_keys_from_identical_string_values() {
+    let parsed = root(r#"{"k":["k",{"\u00e9":"é"}],"z":null}"#);
+    let built = TapeBuilder::with(|builder| {
+        builder.open(true, 2);
+        builder.key("k");
+        builder.open(false, 2);
+        builder.string("k");
+        builder.open(true, 1);
+        builder.key("é");
+        builder.string("é");
+        builder.close();
+        builder.close();
+        builder.key("z");
+        builder.null();
+        builder.close();
+        builder.finish()
+    });
+    for doc in [parsed, built] {
+        let keys = doc
+            .tape()
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| node.is_key.then_some(i))
+            .collect::<Vec<_>>();
+        assert_eq!(keys, [1, 5, 7]);
+        assert_eq!(doc.span(), 9);
+    }
+}
+
 fn tree(node: &JsonNode) -> JsonValue {
     node.to_json_value::<()>(0, &mut || Ok(()), &mut |depth| Ok(depth + 1))
         .expect("converts")

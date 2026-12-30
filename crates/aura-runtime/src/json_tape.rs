@@ -59,6 +59,9 @@ impl JsonTag {
 #[repr(C)]
 struct Node {
     tag: JsonTag,
+    // A preorder visit skips object keys. Use one of the padding bytes
+    // so the tape still takes 16 bytes per node.
+    is_key: bool,
     a: u32,
     b: u64,
 }
@@ -107,6 +110,11 @@ pub unsafe fn array_len_at(address: usize) -> Option<usize> {
 pub const NODE_TAG_OFFSET: i32 = std::mem::offset_of!(Node, tag) as i32;
 /// Where a node keeps an `Int`'s or a `Float`'s bits.
 pub const NODE_SCALAR_OFFSET: i32 = std::mem::offset_of!(Node, b) as i32;
+/// A scan advances by this many bytes, skipping object keys. A string's
+/// length counts UTF-8 bytes in the decoded text.
+pub const NODE_SIZE: i64 = std::mem::size_of::<Node>() as i64;
+pub const NODE_KEY_OFFSET: i32 = std::mem::offset_of!(Node, is_key) as i32;
+pub const NODE_LENGTH_OFFSET: i32 = std::mem::offset_of!(Node, a) as i32;
 
 /// The most nodes a thread keeps buffer room for between parses.
 const SCRATCH_NODES_KEPT: usize = 1 << 16;
@@ -293,7 +301,12 @@ impl TapeBuilder {
     }
 
     fn push(&mut self, tag: JsonTag, a: u32, b: u64) {
-        self.nodes.push(Node { tag, a, b });
+        self.nodes.push(Node {
+            tag,
+            is_key: false,
+            a,
+            b,
+        });
     }
 
     fn push_text(&mut self, text: &str) {
@@ -306,6 +319,7 @@ impl TapeBuilder {
     /// Appends the key of the object entry whose value comes next.
     pub fn key(&mut self, key: &str) {
         self.push_text(key);
+        self.nodes.last_mut().expect("just pushed the key").is_key = true;
     }
 
     pub fn null(&mut self) {
@@ -942,7 +956,12 @@ impl TapeParser<'_> {
     fn push(&mut self, tag: JsonTag, a: u32, b: u64) -> Option<u32> {
         let index = u32::try_from(self.nodes.len()).ok()?;
         crate::json_codec::reserve_items(&mut self.nodes, 1).ok()?;
-        self.nodes.push(Node { tag, a, b });
+        self.nodes.push(Node {
+            tag,
+            is_key: false,
+            a,
+            b,
+        });
         Some(index)
     }
 
@@ -1024,6 +1043,7 @@ impl TapeParser<'_> {
                     return None;
                 }
                 let key = self.string()?;
+                self.nodes[key as usize].is_key = true;
                 crate::json_codec::reserve_items(&mut self.keys, 1).ok()?;
                 let print = key_print(self.str_of(key));
                 self.keys.push((print, key));

@@ -179,6 +179,10 @@ Last updated: 2026-12-30
   checked and 0.883 release. SQL exceeded the ceiling at 2.132.
   Short replacement results use inline storage. All 12 text method
   tests passed. Timing for the two renderers was inconclusive.
+  Read-only JSON walks passed 179 focused compiler tests and all
+  nine CLI backtrace tests. Both native modes matched 516 documents
+  and six errors. JSON round-tripping took 45.67 ms against 121.08
+  for checked Rust and 117.61 for release Rust in 25 rotations.
 - Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

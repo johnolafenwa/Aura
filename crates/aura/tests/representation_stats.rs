@@ -1032,3 +1032,19 @@ fn unchanged_word_copies_need_no_boxes_along_unedited_paths() {
     // storage. Only the temporary box goes away.
     assert_eq!((short.clones, long.clones), (4, 400));
 }
+
+#[test]
+fn json_preorder_visits_use_constant_boxes_on_a_parsed_document() {
+    let fixture = include_str!("../../aura-compiler/tests/fixtures/run-pass/json_preorder.au");
+    let sample = |n: usize| {
+        let mut source = fixture.split("def main").next().unwrap().to_owned();
+        let item = r#"{\"k\":[0,\"é\",true,null]}"#;
+        let text = vec![item; n].join(",");
+        source.push_str(&format!("def main():\n    report(\"[{text}]\")\n"));
+        let (out, stats) = run_with_stats("repr-json-preorder", &source, "direct");
+        assert_eq!(out, format!("0 {} {} {}\n", 2 * n, 2 * n + 1, 11 * n));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(sample(120), sample(2));
+}

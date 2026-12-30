@@ -4037,6 +4037,13 @@ impl<'a> NativeCodegen<'a> {
             compiler.blocks.insert(function.entry.clone(), body);
         }
         compiler.prepare_union_read_buffers(function);
+        if without_sinks
+            && !self.safepoints_enabled
+            && !self.debug_info
+            && self.freestanding.is_none()
+        {
+            compiler.emit_json_walk(function)?;
+        }
         compiler.compile_reachable_blocks(function, &return_ty, fills, steps, grid)?;
         // A function on a call cycle pushes its record where a way first
         // calls out, warm or not.
@@ -27912,6 +27919,8 @@ mod grids;
 #[path = "native_codegen_joins.rs"]
 mod joins;
 
+#[path = "native_codegen_json_walks.rs"]
+mod json_walks;
 #[path = "native_codegen_modular.rs"]
 mod modular;
 #[path = "native_codegen_private_lists.rs"]

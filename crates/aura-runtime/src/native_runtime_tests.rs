@@ -2879,6 +2879,19 @@ fn direct_host_arg_buffer_reports_metadata_and_storage_contract_violations() {
 }
 
 #[test]
+fn json_preorder_view_ends_at_the_subtree_boundary() {
+    use super::{list_view_of, JSON_TAPE_ACCESS};
+    use crate::json_tape::{JsonNode, JsonTape};
+    let root = JsonNode::root(JsonTape::parse(r#"{"x":[1,{"y":2}],"z":3}"#, 10, 100).unwrap());
+    let child = root.lookup_str("x").unwrap();
+    let (access, data, span, ..) = list_view_of(&child);
+    assert_eq!(access, JSON_TAPE_ACCESS);
+    assert_eq!(Some(data), root.lookup_address("x"));
+    assert_eq!(span, 5);
+    assert_eq!(list_view_of(&root.into_value()).2, 9);
+}
+
+#[test]
 fn direct_json_as_scalar_reads_the_payload_without_a_result_box() {
     fn json_value(variant_name: &str, payloads: Vec<Value>) -> *mut OpaqueValue {
         boxed_value(Value::EnumVariant(EnumVariantValue {
