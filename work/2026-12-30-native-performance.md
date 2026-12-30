@@ -2014,3 +2014,25 @@ keep the original boxes.
   CPU time was 0.877 and peak memory stayed at 12,416 KiB.
 - All 163 focused compiler tests passed, including a repeat after
   changing the temporary counts to one pass per function.
+
+## Short Dictionary Keys
+
+An integer dictionary with up to eight keys of at most seven UTF-8
+bytes keeps each whole key in a word. The high byte stores the length
+plus one. Zero is an unused slot, so the empty key and keys ending in
+zero bytes stay distinct. A 32-entry table suggests a slot. The lookup
+compares the entire word, then scans all eight slots on a miss. Removal
+closes the gap. Longer keys expand to ordinary entries. The ninth key
+can still start a numbered sequence or a hash table.
+
+- The initial layout test failed. The five focused tests and all
+  2,032 runtime tests passed. Cases include colliding names in both
+  layouts, overwrites, deletion, snapshots, insertion order, empty and
+  multibyte keys, three layout transitions and 2,048 updates against
+  an ordered reference.
+- The interpreter spent 35% of its samples in the short-key read before
+  this change and 29% afterwards. Over 55 pairs the median wall time
+  ratio was 0.923 with a bootstrap interval of 0.907 to 0.935. The CPU
+  time ratio was 0.910. The intervals for word frequency, SQL, the LRU
+  cache and the document database all included one over 25 pairs each.
+  These preliminary comparisons shared the machine with compiler tests.

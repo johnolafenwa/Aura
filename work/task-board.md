@@ -88,6 +88,7 @@ Last updated: 2026-12-30
   A bounded modular score and its running total can share a
   group of eight input loads. Sums and differences of two duration
   constructors keep both counts and box the final result once.
+  Small text counters pack complete keys of up to seven bytes.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -129,6 +130,8 @@ Last updated: 2026-12-30
   All 161 focused compiler tests passed.
   Duration arithmetic matched 3,042 results and three error cases.
   Date and time took 0.850 times its previous wall time over 53 pairs.
+  All 163 focused compiler tests and 2,032 runtime tests passed.
+  The interpreter took 0.923 times its previous time over 55 pairs.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

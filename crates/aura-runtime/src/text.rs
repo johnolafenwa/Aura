@@ -505,6 +505,13 @@ pub(crate) struct ShortBytes {
 }
 
 impl ShortBytes {
+    /// Up to seven bytes and their length fit in one word. Reserve zero
+    /// for unused slots, including in a table containing the empty key.
+    #[inline(always)]
+    pub(crate) fn packed(self) -> Option<u64> {
+        (self.len < 8).then_some(self.word | ((u64::from(self.len) + 1) << 56))
+    }
+
     /// A one-byte hint for a small dict scan. The lookup still compares
     /// every byte of the candidate. Different lengths can have the same
     /// word if the last bytes are zero.

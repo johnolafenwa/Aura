@@ -1,6 +1,6 @@
 //! A dictionary populated through string keys and int64 stores can keep
-//! the key and the word together. Small dictionaries use the same name
-//! hints as ordinary entries. Larger dictionaries use one hash bucket
+//! the key and the word together. Small dictionaries pack short names
+//! or use ordinary name hints. Larger dictionaries use one hash bucket
 //! per counter. Generic reads recover ordinary entries in insertion
 //! order. Once a slot has been observed, writes keep those slot numbers.
 
@@ -165,8 +165,97 @@ impl Numbered {
     }
 }
 
+/// Each key holds up to seven UTF-8 bytes and one length byte. Equal
+/// words mean equal names, including embedded or trailing zero bytes.
+/// Keep the keys and values in insertion order. The index is only a
+/// hint, so a collision cannot hide a key.
+#[derive(Clone, Debug, Default)]
+struct Packed {
+    keys: [u64; INDEX_THRESHOLD],
+    values: [i64; INDEX_THRESHOLD],
+    hints: [u8; 32],
+    len: usize,
+}
+
+impl Packed {
+    #[inline(always)]
+    fn hint(key: u64) -> usize {
+        (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 59) as usize
+    }
+
+    #[inline(always)]
+    fn slot(&self, key: u64) -> Option<usize> {
+        let i = self.hints[Self::hint(key)] as usize;
+        if self.keys[i] == key {
+            return Some(i);
+        }
+        self.scan(key)
+    }
+
+    #[inline(never)]
+    fn scan(&self, key: u64) -> Option<usize> {
+        self.keys.iter().position(|&word| word == key)
+    }
+
+    #[inline]
+    fn find(&self, key: &str) -> Option<usize> {
+        self.slot(ShortBytes::of(key.as_bytes())?.packed()?)
+    }
+
+    fn put(&mut self, key: u64, value: i64) -> bool {
+        if let Some(i) = self.slot(key) {
+            self.values[i] = value;
+            return true;
+        }
+        if self.len == INDEX_THRESHOLD {
+            return false;
+        }
+        self.keys[self.len] = key;
+        self.values[self.len] = value;
+        self.hints[Self::hint(key)] = self.len as u8;
+        self.len += 1;
+        true
+    }
+
+    fn remove(&mut self, key: &str) -> Option<i64> {
+        let i = self.find(key)?;
+        let value = self.values[i];
+        self.keys.copy_within(i + 1..self.len, i);
+        self.values.copy_within(i + 1..self.len, i);
+        self.len -= 1;
+        self.keys[self.len] = 0;
+        for (i, &key) in self.keys[..self.len].iter().enumerate() {
+            self.hints[Self::hint(key)] = i as u8;
+        }
+        Some(value)
+    }
+
+    fn pairs(&self) -> impl Iterator<Item = (Text, i64)> + '_ {
+        self.keys[..self.len]
+            .iter()
+            .zip(&self.values)
+            .map(|(key, &value)| {
+                let bytes = key.to_le_bytes();
+                let key = Text::from_utf8(&bytes[..usize::from(bytes[7] - 1)])
+                    .expect("key copied from UTF-8");
+                (key, value)
+            })
+    }
+
+    fn expand(&self) -> Small<(Text, i64)> {
+        let mut small = Small::default();
+        small.entries.reserve(INDEX_THRESHOLD);
+        for (i, (key, value)) in self.pairs().enumerate() {
+            small.names[i] = key.short_bytes().unwrap().hint_byte();
+            small.entries.push((key, value));
+        }
+        small
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Buckets {
+    Packed(Box<Packed>),
     Small(Small<(Text, i64)>),
     Numbered(Numbered),
     Large {
@@ -226,6 +315,7 @@ impl<T> Clone for TextWords<T> {
 impl<T> TextWords<T> {
     pub(super) fn len(&self) -> usize {
         match &self.buckets {
+            Buckets::Packed(keys) => keys.len,
             Buckets::Small(small) => small.len(),
             Buckets::Numbered(keys) => keys.values.len(),
             Buckets::Large { table, .. } => table.len(),
@@ -248,6 +338,15 @@ impl<T> TextWords<T> {
 
     fn put(&mut self, key: impl AsRef<str> + Into<Text>, value: i64) {
         let text = key.as_ref();
+        if let Buckets::Packed(keys) = &mut self.buckets {
+            if ShortBytes::of(text.as_bytes())
+                .and_then(ShortBytes::packed)
+                .is_some_and(|word| keys.put(word, value))
+            {
+                return;
+            }
+            self.buckets = Buckets::Small(keys.expand());
+        }
         if let Buckets::Small(small) = &mut self.buckets {
             if let Some(slot) = small.counter_slot(text) {
                 small.entries[slot].1 = value;
@@ -303,6 +402,7 @@ impl<T> TextWords<T> {
         }
         let (table, next) = match &mut self.buckets {
             Buckets::Numbered(_) => unreachable!(),
+            Buckets::Packed(keys) => return keys.remove(key),
             Buckets::Small(small) => {
                 let slot = small.counter_slot(key)?;
                 small.names.copy_within(slot + 1.., slot);
@@ -337,6 +437,13 @@ fn materialize(buckets: &Buckets) -> Eager<(Value, Value)> {
         )
     };
     let (table, next) = match buckets {
+        Buckets::Packed(keys) => {
+            return keys
+                .pairs()
+                .map(|(k, v)| pair(k, v))
+                .collect::<DictEntries>()
+                .into_eager();
+        }
         Buckets::Small(small) => {
             return small
                 .iter()
@@ -378,11 +485,17 @@ impl DictEntries {
         let Storage::TextWords(words) = &self.storage else {
             return None;
         };
-        let Buckets::Small(small) = &words.buckets else {
-            return None;
-        };
-        let slot = small.short_slot(key.inline_short_bytes()?)?;
-        Some(small.entries.get(slot)?.1)
+        match &words.buckets {
+            Buckets::Packed(keys) => {
+                let slot = keys.slot(key.inline_short_bytes()?.packed()?)?;
+                Some(keys.values[slot])
+            }
+            Buckets::Small(small) => {
+                let slot = small.short_slot(key.inline_short_bytes()?)?;
+                Some(small.entries.get(slot)?.1)
+            }
+            _ => None,
+        }
     }
 
     /// The outer option distinguishes a generic dictionary from a miss.
@@ -392,6 +505,7 @@ impl DictEntries {
             return None;
         };
         Some(match &words.buckets {
+            Buckets::Packed(keys) => keys.find(key).map(|i| &keys.values[i]),
             Buckets::Small(small) => small.counter_slot(key).map(|i| &small.entries[i].1),
             Buckets::Numbered(keys) => keys.slot(key).and_then(|index| keys.values.get(index)),
             Buckets::Large { table, .. } => table
@@ -415,6 +529,7 @@ impl DictEntries {
         };
         let words = TextWords::unobserved_mut(words)?;
         Some(match &mut words.buckets {
+            Buckets::Packed(keys) => keys.find(key).map(|i| &mut keys.values[i]),
             Buckets::Small(small) => small.counter_slot(key).map(|i| &mut small.entries[i].1),
             Buckets::Numbered(keys) => keys.slot(key).and_then(|index| keys.values.get_mut(index)),
             Buckets::Large { table, next } => {
@@ -439,7 +554,11 @@ impl DictEntries {
     pub(crate) fn set_text_word(&mut self, key: impl AsRef<str> + Into<Text>, value: i64) {
         if matches!(&self.storage, Storage::Small(s) if s.capacity() == 0) {
             self.storage = Storage::TextWords(EntriesArc::new(TextWords {
-                buckets: Buckets::Small(Small::default()),
+                buckets: if key.as_ref().len() < 8 {
+                    Buckets::Packed(Box::default())
+                } else {
+                    Buckets::Small(Small::default())
+                },
                 build: materialize,
                 values: OnceLock::new(),
             }));
@@ -464,38 +583,41 @@ impl DictEntries {
 #[test]
 fn inline_counters_find_all_colliding_names_after_removal_and_a_snapshot() {
     // These two-byte names collide even in the full one-byte hint.
-    let keys = ["ac", "bn", "cy", "ym", "zx", "", "a\0", "🍀"];
-    let first = Text::from(keys[0]).short_bytes().unwrap().hint_byte();
-    for key in &keys[1..5] {
-        assert_eq!(Text::from(*key).short_bytes().unwrap().hint_byte(), first);
-    }
-    let mut dict = DictEntries::default();
-    for (i, key) in keys.iter().enumerate() {
-        dict.set_text_word(*key, i as i64);
-    }
-    let snapshot = dict.clone();
-    for (i, key) in keys.iter().enumerate() {
-        assert_eq!(dict.inline_text_word(&Text::from(*key)), Some(i as i64));
-        assert_eq!(dict.take_text_word(key), Some(Some(i as i64)));
-        assert_eq!(dict.inline_text_word(&Text::from(*key)), None);
-        dict.set_text_word(key.to_string(), -1 - i as i64);
-        for (j, name) in keys.iter().enumerate() {
-            assert_eq!(
-                dict.inline_text_word(&Text::from(*name)),
-                Some(if j <= i { -1 - j as i64 } else { j as i64 })
-            );
-            assert_eq!(
-                snapshot.inline_text_word(&Text::from(*name)),
-                Some(j as i64)
-            );
+    // Exercise both packed names and the expanded small table.
+    for last in ["🍀", "🍀🍀"] {
+        let keys = ["ac", "bn", "cy", "ym", "zx", "", "a\0", last];
+        let first = Text::from(keys[0]).short_bytes().unwrap().hint_byte();
+        for key in &keys[1..5] {
+            assert_eq!(Text::from(*key).short_bytes().unwrap().hint_byte(), first);
         }
-        for miss in ["a", "a\0\0", "abcdefgh", "abcdefghx"] {
-            assert_eq!(dict.inline_text_word(&Text::from(miss)), None);
+        let mut dict = DictEntries::default();
+        for (i, key) in keys.iter().enumerate() {
+            dict.set_text_word(*key, i as i64);
         }
+        let snapshot = dict.clone();
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(dict.inline_text_word(&Text::from(*key)), Some(i as i64));
+            assert_eq!(dict.take_text_word(key), Some(Some(i as i64)));
+            assert_eq!(dict.inline_text_word(&Text::from(*key)), None);
+            dict.set_text_word(key.to_string(), -1 - i as i64);
+            for (j, name) in keys.iter().enumerate() {
+                assert_eq!(
+                    dict.inline_text_word(&Text::from(*name)),
+                    Some(if j <= i { -1 - j as i64 } else { j as i64 })
+                );
+                assert_eq!(
+                    snapshot.inline_text_word(&Text::from(*name)),
+                    Some(j as i64)
+                );
+            }
+            for miss in ["a", "a\0\0", "abcdefgh", "abcdefghx"] {
+                assert_eq!(dict.inline_text_word(&Text::from(miss)), None);
+            }
+        }
+        dict.set_text_word("a ninth entry", 9);
+        assert_eq!(dict.inline_text_word(&Text::from("ac")), None);
+        assert_eq!(dict.get_text_word("ac"), Some(Some(-1)));
     }
-    dict.set_text_word("a ninth entry", 9);
-    assert_eq!(dict.inline_text_word(&Text::from("ac")), None);
-    assert_eq!(dict.get_text_word("ac"), Some(Some(-1)));
 }
 
 #[test]
@@ -573,5 +695,110 @@ fn consecutive_numbered_keys_skip_the_hash_table_until_a_gap_or_deletion() {
                 Value::Int(IntegerValue::from_i64(42))
             ))
         );
+    }
+}
+
+#[test]
+fn short_counter_words_preserve_exact_keys_order_and_snapshots() {
+    fn buckets(dict: &DictEntries) -> &Buckets {
+        let Storage::TextWords(entries) = &dict.storage else {
+            panic!("expected text counters");
+        };
+        &entries.buckets
+    }
+    fn pair(key: &str, value: i64) -> (Value, Value) {
+        (
+            Value::String(key.into()),
+            Value::Int(IntegerValue::from_i64(value)),
+        )
+    }
+
+    let names = ["", "\0", "a", "a\0", "a\0\0", "1234567", "λ", "🍀✓"];
+    let mut dict = DictEntries::default();
+    for (i, name) in names.iter().enumerate() {
+        dict.set_text_word(*name, i as i64);
+    }
+    dict.set_text_word("a\0", i64::MIN);
+    assert!(matches!(buckets(&dict), Buckets::Packed(_)));
+    assert_eq!(dict.len(), INDEX_THRESHOLD);
+    let original = dict.clone();
+    assert_eq!(dict.take_text_word("a\0"), Some(Some(i64::MIN)));
+    assert_eq!(dict.get_text_word("a\0"), Some(None));
+    assert_eq!(dict.take_text_word("12345678"), Some(None));
+    dict.set_text_word("a\0", i64::MAX);
+    *dict.text_word_mut::<false>("🍀✓").unwrap().unwrap() = -1;
+    assert_eq!(original.get_text_word("a\0"), Some(Some(i64::MIN)));
+    assert_eq!(original.get_text_word("🍀✓"), Some(Some(7)));
+    assert!(matches!(buckets(&dict), Buckets::Packed(_)));
+
+    let mut extended = dict.clone();
+    assert_eq!(extended.take_text_word("a"), Some(Some(2)));
+    extended.set_text_word("1234567\0", 77);
+    assert!(matches!(buckets(&extended), Buckets::Small(_)));
+    assert_eq!(extended.get_text_word("1234567"), Some(Some(5)));
+    assert_eq!(extended.get_text_word("1234567\0"), Some(Some(77)));
+    assert_eq!(extended.get_text_word("a"), Some(None));
+    assert_eq!(extended.get_text_word("🍀✓"), Some(Some(-1)));
+    let mut nine = dict.clone();
+    nine.set_text_word("9", 9);
+    assert!(matches!(buckets(&nine), Buckets::Large { .. }));
+    let mut expected = vec![
+        pair("", 0),
+        pair("\0", 1),
+        pair("a", 2),
+        pair("a\0\0", 4),
+        pair("1234567", 5),
+        pair("λ", 6),
+        pair("🍀✓", -1),
+        pair("a\0", i64::MAX),
+    ];
+    assert_eq!(dict.iter().cloned().collect::<Vec<_>>(), expected);
+    expected.push(pair("9", 9));
+    assert_eq!(nine.iter().cloned().collect::<Vec<_>>(), expected);
+    dict.set_text_word("a", 15);
+    assert_eq!(dict.iter().nth(2), Some(&pair("a", 15)));
+    assert_eq!(original.iter().nth(2), Some(&pair("a", 2)));
+}
+
+#[test]
+fn short_counter_words_match_an_ordered_map_during_churn() {
+    let names = ["", "ac", "bn", "x", "a\0", "a", "🎸", "🦀"];
+    let mut dict = DictEntries::default();
+    let mut ordered: Vec<(&str, i64)> = Vec::new();
+    let mut state = 31u64;
+    for step in 0..2048 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let name = names[(state >> 61) as usize];
+        let index = ordered.iter().position(|&(key, _)| key == name);
+        if step != 0 && state & 32 == 0 {
+            assert_eq!(
+                dict.take_text_word(name),
+                Some(index.map(|i| ordered.remove(i).1))
+            );
+        } else {
+            let value = state as i64;
+            dict.set_text_word(name, value);
+            if let Some(i) = index {
+                ordered[i].1 = value;
+            } else {
+                ordered.push((name, value));
+            }
+        }
+        assert_eq!(dict.len(), ordered.len());
+        for key in names {
+            let want = ordered.iter().find(|&&(k, _)| k == key).map(|&(_, v)| v);
+            assert_eq!(dict.inline_text_word(&Text::from(key)), want);
+            assert_eq!(dict.get_text_word(key), Some(want));
+        }
+        if step % 71 == 0 {
+            let mut copy = dict.clone();
+            copy.set_text_word("onlyNew", -99);
+            assert!(copy
+                .iter()
+                .take(ordered.len())
+                .zip(&ordered)
+                .all(|((k, v), &(key, val))| k == &Value::String(key.into())
+                    && v == &Value::Int(IntegerValue::from_i64(val))));
+        }
     }
 }
