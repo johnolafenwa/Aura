@@ -4611,6 +4611,7 @@ aura check app.au
 | `aura build -o path file.au` | Verify, then build a native binary without the bounds, overflow, divisor, and `assert` checks that are proved never to fail. See [Verification](/manual/verification#trust). |
 | `aura build --no-verify -o path file.au` | Build without verifying first; `aura run` and `aura test` take `--no-verify` too. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
+| `aura build --dev -o path file.au` | Build an unoptimized native binary, and rebuild it quickly after an edit. See [Development Builds](#development-builds). |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
 | `aura build --keep-proved-checks -o path file.au` | Build a native binary that keeps every check, proved or not. |
 | `aura build --remove-proved-checks -o path file.au` | Spend as long as `aura verify` does on finding checks to remove. Also removes checks with `--no-verify` or `--freestanding`. |
@@ -4766,6 +4767,34 @@ Set `aura.freestandingTarget` in VS Code to check a board for its target.
 The formatter preserves the contents of assembly strings. Verification
 reports AU4035 when it encounters assembly.
 [Freestanding Builds](/manual/freestanding)
+
+### Development Builds
+
+`aura build --dev -o app app.au` is for the time between an edit and the
+next run. A rebuild compiles only the parts of the program that the edit
+changed:
+
+```console
+$ aura build --dev -o app app.au
+aura: built `app` with direct backend (dev, compiled 64 of 64 units)
+$ aura build --dev -o app app.au
+aura: built `app` with direct backend (dev, compiled 3 of 64 units)
+```
+
+- The program is proved as in any build, at the same time as it compiles.
+  Nothing is linked when verification fails. `--no-verify` skips it.
+- The code is unoptimized and keeps every run-time check, so it traps where
+  a release build would, with the same message.
+- `build.debug` is true, as in a `--debug` build. There is no
+  debug information.
+- Compiled parts are kept in Aura's cache directory for each source path.
+  Those of a program not built for 30 days are removed.
+- On Linux and macOS the binary loads the Aura runtime from the cache
+  directory. It runs on the machine that built it. Use `aura build` for a
+  binary to copy or ship, and build again if the cache was cleared.
+
+`--dev` does not combine with `--debug`, `--lib`, `--target`,
+`--freestanding` or `--remove-proved-checks`.
 
 ### Debug Builds
 
@@ -27112,7 +27141,21 @@ keep every observation.
 
 ### Build Times
 
-`scripts/bench-compile-time.py` times `aura build` with the direct backend
+`npm run check:build-times` times the first build of each subject and a build
+after an edit, with and without `--dev`. With Z3 on a 4-core Linux
+container, for the 460-line `sql_engine`:
+
+| Build | First build | After an edit |
+| --- | ---: | ---: |
+| `aura build` | 11.6 s | 3.0 s |
+| `aura build --dev` | 0.38 s | 0.35 s |
+
+Most of the first `aura build` proves which checks it can remove. A
+[development build](/manual/cli-and-tooling#development-builds) keeps them
+all. The first one on a machine also links the shared runtime, which takes
+about a second.
+
+`scripts/bench-compile-time.py` also timed `aura build` with the direct backend
 from an installed runtime. These medians come from the same container at
 `aa52bfc`:
 
@@ -36514,10 +36557,10 @@ every check.
 | --- | --- |
 | `aura build`, also with `--lib` or `--target` | Those proved within a short limit. |
 | `aura build --keep-proved-checks` | None. |
-| `aura build --debug` | None. |
+| `aura build --dev` or `aura build --debug` | None. |
 | `aura build --no-verify`, or level `off` | None, since nothing was verified. |
 | `aura build --freestanding` | None, since no verification runs before it. |
-| Any of these but `--debug`, with `--remove-proved-checks` | Those proved within the limit of `aura verify`. |
+| Any of these but `--dev` and `--debug`, with `--remove-proved-checks` | Those proved within the limit of `aura verify`. |
 
 A plain build spends little time on a hard check. The solver gets about a
 second for each one, and after three checks of a function run out of time,
@@ -68573,8 +68616,8 @@ a wrong proof would turn a trap into an out-of-bounds read or a wrapped
 integer. The
 [Verification](/manual/verification#trust) page of the Manual states exactly
 what is removed and what the build then trusts. Pass `--keep-proved-checks`
-to build with every check in place. A `--debug` build always keeps them, and
-so does one with `--no-verify`, which has no proofs to go by.
+to build with every check in place. A `--dev` or `--debug` build always keeps
+them, and so does one with `--no-verify`, which has no proofs to go by.
 
 Here is a reasonable routine for choosing between the commands:
 
@@ -68585,9 +68628,12 @@ Here is a reasonable routine for choosing between the commands:
 3. `aura run --backend direct` when the program does enough work that speed
    matters, or when you want to see native behavior without managing a
    binary.
-4. `aura verify` before a build that matters. It is slower than
+4. `aura build --dev` when you want a binary after each edit. It compiles
+   only what the edit changed, without optimizing. The binary stays on your
+   machine, because it uses files in Aura's cache.
+5. `aura verify` before a build that matters. It is slower than
    `aura check`, and it finds the traps that `aura check` cannot.
-5. `aura build` for anything you will copy, deploy, or hand to someone else.
+6. `aura build` for anything you will copy, deploy, or hand to someone else.
 
 ## Before you ship
 
@@ -81577,7 +81623,8 @@ they divide the work:
   and indexes cannot fail, without running it. It has
   [its own section](#proving-with-aura-verify) below.
 - `aura build -o path file.au` produces a standalone native executable.
-  Add `--debug` for a build a debugger can step through.
+  Add `--dev` for a build that is quick to repeat after an edit, or `--debug`
+  for one a debugger can step through.
 - `aura run`, `aura build` and `aura test` prove the program's written
   contracts and `assert`s first, or every check in a package at the `strict`
   level, and stop with `AU5151` when one is not proved. `[verify] level` in `Aura.toml` sets how much must be proved, and

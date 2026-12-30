@@ -76,6 +76,7 @@ pub use mir_runtime::{
     run_serialized_mir, run_with_stdout_sink as run_mir_with_stdout_sink,
     run_with_stdout_sink_and_program_args as run_mir_with_stdout_sink_and_program_args, StdoutSink,
 };
+pub use native_backend::DevObject;
 pub use native_backend::{
     hosted_target, set_hosted_target, target_arch as native_target_arch, FreestandingTarget,
     HostedTarget,
@@ -87,7 +88,7 @@ pub use native_backend::{
 pub use native_codegen::{check_freestanding, emit_freestanding_object};
 pub use native_codegen::{
     emit_host_debug_objects_with_metadata as emit_host_native_debug_objects_with_metadata,
-    emit_host_library_objects, emit_host_object as emit_host_native_object,
+    emit_host_dev_objects, emit_host_library_objects, emit_host_object as emit_host_native_object,
     emit_host_object_with_metadata as emit_host_native_object_with_metadata,
     emit_host_objects_with_metadata as emit_host_native_objects_with_metadata,
 };
