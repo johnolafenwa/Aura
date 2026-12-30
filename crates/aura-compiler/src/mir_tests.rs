@@ -6120,6 +6120,87 @@ def main():
 }
 
 #[test]
+fn scalar_generator_reductions_use_one_loop_without_collecting() {
+    let module = crate::lower_source_to_mir(
+        r#"
+def squares(n: int64) -> int64:
+    return sum(i * i for i in range(n) if i % 3 != 0)
+
+def total(xs: list[int64], k: int64) -> int64:
+    return sum(x * k for x in xs if x >= 0 if x < k)
+
+def smallest(xs: list[int64]) -> int64:
+    return min(x + 1 for x in xs)
+
+def biggest(n: int64) -> int64:
+    return max(i for i in range(0, n, 2))
+
+def some(n: int64) -> bool:
+    return any(i > 3 for i in range(n))
+
+def every(xs: list[int64]) -> bool:
+    return all(x != 0 for x in xs if x < 5)
+"#,
+    )
+    .expect("direct generator reductions should lower");
+    validate_loan_flow(&module).expect("the fused loop must satisfy MIR validation");
+    for name in ["squares", "total", "smallest", "biggest", "some", "every"] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(
+            f.blocks
+                .iter()
+                .filter(|b| b.label.contains("_for_iter_"))
+                .count(),
+            1,
+            "{name} should walk its source once"
+        );
+        for ins in f.blocks.iter().flat_map(|b| &b.instructions) {
+            let Instruction::Assign { value, .. } = ins else {
+                continue;
+            };
+            assert!(
+                !matches!(value, Rvalue::VecLiteral { .. } | Rvalue::Closure { .. }),
+                "{name} built a collection or closure: {value:?}"
+            );
+            if let Rvalue::Call { callee, .. } = value {
+                assert!(
+                    !callee.member_parts().is_some_and(|m| {
+                        matches!(
+                            m.field,
+                            "map" | "filter" | "collect" | "append" | "any" | "all"
+                        )
+                    }),
+                    "{name} still uses an adapter: {callee:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scalar_generator_reductions_preserve_failure_order_and_first_overflow() {
+    // The producer fails before sum would report an earlier overflowing prefix.
+    let source = r#"
+def main():
+    print(sum(i * 4500000000000000000 for i in range(1, 4)))
+"#;
+    let error = crate::run_source(source).expect_err("the third product overflows");
+    assert_eq!(error.code, "AU4002");
+    assert_eq!(error.span.unwrap().column, 15, "{error:?}");
+
+    // A later cancellation must not hide the first overflow or replace its value.
+    let source = r#"
+def main():
+    xs = [9223372036854775807, 2, -2, 3]
+    print(sum(x * 1 for x in xs))
+"#;
+    let error = crate::run_source(source).expect_err("the second addition overflows");
+    assert_eq!(error.code, "AU4002");
+    assert!(error.message.contains("9223372036854775809"), "{error:?}");
+    assert_eq!(error.span.unwrap().column, 11);
+}
+
+#[test]
 fn comprehensions_lower_to_owned_collection_literals_nested_loops_and_insertion_calls() {
     let module = crate::lower_source_to_mir(
         r#"

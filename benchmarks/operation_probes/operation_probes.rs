@@ -68,6 +68,32 @@ fn range_step(n: i64, run: bool) -> i64 {
     total
 }
 
+fn generator_sum(n: i64, run: bool) -> i64 {
+    if !(0..=1_000_000).contains(&n) {
+        return 0;
+    }
+    if run {
+        (0..n).filter(|i| i % 3 != 0).map(|i| i * i).sum()
+    } else {
+        0
+    }
+}
+
+fn loop_sum(n: i64, run: bool) -> i64 {
+    if !(0..=1_000_000).contains(&n) {
+        return 0;
+    }
+    let mut total = 0;
+    if run {
+        for i in 0..n {
+            if i % 3 != 0 {
+                total += i * i;
+            }
+        }
+    }
+    total
+}
+
 fn floats(n: i64) -> Vec<f64> {
     let mut xs = Vec::new();
     for i in 0..n {
@@ -818,6 +844,8 @@ fn probe(operation: &str, n: i64, run: bool) -> i64 {
     match operation {
         "while_step" => while_step(n, run),
         "range_step" => range_step(n, run),
+        "generator_sum" => generator_sum(n, run),
+        "loop_sum" => loop_sum(n, run),
         "float_read" => float_read(n, run),
         "float_write" => float_write(n, run),
         "int32_read" => int32_read(n, run),

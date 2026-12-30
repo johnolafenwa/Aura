@@ -1169,3 +1169,37 @@ fn a_check_that_does_not_read_a_sorted_list_is_decided_without_its_facts() {
         "def second(xs: list[int]) -> int:\n    requires len(xs) > 1\n    ensures exists(x in xs, x == result)\n    ys = sorted(xs)\n    assert ys[0] <= ys[1]\n    return ys[1]\n\ndef main():\n    print(second([3, 1]))\n",
     );
 }
+
+#[test]
+fn scalar_generator_reductions_prove_bounded_prefixes() {
+    assert_proved(
+        r#"
+def squares(n: int64) -> int64:
+    requires 0 <= n and n <= 1_000_000
+    ensures 0 <= result and result <= n * 1_000_000_000_000
+    return sum(i * i for i in range(n) if i % 3 != 0)
+
+def linear(n: int64) -> int64:
+    requires n <= 500
+    ensures result >= 0
+    return sum(2 * i + 5 for i in range(n))
+
+def main():
+    print(squares(9))
+    print(linear(-1))
+"#,
+    );
+}
+
+#[test]
+fn scalar_generator_reductions_refuse_false_or_overflowing_bounds() {
+    for source in [
+        "def f(n: int64) -> int64:\n    requires 0 <= n and n <= 50\n    ensures result == 0\n    return sum(i * i for i in range(n))\n",
+        "def f(n: int64) -> int64:\n    requires 0 <= n and n <= 4_000_000\n    return sum(i * i for i in range(n))\n",
+        "def f(n: int64) -> int64:\n    requires n <= 50 or n == 4_000_000\n    return sum(i * i for i in range(n))\n",
+        "def f(n: int64) -> int64:\n    requires n <= 50\n    return sum(i * 1_000_000_000_000_000_000 for i in range(n))\n",
+    ] {
+        let Some(report) = verify(source) else { return };
+        assert!(!report.is_proved(), "{source}");
+    }
+}

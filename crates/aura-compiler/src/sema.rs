@@ -13004,6 +13004,12 @@ impl<'a> FunctionChecker<'a> {
                                 builtin.name()
                             ),
                         )?;
+                        if generator_exprs::scalar_reduction(&values_arg.value, locals) {
+                            return Err(self.record_generator(
+                                values_arg.value.span,
+                                generator_exprs::GeneratorSource::Reduction,
+                            ));
+                        }
                         if matches!(builtin, BuiltinFunction::Any | BuiltinFunction::All) {
                             generator_exprs::note_lazy_reducer(
                                 self.module_name,

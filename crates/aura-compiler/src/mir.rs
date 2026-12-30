@@ -1,3 +1,4 @@
+mod generator_reductions;
 mod module_state;
 #[path = "mir_shared.rs"]
 mod shared;
@@ -13048,6 +13049,8 @@ struct Lowerer<'a> {
     specialized_bound_roots: BTreeMap<String, String>,
     non_owning_roots: BTreeSet<String>,
     scoped_names: Vec<std::collections::HashMap<String, String>>,
+    /// Checked upper bounds on immutable integer parameters.
+    range_limits: BTreeMap<String, u128>,
     /// The `decreases` measure of the function being lowered.
     recursion_measure: Option<RecursionMeasure>,
     /// The source name of each compiler-made local that holds a source
@@ -13334,6 +13337,7 @@ impl<'a> Lowerer<'a> {
             specialized_bound_roots: BTreeMap::new(),
             non_owning_roots: BTreeSet::new(),
             scoped_names: Vec::new(),
+            range_limits: BTreeMap::new(),
             recursion_measure: None,
             debug_names: BTreeMap::new(),
             binding_blocks: vec![BindingBlock::default()],
@@ -15731,6 +15735,7 @@ impl<'a> Lowerer<'a> {
     /// with `result` naming the returned value.
     fn lower_contracted_body(&mut self, function: &crate::ast::FunctionDecl) {
         self.lower_contract_checks(function, crate::ast::ContractKind::Requires);
+        self.record_range_limits(function);
         self.lower_recursion_measure(function);
         // Only the hidden class invariant method has `invariant` clauses.
         self.lower_contract_checks(function, crate::ast::ContractKind::Invariant);
@@ -22125,6 +22130,41 @@ impl<'a> Lowerer<'a> {
         self.lower_for_with_body(&for_stmt, Some(checked_binding), &mut lower_body);
     }
 
+    fn lower_comprehension_filter(&mut self, filter: &Expr) {
+        let pass_block = self.new_block("comprehension_filter");
+        let continue_label = self
+            .loop_stack
+            .last()
+            .expect("comprehension filter should be inside its clause loop")
+            .continue_label
+            .clone();
+        // A loan that the filter takes, such as the element behind
+        // `names[i].len()`, ends before the branch: neither path reads
+        // it again, and the loop may run no iteration at all.
+        self.loan_scopes.push(Vec::new());
+        let mut condition = self.lower_expr_with_expected(filter, Some(&Type::named("bool")));
+        if self
+            .loan_scopes
+            .last()
+            .is_some_and(|scope| !scope.is_empty())
+            && matches!(condition, Operand::Place(_))
+        {
+            let kept = self.new_typed_temp(Type::named("bool"));
+            self.emit(Instruction::Assign {
+                target: kept.clone(),
+                value: Rvalue::Use(condition),
+            });
+            condition = Operand::Place(kept);
+        }
+        self.end_innermost_loan_scope();
+        self.terminate(Terminator::Branch {
+            condition,
+            then_label: self.label(pass_block),
+            else_label: continue_label,
+        });
+        self.switch_to(pass_block);
+    }
+
     fn lower_comprehension_filters(
         &mut self,
         output: &ComprehensionOutput,
@@ -22136,38 +22176,7 @@ impl<'a> Lowerer<'a> {
     ) {
         let clause = &clauses[clause_index];
         if let Some(filter) = clause.filters.get(filter_index) {
-            let pass_block = self.new_block("comprehension_filter");
-            let continue_label = self
-                .loop_stack
-                .last()
-                .expect("comprehension filter should be inside its clause loop")
-                .continue_label
-                .clone();
-            // A loan that the filter takes, such as the element behind
-            // `names[i].len()`, ends before the branch: neither path reads
-            // it again, and the loop may run no iteration at all.
-            self.loan_scopes.push(Vec::new());
-            let mut condition = self.lower_expr_with_expected(filter, Some(&Type::named("bool")));
-            if self
-                .loan_scopes
-                .last()
-                .is_some_and(|scope| !scope.is_empty())
-                && matches!(condition, Operand::Place(_))
-            {
-                let kept = self.new_typed_temp(Type::named("bool"));
-                self.emit(Instruction::Assign {
-                    target: kept.clone(),
-                    value: Rvalue::Use(condition),
-                });
-                condition = Operand::Place(kept);
-            }
-            self.end_innermost_loan_scope();
-            self.terminate(Terminator::Branch {
-                condition,
-                then_label: self.label(pass_block),
-                else_label: continue_label,
-            });
-            self.switch_to(pass_block);
+            self.lower_comprehension_filter(filter);
             self.lower_comprehension_filters(
                 output,
                 clauses,
@@ -28871,13 +28880,48 @@ impl<'a> Lowerer<'a> {
             seen
         });
         const ITEM: &str = "%reduce_item";
+        let mut generator = None;
+        let mut binding = None;
+        let mut contracts = Vec::new();
+        let mut deferred = None;
+        let direct = match &argument.value.kind {
+            ExprKind::Comprehension {
+                output: ComprehensionOutput::List(element),
+                clauses,
+            } if matches!(clauses.as_slice(), [clause] if clause.direct_reduction) => {
+                Some((element, &clauses[0]))
+            }
+            _ => None,
+        };
+        let (target, iterable) = if let Some((element, clause)) = direct {
+            let info = self
+                .comprehension_info_at(argument.value.span)
+                .expect("a scalar reduction retains its clause binding");
+            binding = Some(info.clauses[0].clone());
+            generator = Some((element, &clause.filters));
+            if builtin == BuiltinFunction::Sum {
+                if let Some(bound) =
+                    self.generator_sum_invariant(clause, element, &element_ty, result, expr.span)
+                {
+                    contracts.push(bound);
+                } else {
+                    deferred = self.defer_generator_sum(element, &clause.filters, &element_ty);
+                }
+            }
+            (clause.target.clone(), clause.iterable.clone())
+        } else {
+            (
+                BindingTarget::Name {
+                    name: ITEM.to_string(),
+                    span: argument.span,
+                },
+                argument.value.clone(),
+            )
+        };
         let for_stmt = crate::ast::ForStmt {
-            contracts: Vec::new(),
-            target: BindingTarget::Name {
-                name: ITEM.to_string(),
-                span: argument.span,
-            },
-            iterable: argument.value.clone(),
+            contracts,
+            target,
+            iterable,
             borrow_mode: None,
             body: Vec::new(),
             span: expr.span,
@@ -28885,12 +28929,23 @@ impl<'a> Lowerer<'a> {
         let span = expr.span;
         let result = result.to_string();
         let mut lower_body = |lowerer: &mut Self| {
-            let item = Operand::Place(
-                lowerer
-                    .scoped_local_name(ITEM)
-                    .expect("the reduction loop binds its element")
-                    .to_string(),
-            );
+            let item = if let Some((element, filters)) = generator {
+                for filter in filters {
+                    lowerer.lower_comprehension_filter(filter);
+                }
+                lowerer.lower_expr_with_expected(element, Some(&element_ty))
+            } else {
+                Operand::Place(
+                    lowerer
+                        .scoped_local_name(ITEM)
+                        .expect("the reduction loop binds its element")
+                        .to_string(),
+                )
+            };
+            if let Some(sum) = &deferred {
+                lowerer.lower_deferred_sum(sum, &result, item, span);
+                return;
+            }
             let assign = |lowerer: &mut Self, target: &str, value: Operand| {
                 lowerer.emit(Instruction::Assign {
                     target: target.to_string(),
@@ -28987,7 +29042,10 @@ impl<'a> Lowerer<'a> {
                 }
             }
         };
-        self.lower_for_with_body(&for_stmt, None, &mut lower_body);
+        self.lower_for_with_body(&for_stmt, binding.as_ref(), &mut lower_body);
+        if let Some(sum) = deferred {
+            self.finish_deferred_sum(sum, span);
+        }
         if let Some(seen) = seen {
             let done = self.new_block("reduce_done");
             let empty = self.new_block("reduce_empty");

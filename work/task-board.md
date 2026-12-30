@@ -1,6 +1,18 @@
 # Task Board
 
-Last updated: 2026-12-23
+Last updated: 2026-12-30
+
+## 0.20 Native Performance (in progress)
+
+- Target: speed up ordinary Aura programs from the 0.19 source cutoff.
+  Compare the unchanged cross-language suite with both Rust profiles.
+- Done: branched from `d99a2145`, fused scalar generator reductions,
+  derived checked prefix bounds and profiled the slow programs.
+  [Work note](2026-12-30-native-performance.md)
+- Verification: the generator matches the loop without per-item boxes or
+  clones. All 44 operation probes agree with checked Rust.
+- Remaining: optimize the slow programs, test each change and repeat
+  both comparisons.
 
 ## Remove proved checks by default (in review)
 

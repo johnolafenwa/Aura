@@ -35178,3 +35178,29 @@ fn blocking_ffi_rejects_callbacks_and_implicit_drop() {
         assert!(error.message.contains("blocking"));
     }
 }
+
+#[test]
+fn scalar_generator_reductions_respect_expression_context_and_shadowing() {
+    for source in [
+        "def f(n: int64) -> int64:\n    requires sum(i for i in range(n)) >= 0\n    return n\n",
+        "def f(n: int64 = sum(i for i in range(3))) -> int64:\n    return n\n",
+    ] {
+        let error = crate::check_source(source).expect_err("generator outside a body");
+        assert_eq!(error.code, "AU2232");
+    }
+    let error =
+        crate::check_source("def count(n: int32) -> int64:\n    return sum(i for i in range(n))\n")
+            .expect_err("a generator range still takes int64 endpoints");
+    assert_eq!(error.code, "AU2002");
+    let source = r#"
+import iter
+
+def first(values: own iter.RangeIter) -> int64:
+    return values.take(1).count()
+
+def main():
+    sum = first
+    print(sum(i for i in range(10)))
+"#;
+    assert_eq!(crate::run_source(source).unwrap().stdout, "1\n");
+}
