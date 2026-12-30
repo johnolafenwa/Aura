@@ -812,10 +812,18 @@ returns the last element without a box. A list that another task can reach
 goes through the runtime.
 
 In native builds without task starts, a loop that appends the same scalar
-to a local list can reserve space and append in one call. This includes a comprehension
-such as `[0 for _ in range(n)]`. The loop must have no other work, and the
+to a local list can reserve space and append in one call. This includes
+a comprehension such as `[0 for _ in range(n)]`. The loop must have no other work, and the
 value must be a literal or a local independent of the loop. The runtime
 keeps the ordinary loop for shared storage or a large reservation.
+
+A loop such as `for _ in range(n): step(xs, dt)` can keep values from
+`list[float64]` in registers across calls. This works for small steps
+with fixed indices, including indices from short constant ranges.
+The compiler preserves the order of floating-point operations. It checks
+the lengths and storage before starting. Overlapping writes, shared
+storage for an update, or a short list take the ordinary loop. A step
+that resizes a list or performs input or output also uses ordinary calls.
 
 On the shared Linux container, 11 alternating whole-process runs give these
 medians. Before reads lists as the List Reads section describes, with boxed

@@ -1,0 +1,15 @@
+def advance(xs: mut list[float64], by: list[float64]):
+    for i in range(4):
+        xs[i] += by[i]
+
+
+def run(n: int64):
+    mut xs = [0.0, 0.0, 0.0, 0.0]
+    by = [0.5, 1.0, 1.5]
+    for _ in range(n):
+        advance(xs, by)
+    print(xs)
+
+
+def main():
+    run(2)

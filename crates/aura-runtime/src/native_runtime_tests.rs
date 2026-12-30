@@ -37708,3 +37708,38 @@ fn formatted_integer_views_fit_the_callers_buffer() {
         }
     }
 }
+
+#[test]
+fn repeated_float_steps_only_borrow_writable_disjoint_storage_for_updates() {
+    let tag = super::canonical_runtime_type_name(&Type::Named(
+        "list".to_string(),
+        vec![Type::named("float64")],
+    ));
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let list = super::aura_direct_vec_empty_tagged(&cell, tag.as_ptr(), tag.len());
+    let window = |boxed, required, write| {
+        // SAFETY: the caller passes null or a live box under the test's control.
+        unsafe { super::aura_direct_vec_float64_window(boxed, required, write) }
+    };
+    assert_eq!(window(std::ptr::null_mut(), 1, 1), 0);
+    assert_eq!(window(list, 1, 0), 0);
+    let bits = 1.5f64.to_bits() as i64;
+    assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, 1, 4), 4);
+    assert_ne!(window(list, 4, 1), 0);
+    assert_eq!(window(list, 4, 0), window(list, 4, 1));
+    for n in [-1, 0, 5, i64::MAX] {
+        assert_eq!(window(list, n, 1), 0);
+    }
+    let held = unsafe { super::with_value(list, Clone::clone) };
+    assert_eq!(window(list, 4, 1), 0);
+    assert_ne!(window(list, 4, 0), 0);
+    drop(held);
+    let wrong = boxed_value(Value::Bool(true));
+    assert_eq!(window(wrong, 1, 0), 0);
+    unsafe { super::share_direct_value(list) };
+    assert_eq!(window(list, 1, 0), 0);
+    unsafe {
+        release_value(list);
+        release_value(wrong);
+    }
+}

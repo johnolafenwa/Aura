@@ -46,11 +46,22 @@ pub(super) fn plans(function: &MirFunction) -> HashMap<&str, Fill<'_>> {
         .collect()
 }
 
-fn plan<'a>(
-    function: &'a MirFunction,
+/// The common shape of a lowered unit-step range. The body is a
+/// single block followed by the loop safepoint.
+pub(super) struct CountedLoop<'a> {
+    pub(super) header: &'a BasicBlock,
+    pub(super) step: &'a BasicBlock,
+    pub(super) body: &'a BasicBlock,
+    pub(super) cursor: &'a str,
+    pub(super) limit: &'a str,
+    pub(super) flag: &'a str,
+    pub(super) binding: &'a str,
+}
+
+pub(super) fn counted_loop<'a>(
     entry: &'a BasicBlock,
     blocks: &HashMap<&str, &'a BasicBlock>,
-) -> Option<Fill<'a>> {
+) -> Option<CountedLoop<'a>> {
     // Lowering freezes the range endpoint before entering the loop.
     let [.., zero, end] = entry.instructions.as_slice() else {
         return None;
@@ -118,6 +129,31 @@ fn plan<'a>(
     {
         return None;
     }
+    Some(CountedLoop {
+        header,
+        step,
+        body,
+        cursor,
+        limit,
+        flag,
+        binding,
+    })
+}
+
+fn plan<'a>(
+    function: &'a MirFunction,
+    entry: &'a BasicBlock,
+    blocks: &HashMap<&str, &'a BasicBlock>,
+) -> Option<Fill<'a>> {
+    let CountedLoop {
+        header,
+        step,
+        body,
+        cursor,
+        limit,
+        flag,
+        binding,
+    } = counted_loop(entry, blocks)?;
     // An append statement discards the unit result. A comprehension
     // leaves it unused.
     let [copy, append, tail @ ..] = body.instructions.as_slice() else {

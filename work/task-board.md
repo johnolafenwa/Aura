@@ -12,12 +12,13 @@ Last updated: 2026-12-30
   fill for counted scalar lists. Added compact enum payloads, short
   key lookups, match offsets, branchless index hints and borrowed
   formatted integers. Corrected nested fills and checked LZW output.
+  Repeated numeric steps check storage once and keep elements in registers.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget.
-- Remaining: validate repeated numeric updates and key lookup shortcuts,
-  measure the full suite and address the remaining slow programs.
+  walk passed with the hosted budget. All 1,955 runtime tests passed.
+- Remaining: test prefetching list elements and improve the slowest
+  programs. Remeasure the full suite on both Rust profiles.
 
 ## Remove proved checks by default (in review)
 

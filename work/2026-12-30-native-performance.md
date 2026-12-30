@@ -174,3 +174,25 @@ the storage once for the whole sequence of steps allowed the compiler
 to keep coordinates in registers. A prototype took 15.7 ms against
 15.3 ms for Rust in a second comparison. Neither experiment changes
 the program in the benchmark suite.
+
+## Repeated Numeric Steps
+
+The compiler traces one call in a counted loop. Integer control and
+indices must be constant at each visit and every integer operation must
+fit. The trace records list reads, ordered float64 operations and writes.
+A read takes the latest value written to that element. Calls with
+observable effects and unresolved control keep their original loop.
+
+A runtime guard checks each list's layout and length, exclusive write
+access and nonoverlapping ranges. The original loop remains available
+for every failed guard. The trace uses no unchecked alias declarations.
+The compiled five-body program used 15.52 ms against 19.93 ms before
+this change, 14.45 ms for checked Rust and 14.91 ms for release Rust
+over 51 alternating runs on one core.
+
+- All 34 focused compiler tests and all 1,955 runtime tests passed.
+- The MIR and both native check modes agree on zero, negative and
+  positive trip counts, a saved copy and the exact AU4003 diagnostic.
+- The runnable fixture proves 7 of 11 checks. Its step accepts lists
+  of any length, so its four index checks are runtime-checked. The
+  failing fixture intentionally passes a short list.

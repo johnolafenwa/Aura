@@ -12447,6 +12447,37 @@ pub extern "C-unwind" fn aura_direct_vec_push_scalar(vec: *mut OpaqueValue, bits
     })
 }
 
+/// Returns the address of at least `required` consecutive double words,
+/// or zero to take the ordinary loop. A write requires the same exclusive
+/// storage as an in-place scalar store. Exclude a shared box before
+/// touching any thread-local view words.
+///
+/// # Safety
+///
+/// `list` is null or a live box. Generated code uses the address only
+/// until its next possible edit of the view or sharing of the storage.
+/// It checks disjointness with all other windows before any write.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_float64_window(
+    list: *mut OpaqueValue,
+    required: i64,
+    write: i64,
+) -> usize {
+    // SAFETY: the caller passes null or a live box.
+    let Some(header) = (unsafe { list.as_ref() }) else {
+        return 0;
+    };
+    if required <= 0
+        || !header.shared_lock.load(Ordering::Acquire).is_null()
+        || header.list_access.load(Ordering::Relaxed) != DirectListAccess::Float64 as u32
+        || (header.list_len.get() as u64) < required as u64
+        || (write != 0 && header.list_capacity.load(Ordering::Relaxed) == 0)
+    {
+        return 0;
+    }
+    header.list_elements.get()
+}
+
 /// Appends copies of a scalar in one reservation. The return value
 /// is the number of loop iterations completed. Zero leaves the generated
 /// loop to take its usual path, including on a failed reservation.

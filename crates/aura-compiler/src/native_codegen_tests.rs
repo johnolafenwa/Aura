@@ -21574,3 +21574,27 @@ fn formatted_integer_views_can_be_forwarded_through_result_calls() {
         );
     }
 }
+
+#[test]
+fn repeated_float_steps_require_constant_subscripts_and_no_other_effects() {
+    let emits_guard = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_float64_window")
+    };
+    let ok = include_str!("../tests/fixtures/run-pass/repeated_float_step.au");
+    assert!(emits_guard(ok));
+    for bad in [
+        ok.replace("range(3)", "range(len(xs))"),
+        ok.replace("xs[i] += sqrt", "print(i)\n        xs[i] += sqrt"),
+        ok.replace("xs[i] += sqrt", "xs.append(dt)\n        xs[i] += sqrt"),
+        ok.replace("xs[i] += sqrt", "assert dt > 0.0\n        xs[i] += sqrt"),
+        ok.replace(
+            "step(xs, scales, 0.5)",
+            "step(xs, scales, 0.5)\n        print(xs)",
+        ),
+        ok.replace("range(3)", "range(1000000)"),
+    ] {
+        assert!(!emits_guard(&bad), "{bad}");
+    }
+}
