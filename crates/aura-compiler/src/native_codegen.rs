@@ -149,8 +149,12 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     })?;
     frozen::omit_initializers(&mut module);
     peeled_loops::peel_short_loops(&mut module);
+    index_choices::forward(&mut module);
     Ok(module)
 }
+
+#[path = "native_codegen_index_choices.rs"]
+mod index_choices;
 
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;

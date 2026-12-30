@@ -72,17 +72,18 @@ Last updated: 2026-12-30
   Length-only reads of regex split pieces can use Unicode scalar
   counts. Mixed f-strings can share several text temporaries.
   Contract failures can defer their frame until message creation.
+  Consecutive guarded list comparisons can carry the value of a
+  selected index into the second comparison.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
   walk passed with the hosted budget. All 2,018 runtime, 123 focused
   compiler and 32 representation tests passed. Clippy passed with
-  warnings denied on both libraries. The latest full comparison
-  matched all 34 outputs. Eleven runs gave a median 0.920 times
-  checked Rust with 21 wins and 0.948 times release Rust with
-  20 wins. SQL had the highest ratio at 1.813 times release Rust.
-  Excluding the five loopback programs left 17 wins out of 29 for
-  both profiles. The interpreter stayed below both Rust profiles.
+  warnings denied on both libraries. At `af3b138d` all 34 outputs
+  matched. Eleven runs gave a median 0.908 times checked Rust with
+  22 wins and 0.920 times release Rust with 23 wins. The mini browser
+  had the highest ratio at 1.855 times checked Rust. Excluding the
+  five loopback programs gave medians of 0.917 and 0.922 respectively.
   Further tests matched 19 row growth cases and four index diagnostics.
   Graph paths took 210 ms against 227 ms in 21 rotations.
   Streaming 30,000 lines used 30,251 boxes against 60,251.
@@ -92,6 +93,8 @@ Last updated: 2026-12-30
   for assertions, contracts and deferred frames matched byte for byte.
   Regex scanning took 378 ms
   against 401 ms and CSV aggregation took 99 ms against 106 ms.
+  All 150 focused tests passed. A* won 54 of 75 paired runs.
+  The guarded comparisons matched 5,760 results and five errors.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

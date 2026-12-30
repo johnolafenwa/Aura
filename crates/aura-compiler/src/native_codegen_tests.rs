@@ -19709,6 +19709,56 @@ fn a_mutable_function_that_calls_out_gets_a_sink_free_body() {
 }
 
 #[test]
+fn guarded_index_choices_keep_a_fallback_and_refuse_intervening_writes() {
+    use crate::runtime_ops::{ListOp, RuntimeOp};
+    let source = include_str!("../tests/fixtures/run-pass/guarded_index_choices.au");
+    let forwards = |source: &str| {
+        let mir = lower_source_to_mir(source).expect("the guarded reads lower");
+        let native = super::validated_for_emission(&mir).expect("the choices validate");
+        let function = native.functions.iter().find(|f| f.name == "pick").unwrap();
+        let fallback = function
+            .blocks
+            .iter()
+            .find(|b| b.label.ends_with("#reload"));
+        fallback.is_some_and(|block| {
+            block.instructions.iter().any(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Assign {
+                        value: Rvalue::Call {
+                            callee: CallTarget::Runtime {
+                                op: RuntimeOp::List(ListOp::IndexScalar(_)),
+                                ..
+                            },
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        })
+    };
+    assert!(forwards(source));
+    assert!(forwards(
+        &source.replace(" < items[best]", " > items[best]")
+    ));
+    for changed in [
+        source.replace("    if b <", "    print(best)\n    if b <"),
+        source.replace("    if b <", "    best = 0\n    if b <"),
+        source.replace("        best = a", "        best = 0"),
+        source.replace("items[b] < items[best]", "items[b] < items[0]"),
+        source.replace("items[a] < items[best]", "items[a] + 1 < items[best]"),
+        source
+            .replace("items: list", "items: mut list")
+            .replace("    if b <", "    items[best] = 5\n    if b <")
+            .replace("    items = [", "    mut items = ["),
+    ] {
+        assert!(!forwards(&changed), "{changed}");
+    }
+    emit_host_object(&lower_source_to_mir(source).unwrap()).expect("the choices emit");
+}
+
+#[test]
 fn contract_failures_defer_the_frame_until_the_failing_edge() {
     for (source, callee) in [
         (

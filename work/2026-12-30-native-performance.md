@@ -1616,3 +1616,54 @@ The conditions, arithmetic checks and message evaluation stay intact.
   spreadsheet differed by less than 2% in either direction. Some early
   samples overlapped diagnostic checks. This is evidence of less work
   on the generated success path, with no clear timing win in this set.
+
+## Whole Suite After Mixed Formatting
+
+At `af3b138d`, all 34 programs agreed at the check and benchmark sizes
+with the cutoff and both Rust profiles. The comparison rotated the
+four binaries through 11 runs per program. It pinned 28 programs to
+CPU 4. The four service tests, stream I/O and task pool could use
+all available CPUs. Each ratio divides the two median wall times.
+Each program counts once.
+
+| Compared with | All 34 | Wins | Without five loopback programs | Wins |
+| --- | ---: | ---: | ---: | ---: |
+| 0.19 cutoff | 0.750 | 28 | 0.747 | 24 |
+| Checked Rust | 0.908 | 22 | 0.917 | 19 |
+| Release Rust | 0.920 | 23 | 0.922 | 20 |
+
+The mini browser took 253.24 ms against 136.53 ms and 139.05 ms
+for Rust. Removing loopback programs leaves SQL as the slowest
+relative to both profiles. It took 76.76 ms against 144.82 ms at
+the cutoff, 42.75 ms for checked Rust and 42.99 ms for release Rust.
+Stream I/O took 376.58 ms against 401.67 ms at the cutoff.
+The key-value server varied from 1,756 to 376 ms across runs.
+Scheduler-sensitive timings do not establish a networking advantage.
+
+## Consecutive Guarded Comparisons
+
+When a comparison of two int64 list elements picks an index, retain
+the corresponding value for the next guarded comparison. The two
+candidates can occur in either order. If the first guard is false,
+the second comparison still reads both elements in source order.
+The analysis checks all entries to the blocks. A write to the list,
+a call, a change of winner outside the assignment or a different
+subscript prevents the transformation. Only the first qualifying
+pair in a function changes.
+
+- The path that tries both children and swaps in A* had six loads.
+  It has five in all four optimized copies, including the two reads
+  in the swap. Counting all static loads also counts the alternative
+  path for a skipped comparison.
+- The fixture proved all 19 checks and matched in MIR and both
+  native modes. All 150 focused tests passed. A scratch runner also
+  checked four orderings on 5,760 combinations with ties, negative
+  indices and skipped comparisons. Five out-of-bounds diagnostics
+  matched MIR, including which index fails first. Two false guards
+  left an invalid initial index untouched.
+- Two comparisons during compilation disagreed. A follow-up put
+  the binaries on CPU 4 and the compiler suite on CPUs 0 to 2.
+  In 75 pairs, alternating which ran first, A* won 54. The separate
+  medians were 77.40 and 74.32 ms, with a median paired ratio of
+  0.930. Two identical graph binaries gave a median paired ratio of
+  0.998 in 65 pairs.
