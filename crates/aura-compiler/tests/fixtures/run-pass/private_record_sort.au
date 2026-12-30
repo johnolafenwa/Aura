@@ -1,0 +1,30 @@
+class Item:
+    group: int64
+    id: int64
+    name: str
+
+
+def group(item: Item) -> int64:
+    ensures result == item.group
+    return item.group
+
+
+def summarize(items: list[Item], reverse: bool):
+    mut sorted = items.copy()
+    sorted.sort(key=group, reverse=reverse)
+    for item in sorted:
+        print(item.id)
+    print(sorted.len())
+
+
+def main():
+    items = [
+        Item(group=2, id=11, name="α"),
+        Item(group=1, id=12, name="x"),
+        Item(group=2, id=13, name="λ"),
+        Item(group=1, id=14, name="z"),
+    ]
+    summarize(items, false)
+    summarize(items, true)
+    summarize([], false)
+    print(items[0].id)

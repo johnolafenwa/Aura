@@ -13453,6 +13453,31 @@ pub extern "C-unwind" fn aura_direct_vec_sort_by_keys_in_place(
     })
 }
 
+/// The original position of each record in stable key order. The
+/// compiler keeps this list private and reads the records in place.
+/// Neither the keys nor the records are changed.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_key_order(
+    vec: *mut OpaqueValue,
+    keys: *mut OpaqueValue,
+    reverse: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let len = with_vector(vec, |list| list.elements.len());
+        let order = with_vector(keys, |keys| {
+            crate::list_sort::key_order(len, &keys.elements, reverse != 0)
+        })
+        .unwrap_or_else(|diagnostic| runtime_diagnostic_error(diagnostic));
+        // A live list of records cannot have more than isize::MAX slots.
+        let indices: Vec<i64> = order.into_iter().map(|i| i as i64).collect();
+        boxed_value(Value::Vec(VecValue {
+            element_type: SharedType::named("int64"),
+            elements: ListElements::Int64(indices.into()),
+            str_view: Default::default(),
+        }))
+    })
+}
+
 /// Ends a sort through a user `Ord` implementation: moves the element at
 /// `order[k]` to position `k`.
 #[cfg_attr(not(coverage), no_mangle)]

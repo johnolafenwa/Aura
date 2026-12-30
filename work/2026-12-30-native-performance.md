@@ -1008,3 +1008,28 @@ maintain that rule. The index still owns all the slot numbers.
   combining the dictionary and interpolation changes measured SQL at
   76.75 against 76.47 ms and the browser at 248.02 against 238.89 ms.
   Fewer temporary strings alone did not predict the timing.
+
+## Reading A Sorted Copy By Position
+
+A private copy of a list of records can keep its original storage
+when a keyed sort leads only to read-only walks. The compiler follows
+the copy, sort and release across control flow. The key function still
+runs in source order. The runtime returns the same stable permutation
+that a normal sort uses. Walks read one position per step and check
+the translated index against the original list. The order has the
+same lifetime as the sorted copy.
+
+- Before the change the regression test called the in-place sort.
+  The new test checks the call to the helper that returns positions.
+  Mutation, aliases, two sorts and inconsistent branches keep the
+  ordinary sort. The helper checks the key count in both cases.
+- Strict verification proved all four fixture checks. The MIR interpreter
+  and native builds with proved checks kept and removed agreed on its
+  output. A separate 32-check program exercised early returns, repeated
+  sorts, strings, duplicates, empty inputs and mutation. The three
+  runs agreed on all 2,828 lines.
+- For 10,000 records the box count fell from 50,014 to 40,015.
+  All boxes were freed. The 100,000-record benchmark took 83.97 ms
+  against 100.81 ms with the same runtime and physical permutation.
+  Checked Rust took 79.75 ms and release Rust took 80.18 ms. These
+  are wall medians from 31 rotating runs pinned to one processor.

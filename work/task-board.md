@@ -47,6 +47,8 @@ Last updated: 2026-12-30
   Independent method receivers can borrow collection fields. Short
   key lookups, membership tests and frozen text can skip runtime calls
   for locking. F-strings can use stable local text and borrowed bytes.
+  A private copy of sorted records can keep the stable permutation
+  and read each record by position.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example

@@ -289,19 +289,28 @@ pub fn sort_elements_by_keys(
     keys: &ListElements,
     reverse: bool,
 ) -> Result<()> {
-    if keys.len() != elements.len() {
+    if elements.len() < 2 && elements.len() == keys.len() {
+        return Ok(());
+    }
+    let order = key_order(elements.len(), keys, reverse)?;
+    apply_positions(elements, order);
+    Ok(())
+}
+
+/// The stable permutation shared by in-place sorts and private walks.
+/// The original length check protects both kinds of access.
+pub(crate) fn key_order(len: usize, keys: &ListElements, reverse: bool) -> Result<Vec<usize>> {
+    if keys.len() != len {
         return Err(Diagnostic::new(format!(
             "list sort has {} keys for {} elements",
             keys.len(),
-            elements.len()
+            len
         )));
     }
-    if elements.len() < 2 {
-        return Ok(());
+    if len < 2 {
+        return Ok((0..len).collect());
     }
-    let order = sorted_positions(keys, reverse)?;
-    apply_positions(elements, order);
-    Ok(())
+    sorted_positions(keys, reverse)
 }
 
 /// Moves the element at `order[k]` to position `k`, for every `k`.

@@ -326,6 +326,7 @@ runtime_functions! {
     VecSpan => ("aura_direct_vec_span", [I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
     VecTakeIndexInPlace => ("aura_direct_vec_take_index_in_place", [I64, I64], Some(I64)),
     VecSortInPlace => ("aura_direct_vec_sort_in_place", [I64, I64], Some(I64)),
+    VecKeyOrder => ("aura_direct_vec_key_order", [I64, I64, I64], Some(I64)),
     VecSortByKeysInPlace => ("aura_direct_vec_sort_by_keys_in_place", [I64, I64, I64], Some(I64)),
     VecPermuteInPlace => ("aura_direct_vec_permute_in_place", [I64, I64], Some(I64)),
     VecSetIndexInPlace => ("aura_direct_vec_set_index_in_place", [I64, I64, I64, I64, I64], Some(I64)),

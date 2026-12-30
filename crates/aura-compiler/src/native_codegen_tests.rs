@@ -22335,3 +22335,38 @@ def main():
         .replace("read(self.values)", "read(self.values, 1)");
     assert!(copies(&extra));
 }
+
+#[test]
+fn private_record_sorts_use_an_order_only_for_read_only_walks() {
+    let source = include_str!("../tests/fixtures/run-pass/private_record_sort.au");
+    let indirect = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        let names = exact_referenced_symbols(&object);
+        let order = names.contains("aura_direct_vec_key_order");
+        assert_ne!(
+            order,
+            names.contains("aura_direct_vec_sort_by_keys_in_place")
+        );
+        order
+    };
+    assert!(indirect(source));
+    let sort = "sorted.sort(key=group, reverse=reverse)";
+    for other in [
+        source.replace(sort, &format!("print(sorted)\n    {sort}")),
+        source.replace(sort, &format!("{sort}\n    {sort}")),
+        source.replace(sort, &format!("if reverse:\n        {sort}")),
+        source.replace("print(sorted.len())", "print(sorted)"),
+        source.replace("print(sorted.len())", "sorted.clear()"),
+        source.replace(
+            "print(sorted.len())",
+            "view first = sorted[0]\n    print(first.id)",
+        ),
+        source.replace(
+            "print(sorted.len())",
+            "other = sorted.copy()\n    print(other)",
+        ),
+    ] {
+        assert!(!indirect(&other), "{other}");
+    }
+}

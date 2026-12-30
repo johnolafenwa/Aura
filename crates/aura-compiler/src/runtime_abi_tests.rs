@@ -259,6 +259,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
     // words where the list keeps instances in place. A counted loop can
     // extend a local scalar list with one value in a single call.
     // An int64 slice retained by an append can use compact storage.
+    // A private sorted copy can retain its key order for later reads.
     let uncovered = RuntimeFn::ALL
         .iter()
         .copied()
@@ -312,6 +313,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::VecInt64Grid,
             RuntimeFn::VecFloat64Window,
             RuntimeFn::VecFillScalar,
+            RuntimeFn::VecKeyOrder,
             RuntimeFn::VecSetIndexDiscarded,
             RuntimeFn::MapEmptyTagged,
             RuntimeFn::MapGetPayload,

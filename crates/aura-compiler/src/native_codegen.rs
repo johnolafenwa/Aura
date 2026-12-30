@@ -3890,6 +3890,7 @@ impl<'a> NativeCodegen<'a> {
             private_lists: HashMap::new(),
             private_rows: private_rows::Rows::default(),
             private_joins: HashMap::new(),
+            sorted_walks: HashMap::new(),
             split_pairs: HashMap::new(),
             modular_folds,
             snapshot_vals: HashMap::new(),
@@ -3940,6 +3941,7 @@ impl<'a> NativeCodegen<'a> {
             // or value shared with another task is changed.
             compiler.plan_private_lists(function);
             compiler.plan_joins(function);
+            compiler.plan_sorted_walks(function);
             compiler.plan_split_pairs(function);
         }
         compiler.retain_str_element_slots(|compiler, local, list| {
@@ -5517,6 +5519,9 @@ struct FunctionCompiler<'a> {
     private_lists: HashMap<String, private_lists::Fixed>,
     /// Locals observed only by appends and one final literal join.
     private_joins: HashMap<String, joins::Join>,
+    /// A private permutation with exactly the lifetime of the sorted
+    /// portion of a record copy's use.
+    sorted_walks: HashMap<String, Var>,
     private_rows: private_rows::Rows,
     /// Locally destructured optional pairs produced by split_once.
     split_pairs: HashMap<String, split_pairs::Pair>,
@@ -7916,6 +7921,13 @@ impl<'a> FunctionCompiler<'a> {
         instruction_index: usize,
         instruction: &Instruction,
     ) -> std::result::Result<(), String> {
+        if let Instruction::Release { place } = instruction {
+            if let Some(&var) = self.sorted_walks.get(place) {
+                let order = self.builder.use_var(var);
+                self.builder
+                    .call(self.runtime[RuntimeFn::ReleaseValue], &[order]);
+            }
+        }
         if !self.split_pairs.is_empty() && self.compile_split_pair(instruction)? {
             return Ok(());
         }
@@ -21737,6 +21749,23 @@ impl<'a> FunctionCompiler<'a> {
                 let line = self.load_word(args[1], int32, false)?;
                 let column = self.load_word(args[2], int32, false)?;
                 let proven = op.is_unchecked() || crate::mir::checks::is_proved_read(mir_args);
+                let (index, proven) =
+                    if let Some(&order) = receiver_place.and_then(|p| self.sorted_walks.get(p)) {
+                        // The original range covers the order, which has the
+                        // same length. Check the translated record index.
+                        let order = self.builder.use_var(order);
+                        let position = self.emit_scalar_list_read(
+                            order,
+                            index,
+                            ScalarElement::Int64,
+                            proven,
+                            line,
+                            column,
+                        )?;
+                        (position, false)
+                    } else {
+                        (index, proven)
+                    };
                 if let ListOp::IndexScalar(kind) | ListOp::IndexScalarUnchecked(kind) = op {
                     // A scalar element comes back as raw bits, with no box.
                     let bits =
@@ -21910,7 +21939,17 @@ impl<'a> FunctionCompiler<'a> {
                     let reverse = args.last().expect("a sort passes `reverse`");
                     words.push(self.load_word(reverse, ScalarKind::Bool, false)?);
                 }
-                self.builder.call(function, &words);
+                if let Some(&var) = receiver_place.and_then(|p| self.sorted_walks.get(p)) {
+                    debug_assert_eq!(op, ListOp::SortByKeys);
+                    // The task ledger owns this box through traps. A
+                    // normal release of the copy gives it up as well.
+                    let order = self
+                        .builder
+                        .call(self.runtime[RuntimeFn::VecKeyOrder], &words);
+                    self.builder.def_var(var, order.results[0]);
+                } else {
+                    self.builder.call(function, &words);
+                }
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -27581,6 +27620,8 @@ mod private_rows;
 mod reachability;
 #[path = "native_codegen_result_slots.rs"]
 mod result_slots;
+#[path = "native_codegen_sorted.rs"]
+mod sorted;
 #[path = "native_codegen_spare_lists.rs"]
 mod spare_lists;
 #[path = "native_codegen_split_loops.rs"]

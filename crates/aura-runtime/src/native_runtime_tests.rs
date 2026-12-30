@@ -14624,6 +14624,9 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
                 super::aura_direct_vec_push_in_place(flags, bool_value(false));
                 super::aura_direct_vec_sort_in_place(flags, 0);
             }
+            "vec-order-short-keys" => {
+                super::aura_direct_vec_key_order(int_vec(&[1, 2]), int_vec(&[1]), 0);
+            }
             "vec-sort-short-keys" => {
                 super::aura_direct_vec_sort_by_keys_in_place(int_vec(&[1, 2]), int_vec(&[1]), 0);
             }
@@ -15796,6 +15799,7 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         ),
         ("vec-sort-without-order", "cannot order `bool` values"),
         ("vec-sort-short-keys", "1 keys for 2 elements"),
+        ("vec-order-short-keys", "1 keys for 2 elements"),
         (
             "vec-permute-repeated",
             "list sort positions are not a permutation of the list",
@@ -38306,4 +38310,16 @@ fn confined_text_membership_follows_the_live_list_and_respects_sharing() {
             release_value(list);
         }
     }
+}
+
+#[test]
+fn direct_runtime_key_order_preserves_lists_and_stable_ties() {
+    let list = int_vec(&[10, 11, 12, 13]);
+    let keys = int_vec(&[2, 1, 2, 1]);
+    let order = super::aura_direct_vec_key_order(list, keys, 0);
+    assert_eq!(expect_vec_ints(order), vec![1, 3, 0, 2]);
+    let order = super::aura_direct_vec_key_order(list, keys, 1);
+    assert_eq!(expect_vec_ints(order), vec![0, 2, 1, 3]);
+    assert_eq!(expect_vec_ints(list), vec![10, 11, 12, 13]);
+    assert_eq!(expect_vec_ints(keys), vec![2, 1, 2, 1]);
 }
