@@ -703,3 +703,98 @@ fn a_tape_reads_text_of_every_length_with_an_escape_at_every_place() {
         }
     }
 }
+
+#[test]
+fn compact_source_requires_the_exact_spelling_the_writer_would_emit() {
+    for source in [
+        r#"{"a":[0,false,true,null,-5],"b":"λ🦀","c":"\"\\\b\f\n\r\t"}"#,
+        r#"{"a":-0.25,"b":[{"c":8.125}],"x":1.2}"#,
+        r#"{"":{},"a":[],"aa":[[],{}],"b":9223372036854775807}"#,
+        r#"{"\n":0,"\"":1,"é":2}"#,
+        "[]",
+        "{}",
+        "true",
+        "-9223372036854775808",
+        "1.25",
+    ] {
+        let node = root(source);
+        assert_eq!(
+            node.tape().compact_source().map(|(s, _)| s),
+            Some(source),
+            "{source}"
+        );
+        let value = json_codec::parse(source).unwrap();
+        for indent in [None, Some(0), Some(2)] {
+            assert_eq!(
+                dumps(&node, indent).unwrap(),
+                json_codec::dumps(&value, indent.map(|n| n as i64)).unwrap(),
+                "{source}"
+            );
+        }
+    }
+    for source in [
+        r#" {"a":1}"#,
+        r#"{"a":1} "#,
+        r#"{"a": 1}"#,
+        "[1,\n2]",
+        r#"{ "a":1}"#,
+        r#"{"b":2,"a":1}"#,
+        r#"{"a":[{"aa":3,"a":4}]}"#,
+        r#"{"a":"\/"}"#,
+        r#"{"\u0061":true}"#,
+        r#""\uD83D\uDE80""#,
+        "-0",
+        "[1.00,2]",
+        "[-1.2500]",
+        "15e-1",
+        "[1.25e0]",
+        "1E2",
+        "1.25e+2",
+        "9223372036854775808",
+        "[0.10000000000000001]",
+        "-0.0",
+    ] {
+        let node = root(source);
+        assert!(node.tape().compact_source().is_none(), "{source}");
+        assert_eq!(
+            dumps(&node, None).unwrap(),
+            json_codec::dumps(&json_codec::parse(source).unwrap(), None).unwrap(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn compact_source_respects_depth_node_budget_and_subtrees() {
+    let source = r#"{"a":[1,2],"b":{"k":"v"}}"#;
+    let node = root(source);
+    assert_eq!(node.tape().compact_source(), Some((source, 6)));
+    for (depth, mut remaining, succeeds) in [
+        (0, 5, false),
+        (0, 6, true),
+        (0, 10, true),
+        (json_codec::MAX_JSON_DEPTH - 1, 6, false),
+    ] {
+        let mut output = BoundedOutput::default();
+        let before = remaining;
+        assert_eq!(
+            node.write(&mut output, None, depth, &mut remaining)
+                .is_some(),
+            succeeds
+        );
+        if succeeds {
+            assert_eq!(output.text, source);
+            assert_eq!(remaining, before - 6);
+        }
+    }
+    let child = JsonNode {
+        tape: Arc::clone(node.tape()),
+        index: 2,
+    };
+    assert_eq!(dumps(&child, None).as_deref(), Some("[1,2]"));
+    let deep = json_codec::MAX_JSON_DEPTH + 1;
+    let source = format!("{}0{}", "[".repeat(deep), "]".repeat(deep));
+    let tape = JsonTape::parse(&source, deep, deep + 1).unwrap();
+    assert!(tape.compact_source().is_none());
+    assert!(dumps(&JsonNode::root(tape), None).is_none());
+}

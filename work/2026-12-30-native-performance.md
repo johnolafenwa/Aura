@@ -1179,3 +1179,29 @@ discarded or matched. A remove that returns a full Lookup keeps it.
   to the same runtime, 39 rotations on CPU 4 took 35.18 ms against
   40.16 ms. Checked and release Rust took 24.59 and 24.72 ms.
   CSV took 111.22 ms against 119.88 ms in 15 rotations.
+
+## Reusing Compact JSON
+
+In 19 isolated rotations, JSON took 170.83 ms against 166.47 ms at
+the cutoff. The profile pointed to the second serialization. A parsed
+JSON document already keeps the source bytes on its immutable tape.
+The writer can copy them for a compact dump of the root if it would
+produce those exact bytes.
+
+The parser checks for whitespace outside strings, key order, escapes
+and integer spellings. Strictly increasing keys also prove uniqueness.
+The writer checks floats with the same formatter it uses to emit
+numbers, including the token boundary. An integral fraction, an
+exponent that prints as an integer and negative integer zero use the
+normal writer. The copy consumes the same node and output budgets.
+An indented write, a subtree, a constructed value and an input beyond
+the writer's depth limit all keep the normal path.
+
+- Two tests first failed for the missing compact source check. The
+  cases compare the compact and indented results to the tree writer.
+  They include escaped and non-ASCII keys, nested objects, close float
+  spellings, large integers, remaining node counts and a depth limit.
+- All 54 focused JSON tests and 2,002 runtime tests passed.
+- With the same program objects on CPU 4, 23 rotations took 146.51 ms
+  against 182.09 ms. Checked and release Rust took 132.48 and
+  128.75 ms. The program checks each round trip byte for byte.

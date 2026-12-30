@@ -54,11 +54,12 @@ Last updated: 2026-12-30
   constant reads from one split can share a scan of its prefix.
   A split inside a field can borrow the original text through
   the last read. Stores into string lists and dictionary key updates
-  can pass bytes directly.
+  can pass bytes directly. A compact JSON dump can reuse the parsed
+  input when its exact spelling matches.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,997 runtime tests, 118 focused
+  walk passed with the hosted budget. All 2,002 runtime tests, 118 focused
   compiler tests and 32 representation tests passed. A further
   dictionary test crossed the slot limit. Unicode output agreed across
   three execution modes. All 34 programs agreed with
@@ -66,7 +67,7 @@ Last updated: 2026-12-30
   won 21 of 34 against each. The medians were 0.928 times checked
   Rust and 0.934 times release Rust. No ratio exceeded 1.78. Excluding
   all four network programs gave 19 wins out of 30 against each.
-- Remaining: check the JSON regression, reduce string and capture
+- Remaining: reduce dictionary and capture
   costs, and verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
   experiments after mixed results. Dropped a change to arithmetic after
