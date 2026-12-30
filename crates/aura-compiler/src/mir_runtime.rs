@@ -95,7 +95,7 @@ macro_rules! io_timeout_or_return {
 
 mod const_eval;
 mod sandboxed;
-pub use sandboxed::enter_sandbox;
+pub use sandboxed::{enter_sandbox, sandboxed_program, SandboxedProgram};
 mod const_memory;
 pub(crate) use const_eval::evaluate_constants;
 

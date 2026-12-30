@@ -462,6 +462,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         title: "invalid verify section in Aura.toml",
     },
     DiagnosticCodeInfo {
+        code: "AU2152",
+        band: "names/types",
+        title: "invalid sandbox limits",
+    },
+    DiagnosticCodeInfo {
         code: "AU2160",
         band: "names/types",
         title: "refinement not allowed here",
@@ -740,6 +745,11 @@ pub const DIAGNOSTIC_CODE_REGISTRY: &[DiagnosticCodeInfo] = &[
         code: "AU4010",
         band: "runtime",
         title: "generator misuse",
+    },
+    DiagnosticCodeInfo {
+        code: "AU4011",
+        band: "runtime",
+        title: "stopped by a sandbox",
     },
     DiagnosticCodeInfo {
         code: "AU4030",

@@ -127,6 +127,8 @@ pub(crate) fn hosted_ci_timing_limit(local_limit: std::time::Duration) -> std::t
 }
 
 #[doc(hidden)]
+pub use aura_runtime::sandbox;
+#[doc(hidden)]
 pub use aura_runtime::{
     INTERNAL_DIAGNOSTIC_FD_ENV, INTERNAL_DIAGNOSTIC_SIGNAL_FD_ENV,
     INTERNAL_DIAGNOSTIC_SIGNAL_MARKER, MAX_INTERNAL_DIAGNOSTIC_BYTES,

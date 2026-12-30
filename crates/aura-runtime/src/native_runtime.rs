@@ -7343,15 +7343,39 @@ pub unsafe extern "C-unwind" fn aura_direct_sandbox_run_root(thunk_ptr: i64) -> 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(child) = crate::sandbox::child::current() {
         if child.runs_program() {
-            child.begin();
+            SANDBOXED_MAIN.store(thunk_ptr, Ordering::SeqCst);
+            let thunk = begin_sandboxed_main as NativeThunk;
             // SAFETY: the caller's contract.
-            let status = unsafe { aura_direct_run_root(thunk_ptr) };
+            let status = unsafe { aura_direct_run_root(thunk as usize as i64) };
             child.finish_status(status);
         }
         run_sandboxed_function(child);
     }
     // SAFETY: the caller's contract.
     unsafe { aura_direct_run_root(thunk_ptr) }
+}
+
+/// The thunk of a sandboxed program's `main`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static SANDBOXED_MAIN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Starts the limits of a sandboxed program and runs its `main`. It is on
+/// the program's own thread by now, so the thread's stack is not counted as
+/// memory of the program's.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+unsafe extern "C-unwind" fn begin_sandboxed_main(
+    arguments: *const i64,
+    count: usize,
+) -> *mut OpaqueValue {
+    if let Some(child) = crate::sandbox::child::current() {
+        child.begin();
+    }
+    let main = SANDBOXED_MAIN.load(Ordering::SeqCst);
+    // SAFETY: `aura_direct_sandbox_run_root` stored the thunk its caller gave.
+    unsafe {
+        let main: NativeThunk = std::mem::transmute(main as usize);
+        main(arguments, count)
+    }
 }
 
 /// Runs the native function a sandbox was started for, and ends the process

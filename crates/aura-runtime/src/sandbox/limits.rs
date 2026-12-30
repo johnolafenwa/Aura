@@ -103,6 +103,30 @@ pub fn parse_memory(text: &str) -> Result<u64, Failure> {
     Ok(bytes)
 }
 
+/// The nanoseconds a time such as `500ms` or `2s` names, for the places that
+/// hold a limit as text.
+pub fn parse_time(name: &str, text: &str) -> Result<u64, Failure> {
+    let trimmed = text.trim();
+    let digits = trimmed
+        .bytes()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let unit: i128 = match &trimmed[digits..] {
+        "ms" => 1_000_000,
+        "s" => 1_000_000_000,
+        "m" => 60_000_000_000,
+        "h" => 3_600_000_000_000,
+        _ => 0,
+    };
+    match trimmed[..digits].parse::<u64>() {
+        Ok(number) if unit > 0 => check_time(name, i128::from(number) * unit),
+        _ => Err(Failure::Invalid(format!(
+            "`{text}` is not a time; write a whole number and a unit, such as `500ms`, `2s` or \
+             `1m`"
+        ))),
+    }
+}
+
 /// The nanoseconds of a time limit.
 pub fn check_time(name: &str, nanoseconds: i128) -> Result<u64, Failure> {
     if nanoseconds <= 0 {

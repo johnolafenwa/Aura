@@ -199,6 +199,17 @@ pub(super) fn success(input: &Input, format: DiagnosticFormat, warnings: Vec<Dia
 // warnings until the outcome is known. Each process runs one command.
 static WARNINGS: OnceLock<Vec<StructuredDiagnostic>> = OnceLock::new();
 
+/// The warnings held so far, for a sandboxed process that reports them.
+pub(super) fn held_warnings() -> &'static [StructuredDiagnostic] {
+    WARNINGS.get().map_or(&[], Vec::as_slice)
+}
+
+pub(super) fn hold_warnings(warnings: Vec<StructuredDiagnostic>) {
+    if !warnings.is_empty() {
+        let _ = WARNINGS.set(warnings);
+    }
+}
+
 pub(super) fn json_outcome(mut report: Value) {
     if let Some(warnings) = WARNINGS.get() {
         let mut diagnostics = serde_json::to_value(warnings).unwrap();

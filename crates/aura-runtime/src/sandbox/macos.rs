@@ -60,7 +60,7 @@ pub fn check(limits: &Limits) -> Result<(), Failure> {
         return Err(Failure::unsupported(
             "memory",
             "macOS cannot stop every allocation at the limit; the sandbox ends a process soon \
-             after it goes over, which `allow_partial=True` accepts",
+             after it goes over, which `allow_partial=true` accepts",
         ));
     }
     Ok(())
