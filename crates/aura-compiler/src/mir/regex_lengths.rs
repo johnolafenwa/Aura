@@ -135,15 +135,10 @@ fn plan(f: &MirFunction, block: usize, pos: usize) -> Option<Plan> {
                     source, selector, ..
                 } if source == list
                     && !matches!(selector, Operand::Place(p) | Operand::MovePlace(p) if refers(p)) =>
-                {
-                    ()
-                }
+                    {}
                 Instruction::EndLoan { loan } if loans.contains(loan) => (),
                 Instruction::IndexInRange { list: base, index }
-                    if base == list && !refers(index) =>
-                {
-                    ()
-                }
+                    if base == list && !refers(index) => {}
                 Instruction::Assign {
                     target,
                     value:

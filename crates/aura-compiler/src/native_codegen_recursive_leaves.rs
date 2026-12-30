@@ -147,9 +147,8 @@ fn arm(f: &MirFunction, record: &enums::EnumRecord, label: &str) -> Option<(Arm,
     let slot = record.payload_slot(tag, 0, &ty)?;
     match (&slot.kind, read) {
         (SlotKind::Handle, Read::Key(_)) => (),
-        (SlotKind::Leaves(words), Read::Number | Read::Index(_)) if matches!(words.as_slice(), [w] if w.kind == ScalarKind::Int64 && w.offset == slot.offset) => {
-            ()
-        }
+        (SlotKind::Leaves(words), Read::Number | Read::Index(_)) if matches!(words.as_slice(), [w] if w.kind == ScalarKind::Int64 && w.offset == slot.offset) =>
+            {}
         _ => return None,
     }
     Some((
