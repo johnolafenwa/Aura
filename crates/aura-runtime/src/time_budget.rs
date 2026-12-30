@@ -61,10 +61,12 @@ impl TimeBudget {
 /// The budgets of one task's active `control.budget` calls.
 #[derive(Default)]
 pub(super) struct TaskBudgets {
-    /// What each active call put its own budget in place of.
-    outer: RefCell<Vec<Option<TimeBudget>>>,
-    /// Set from the trap a checkpoint raised until something catches it, so
-    /// that the `with` exits in between run to their end.
+    /// What each active call put its own budget in place of, and whether
+    /// `unwinding` was set then.
+    outer: RefCell<Vec<(Option<TimeBudget>, bool)>>,
+    /// Set from the trap a checkpoint raised, or the wait that ended, until
+    /// something catches it, so that the `with` exits in between run to
+    /// their end.
     unwinding: Cell<bool>,
 }
 
@@ -84,25 +86,44 @@ fn set_budget(budget: Option<TimeBudget>) {
     });
 }
 
-/// Starts a budget for the call the task makes next.
+/// Starts a budget for the call the task makes next. A `with` exit that runs
+/// because an outer budget is spent gets the whole of its own.
 pub fn begin_time_budget(nanoseconds: i128) {
     let outer = current_budget();
-    with_current_lightweight_task_context(|context| {
-        context.budgets.outer.borrow_mut().push(outer);
+    let unwinding = with_current_lightweight_task_context(|context| {
+        let unwinding = context.budgets.unwinding.replace(false);
+        context.budgets.outer.borrow_mut().push((outer, unwinding));
+        unwinding
+    })
+    .unwrap_or(false);
+    let own = Some(TimeBudget::new(nanoseconds));
+    set_budget(if unwinding {
+        own
+    } else {
+        TimeBudget::earlier(outer, own)
     });
-    set_budget(TimeBudget::earlier(
-        outer,
-        Some(TimeBudget::new(nanoseconds)),
-    ));
 }
 
 /// Ends the innermost budget: its call returned, or its trap was caught.
 pub fn end_time_budget() {
     let outer = with_current_lightweight_task_context(|context| {
-        context.budgets.unwinding.set(false);
-        context.budgets.outer.borrow_mut().pop()
+        let (outer, unwinding) = context.budgets.outer.borrow_mut().pop().unwrap_or_default();
+        context.budgets.unwinding.set(unwinding);
+        outer
     });
-    set_budget(outer.flatten().flatten());
+    set_budget(outer.flatten());
+}
+
+/// Says that a cancelled task, or a call whose wait its budget ended, runs
+/// its `with` exits next.
+pub fn time_budget_unwinds() {
+    with_current_lightweight_task_context(|context| context.budgets.unwinding.set(true));
+}
+
+/// Whether the task runs `with` exits now, for `time_budget_trap_caught`.
+pub fn time_budget_unwinding() -> bool {
+    with_current_lightweight_task_context(|context| context.budgets.unwinding.get())
+        .unwrap_or(false)
 }
 
 /// The trap to raise at a checkpoint once the task's budget has run out.
@@ -115,9 +136,9 @@ pub fn time_budget_trap() -> Option<Diagnostic> {
 }
 
 /// Says that `control.recover` caught a trap. The function that goes on is
-/// still inside its budget.
-pub fn time_budget_trap_caught() {
-    with_current_lightweight_task_context(|context| context.budgets.unwinding.set(false));
+/// still inside its budget, and `before` says whether it runs a `with` exit.
+pub fn time_budget_trap_caught(before: bool) {
+    with_current_lightweight_task_context(|context| context.budgets.unwinding.set(before));
 }
 
 /// The trap that stands for a cancellation when only the budget is spent.

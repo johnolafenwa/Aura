@@ -40,8 +40,7 @@ def link_then_read(target: str, name: str) -> bool:
     return read(name)
 
 def link_then_write(target: str, name: str) -> bool:
-    _ = symlink(target, name)
-    return write(name)
+    return symlink(target, name) == 0 and write(name)
 
 def hard_link(target: str, name: str) -> bool:
     return link(target, name) == 0

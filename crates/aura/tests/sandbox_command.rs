@@ -253,11 +253,63 @@ fn the_package_section_applies_with_the_flag_and_flags_replace_it() {
             .output()
             .expect("aura should start")
     };
-    assert_output(&run(&["--sandbox"]), 7, "true\n", "the package's list");
+    let ignored = run(&["--sandbox"]);
+    assert_output(&ignored, 7, "false\n", "without a word from the person");
+    let note = text(&ignored.stderr);
+    assert!(
+        note.contains("`read`") && note.contains("--package-grants"),
+        "{note}"
+    );
+    let granted = run(&["--sandbox", "--package-grants"]);
+    assert_output(&granted, 7, "true\n", "the package's list");
     let other = source.to_str().expect("the path is text");
-    let replaced = run(&["--sandbox", "--read", other]);
+    let replaced = run(&["--sandbox", "--package-grants", "--read", other]);
     assert_output(&replaced, 7, "false\n", "the command's list");
     assert_output(&run(&[]), 7, "true\n", "without the flag");
+}
+
+/// Nothing of a package runs, and nothing it names is fetched, before its
+/// limits hold.
+#[test]
+fn a_package_does_nothing_before_its_limits_hold() {
+    let server = TcpListener::bind("127.0.0.1:0").expect("a port should be free");
+    server
+        .set_nonblocking(true)
+        .expect("the server can be asked");
+    let port = server.local_addr().expect("it has an address").port();
+    let manifest = "[package]\nname = \"boxed\"\nversion = \"0.1.0\"\nedition = \"2026\"\n";
+    let run = |backend: &str, more: &str, main: &str, flags: &[&str]| {
+        let temp = TempDir::new();
+        let source = temp.directory("src").join("main.au");
+        fs::write(&source, main).expect("the program is written");
+        fs::write(temp.0.join("Aura.toml"), format!("{manifest}{more}"))
+            .expect("the manifest is written");
+        let output = aura(backend)
+            .arg("--sandbox")
+            .args(flags)
+            .arg(&source)
+            .output()
+            .expect("aura should start");
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    };
+    let hello = "def main():\n    print(\"ran\")\n";
+    for backend in BACKENDS {
+        let remote =
+            format!("[dependencies]\nx = {{ git = \"https://127.0.0.1:{port}/x.git\" }}\n");
+        let (status, stdout, stderr) = run(backend, &remote, hello, &[]);
+        assert_eq!((status, stdout.as_str()), (Some(1), ""), "{backend}");
+        assert!(stderr.contains("offline mode"), "{backend}: {stderr}");
+        assert!(server.accept().is_err(), "{backend} connected");
+
+        let library = "allow_ffi = true\n\n[ffi]\nlibraries = [\"z\"]\n";
+        let (status, stdout, stderr) = run(backend, library, hello, &[]);
+        assert_eq!((status, stdout.as_str()), (Some(1), ""), "{backend}");
+        assert!(stderr.contains("--allow-ffi"), "{backend}: {stderr}");
+    }
 }
 
 #[test]

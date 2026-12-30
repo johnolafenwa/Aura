@@ -15,10 +15,10 @@ fn main() {}
 mod cases {
     use std::collections::BTreeMap;
     use std::ffi::CString;
-    use std::io::{Read, Write};
+    use std::io::{Read, Seek, Write};
     use std::net::TcpListener;
+    use std::os::fd::{AsRawFd, FromRawFd};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -31,7 +31,7 @@ mod cases {
     use aura_runtime::runtime_value::{FunctionValue, TcpStreamValue, TupleValue, Value};
     use aura_runtime::sandbox::codec::CallTypes;
     use aura_runtime::sandbox::limits::{Failure, Limits, NetRule, Trap};
-    use aura_runtime::sandbox::supervisor::{run, Launch, Reply};
+    use aura_runtime::sandbox::supervisor::{run, Launch, Reply, Stop};
     use aura_runtime::sandbox::wire::{Start, Target};
     use aura_runtime::sandbox::{child, host};
 
@@ -120,6 +120,17 @@ mod cases {
         ("the_environment_is_cleared", the_environment_is_cleared),
         ("inherited_files_are_closed", inherited_files_are_closed),
         (
+            "limits_hold_after_the_process_hangs_up",
+            limits_hold_after_the_process_hangs_up,
+        ),
+        ("the_output_only_takes_text", the_output_only_takes_text),
+        ("the_caller_keeps_its_streams", the_caller_keeps_its_streams),
+        #[cfg(target_os = "linux")]
+        (
+            "the_rest_of_the_system_is_out_of_reach",
+            the_rest_of_the_system_is_out_of_reach,
+        ),
+        (
             "a_cancelled_call_ends_its_process",
             a_cancelled_call_ends_its_process,
         ),
@@ -134,14 +145,14 @@ mod cases {
     ];
 
     fn call(function: &str, argument: &str, limits: Limits) -> Result<String, Failure> {
-        call_until(function, argument, limits, &AtomicBool::new(false))
+        call_until(function, argument, limits, &Stop::new().unwrap())
     }
 
     fn call_until(
         function: &str,
         argument: &str,
         limits: Limits,
-        cancelled: &AtomicBool,
+        stop: &Stop,
     ) -> Result<String, Failure> {
         let start = Start {
             target: Target::Interpreted {
@@ -156,12 +167,7 @@ mod cases {
             },
             limits,
         };
-        match run(
-            &start,
-            &[argument.as_bytes()],
-            &Launch::default(),
-            cancelled,
-        )? {
+        match run(&start, &[argument.as_bytes()], &Launch::default(), stop)? {
             Reply::Value(bytes) => Ok(String::from_utf8(bytes).unwrap()),
             Reply::Status(status) => panic!("unexpected status {status}"),
         }
@@ -234,7 +240,7 @@ mod cases {
             target: Target::Program,
             limits: memory(1 << 30),
         };
-        let reply = run(&start, &[], &Launch::default(), &AtomicBool::new(false));
+        let reply = run(&start, &[], &Launch::default(), &Stop::new().unwrap());
         assert_eq!(reply, Ok(Reply::Status(3)));
     }
 
@@ -274,7 +280,7 @@ mod cases {
         let path = || CString::new(argument).unwrap();
         match function {
             "reverse" => argument.chars().rev().collect(),
-            "trap" => child::current().unwrap().finish_trap(&Trap {
+            "trap" => child::current().unwrap().finish_trap(Trap {
                 code: "AU4001".to_string(),
                 message: "overflow".to_string(),
                 line: 7,
@@ -346,6 +352,43 @@ mod cases {
             "chmod" => c_call(unsafe { libc::chmod(path().as_ptr(), 0o777) }.into()),
             "utimes" => c_call(unsafe { libc::utimes(path().as_ptr(), std::ptr::null()) }.into()),
             "remove" => done(std::fs::remove_file(argument)),
+            "replace with a directory" => {
+                let (_, to) = argument.split_once('|').unwrap();
+                let _ = std::fs::remove_file(to);
+                done(std::fs::create_dir(to))
+            }
+            "replace with a link" => {
+                let (from, to) = argument.split_once('|').unwrap();
+                let _ = std::fs::remove_file(to);
+                done(std::os::unix::fs::symlink(from, to))
+            }
+            "pipe" => c_call(unsafe { libc::mkfifo(path().as_ptr(), 0o600) }.into()),
+            #[cfg(target_os = "macos")]
+            "access list" => c_call(unsafe { add_access_list(&path()) }.into()),
+            #[cfg(target_os = "macos")]
+            "settings" => settings(argument),
+            "take over the output" => {
+                // SAFETY: plain system calls on the process's own streams.
+                unsafe {
+                    let file = std::fs::File::from_raw_fd(1);
+                    let answers = [
+                        libc::ftruncate(1, 0) == 0,
+                        libc::lseek(1, 0, libc::SEEK_SET) == 0,
+                        libc::read(1, [0u8; 8].as_mut_ptr().cast(), 8) > 0,
+                    ];
+                    (&file).write_all(b"inside").unwrap();
+                    std::mem::forget(file);
+                    format!("{answers:?}")
+                }
+            }
+            "outlive" => {
+                #[cfg(target_os = "macos")]
+                suspend_other_threads();
+                std::fs::write(argument, "started").unwrap();
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
             "mkdir" => done(std::fs::create_dir(argument)),
             "rename" => {
                 let (from, to) = argument.split_once('|').unwrap();
@@ -365,6 +408,22 @@ mod cases {
                     Err(error) => format!("{:?}", error.kind()),
                 }
             }
+            "hang up" => {
+                // SAFETY: plain system calls. Nothing here sends again.
+                unsafe {
+                    for descriptor in 3..200 {
+                        libc::shutdown(descriptor, libc::SHUT_WR);
+                    }
+                    libc::usleep(argument.parse().unwrap());
+                    libc::_exit(0)
+                }
+            }
+            // SAFETY: changes flags of a stream.
+            "stop waiting" => c_call(
+                unsafe { libc::fcntl(1, libc::F_SETFL, libc::O_WRONLY | libc::O_NONBLOCK) }.into(),
+            ),
+            #[cfg(target_os = "linux")]
+            "reach out" => reach_out(argument),
             "command" => done(std::process::Command::new(argument).status().map(drop)),
             "shell" => format!("{}", unsafe {
                 libc::system(
@@ -441,7 +500,7 @@ mod cases {
                 .map(|(name, value)| format!("{name}={value}"))
                 .collect::<Vec<_>>()
                 .join(","),
-            "descriptors" => (3..200)
+            "descriptors" => (3..2_000)
                 .filter(|descriptor| unsafe { libc::fcntl(*descriptor, libc::F_GETFD) } >= 0)
                 .count()
                 .to_string(),
@@ -481,6 +540,205 @@ mod cases {
         }
     }
 
+    /// Adds a rule to the access list of a file.
+    #[cfg(target_os = "macos")]
+    unsafe fn add_access_list(path: &std::ffi::CStr) -> libc::c_int {
+        const EXTENDED: libc::c_int = 0x100;
+        type List = *mut libc::c_void;
+        extern "C" {
+            fn acl_from_text(text: *const libc::c_char) -> List;
+            fn acl_set_file(
+                path: *const libc::c_char,
+                kind: libc::c_int,
+                list: List,
+            ) -> libc::c_int;
+        }
+        let list = acl_from_text(
+            c"!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete\n"
+                .as_ptr(),
+        );
+        assert!(!list.is_null());
+        acl_set_file(path.as_ptr(), EXTENDED, list)
+    }
+
+    /// The settings of the system a process can read, of those that tell of
+    /// the computer's owner or of other processes.
+    #[cfg(target_os = "macos")]
+    fn settings(caller: &str) -> String {
+        let mut seen = Vec::new();
+        // SAFETY: the system fills no more than the room it is told of.
+        unsafe {
+            let mut room = vec![0u8; 1 << 20];
+            for name in [
+                c"kern.hostname",
+                c"kern.boottime",
+                c"net.inet.tcp.pcblist_n",
+                c"net.local.stream.pcblist_n",
+            ] {
+                let mut size = room.len();
+                let null = std::ptr::null_mut();
+                let list = room.as_mut_ptr().cast();
+                if libc::sysctlbyname(name.as_ptr(), list, &mut size, null, 0) == 0 && size > 0 {
+                    seen.push(name.to_str().unwrap().to_string());
+                }
+            }
+            let caller = caller.parse().unwrap();
+            for (name, mut path) in [
+                (
+                    "arguments",
+                    vec![libc::CTL_KERN, libc::KERN_PROCARGS2, caller],
+                ),
+                (
+                    "processes",
+                    vec![libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL, 0],
+                ),
+            ] {
+                let mut size = room.len();
+                let null = std::ptr::null_mut();
+                let list = room.as_mut_ptr().cast();
+                let count = path.len() as u32;
+                if libc::sysctl(path.as_mut_ptr(), count, list, &mut size, null, 0) == 0 && size > 0
+                {
+                    seen.push(name.to_string());
+                }
+            }
+        }
+        seen.join(" ")
+    }
+
+    /// Stops every other thread of the process, as code in C can.
+    #[cfg(target_os = "macos")]
+    fn suspend_other_threads() {
+        extern "C" {
+            static mach_task_self_: u32;
+            fn mach_thread_self() -> u32;
+            fn task_threads(task: u32, threads: *mut *mut u32, count: *mut u32) -> libc::c_int;
+            fn thread_suspend(thread: u32) -> libc::c_int;
+        }
+        // SAFETY: the system fills the list and its length.
+        unsafe {
+            let (mut threads, mut count) = (std::ptr::null_mut(), 0);
+            assert_eq!(task_threads(mach_task_self_, &mut threads, &mut count), 0);
+            let own = mach_thread_self();
+            for thread in std::slice::from_raw_parts(threads, count as usize) {
+                if *thread != own {
+                    assert_eq!(thread_suspend(*thread), 0);
+                }
+            }
+        }
+    }
+
+    /// Tries calls that reach outside the process by other ways than a path
+    /// that is opened or a socket. Each has to fail.
+    #[cfg(target_os = "linux")]
+    fn reach_out(file: &str) -> String {
+        let path = CString::new(file).unwrap();
+        let mut buffer = [0u8; 256];
+        let room = buffer.as_mut_ptr();
+        let name = c"user.note".as_ptr();
+        // SAFETY: each call gets strings that end with zero, and room it
+        // does not write past.
+        let answers = unsafe {
+            let mut pair = [0; 2];
+            [
+                (
+                    "datagrams",
+                    libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, pair.as_mut_ptr()) as i64,
+                ),
+                ("no access", libc::open(path.as_ptr(), 3).into()),
+                (
+                    "empty",
+                    libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_TRUNC).into(),
+                ),
+                (
+                    "attribute",
+                    libc::getxattr(path.as_ptr(), name, room.cast(), 256) as i64,
+                ),
+                (
+                    "attributes",
+                    libc::listxattr(path.as_ptr(), room.cast(), 256) as i64,
+                ),
+                (
+                    "owner",
+                    libc::fcntl(1, libc::F_SETOWN, libc::getppid()).into(),
+                ),
+                ("terminal", libc::ioctl(1, libc::TCXONC, 0).into()),
+                ("mounts", libc::syscall(458, room, room, 1, 0)),
+                ("watch", libc::inotify_init1(0).into()),
+                ("lock", libc::mlock(room.cast(), 1).into()),
+                ("pipe size", {
+                    libc::pipe(pair.as_mut_ptr());
+                    libc::fcntl(pair[0], libc::F_SETPIPE_SZ, 1 << 20).into()
+                }),
+            ]
+        };
+        answers
+            .iter()
+            .filter(|(_, answer)| *answer >= 0)
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn the_rest_of_the_system_is_out_of_reach() {
+        let root = scratch("reach");
+        let file = root.join("a");
+        std::fs::write(&file, "inside").unwrap();
+        let limits = Limits {
+            read: vec![resolved(&root)],
+            ..none()
+        };
+        let answer = call("reach out", file.to_str().unwrap(), limits);
+        assert_eq!(answer, Ok(String::new()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "inside");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn limits_hold_after_the_process_hangs_up() {
+        let limits = Limits {
+            wall: seconds(0.1),
+            ..none()
+        };
+        let outcome = call("hang up", "600000", limits);
+        assert_eq!(outcome, Err(Failure::TimedOut));
+    }
+
+    /// The output of a call reaches the caller's file, which the call cannot
+    /// empty, rewrite or read.
+    fn the_output_only_takes_text() {
+        let root = scratch("output");
+        let path = root.join("log");
+        std::fs::write(&path, "before ").unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.seek(std::io::SeekFrom::End(0)).unwrap();
+        std::io::stdout().flush().unwrap();
+        // SAFETY: puts the file in the place of the output for one call.
+        let answer = unsafe {
+            let kept = libc::dup(1);
+            libc::dup2(file.as_raw_fd(), 1);
+            let answer = call("take over the output", "", none());
+            libc::dup2(kept, 1);
+            libc::close(kept);
+            answer
+        };
+        assert_eq!(answer.unwrap(), "[false, false, false]");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "before inside");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn the_caller_keeps_its_streams() {
+        // SAFETY: asks for the flags of a stream.
+        let flags = || unsafe { libc::fcntl(1, libc::F_GETFL) };
+        let before = flags();
+        assert_eq!(call("stop waiting", "", none()).unwrap(), "ok");
+        assert_eq!(flags(), before);
+    }
+
     fn a_call_returns_its_value() {
         assert_eq!(call("reverse", "héllo", none()), Ok("olléh".to_string()));
         let long = "ab".repeat(1 << 20);
@@ -490,17 +748,15 @@ mod cases {
     fn a_failure_comes_back() {
         let failed = Failure::Failed("no such function".to_string());
         assert_eq!(call("fail", "no such function", none()), Err(failed));
-        if !MACOS {
-            // A file that went away after the limits were read.
-            let limits = Limits {
-                read: vec!["/no/such/file".to_string()],
-                ..none()
-            };
-            let Err(Failure::Failed(reason)) = call("reverse", "ab", limits) else {
-                panic!("the process cannot hold these limits");
-            };
-            assert!(reason.contains("cannot open `/no/such/file`"), "{reason}");
-        }
+        // A file that went away after the limits were read.
+        let limits = Limits {
+            read: vec!["/no/such/file".to_string()],
+            ..none()
+        };
+        let Err(Failure::Failed(reason)) = call("reverse", "ab", limits) else {
+            panic!("the process cannot hold these limits");
+        };
+        assert!(reason.contains("cannot open `/no/such/file`"), "{reason}");
     }
 
     fn a_trap_comes_back() {
@@ -634,10 +890,6 @@ mod cases {
             } else {
                 "list"
             };
-            // macOS programs cannot start without listing `/`.
-            if MACOS && path == "/" {
-                continue;
-            }
             assert_eq!(call(function, path, limits()).unwrap(), DENIED, "{path}");
         }
         assert_eq!(std::fs::read_to_string(open.join("a")).unwrap(), "inside");
@@ -668,12 +920,18 @@ mod cases {
         assert_ne!(two("rename", "open/sub/a", "closed/a"), "ok");
         assert_ne!(two("rename", "closed/b", "open/b"), "ok");
         assert_ne!(two("hard link", "closed/b", "open/hard"), "ok");
+        // A link would lead whoever reads the directory next out of it.
         assert_eq!(two("symbolic link", "closed/b", "open/soft"), DENIED);
+        assert!(!open.join("soft").is_symlink());
         assert_eq!(try_("write", "closed/b"), DENIED);
         assert_eq!(try_("write", "open/../closed/c"), DENIED);
         // Who may use a file is not the call's to change.
         assert_eq!(try_("chmod", "open/sub/a"), DENIED);
         assert_eq!(try_("utimes", "open/sub/a"), DENIED);
+        #[cfg(target_os = "macos")]
+        assert_eq!(try_("access list", "open/sub/a"), DENIED);
+        // A pipe would hold up whoever opens it next.
+        assert_eq!(try_("pipe", "open/pipe"), DENIED);
         assert_eq!(try_("remove", "open/sub/a"), "ok");
         assert_eq!(
             std::fs::read_to_string(closed.join("b")).unwrap(),
@@ -700,19 +958,34 @@ mod cases {
         assert_eq!(try_("read", "ab"), DENIED);
         assert_eq!(try_("write", "a"), DENIED);
         assert_eq!(try_("write", "c"), "ok");
+        // Its place in the directory is not the call's.
+        assert_eq!(try_("remove", "c"), DENIED);
+        let path = |name: &str| root.join(name).to_str().unwrap().to_string();
+        let moved = format!("{}|{}", path("c"), path("d"));
+        assert_ne!(call("rename", &moved, limits()).unwrap(), "ok");
+        assert_eq!(std::fs::read_to_string(root.join("c")).unwrap(), "changed");
+        // Nothing can take its place once it is gone.
+        let allowed = limits();
+        let gone = format!("{}|{}", path("a"), path("c"));
+        for function in ["replace with a directory", "replace with a link"] {
+            assert_ne!(call(function, &gone, allowed.clone()).unwrap(), "ok");
+            assert!(root.join("c").is_file(), "{function}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A call that may read every file still cannot read the caller's memory
     /// or its environment through `/proc`.
     fn the_caller_stays_private_when_every_file_is_allowed() {
-        if MACOS {
-            return;
-        }
         let limits = Limits {
             read: vec!["/".to_string()],
             ..none()
         };
+        if MACOS {
+            let own = std::process::id().to_string();
+            assert_eq!(call("settings", &own, limits), Ok(String::new()));
+            return;
+        }
         for file in ["mem", "environ", "maps"] {
             let path = format!("/proc/{}/{file}", std::process::id());
             let answer = call("read", &path, limits.clone());
@@ -812,11 +1085,23 @@ mod cases {
     fn the_environment_is_cleared() {
         std::env::set_var("AURA_TEST_KEPT", "kept");
         std::env::set_var("AURA_TEST_SECRET", "secret");
+        // The loader reads these. The function does not see them.
+        let paths = [
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "DYLD_FRAMEWORK_PATH",
+        ];
+        for name in paths {
+            std::env::set_var(name, "/SECRET");
+        }
         let limits = Limits {
             env: vec!["AURA_TEST_KEPT".to_string(), "AURA_TEST_ABSENT".to_string()],
             ..none()
         };
         let answer = call("env", "", limits).unwrap();
+        for name in paths {
+            std::env::remove_var(name);
+        }
         assert!(answer.contains("AURA_TEST_KEPT=kept"), "{answer}");
         assert!(
             !answer.contains("SECRET") && !answer.contains("CHANNEL"),
@@ -828,24 +1113,44 @@ mod cases {
         let file = std::fs::File::open("/etc/passwd").unwrap();
         // SAFETY: lets a new process inherit the file, as a C library might.
         unsafe {
-            use std::os::fd::AsRawFd;
             libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0);
         }
+        // One can be past the limit, when that was higher before.
+        // SAFETY: plain system calls on a descriptor of the test's own.
+        let answer = unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+            let set = |most| {
+                let changed = libc::rlimit {
+                    rlim_cur: most,
+                    ..limit
+                };
+                assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &changed), 0);
+            };
+            set(2_000);
+            let high = libc::dup2(file.as_raw_fd(), 1_500);
+            assert_eq!(high, 1_500);
+            set(256);
+            let answer = call("descriptors", "", none());
+            set(limit.rlim_cur);
+            libc::close(high);
+            answer
+        };
         // Only the socket to the caller is left, and the file a coverage
         // build writes to.
         let left = if cfg!(coverage) { "2" } else { "1" };
-        assert_eq!(call("descriptors", "", none()).unwrap(), left);
+        assert_eq!(answer.unwrap(), left);
     }
 
     fn a_cancelled_call_ends_its_process() {
-        let cancelled = AtomicBool::new(false);
+        let stop = Stop::new().unwrap();
         let begun = Instant::now();
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 std::thread::sleep(Duration::from_millis(200));
-                cancelled.store(true, Ordering::SeqCst);
+                stop.ask();
             });
-            let outcome = call_until("sleep", "", none(), &cancelled);
+            let outcome = call_until("sleep", "", none(), &stop);
             assert_eq!(outcome, Err(Failure::Cancelled));
         });
         assert!(begun.elapsed() < Duration::from_secs(5));
@@ -875,8 +1180,7 @@ mod cases {
                 write: vec![resolved(&root)],
                 ..none()
             };
-            let _ = call("write", mark.to_str().unwrap(), limits.clone());
-            let _ = call("sleep", "", limits);
+            let _ = call("outlive", mark.to_str().unwrap(), limits);
             unsafe { libc::_exit(0) };
         }
         let begun = Instant::now();

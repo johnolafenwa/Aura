@@ -26,20 +26,24 @@ pub struct Usage {
 }
 
 /// What `child` has used. None when it has ended.
-pub fn usage(child: &Child) -> Option<Usage> {
+pub fn usage(child: &Child) -> io::Result<Option<Usage>> {
     // SAFETY: plain system calls that fill the values given.
     unsafe {
         let mut clock = 0;
         let mut time: libc::timespec = std::mem::zeroed();
-        if libc::clock_getcpuclockid(child.id() as libc::pid_t, &mut clock) != 0
-            || libc::clock_gettime(clock, &mut time) != 0
-        {
-            return None;
+        let mut code = libc::clock_getcpuclockid(child.id() as libc::pid_t, &mut clock);
+        if code == 0 && libc::clock_gettime(clock, &mut time) != 0 {
+            code = io::Error::last_os_error().raw_os_error().unwrap_or(0);
         }
-        Some(Usage {
-            cpu: time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64,
-            memory: 0,
-        })
+        match code {
+            0 => Ok(Some(Usage {
+                cpu: time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64,
+                memory: 0,
+            })),
+            // The clock of a process goes with it.
+            libc::ESRCH | libc::EINVAL => Ok(None),
+            code => Err(io::Error::from_raw_os_error(code)),
+        }
     }
 }
 
@@ -52,10 +56,16 @@ pub fn check(_limits: &Limits) -> Result<(), Failure> {
             "this processor has no system-call filter",
         ));
     }
+    if let Err(error) = filter::available() {
+        return Err(Failure::unsupported(
+            "sandbox",
+            format!("this system has no system-call filter ({error})"),
+        ));
+    }
     match landlock_version() {
         Ok(_) => Ok(()),
         Err(error) => Err(Failure::unsupported(
-            "read",
+            "sandbox",
             format!(
                 "this system cannot hold a process to a set of files: Landlock, which came \
                  with Linux 5.13, is not available ({error})"
@@ -66,7 +76,7 @@ pub fn check(_limits: &Limits) -> Result<(), Failure> {
 
 /// Closes what the process inherited, apart from the standard streams and
 /// `kept`.
-pub fn close_descriptors_except(kept: RawFd) {
+pub fn close_descriptors_except(kept: RawFd) -> io::Result<()> {
     let kept = kept as u32;
     let close = |first: u32, last: u32| {
         if first > last {
@@ -86,11 +96,13 @@ pub fn close_descriptors_except(kept: RawFd) {
     };
     close(3, kept - 1);
     close(kept + 1, u32::MAX);
+    Ok(())
 }
 
 /// Gives up every right the call does not grant. The process has one thread,
 /// and every later one inherits this.
 pub fn lock_down(limits: &Limits) -> Result<(), Failure> {
+    attempt("hold every thread", only_thread())?;
     // SAFETY: plain system calls on this process.
     unsafe {
         if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
@@ -102,10 +114,11 @@ pub fn lock_down(limits: &Limits) -> Result<(), Failure> {
             "limit descriptors",
             set_limit(libc::RLIMIT_NOFILE, MOST_DESCRIPTORS),
         )?;
+        attempt("limit locked memory", set_limit(libc::RLIMIT_MEMLOCK, 0))?;
         if let Some(cpu) = limits.cpu {
             // The caller watches the time closely. This holds if it cannot.
             let seconds = cpu.div_ceil(1_000_000_000) + 2;
-            attempt("limit CPU time", set_limit(libc::RLIMIT_CPU, seconds))?;
+            attempt("limit CPU time", limit_cpu(seconds))?;
         }
         restrict_files(limits)?;
         attempt("drop capabilities", drop_capabilities())?;
@@ -120,17 +133,37 @@ type Resource = libc::__rlimit_resource_t;
 #[cfg(not(target_env = "gnu"))]
 type Resource = libc::c_int;
 
+/// Fails when a library the program loads has started a thread already:
+/// Landlock holds only the thread that asks, and those it starts later.
+fn only_thread() -> io::Result<()> {
+    if std::fs::read_dir("/proc/self/task")?.count() == 1 {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "a library the program loads started one before the sandbox",
+    ))
+}
+
+/// The process gets `SIGXCPU` after `seconds`, which names the reason, and is
+/// killed a second later.
+fn limit_cpu(seconds: u64) -> io::Result<()> {
+    set_limits(libc::RLIMIT_CPU, seconds, seconds + 1)
+}
+
 /// Sets both values of a limit, without raising either.
 fn set_limit(resource: Resource, value: u64) -> io::Result<()> {
+    set_limits(resource, value, value)
+}
+
+fn set_limits(resource: Resource, soft: u64, hard: u64) -> io::Result<()> {
     // SAFETY: plain system calls that read and write the value given.
     unsafe {
         let mut limit: libc::rlimit = std::mem::zeroed();
         if libc::getrlimit(resource, &mut limit) != 0 {
             return Err(io::Error::last_os_error());
         }
-        let value = (value as libc::rlim_t).min(limit.rlim_max);
-        limit.rlim_cur = value;
-        limit.rlim_max = value;
+        limit.rlim_max = (hard as libc::rlim_t).min(limit.rlim_max);
+        limit.rlim_cur = (soft as libc::rlim_t).min(limit.rlim_max);
         if libc::setrlimit(resource, &limit) != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -187,6 +220,10 @@ const REFER: u64 = 1 << 13;
 const TRUNCATE: u64 = 1 << 14;
 /// Landlock 5.
 const IOCTL_DEV: u64 = 1 << 15;
+
+/// Landlock 4.
+const BIND_TCP: u64 = 1 << 0;
+const CONNECT_TCP: u64 = 1 << 1;
 
 /// Landlock 6: signals and abstract sockets outside the process.
 const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
@@ -255,15 +292,25 @@ fn restrict_files(limits: &Limits) -> Result<(), Failure> {
     }
     let attributes = RulesetAttributes {
         files: handled,
-        network: 0,
+        // The filter refuses these too. A connection the caller made and
+        // passed on needs neither.
+        network: if version >= 4 {
+            BIND_TCP | CONNECT_TCP
+        } else {
+            0
+        },
         scoped: if version >= 6 {
             SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL
         } else {
             0
         },
     };
-    // The first version knew only the first field.
-    let size = if version >= 6 { 24 } else { 8usize };
+    // Each version knows the fields up to its own.
+    let size = match version {
+        ..=3 => 8usize,
+        4..=5 => 16,
+        _ => 24,
+    };
     // SAFETY: `size` bytes of `attributes` are there to read, and the result
     // is a new descriptor.
     let ruleset = unsafe {
@@ -279,24 +326,23 @@ fn restrict_files(limits: &Limits) -> Result<(), Failure> {
         OwnedFd::from_raw_fd(ruleset as RawFd)
     };
 
+    // No right to make a link: one the function leaves in a directory would
+    // lead whoever reads there next to a file it never had.
     let read = READ_FILE | READ_DIR;
-    let write = read
-        | WRITE_FILE
-        | REMOVE_DIR
-        | REMOVE_FILE
-        | MAKE_DIR
-        | MAKE_REG
-        | MAKE_SYM
-        | REFER
-        | TRUNCATE;
+    let write =
+        read | WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG | REFER | TRUNCATE;
     for path in ALWAYS_READABLE {
         // A system without zone files has nothing to allow.
-        let _ = allow_beneath(&ruleset, path, read & handled);
+        let _ = open_path(path, 0).and_then(|file| allow_beneath(&ruleset, &file, read & handled));
     }
     for (paths, rights) in [(&limits.read, read), (&limits.write, write)] {
         for path in paths {
-            let allowed = allow_beneath(&ruleset, path, rights & handled);
-            attempt(&format!("open `{path}`"), allowed)?;
+            // The caller followed every link in the path. A link that is in
+            // it now would lead somewhere the caller did not allow.
+            let file = open_path(path, libc::RESOLVE_NO_SYMLINKS);
+            let file = attempt(&format!("open `{path}`"), file)?;
+            let allowed = allow_beneath(&ruleset, &file, rights & handled);
+            attempt(&format!("allow `{path}`"), allowed)?;
         }
     }
     // SAFETY: a plain system call on the ruleset.
@@ -317,9 +363,30 @@ fn open(path: &std::ffi::CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
     }
 }
 
-fn allow_beneath(ruleset: &OwnedFd, path: &str, rights: u64) -> io::Result<()> {
+/// Names the file at `path` for a rule, without opening it to read or write.
+fn open_path(path: &str, resolve: u64) -> io::Result<OwnedFd> {
     let path = CString::new(path).map_err(io::Error::other)?;
-    let parent = open(&path, libc::O_PATH)?;
+    // SAFETY: every field may be zero, and the system reads the value and
+    // opens a new descriptor.
+    unsafe {
+        let mut how: libc::open_how = std::mem::zeroed();
+        how.flags = (libc::O_PATH | libc::O_CLOEXEC) as u64;
+        how.resolve = resolve;
+        let descriptor = libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            &how as *const libc::open_how,
+            std::mem::size_of::<libc::open_how>(),
+        );
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OwnedFd::from_raw_fd(descriptor as RawFd))
+    }
+}
+
+fn allow_beneath(ruleset: &OwnedFd, parent: &OwnedFd, rights: u64) -> io::Result<()> {
     // SAFETY: `fstat` fills the value given.
     let directory = unsafe {
         let mut status: libc::stat = std::mem::zeroed();
@@ -396,15 +463,20 @@ mod filter {
 
     const NUMBER: u32 = 0;
     const ARCHITECTURE_FIELD: u32 = 4;
-    /// The low half of argument `index`.
+    /// The low half of argument `index`. The kernel reads no more of it
+    /// where an argument is an `int`.
     const fn argument(index: u32) -> u32 {
         16 + index * 8
+    }
+    const fn high_half(index: u32) -> u32 {
+        argument(index) + 4
     }
 
     const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const JUMP_EQUAL: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
     const JUMP_ABOVE: u16 = (libc::BPF_JMP | libc::BPF_JGT | libc::BPF_K) as u16;
     const JUMP_ANY_BIT: u16 = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
+    const KEEP_BITS: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
     const RETURN: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
 
     const ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
@@ -421,8 +493,15 @@ mod filter {
         }
     }
 
-    // `libc` names these two only for some systems.
+    // `libc` names these only for some systems.
+    const SET_MEMPOLICY_HOME_NODE: libc::c_long = 450;
+    const CACHESTAT: libc::c_long = 451;
     const FCHMODAT2: libc::c_long = 452;
+    const STATMOUNT: libc::c_long = 457;
+    const LISTMOUNT: libc::c_long = 458;
+    const LSM_GET_SELF_ATTR: libc::c_long = 459;
+    const LSM_SET_SELF_ATTR: libc::c_long = 460;
+    const LSM_LIST_MODULES: libc::c_long = 461;
     const KEXEC_FILE_LOAD: libc::c_long = if cfg!(target_arch = "x86_64") {
         320
     } else {
@@ -462,8 +541,7 @@ mod filter {
         libc::SYS_migrate_pages,
         libc::SYS_move_pages,
         libc::SYS_get_robust_list,
-        // The network. The caller makes the connections. `socketpair` stays:
-        // its sockets reach only this process, and `child::connect` needs it.
+        // The network. The caller makes the connections.
         libc::SYS_socket,
         libc::SYS_connect,
         libc::SYS_bind,
@@ -511,9 +589,19 @@ mod filter {
         libc::SYS_removexattr,
         libc::SYS_lremovexattr,
         libc::SYS_fremovexattr,
+        libc::SYS_getxattr,
+        libc::SYS_lgetxattr,
+        libc::SYS_fgetxattr,
+        libc::SYS_listxattr,
+        libc::SYS_llistxattr,
+        libc::SYS_flistxattr,
         libc::SYS_name_to_handle_at,
         libc::SYS_open_by_handle_at,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_inotify_init,
+        libc::SYS_inotify_init1,
         libc::SYS_inotify_add_watch,
+        libc::SYS_inotify_rm_watch,
         libc::SYS_fanotify_init,
         libc::SYS_fanotify_mark,
         // File systems and namespaces.
@@ -534,6 +622,21 @@ mod filter {
         libc::SYS_quotactl_fd,
         libc::SYS_swapon,
         libc::SYS_swapoff,
+        libc::SYS_sync,
+        libc::SYS_syncfs,
+        STATMOUNT,
+        LISTMOUNT,
+        // What is in memory for others, and memory that stays there.
+        CACHESTAT,
+        libc::SYS_mincore,
+        libc::SYS_mlock,
+        libc::SYS_mlock2,
+        libc::SYS_mlockall,
+        libc::SYS_vmsplice,
+        libc::SYS_mbind,
+        libc::SYS_set_mempolicy,
+        libc::SYS_get_mempolicy,
+        SET_MEMPOLICY_HOME_NODE,
         // The kernel itself.
         libc::SYS_bpf,
         libc::SYS_perf_event_open,
@@ -541,6 +644,14 @@ mod filter {
         libc::SYS_io_uring_setup,
         libc::SYS_io_uring_enter,
         libc::SYS_io_uring_register,
+        libc::SYS_io_setup,
+        libc::SYS_io_destroy,
+        libc::SYS_io_submit,
+        libc::SYS_io_cancel,
+        libc::SYS_io_getevents,
+        LSM_GET_SELF_ATTR,
+        LSM_SET_SELF_ATTR,
+        LSM_LIST_MODULES,
         libc::SYS_seccomp,
         libc::SYS_keyctl,
         libc::SYS_add_key,
@@ -588,6 +699,70 @@ mod filter {
         program.extend_from_slice(rest);
     }
 
+    /// What a thread of the C library shares with the others. One that kept
+    /// its own files would have a limit of its own on their number.
+    const THREAD: u32 =
+        (libc::CLONE_THREAD | libc::CLONE_VM | libc::CLONE_FILES | libc::CLONE_SIGHAND) as u32;
+
+    /// The way to open a file that is neither reading nor writing. Landlock
+    /// asks for no right for it.
+    const NO_ACCESS: u32 = libc::O_ACCMODE as u32;
+
+    /// What a program asks of an open file: its flags, and locks. The rest
+    /// can send signals to other processes or keep memory in the kernel.
+    const FILE_REQUESTS: &[libc::c_int] = &[
+        libc::F_DUPFD,
+        libc::F_DUPFD_CLOEXEC,
+        libc::F_GETFD,
+        libc::F_SETFD,
+        libc::F_GETFL,
+        libc::F_GETLK,
+        libc::F_SETLK,
+        libc::F_SETLKW,
+        libc::F_OFD_GETLK,
+        libc::F_OFD_SETLK,
+        libc::F_OFD_SETLKW,
+        libc::F_GETPIPE_SZ,
+    ];
+
+    /// What a program asks of a device or a socket: whether it is a
+    /// terminal, how large that is, what waits to be read, and its flags.
+    const DEVICE_REQUESTS: &[u32] = &[
+        libc::TCGETS as u32,
+        libc::TIOCGWINSZ as u32,
+        libc::FIONREAD as u32,
+        libc::FIONBIO as u32,
+        libc::FIOCLEX as u32,
+        libc::FIONCLEX as u32,
+    ];
+
+    /// What a program asks for its threads: their names, and those of its
+    /// memory. The signal that ends the process with its caller stays set.
+    const PROCESS_REQUESTS: &[u32] = &[
+        libc::PR_SET_NAME as u32,
+        libc::PR_GET_NAME as u32,
+        libc::PR_SET_VMA as u32,
+    ];
+
+    /// The steps that allow a call when the value held is one of `values`,
+    /// and refuse it otherwise.
+    fn one_of(values: impl IntoIterator<Item = u32>) -> Vec<libc::sock_filter> {
+        let mut steps = Vec::new();
+        for value in values {
+            steps.push(step(JUMP_EQUAL, value, 0, 1));
+            steps.push(step(RETURN, ALLOW, 0, 0));
+        }
+        steps.push(step(RETURN, DENY, 0, 0));
+        steps
+    }
+
+    /// The steps that load argument `index` and go on with `rest`.
+    fn with_argument(index: u32, rest: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
+        let mut steps = vec![step(LOAD, argument(index), 0, 0)];
+        steps.extend(rest);
+        steps
+    }
+
     /// The filter for a process with the id `own`.
     pub(super) fn program(own: u32, truncate_is_held: bool) -> Vec<libc::sock_filter> {
         let deny = step(RETURN, DENY, 0, 0);
@@ -610,23 +785,112 @@ mod filter {
             // Landlock 3 holds it by path. `ftruncate` needs an open file.
             for_call(&mut program, libc::SYS_truncate, &[deny]);
         }
-        // Threads, but no processes. The arguments of `clone3` are in memory
-        // a filter cannot read, and the C library falls back to `clone`.
-        for_call(
-            &mut program,
-            libc::SYS_clone3,
-            &[step(RETURN, MISSING, 0, 0)],
-        );
+        // Threads, but no processes. The arguments of `clone3` and `openat2`
+        // are in memory a filter cannot read. The C library and Rust fall
+        // back to the older calls.
+        for call in [libc::SYS_clone3, libc::SYS_openat2] {
+            for_call(&mut program, call, &[step(RETURN, MISSING, 0, 0)]);
+        }
         for_call(
             &mut program,
             libc::SYS_clone,
             &[
                 step(LOAD, argument(0), 0, 0),
-                step(JUMP_ANY_BIT, libc::CLONE_THREAD as u32, 0, 1),
+                step(KEEP_BITS, THREAD, 0, 0),
+                step(JUMP_EQUAL, THREAD, 0, 1),
                 allow,
                 deny,
             ],
         );
+        // Descriptors of its own would do the same for a thread.
+        for_call(
+            &mut program,
+            libc::SYS_close_range,
+            &[
+                step(LOAD, argument(2), 0, 0),
+                step(JUMP_ANY_BIT, libc::CLOSE_RANGE_UNSHARE, 0, 1),
+                deny,
+                allow,
+            ],
+        );
+        // Landlock asks for the right to write when a file is opened to
+        // write. Emptying one that is opened only to read needs none before
+        // Landlock 3, and neither does opening a device with no access
+        // before Landlock 5.
+        for (call, flags) in [
+            #[cfg(target_arch = "x86_64")]
+            (libc::SYS_open, 1),
+            (libc::SYS_openat, 2),
+        ] {
+            for_call(
+                &mut program,
+                call,
+                &[
+                    step(LOAD, argument(flags), 0, 0),
+                    step(KEEP_BITS, NO_ACCESS, 0, 0),
+                    step(JUMP_EQUAL, NO_ACCESS, 4, 0),
+                    step(JUMP_EQUAL, libc::O_RDONLY as u32, 0, 2),
+                    step(LOAD, argument(flags), 0, 0),
+                    step(JUMP_ANY_BIT, libc::O_TRUNC as u32, 1, 0),
+                    allow,
+                    deny,
+                ],
+            );
+        }
+        // A pair of connected streams, for `child::connect`. A socket for
+        // single messages could send them to any socket with a name, which
+        // Landlock does not hold.
+        for_call(
+            &mut program,
+            libc::SYS_socketpair,
+            &[
+                step(LOAD, argument(0), 0, 0),
+                step(JUMP_EQUAL, libc::AF_UNIX as u32, 0, 6),
+                step(LOAD, argument(2), 0, 0),
+                step(JUMP_EQUAL, 0, 0, 4),
+                step(LOAD, argument(1), 0, 0),
+                step(
+                    KEEP_BITS,
+                    !(libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u32,
+                    0,
+                    0,
+                ),
+                step(JUMP_EQUAL, libc::SOCK_STREAM as u32, 0, 1),
+                allow,
+                deny,
+            ],
+        );
+        // Room in the kernel, which the memory limit does not count.
+        for_call(
+            &mut program,
+            libc::SYS_setsockopt,
+            &[
+                step(LOAD, argument(1), 0, 0),
+                step(JUMP_EQUAL, libc::SOL_SOCKET as u32, 0, 3),
+                step(LOAD, argument(2), 0, 0),
+                step(JUMP_EQUAL, libc::SO_SNDBUF as u32, 2, 0),
+                step(JUMP_EQUAL, libc::SO_RCVBUF as u32, 1, 0),
+                allow,
+                deny,
+            ],
+        );
+        let mut requests = vec![
+            // Signals each time a file is ready.
+            step(JUMP_EQUAL, libc::F_SETFL as u32, 0, 4),
+            step(LOAD, argument(2), 0, 0),
+            step(JUMP_ANY_BIT, libc::O_ASYNC as u32, 0, 1),
+            deny,
+            allow,
+        ];
+        requests.extend(one_of(FILE_REQUESTS.iter().map(|request| *request as u32)));
+        for_call(&mut program, libc::SYS_fcntl, &with_argument(1, requests));
+        for (call, index, requests) in [
+            (libc::SYS_ioctl, 1, DEVICE_REQUESTS),
+            (libc::SYS_prctl, 0, PROCESS_REQUESTS),
+        ] {
+            let steps = with_argument(index, one_of(requests.iter().copied()));
+            for_call(&mut program, call, &steps);
+        }
         // Signals to the process itself: `abort` sends one.
         for call in [libc::SYS_kill, libc::SYS_tgkill] {
             for_call(
@@ -655,47 +919,54 @@ mod filter {
             );
         }
         // Sending with this flag can open a connection by itself.
-        for (call, flags) in [
-            (libc::SYS_sendto, 3),
-            (libc::SYS_sendmsg, 2),
-            (libc::SYS_sendmmsg, 3),
-        ] {
+        let connects = libc::MSG_FASTOPEN as u32;
+        for call in [libc::SYS_sendmsg, libc::SYS_sendmmsg] {
+            let flags = if call == libc::SYS_sendmsg { 2 } else { 3 };
             for_call(
                 &mut program,
                 call,
                 &[
                     step(LOAD, argument(flags), 0, 0),
-                    step(JUMP_ANY_BIT, libc::MSG_FASTOPEN as u32, 0, 1),
+                    step(JUMP_ANY_BIT, connects, 0, 1),
                     deny,
                     allow,
                 ],
             );
         }
-        // The signal that ends the process with its caller stays set.
+        // And so can naming a place to send to.
         for_call(
             &mut program,
-            libc::SYS_prctl,
+            libc::SYS_sendto,
             &[
-                step(LOAD, argument(0), 0, 0),
-                step(JUMP_EQUAL, libc::PR_SET_PDEATHSIG as u32, 0, 1),
-                deny,
-                allow,
-            ],
-        );
-        // Typing into the terminal of the caller.
-        for_call(
-            &mut program,
-            libc::SYS_ioctl,
-            &[
-                step(LOAD, argument(1), 0, 0),
-                step(JUMP_EQUAL, libc::TIOCSTI as u32, 2, 0),
-                step(JUMP_EQUAL, libc::TIOCLINUX as u32, 1, 0),
+                step(LOAD, argument(3), 0, 0),
+                step(JUMP_ANY_BIT, connects, 5, 0),
+                step(LOAD, argument(4), 0, 0),
+                step(JUMP_EQUAL, 0, 0, 3),
+                step(LOAD, high_half(4), 0, 0),
+                step(JUMP_EQUAL, 0, 0, 1),
                 allow,
                 deny,
             ],
         );
         program.push(allow);
         program
+    }
+
+    /// Whether the kernel can run the filter.
+    pub(super) fn available() -> io::Result<()> {
+        // SAFETY: a plain system call that reads one number.
+        let answer = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_GET_ACTION_AVAIL,
+                0,
+                &KILL as *const u32,
+            )
+        };
+        match answer {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 
     pub(super) fn install() -> io::Result<()> {

@@ -6921,7 +6921,7 @@ mod task_preemption;
 mod time_budget;
 pub use time_budget::{
     begin_time_budget, end_time_budget, time_budget_cancellation, time_budget_trap,
-    time_budget_trap_caught,
+    time_budget_trap_caught, time_budget_unwinding, time_budget_unwinds,
 };
 
 struct LightweightTaskContext {
@@ -9651,9 +9651,10 @@ where
         Ok(pool) => pool,
         Err(error) => raise_blocking_io_pool_startup_failure(error),
     };
-    if deadline.is_none() && current_task_is_the_only_task() {
+    let budgeted = cancellation.is_some_and(|context| context.budget.is_some());
+    if deadline.is_none() && !budgeted && current_task_is_the_only_task() {
         // No other task exists to run, wait or cancel while this one
-        // blocks, so the job runs here: handing it to the pool would only
+        // blocks, and no `control.budget` can end the wait, so the job runs here: handing it to the pool would only
         // add a thread switch and a poll of the clock to the same wait.
         check_deadline_and_cancellation(None, cancellation)?;
         return run_blocking_io_job(operation);

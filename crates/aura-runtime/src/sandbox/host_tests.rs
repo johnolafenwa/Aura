@@ -48,7 +48,8 @@ fn limits_are_read_from_their_class() {
     let root = std::fs::canonicalize("/").unwrap();
     assert_eq!(read.read, [root.to_str().unwrap()]);
     assert!(read.write.is_empty());
-    assert!(read.net[0].allows("a:80") && read.allow_partial);
+    let address = super::super::limits::Address::parse("a:80").unwrap();
+    assert!(read.net[0].allows(&address) && read.allow_partial);
     assert_eq!(read.env, ["HOME"]);
 
     for (name, value) in [

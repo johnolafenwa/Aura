@@ -27,6 +27,13 @@ fn types() -> CallTypes {
                 },
             ),
             (
+                "Mark".to_string(),
+                ClassShape {
+                    type_params: Vec::new(),
+                    fields: vec![("nothing".to_string(), Type::Unit)],
+                },
+            ),
+            (
                 "Pair".to_string(),
                 ClassShape {
                     type_params: vec!["T".to_string()],
@@ -228,14 +235,12 @@ fn hostile_bytes_are_refused() {
     refused(&huge, applied("dict", vec![named("str"), named("str")]));
     refused(&huge, named("Shape"));
     refused(&huge, applied("Array", vec![named("int64")]));
-    // Many small values take far more memory here than on the wire.
-    let count = MAX_VALUES + 1;
-    let mut many = (count as u64).to_le_bytes().to_vec();
-    many.resize(count + 8, 0);
-    let error = types()
-        .decode(&many, &applied("list", vec![named("bool")]))
-        .unwrap_err();
-    assert!(error.contains("more than"), "{error}");
+    // A few bytes for millions of objects.
+    let count = (1u64 << 20) - 1;
+    let many = [3, count, count, count].map(u64::to_le_bytes).concat();
+    let marks = applied("list", vec![applied("list", vec![named("Mark")])]);
+    let error = types().decode(&many, &marks).unwrap_err();
+    assert!(error.contains("of memory"), "{error}");
     let array = |rank: u64, shape: &[u64], data: &[u8]| {
         let mut bytes = rank.to_le_bytes().to_vec();
         shape
@@ -278,14 +283,72 @@ fn deep_values_stop_at_the_limit() {
     std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || {
-            let value = types.decode(&chain(1_500), &named("Chain")).unwrap();
-            assert_eq!(types.encode(&value, &named("Chain")).unwrap(), chain(1_500));
-            let error = types.decode(&chain(5_000), &named("Chain")).unwrap_err();
+            let value = types.decode(&chain(150), &named("Chain")).unwrap();
+            assert_eq!(types.encode(&value, &named("Chain")).unwrap(), chain(150));
+            let error = types.decode(&chain(500), &named("Chain")).unwrap_err();
             assert!(error.contains("levels deep"), "{error}");
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// The caller can use whatever it was sent on the small stack of a task.
+#[test]
+fn the_deepest_values_fit_a_task() {
+    let mut types = types();
+    let link = applied("list", vec![named("Node")]);
+    types.classes.insert(
+        "Node".to_string(),
+        ClassShape {
+            type_params: Vec::new(),
+            fields: vec![("next".to_string(), link)],
+        },
+    );
+    let links = MAX_DEPTH / 2 - 1;
+    let mut bytes = 1u64.to_le_bytes().repeat(links);
+    bytes.extend(0u64.to_le_bytes());
+    let decoded = types.decode(&bytes, &named("Node")).unwrap();
+    let work = move || {
+        let copy = decoded.clone();
+        assert!(copy == decoded);
+        assert!(!copy.render().is_empty());
+        crate::collection_index::hash_value(&copy);
+        drop(copy);
+        drop(decoded);
+    };
+    std::thread::Builder::new()
+        .stack_size(768 << 10)
+        .spawn(work)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn keys_that_hash_alike_are_bounded() {
+    let refused = |count: usize, key: &[u8], ty: Type| {
+        let mut bytes = (count as u64).to_le_bytes().to_vec();
+        for index in 0..count {
+            bytes.extend_from_slice(key);
+            bytes.extend((index as u64).to_le_bytes());
+        }
+        let begun = std::time::Instant::now();
+        let error = types().decode(&bytes, &ty).unwrap_err();
+        assert!(error.contains("alike"), "{error}");
+        assert!(begun.elapsed() < std::time::Duration::from_secs(20));
+    };
+    // A `NaN` equals no other. The first bytes of a list make its hash.
+    let nans = f64::NAN.to_le_bytes().repeat(10_000);
+    let bytes = [&10_000u64.to_le_bytes()[..], &nans].concat();
+    let error = types()
+        .decode(&bytes, &applied("set", vec![named("float64")]))
+        .unwrap_err();
+    assert!(error.contains("alike"), "{error}");
+    let prefix = [&72u64.to_le_bytes()[..], &[0; 64]].concat();
+    let bytes = applied("list", vec![named("uint8")]);
+    refused(6_000, &prefix, applied("set", vec![bytes.clone()]));
+    refused(6_000, &prefix, applied("dict", vec![bytes, Type::Unit]));
 }
 
 #[test]

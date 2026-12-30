@@ -24,7 +24,7 @@ pub struct Usage {
     pub memory: u64,
 }
 
-fn usage_of(process: c_int) -> Option<Usage> {
+fn usage_of(process: c_int) -> io::Result<Option<Usage>> {
     // SAFETY: both calls fill the values given.
     unsafe {
         let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
@@ -34,21 +34,25 @@ fn usage_of(process: c_int) -> Option<Usage> {
             (&mut usage as *mut libc::rusage_info_v4).cast(),
         ) != 0
         {
-            return None;
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ESRCH) => Ok(None),
+                _ => Err(error),
+            };
         }
         // The times count ticks of the processor's clock.
         let mut scale = Timebase { numer: 0, denom: 0 };
         mach_timebase_info(&mut scale);
         let ticks = u128::from(usage.ri_user_time) + u128::from(usage.ri_system_time);
-        Some(Usage {
+        Ok(Some(Usage {
             cpu: (ticks * u128::from(scale.numer) / u128::from(scale.denom.max(1))) as u64,
             memory: usage.ri_phys_footprint,
-        })
+        }))
     }
 }
 
 /// What `child` has used. None when it has ended.
-pub fn usage(child: &Child) -> Option<Usage> {
+pub fn usage(child: &Child) -> io::Result<Option<Usage>> {
     usage_of(child.id() as c_int)
 }
 
@@ -67,15 +71,43 @@ pub fn check(limits: &Limits) -> Result<(), Failure> {
 
 /// Closes what the process inherited, apart from the standard streams and
 /// `kept`.
-pub fn close_descriptors_except(kept: RawFd) {
-    // SAFETY: the process has just begun, so nothing owns these yet.
-    unsafe {
-        let last = libc::getdtablesize().min(1 << 16);
-        for descriptor in 3..last {
-            if descriptor != kept {
-                libc::close(descriptor);
-            }
+pub fn close_descriptors_except(kept: RawFd) -> io::Result<()> {
+    // The limit on descriptors says nothing of those that are open: it may
+    // have been higher when they were opened. So the system lists them.
+    loop {
+        let size = std::mem::size_of::<libc::proc_fdinfo>();
+        // SAFETY: with no room to fill, the system answers with the room it
+        // needs. The list then has room for a few more.
+        let needed = unsafe { list_descriptors(std::ptr::null_mut(), 0)? };
+        let mut open = Vec::<libc::proc_fdinfo>::with_capacity(needed / size + 32);
+        // SAFETY: the system fills whole entries, up to the room given.
+        unsafe {
+            let filled = list_descriptors(open.as_mut_ptr(), open.capacity() * size)?;
+            open.set_len(filled / size);
         }
+        open.retain(|entry| entry.proc_fd > 2 && entry.proc_fd != kept);
+        if open.is_empty() {
+            return Ok(());
+        }
+        for entry in &open {
+            // SAFETY: the process has just begun, so nothing owns these yet.
+            unsafe { libc::close(entry.proc_fd) };
+        }
+    }
+}
+
+unsafe fn list_descriptors(list: *mut libc::proc_fdinfo, room: usize) -> io::Result<usize> {
+    let filled = libc::proc_pidinfo(
+        libc::getpid(),
+        libc::PROC_PIDLISTFDS,
+        0,
+        list.cast(),
+        room as c_int,
+    );
+    // Zero is an error here.
+    match usize::try_from(filled) {
+        Ok(filled) if filled > 0 => Ok(filled),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 
@@ -89,21 +121,29 @@ pub fn lock_down(limits: &Limits) -> Result<(), Failure> {
     if let Some(cpu) = limits.cpu {
         // The caller watches the time closely. This holds if it cannot.
         let seconds = cpu.div_ceil(1_000_000_000) + 2;
-        attempt("limit CPU time", set_limit(libc::RLIMIT_CPU, seconds))?;
+        // The first gives a signal that names the reason.
+        attempt(
+            "limit CPU time",
+            set_limits(libc::RLIMIT_CPU, seconds, seconds + 1),
+        )?;
     }
     apply_profile(limits)
 }
 
+/// Sets both values of a limit, without raising either.
 fn set_limit(resource: c_int, value: u64) -> io::Result<()> {
+    set_limits(resource, value, value)
+}
+
+fn set_limits(resource: c_int, soft: u64, hard: u64) -> io::Result<()> {
     // SAFETY: plain system calls that read and write the value given.
     unsafe {
         let mut limit: libc::rlimit = std::mem::zeroed();
         if libc::getrlimit(resource, &mut limit) != 0 {
             return Err(io::Error::last_os_error());
         }
-        let value = value.min(limit.rlim_max);
-        limit.rlim_cur = value;
-        limit.rlim_max = value;
+        limit.rlim_max = hard.min(limit.rlim_max);
+        limit.rlim_cur = soft.min(limit.rlim_max);
         if libc::setrlimit(resource, &limit) != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -123,16 +163,29 @@ pub fn limit_memory(_limit: u64) -> Result<(), Failure> {
 /// What every process gets: the system's own libraries and settings, which
 /// hold nothing of the user's. Everything not allowed is refused.
 ///
-/// The names of files and their sizes stay visible, as on Linux.
+/// The names of files and their sizes stay visible, as on Linux. Of the
+/// system's settings a process sees what describes the processor and the
+/// system's version, not its name, its connections or other processes.
 const PROFILE: &str = r#"(version 1)
 (deny default)
 (allow file-read-metadata)
-(allow sysctl-read)
+(allow sysctl-read
+  (sysctl-name-prefix "hw.")
+  (sysctl-name-prefix "machdep.cpu.")
+  (sysctl-name "kern.argmax")
+  (sysctl-name "kern.maxfilesperproc")
+  (sysctl-name "kern.osproductversion")
+  (sysctl-name "kern.osrelease")
+  (sysctl-name "kern.ostype")
+  (sysctl-name "kern.osversion")
+  (sysctl-name "kern.version")
+  (sysctl-name "kern.usrstack64")
+  (sysctl-name "sysctl.proc_cputype")
+  (sysctl-name "vm.loadavg"))
 (allow signal (target self))
 (allow process-info-pidinfo (target self))
 (allow process-info-rusage (target self))
 (allow file-read*
-  (literal "/")
   (literal "/dev/urandom")
   (literal "/dev/random")
   (literal "/dev/null")
@@ -146,31 +199,51 @@ const PROFILE: &str = r#"(version 1)
 "#;
 
 /// Who may use a file, its times and its attributes stay as they are, even
-/// where the call may write. A later rule wins.
+/// where the call may write. It makes files and directories only: a link it
+/// leaves would lead whoever reads there next to a file it never had, and
+/// opening a pipe it leaves would wait forever. A later rule wins.
 const KEPT: &str = "(deny file-write-mode file-write-owner file-write-flags file-write-times \
-                    file-write-setugid file-write-xattr file-link)\n";
+                    file-write-setugid file-write-xattr file-write-acl file-link)\n\
+                    (deny file-write-create (require-not (require-any \
+                    (vnode-type REGULAR-FILE) (vnode-type DIRECTORY))))\n";
 
 /// The profile for `limits`. A path is a parameter, never part of the text.
-fn profile(limits: &Limits) -> (String, Vec<(String, String)>) {
+///
+/// The caller followed every link in the paths. The system compares names,
+/// so a path that leads elsewhere by now is refused.
+fn profile(limits: &Limits) -> Result<(String, Vec<(String, String)>), Failure> {
     let mut text = PROFILE.to_string();
     let mut parameters = Vec::new();
-    for (operations, name, paths) in [
-        ("file-read*", "READ", &limits.read),
-        ("file-read* file-write*", "WRITE", &limits.write),
+    for (writes, name, paths) in [
+        (false, "READ", &limits.read),
+        (true, "WRITE", &limits.write),
     ] {
         for (index, path) in paths.iter().enumerate() {
+            let what = format!("open `{path}`");
+            let resolved = attempt(&what, std::fs::canonicalize(path))?;
+            if resolved.as_os_str() != path.as_str() {
+                return attempt(&what, Err(io::Error::other("it leads elsewhere now")));
+            }
+            let directory = attempt(&what, std::fs::symlink_metadata(path))?.is_dir();
+            // The right to a file is to its contents. Removing it or putting
+            // another in its place takes the right to its directory.
+            let (operations, reach) = match (writes, directory) {
+                (false, true) => ("file-read*", "subpath"),
+                (false, false) => ("file-read*", "literal"),
+                (true, true) => ("file-read* file-write*", "subpath"),
+                (true, false) => ("file-read* file-write-data", "literal"),
+            };
             let name = format!("{name}{index}");
-            // `subpath` covers a file as well as all that a directory holds.
-            let _ = writeln!(text, "(allow {operations} (subpath (param \"{name}\")))");
+            let _ = writeln!(text, "(allow {operations} ({reach} (param \"{name}\")))");
             parameters.push((name, path.clone()));
         }
     }
     text.push_str(KEPT);
-    (text, parameters)
+    Ok((text, parameters))
 }
 
 fn apply_profile(limits: &Limits) -> Result<(), Failure> {
-    let (text, parameters) = profile(limits);
+    let (text, parameters) = profile(limits)?;
     let bad_path = |_| Failure::Failed("a path has a zero byte in it".to_string());
     let text = CString::new(text).map_err(bad_path)?;
     let parameters = parameters
@@ -195,7 +268,7 @@ fn apply_profile(limits: &Limits) -> Result<(), Failure> {
                 CStr::from_ptr(reason).to_string_lossy().into_owned()
             };
             return Err(Failure::unsupported(
-                "read",
+                "sandbox",
                 format!("macOS did not accept the sandbox profile: {reason}"),
             ));
         }
@@ -225,16 +298,35 @@ mod tests {
 
     #[test]
     fn paths_stay_out_of_the_profile_text() {
-        let limits = Limits {
-            read: vec!["/tmp/a\")(allow default)".to_string()],
-            write: vec!["/tmp/b".to_string()],
+        let root = std::env::temp_dir().join(format!("aura-profile-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let file = root.join("a\")(allow default)");
+        std::fs::write(&file, "").unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let name = |path: &std::path::Path| path.to_str().unwrap().to_string();
+        let limits = |read| Limits {
+            read: vec![read],
+            write: vec![name(&root), name(&file)],
             ..Limits::default()
         };
-        let (text, parameters) = profile(&limits);
-        assert!(!text.contains("/tmp"));
-        assert!(text.contains("(allow file-read* (subpath (param \"READ0\")))"));
+        let (text, parameters) = profile(&limits(name(&file))).unwrap();
+        assert!(!text.contains("allow default") && !text.contains("aura-profile"));
+        for rule in [
+            "(allow file-read* (literal (param \"READ0\")))",
+            "(allow file-read* file-write* (subpath (param \"WRITE0\")))",
+            "(allow file-read* file-write-data (literal (param \"WRITE1\")))",
+        ] {
+            assert!(text.contains(rule), "{rule}");
+        }
         assert!(text.ends_with(KEPT));
-        assert_eq!(parameters[1], ("WRITE0".to_string(), "/tmp/b".to_string()));
+        assert_eq!(parameters[1], ("WRITE0".to_string(), name(&root)));
+        // Names that changed since the caller looked.
+        for changed in [name(&link), name(&root.join("gone"))] {
+            assert!(profile(&limits(changed)).is_err());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

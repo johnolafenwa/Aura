@@ -209,7 +209,7 @@ type SandboxCall = Box<dyn FnOnce(&mut MirRuntime) -> Result<Value> + Send>;
 enum Entry {
     /// The program's `main`, or the function named.
     Program(Option<String>),
-    /// Work of the caller's own, once the module's constants are set.
+    /// Work of the caller's own, which sets the module's constants first.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Call(SandboxCall),
 }
@@ -219,10 +219,7 @@ impl Entry {
         match self {
             Entry::Program(name) => runtime.run_entry(name.as_deref()),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Entry::Call(work) => {
-                runtime.initialize_module_constants()?;
-                work(runtime)
-            }
+            Entry::Call(work) => work(runtime),
         }
     }
 }
@@ -4372,6 +4369,7 @@ impl MirRuntime {
                 let instruction_result = match instruction_result {
                     Ok(result) => result,
                     Err(payload) if payload.is::<TaskCancelledSignal>() => {
+                        crate::runtime_value::time_budget_unwinds();
                         env.loans.clear();
                         let _ =
                             self.unwind_cleanups(&mut cleanup_stack, env, true, &mut Vec::new());
@@ -7949,6 +7947,7 @@ impl MirRuntime {
             // runtime of its own, so a trap leaves this runtime's calls as
             // they are. A cancelled task unwinds past this as a panic.
             let locks = crate::runtime_value::sync_host::mark_held_cells();
+            let unwinding = crate::runtime_value::time_budget_unwinding();
             let mut runtime = self.fork_for_recovered_call();
             let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
                 if is_closure {
@@ -7980,7 +7979,7 @@ impl MirRuntime {
                 Ok(value) => crate::runtime_value::result_ok(value),
                 Err(trap) => {
                     crate::runtime_value::sync_host::abandon_held_cells_since(locks);
-                    crate::runtime_value::time_budget_trap_caught();
+                    crate::runtime_value::time_budget_trap_caught(unwinding);
                     let trap = runtime.annotate_runtime_trap_once(trap);
                     crate::runtime_value::result_err(crate::runtime_value::recovered_trap_value(
                         trap,

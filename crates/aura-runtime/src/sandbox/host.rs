@@ -2,7 +2,9 @@
 //! interpreter both call.
 
 use super::codec::CallTypes;
-use super::limits::{check_time, parse_memory, resolve_path, Failure, Limits, NetRule, Trap};
+use super::limits::{
+    check_time, check_variable, parse_memory, resolve_path, Failure, Limits, NetRule, Trap,
+};
 use crate::diag::{Diagnostic, Result};
 use crate::integer::IntegerValue;
 use crate::runtime_value::{
@@ -187,7 +189,10 @@ fn read_limits(value: &Value) -> std::result::Result<Limits, Failure> {
             .iter()
             .map(|entry| NetRule::parse(entry))
             .collect::<std::result::Result<_, _>>()?,
-        env: texts("env"),
+        env: texts("env")
+            .iter()
+            .map(|name| check_variable(name))
+            .collect::<std::result::Result<_, _>>()?,
         allow_partial: matches!(field(value, "allow_partial"), Some(Value::Bool(true))),
     })
 }
@@ -214,10 +219,9 @@ fn run_function(
     types: CallTypes,
     program: Option<&dyn Fn() -> Vec<u8>>,
 ) -> std::result::Result<Value, Failure> {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    use super::supervisor::{run, Launch, Reply};
+    use super::supervisor::{run, Launch, Reply, Stop};
     use super::wire::{Start, Target};
 
     if !super::child::is_host() {
@@ -244,15 +248,24 @@ fn run_function(
     crate::runtime_value::flush_buffered_files();
     let _ = std::io::Write::flush(&mut std::io::stdout());
 
-    let cancelled = Arc::new(AtomicBool::new(false));
-    // Set wherever this call stops waiting, so the process never outlives it.
-    struct Cancel(Arc<AtomicBool>);
+    // Wherever this call stops waiting, the process ends first, so that it
+    // changes nothing after the call.
+    struct Cancel(Arc<Stop>);
     impl Drop for Cancel {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
+            self.0.ask();
+            self.0.wait();
         }
     }
-    let _cancel = Cancel(cancelled.clone());
+    struct Finish(Arc<Stop>);
+    impl Drop for Finish {
+        fn drop(&mut self) {
+            self.0.finish();
+        }
+    }
+    let stop = super::limits::attempt("be reached", Stop::new())?;
+    let cancel = Cancel(Arc::new(stop));
+    let finish = Finish(cancel.0.clone());
 
     let work = move || {
         let mut encoded = Vec::new();
@@ -274,12 +287,7 @@ fn run_function(
             },
         };
         let start = Start { target, limits };
-        match run(
-            &start,
-            &[&encoded, &program],
-            &Launch::default(),
-            &cancelled,
-        )? {
+        match run(&start, &[&encoded, &program], &Launch::default(), &finish.0)? {
             Reply::Value(bytes) => types.decode(&bytes, &types.result).map_err(|reason| {
                 Failure::Failed(format!("the sandbox process sent a bad result: {reason}"))
             }),

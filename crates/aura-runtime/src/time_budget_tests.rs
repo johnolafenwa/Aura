@@ -26,7 +26,7 @@ fn a_spent_budget_traps_once_until_it_is_caught() {
         begin_time_budget(0);
         assert_eq!(time_budget_trap().unwrap().code, "AU4012");
         assert!(time_budget_trap().is_none(), "the exits run");
-        time_budget_trap_caught();
+        time_budget_trap_caught(false);
         assert!(time_budget_trap().is_some());
         end_time_budget();
         assert!(time_budget_trap().is_none());
@@ -94,5 +94,47 @@ fn a_group_hands_its_budget_to_its_tasks() {
         assert!(!group.is_cancelled());
         assert!(group.child_cancellation().is_cancelled());
         end_time_budget();
+    });
+}
+
+#[test]
+fn a_blocking_call_ends_with_the_budget() {
+    in_task(|| {
+        begin_time_budget(50 * MS);
+        let start = Instant::now();
+        let outcome = run_blocking_io(
+            || {
+                std::thread::sleep(Duration::from_secs(20));
+                Ok(())
+            },
+            current_lightweight_task_cancellation().as_ref(),
+        );
+        assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        end_time_budget();
+    });
+}
+
+#[test]
+fn exits_run_to_their_end_after_a_wait() {
+    in_task(|| {
+        begin_time_budget(0);
+        assert_eq!(sleep_for(60_000), RuntimeSchedulerWakeReason::Cancelled);
+        time_budget_unwinds();
+        assert!(time_budget_trap().is_none());
+        // A call that catches a trap of its own changes nothing.
+        time_budget_trap_caught(time_budget_unwinding());
+        assert!(time_budget_trap().is_none());
+        // One with a budget has all of it, and only that.
+        begin_time_budget(60_000 * MS);
+        assert_eq!(sleep_for(1), RuntimeSchedulerWakeReason::TimedOut);
+        begin_time_budget(0);
+        assert!(time_budget_trap().is_some());
+        end_time_budget();
+        assert!(time_budget_trap().is_none());
+        end_time_budget();
+        assert!(time_budget_unwinding() && time_budget_trap().is_none());
+        end_time_budget();
+        assert!(!time_budget_unwinding());
     });
 }
