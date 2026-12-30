@@ -19,12 +19,5 @@ jobs:
         with: {fetch-depth: 1}
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with: {toolchain: 1.95.0, components: clippy}
-      - run: bash scripts/install-llvm.sh
       - run: cargo test -p aura-runtime --test sandbox
-      - run: cargo test -p aura-runtime --lib sandbox
-      - run: cargo build --release -p aura -p aura-runtime
-      - run: for p in stress hog cost; do target/release/aura build --no-verify -o $p .github/sandbox-probe/$p.au; done
-      - run: ./stress
-      - run: for i in $(seq 20); do /usr/bin/time -l ./hog 2>&1 | grep "limit\|more memory\|stopped\|maximum resident\|peak memory"; done
-      - run: for i in 1 2 3; do ./cost; done
-      - run: cargo test -p aura --test sandbox_command
+      - run: for i in $(seq 20); do /usr/bin/time -l $(ls target/debug/deps/sandbox-* | grep -v "\.") memory_counts 2>&1 | grep "memory_counts\|maximum resident"; done

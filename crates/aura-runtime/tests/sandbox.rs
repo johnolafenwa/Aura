@@ -72,6 +72,7 @@ mod cases {
         ("a_trap_comes_back", a_trap_comes_back),
         ("memory_is_limited", memory_is_limited),
         ("c_memory_is_limited", c_memory_is_limited),
+        ("memory_counts_every_thread", memory_counts_every_thread),
         (
             "a_call_within_its_memory_succeeds",
             a_call_within_its_memory_succeeds,
@@ -211,6 +212,17 @@ mod cases {
                     }
                 }
                 "ok".to_string()
+            }
+            "allocate on threads" => {
+                let size = argument.parse::<usize>().unwrap();
+                let threads = [(); 4].map(|()| {
+                    std::thread::spawn(move || {
+                        let blocks = (0..size / (4 << 20)).map(|_| vec![1u8; 1 << 20]);
+                        blocks.collect::<Vec<_>>().len()
+                    })
+                });
+                let blocks = threads.map(|thread| thread.join().unwrap());
+                blocks.iter().sum::<usize>().to_string()
             }
             "spin" => {
                 for _ in 1..argument.parse::<usize>().unwrap() {
@@ -417,6 +429,11 @@ mod cases {
             Ok(answer) if answer == "refused" => {}
             other => panic!("{other:?}"),
         }
+    }
+
+    fn memory_counts_every_thread() {
+        let outcome = call("allocate on threads", "4000000000", memory(256 << 20));
+        assert_eq!(outcome, Err(Failure::OutOfMemory));
     }
 
     fn a_call_within_its_memory_succeeds() {
