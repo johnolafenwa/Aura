@@ -22086,3 +22086,27 @@ def main():
         assert_eq!(calls("aura_direct_string_trim"), !borrowed, "{name}");
     }
 }
+
+#[test]
+fn private_plain_rows_require_unaliased_appends_and_read_only_walks() {
+    let source = include_str!("../tests/fixtures/run-pass/private_plain_rows.au");
+    let uses_table = |text: &str| {
+        let mir = lower_source_to_mir(text).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_report");
+        calls.iter().any(|s| s.ends_with("aura_direct_rows_new"))
+    };
+    assert!(uses_table(source));
+    for changed in [
+        source.replace("    for j in", "    print(rows[0].len())\n    for j in"),
+        source.replace("    for j in", "    rows[1].clear()\n    for j in"),
+        source.replace("    for j in", "    print(rows)\n    for j in"),
+        source.replace(
+            "rows.append(list[Part]())",
+            "rows.append([Part(key=0, count=1)])",
+        ),
+        source.replace("    for j in", "    print(rows[0][0].key)\n    for j in"),
+    ] {
+        assert!(!uses_table(&changed), "{changed}");
+    }
+}

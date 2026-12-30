@@ -412,48 +412,6 @@ fn private_reads(
     initialized && read
 }
 
-/// Each path starting just past `local = move temp` ends the borrow at
-/// a release of `local`. Stop on any mention of the byte list first.
-fn live_through_reads(
-    f: &MirFunction,
-    block: usize,
-    start: usize,
-    data: &str,
-    local: &str,
-) -> bool {
-    let mut pending = vec![(block, start)];
-    let mut seen = HashSet::new();
-    while let Some((index, begin)) = pending.pop() {
-        if !seen.insert((index, begin)) {
-            continue;
-        }
-        let block = &f.blocks[index];
-        let mut released = false;
-        for inst in &block.instructions[begin..] {
-            if matches!(inst, Instruction::Release {place} if place == local) {
-                released = true;
-                break;
-            }
-            if split_parts::named_places(inst)
-                .iter()
-                .any(|p| list_snapshots::root(p) == data)
-            {
-                return false;
-            }
-        }
-        if released {
-            continue;
-        }
-        for next in direct_terminator_successors(&block.terminator) {
-            let Some(to) = f.blocks.iter().position(|b| b.label == next) else {
-                return false;
-            };
-            pending.push((to, 0));
-        }
-    }
-    true
-}
-
 /// Keep the words returned by a successful decoder for a local read by
 /// several branches. The local owns the ordinary result on a miss.
 pub(super) fn locals(
@@ -504,7 +462,7 @@ pub(super) fn locals(
             };
             if tracked(data)
                 && private_reads(module, f, data, temp, local, &pair[0], &pair[1])
-                && live_through_reads(f, block, i + 2, data, local)
+                && source_stable_until_release(f, block, i + 2, data, local)
             {
                 result.insert(local.clone(), temp.clone());
             }

@@ -3881,6 +3881,7 @@ impl<'a> NativeCodegen<'a> {
             row_views,
             spare_lists,
             scalar_stacks: HashMap::new(),
+            private_rows: private_rows::Rows::default(),
             private_joins: HashMap::new(),
             split_pairs: HashMap::new(),
             modular_folds,
@@ -3922,6 +3923,7 @@ impl<'a> NativeCodegen<'a> {
             && self.module.ownership == crate::mir::MirOwnership::Explicit
         {
             compiler.plan_stacks(function, &fills);
+            compiler.plan_private_rows(function)?;
         }
         if !self.debug_info
             && self.freestanding.is_none()
@@ -5022,6 +5024,49 @@ fn direct_terminator_successors(terminator: &Terminator) -> Vec<&str> {
     }
 }
 
+/// A private source can back a read-only view when every path leaves
+/// the source alone until it releases the view or exits the function.
+/// The caller separately excludes aliases and uses by terminators.
+fn source_stable_until_release(
+    f: &MirFunction,
+    block: usize,
+    start: usize,
+    source: &str,
+    local: &str,
+) -> bool {
+    let mut pending = vec![(block, start)];
+    let mut seen = HashSet::new();
+    while let Some((index, begin)) = pending.pop() {
+        if !seen.insert((index, begin)) {
+            continue;
+        }
+        let block = &f.blocks[index];
+        let mut released = false;
+        for inst in &block.instructions[begin..] {
+            if matches!(inst, Instruction::Release {place} if place == local) {
+                released = true;
+                break;
+            }
+            if split_parts::named_places(inst)
+                .iter()
+                .any(|p| list_snapshots::root(p) == source)
+            {
+                return false;
+            }
+        }
+        if released {
+            continue;
+        }
+        for next in direct_terminator_successors(&block.terminator) {
+            let Some(to) = f.blocks.iter().position(|b| b.label == next) else {
+                return false;
+            };
+            pending.push((to, 0));
+        }
+    }
+    true
+}
+
 fn reachable_direct_block_labels(
     function: &MirFunction,
 ) -> std::result::Result<HashSet<String>, String> {
@@ -5461,6 +5506,7 @@ struct FunctionCompiler<'a> {
     scalar_stacks: HashMap<String, stacks::Stack>,
     /// Locals observed only by appends and one final literal join.
     private_joins: HashMap<String, joins::Join>,
+    private_rows: private_rows::Rows,
     /// Locally destructured optional pairs produced by split_once.
     split_pairs: HashMap<String, split_pairs::Pair>,
     /// Entry blocks for grouped reductions over integers.
@@ -7827,6 +7873,9 @@ impl<'a> FunctionCompiler<'a> {
         instruction: &Instruction,
     ) -> std::result::Result<(), String> {
         if !self.split_pairs.is_empty() && self.compile_split_pair(instruction)? {
+            return Ok(());
+        }
+        if !self.private_rows.is_empty() && self.compile_private_row(instruction)? {
             return Ok(());
         }
         if self.store_fixed_element_in_place(instruction)? {
@@ -27415,6 +27464,8 @@ mod grids;
 mod joins;
 #[path = "native_codegen_modular.rs"]
 mod modular;
+#[path = "native_codegen_private_rows.rs"]
+mod private_rows;
 #[path = "native_codegen_reachability.rs"]
 mod reachability;
 #[path = "native_codegen_result_slots.rs"]

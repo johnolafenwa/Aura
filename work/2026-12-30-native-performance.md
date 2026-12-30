@@ -766,3 +766,35 @@ the optimization. The native compiler accepts that decoder when its
 entry only slices and decodes, and the remaining blocks only unpack or
 return values. An actual recursive error arm still needs the entry
 check. Both tests passed with 61 other focused compiler cases.
+
+## Private Rows Of Records
+
+A private list of append-only rows of plain records can own two buffers.
+One keeps offsets and lengths. The other stores whole records, with a
+free list for each size of block. The compiler checks a row selector
+before evaluating the appended expression. An iterator can borrow a
+row only while no control path changes, releases or exposes the table.
+A shared source, an escaping row, a different list operation or a program
+with tasks uses ordinary lists.
+
+The runtime test first failed to find the table operations. The original
+object called the per-list append. The new tests cover negative indices,
+growth, wide records, empty rows, invalid selectors at both signed
+limits and five refused uses. All 62 focused compiler tests passed.
+Four fixtures and six programs agreed across MIR and both compiled
+modes. The generated code used the table in all twelve builds of the
+six programs. A bad row index reported AU4003 before a function call
+that prints and divides by zero. A valid index printed and reported
+AU4004 instead. Both matched the original native diagnostics.
+
+The compiler proved 6 of 12 checks in the private row fixture. The
+bounds of the constructed rows and the multiplication in the walk
+remain runtime-checked. The verifier does not model the sum across
+a list traversal and reports AU5104.
+
+Across 19 paired runs on CPU 4, graph paths took 286.02 ms of CPU
+against 310.31. Checked and release Rust took 214.39 and 217.47.
+Peak resident memory fell from 98,864 to 62,728 KiB. Both Rust
+profiles used 66,316 KiB. At 200,000 nodes the program created and
+freed 12 boxes against 200,012. A profile still attributed 11% of
+samples to per-record appends.

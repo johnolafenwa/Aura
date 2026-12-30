@@ -11752,6 +11752,13 @@ unsafe fn empty_tagged_list<const ROOM: bool>(
 #[path = "native_row_blocks.rs"]
 mod row_blocks;
 
+#[path = "native_plain_rows.rs"]
+mod plain_rows;
+pub use plain_rows::{
+    aura_direct_rows_add, aura_direct_rows_index, aura_direct_rows_len, aura_direct_rows_new,
+    aura_direct_rows_push, aura_direct_rows_view,
+};
+
 /// A new box of an empty list of the list type `tag` names, with storage
 /// for `room` elements when `ROOM`, written as [`empty_tagged_list`]
 /// describes, which no ledger links yet.

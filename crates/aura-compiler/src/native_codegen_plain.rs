@@ -379,7 +379,7 @@ impl FunctionCompiler<'_> {
     }
 
     /// A stack slot for one value of `record`'s layout, and its address.
-    fn plain_slot(&mut self, record: &PlainRecord) -> Val {
+    pub(super) fn plain_slot(&mut self, record: &PlainRecord) -> Val {
         // A whole stride, so the slot can hold a record as a list element.
         let slot = self
             .builder
@@ -388,7 +388,7 @@ impl FunctionCompiler<'_> {
     }
 
     /// The words of a `ty` value whose layout bytes are at `address`.
-    fn load_plain_record(
+    pub(super) fn load_plain_record(
         &mut self,
         record: &PlainRecord,
         address: Val,
@@ -465,7 +465,7 @@ impl FunctionCompiler<'_> {
     /// For a list element, or a slot the runtime copies into a list word for
     /// word, the words that no leaf fills are zeroed first, so a list never
     /// holds uninitialized padding.
-    fn store_plain_record(
+    pub(super) fn store_plain_record(
         &mut self,
         record: &PlainRecord,
         words: &[Val],

@@ -38110,3 +38110,90 @@ fn text_view_search_and_strip_preserve_empty_and_multibyte_parts() {
         }
     }
 }
+
+#[test]
+fn private_plain_rows_preserve_growing_rows_and_empty_views() {
+    use super::{
+        aura_direct_rows_add, aura_direct_rows_index, aura_direct_rows_len, aura_direct_rows_new,
+        aura_direct_rows_push, aura_direct_rows_view,
+    };
+    let table = aura_direct_rows_new(2);
+    let mut rows = Vec::new();
+    // SAFETY: only this thread holds the new table. Each push supplies
+    // two complete words. Each view is copied before the next change.
+    unsafe {
+        for round in 0..64_u64 {
+            aura_direct_rows_add(table);
+            rows.push(Vec::new());
+            assert_eq!(aura_direct_rows_len(table), rows.len());
+            for k in 0..round {
+                let at = ((k * 37 + 7) % round) as usize;
+                let record = [round, k];
+                assert_eq!(aura_direct_rows_index(table, at as i64, 1, 2), at);
+                aura_direct_rows_push(table, at, record.as_ptr());
+                rows[at].extend_from_slice(&record);
+            }
+            for (at, words) in rows.iter().enumerate() {
+                let mut n = usize::MAX;
+                let ptr = aura_direct_rows_view(table, at as i64 - rows.len() as i64, 1, 2, &mut n);
+                assert_eq!(n * 2, words.len());
+                assert_eq!(std::slice::from_raw_parts(ptr, n * 2), words);
+            }
+        }
+        release_value(table);
+    }
+}
+
+#[test]
+fn private_plain_rows_keep_wide_records_and_original_index_errors() {
+    use super::{
+        aura_direct_rows_add, aura_direct_rows_index, aura_direct_rows_new, aura_direct_rows_push,
+        aura_direct_rows_view,
+    };
+    // SAFETY: all records have the declared width. Each borrowed slice
+    // is consumed before the next change to the private table.
+    unsafe {
+        let table = aura_direct_rows_new(7);
+        for i in 0..24 {
+            aura_direct_rows_add(table);
+            for k in 0..33 {
+                let record = [i as u64, k, k + 1, 0, 0, k + 2, 0];
+                aura_direct_rows_push(table, i, record.as_ptr());
+            }
+        }
+        for i in 0..24 {
+            let mut len = 0;
+            let ptr = aura_direct_rows_view(table, i, 1, 1, &mut len);
+            assert_eq!(len, 33);
+            for (k, record) in std::slice::from_raw_parts(ptr, len * 7)
+                .chunks_exact(7)
+                .enumerate()
+            {
+                let k = k as u64;
+                assert_eq!(record, [i as u64, k, k + 1, 0, 0, k + 2, 0]);
+            }
+        }
+        release_value(table);
+    }
+    for index in [-2, 1, i64::MIN, i64::MAX] {
+        for read in [false, true] {
+            let message = direct_trap_message(move || {
+                let table = aura_direct_rows_new(1);
+                // SAFETY: the task owns the table. Both paths must trap
+                // while checking the index. No pointer is dereferenced.
+                unsafe {
+                    aura_direct_rows_add(table);
+                    if read {
+                        aura_direct_rows_view(table, index, 2, 3, &mut 0);
+                    } else {
+                        aura_direct_rows_index(table, index, 2, 3);
+                    }
+                }
+            });
+            assert_eq!(
+                message,
+                format!("list index `{index}` is out of bounds for length `1`")
+            );
+        }
+    }
+}
