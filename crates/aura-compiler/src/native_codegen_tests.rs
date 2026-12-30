@@ -22145,6 +22145,33 @@ def main():
 }
 
 #[test]
+fn recursive_scalar_leaves_require_a_direct_borrowed_lookup_with_no_other_work() {
+    let source = include_str!("../tests/fixtures/run-pass/recursive_scalar_leaves.au");
+    let tries = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_calc")
+            .iter()
+            .any(|name| name.ends_with("aura_direct_map_try_inline_word"))
+    };
+    assert!(tries(source));
+    for changed in [
+        source.replace(
+            "return vars[key]",
+            "print(key)\n            return vars[key]",
+        ),
+        source.replace("return vars[key]", "return vars[key] + 1"),
+        source.replace("return vars[key]", "return vars[\"n\"]"),
+        source.replace("    match term:", "    print(1)\n    match term:"),
+        source.replace(
+            "return calc(left, vars, cells) + calc(right, vars, cells)",
+            "return 3",
+        ),
+    ] {
+        assert!(!tries(&changed), "{changed}");
+    }
+}
+
+#[test]
 fn private_plain_rows_require_unaliased_appends_and_read_only_walks() {
     let source = include_str!("../tests/fixtures/run-pass/private_plain_rows.au");
     let uses_table = |text: &str| {

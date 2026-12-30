@@ -1535,3 +1535,29 @@ finishes before the write can wait or report an error.
   file writes, the scanner used 494.97 ms of CPU against 466.75 ms
   with both changes in 23 rotations. Streaming and SQL CPU times
   differed by less than 1% in that comparison.
+
+## Recursive Enum Walks
+
+At a recursive call, a function that only borrows its arguments may
+return an integer from a terminal arm without another activation. The
+compiler accepts up to three initial arms of a match. They must return
+the payload, index an integer list or use the text payload as a key
+in an integer dictionary. Each operation checks the actual layout.
+A missing key, negative index, bounds failure or other layout takes
+the original call. A contract check, side effect or different return
+ends the eligible prefix. Debugging, freestanding code and functions
+with task safepoints keep all calls.
+
+- The initial object lacked the conditional dictionary read. Its test
+  now also rejects effects, changed keys, arithmetic and nonrecursive
+  functions. Four focused runtime and 125 compiler tests passed.
+- The fixture agrees under MIR and both native check modes. Its three
+  checks stay runtime-checked. An arbitrary tree can name an absent
+  key or an invalid index and the sum can overflow. Nine more cases
+  compared long and Unicode keys, a larger dictionary, negative
+  indexing, missing keys, bounds and overflow. Each error kept its
+  code, message and location and the native stack named the callee.
+- In 21 rotations on CPU 4, the interpreter took 281.44 ms against
+  321.19 ms without the change, 375.23 ms for checked Rust and 332.79
+  ms for release Rust. The spreadsheet took 59.19 ms against 62.33
+  ms, 36.63 ms and 33.50 ms respectively.

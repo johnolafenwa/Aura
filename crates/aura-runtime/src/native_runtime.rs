@@ -18264,6 +18264,29 @@ unsafe fn confined_inline_word(map: *mut OpaqueValue, key: *mut OpaqueValue) -> 
     i64::try_from(integer.as_i128()?).ok()
 }
 
+/// Read a short key without entering Aura, taking a lock or raising a
+/// diagnostic. A miss or an unsupported representation leaves `out`
+/// alone. The caller runs the original function in that case.
+///
+/// # Safety
+///
+/// The caller holds the map and key live. The output is a separate,
+/// writable int64. A null payload asks for the ordinary path.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_map_try_inline_word(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+    out: *mut i64,
+) -> i64 {
+    // SAFETY: both inputs remain live and the result has separate storage.
+    if let Some(word) = unsafe { confined_inline_word(map, key) } {
+        unsafe { out.write(word) };
+        1
+    } else {
+        0
+    }
+}
+
 /// `map[key]` for a dict of `int64` values.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_index_int64(

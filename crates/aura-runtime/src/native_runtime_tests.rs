@@ -38539,6 +38539,32 @@ fn replacing_a_string_from_a_view_copies_before_touching_shared_or_aliased_stora
 }
 
 #[test]
+fn recursive_scalar_leaves_read_only_a_private_live_word() {
+    let map = super::aura_direct_map_empty();
+    let a = boxed_value(Value::String("a".into()));
+    let b = boxed_value(Value::String("b".into()));
+    // SAFETY: the map and names remain live. Only the result word
+    // below is writable by each probe.
+    unsafe {
+        let mut out = 123;
+        assert_eq!(super::aura_direct_map_try_inline_word(map, a, &mut out), 0);
+        assert_eq!(out, 123);
+        for n in [i64::MIN, 0, i64::MAX] {
+            super::aura_direct_map_set_index_int64_view(map, b"a".as_ptr(), 1, n);
+            assert_eq!(super::aura_direct_map_try_inline_word(map, a, &mut out), 1);
+            assert_eq!(out, n);
+            assert_eq!(super::aura_direct_map_try_inline_word(map, b, &mut out), 0);
+            assert_eq!(out, n);
+        }
+        super::share_direct_value(map);
+        assert_eq!(super::aura_direct_map_try_inline_word(map, a, &mut out), 0);
+        release_value(a);
+        release_value(b);
+        release_value(map);
+    }
+}
+
+#[test]
 fn text_counter_updates_seed_only_a_private_unobserved_bucket() {
     for shared in [false, true] {
         let map = super::aura_direct_map_empty();

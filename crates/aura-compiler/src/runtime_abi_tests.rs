@@ -353,6 +353,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::MapKeyInt64At,
             RuntimeFn::MapValueInt64At,
             RuntimeFn::MapContainsView,
+            RuntimeFn::MapTryInlineWord,
             RuntimeFn::MapIndexInt64,
             RuntimeFn::MapIndexI64,
             RuntimeFn::MapIndexU64,

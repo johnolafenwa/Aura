@@ -450,6 +450,7 @@ runtime_functions! {
     MapClearInPlace => ("aura_direct_map_clear_in_place", [I64], Some(I64)),
     MapExtendInPlace => ("aura_direct_map_extend_in_place", [I64, I64], Some(I64)),
     MapIndex => ("aura_direct_map_index", [I64, I64, I64, I64], Some(I64)),
+    MapTryInlineWord => ("aura_direct_map_try_inline_word", [I64, I64, I64], Some(I64)),
     MapIndexInt64 => ("aura_direct_map_index_int64", [I64, I64, I64, I64], Some(I64)),
     MapIndexI64 => ("aura_direct_map_index_i64", [I64, I64, I64, I64], Some(I64)),
     MapIndexU64 => ("aura_direct_map_index_u64", [I64, I64, I64, I64], Some(I64)),

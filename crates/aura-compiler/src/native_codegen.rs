@@ -2502,6 +2502,7 @@ impl<'a> NativeCodegen<'a> {
             runtime_refs[RuntimeFn::ReleaseValue],
             runtime_refs[RuntimeFn::ReleaseLastOwnedValue],
             runtime_refs[RuntimeFn::ReleaseLastOwnedVariant],
+            runtime_refs[RuntimeFn::MapTryInlineWord],
         ]);
         let mut free_callees = function
             .blocks
@@ -3891,6 +3892,7 @@ impl<'a> NativeCodegen<'a> {
             scalar_stacks: HashMap::new(),
             private_lists: HashMap::new(),
             private_rows: private_rows::Rows::default(),
+            recursive_leaves: None,
             private_joins: HashMap::new(),
             sorted_walks: HashMap::new(),
             split_pairs: HashMap::new(),
@@ -3934,6 +3936,9 @@ impl<'a> NativeCodegen<'a> {
         {
             compiler.plan_stacks(function, &fills);
             compiler.plan_private_rows(function)?;
+            if on_cycle && defers_frame {
+                compiler.plan_recursive_leaves(function)?;
+            }
         }
         if !self.debug_info
             && self.freestanding.is_none()
@@ -5523,6 +5528,7 @@ struct FunctionCompiler<'a> {
     /// portion of a record copy's use.
     sorted_walks: HashMap<String, Var>,
     private_rows: private_rows::Rows,
+    recursive_leaves: Option<recursive_leaves::Plan>,
     /// Locally destructured optional pairs produced by split_once.
     split_pairs: HashMap<String, split_pairs::Pair>,
     /// Entry blocks for grouped reductions over integers.
@@ -13017,9 +13023,20 @@ impl<'a> FunctionCompiler<'a> {
                 self.chain_callee(name, func_ref, &mut lowered_args)
             }
         };
-        let inst = self.builder.call(func_ref, &lowered_args);
+        let results = if self.recursive_leaves.is_some()
+            && type_args.is_empty()
+            && view_twin.is_none()
+            && lowered_args.len() == expected.len()
+            && kept.len() == expected.len()
+            && kept.iter().all(|p| *p == MirReceiverKind::Borrow)
+            && writeback_places.is_empty()
+        {
+            self.call_recursive_leaves(name, func_ref, &lowered_args)
+        } else {
+            self.builder.call(func_ref, &lowered_args).results
+        };
         self.release_view_arguments(view_copies);
-        let results = self.take_result_twin_words(name, inst.results);
+        let results = self.take_result_twin_words(name, results);
         self.release_active_mutable_sinks(mutable_sinks.0, mutable_sinks.1);
         let (result, writebacks) = self.split_call_results(name, results)?;
         for (writeback, tagged) in writebacks.iter().zip(&writeback_tagged) {
@@ -25240,6 +25257,7 @@ fn emit_stack_check(builder: &mut dyn FunctionBackend, runtime: &RuntimeTable<Fu
 /// and its releases.
 fn layout_fallbacks(runtime: &RuntimeTable<FuncRef>) -> Vec<FuncRef> {
     [
+        RuntimeFn::MapTryInlineWord,
         RuntimeFn::VariantMatches,
         RuntimeFn::VariantPayload,
         RuntimeFn::VariantPayloadI64,
@@ -27688,6 +27706,8 @@ mod private_lists;
 mod private_rows;
 #[path = "native_codegen_reachability.rs"]
 mod reachability;
+#[path = "native_codegen_recursive_leaves.rs"]
+mod recursive_leaves;
 #[path = "native_codegen_replacements.rs"]
 mod replacements;
 #[path = "native_codegen_result_slots.rs"]
