@@ -874,3 +874,62 @@ def main():
     assert_eq!(direct.opaque_boxes, direct.freed_boxes, "{direct:?}");
     assert!(direct.opaque_boxes < 32, "{direct:?}");
 }
+
+#[test]
+fn repeated_text_variants_copy_only_when_necessary() {
+    let source = r#"enum Cell:
+    Word(value: str)
+    Number(value: int64)
+
+def key(cell: Cell) -> str:
+    match cell:
+        case Cell.Word(value):
+            return value.clone()
+        case Cell.Number(value):
+            return f"{value}"
+
+def main():
+    mut cells: list[Cell] = []
+    for _ in range(6):
+        cells.append(Cell.Word(value="héllo"))
+    mut total = 0
+    for _ in range(100):
+        total += key(cells[5]).byte_len()
+    print(total)
+"#;
+    let (_, direct) = assert_both_backends("repr-shared-word", source, "600\n");
+    assert_eq!(direct.opaque_boxes, direct.freed_boxes, "{direct:?}");
+    assert!(direct.opaque_boxes < 32, "{direct:?}");
+}
+
+#[test]
+fn repeated_text_payload_as_a_dictionary_key_needs_no_box_per_lookup() {
+    let source = r#"enum Cell:
+    Word(value: str)
+    Number(value: int64)
+
+
+def main():
+    mut cells: list[Cell] = []
+    for _ in range(8):
+        cells.append(Cell.Word(value="héllo"))
+    mut weights: dict[str, int64] = {"héllo": 4}
+    mut total = 0
+    for i in range(128):
+        mut name = ""
+        match cells[7]:
+            case Cell.Word(s):
+                name = s.clone()
+            case Cell.Number(n):
+                name = f"{n}"
+        match weights.get(name):
+            case Lookup.Found(found):
+                total += found
+            case Lookup.Missing:
+                weights[name.clone()] = i
+    print(total)
+"#;
+    let (_, direct) = assert_both_backends("repr-shared-key", source, "512\n");
+    assert_eq!(direct.opaque_boxes, direct.freed_boxes, "{direct:?}");
+    assert!(direct.opaque_boxes < 32, "{direct:?}");
+}

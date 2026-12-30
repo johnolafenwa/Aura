@@ -2855,6 +2855,12 @@ fn tree_descriptor() -> &'static str {
                     ("Heap".to_string(), vec![Type::named("WordsTree"); 4]),
                     ("Count".to_string(), vec![Type::named("int64")]),
                     ("Distance".to_string(), vec![Type::named("int64")]),
+                    ("Word".to_string(), vec![Type::named("str")]),
+                    ("Label".to_string(), vec![Type::named("str")]),
+                    (
+                        "Code".to_string(),
+                        vec![Type::named("str"), Type::named("int64")],
+                    ),
                 ],
             },
         )]
@@ -3200,6 +3206,87 @@ fn frozen_children_publish_only_complete_nodes_to_other_tasks() {
                             unsafe { aura_direct_release_value(field) };
                         }
                         unsafe { aura_direct_release_value(parent) };
+                    }
+                });
+            });
+        }
+    });
+}
+
+#[test]
+fn repeated_text_variants_preserve_bytes_and_detach_on_take() {
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }.unwrap();
+    in_task(move || {
+        let make = |index, s: &str| {
+            let field = boxed_value(text(s));
+            unsafe { aura_direct_enum_new_typed_boxes(cell, index, &field, 1) }
+        };
+        for word in ["", "a", "a\0", "héllo", "12345678"] {
+            let single = make(8, word);
+            let a = make(8, word);
+            let b = make(8, word);
+            assert_eq!(a, b);
+            assert!(unsafe { &*a }.is_frozen());
+            assert_eq!(
+                unsafe { &*b }.list_access.load(Ordering::Acquire),
+                layout.access()
+            );
+            let other = make(9, word);
+            assert_ne!(a, other);
+            for value in [a, b, other, single] {
+                let taken = aura_direct_variant_take_payload(value, 0);
+                assert_eq!(unsafe { value_ref(taken) }, text(word));
+                unsafe {
+                    aura_direct_release_value(taken);
+                    aura_direct_release_value(value);
+                }
+            }
+        }
+        for (index, word) in [(8, "123456789"), (10, "x")] {
+            for _ in 0..4 {
+                let value = make(index, word);
+                assert!(!unsafe { &*value }.is_frozen());
+                unsafe { aura_direct_release_value(value) };
+            }
+        }
+        // Exceed the table capacity and check every lookup, including
+        // misses that collide with a previously published string.
+        for _ in 0..3 {
+            for i in 0..640 {
+                let word = format!("s{i}");
+                let value = make(8, &word);
+                let item = aura_direct_variant_take_payload(value, 0);
+                assert_eq!(unsafe { value_ref(item) }, text(&word));
+                unsafe {
+                    aura_direct_release_value(item);
+                    aura_direct_release_value(value);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn repeated_text_variants_publish_complete_strings_across_tasks() {
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }.unwrap();
+    std::thread::scope(|threads| {
+        for _ in 0..4 {
+            threads.spawn(move || {
+                in_task(move || {
+                    for word in ["alpha", "λ", "Ω", "beta"].into_iter().cycle().take(200) {
+                        let field = boxed_value(text(word));
+                        let parent =
+                            unsafe { aura_direct_enum_new_typed_boxes(cell, 9, &field, 1) };
+                        let child = aura_direct_variant_take_payload(parent, 0);
+                        assert_eq!(unsafe { value_ref(child) }, text(word));
+                        unsafe {
+                            aura_direct_release_value(child);
+                            aura_direct_release_value(parent);
+                        }
                     }
                 });
             });

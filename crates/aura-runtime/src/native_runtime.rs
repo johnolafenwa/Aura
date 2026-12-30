@@ -2090,7 +2090,7 @@ static FROZEN_VALUE_LOCK: RwLock<()> = RwLock::new(());
 const FROZEN_REFERENCES: u32 = 1 << 30;
 
 impl OpaqueValue {
-    /// Whether the value is frozen, which only module constants are.
+    /// Whether this value is immutable and lives until program teardown.
     #[inline]
     fn is_frozen(&self) -> bool {
         std::ptr::eq(self.shared_lock.load(Ordering::Acquire), &FROZEN_VALUE_LOCK)
@@ -14087,6 +14087,14 @@ fn string_words_locked(value: *mut OpaqueValue, len: *mut i64) -> *const u8 {
 pub extern "C-unwind" fn aura_direct_string_clone(value: *mut OpaqueValue) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         crate::runtime_value::representation_stats::note_clone();
+        // A frozen string carries no mutable storage or counted
+        // reference. Appending to it already makes a private copy.
+        // SAFETY: the caller supplies a live box. A frozen view never changes.
+        if direct_value_is_frozen(value)
+            && unsafe { &*value }.list_access.load(Ordering::Acquire) == TEXT_VIEW_ACCESS
+        {
+            return value;
+        }
         let runtime_type_name = unsafe { explicit_runtime_type_tag(value) };
         let text = unsafe {
             with_value(value, |value| match value {
@@ -17704,8 +17712,9 @@ unsafe fn confined_map_value<'a>(
 }
 
 /// An existing slot under a short inline string. Like a generated list
-/// read this cannot re-enter Aura or unwind. It only reads confined boxes
-/// and, for writes, requires unique storage. Anything that needs a lock,
+/// read this cannot re-enter Aura or unwind. The map must be confined.
+/// Its key may also be frozen. Writes require unique map storage.
+/// Anything that needs a lock,
 /// a copy or a diagnostic goes through the normal runtime boundary.
 ///
 /// # Safety
@@ -17718,13 +17727,18 @@ unsafe fn confined_inline_slot(
     key: *mut OpaqueValue,
     mutable: bool,
 ) -> Option<*mut Value> {
-    // SAFETY: only confined boxes are accessed. As for access_unlisted,
-    // a list would fail the type check before any elements are read.
+    // SAFETY: both boxes are live. As for access_unlisted, a list
+    // would fail the type check before any elements are read.
     let (map, key) = unsafe { (map.as_ref()?, key.as_ref()?) };
-    if map.shared_lock().is_some() || key.shared_lock().is_some() {
+    if map.shared_lock().is_some()
+        || key
+            .shared_lock()
+            .is_some_and(|lock| !std::ptr::eq(lock, &FROZEN_VALUE_LOCK))
+    {
         return None;
     }
-    // SAFETY: the key is read only. The write requires distinct boxes.
+    // SAFETY: a frozen key is immutable and a confined one has no
+    // competing access. The write requires distinct boxes.
     let key_value = unsafe { &*key.value.get() };
     if mutable {
         if std::ptr::eq(map, key) {
@@ -21358,6 +21372,19 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed_boxes(
         if offsets.is_empty() || offsets.len() != count {
             runtime_error("direct runtime received the wrong number of payload boxes");
         }
+        if count == 1 && layout.has_single_text(index) {
+            // SAFETY: the caller transfers one live field. No inline
+            // stores follow a variant whose sole field is a string.
+            let field = unsafe { *boxes };
+            if let Some(shared) =
+                unsafe { repeated_text_variant(layout, index, variant_name, field) }
+            {
+                // SAFETY: the frozen variant uses its own program-lifetime
+                // string, so the transferred reference ends here.
+                unsafe { release_direct_value(field) };
+                return shared;
+            }
+        }
         let boxed = boxed_typed_variant(layout, index, variant_name);
         // SAFETY: `boxed_typed_variant` returns a live box, which is new
         // and confined, so its view shows its block.
@@ -21380,6 +21407,54 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed_boxes(
         }
         boxed
     })
+}
+
+/// A repeated short string can share both its box and the enclosing
+/// variant. Mutable or explicitly tagged inputs stay on the copying path.
+///
+/// # Safety
+///
+/// `field` is null or a live box. The layout has a single string handle
+/// at offset zero, with no further fields to initialize.
+unsafe fn repeated_text_variant(
+    layout: &'static EnumLayout,
+    index: usize,
+    variant_name: &RuntimeName,
+    field: *mut OpaqueValue,
+) -> Option<*mut OpaqueValue> {
+    // SAFETY: the field is live. A text view is confined or frozen.
+    let header = unsafe { field.as_ref() }?;
+    if header.list_access.load(Ordering::Acquire) != TEXT_VIEW_ACCESS
+        || header.list_len.get() > 8
+        || unsafe { &*header.runtime_type_name.get() }.is_some()
+    {
+        return None;
+    }
+    // SAFETY: no write to this view can occur during construction.
+    let Value::String(text) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    let text = text.as_str();
+    let slot = layout.repeated_text(index, text)?;
+    // A field supplied by the caller may belong to a module constant.
+    // Give the cache its own copy, destroyed after all variant nodes.
+    let held = frozen_program_value(&slot.string, || boxed_str_copy(text));
+    // SAFETY: the slot publishes a frozen, immutable string.
+    if !matches!(unsafe { &*(*held).value.get() }, Value::String(s) if s.as_str() == text) {
+        return None;
+    }
+    let stored = slot.variant.load(Ordering::Acquire);
+    if stored != 0 {
+        return Some(stored as *mut OpaqueValue);
+    }
+    let built = boxed_typed_variant(layout, index, variant_name);
+    // SAFETY: this is the only slot in the private block and is null.
+    // The field is a frozen leaf, and survives every node that uses it.
+    unsafe {
+        let block = (*built).list_elements.get() as *mut Option<ElementBox>;
+        block.write(Some(ElementBox::from_raw(held)));
+        Some(publish_frozen_node(&slot.variant, layout.access(), built))
+    }
 }
 
 /// A recursive variant made entirely of other variants of the same
@@ -21441,27 +21516,37 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_children(
         }
 
         let built = make();
-        let mut registry = frozen_node_slots()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot.load(Ordering::Acquire) != 0 {
-            // Another thread won. Keep the ordinary box we already made.
-            return built;
-        }
-        // SAFETY: the fresh box is private, every child is frozen, and
-        // readers acquire the slot only after registration. A borrowed
-        // child therefore cannot offer write access through the parent.
-        unsafe {
-            freeze_direct_value(built);
-            (*built)
-                .list_access
-                .store(layout.access(), Ordering::Release);
-        }
-        registry.push(slot);
-        slot.store(built as usize, Ordering::Release);
-        return built;
+        // SAFETY: every child is a frozen, fully initialized node.
+        return unsafe { publish_frozen_node(slot, layout.access(), built) };
     }
     make()
+}
+
+/// # Safety
+///
+/// `built` is a fresh, complete, private variant of this layout. Every
+/// field is a previously published frozen box.
+unsafe fn publish_frozen_node(
+    slot: &'static AtomicUsize,
+    access: u32,
+    built: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    let mut registry = frozen_node_slots()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.load(Ordering::Acquire) != 0 {
+        // Another thread won. Keep the ordinary box we already made.
+        return built;
+    }
+    // SAFETY: the caller's contract. Readers acquire the slot after
+    // registration and cannot modify the fields through the parent.
+    unsafe {
+        freeze_direct_value(built);
+        (*built).list_access.store(access, Ordering::Release);
+    }
+    registry.push(slot);
+    slot.store(built as usize, Ordering::Release);
+    built
 }
 
 /// As [`aura_direct_release_last_owned_value`], for a box generated code

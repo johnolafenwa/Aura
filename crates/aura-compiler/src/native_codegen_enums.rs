@@ -642,8 +642,8 @@ impl FunctionCompiler<'_> {
         Ok(Some(params[0]))
     }
 
-    /// A new box holding a copy of the text in `boxed`, the box of a `str`
-    /// payload a typed variant holds.
+    /// An independent copy of a typed variant's string payload. A frozen
+    /// string can serve as its own copy.
     ///
     /// A `str` box confined to its thread, or frozen, keeps the address
     /// and length of its text in its view, so the copy is made from those
@@ -668,6 +668,28 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(view_block);
         self.builder.seal_block(view_block);
+        // A view with a lock can be frozen. Ask the runtime to
+        // distinguish its immutable box from an ordinary shared one.
+        let lock = self.builder.load(
+            types::I64,
+            MemFlags::trusted(),
+            boxed,
+            ownership_layout().shared_lock_offset,
+        );
+        let shared = self.builder.create_block();
+        let confined = self.builder.create_block();
+        self.builder.brif(lock, shared, &[], confined, &[]);
+
+        self.builder.switch_to_block(shared);
+        self.builder.seal_block(shared);
+        let copy = self
+            .builder
+            .call(self.runtime[RuntimeFn::StringClone], &[boxed])
+            .results[0];
+        self.builder.jump(join_block, &[copy]);
+
+        self.builder.switch_to_block(confined);
+        self.builder.seal_block(confined);
         let ptr = self.builder.load(
             types::I64,
             flags(AliasClass::BoxElements),

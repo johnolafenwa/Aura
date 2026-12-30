@@ -37868,3 +37868,31 @@ fn byte_text_view_requires_confined_valid_utf8_in_range() {
         assert!(super::aura_direct_byte_text_view(std::ptr::null_mut(), 0, 0).is_null());
     }
 }
+
+#[test]
+fn inline_slots_accept_frozen_text_keys_but_require_a_confined_map() {
+    let map = super::aura_direct_map_empty();
+    expect_lookup_missing(super::aura_direct_map_set_in_place(
+        map,
+        string_value("x"),
+        int_value(9),
+    ));
+    let frozen = string_value("x");
+    let shared = string_value("x");
+    unsafe {
+        super::freeze_direct_value(frozen);
+        super::share_direct_value(shared);
+        for write in [false, true] {
+            assert!(super::confined_inline_slot(map, shared, write).is_none());
+            let slot = super::confined_inline_slot(map, frozen, write).unwrap();
+            assert_eq!(super::aura_direct_value_slot_int64(slot), 9);
+        }
+        super::share_direct_value(map);
+        for write in [false, true] {
+            assert!(super::confined_inline_slot(map, frozen, write).is_none());
+        }
+        release_value(map);
+        release_value(shared);
+        super::free_frozen_direct_value(frozen);
+    }
+}

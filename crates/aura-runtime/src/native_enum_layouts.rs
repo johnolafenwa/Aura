@@ -71,6 +71,15 @@ pub struct EnumLayout {
     ops: &'static FieldOps,
 }
 
+/// A hash is only an admission hint. The runtime compares every byte
+/// with the published string before reusing the variant.
+#[derive(Default)]
+pub(super) struct TextSlot {
+    seen: AtomicUsize,
+    pub(super) string: AtomicUsize,
+    pub(super) variant: AtomicUsize,
+}
+
 /// Where one variant keeps its payloads.
 struct VariantPlan {
     /// Shared by every value of this variant. The back reference to the
@@ -78,6 +87,9 @@ struct VariantPlan {
     key: OnceLock<VariantKey>,
     /// Initialized only for variants built with a small int64 payload.
     small_integers: OnceLock<Box<[AtomicUsize; 256]>>,
+    /// An exact, bounded cache for one short string and no other fields.
+    single_text: bool,
+    text: OnceLock<Box<[TextSlot]>>,
     /// Bounded table of immutable variants made only of child handles.
     children: OnceLock<Box<[AtomicUsize; 128]>>,
     name: RuntimeName,
@@ -187,6 +199,42 @@ impl EnumLayout {
                 Some(winner)
             }
         }
+    }
+
+    #[inline]
+    pub(super) fn has_single_text(&self, index: usize) -> bool {
+        self.variants[index].single_text
+    }
+
+    /// Reserve at most 256 pairs per string variant. A first observation
+    /// records only a hash, so unique text need not live past its owner.
+    pub(super) fn repeated_text(
+        &'static self,
+        index: usize,
+        text: &str,
+    ) -> Option<&'static TextSlot> {
+        debug_assert!(self.has_single_text(index));
+        let slots = self.variants[index]
+            .text
+            .get_or_init(|| (0..256).map(|_| TextSlot::default()).collect());
+        let hash = crate::collection_index::hash_str(text) as usize;
+        let key = hash | 1;
+        for offset in 0..8 {
+            let slot = &slots[hash.wrapping_add(offset) % slots.len()];
+            let seen = slot.seen.load(Ordering::Relaxed);
+            if seen == key {
+                return Some(slot);
+            }
+            if seen == 0
+                && slot
+                    .seen
+                    .compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            {
+                return None;
+            }
+        }
+        None
     }
 
     /// Only complete, contiguous handle blocks can be compared as
@@ -307,6 +355,10 @@ impl EnumLayout {
                 VariantPlan {
                     key: OnceLock::new(),
                     small_integers: OnceLock::new(),
+                    single_text: matches!(payloads.as_slice(), [Place {offset: 0, layout}]
+                        if matches!(table.get(*layout).kind, LayoutKind::Handle)
+                        && table.get(*layout).ty == Type::named("str")),
+                    text: OnceLock::new(),
                     children: OnceLock::new(),
                     name: layout_name(variant.name.as_str()),
                     payloads,

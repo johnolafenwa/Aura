@@ -453,3 +453,25 @@ the browser was still 2.04 times the release Rust time. The full
 median was 1.007 with 17 wins against release Rust and 1.031 with
 16 wins against checked Rust. SQL was the slowest at 2.49 and 2.60.
 These development numbers include six scheduler-sensitive workloads.
+
+## Short Text Variants
+
+A variant whose only field is an untagged string up to eight bytes long
+can share an immutable copy of the string and its enclosing variant.
+Each variant layout holds at most 256 pairs. A first observation records
+a hash. A later observation checks the full bytes before reusing a pair.
+A collision, a full set of eight probes or a mutable shared input can
+take the ordinary path. The program frees nodes before their strings.
+
+Cloning a frozen string can return the same handle. Appending detaches
+the copy. A confined dictionary can read an immutable key in place.
+Letting frozen keys take the shared-key path cost the interpreter about
+22 percent in a local test. The fast path still rejects mutable shared
+keys and shared maps.
+
+The new fixture proves all seven checks. Both native check modes and
+the interpreter agree. The lookup probe used 9 boxes instead of 142
+for 128 reads. A second probe used 6 boxes instead of 109 for 100
+clones. Both freed every box. All 1,971 runtime tests passed, including
+byte equality, embedded zeroes, concurrent publication, extraction and
+mutation of a copy.
