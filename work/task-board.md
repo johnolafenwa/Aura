@@ -5269,3 +5269,7 @@ The mutation command reports edits that survive verification. [Work note](2026-1
 ## Zero-Copy Views Of Mapped Files
 
 `view part = map[a:b]` lends an `fs.Mmap` or `fs.MmapMut` as a shared `Span[uint8]` without copying. ADR-0240, Checkpoint 75.
+
+## Proved Payments Ledger
+
+- `examples/proofs/payments_ledger.au` is the homepage example, a regression test and a cross-language benchmark. [Work note and compiler findings](2026-12-30-payments-ledger.md)

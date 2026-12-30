@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- The homepage shows a payments ledger that `aura verify` proves never creates
+  or loses money and never takes an account below its limit. The program is
+  `examples/proofs/payments_ledger.au`.
+
 ## VS Code extension 0.19.0 — 2026-12-30
 
 - Bundles language server 0.19.0. The semantic interface version stays 20.
