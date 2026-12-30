@@ -661,7 +661,8 @@ Removing a check means the binary relies on the verifier and the solver being
 right, where under `aura run` they are only advisers. If you'd rather not take
 that on trust, `--keep-proved-checks` leaves every check in. The
 [verification manual page](/manual/verification#trust) explains what is
-removed and what the build then trusts.
+removed, and [What Proofs Trust](/manual/trust) lists everything a proof relies
+on.
 
 ## Summary
 

@@ -92,6 +92,7 @@ export default defineConfig({
             { text: 'Assertions', link: '/manual/assertions' },
             { text: 'Contracts', link: '/manual/contracts' },
             { text: 'Verification', link: '/manual/verification' },
+            { text: 'What Proofs Trust', link: '/manual/trust' },
             { text: 'Spec Mutation Testing', link: '/manual/spec-mutation' },
             { text: 'Library Contracts', link: '/manual/library-contracts' },
             { text: 'Functions', link: '/manual/functions' },

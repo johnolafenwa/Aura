@@ -1371,7 +1371,8 @@ trusts: a wrong proof would turn a trap into an out-of-bounds read, a
 wrapped integer, or a broken contract.
 [Differential tests](#comparing-check-removal) compare builds with and
 without the checks. Pass `--keep-proved-checks` when a program should not
-rely on proofs at run time.
+rely on proofs at run time. [What Proofs Trust](/manual/trust) lists every
+trusted part and the known gaps.
 
 An assembly template can change registers and memory outside the verifier's
 model. When an entry file or an imported module contains `asm` or
