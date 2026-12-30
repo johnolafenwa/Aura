@@ -296,7 +296,7 @@ class LandingAndInstallerTests(unittest.TestCase):
     def test_installer_is_posix_and_verifies_release_checksum(self) -> None:
         installer = INSTALL_SCRIPT.read_text(encoding="utf-8")
         self.assertEqual(installer.splitlines()[0], "#!/bin/sh")
-        self.assertIn("v0.18.0-preview", installer)
+        self.assertIn("v0.19.0-preview", installer)
         self.assertIn("SHA256SUMS", installer)
         self.assertIn("sha256sum", installer)
         self.assertIn("shasum -a 256", installer)
@@ -363,7 +363,7 @@ class LandingAndInstallerTests(unittest.TestCase):
             root = Path(temp)
             release = root / "release"
             release.mkdir()
-            archive_name = f"aura-v0.18.0-preview-{target}"
+            archive_name = f"aura-v0.19.0-preview-{target}"
             archive_root = root / archive_name
             (archive_root / "bin").mkdir(parents=True)
             (archive_root / "lib" / "aura").mkdir(parents=True)
@@ -475,7 +475,7 @@ class LandingAndInstallerTests(unittest.TestCase):
         else:
             self.skipTest(f"installer has no release archive for {system} {machine}")
 
-        archive_name = f"aura-v0.18.0-preview-{target}"
+        archive_name = f"aura-v0.19.0-preview-{target}"
 
         def build_base_tree(root: Path) -> Path:
             tree = root / archive_name
@@ -674,15 +674,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         job_env = publish_job[publish_job.index("    env:\n"):publish_job.index("    steps:\n")]
         # Publishing tokens reach only the step that uses them, never the
         # whole job, so download, validation, and setup steps cannot read them.
-        self.assertNotIn("secrets.VSCE_PAT }}", job_env)
         self.assertNotIn("secrets.OVSX_TOKEN }}", job_env)
-        self.assertIn("HAS_VSCE_PAT: ${{ secrets.VSCE_PAT != '' }}", job_env)
         self.assertIn("HAS_OVSX_TOKEN: ${{ secrets.OVSX_TOKEN != '' }}", job_env)
-        self.assertEqual(publish_job.count("VSCE_PAT: ${{ secrets.VSCE_PAT }}"), 1)
+        # The Marketplace trusts this job's OIDC token, so no token is stored.
+        self.assertNotIn("VSCE_PAT", self.workflow)
+        permissions = publish_job[publish_job.index("    permissions:\n"):publish_job.index("    env:\n")]
+        self.assertIn("      id-token: write\n", permissions)
+        self.assertEqual(self.workflow.count("id-token: write"), 1)
+        self.assertIn("    environment: release-extension\n", publish_job)
         self.assertEqual(publish_job.count("OVSX_PAT: ${{ secrets.OVSX_TOKEN }}"), 1)
-        self.assertIn("if: env.HAS_VSCE_PAT == 'true'", self.workflow)
-        self.assertIn("if: env.HAS_VSCE_PAT != 'true'", self.workflow)
-        self.assertIn("if: env.HAS_OVSX_TOKEN == 'true'", self.workflow)
+        # A Marketplace failure does not hold back Open VSX.
+        self.assertIn("steps.marketplace.outcome == 'failure'", publish_job)
+        self.assertIn("env.HAS_OVSX_TOKEN == 'true'", publish_job)
         self.assertIn("if: env.HAS_OVSX_TOKEN != 'true'", self.workflow)
         # Publishing tools are installed from a checked-in lockfile with scripts
         # disabled before any marketplace token enters the environment.
@@ -690,19 +693,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("run: npm --prefix packaging/vscode ci --ignore-scripts", publish_job)
         self.assertLess(
             publish_job.index("npm --prefix packaging/vscode ci --ignore-scripts"),
-            publish_job.index("VSCE_PAT: ${{ secrets.VSCE_PAT }}"),
+            publish_job.index("vsce publish --oidc"),
         )
         self.assertIn(
-            './packaging/vscode/node_modules/.bin/vsce publish --packagePath "$VSIX_PATH"',
+            './packaging/vscode/node_modules/.bin/vsce publish --oidc --packagePath "$VSIX_PATH"',
             self.workflow,
         )
         self.assertIn(
             './packaging/vscode/node_modules/.bin/ovsx publish "$VSIX_PATH"',
             self.workflow,
         )
-        self.assertNotIn('-p "$VSCE_PAT"', self.workflow)
         self.assertNotIn('-p "$OVSX_TOKEN"', self.workflow)
-        self.assertIn("::notice::VSCE_PAT is not configured", self.workflow)
         self.assertIn("::notice::OVSX_TOKEN is not configured", self.workflow)
         self.assertIn("inputs.publish_extension", self.workflow)
         self.assertIn(
@@ -745,7 +746,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("EXPECTED_EXTENSION_VERSION", self.workflow)
         self.assertIn('expected_version="$EXPECTED_EXTENSION_VERSION"', self.workflow)
         self.assertIn("JohnOlafenwa.vscode-aura-lang", self.workflow)
-        self.assertIn("v0.18.0-preview", self.workflow)
+        self.assertIn("v0.19.0-preview", self.workflow)
         self.assertNotIn("v0.2.0-preview", self.workflow)
 
     def test_extension_only_dispatch_builds_from_an_explicit_source_ref(self) -> None:
@@ -1055,7 +1056,7 @@ class WindowsArchiveTests(unittest.TestCase):
     def test_windows_scripts_reject_other_archive_names(self) -> None:
         for arguments in (
             [str(WINDOWS_PACKAGE_SCRIPT), "../escape"],
-            [str(WINDOWS_PACKAGE_SCRIPT), "aura-v0.18.0-x86_64-unknown-linux-gnu"],
+            [str(WINDOWS_PACKAGE_SCRIPT), "aura-v0.19.0-x86_64-unknown-linux-gnu"],
         ):
             result = subprocess.run(
                 ["bash", *arguments],
@@ -1091,7 +1092,7 @@ class WindowsArchiveTests(unittest.TestCase):
 
     def test_powershell_installer_verifies_the_checksum_and_runs_last(self) -> None:
         installer = WINDOWS_INSTALL_SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("v0.18.0-preview", installer)
+        self.assertIn("v0.19.0-preview", installer)
         self.assertIn("SHA256SUMS", installer)
         self.assertIn("Get-FileHash -Algorithm SHA256", installer)
         self.assertIn("AURA_INSTALL_PREFIX", installer)
@@ -1132,7 +1133,7 @@ class TargetPackTests(unittest.TestCase):
 
     TARGET_PACK_SCRIPT = REPO_ROOT / "scripts" / "package-target.sh"
     TARGET_SMOKE_SCRIPT = REPO_ROOT / "scripts" / "smoke-target-packs.sh"
-    TAG = "v0.18.0-preview"
+    TAG = "v0.19.0-preview"
 
     def run_script(self, *command: str, **options) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -1149,9 +1150,9 @@ class TargetPackTests(unittest.TestCase):
     def test_pack_script_rejects_other_names_before_it_builds(self) -> None:
         for name in (
             "../escape",
-            "aura-v0.18.0-preview-x86_64-unknown-linux-musl",
-            "aura-v0.18.0-preview-target-x86_64-apple-darwin",
-            "aura-v0.18.0-preview-target-riscv64gc-unknown-linux-gnu",
+            "aura-v0.19.0-preview-x86_64-unknown-linux-musl",
+            "aura-v0.19.0-preview-target-x86_64-apple-darwin",
+            "aura-v0.19.0-preview-target-riscv64gc-unknown-linux-gnu",
         ):
             with self.subTest(name=name):
                 result = self.run_script("bash", str(self.TARGET_PACK_SCRIPT), name)
@@ -1386,7 +1387,7 @@ class InstalledArchiveSmokeTests(unittest.TestCase):
                 stdout=subprocess.PIPE,
                 check=True,
             ).stdout.strip()
-            archive_root = root / "aura-v0.18.0-preview-aarch64-apple-darwin"
+            archive_root = root / "aura-v0.19.0-preview-aarch64-apple-darwin"
             binary = archive_root / "bin" / "aura"
             binary.parent.mkdir(parents=True)
             solver = binary.parent / "solver"
@@ -1427,7 +1428,7 @@ class InstalledArchiveSmokeTests(unittest.TestCase):
                         test -z "${{AURA_SMT_SOLVER:-}}"
                         ;;
                       --version)
-                        echo "aura 0.18.0-preview ({commit})"
+                        echo "aura 0.19.0-preview ({commit})"
                         ;;
                       *)
                         last_argument=
@@ -1476,7 +1477,7 @@ class InstalledArchiveSmokeTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(dash_syntax.returncode, 0, dash_syntax.stderr)
-            archive = root / "aura-v0.18.0-preview-aarch64-apple-darwin.tar.gz"
+            archive = root / "aura-v0.19.0-preview-aarch64-apple-darwin.tar.gz"
             with tarfile.open(archive, "w:gz") as handle:
                 handle.add(archive_root, arcname=archive_root.name)
 
@@ -1497,7 +1498,7 @@ class InstalledArchiveSmokeTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(f"aura 0.18.0-preview ({commit})\n", result.stdout)
+            self.assertIn(f"aura 0.19.0-preview ({commit})\n", result.stdout)
             self.assertIn("16\n", result.stdout)
             self.assertTrue(result.stdout.endswith(RETRY_STDOUT), result.stdout)
             self.assertNotIn(

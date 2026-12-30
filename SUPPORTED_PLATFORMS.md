@@ -1,6 +1,6 @@
 # Supported Platforms
 
-Aura 0.18 is a technical preview. It supports these hosts:
+Aura 0.19 is a technical preview. It supports these hosts:
 
 | Host | Architecture | CI | Release archive | Native `aura build` |
 | --- | --- | --- | --- | --- |
@@ -50,7 +50,7 @@ Build a command for `wasm32-wasip1` or a library for
 
 ## Unsupported Hosts
 
-The 0.18 preview archives do not support:
+The 0.19 preview archives do not support:
 
 - Windows on ARM
 - musl Linux as a host. `aura` itself needs glibc

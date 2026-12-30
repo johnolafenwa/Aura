@@ -1,6 +1,14 @@
 # Task Board
 
-Last updated: 2026-12-23
+Last updated: 2026-12-30
+
+## Release 0.19.0-preview (in progress)
+
+- Target: publish everything merged since 0.18.0, up to `d99a2145`.
+- Done: versions, changelog, trusted publishing to the Marketplace, install
+  guides for Homebrew, apt and Chocolatey.
+  [Work note](2026-12-30-v0.19.0-preview-release.md)
+- Remaining: CI, benchmark results, the tag, and the Release run.
 
 ## Remove proved checks by default (in review)
 

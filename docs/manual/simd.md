@@ -100,7 +100,7 @@ program runs under `aura run` or as a native binary.
 - **`min` and `max`** return `other` when the comparison is false. So a NaN
   in `self` gives `other`, and a NaN in `other` gives the NaN.
 - **`sqrt`** of a negative lane is NaN.
-- **`/`** by a lane that holds zero traps with `AU4004`, as scalar float
+- **`/`** by a lane that holds zero gives infinity or NaN, as scalar float
   division does.
 - **`float32` lanes** round each result to `float32`, as scalar `float32`
   arithmetic does.

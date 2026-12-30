@@ -60,7 +60,7 @@ error[AU5101]: cannot prove divisor is not zero
 
 ## Install
 
-Install the Aura 0.18 technical preview on Linux x64, Linux arm64, macOS x64,
+Install the Aura 0.19 technical preview on Linux x64, Linux arm64, macOS x64,
 or macOS arm64:
 
 ```bash
@@ -91,7 +91,7 @@ pinned tools.
 
 ## What Aura Is For
 
-Aura 0.18 targets applications for agents, ML infrastructure, and the control
+Aura 0.19 targets applications for agents, ML infrastructure, and the control
 planes around models. Before a program runs, the compiler checks types,
 access, mutation, ownership transfer, resource cleanup, and task boundaries.
 `aura verify` then proves what types cannot express: that contracts hold,
@@ -100,11 +100,10 @@ arithmetic stays in range, and indexes and keys exist.
 The long-term goal is a general-purpose systems language for every kind of
 software: applications, services, databases, language runtimes, embedded
 software, operating systems, and device drivers. A
-[freestanding build](docs/manual/freestanding.md) compiles code over
-numbers and plain classes with no runtime, and the
-[`mem` module](docs/manual/mem.md) reads and writes device registers. Heap
-values in freestanding code, inline assembly, and portable layout controls
-are not implemented yet. [Why Aura](docs/positioning.md)
+[freestanding build](docs/manual/freestanding.md) compiles code with
+no runtime, including text, lists, and dictionaries on a heap you provide,
+and inline assembly. The [`mem` module](docs/manual/mem.md) reads and writes
+device registers. [Why Aura](docs/positioning.md)
 explains the project direction.
 
 ## Documentation
