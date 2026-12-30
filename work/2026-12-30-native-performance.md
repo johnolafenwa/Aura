@@ -832,3 +832,26 @@ Rust took 217.02 and release Rust 211.67. Peak resident memory was
 both Rust profiles. All outputs agreed. The SQL decoder fix restored
 the immediate append path, with 384,431 boxes allocated and freed
 against 597,808 during the regression.
+
+## Immediate File Writes
+
+A short integer f-string passed straight to `try file.write_all` can
+use the caller's frame. Each number has room for 20 bytes. The pass
+bounds the whole result at 128 bytes and reserves the formatter's
+scratch space. Any string that can escape keeps its owner. A buffered
+write copies the bytes before the frame is reused. A blocking write
+owns its input. The usual `try` path still propagates the error and
+runs intervening releases, including the last use of a file.
+
+- The initial object used the general formatter and boxed writes.
+  An object test also caught the last-use release after a closed write.
+  All 64 focused compiler, 1,988 runtime and 31 representation tests pass.
+  Four fixtures agree under MIR and native builds in both check modes.
+- 36,000 mixed Unicode and signed records matched an independent
+  1,960,447-byte reference. A final write returned `io.Error.Closed`.
+- At 300,000 lines, file I/O used 64,563 runtime boxes against
+  364,562 with the prior code generator. The result was identical.
+  Over 23 interleaved runs on CPU 4, median CPU time was 245 ms
+  against 252 ms. Elapsed time was 263 ms against 258 ms, with
+  231 ms for release Rust and 245 ms for checked Rust. This establishes
+  an allocation reduction. Filesystem timing remains variable.

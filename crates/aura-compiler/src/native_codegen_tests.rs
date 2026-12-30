@@ -22152,3 +22152,27 @@ fn private_plain_rows_group_only_pure_contiguous_projections() {
         assert!(!groups(&changed), "{changed}");
     }
 }
+
+#[test]
+fn formatted_file_writes_use_stack_words_only_for_bounded_immediate_text() {
+    let source = include_str!("../tests/fixtures/run-pass/formatted_file_writes.au");
+    let calls = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        let symbols = object_function_referenced_symbols(&object, "aura_fn_write_numbers");
+        let calls = |name| symbols.iter().any(|s| s.ends_with(name));
+        (
+            calls("aura_direct_file_write_view_try"),
+            calls("aura_direct_file_write_all_try"),
+        )
+    };
+    assert_eq!(calls(source), (true, false));
+    let long = source.replace("closed ", &"a".repeat(257));
+    assert_eq!(calls(&long), (true, true));
+    let saved = source.replace(
+        "    try log.write_all(f\"closed {first}\")",
+        "    message = f\"closed {first}\"\n    print(message)\n    try log.write_all(message)",
+    );
+    assert_eq!(calls(&saved), (true, true));
+    let general = source.replace("closed {first}", "closed {path}");
+    assert_eq!(calls(&general), (true, true));
+}

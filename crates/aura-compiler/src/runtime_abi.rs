@@ -664,6 +664,7 @@ runtime_functions! {
     FileReadBytes => ("aura_direct_file_read_bytes", [I64], Some(I64)),
     FileReadLine => ("aura_direct_file_read_line", [I64], Some(I64)),
     FileReadLineTry => ("aura_direct_file_read_line_try", [I64, I64], Some(I64)),
+    FileWriteViewTry => ("aura_direct_file_write_view_try", [I64, I64, I64], Some(I64)),
     FileWriteAllTry => ("aura_direct_file_write_all_try", [I64, I64], Some(I64)),
     TcpStreamWriteAllTry => ("aura_direct_tcp_stream_write_all_try", [I64, I64, I64], Some(I64)),
     TcpStreamReadLineTry => ("aura_direct_tcp_stream_read_line_try", [I64, I64, I64], Some(I64)),

@@ -38197,3 +38197,35 @@ fn private_plain_rows_keep_wide_records_and_original_index_errors() {
         }
     }
 }
+
+#[test]
+fn formatted_file_writes_copy_before_waiting_and_report_closed_files() {
+    use super::aura_direct_file_write_view_try;
+    let path = coverage_unique_temp_path("written-words");
+    let file = FileValue::create(path.to_str().unwrap()).unwrap();
+    let handle = boxed_value(Value::File(file.clone()));
+    let mut expected = Vec::new();
+    for mut bytes in [
+        b"one\0two".to_vec(),
+        "π".repeat(40000).into_bytes(),
+        vec![],
+        b"ok".to_vec(),
+    ] {
+        expected.extend_from_slice(&bytes);
+        // SAFETY: the file and UTF-8 input live until the call returns.
+        let error = unsafe { aura_direct_file_write_view_try(handle, bytes.as_ptr(), bytes.len()) };
+        assert!(error.is_null());
+        bytes.fill(0);
+    }
+    file.close();
+    assert_eq!(std::fs::read(&path).unwrap(), expected);
+    // SAFETY: the handle remains live even though its file is closed.
+    unsafe {
+        let error = aura_direct_file_write_view_try(handle, b"x".as_ptr(), 1);
+        assert!(!error.is_null());
+        assert!(value_ref(error).render().contains("Closed"));
+        release_value(error);
+        release_value(handle);
+    }
+    std::fs::remove_file(path).unwrap();
+}

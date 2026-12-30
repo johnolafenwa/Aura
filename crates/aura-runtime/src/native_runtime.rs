@@ -25822,6 +25822,46 @@ pub extern "C-unwind" fn aura_direct_file_write_all_try(
     })
 }
 
+/// A `try file.write_all` of text in the caller's frame. The fast
+/// path copies into the file buffer. Drop the access guard before a
+/// possible wait. The blocking path copies the bytes into its own job.
+///
+/// # Safety
+///
+/// `file` is a live file box. `ptr` addresses `len` bytes of UTF-8,
+/// readable and unchanged until this call returns.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_file_write_view_try(
+    file: *mut OpaqueValue,
+    ptr: *const u8,
+    len: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller supplies separate live file and text storage.
+        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+        let buffered = unsafe {
+            with_value(file, |value| match value {
+                Value::File(handle) => handle.write_buffered(bytes),
+                _ => None,
+            })
+        };
+        let result = buffered.unwrap_or_else(|| {
+            // SAFETY: the access above has ended and the box is live.
+            match unsafe { value_ref(file) } {
+                Value::File(handle) => handle.write_bytes(bytes),
+                other => runtime_error(format!(
+                    "expected `fs.File`, found `{}`",
+                    value_type_name(other)
+                )),
+            }
+        });
+        match result {
+            Ok(()) => std::ptr::null_mut(),
+            Err(error) => boxed_value(result_err(io_error(error))),
+        }
+    })
+}
+
 fn direct_file_write_all(file: *mut OpaqueValue, text: *mut OpaqueValue) -> io::Result<()> {
     let text_box = text;
     // The usual write fits the file's buffer. It is a copy that never

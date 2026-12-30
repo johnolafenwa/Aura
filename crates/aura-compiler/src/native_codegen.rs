@@ -7069,6 +7069,13 @@ impl<'a> FunctionCompiler<'a> {
                 self.compile_str_chain_run(block, instruction_index, chain)?;
                 continue;
             }
+            if !self.debugged
+                && self.freestanding.is_none()
+                && self.write_integer_format(&block.instructions[instruction_index..])?
+            {
+                skipped = 2;
+                continue;
+            }
             if let Some(write) = self.opens_with_try_write(&block.instructions[instruction_index..])
             {
                 self.compile_try_write(write, instruction)?;
@@ -27457,6 +27464,8 @@ fn collect_task_start_targets(
     targets
 }
 
+#[path = "native_codegen_file_writes.rs"]
+mod file_writes;
 #[path = "native_codegen_fills.rs"]
 mod fills;
 #[path = "native_codegen_float_steps.rs"]

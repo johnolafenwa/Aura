@@ -41,10 +41,11 @@ Last updated: 2026-12-30
   Private rows of plain records can share two buffers. The graph
   benchmark uses 12 runtime boxes for 200,000 nodes. A pure loop
   grouping contiguous record fields can count and scatter in two passes.
+  Immediate writes of short integer f-strings use the caller’s frame.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,982 runtime tests, 63 focused
+  walk passed with the hosted budget. All 1,988 runtime tests, 64 focused
   compiler tests and 31 representation tests passed. A further
   dictionary test crossed the slot limit. Unicode output agreed across
   three execution modes. All 34 programs agreed with
