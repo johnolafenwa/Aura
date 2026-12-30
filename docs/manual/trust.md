@@ -69,9 +69,10 @@ when it removes others.
 
 `aura run`, `aura test`, `aura bench` and `aura build --keep-proved-checks`
 keep every check. There, a wrong proof hides a bug until the check stops the
-run. In a plain `aura build` the check is gone, so a wrong proof can become an
-out-of-bounds read, a wrapped integer or a broken contract. See
-[Trust](/manual/verification#trust) for what each build removes.
+run. In a plain `aura build` a proved check no longer stops the program, so a
+wrong proof can become an out-of-bounds read, a wrapped integer or a broken
+contract. See [Trust](/manual/verification#trust) for what each build removes,
+and why a proved contract can still take time.
 
 ### Dependencies
 

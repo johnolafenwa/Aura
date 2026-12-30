@@ -33125,9 +33125,10 @@ when it removes others.
 
 `aura run`, `aura test`, `aura bench` and `aura build --keep-proved-checks`
 keep every check. There, a wrong proof hides a bug until the check stops the
-run. In a plain `aura build` the check is gone, so a wrong proof can become an
-out-of-bounds read, a wrapped integer or a broken contract. See
-[Trust](/manual/verification#trust) for what each build removes.
+run. In a plain `aura build` a proved check no longer stops the program, so a
+wrong proof can become an out-of-bounds read, a wrapped integer or a broken
+contract. See [Trust](/manual/verification#trust) for what each build removes,
+and why a proved contract can still take time.
 
 ### Dependencies
 
@@ -36127,6 +36128,12 @@ It removes:
 - the overflow and zero-divisor checks of integer `+`, `-`, `*`, `//`, `%`,
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
+
+Removing an `assert` or a clause removes the stop on failure, not the work of
+its condition. The program still computes a proved `forall`, class invariant,
+`old(...)` copy or `spec def` call unless LLVM finds that the result is unused
+and drops it. A `forall` over a list can cost as much as in a build that keeps
+the check, so avoid one in a function that runs in a hot loop.
 
 A check goes only when it is proved on every path that reaches it. A
 function's `requires` stays checked on entry, since a caller the verifier
@@ -57476,6 +57483,11 @@ checks, and the `assert`, `ensures`, `invariant`, and `decreases` checks that
 were proved on every path. A function's `requires` always stays, because code the verifier didn't see
 may call it. Anything unproved stays too, so the build removes only what a
 proof covers.
+
+For a contract or an `assert`, what goes is the stop on failure. The program
+may still compute the condition, so a proved `forall` over a long list can
+take as long as an unproved one. Keep that in mind for a function in a hot
+loop.
 
 Removing a check means the binary relies on the verifier and the solver being
 right, where under `aura run` they are only advisers. If you'd rather not take
