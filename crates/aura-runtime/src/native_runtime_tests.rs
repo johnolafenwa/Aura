@@ -29368,7 +29368,140 @@ fn a_freed_scalar_list_is_the_next_empty_list_of_its_type() {
 }
 
 #[test]
-fn a_list_of_texts_freed_last_is_not_kept_as_the_spare() {
+fn a_scalar_list_released_with_its_field_can_offer_its_storage_again() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("int64")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let first = empty();
+            super::aura_direct_vec_push_scalar(first, 42, super::DirectScalarKind::Int64 as i64);
+            let capacity = list_view_capacity(first);
+            assert!(capacity > 0);
+            let buffer = unsafe { &*first }.list_elements.get();
+            drop(unsafe { super::adopt_field_box(first) });
+            let second = empty();
+            assert_eq!(list_view_capacity(second), capacity);
+            assert_eq!(unsafe { &*second }.list_elements.get(), buffer);
+            assert_eq!(list_view_len(second), 0);
+            assert!(append_like_generated_code(
+                second,
+                73,
+                super::DirectListAccess::Int64
+            ));
+            assert_eq!(super::aura_direct_vec_len(second), 1);
+            unsafe { super::aura_direct_release_last_owned_value(second) };
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn spare_text_storage_can_return_from_a_field_but_not_a_shared_or_linked_box() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let append = |list| super::aura_direct_vec_push_str_view(list, "word".as_ptr(), 4);
+            let entries =
+                || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+            let list = empty();
+            append(list);
+            let buffer = super::with_vector(list, |v| v.elements.view().1);
+            // The containing object has the last reference to this field.
+            let field = unsafe { super::adopt_field_box(list) };
+            assert!(entries().is_empty());
+            drop(field);
+            let reused = empty();
+            assert_eq!(super::with_vector(reused, |v| v.elements.view().1), buffer);
+            assert_eq!(list_view_len(reused), 0);
+            assert_eq!(entries().len(), 1);
+            append(reused);
+            // A box still on the task's ledger must take its normal drop.
+            unsafe { super::release_untracked_value(reused) };
+            assert!(entries().is_empty());
+            assert!(super::SPARE_LIST.with(|s| s.2.get().is_null()));
+            let shared = empty();
+            append(shared);
+            unsafe {
+                super::share_direct_value(shared);
+                super::aura_direct_release_last_owned_value(shared);
+            }
+            assert!(super::SPARE_LIST.with(|s| s.2.get().is_null()));
+            let large = empty();
+            for _ in 0..257 {
+                append(large);
+            }
+            drop(unsafe { super::adopt_field_box(large) });
+            assert!(super::SPARE_LIST.with(|s| s.2.get().is_null()));
+            assert!(entries().is_empty());
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn short_text_lists_reuse_the_buffer_only_after_the_last_reader() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let storage = |list| super::with_vector(list, |v| v.elements.view().1);
+            let append = |list, text: &str| {
+                super::aura_direct_vec_push_str_view(list, text.as_ptr(), text.len());
+            };
+            let entries =
+                || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+            let first = empty();
+            append(first, "enough bytes for this text to own a heap allocation");
+            append(first, "é");
+            let allocation = storage(first);
+            // Borrowed text pointers must not survive reuse.
+            unsafe { &*first }.build_str_view();
+            assert_eq!(list_view_access(first), super::DirectListAccess::Str as u32);
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            assert!(entries().is_empty());
+            let second = empty();
+            assert_eq!(storage(second), allocation);
+            assert_eq!(second, first);
+            assert_eq!(list_view_len(second), 0);
+            assert_eq!(list_view_capacity(second), 0);
+            assert_eq!(
+                list_view_access(second),
+                crate::list_elements::ListForm::Values.access()
+            );
+            super::with_vector(second, |v| assert!(v.str_view.is_empty()));
+            append(second, "new");
+            assert_eq!(storage(second), allocation);
+            let snapshot = super::with_vector(second, |v| v.elements.clone());
+            unsafe { super::aura_direct_release_last_owned_value(second) };
+            let third = empty();
+            append(third, "third");
+            assert_ne!(storage(third), allocation);
+            assert!(matches!(snapshot.at(0).as_ref(), Value::String(t) if t.as_str()=="new"));
+            unsafe { super::aura_direct_release_last_owned_value(third) };
+            assert!(entries().is_empty());
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn a_list_of_texts_freed_last_does_not_replace_a_scalar_spare() {
     let result = run_lightweight_root_task(move || {
         super::with_direct_task_runtime_scope(|| {
             let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());

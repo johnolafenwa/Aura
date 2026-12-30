@@ -80,6 +80,7 @@ Last updated: 2026-12-30
   Short text counters handle hint collisions in the inline lookup.
   A failed int64 contract can format its operands at the reporting site.
   Short decimal views write digits into the caller’s buffer.
+  Unlinked fields can reuse short text and scalar list storage.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -109,6 +110,8 @@ Last updated: 2026-12-30
   Integer comparisons passed 154 focused tests and all 27 diagnostic
   cases. Six more cases matched MIR, including overflow and recovery.
   All 20,006 decimal spellings and guard bytes matched.
+  All 2,029 runtime tests passed. SQL reused 20,021 of 20,022
+  short text buffers and won 63 of 101 pairs in a repeat run.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

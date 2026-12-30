@@ -1798,3 +1798,25 @@ int64 formatter. The guard checks the sign before narrowing.
   interpreter gave 1.030 in 35 pairs and 0.970 in another 43.
   Word counting gave 0.994 in 35 pairs. Whole-program results on
   this loaded machine do not isolate a reliable improvement.
+
+## Reusing List Storage From Fields
+
+The last release of an unlinked field can offer a scalar list to
+the thread's two spare slots. A third slot can keep one text list
+with capacity up to 256. The runtime drops its borrowed views first,
+then its strings. It checks the type again on reuse. A live reader,
+a shared buffer or a linked box prevents reuse through this path.
+
+- The three initial cases got a fresh allocation for a short text
+  list and for the scalar and text fields. The focused tests cover
+  a shared snapshot, remaining readers, ledger entries, Unicode
+  strings, size limits and the empty view. All 2,029 runtime tests
+  passed.
+- A link-time probe counted tagged constructors with storage. SQL
+  reused 20,021 of 20,022 text buffers and 35,666 of 40,611 scalar
+  buffers. Caching local text lists alone had almost no effect.
+- SQL's paired wall time ratio was 1.010 in the first 35 pairs.
+  It was 0.962 in a repeat with 101 pairs, with 63 wins and a
+  bootstrap interval of 0.942 to 0.993. The template and Markdown
+  programs took 0.997 and 1.005 in 35 pairs. The browser took 1.014
+  in 21 pairs. Timing includes process startup on the shared host.
