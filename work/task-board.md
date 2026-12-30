@@ -17,10 +17,11 @@ Last updated: 2026-12-30
   Equal nodes built from frozen recursive variants can share storage.
   Calendar parsing checks fixed fields in pairs. Repeated read-only
   visits to scalar rows can share a table of addresses and lengths.
+  Small dictionaries can lend a matching entry without allocating.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,963 runtime tests, 39 focused
+  walk passed with the hosted budget. All 1,966 runtime tests, 39 focused
   compiler tests and 29 representation tests passed.
 - Remaining: reduce the cost of temporary strings, dictionary probes
   and boxed rows in the slowest programs. Remeasure the full

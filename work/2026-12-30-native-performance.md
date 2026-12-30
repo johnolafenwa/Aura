@@ -300,3 +300,18 @@ at sizes 700, 1,200 and 1,800 reduced CPU time by 11%, 16% and 14%.
 - The verifier proves 15 of 18 checks in the fixture. The length of the
   list built by nested loops, the supplied indices and the accumulated
   total are runtime-checked. The test exercises those checks.
+
+## Small Dictionary Reads And Entry Loans
+
+A hit on a short inline string in an eager small dictionary can return
+the entry directly. A write requires unique storage. The runtime still
+compares the whole key after testing the probe byte. A collision,
+a missing key, a shared box or a request to copy storage takes the
+ordinary path. Only an infallible hit avoids the task boundary.
+
+Over 15 interleaved runs on one core the interpreter used 262.33 ms of
+CPU time against 284.58 ms before this change. Checked Rust took
+309.81 ms and release Rust took 307.89 ms. The LRU cache, order book
+and SQL timings stayed within 2% of their earlier times. All 1,966
+runtime tests passed, including collisions, snapshots, writes, and
+lookups of frozen and shared values.

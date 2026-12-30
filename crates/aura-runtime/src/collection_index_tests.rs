@@ -1821,6 +1821,41 @@ fn short_name_lookups_touch_only_matching_candidates_and_follow_slot_changes() {
 }
 
 #[test]
+fn small_inline_reads_and_writes_need_an_exact_hit_and_unique_writes() {
+    let inline = |name: &str| Value::String(name.into());
+    let first = inline("k9");
+    let other = inline("k31");
+    // The same probe byte need not identify the same key.
+    assert_eq!(
+        Small::<(Value, Value)>::name(&first),
+        Small::<(Value, Value)>::name(&other)
+    );
+    let mut dict = DictEntries::from(vec![
+        (first.clone(), int(1)),
+        (other.clone(), int(2)),
+        (inline("a\0"), int(3)),
+        (inline("longer than a word"), int(4)),
+    ]);
+    assert_eq!(dict.inline_value(&first), Some(&int(1)));
+    assert!(dict.inline_value(&other).is_none());
+    assert!(dict.inline_value_mut(&other).is_none());
+    assert_eq!(dict.value_of(&other), Some(&int(2)));
+    assert!(dict.inline_value(&inline("a")).is_none());
+    assert!(dict.inline_value(&inline("longer than a word")).is_none());
+    assert!(dict.inline_value(&int(1)).is_none());
+    let snapshot = dict.clone();
+    assert_eq!(dict.inline_value(&first), Some(&int(1)));
+    assert!(dict.inline_value_mut(&first).is_none());
+    *dict.value_at_mut(0) = int(5);
+    *dict.inline_value_mut(&first).unwrap() = int(6);
+    assert_eq!(snapshot.inline_value(&first), Some(&int(1)));
+    assert_eq!(dict.value_of(&first), Some(&int(6)));
+    let mut many = DictEntries::from_iter((0..20).map(|i| (inline(&format!("k{i}")), int(i))));
+    assert!(many.inline_value(&first).is_none());
+    assert!(many.inline_value_mut(&first).is_none());
+}
+
+#[test]
 fn a_large_integer_dict_checks_its_shortcut_against_the_live_entry() {
     let hint = |dict: &DictEntries, key| match &dict.storage {
         Storage::Large(large) => large.hinted_slot(key as u64),

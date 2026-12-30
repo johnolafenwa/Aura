@@ -17622,9 +17622,69 @@ unsafe fn confined_map_value<'a>(
     Some(&entries.entries.at_slot(slot).1)
 }
 
+/// An existing slot under a short inline string. Like a generated list
+/// read this cannot re-enter Aura or unwind. It only reads confined boxes
+/// and, for writes, requires unique storage. Anything that needs a lock,
+/// a copy or a diagnostic goes through the normal runtime boundary.
+///
+/// # Safety
+///
+/// Both arguments are null or live boxes and no conflicting access is in
+/// progress. A returned pointer has the same lifetime as a map entry loan.
+#[inline(always)]
+unsafe fn confined_inline_slot(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+    mutable: bool,
+) -> Option<*mut Value> {
+    // SAFETY: only confined boxes are accessed. As for access_unlisted,
+    // a list would fail the type check before any elements are read.
+    let (map, key) = unsafe { (map.as_ref()?, key.as_ref()?) };
+    if map.shared_lock().is_some() || key.shared_lock().is_some() {
+        return None;
+    }
+    // SAFETY: the key is read only. The write requires distinct boxes.
+    let key_value = unsafe { &*key.value.get() };
+    if mutable {
+        if std::ptr::eq(map, key) {
+            return None;
+        }
+        // SAFETY: the caller excludes overlapping accesses to the map.
+        let Value::Map(map) = (unsafe { &mut *map.value.get() }) else {
+            return None;
+        };
+        Some(std::ptr::from_mut(map.entries.inline_value_mut(key_value)?))
+    } else {
+        // SAFETY: the box is confined and both accesses are reads.
+        let Value::Map(map) = (unsafe { &*map.value.get() }) else {
+            return None;
+        };
+        Some(std::ptr::from_ref(map.entries.inline_value(key_value)?).cast_mut())
+    }
+}
+
 /// `map[key]` for a dict of `int64` values.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_index_int64(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+    line: i64,
+    column: i64,
+) -> i64 {
+    // SAFETY: generated code holds both boxes live for this read.
+    if let Some(slot) = unsafe { confined_inline_slot(map, key, false) } {
+        // SAFETY: the read is complete before another access to the map.
+        if let Value::Int(integer) = unsafe { &*slot } {
+            if let Some(word) = integer.as_i128().and_then(|wide| i64::try_from(wide).ok()) {
+                return word;
+            }
+        }
+    }
+    map_index_int64_general(map, key, line, column)
+}
+
+#[inline(never)]
+fn map_index_int64_general(
     map: *mut OpaqueValue,
     key: *mut OpaqueValue,
     line: i64,
@@ -18674,6 +18734,19 @@ pub extern "C-unwind" fn aura_direct_map_value_slot_int64(
 /// when the key is missing.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_probe_slot(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+    mutable: i64,
+) -> *mut Value {
+    // SAFETY: the generated entry loan excludes conflicting accesses.
+    if let Some(slot) = unsafe { confined_inline_slot(map, key, mutable != 0) } {
+        return slot;
+    }
+    map_probe_slot_general(map, key, mutable)
+}
+
+#[inline(never)]
+fn map_probe_slot_general(
     map: *mut OpaqueValue,
     key: *mut OpaqueValue,
     mutable: i64,

@@ -582,6 +582,21 @@ impl<T: Keyed> Small<T> {
         let slot = hits.trailing_zeros() as usize / 8;
         (slot < self.entries.len()).then_some(slot)
     }
+
+    /// An exact hit without visiting another entry or resolving a union.
+    /// A collision is inconclusive and falls back to the full lookup.
+    #[inline(always)]
+    fn inline_slot(&self, key: &Value) -> Option<usize> {
+        let Value::String(text) = key else {
+            return None;
+        };
+        let short = text.inline_short_bytes()?;
+        let slot = self.first_name(short)?;
+        let Value::String(candidate) = self.entries.get(slot)?.key() else {
+            return None;
+        };
+        candidate.inline_has_short_bytes(short)?.then_some(slot)
+    }
 }
 
 /// `a == b`, comparing up to sixteen bytes in two overlapping words
@@ -1634,14 +1649,9 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     #[inline(always)]
     pub fn position_scanning_small(&self, key: &Value) -> Option<usize> {
         // The storage is tested first: a large dict pays one test.
-        if let (Storage::Small(entries), Value::String(text)) = (&self.storage, key) {
-            if let Some(short) = text.inline_short_bytes() {
-                let slot = entries.first_name(short)?;
-                if let Value::String(candidate) = entries[slot].key() {
-                    if candidate.inline_has_short_bytes(short) == Some(true) {
-                        return Some(slot);
-                    }
-                }
+        if let Storage::Small(entries) = &self.storage {
+            if let Some(slot) = entries.inline_slot(key) {
+                return Some(slot);
             }
         }
         self.position(key)
@@ -1976,6 +1986,28 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
 }
 
 impl DictEntries {
+    /// The leaf lookup can only return an existing value in eager storage.
+    /// It never initializes lazy entries or allocates.
+    #[inline(always)]
+    pub(crate) fn inline_value(&self, key: &Value) -> Option<&Value> {
+        let Storage::Small(entries) = &self.storage else {
+            return None;
+        };
+        let slot = entries.inline_slot(key)?;
+        Some(&entries.entries.get(slot)?.1)
+    }
+
+    /// As above. Leave copying shared storage to the ordinary write path.
+    #[inline(always)]
+    pub(crate) fn inline_value_mut(&mut self, key: &Value) -> Option<&mut Value> {
+        let Storage::Small(entries) = &mut self.storage else {
+            return None;
+        };
+        let entries = EntriesArc::get_mut(entries)?;
+        let slot = entries.inline_slot(key)?;
+        Some(&mut entries.entries.get_mut(slot)?.1)
+    }
+
     /// The entries of the object `node` in a tape, read from the tape until
     /// a read needs them as values.
     pub fn from_json_object(node: crate::json_tape::JsonNode) -> Self {
