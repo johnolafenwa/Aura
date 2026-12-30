@@ -14,11 +14,13 @@ Last updated: 2026-12-30
   formatted integers. Corrected nested fills and checked LZW output.
   Repeated numeric steps check storage once and keep elements in registers.
   Square grid loops use runtime guards and symbolic bounds for each cell.
+  Equal nodes built from frozen recursive variants can share storage.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,955 runtime tests passed.
-- Remaining: measure shared recursive enum nodes, reduce the cost of
+  walk passed with the hosted budget. All 1,961 runtime tests, 38 focused
+  compiler tests and 29 representation tests passed.
+- Remaining: test compact read-only views, reduce the cost of
   boxed rows and improve the slowest programs. Remeasure the full
   suite on both Rust profiles. Discarded prefetch and zero-fill
   experiments after mixed results.

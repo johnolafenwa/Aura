@@ -21635,3 +21635,31 @@ fn int64_grid_requires_bounded_indices_arithmetic_and_no_extra_effects() {
         assert!(!emits_guard(&bad), "{bad}");
     }
 }
+
+#[test]
+fn frozen_children_need_a_complete_variant_of_recursive_handles() {
+    let symbols = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&module).unwrap();
+        exact_referenced_symbols(&object)
+    };
+    let tree = r#"
+enum Branch:
+    Leaf
+    Pair(left: indirect Branch, right: indirect Branch)
+
+def main():
+    print(Branch.Pair(left=Branch.Leaf, right=Branch.Leaf))
+"#;
+    let refs = symbols(tree);
+    assert!(refs.contains("aura_direct_enum_new_children"), "{refs:?}");
+    let mixed = tree
+        .replace("Pair(left:", "Pair(k: int64, left:")
+        .replace("Pair(left=", "Pair(k=3, left=");
+    let slow = symbols(&mixed);
+    assert!(
+        slow.contains("aura_direct_enum_new_typed_boxes"),
+        "{slow:?}"
+    );
+    assert!(!slow.contains("aura_direct_enum_new_children"));
+}

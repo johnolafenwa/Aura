@@ -512,6 +512,7 @@ runtime_functions! {
     EnumNewTyped => ("aura_direct_enum_new_typed", [I64, I64], Some(I64)),
     EnumNewInt64 => ("aura_direct_enum_new_int64", [I64, I64, I64], Some(I64)),
     EnumUnitCell => ("aura_direct_enum_unit_cell", [I64, I64, I64], Some(I64)),
+    EnumNewChildren => ("aura_direct_enum_new_children", [I64, I64, I64, I64], Some(I64)),
     EnumNewTypedBoxes => ("aura_direct_enum_new_typed_boxes", [I64, I64, I64, I64], Some(I64)),
     InstancePutField => ("aura_direct_instance_put_field", [I64, I64], None),
     InstanceRestoreField => ("aura_direct_instance_restore_field", [I64, I64], None),

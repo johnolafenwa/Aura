@@ -1577,19 +1577,18 @@ arm binds nothing keeps only the number in the same way, and builds no
 error text for input that does not parse. `csv_aggregate`, which parses
 three numbers per row, runs 6.6% fewer instructions.
 
-### Variants Without Payloads
+### Shared Variants
 
-A variant with no payloads, such as `Tree.Leaf`, is built once per
-program as a frozen box that every thread shares. Building it again
-returns that box, and a payload, field, or list element holds it as it
-is, so a tree whose leaves are `Tree.Leaf` allocates only its inner
-nodes. A new variant's box also starts with its type's tag, so the first
-function that takes it does not tag it.
+A variant with no payloads, such as `Tree.Leaf`, uses one frozen box
+per program. A variant with one `int64` from 0 through 255 can also
+share a frozen box. Threads can read a frozen value. A change through a
+field or a list element takes a separate copy.
 
-A program that builds and drops a tree of thousands of nodes reuses the
-same memory for the next tree (see Small Allocations below).
-`binary_trees` at depth 14 runs in about 3.8x Rust's time, down from
-8.7x.
+A recursive variant such as `Tree.Node(left, right)` can reuse a node
+when it contains only one to three children of the same type and every
+child is frozen. The runtime compares the children in order. Each
+variant keeps at most 128 shared nodes. On a miss with no free slot,
+the program allocates the node as usual.
 
 ### Field Reads In Place
 

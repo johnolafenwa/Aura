@@ -848,3 +848,29 @@ fn small_bigint_arithmetic_keeps_the_loop_accumulator_inline() {
     );
     assert_eq!(long.union_payload_boxes, short.union_payload_boxes);
 }
+
+#[test]
+fn frozen_children_are_released_without_expanding_the_tree() {
+    let source = r#"enum Tree:
+    Leaf
+    Fork(a: indirect Tree, b: indirect Tree)
+
+def make(depth: int64) -> Tree:
+    if depth == 0:
+        return Tree.Leaf
+    return Tree.Fork(a=make(depth - 1), b=make(depth - 1))
+
+def size(t: Tree) -> int64:
+    match t:
+        case Tree.Leaf:
+            return 1
+        case Tree.Fork(a, b):
+            return 1 + size(a) + size(b)
+
+def main():
+    print(size(make(8)))
+"#;
+    let (_, direct) = assert_both_backends("repr-frozen-tree", source, "511\n");
+    assert_eq!(direct.opaque_boxes, direct.freed_boxes, "{direct:?}");
+    assert!(direct.opaque_boxes < 32, "{direct:?}");
+}

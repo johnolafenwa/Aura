@@ -460,6 +460,16 @@ impl FunctionCompiler<'_> {
         handles: usize,
         mut payload: impl FnMut(&mut Self, usize, &DirectType) -> std::result::Result<ValueRef, String>,
     ) -> std::result::Result<ValueRef, String> {
+        // A node whose only payloads are recursive handles is complete
+        // when the runtime returns. An inline field, even one, still
+        // needs a store and must never point into a shared value.
+        let children = !self.debugged
+            && self.freestanding.is_none()
+            && handles <= 3
+            && slots.len() == handles
+            && slots
+                .iter()
+                .all(|(direct, _)| matches!(direct, DirectType::Opaque(child) if child == ty));
         let boxes = self
             .builder
             .create_sized_stack_slot((8 * handles) as u32, 3);
@@ -481,10 +491,14 @@ impl FunctionCompiler<'_> {
         }
         let address = self.builder.stack_addr(types::I64, boxes, 0);
         let count = self.builder.iconst(types::I64, handles as i64);
-        let init = self.builder.call(
-            self.runtime[RuntimeFn::EnumNewTypedBoxes],
-            &[cell, index, address, count],
-        );
+        let constructor = if children {
+            RuntimeFn::EnumNewChildren
+        } else {
+            RuntimeFn::EnumNewTypedBoxes
+        };
+        let init = self
+            .builder
+            .call(self.runtime[constructor], &[cell, index, address, count]);
         let built = self.owned_opaque_result(init.results, ty.clone());
         let object = built.values[0];
         let block = self.class_block(object);

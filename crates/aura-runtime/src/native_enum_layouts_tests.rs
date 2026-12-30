@@ -3055,3 +3055,114 @@ fn small_integer_variants_share_only_immutable_equal_values() {
         unsafe { aura_direct_release_value(list) };
     });
 }
+
+#[test]
+fn frozen_children_share_only_equal_fully_initialized_variants() {
+    use crate::native_runtime::{aura_direct_enum_new_children, aura_direct_enum_new_int64};
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+        .expect("registered");
+    in_task(move || {
+        let leaf = unsafe { aura_direct_enum_new_typed(cell, 0) };
+        let count = unsafe { aura_direct_enum_new_int64(cell, 6, 4) };
+        let make = |left, right| unsafe {
+            aura_direct_enum_new_children(cell, 1, [left, right].as_ptr(), 2)
+        };
+        let a = make(leaf, count);
+        let b = make(count, leaf);
+        assert_ne!(a, b);
+        assert_eq!(a, make(leaf, count));
+        assert!(unsafe { &*a }.is_frozen());
+        let parent = make(a, b);
+        assert_eq!(parent, make(a, b));
+        assert_ne!(parent, make(b, a));
+        assert_eq!(
+            unsafe { &*parent }.list_access.load(Ordering::Acquire),
+            layout.access()
+        );
+        let copy = aura_direct_variant_take_payload(parent, 0);
+        let inner = aura_direct_variant_take_payload(copy, 1);
+        assert_eq!(aura_direct_variant_payload_int64(inner, 0), 4);
+        let another = unsafe { aura_direct_own_lent_payload(a, parent) };
+        assert_eq!(unsafe { value_ref(another) }, unsafe { value_ref(a) });
+        assert_eq!(parent, make(a, b));
+        unsafe {
+            aura_direct_release_value(copy);
+            aura_direct_release_value(inner);
+            aura_direct_release_value(another);
+        }
+        // A single non-frozen child must keep ordinary ownership.
+        let big = unsafe { aura_direct_enum_new_int64(cell, 6, 500) };
+        let private = make(leaf, big);
+        assert!(!unsafe { &*private }.is_frozen());
+        let child = aura_direct_variant_take_payload(private, 1);
+        assert_eq!(aura_direct_variant_payload_int64(child, 0), 500);
+        unsafe {
+            aura_direct_release_value(private);
+            aura_direct_release_value(child);
+        }
+        // A variant with scalar fields is written by generated code after
+        // construction. It must never publish its unfinished block.
+        let mixed = unsafe { aura_direct_enum_new_children(cell, 3, [leaf, leaf].as_ptr(), 2) };
+        assert!(!unsafe { &*mixed }.is_frozen());
+        unsafe { aura_direct_release_value(mixed) };
+    });
+}
+
+#[test]
+fn frozen_children_keep_order_on_a_full_table() {
+    use crate::native_runtime::{aura_direct_enum_new_children, aura_direct_enum_new_int64};
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+        .expect("registered");
+    in_task(move || {
+        let leaf = unsafe { aura_direct_enum_new_typed(cell, 0) };
+        let mut misses = 0;
+        for i in 0..=255 {
+            let child = unsafe { aura_direct_enum_new_int64(cell, 6, i) };
+            let fields = [leaf, child, leaf];
+            let parent = unsafe { aura_direct_enum_new_children(cell, 2, fields.as_ptr(), 3) };
+            if !unsafe { &*parent }.is_frozen() {
+                misses += 1;
+            }
+            let got = aura_direct_variant_take_payload(parent, 1);
+            assert_eq!(aura_direct_variant_payload_int64(got, 0), i);
+            unsafe {
+                aura_direct_release_value(got);
+                aura_direct_release_value(parent);
+            }
+        }
+        assert!(misses >= 128);
+    });
+}
+
+#[test]
+fn frozen_children_publish_only_complete_nodes_to_other_tasks() {
+    use crate::native_runtime::{aura_direct_enum_new_children, aura_direct_enum_new_int64};
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+        .expect("registered");
+    std::thread::scope(|threads| {
+        for _ in 0..4 {
+            threads.spawn(move || {
+                in_task(move || {
+                    for i in (20..36).cycle().take(200) {
+                        let a = unsafe { aura_direct_enum_new_int64(cell, 6, i) };
+                        let b = unsafe { aura_direct_enum_new_int64(cell, 6, i + 1) };
+                        let parent =
+                            unsafe { aura_direct_enum_new_children(cell, 1, [a, b].as_ptr(), 2) };
+                        for index in 0..2 {
+                            let field = aura_direct_variant_take_payload(parent, index);
+                            assert_eq!(aura_direct_variant_payload_int64(field, 0), i + index);
+                            unsafe { aura_direct_release_value(field) };
+                        }
+                        unsafe { aura_direct_release_value(parent) };
+                    }
+                });
+            });
+        }
+    });
+}

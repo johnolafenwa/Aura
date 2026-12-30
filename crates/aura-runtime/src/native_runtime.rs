@@ -8371,6 +8371,13 @@ fn frozen_program_value_slots() -> &'static Mutex<Vec<&'static std::sync::atomic
     SLOTS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// Each node is published after every child. The program releases nodes
+/// in reverse publication order, before releasing the leaf slots.
+fn frozen_node_slots() -> &'static Mutex<Vec<&'static AtomicUsize>> {
+    static SLOTS: OnceLock<Mutex<Vec<&'static AtomicUsize>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 /// The words of the program's data that keep a shared variant box for
 /// generated code (see [`aura_direct_enum_unit_cell`]). The box belongs to
 /// its layout's slot, so the program's end only empties them.
@@ -8410,6 +8417,21 @@ fn clear_direct_module_constants() {
     states.clear();
     drop(order);
     drop(states);
+    for slot in frozen_node_slots()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .rev()
+    {
+        let node = slot.swap(0, Ordering::AcqRel) as *mut OpaqueValue;
+        // SAFETY: the program has ended and every frozen child is still
+        // live. Release the handles directly. The generic, iterative
+        // value drop would take a copy of each shared subtree.
+        unsafe {
+            (*node).ref_count.store(0, Ordering::Release);
+            free_typed_variant(node);
+        }
+    }
     // A constant may hold a literal's frozen box, so the literals' boxes
     // go after every constant.
     for slot in frozen_program_value_slots()
@@ -21135,6 +21157,88 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed_boxes(
         }
         boxed
     })
+}
+
+/// A recursive variant made entirely of other variants of the same
+/// enum. Share a node only when every child is itself a frozen, fully
+/// initialized variant. A hit consumes no references, as frozen values
+/// take none. Other inputs use ordinary ownership and construction.
+///
+/// # Safety
+///
+/// As for [`aura_direct_enum_new_typed_boxes`]. The compiler writes no
+/// further payloads after constructing a node made only of children.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_enum_new_children(
+    cell: *const EnumLayoutCell,
+    variant: i64,
+    boxes: *const *mut OpaqueValue,
+    count: usize,
+) -> *mut OpaqueValue {
+    // SAFETY: all misses pass the original arguments and references on.
+    let make = || unsafe { aura_direct_enum_new_typed_boxes(cell, variant, boxes, count) };
+    if !(1..=3).contains(&count) {
+        return make();
+    }
+    // SAFETY: the cell and the input array are live by the caller's contract.
+    let Ok(layout) = (unsafe { registered_enum_layout(cell) }) else {
+        return make();
+    };
+    let children = unsafe { slice::from_raw_parts(boxes, count) };
+    let mut hash = 0u64;
+    for &child in children {
+        // SAFETY: each input is a live box. Module constants lose their
+        // typed view on freezing. Only cached leaves and completed nodes
+        // have both the frozen count and this enum's access code.
+        let Some(h) = (unsafe { child.as_ref() }) else {
+            return make();
+        };
+        if !h.is_frozen() || h.list_access.load(Ordering::Acquire) != layout.access() {
+            return make();
+        }
+        hash = hash.rotate_left(17) ^ child as u64;
+    }
+    let Some(slots) = layout.child_slots(variant as usize, count) else {
+        return make();
+    };
+    let start = (hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize;
+    // Even if the first few distinct nodes hash to the same slot,
+    // a shallow tree should share every level.
+    for step in 0..16 {
+        let slot = &slots[(start + step) % slots.len()];
+        let stored = slot.load(Ordering::Acquire) as *mut OpaqueValue;
+        if !stored.is_null() {
+            // SAFETY: a published node lives until program teardown.
+            // Its block holds exactly these initialized pointer slots.
+            let fields = unsafe { (*stored).list_elements.get() as *const *mut OpaqueValue };
+            if unsafe { slice::from_raw_parts(fields, count) } == children {
+                return stored;
+            }
+            continue;
+        }
+
+        let built = make();
+        let mut registry = frozen_node_slots()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.load(Ordering::Acquire) != 0 {
+            // Another thread won. Keep the ordinary box we already made.
+            return built;
+        }
+        // SAFETY: the fresh box is private, every child is frozen, and
+        // readers acquire the slot only after registration. A borrowed
+        // child therefore cannot offer write access through the parent.
+        unsafe {
+            freeze_direct_value(built);
+            (*built)
+                .list_access
+                .store(layout.access(), Ordering::Release);
+        }
+        registry.push(slot);
+        slot.store(built as usize, Ordering::Release);
+        return built;
+    }
+    make()
 }
 
 /// As [`aura_direct_release_last_owned_value`], for a box generated code

@@ -78,6 +78,8 @@ struct VariantPlan {
     key: OnceLock<VariantKey>,
     /// Initialized only for variants built with a small int64 payload.
     small_integers: OnceLock<Box<[AtomicUsize; 256]>>,
+    /// Bounded table of immutable variants made only of child handles.
+    children: OnceLock<Box<[AtomicUsize; 128]>>,
     name: RuntimeName,
     payloads: Vec<Place>,
     /// The offset of each payload kept in a box of its own, in order.
@@ -187,6 +189,32 @@ impl EnumLayout {
         }
     }
 
+    /// Only complete, contiguous handle blocks can be compared as
+    /// pointer tuples. In particular a variant with inline scalar fields
+    /// still awaits stores from generated code.
+    pub(crate) fn child_slots(
+        &'static self,
+        index: usize,
+        count: usize,
+    ) -> Option<&'static [AtomicUsize; 128]> {
+        let plan = self.variants.get(index)?;
+        if !plan.inline
+            || plan.payloads.len() != count
+            || plan.box_offsets.len() != count
+            || !plan
+                .box_offsets
+                .iter()
+                .enumerate()
+                .all(|(i, &offset)| offset == i * std::mem::size_of::<usize>())
+        {
+            return None;
+        }
+        Some(
+            plan.children
+                .get_or_init(|| Box::new([const { AtomicUsize::new(0) }; 128])),
+        )
+    }
+
     /// The offset in the block of each payload of variant `index` that is
     /// kept in a box of its own, in payload order.
     pub(crate) fn box_offsets(&self, index: usize) -> &[usize] {
@@ -279,6 +307,7 @@ impl EnumLayout {
                 VariantPlan {
                     key: OnceLock::new(),
                     small_integers: OnceLock::new(),
+                    children: OnceLock::new(),
                     name: layout_name(variant.name.as_str()),
                     payloads,
                     box_offsets,

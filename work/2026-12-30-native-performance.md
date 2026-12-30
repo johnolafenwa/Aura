@@ -227,3 +227,31 @@ original loop remains on a miss. LLVM vectorizes the interior filter.
   for checked Rust and 31.15 ms for release Rust. The CPU time fell
   by 21% at width 512 and 23% at 1,800. Release Rust was 7% faster at
   width 512.
+
+## Recursive Variants
+
+A variant made of one to three handles to the same enum can reuse an
+identical frozen node. The compiler excludes variants with further
+payload writes. The runtime checks the complete layout, frozen counts,
+access codes and every child in order. Up to 16 probes in a table of
+128 slots per variant keep lookup and storage bounded. Only publication
+takes a lock. A full probe sequence or a race falls back to normal
+ownership. Shutdown releases parents before children using the typed
+variant destructor. The general value destructor copied subtrees.
+
+At depth 14 the binary trees program allocated 29 boxes and freed 29,
+against 1,600,188 allocated and freed before the change. Over 31 runs
+on one core the median CPU times were 29.16 ms for Aura, 89.06 ms
+before this change, 61.42 ms for checked Rust and 55.74 ms for release
+Rust. The optimization helps repeated identical nodes. Trees with
+distinct payloads do not have that structure.
+
+- All 38 focused compiler tests, 1,961 runtime tests and 29
+  representation tests passed. These include concurrent readers,
+  collisions, unfinished payloads, a full table and shutdown counts.
+- The new list-copy and consuming-match fixture proves all 10 checks.
+  It and the existing shared, cross-task and typed variant fixtures
+  matched expected output in MIR and both native check modes.
+- The mixed-payload recovery fixture intentionally fails an assertion.
+  Verification refused the assertion with AU5101 as expected. The
+  fixture passed in both native modes and MIR with `--no-verify`.
