@@ -156,6 +156,17 @@ pub fn next_retry_runtime_backoff(backoff: i128) -> Result<i128> {
     Ok(next)
 }
 
+/// Opens a connection for a sandboxed process, which cannot open its own:
+/// the address, the time by which it must be open, and a way to wait until
+/// a socket has something to read.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type SandboxConnect =
+    fn(&str, Option<Instant>, &dyn Fn(i32) -> io::Result<()>) -> io::Result<StdTcpStream>;
+
+/// Set once in a sandboxed process, before its function runs.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) static SANDBOX_CONNECT: std::sync::OnceLock<SandboxConnect> = std::sync::OnceLock::new();
+
 pub fn propagate_retry_task_cancellation() {
     if current_lightweight_task_cancellation().is_some_and(|context| context.is_cancelled()) {
         panic::panic_any(TaskCancelledSignal);
@@ -17419,6 +17430,14 @@ impl TcpStreamValue {
         deadline: Option<Instant>,
         cancellation: Option<&CancellationContext>,
     ) -> io::Result<Self> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(connect) = SANDBOX_CONNECT.get() {
+            check_deadline_and_cancellation(deadline, cancellation)?;
+            let stream = connect(address, deadline, &|socket| {
+                wait_for_fd_event(socket, host_io::POLLIN, deadline, cancellation)
+            })?;
+            return Self::from_std(stream);
+        }
         if let Ok(candidate) = address.parse::<SocketAddr>() {
             return Self::connect_address_before(candidate, deadline, cancellation);
         }

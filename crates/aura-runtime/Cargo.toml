@@ -86,5 +86,11 @@ rcgen = "0.13"
 saphyr-parser = "0.4.1"
 toml_edit = "0.22"
 
+# Its processes start this test program again as their sandboxes, which needs
+# a `main` of its own.
+[[test]]
+name = "sandbox"
+harness = false
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)'] }

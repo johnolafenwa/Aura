@@ -86,6 +86,8 @@ pub mod runtime_config;
 pub mod runtime_reactor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime_value;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sandbox;
 #[cfg(any(windows, test))]
 #[cfg(not(target_arch = "wasm32"))]
 mod socket_watcher;

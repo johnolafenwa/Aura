@@ -11,8 +11,12 @@ jobs:
       matrix:
         os: [macos-15, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 1}
-      - run: sw_vers; uname -a; cc -w -o /tmp/p .sandbox-probe/mac.c && /tmp/p
+      - run: sw_vers; cargo test -p aura-runtime --test sandbox
+      - run: cargo test -p aura-runtime --lib sandbox

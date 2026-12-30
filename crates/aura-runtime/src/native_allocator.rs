@@ -254,7 +254,7 @@ impl ThreadBlocks {
             // SAFETY: the chunk layout has a nonzero size.
             cut = unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK, STEP)) };
             if cut.is_null() {
-                return cut;
+                return refused();
             }
             // SAFETY: the end is one past the new chunk.
             self.end.set(unsafe { cut.add(CHUNK) });
@@ -467,13 +467,39 @@ unsafe fn free_small_block_unnamed(class: usize, block: *mut u8) {
 #[inline(never)]
 unsafe fn system_alloc(layout: Layout, zeroed: bool) -> *mut u8 {
     // SAFETY: the caller's contract.
-    unsafe {
+    let block = unsafe {
         if zeroed {
             System.alloc_zeroed(layout)
         } else {
             System.alloc(layout)
         }
+    };
+    if block.is_null() {
+        return refused();
     }
+    block
+}
+
+/// The system allocator's larger or smaller block, out of line as it is.
+#[inline(never)]
+unsafe fn system_realloc(block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    let moved = unsafe { System.realloc(block, layout, new_size) };
+    if moved.is_null() {
+        return refused();
+    }
+    moved
+}
+
+/// What an allocation the system refused returns. In a sandboxed process
+/// under a memory limit it ends the process instead, which tells the caller
+/// why the call failed.
+#[cold]
+#[inline(never)]
+fn refused() -> *mut u8 {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    crate::sandbox::child::memory_refused();
+    ptr::null_mut()
 }
 
 /// Frees a block of [`system_alloc`], out of line as it is.
@@ -488,7 +514,12 @@ fn unlisted_block(class: usize) -> *mut u8 {
     let batch = take_shared_batch(class);
     if batch.is_null() {
         // SAFETY: a class layout has a nonzero size.
-        return unsafe { System.alloc(Layout::from_size_align_unchecked(class_size(class), STEP)) };
+        return unsafe {
+            system_alloc(
+                Layout::from_size_align_unchecked(class_size(class), STEP),
+                false,
+            )
+        };
     }
     // SAFETY: the batch is ours now; the rest of it goes back.
     unsafe {
@@ -581,7 +612,7 @@ unsafe impl GlobalAlloc for AuraAllocator {
         let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
         match (class_of(layout), class_of(new_layout)) {
             // SAFETY: the caller's contract.
-            (None, None) => unsafe { System.realloc(block, layout, new_size) },
+            (None, None) => unsafe { system_realloc(block, layout, new_size) },
             (Some(old), Some(new)) if old == new => block,
             (Some(old), Some(new))
                 if old < new
