@@ -22110,3 +22110,45 @@ fn private_plain_rows_require_unaliased_appends_and_read_only_walks() {
         assert!(!uses_table(&changed), "{changed}");
     }
 }
+
+#[test]
+fn private_plain_rows_group_only_pure_contiguous_projections() {
+    let source = include_str!("../tests/fixtures/run-pass/private_row_group.au");
+    let groups = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_report")
+            .iter()
+            .any(|s| s.ends_with("aura_direct_rows_group"))
+    };
+    assert!(groups(source));
+    // Different field names are fine. A computation, an observable
+    // statement or a change of field order must keep the loop.
+    assert!(groups(
+        &source
+            .replace(
+                "    weight: int64\n\n\ndef report",
+                "    mass: int64\n\n\ndef report"
+            )
+            .replace("weight=r.weight", "mass=r.weight")
+            .replace("weight=-1", "mass=-1")
+            .replace("sample.weight", "sample.mass")
+    ));
+    for changed in [
+        source.replace("value=r.value", "value=r.value + 1"),
+        source.replace(
+            "value=r.value, weight=r.weight",
+            "value=r.weight, weight=r.value",
+        ),
+        source.replace("groups[r.day]", "groups[r.day + 1]"),
+        source.replace(
+            "        groups[r.day]",
+            "        print(r.value)\n        groups[r.day]",
+        ),
+        source.replace(
+            "        groups[r.day]",
+            "        if r.value == 7:\n            continue\n        groups[r.day]",
+        ),
+    ] {
+        assert!(!groups(&changed), "{changed}");
+    }
+}

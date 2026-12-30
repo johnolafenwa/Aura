@@ -283,6 +283,7 @@ runtime_functions! {
     RowsAdd => ("aura_direct_rows_add", [I64], None),
     RowsLen => ("aura_direct_rows_len", [I64], Some(I64)),
     RowsIndex => ("aura_direct_rows_index", [I64, I64, I64, I64], Some(I64)),
+    RowsGroup => ("aura_direct_rows_group", [I64, I64, I64, I64, I64, I64, I64], Some(I64)),
     RowsPush => ("aura_direct_rows_push", [I64, I64, I64], None),
     RowsView => ("aura_direct_rows_view", [I64, I64, I64, I64, I64], Some(I64)),
     VecReadPlain => ("aura_direct_vec_read_plain", [I64, I64, I64, I64, I64, I64], None),

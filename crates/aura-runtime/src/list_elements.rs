@@ -236,6 +236,11 @@ impl TypedElements {
         index * self.stride()..(index + 1) * self.stride()
     }
 
+    /// Whole records, each padded to the stride of this layout.
+    pub(crate) fn words(&self) -> &[u64] {
+        &self.words
+    }
+
     /// The words of element `index`, which hold its layout's bytes.
     pub fn element_words(&self, index: usize) -> &[u64] {
         &self.words[self.range(index)]

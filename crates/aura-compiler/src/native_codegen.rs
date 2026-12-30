@@ -7224,6 +7224,9 @@ impl<'a> FunctionCompiler<'a> {
         if let Some(fill) = fill {
             self.emit_scalar_fill(fill)?;
         }
+        if !self.private_rows.is_empty() {
+            self.emit_row_group(&block.label)?;
+        }
         if let Some(steps) = steps {
             self.emit_float_steps(steps)?;
         }

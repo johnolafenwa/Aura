@@ -4,6 +4,8 @@
 //! its row temporary is released. All other uses keep ordinary lists.
 
 use super::*;
+#[path = "native_codegen_row_groups.rs"]
+mod groups;
 use crate::mir::terminator_place_mentions;
 use list_snapshots::root;
 use split_parts::named_places;
@@ -18,6 +20,7 @@ struct Table {
 #[derive(Default)]
 pub(super) struct Rows {
     tables: HashMap<String, Table>,
+    groups: HashMap<String, groups::Group>,
     empty: HashSet<String>,
     writes: HashMap<String, (String, Var)>,
     views: HashMap<String, (String, Var, Var)>,
@@ -312,6 +315,9 @@ impl FunctionCompiler<'_> {
         if !self.private_rows.is_empty() {
             self.list_snapshots
                 .retain(|s| !self.private_rows.claims(&s.region.list));
+            if let Some(uses) = &uses {
+                self.plan_row_groups(f, uses)?;
+            }
         }
         Ok(())
     }

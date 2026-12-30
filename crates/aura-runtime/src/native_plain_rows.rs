@@ -152,7 +152,7 @@ pub unsafe extern "C-unwind" fn aura_direct_rows_push(
             value_mut(table, |value| {
                 let (rows, data) = buffers_mut(value);
                 let width = data[0] as usize;
-                let first = if width <= 2 { 4 } else { 1 };
+                let first = first_capacity(width);
                 let row = &mut rows[index * 2..][..2];
                 let mut offset = row[0] as usize;
                 let len = row[1] as usize;
@@ -198,4 +198,174 @@ pub unsafe extern "C-unwind" fn aura_direct_rows_view(
             })
         }
     })
+}
+
+/// Offsets in words. Generated code has checked that each destination
+/// field occupies the same word as the projected field of the input.
+#[derive(Clone, Copy)]
+struct Projection {
+    stride: usize,
+    key: usize,
+    start: usize,
+}
+
+/// Count the records in each row, allocate once and scatter in input
+/// order. Returning zero leaves the table unchanged for the ordinary
+/// loop. A failed key reports the first invalid index.
+fn group(
+    rows: &mut [u64],
+    data: &mut Vec<u64>,
+    source: &[u64],
+    plan: Projection,
+) -> Result<usize, i64> {
+    let width = data[0] as usize;
+    if data.len() != HEADER
+        || source.is_empty()
+        || plan.key >= plan.stride
+        || width > plan.stride
+        || plan.start > plan.stride - width
+        || !source.len().is_multiple_of(plan.stride)
+    {
+        return Ok(0);
+    }
+    let count = rows.len() / 2;
+    let index = |record: &[u64]| {
+        let raw = record[plan.key] as i64;
+        let pos = if (raw as u64) < count as u64 {
+            raw as usize
+        } else {
+            normalize_vec_index(raw, count).unwrap_or(count)
+        };
+        (pos, raw)
+    };
+    for record in source.chunks_exact(plan.stride) {
+        let (pos, raw) = index(record);
+        if pos >= count {
+            rows.fill(0);
+            return Err(raw);
+        }
+        rows[pos * 2 + 1] += 1;
+    }
+    let mut end = HEADER;
+    for row in rows.chunks_exact_mut(2) {
+        let len = row[1] as usize;
+        if len != 0 {
+            // A later ordinary append must find exactly the capacity
+            // that growing this row one record at a time would provide.
+            let capacity = len.next_power_of_two().max(first_capacity(width));
+            row[0] = end as u64;
+            row[1] = 0;
+            end = capacity
+                .checked_mul(width)
+                .and_then(|n| end.checked_add(n))
+                .expect("row capacity overflow");
+        }
+    }
+    *data = vec![0; end];
+    data[0] = width as u64;
+    for record in source.chunks_exact(plan.stride) {
+        let (pos, _) = index(record);
+        let row = &mut rows[pos * 2..][..2];
+        let at = row[0] as usize + row[1] as usize * width;
+        data[at..at + width].copy_from_slice(&record[plan.start..plan.start + width]);
+        row[1] += 1;
+    }
+    Ok(source.len() / plan.stride)
+}
+
+fn first_capacity(width: usize) -> usize {
+    if width <= 2 {
+        4
+    } else {
+        1
+    }
+}
+
+/// Attempt an entire loop of appends into empty rows. Return the number
+/// consumed so the same loop can handle an unsupported source layout.
+///
+/// # Safety
+///
+/// As for [`aura_direct_rows_add`]. `source` is a distinct live list,
+/// `cell` is its expected registered layout and the selected words have
+/// the same types in the source and destination. The key is an int64.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_rows_group(
+    table: *mut OpaqueValue,
+    source: *mut OpaqueValue,
+    cell: *const super::PlainLayoutCell,
+    key: usize,
+    start: usize,
+    line: i64,
+    column: i64,
+) -> usize {
+    task_runtime_boundary(|| {
+        // SAFETY: the cell is registered. The caller holds distinct
+        // references to the immutable input and the private table.
+        let layout = unsafe { super::plain_layout_in(cell) };
+        let plan = Projection {
+            stride: layout.stride_words(),
+            key,
+            start,
+        };
+        let result = super::with_vector(source, |list| {
+            let ListElements::Typed(records) = &list.elements else {
+                return Ok(0);
+            };
+            if !std::ptr::eq(records.layout(), layout) {
+                return Ok(0);
+            }
+            // SAFETY: the table is owned by this call alone.
+            unsafe {
+                value_mut(table, |value| {
+                    let (rows, data) = buffers_mut(value);
+                    group(rows, data, records.words(), plan)
+                        .map_err(|index| (index, rows.len() / 2))
+                })
+            }
+        });
+        result.unwrap_or_else(|(index, len)| direct_vec_index_error(index, len, line, column))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_plain_rows_count_then_scatter_and_reject_bad_keys() {
+        for width in [1, 2, 3, 7] {
+            let mut data = vec![0; HEADER];
+            data[0] = width as u64;
+            let mut rows = vec![0; 2 * 47];
+            let mut source = Vec::new();
+            let mut expected = vec![Vec::new(); 47];
+            for i in 0..2700_u64 {
+                let key = (i * 11 % 37) as i64 - 14;
+                source.extend([i, key as u64]);
+                let dest = &mut expected[key.rem_euclid(47) as usize];
+                for k in 0..width {
+                    source.push(i + k as u64);
+                    dest.push(i + k as u64);
+                }
+            }
+            let plan = Projection {
+                stride: width + 2,
+                key: 1,
+                start: 2,
+            };
+            let saved = source[11 * plan.stride + 1];
+            source[11 * plan.stride + 1] = (-48_i64) as u64;
+            assert_eq!(group(&mut rows, &mut data, &source, plan), Err(-48));
+            assert_eq!(rows, vec![0; 94]);
+            source[11 * plan.stride + 1] = saved;
+            assert_eq!(group(&mut rows, &mut data, &source, plan), Ok(2700));
+            assert_eq!(group(&mut rows, &mut data, &source, plan), Ok(0));
+            for (row, words) in rows.chunks_exact(2).zip(&expected) {
+                let off = row[0] as usize;
+                assert_eq!(row[1] as usize * width, words.len());
+                assert_eq!(&data[off..off + words.len()], words);
+            }
+        }
+    }
 }

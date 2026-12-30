@@ -798,3 +798,37 @@ Peak resident memory fell from 98,864 to 62,728 KiB. Both Rust
 profiles used 66,316 KiB. At 200,000 nodes the program created and
 freed 12 boxes against 200,012. A profile still attributed 11% of
 samples to per-record appends.
+
+## Grouping Records In Two Passes
+
+For a loop that only appends adjacent scalar fields to a row chosen
+by an int64 field, the compiler can ask the runtime to count records
+per row, allocate storage once and copy the records in source order.
+The original loop starts at the number of records copied. A different
+input layout or an earlier append leaves the cursor at zero. Each row
+keeps the capacity that ordinary appends would have given it.
+
+This requires a private table. The compiler checks the loop body, field
+types, layout offsets and all uses of the loop temporaries. The runtime
+checks the source layout and every row selector. Negative selectors
+count from the end. The first invalid selector reports the original
+position. The count pass changes no visible value.
+
+The red tests lacked the grouping function and emitted only individual
+appends. Three runtime cases passed, including four widths and a bad
+key in the middle of the source. All 63 focused compiler tests passed.
+Two fixtures and ten additional programs matched MIR with and without
+proved checks. A different key position, a single field, repeated
+grouping, a pre-filled row and both invalid index directions exercised
+the new call. An effect, a filter and a different field order kept the
+ordinary loop. The new fixture proved 12 of 17 checks. The dynamic
+row indices and the product remain runtime-checked. As in the first
+row fixture, the sum across a list traversal reports AU5104.
+
+In 19 rotating runs on CPU 4, graph paths took 182.01 ms wall time
+against 323.43 with per-record appends and the same runtime. Checked
+Rust took 217.02 and release Rust 211.67. Peak resident memory was
+55,648 KiB against 62,764 with incremental growth and 66,316 for
+both Rust profiles. All outputs agreed. The SQL decoder fix restored
+the immediate append path, with 384,431 boxes allocated and freed
+against 597,808 during the regression.

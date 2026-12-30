@@ -373,7 +373,7 @@ impl FunctionCompiler<'_> {
     }
 
     /// The address of `record`'s cell.
-    fn plain_cell(&mut self, record: &PlainRecord) -> Val {
+    pub(super) fn plain_cell(&mut self, record: &PlainRecord) -> Val {
         let cell = self.builder.import_data(record.cell);
         self.builder.symbol_value(types::I64, cell)
     }
