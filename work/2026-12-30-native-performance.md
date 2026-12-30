@@ -635,3 +635,37 @@ subtractions next to successful scalar reads. It removed 18 operations
 from the virtual machine, but the machine took 34.76 ms against 33.61.
 Graph paths, SQL and file I/O also slowed down. Each comparison used the
 same compiler and runtime with just that optimization switched off.
+
+## Integer Dictionaries
+
+An empty, unreserved dictionary populated through the native two-integer
+assignment keeps ordered pairs of words. Consecutive keys need only a
+checked offset. A gap or reinsertion builds the usual keyed hash index.
+Deleting leaves a hole. Once holes outnumber live entries the map packs
+them. A generic read materializes ordinary entries once. A later write
+uses those same slots. The writer checks again after taking an exclusive
+borrow in case the last other reader materialized its snapshot.
+
+The tests first failed on missing storage and on the missing exclusive
+borrow check. They cover copies, concurrent observation, mixed reads,
+full-width keys, replacement, deletion, compaction and insertion order.
+The runtime suite passed 1,979 tests. The additional snapshot check
+passed among 58 focused tests. Four dictionary fixtures agreed across
+MIR and both native modes.
+
+In an isolated probe, insert 200,001 keys and read five permutations
+using index `(j * 311 + pass) % 200001`. XOR every result. Start with
+an empty dictionary for compact storage. For ordinary storage, start
+with one literal entry and delete it before filling. Every run printed
+200000. With keys equal to their index, the medians over 11 runs on
+CPU 4 were 25.11 and 173.91 ms. Multiplying each key by 997 gave 102.47
+and 172.40 ms. Peak resident memory was about 12 and 31 MiB. Two builds
+were active on other cores. The fixed-input probes proved all 12 or 14
+checks. The initial argument-driven probe left argument indexing
+unmodeled and addition runtime-checked because a lookup can return any
+int64.
+
+With the same program objects and only the runtime relinked, SQL took
+85.20 ms against 98.18 over 23 runs. Reversing the build order gave
+80.10 against 83.93 over 25 runs. LZW took 56.58 against 55.47 and
+53.68 against 52.68. Its small, sparse maps need a separate look.

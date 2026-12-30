@@ -17125,7 +17125,12 @@ unsafe fn map_get_int64_word_in_boundary(map: *mut OpaqueValue, key: i64, out: *
     task_runtime_boundary(|| {
         // SAFETY: the caller's contract.
         with_map(map, |map| unsafe {
-            map_lookup_word(map.entries.value_of_i64(key), out)
+            if let Some(found) = map.entries.get_word_pair(key) {
+                out.write(found.unwrap_or(0));
+                i64::from(found.is_some())
+            } else {
+                map_lookup_word(map.entries.value_of_i64(key), out)
+            }
         })
     })
 }
@@ -17152,6 +17157,9 @@ unsafe fn confined_indexed_map_word_of_i64(map: *mut OpaqueValue, key: i64) -> O
     let Value::Map(map) = (unsafe { &*header.value.get() }) else {
         return None;
     };
+    if let Some(found) = map.entries.get_word_pair(key) {
+        return Some(found.map_or((0, 0), |word| (1, word)));
+    }
     match map.entries.indexed_value_of_i64(key)? {
         None => Some((0, 0)),
         Some(Value::Int(integer)) => integer
@@ -17524,8 +17532,7 @@ pub extern "C-unwind" fn aura_direct_map_discard_int64(
     key: i64,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        let removed = with_map_entries_mut(map, |entries| entries.remove_i64(key));
-        drop(removed);
+        with_map_entries_mut(map, |entries| entries.discard_word(key));
         std::ptr::null_mut()
     })
 }
@@ -17886,7 +17893,11 @@ pub extern "C-unwind" fn aura_direct_map_index_int64_pair(
     column: i64,
 ) -> i64 {
     task_runtime_boundary(|| {
-        let found = with_map(map, |map| map.entries.value_of_i64(key).map(unbox_int64_of));
+        let found = with_map(map, |map| {
+            map.entries
+                .get_word_pair(key)
+                .unwrap_or_else(|| map.entries.value_of_i64(key).map(unbox_int64_of))
+        });
         found.unwrap_or_else(|| {
             let rendered_key = Value::Int(IntegerValue::from_i64(key)).render();
             missing_dict_key(&rendered_key, line, column)
@@ -17993,7 +18004,7 @@ pub extern "C-unwind" fn aura_direct_map_set_index_int64_pair(
 ) {
     task_runtime_boundary(|| {
         with_map_entries_mut(map, |entries| {
-            entries.insert_i64(key, Value::Int(IntegerValue::from_i64(value)));
+            entries.set_word_pair(key, value);
         })
     })
 }

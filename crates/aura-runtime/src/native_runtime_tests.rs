@@ -37960,3 +37960,51 @@ fn splitting_a_pair_writes_two_owned_strings_or_two_nulls() {
         }
     }
 }
+
+#[test]
+fn word_dictionaries_keep_native_pairs_until_a_generic_read() {
+    for shared in [false, true] {
+        let map = super::aura_direct_map_empty();
+        if shared {
+            unsafe { super::share_direct_value(map) };
+        }
+        for key in -4_i64..50 {
+            super::aura_direct_map_set_index_int64_pair(map, key, !key);
+        }
+        let snapshot = super::with_map(map, |map| map.entries.clone());
+        assert_eq!(snapshot.get_word_pair(1), Some(Some(!1)));
+        super::aura_direct_map_discard_int64(map, 1);
+        let mut out = 77;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut out) },
+            0
+        );
+        assert_eq!(out, 0);
+        super::aura_direct_map_set_index_int64_pair(map, 1, i64::MIN);
+        assert_eq!(
+            super::aura_direct_map_index_int64_pair(map, 1, 0, 0),
+            i64::MIN
+        );
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut out) },
+            1
+        );
+        assert_eq!(out, i64::MIN);
+        assert_eq!(snapshot.get_word_pair(1), Some(Some(!1)));
+        let boxed_key = int_value(1);
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_word(map, boxed_key, &mut out) },
+            1
+        );
+        assert_eq!(out, i64::MIN);
+        super::aura_direct_map_set_index_int64_pair(map, 1, 3);
+        assert_eq!(super::aura_direct_map_index_int64_pair(map, 1, 0, 0), 3);
+        assert!(super::with_map(map, |map| map.entries.get_word_pair(1)).is_none());
+        super::aura_direct_map_clear_in_place(map);
+        assert!(super::with_map(map, |map| map.entries.is_empty()));
+        unsafe {
+            release_value(boxed_key);
+            release_value(map)
+        };
+    }
+}

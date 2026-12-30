@@ -1944,3 +1944,113 @@ fn short_name_lookups_recheck_candidates_after_removal_and_packing() {
         assert_eq!(entries.value_of(&text(name)), Some(&int(2)));
     }
 }
+
+#[test]
+fn word_dictionaries_keep_holes_and_reinsertions_in_order() {
+    let mut entries = DictEntries::new();
+    for i in -16..800 {
+        entries.set_word_pair(i, i + 1);
+    }
+    assert!(matches!(&entries.storage, Storage::Words(map) if map.is_dense()));
+    entries.set_word_pair(1, i64::MIN);
+    entries.discard_word(4);
+    entries.discard_word(-16);
+    entries.discard_word(-16);
+    assert_eq!(entries.len(), 814);
+    for (key, expected) in [
+        (1, Some(i64::MIN)),
+        (4, None),
+        (-16, None),
+        (799, Some(800)),
+        (i64::MAX, None),
+    ] {
+        assert_eq!(entries.get_word_pair(key), Some(expected));
+    }
+    let snapshot = entries.clone();
+    entries.set_word_pair(4, i64::MAX);
+    entries.set_word_pair(801, -1);
+    assert_eq!(snapshot.get_word_pair(4), Some(None));
+    assert_eq!(entries.get_word_pair(4), Some(Some(i64::MAX)));
+    assert!(matches!(&entries.storage, Storage::Words(map) if !map.is_dense()));
+    assert_eq!(entries.first(), Some(&(int(-15), int(-14))));
+    assert_eq!(entries.last(), Some(&(int(801), int(-1))));
+    let slot = entries.position_i64(4).unwrap();
+    assert_eq!(entries.at_slot(slot), &(int(4), int(i64::MAX)));
+    entries.set_word_pair(4, 7);
+    assert_eq!(entries.at_slot(slot), &(int(4), int(7)));
+    assert_eq!(entries.insert(int(1), text("one")), Some(int(i64::MIN)));
+    assert_eq!(entries.value_of_i64(1), Some(&text("one")));
+    assert_eq!(snapshot.value_of_i64(1), Some(&int(i64::MIN)));
+    assert_eq!(snapshot.value_of_i64(4), None);
+}
+
+#[test]
+fn word_dictionaries_match_eager_entries_across_clears_resizes_and_copies() {
+    let mut entries = DictEntries::new();
+    let mut expected = DictEntries::new();
+    let mut snapshots = Vec::new();
+    for first in [i64::MAX, 0, i64::MIN, -1] {
+        for i in 0..3000_i64 {
+            let key = first.wrapping_add(if i < 100 { i } else { i * 557 % 919 });
+            if i % 7 == 3 {
+                entries.discard_word(key);
+                expected.remove_i64(key);
+            } else {
+                entries.set_word_pair(key, !i);
+                expected.insert_i64(key, int(!i));
+            }
+            assert_eq!(entries.len(), expected.len());
+            assert_eq!(
+                entries.get_word_pair(key).unwrap().map(int).as_ref(),
+                expected.value_of_i64(key)
+            );
+            if i == 99 || i == 2203 {
+                snapshots.push((entries.clone(), expected.clone()));
+            }
+        }
+        for i in 0..920 {
+            entries.discard_word(first.wrapping_add(i));
+            expected.remove_i64(first.wrapping_add(i));
+        }
+        assert!(entries.is_empty());
+        entries.set_word_pair(3, 4);
+        expected.insert_i64(3, int(4));
+        entries.clear();
+        expected.clear();
+        assert_eq!(entries.len(), 0);
+    }
+    for (entries, expected) in snapshots {
+        assert_eq!(entries.into_vec(), expected.into_vec());
+    }
+    entries.set_word_pair(0, 1);
+    entries.try_reserve(64).unwrap();
+    assert!(entries.capacity() >= 65);
+    assert_eq!(entries.value_of_i64(0), Some(&int(1)));
+}
+
+#[test]
+fn word_dictionaries_check_for_a_materialized_snapshot_after_detaching() {
+    let mut entries = DictEntries::new();
+    for i in -32..32 {
+        entries.set_word_pair(i, i);
+    }
+    entries.discard_word(-7);
+    let snapshot = entries.clone();
+    let Storage::Words(words) = &mut entries.storage else {
+        panic!("expected compact storage")
+    };
+    let snapshot = std::thread::spawn(move || {
+        let pos = snapshot.position_i64(6).unwrap();
+        assert_eq!(snapshot.at_slot(pos), &(int(6), int(6)));
+        pos
+    });
+    let pos = snapshot.join().unwrap();
+    // The last other reader has finished. The storage is ours again,
+    // but a generic reader built the cache while holding its copy.
+    assert!(words.is_unique());
+    assert!(word_pairs::Words::unobserved_mut(words).is_none());
+    entries.set_word_pair(6, 111);
+    assert_eq!(entries.at_slot(pos), &(int(6), int(111)));
+    entries.discard_word(6);
+    assert_eq!(entries.value_of_i64(6), None);
+}
