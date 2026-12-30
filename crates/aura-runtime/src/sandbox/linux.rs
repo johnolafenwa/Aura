@@ -117,7 +117,13 @@ pub fn lock_down(limits: &Limits) -> Result<(), Failure> {
 }
 
 /// Sets both values of a limit, without raising either.
-fn set_limit(resource: libc::__rlimit_resource_t, value: u64) -> io::Result<()> {
+/// What names a limit: C libraries differ on its type.
+#[cfg(target_env = "gnu")]
+type Resource = libc::__rlimit_resource_t;
+#[cfg(not(target_env = "gnu"))]
+type Resource = libc::c_int;
+
+fn set_limit(resource: Resource, value: u64) -> io::Result<()> {
     // SAFETY: plain system calls that read and write the value given.
     unsafe {
         let mut limit: libc::rlimit = std::mem::zeroed();
@@ -417,6 +423,14 @@ mod filter {
         }
     }
 
+    // `libc` names these two only for some systems.
+    const FCHMODAT2: libc::c_long = 452;
+    const KEXEC_FILE_LOAD: libc::c_long = if cfg!(target_arch = "x86_64") {
+        320
+    } else {
+        294
+    };
+
     /// Calls no function has. Each reaches outside the process, or gives
     /// the kernel more to get wrong than the function is worth.
     const DENIED: &[libc::c_long] = &[
@@ -478,7 +492,7 @@ mod filter {
         libc::SYS_chmod,
         libc::SYS_fchmod,
         libc::SYS_fchmodat,
-        libc::SYS_fchmodat2,
+        FCHMODAT2,
         #[cfg(target_arch = "x86_64")]
         libc::SYS_chown,
         #[cfg(target_arch = "x86_64")]
@@ -536,8 +550,7 @@ mod filter {
         libc::SYS_finit_module,
         libc::SYS_delete_module,
         libc::SYS_kexec_load,
-        #[cfg(target_arch = "x86_64")]
-        libc::SYS_kexec_file_load,
+        KEXEC_FILE_LOAD,
         libc::SYS_reboot,
         libc::SYS_syslog,
         libc::SYS_acct,
