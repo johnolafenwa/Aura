@@ -3328,3 +3328,50 @@ task safepoints and freestanding builds retain the calls.
   an interval from 0.768 to 0.849. It also took 0.886 times the
   build before the string copy change in 45 pairs. That interval
   ran from 0.856 to 0.963.
+
+## Comparison After Dictionary Joins
+
+At `33f5a704`, all 34 check and timed outputs agreed with the cutoff
+and both Rust profiles. Eleven rotations ran without concurrent
+builds. The harness pinned 28 programs to CPU 4 and let the host
+schedule the six programs that use multiple workers.
+
+| Baseline | Median ratio | Wins | Median without five loopback programs | Wins without loopback |
+| --- | ---: | ---: | ---: | ---: |
+| Checked Rust | 0.815 | 24 | 0.796 | 21 |
+| Release Rust | 0.823 | 23 | 0.823 | 20 |
+| 0.19 cutoff | 0.707 | 27 | 0.671 | 25 |
+
+The 95% intervals from 3,000 resamples of whole rotations within
+each program were 0.784 to 0.858 for checked Rust and 0.789 to 0.866
+for release Rust. They describe this set of programs and this host.
+The browser took 1.730 times checked Rust. The spreadsheet took
+1.894 times release Rust. Those were the highest point estimates.
+
+The key-value server took 1,785 ms against 322 ms at the cutoff and
+1,788 and 1,790 ms for Rust. Both Aura builds have moved between
+those two timing groups on this host. Keep this case in the totals
+and report its variability.
+
+## Literal Dictionary Writes
+
+An indexed assignment with a string literal key passes the literal
+bytes to the existing view setter. The dictionary owns a key on
+insertion. Updating a slot needs no copy. A value expression can
+call other functions without shortening the literal's lifetime.
+
+- The regression first counted 200 clones at 100 iterations and
+  20 at ten. The counts agree after the change. Both representation
+  tests and nine compiler and interface tests passed. MIR and both
+  native modes agreed on 320 results with empty, long, Unicode and
+  zero-containing keys. The programs wrote booleans, integers,
+  strings and lists before and after copying the dictionaries.
+- All eight checks proved on a probe writing an integer and a string
+  one million times. Wall time fell to 0.822 of the control over
+  39 pairs, with an interval from 0.784 to 0.849. At 1,000 iterations
+  the clone count fell from 2,001 to one.
+- At 10,000 pages the template renderer cloned 630,000 fewer keys.
+  Every box was freed. The 61-pair interval for wall time ran from
+  0.985 to 1.060. The intervals also included one for the document
+  database, SQL engine, LRU cache and interpreter. Compiler tests
+  ran on other cores.

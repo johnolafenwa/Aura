@@ -23197,6 +23197,33 @@ def main():
 }
 
 #[test]
+fn indexed_writes_use_a_literal_key_without_owning_a_string_box() {
+    let source = r#"def write(flags: mut dict[str, bool], totals: mut dict[str, int64], n: int64):
+    flags[""] = n > 0
+    totals["café"] = n
+
+def main():
+    mut flags: dict[str, bool] = {}
+    mut totals: dict[str, int64] = {}
+    write(flags, totals, 19)
+    print(flags)
+    print(totals)
+"#;
+    let mir = lower_source_to_mir(source).expect("literal key stores lower");
+    let object = emit_unoptimized_object(&mir).expect("literal key stores emit");
+    let calls = object_function_referenced_symbols(&object, "aura_fn_write");
+    for symbol in [
+        "aura_direct_map_set_index_view",
+        "aura_direct_map_set_index_int64_view",
+    ] {
+        assert!(calls.iter().any(|s| s.ends_with(symbol)), "{symbol}");
+    }
+    assert!(!calls
+        .iter()
+        .any(|s| s.ends_with("aura_direct_string_literal_cell")));
+}
+
+#[test]
 fn string_key_updates_use_views_for_disjoint_scalar_maps() {
     let source = include_str!("../tests/fixtures/run-pass/string_key_updates.au");
     let symbols = |source: &str| {

@@ -22261,6 +22261,34 @@ impl<'a> FunctionCompiler<'a> {
         };
         let key_direct_ty = ensure_direct_type(&key_ty, &self.classes, "dict key")?;
         let value_direct_ty = ensure_direct_type(&value_ty, &self.classes, "Map value")?;
+        if op == DictOp::SetIndex && key_ty == Type::named("str") {
+            // A literal stays live even when evaluating the value calls
+            // out. An update can compare the bytes without cloning a key.
+            if let [MirArg {
+                value: Operand::String(key),
+                ..
+            }, value, ..] = args
+            {
+                let (ptr, len) = self.string_constant(key.as_bytes())?;
+                let (entry, word) = if value_direct_ty == DirectType::Scalar(ScalarKind::Int64) {
+                    (
+                        RuntimeFn::MapSetIndexInt64View,
+                        self.load_word(value, ScalarKind::Int64, true)?,
+                    )
+                } else {
+                    let boxed =
+                        self.load_operand_as_opaque_direct(&value.value, &value_direct_ty)?;
+                    (
+                        RuntimeFn::MapSetIndexView,
+                        self.transfer_owned_opaque_value(&boxed),
+                    )
+                };
+                self.builder
+                    .call(self.runtime[entry], &[map, ptr, len, word]);
+                self.store_receiver_back(receiver_place, &object)?;
+                return Ok(unit_value(&mut *self.builder));
+            }
+        }
         let args = args.iter().collect::<Vec<_>>();
         let int32 = ScalarKind::Int32;
         let list = |element: Type| Type::Named("list".to_string(), vec![element]);

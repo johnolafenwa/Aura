@@ -29,7 +29,8 @@ Last updated: 2026-12-30
   keys in a private numbered dictionary without entering a task boundary.
   Copy a dictionary string directly into its lookup result. Preserve
   integer offsets after sparse dictionary deletions. Read text from a
-  borrowed dictionary directly into an append-only join.
+  borrowed dictionary directly into an append-only join. Update a
+  dictionary with a literal key without cloning it.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -79,7 +80,12 @@ Last updated: 2026-12-30
   The join removed 840,000 boxes from template rendering. The renderer
   took 0.823 times its control and 0.886 times the build before the
   string copy change. Both native modes and MIR matched 1,156 rows.
-- Remaining: check literal dictionary writes and local joins.
+  In a quiet comparison at `33f5a704` all 34 outputs agreed.
+  The medians were 0.815 times checked Rust and 0.823 times release
+  Rust, with 24 and 23 wins. The largest ratios were 1.730 and
+  1.894. The literal key probe took 0.822 times its control across
+  39 pairs. Both native modes matched MIR on 320 results.
+- Remaining: check local joins and the slowest workloads.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

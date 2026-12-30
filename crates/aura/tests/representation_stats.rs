@@ -1160,3 +1160,25 @@ def main():
     };
     assert_eq!(sample(100), sample(10));
 }
+
+#[test]
+fn literal_dictionary_assignments_do_not_clone_the_key_on_every_write() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def main():
+    mut flags: dict[str, bool] = {{}}
+    mut counts: dict[str, int64] = {{}}
+    for i in range({n}):
+        counts["café"] = i
+        flags[""] = i % 2 == 0
+    print(counts["café"])
+    print(flags[""])
+"#
+        );
+        let (out, stats) = run_with_stats("repr-literal-keys", &source, "direct");
+        assert_eq!(out, format!("{}\nfalse\n", n - 1));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.clones
+    };
+    assert_eq!(sample(100), sample(10));
+}
