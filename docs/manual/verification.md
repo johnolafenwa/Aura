@@ -1366,10 +1366,10 @@ every check.
 | --- | --- |
 | `aura build`, also with `--lib` or `--target` | Those proved within a short limit. |
 | `aura build --keep-proved-checks` | None. |
-| `aura build --debug` | None. |
+| `aura build --dev` or `aura build --debug` | None. |
 | `aura build --no-verify`, or level `off` | None, since nothing was verified. |
 | `aura build --freestanding` | None, since no verification runs before it. |
-| Any of these but `--debug`, with `--remove-proved-checks` | Those proved within the limit of `aura verify`. |
+| Any of these but `--dev` and `--debug`, with `--remove-proved-checks` | Those proved within the limit of `aura verify`. |
 
 A plain build spends little time on a hard check. The solver gets about a
 second for each one, and after three checks of a function run out of time,

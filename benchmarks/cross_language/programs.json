@@ -47,7 +47,8 @@
   "gunzip": {
     "check": ["500"],
     "bench": ["50000"],
-    "expected": "gunzip bytes=18418 total=739076 same=true"
+    "expected": "gunzip bytes=18418 total=739076 same=true",
+    "build_times": true
   },
   "hashing": {
     "check": ["10000"],
@@ -147,7 +148,8 @@
   "sql_engine": {
     "check": ["2000"],
     "bench": ["10000"],
-    "expected": "sql_engine statements=4000 inserted=2380 selected=1071 groups=24 updated=383 deleted=206 scans=12 live=2174 checksum=300992313"
+    "expected": "sql_engine statements=4000 inserted=2380 selected=1071 groups=24 updated=383 deleted=206 scans=12 live=2174 checksum=300992313",
+    "build_times": true
   },
   "stream_io": {
     "check": ["1000", "{workdir}"],

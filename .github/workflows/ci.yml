@@ -628,6 +628,13 @@ jobs:
         shell: bash
         run: scripts/smoke-homebrew.sh "$AURA_CI_ARCHIVE"
 
+      # Last, so the packages above run without a solver on the path.
+      - name: Install Z3 for the build-time check
+        run: bash scripts/install-z3.sh
+
+      - name: Check first builds and rebuilds after an edit
+        run: npm run check:build-times
+
   # The x86-64 CLI builds for every Linux target it has no runtime library
   # for, with the packs both Linux runners made, and the arm64 programs run
   # under emulation.

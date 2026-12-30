@@ -178,7 +178,9 @@ Omit `source_ref` to make the workflow download the exact VSIX attached to the
 release. The workflow confirms that the GitHub Release exists and verifies the
 packaged publisher and plain version. It then publishes to the Marketplace,
 and to Open VSX if its secret is configured. The release tag remains the
-immutable version identity.
+immutable version identity. The publishing tools come from the branch you
+run the workflow on, so a corrected tool on `main` can publish an older
+release. A registry that already has the version is skipped.
 
 An explicit `source_ref` selects the extension-only patch path above. Use it
 only when the rebuilt source is intentionally the artifact you publish.

@@ -74,6 +74,15 @@ impl Partition {
         Self::with_units(object, 1)
     }
 
+    /// One unit that defines everything and shares it with other objects,
+    /// as a development build's units are linked.
+    pub(super) fn shared(object: &LlvmModule) -> Self {
+        let mut partition = Self::whole(object);
+        partition.function_shared.fill(true);
+        partition.data_shared.fill(true);
+        partition
+    }
+
     /// The units `object` splits into.
     pub(super) fn split(object: &LlvmModule) -> Self {
         let reached = reached_functions(object);
@@ -321,6 +330,16 @@ fn called_functions(body: &super::FunctionIr) -> BTreeSet<usize> {
 /// data object the linker sees, and whatever a reached function calls or
 /// takes the address of, or a reached data object holds the address of.
 fn reached_functions(object: &LlvmModule) -> Vec<bool> {
+    reached_from(object, |_| false).0
+}
+
+/// Which functions and data objects a program can reach, as
+/// [`reached_functions`] says, or can reach from a data object `kept`
+/// holds for.
+pub(super) fn reached_from(
+    object: &LlvmModule,
+    kept: impl Fn(&super::DataDecl) -> bool,
+) -> (Vec<bool>, Vec<bool>) {
     use crate::native_backend::Linkage;
     let mut functions = object
         .functions
@@ -330,7 +349,7 @@ fn reached_functions(object: &LlvmModule) -> Vec<bool> {
     let mut data = object
         .data
         .iter()
-        .map(|decl| decl.linkage != Linkage::Local)
+        .map(|decl| decl.linkage != Linkage::Local || kept(decl))
         .collect::<Vec<_>>();
     let mut function_work = (0..functions.len())
         .filter(|function| functions[*function])
@@ -377,7 +396,7 @@ fn reached_functions(object: &LlvmModule) -> Vec<bool> {
             }
         }
     }
-    functions
+    (functions, data)
 }
 
 /// The recorded instructions of `decl`'s body. The copy that
