@@ -147,13 +147,29 @@ fn packed_positions(mut words: Vec<u64>, reverse: bool) -> Option<Vec<usize>> {
     Some(words.into_iter().map(|v| (v & mask) as usize).collect())
 }
 
-fn packed_text_order(texts: &[&[u8]], reverse: bool) -> Option<Vec<usize>> {
+fn packed_text_positions<T>(
+    texts: &[T],
+    reverse: bool,
+    bytes: impl Fn(&T) -> &[u8],
+) -> Option<Vec<usize>> {
     // A trailing zero can tie a shorter key's padding. A longer string
     // could need a comparison beyond the eight bytes we keep.
-    if texts.len() < 256 || texts.iter().any(|t| t.len() > 8 || t.last() == Some(&0)) {
+    if texts.len() < 256
+        || texts.iter().any(|text| {
+            let t = bytes(text);
+            t.len() > 8 || t.last() == Some(&0)
+        })
+    {
         return None;
     }
-    packed_positions(texts.iter().map(|text| str_prefix(text)).collect(), reverse)
+    packed_positions(
+        texts.iter().map(|text| str_prefix(bytes(text))).collect(),
+        reverse,
+    )
+}
+
+fn packed_text_order(texts: &[&[u8]], reverse: bool) -> Option<Vec<usize>> {
+    packed_text_positions(texts, reverse, |t| *t)
 }
 
 fn packed_integer_order<T: Ord + Copy + Into<i128>>(
@@ -179,6 +195,10 @@ fn str_positions(texts: &[&[u8]], reverse: bool) -> Vec<usize> {
     if let Some(order) = packed_text_order(texts, reverse) {
         return order;
     }
+    prefix_positions(texts, reverse)
+}
+
+fn prefix_positions(texts: &[&[u8]], reverse: bool) -> Vec<usize> {
     let mut pairs = texts
         .iter()
         .enumerate()
@@ -290,7 +310,11 @@ pub fn sort_elements(elements: &mut ListElements, reverse: bool) -> Result<()> {
             )
         }),
         ListElements::Texts(values) => {
-            values.sort_by(|a, b| directed(a.as_str().cmp(b.as_str()), reverse))
+            if let Some(order) = packed_text_positions(values, reverse, |s| s.as_bytes()) {
+                apply_slice_positions(values, order);
+            } else {
+                values.sort_by(|a, b| directed(a.as_str().cmp(b.as_str()), reverse))
+            }
         }
         ListElements::Values(values) => sort_values(values, itself, reverse)?,
         ListElements::Boxes(boxes) => sort_values(boxes, ElementBox::value, reverse)?,
@@ -326,10 +350,11 @@ fn sorted_positions(keys: &ListElements, reverse: bool) -> Result<Vec<usize>> {
         ListElements::Float32(keys) => {
             float_positions(keys.iter().map(|key| f64::from(*key)), reverse)
         }
-        ListElements::Texts(keys) => {
-            let texts = keys.iter().map(|s| s.as_bytes()).collect::<Vec<_>>();
-            str_positions(&texts, reverse)
-        }
+        ListElements::Texts(keys) => packed_text_positions(keys, reverse, |s| s.as_bytes())
+            .unwrap_or_else(|| {
+                let texts = keys.iter().map(|s| s.as_bytes()).collect::<Vec<_>>();
+                prefix_positions(&texts, reverse)
+            }),
         ListElements::Values(keys) => value_positions(keys, itself, reverse)?,
         ListElements::Boxes(keys) => value_positions(keys, ElementBox::value, reverse)?,
         ListElements::Bool(_) => {

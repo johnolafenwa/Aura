@@ -21,7 +21,8 @@ Last updated: 2026-12-30
   tables in parts. Compare 16 bytes at a time in bounded, counted
   and sentinel search loops.
   Find consecutive integer keys by offset. Request zeroed storage for
-  large scalar fills.
+  large scalar fills. Sort short compact strings together with their
+  original positions.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -48,8 +49,10 @@ Last updated: 2026-12-30
   probe counted 253 yields in all three builds.
   Both fill tests passed. A sparse eight-million-integer probe used
   0.194 times the prior peak memory across 33 pairs.
-- Remaining: recognize proved length invariants on fills, then measure
-  dictionary and sorting changes and the slower programs.
+  All 20 list sort tests passed. Sorting 100,000 records took 0.894
+  times the previous wall time across 81 pairs.
+- Remaining: test proved length invariants on fills, narrower integer
+  sorts and the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

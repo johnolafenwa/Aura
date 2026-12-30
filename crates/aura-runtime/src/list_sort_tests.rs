@@ -434,3 +434,33 @@ fn packed_orders_use_only_bits_that_can_be_recovered_exactly() {
         );
     }
 }
+
+#[test]
+fn compact_text_sorts_use_exact_words_and_keep_the_original_positions_of_ties() {
+    use crate::text::Text;
+    let labels = ["abc", "ab", "a\0b", "", "é", "Ω", "🐈", "abcd"];
+    for extra in ["ab", "ab\0", "ab longer than a word", "12345678"] {
+        let mut words = (0..4096)
+            .map(|i| Text::from(labels[i * 7 % labels.len()]))
+            .collect::<Vec<_>>();
+        words[987] = Text::from(extra);
+        for reverse in [false, true] {
+            let mut order = (0..words.len()).collect::<Vec<_>>();
+            order.sort_by(|&i, &j| directed(words[i].as_str().cmp(words[j].as_str()), reverse));
+            let packed = packed_text_positions(&words, reverse, |s| s.as_bytes());
+            assert_eq!(packed.as_ref(), (extra == "ab").then_some(&order));
+            let original = ListElements::Texts(words.clone().into());
+            assert_eq!(sorted_positions(&original, reverse).unwrap(), order);
+            let mut sorted = original.clone();
+            sort_elements(&mut sorted, reverse).unwrap();
+            let (ListElements::Texts(sorted), ListElements::Texts(before)) = (&sorted, &original)
+            else {
+                panic!()
+            };
+            for (i, &pos) in order.iter().enumerate() {
+                assert_eq!(sorted[i].as_str(), words[pos].as_str());
+                assert_eq!(before[i].as_str(), words[i].as_str());
+            }
+        }
+    }
+}

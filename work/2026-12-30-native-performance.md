@@ -3004,3 +3004,31 @@ uses the existing fill.
 - A second version with an explicit length invariant proved all ten
   checks but still emitted individual pushes. The compiler needs to
   recognize the remaining calculations of a proved loop invariant.
+
+## Sorting Compact Text Lists
+
+Compact string lists try the single-word ordering described above.
+The sorter reads the bytes from the stored strings. It can skip
+building a separate list of references when the key and its original
+position fit together. A direct sort applies the permutation to the
+strings. A keyed sort returns the positions. Both preserve ties even
+in reverse order. Long strings, ambiguous padding and keys that need
+too many bits retain their comparison paths.
+
+- The new test first failed on the missing generic operation. All 20
+  list sort tests passed. The test compares both sort directions and
+  permutations against a stable sort and checks a retained snapshot.
+- Sorting 100,000 records took 0.894 times the prior wall time across
+  81 alternating pairs. The interval was 0.871 to 0.933. CPU time was
+  0.888 and peak memory was unchanged. Word frequency took 1.003 times
+  its prior wall time over 27 pairs, with an interval of 0.963 to 1.051.
+  Both builds in this comparison included the same experimental decimal
+  reader. That reader passed the 14 text dictionary tests and was faster
+  on isolated keys. Over 131 cache pairs wall time was 0.995 and CPU
+  time was 1.019. I dropped it.
+- The search changes emitted vector comparisons in the Markdown
+  renderer, SQL engine and browser. Their wall time intervals included
+  one over 53, 53 and 23 pairs. Another experiment split 102 cold
+  regions into separate functions for pattern matching. Over 49 pairs
+  CPU time was 0.992 and the wall time ratio was 1.066. Both intervals
+  included one. The extra pass is out.
