@@ -12601,13 +12601,13 @@ impl TextStorage<'_> {
 }
 
 /// A confined list with unshared storage and a known element type.
-/// All other appends go through [`with_vector_mut`].
+/// All other writes go through [`with_vector_mut`].
 ///
 /// # Safety
 ///
 /// `vec` is null or a live box, and no other access to it is in progress.
 #[inline(always)]
-unsafe fn str_push_storage<'a>(
+unsafe fn confined_text_storage<'a>(
     vec: *mut OpaqueValue,
 ) -> Option<(&'a OpaqueValue, TextStorage<'a>)> {
     // SAFETY: the caller's contract.
@@ -12685,7 +12685,7 @@ unsafe fn push_only_str_box(vec: *mut OpaqueValue, value: *mut OpaqueValue) -> b
     }
     // SAFETY: generated code passes null or a live list, distinct
     // from the string box, with no other access in progress.
-    if let Some((list, storage)) = unsafe { str_push_storage(vec) } {
+    if let Some((list, storage)) = unsafe { confined_text_storage(vec) } {
         let Value::String(text) = std::mem::replace(cell, Value::Unit) else {
             unreachable!("checked above")
         };
@@ -12721,7 +12721,7 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_literal(
     task_runtime_boundary(|| {
         let text = literal_text(ptr, len);
         // SAFETY: generated code passes null or a live list.
-        if let Some((list, values)) = unsafe { str_push_storage(vec) } {
+        if let Some((list, values)) = unsafe { confined_text_storage(vec) } {
             values.push(list, text);
             return;
         }
@@ -12963,7 +12963,7 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_push_bytes_or(
 #[inline(always)]
 fn push_copied_text(vec: *mut OpaqueValue, text: crate::text::Text) {
     // SAFETY: generated code passes null or a live list.
-    if let Some((list, values)) = unsafe { str_push_storage(vec) } {
+    if let Some((list, values)) = unsafe { confined_text_storage(vec) } {
         values.push(list, text);
         return;
     }
@@ -15469,6 +15469,48 @@ pub extern "C-unwind" fn aura_direct_vec_set_index_discarded(
     })
 }
 
+/// Replace an existing string without changing the storage, length or
+/// element type. A cached string view only needs the updated entry.
+///
+/// # Safety
+///
+/// `vec` is null or a live box with no concurrent access to its
+/// confined contents. The text has already been copied out.
+#[inline]
+unsafe fn replace_confined_text(
+    vec: *mut OpaqueValue,
+    index: i64,
+    text: crate::text::Text,
+) -> Result<(), crate::text::Text> {
+    // SAFETY: the caller's contract. This rejects shared boxes and
+    // snapshots before borrowing the storage for a write.
+    let Some((header, storage)) = (unsafe { confined_text_storage(vec) }) else {
+        return Err(text);
+    };
+    let len = match &storage {
+        TextStorage::Texts(values) => values.len(),
+        TextStorage::Values(values) => values.len(),
+    };
+    let Some(position) = normalize_vec_index(index, len).filter(|&i| i < len) else {
+        return Err(text);
+    };
+    let slot = match storage {
+        TextStorage::Texts(values) => &mut values[position],
+        TextStorage::Values(values) => match &mut values[position] {
+            Value::String(slot) => slot,
+            _ => return Err(text),
+        },
+    };
+    *slot = text;
+    header
+        .shape_tag
+        .store(std::ptr::null_mut(), Ordering::Relaxed);
+    if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Str as u32 {
+        header.keep_str_view(position);
+    }
+    Ok(())
+}
+
 /// Replaces a string element with a copy of borrowed UTF-8 bytes.
 /// The bytes can come from the same list, even the element being replaced.
 #[cfg_attr(not(coverage), no_mangle)]
@@ -15483,8 +15525,12 @@ pub extern "C-unwind" fn aura_direct_vec_set_str_view(
     task_runtime_boundary(|| {
         crate::runtime_value::representation_stats::note_clone();
         // Finish reading the bytes before the list can release them.
-        let value = Value::String(literal_text(ptr, len));
-        set_vec_element(vec, index, value, line, column);
+        let text = literal_text(ptr, len);
+        // SAFETY: generated code supplies a live box with the access
+        // needed for a store. No borrow of its old element remains.
+        if let Err(text) = unsafe { replace_confined_text(vec, index, text) } {
+            set_vec_element(vec, index, Value::String(text), line, column);
+        }
     })
 }
 

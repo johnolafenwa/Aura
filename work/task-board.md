@@ -15,7 +15,8 @@ Last updated: 2026-12-30
   and split strings without whole value tags. Format private suffixes
   directly into a string addition. Append literal replacement results
   directly into private joins. Compare short literal prefixes and
-  suffixes in place after checking the length.
+  suffixes in place after checking the length. Replace text in a
+  private list without rebuilding its string view.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -30,8 +31,9 @@ Last updated: 2026-12-30
   and 3,200 escaping cases. Template rendering used 830,000 fewer boxes
   and took 0.886 times its prior wall time across 63 pairs. All 38
   representation tests passed. Both native modes and MIR matched
-  23,976 prefix and suffix results.
-- Remaining: measure small dictionary access, class field storage and
+  23,976 prefix and suffix results. The private replacement probe
+  took 0.621 times the previous wall time across 65 pairs.
+- Remaining: measure class field storage and
   the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.

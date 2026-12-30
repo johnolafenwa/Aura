@@ -39438,3 +39438,53 @@ fn appending_replaced_text_preserves_separators_and_retries_without_mutating() {
         );
     }
 }
+
+#[test]
+fn replacing_one_confined_text_preserves_the_other_view_entries() {
+    use crate::list_elements::ListElements;
+    let long = "abcß".repeat(64);
+    for elements in [
+        ListElements::texts(vec!["a".into(), "b".into(), "c".into()]),
+        ListElements::from(vec![
+            Value::string("a"),
+            Value::string("b"),
+            Value::string("c"),
+        ]),
+    ] {
+        let list = super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::named("str"),
+            elements,
+            str_view: Default::default(),
+        }));
+        let set = |i, text: &str| {
+            // SAFETY: the list is live and no other access is in progress.
+            unsafe { super::replace_confined_text(list, i, text.into()) }
+        };
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        super::aura_direct_tag_value_type_cell(list, &cell, b"list[str]".as_ptr(), 9);
+        let tagged = || {
+            !unsafe { &*list }
+                .shape_tag
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .is_null()
+        };
+        assert!(tagged());
+        assert!(set(0, "first").is_ok());
+        assert!(!tagged());
+        unsafe { &*list }.make_str_view();
+        assert!(set(-2, &long).is_ok());
+        assert_eq!(str_view_texts(list), ["first", &long, "c"]);
+        for i in [i64::MIN, -4, 3, i64::MAX] {
+            assert_eq!(set(i, "miss").unwrap_err().as_str(), "miss");
+        }
+        let snapshot = unsafe { super::value_ref(list) }.clone();
+        assert_eq!(set(1, "later").unwrap_err().as_str(), "later");
+        assert_eq!(str_view_texts(list), ["first", &long, "c"]);
+        drop(snapshot);
+        assert!(set(1, "🐈\0").is_ok());
+        assert_eq!(str_view_texts(list), ["first", "🐈\0", "c"]);
+        unsafe { super::share_direct_value(list) };
+        assert!(set(2, "last").is_err());
+        unsafe { release_value(list) };
+    }
+}

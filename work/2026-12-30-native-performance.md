@@ -2767,3 +2767,36 @@ literal, substring search or strip operation keeps its runtime call.
   The intervals for the browser and regex scanning included one.
   Other dictionary experiments were in this build and the machine
   was sharing CPU with the compiler tests.
+
+## Replacing Text In A Private List
+
+A write from borrowed bytes copies the source before releasing the old
+text. If the list owns its storage, it updates the slot directly, clears
+the cached type and refreshes that entry of any string view. Snapshots,
+shared lists, out-of-range indices and incompatible storage keep the
+usual write and diagnostics.
+
+- The first regression lacked the private write. A second assertion
+  caught a stale shape tag. Both pass for packed and ordinary lists,
+  including negative indices, snapshots, Unicode and a zero byte.
+- Across 65 pairs, replacing 1.6 million strings in 4,096 slots took
+  0.621 times the previous wall time. The bootstrap interval was 0.584
+  to 0.638. The trial also included a case conversion experiment that
+  this program does not use. The write helper's length contract proved.
+  Two reads after a built-in loop kept runtime bounds checks with AU5104.
+
+## Experiments Left Out
+
+- Converting inline ASCII case in overlapping 16-byte blocks took
+  1.148 times the previous wall time on short ASCII words in 45 pairs.
+  The interval included one on a mixed Unicode input. The verifier
+  left one addition runtime-checked because it does not model the
+  length after case conversion.
+- Returning a pointer for recursive dictionary hits and trying a
+  separate mutable lookup gave no repeatable gain. Over 79 pairs the
+  pointer version measured 0.985 times the previous wall time, with
+  an interval from 0.930 to 1.020. The existing calling convention stays.
+- Inserting prefetches ahead of a walk down a binary heap improved
+  one graph run. All three follow-up variants had intervals including
+  one in 45 rotations. Forwarding unchanged return fields through LLVM
+  calls also gave mixed results on regular expression matching.
