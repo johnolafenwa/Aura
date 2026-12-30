@@ -457,6 +457,7 @@ runtime_functions! {
     MapSetIndexView => ("aura_direct_map_set_index_view", [I64, I64, I64, I64], None),
     MapSetIndexInt64View => ("aura_direct_map_set_index_int64_view", [I64, I64, I64, I64], None),
     MapProbeSlotView => ("aura_direct_map_probe_slot_view", [I64, I64, I64, I64], Some(I64)),
+    MapProbeTextWord => ("aura_direct_map_probe_text_word", [I64, I64, I64, I64], Some(I64)),
     ValueSlotPushScalar => ("aura_direct_value_slot_push_scalar", [I64, I64, I64], None),
     SetEmpty => ("aura_direct_set_empty", [], Some(I64)),
     SetLen => ("aura_direct_set_len", [I64], Some(I64)),

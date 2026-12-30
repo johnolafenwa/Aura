@@ -22486,3 +22486,19 @@ fn string_list_replacement_copies_the_bytes_into_the_destination() {
         .replace("Names(names=[\"\"", "Names(names=[0");
     assert!(!uses_view(&union));
 }
+
+#[test]
+fn text_word_loans_use_scalar_slots_only_for_int64_values() {
+    let source = include_str!("../tests/fixtures/run-pass/text_word_loans.au");
+    let uses_slot = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_map_probe_text_word")
+    };
+    assert!(uses_slot(source));
+    // A dict with a different element width cannot lend an int64.
+    let narrow = source
+        .replace("int64", "int32")
+        .replace("mut literal =", "mut literal: dict[str, int32] =");
+    assert!(!uses_slot(&narrow));
+}

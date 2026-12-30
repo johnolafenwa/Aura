@@ -1455,8 +1455,17 @@ impl FunctionCompiler<'_> {
         }
         let map_box = self.load_root(map)?.values[0];
         let mutable = self.builder.iconst(types::I64, i64::from(mutable));
-        // A `str` key held as words is looked up from its bytes.
-        let probe = self.runtime[RuntimeFn::MapProbeSlotView];
+        // A string-keyed counter can lend its int64 directly. The
+        // generic slot probe lends an entire Value, never a bare word.
+        let word = key_ty.as_ref() == Some(&Type::named("str"))
+            && matches!(self.variable_types.get(map.as_str()),
+                Some(DirectType::Opaque(Type::Named(name, args)))
+                    if name == "dict" && args.get(1) == Some(&Type::named("int64")));
+        let probe = self.runtime[if word {
+            RuntimeFn::MapProbeTextWord
+        } else {
+            RuntimeFn::MapProbeSlotView
+        }];
         let held = self.call_with_held_str_key(&args[0].value, map_box, probe, &[mutable])?;
         let slot = match (held, key_ty) {
             (Some(slot), _) => slot,
@@ -1470,15 +1479,22 @@ impl FunctionCompiler<'_> {
             (None, Some(key_ty)) => {
                 let key_ty = ensure_direct_type(&key_ty, &self.classes, "dict key")?;
                 let key = self.load_operand_as_opaque_direct(&args[0].value, &key_ty)?;
-                let probe = self.runtime[RuntimeFn::MapProbeSlot];
-                self.builder
-                    .call(probe, &[map_box, key.values[0], mutable])
-                    .results[0]
+                if word {
+                    let (ptr, len) = self.str_box_words(key.values[0]);
+                    self.builder
+                        .call(probe, &[map_box, ptr, len, mutable])
+                        .results[0]
+                } else {
+                    let probe = self.runtime[RuntimeFn::MapProbeSlot];
+                    self.builder
+                        .call(probe, &[map_box, key.values[0], mutable])
+                        .results[0]
+                }
             }
         };
         let variable = self.declare_word_var();
         self.builder.def_var(variable, slot);
-        self.fused_entry_slots.insert(loan, variable);
+        self.fused_entry_slots.insert(loan, (variable, word));
         let found = self.builder.icmp_imm(IntCC::NotEqual, slot, 0);
         Ok(Some(ValueRef {
             values: vec![self.builder.uextend(types::I64, found)],
@@ -1804,7 +1820,11 @@ impl FunctionCompiler<'_> {
         let pushes = usage.lends && usage.mutable && self.push_entry_loans.contains(loan);
         let reached = match self.local_type(loan)? {
             DirectType::Scalar(ScalarKind::Int64) if !usage.lends => {
-                LoanTarget::Place(LoanPlace::MapValue)
+                if fused.is_some_and(|(_, word)| word) {
+                    LoanTarget::Place(LoanPlace::Scalar(ScalarElement::Int64))
+                } else {
+                    LoanTarget::Place(LoanPlace::MapValue)
+                }
             }
             DirectType::Opaque(Type::Named(name, _)) if pushes && name == "list" => {
                 LoanTarget::EntryList
@@ -1828,7 +1848,7 @@ impl FunctionCompiler<'_> {
         let join_block = self.builder.create_block();
         let slot = match fused {
             // An entry the test's probe could not follow takes the walk.
-            Some(probe) => {
+            Some((probe, _)) => {
                 let slot = self.builder.use_var(probe);
                 let followed = self.builder.icmp_imm(IntCC::UnsignedGreaterThan, slot, 1);
                 self.builder

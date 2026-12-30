@@ -24,6 +24,8 @@ use triomphe::Arc as EntriesArc;
 
 use hashbrown::HashTable;
 
+#[path = "collection_text_words.rs"]
+mod text_words;
 #[path = "collection_word_pairs.rs"]
 mod word_pairs;
 
@@ -744,6 +746,8 @@ enum Storage<T> {
     Union(Arc<UnionEntries<T>>),
     /// Direct integer keys and values, materialized on a generic read.
     Words(EntriesArc<word_pairs::Words<T>>),
+    /// String keys and int64 values stored together in the hash table.
+    TextWords(EntriesArc<text_words::TextWords<T>>),
 }
 
 /// Entries held as values: what a tape's entries become. `Storage` has the
@@ -1274,6 +1278,7 @@ impl<T> Clone for IndexedEntries<T> {
             Storage::Large(large) => Storage::Large(EntriesArc::clone(large)),
             Storage::Lazy(lazy) => Storage::Lazy(Arc::clone(lazy)),
             Storage::Words(words) => Storage::Words(EntriesArc::clone(words)),
+            Storage::TextWords(words) => Storage::TextWords(EntriesArc::clone(words)),
             Storage::Union(union) => Storage::Union(Arc::clone(union)),
         };
         Self { storage }
@@ -1393,6 +1398,7 @@ impl<T> IndexedEntries<T> {
             Storage::Large(large) => EagerRef::Large(large),
             Storage::Lazy(lazy) => lazy.realized_ref(),
             Storage::Words(words) => words.realized().by_ref(),
+            Storage::TextWords(words) => words.realized().by_ref(),
             Storage::Union(union) => EagerRef::Large(union.realized()),
         }
     }
@@ -1403,14 +1409,14 @@ impl<T> IndexedEntries<T> {
     fn eager_mut(&mut self) -> EagerMut<'_, T> {
         if matches!(
             self.storage,
-            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_)
+            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_)
         ) {
             self.take_realized();
         }
         match &mut self.storage {
             Storage::Small(entries) => EagerMut::Small(entries),
             Storage::Large(large) => EagerMut::Large(large),
-            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) => {
+            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_) => {
                 unreachable!("the entries were made eager")
             }
         }
@@ -1423,6 +1429,7 @@ impl<T> IndexedEntries<T> {
         match &self.storage {
             Storage::Lazy(lazy) => self.storage = lazy.realized().share().into_storage(),
             Storage::Words(words) => self.storage = words.realized().share().into_storage(),
+            Storage::TextWords(words) => self.storage = words.realized().share().into_storage(),
             Storage::Union(union) => {
                 self.storage = Storage::Large(EntriesArc::clone(union.realized()))
             }
@@ -1436,11 +1443,15 @@ impl<T> IndexedEntries<T> {
             Storage::Large(large) => Eager::Large(large),
             Storage::Lazy(lazy) => lazy.realized().share(),
             Storage::Words(words) => words.realized().share(),
+            Storage::TextWords(words) => words.realized().share(),
             Storage::Union(union) => Eager::Large(EntriesArc::clone(union.realized())),
         }
     }
 
     pub fn len(&self) -> usize {
+        if let Storage::TextWords(words) = &self.storage {
+            return words.len();
+        }
         if let Storage::Words(words) = &self.storage {
             return words.len();
         }
@@ -1523,7 +1534,7 @@ impl<T> IndexedEntries<T> {
                     return entry;
                 }
             }
-            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) => {}
+            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_) => {}
         }
         self.at_other_slot(slot)
     }
@@ -1602,7 +1613,7 @@ impl<T> IndexedEntries<T> {
     pub fn is_shared(&self) -> bool {
         if matches!(
             self.storage,
-            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_)
+            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_)
         ) {
             return true;
         }
@@ -1781,7 +1792,9 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                 EagerRef::Small(entries) => entries.iter().position(|entry| matches(entry.key())),
                 EagerRef::Large(large) => large.lookup(hash, matches),
             },
-            Storage::Union(_) | Storage::Words(_) => self.probe(hash, matches).0,
+            Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_) => {
+                self.probe(hash, matches).0
+            }
         }
     }
 
@@ -1956,7 +1969,10 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
         }
         // A tape's entries or a union are shared and never written: the
         // handle lets go of them without making them values first.
-        if matches!(self.storage, Storage::Lazy(_) | Storage::Union(_)) {
+        if matches!(
+            self.storage,
+            Storage::Lazy(_) | Storage::Union(_) | Storage::TextWords(_)
+        ) {
             *self = Self::default();
             return;
         }

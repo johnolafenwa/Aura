@@ -1254,3 +1254,37 @@ as they append each piece.
   Checked Rust took 330.66 ms and release Rust took 339.62 ms. The
   separate match program took 72.40 ms against 72.97 ms. These timings
   preceded the buffer reuse fix above.
+
+## String Keys And Integer Counters
+
+A dictionary filled through string keys and int64 stores can keep
+the text, the count and the insertion order in one hash bucket.
+Repeated updates can borrow the count in place. A write to a shared
+copy detaches the table before it borrows a count. An ordinary read
+of the ordered entries materializes them once. Further writes then
+use those entries, preserving any slot numbers the read exposed.
+Deletion repacks the order numbers when the gaps outnumber the live
+entries by more than 64.
+
+The native probe returns a scalar address only for a private table.
+It distinguishes a missing key from a hit requiring the runtime walk.
+The compiler uses the scalar address only for a direct int64 entry loan.
+The addition still checks overflow at the original expression.
+
+- The compiler test first failed to find the probe. Runtime tests first
+  failed to compile against the missing methods. A test comparing debug
+  strings of two representations now compares the ordered entries and types.
+- All 119 focused compiler tests and 2,006 runtime tests passed. The new
+  fixture and four related fixtures passed in the interpreter and both
+  native modes. Twelve more programs agreed with the interpreter on
+  output and with the previous native build on output, errors and status.
+  Both directions of int64 overflow reported AU4002.
+- Verification proved three of four checks in `text_word_loans.au`.
+  The addition through a borrowed count remains runtime-checked. The
+  verifier reports AU5104 because it cannot follow that borrow.
+- On CPU 4, 15 rotations with the local buffer reuse change took 29.69 ms
+  against 35.17 ms for the LRU cache and 105.71 ms against 110.73 ms for
+  CSV. Word counting took 281.32 ms against 372.60 ms. CPU time for
+  word counting was 274.69 ms against 332.58 ms. SQL took 79.23 ms
+  against 79.46 ms in 17 rotations. The comparison used the preceding
+  compiler and runtime on the same inputs.

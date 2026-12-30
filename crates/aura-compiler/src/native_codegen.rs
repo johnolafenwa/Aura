@@ -5765,7 +5765,9 @@ struct FunctionCompiler<'a> {
     /// The result temporary of a `try` write (see
     /// `Self::opens_with_try_write`) and the word its helper returned.
     pending_try_write: Option<(String, Val)>,
-    fused_entry_slots: HashMap<String, Var>,
+    /// The address found by a fused probe and whether it points at a
+    /// raw int64 instead of a runtime Value. Zero and one are sentinels.
+    fused_entry_slots: HashMap<String, (Var, bool)>,
     /// The entry loans whose key a view twin holds as words, with the key
     /// and the loan's selector variable, until a walk needs the key's box.
     deferred_entry_keys: HashMap<String, (String, Var)>,

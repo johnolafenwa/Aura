@@ -2157,3 +2157,78 @@ fn word_dictionaries_cache_exact_small_pairs_and_disambiguate_misses() {
     assert_eq!(cached(&entries, key), Some(None));
     assert_eq!(entries.get_word_pair(collision), Some(None));
 }
+
+#[test]
+fn text_word_updates_keep_order_snapshots_and_deletions() {
+    let mut entries = DictEntries::default();
+    let long = "λ".repeat(200);
+    let names = ["", "a", "a\0", "α", "∅", "🦀", &long];
+    let mut expected = Vec::<(String, i64)>::new();
+    for n in 0..6000 {
+        let key = names[(n * 257 + n / 29) % names.len()];
+        let index = expected.iter().position(|(k, _)| k == key);
+        if n > 0 && n % 3 == 1 {
+            let removed = index.map(|i| expected.remove(i).1);
+            assert_eq!(entries.take_text_word(key), Some(removed));
+        } else {
+            let value = if n % 2 == 0 {
+                i64::MAX - n as i64
+            } else {
+                i64::MIN + n as i64
+            };
+            entries.set_text_word(key, value);
+            if let Some(i) = index {
+                expected[i].1 = value;
+            } else {
+                expected.push((key.to_string(), value));
+            }
+        }
+        assert_eq!(entries.len(), expected.len());
+        for &name in &names {
+            let want = expected.iter().find(|(k, _)| k == name).map(|e| e.1);
+            assert_eq!(entries.get_text_word(name), Some(want));
+        }
+    }
+    let mut copy = entries.clone();
+    copy.set_text_word("other", 44);
+    assert_eq!(entries.get_text_word("other"), Some(None));
+    assert_eq!(copy.get_text_word("other"), Some(Some(44)));
+    let before = expected
+        .into_iter()
+        .map(|(k, v)| (text(&k), int(v)))
+        .collect::<Vec<_>>();
+    assert_eq!(entries.iter().cloned().collect::<Vec<_>>(), before);
+    // A generic update after materialization must see the same values.
+    entries.insert(text("other"), int(45));
+    assert_eq!(entries.value_of_str("other"), Some(&int(45)));
+    assert_eq!(copy.get_text_word("other"), Some(Some(44)));
+    assert_eq!(copy.take_text_word("other"), Some(Some(44)));
+    assert_eq!(copy.clone().into_vec(), before);
+    copy.clear();
+    assert!(copy.is_empty());
+    copy.set_text_word("x", 1);
+    assert_eq!(copy.into_vec(), vec![(text("x"), int(1))]);
+}
+
+#[test]
+fn large_text_word_tables_may_be_shared_and_then_updated() {
+    let mut entries = DictEntries::default();
+    for i in 0..10000 {
+        entries.set_text_word(&format!("{}-雪", i), i);
+    }
+    let old = entries.clone();
+    for i in 0..7000 {
+        assert_eq!(entries.take_text_word(&format!("{}-雪", i)), Some(Some(i)));
+    }
+    entries.set_text_word("1-雪", -42);
+    entries.set_text_word("7010-雪", -77);
+    assert_eq!(old.get_text_word("1-雪"), Some(Some(1)));
+    assert_eq!(entries.get_text_word("1-雪"), Some(Some(-42)));
+    assert_eq!(entries.len(), 3001);
+    let values = entries.into_vec();
+    assert_eq!(values.len(), 3001);
+    assert_eq!(values[0], (text("7000-雪"), int(7000)));
+    assert_eq!(values[10], (text("7010-雪"), int(-77)));
+    assert_eq!(values[3000], (text("1-雪"), int(-42)));
+    assert_eq!(old.into_vec().len(), 10000);
+}

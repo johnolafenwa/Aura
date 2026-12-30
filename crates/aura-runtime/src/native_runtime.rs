@@ -17352,7 +17352,14 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_str_word(
             // SAFETY: the caller's contract.
             Some(found) => unsafe { map_lookup_word(found.as_ref(), out) },
             // SAFETY: the caller's contract.
-            None => unsafe { map_lookup_word(map.entries.value_of_str(key), out) },
+            None => unsafe {
+                if let Some(found) = map.entries.get_text_word(key) {
+                    out.write(found.unwrap_or(0));
+                    i64::from(found.is_some())
+                } else {
+                    map_lookup_word(map.entries.value_of_str(key), out)
+                }
+            },
         })
     })
 }
@@ -17755,7 +17762,11 @@ pub extern "C-unwind" fn aura_direct_map_remove_payload_view(
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
         boxed_removed_payload(with_map_entries_mut(map, |entries| {
-            entries.remove_str(key).map(|(_, value)| value)
+            if let Some(removed) = entries.take_text_word(key) {
+                removed.map(|v| Value::Int(IntegerValue::from_i64(v)))
+            } else {
+                entries.remove_str(key).map(|(_, value)| value)
+            }
         }))
     })
 }
@@ -17770,7 +17781,11 @@ pub extern "C-unwind" fn aura_direct_map_discard_view(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
-        with_map_entries_mut(map, |entries| drop(entries.remove_str(key)));
+        with_map_entries_mut(map, |entries| {
+            if entries.take_text_word(key).is_none() {
+                entries.remove_str(key);
+            }
+        });
         std::ptr::null_mut()
     })
 }
@@ -18232,9 +18247,11 @@ pub extern "C-unwind" fn aura_direct_map_set_index_int64(
 ) {
     task_runtime_boundary(|| {
         let key = unsafe { consume_owned_value(key) };
-        with_map_mut(map, |map| {
-            map.entries
-                .insert(key, Value::Int(IntegerValue::from_i64(value)));
+        with_map_entries_mut(map, |entries| match key {
+            Value::String(text) => entries.set_text_word(text, value),
+            other => {
+                entries.insert(other, Value::Int(IntegerValue::from_i64(value)));
+            }
         });
     })
 }
@@ -18270,7 +18287,7 @@ pub extern "C-unwind" fn aura_direct_map_set_index_int64_view(
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
         with_map_entries_mut(map, |entries| {
-            entries.insert_str(key, Value::Int(IntegerValue::from_i64(value)));
+            entries.set_text_word(key, value);
         });
     })
 }
@@ -19224,6 +19241,37 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot_view(
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
         map_probe_slot(map, mutable != 0, |entries| entries.position_str(key))
+    })
+}
+
+/// The slot of an int64 in a string dictionary. A miss returns null.
+/// Address 1 means a hit that requires the ordinary runtime walk.
+/// Only a confined table lends a word for the duration of the entry loan.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_map_probe_text_word(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+    mutable: i64,
+) -> *mut i64 {
+    task_runtime_boundary(|| {
+        let key = literal_str(key_ptr, key_len);
+        // SAFETY: generated code keeps the map live through the probe.
+        let confined = unsafe { map.as_ref() }.is_some_and(|h| h.shared_lock().is_none());
+        let walk = |present: bool| std::ptr::without_provenance_mut(usize::from(present));
+        if confined && mutable != 0 {
+            return with_map_entries_mut(map, |entries| match entries.text_word_mut(key) {
+                Some(slot) => slot.map_or(std::ptr::null_mut(), std::ptr::from_mut),
+                None => walk(entries.position_str(key).is_some()),
+            });
+        }
+        with_map(map, |map| match map.entries.text_word(key) {
+            Some(slot) if confined => {
+                slot.map_or(std::ptr::null_mut(), |v| std::ptr::from_ref(v).cast_mut())
+            }
+            Some(slot) => walk(slot.is_some()),
+            None => walk(map.entries.position_str(key).is_some()),
+        })
     })
 }
 

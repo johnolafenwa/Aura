@@ -30384,6 +30384,17 @@ fn direct_str_membership_agrees_with_boxed_membership() {
 
 #[test]
 fn direct_view_keyed_writes_agree_with_boxed_writes() {
+    // Generic and specialized writes can choose different storage.
+    // Compare the actual type tags, keys and values in insertion order.
+    let contents = |map| {
+        super::with_map(map, |m| {
+            (
+                m.key_type.clone(),
+                m.value_type.clone(),
+                m.entries.iter().cloned().collect::<Vec<_>>(),
+            )
+        })
+    };
     let (viewed, boxed) = (
         super::aura_direct_map_empty(),
         super::aura_direct_map_empty(),
@@ -30405,7 +30416,7 @@ fn direct_view_keyed_writes_agree_with_boxed_writes() {
             );
         }
         super::aura_direct_map_set_index_int64(boxed, string_value(key), value);
-        assert_eq!(value_debug(viewed), value_debug(boxed), "storing `{key}`");
+        assert_eq!(contents(viewed), contents(boxed), "storing `{key}`");
     }
     assert_eq!(super::aura_direct_map_len(viewed), 12);
 
@@ -30428,7 +30439,7 @@ fn direct_view_keyed_writes_agree_with_boxed_writes() {
         assert!(super::aura_direct_map_discard_view(viewed, key.as_ptr(), key.len()).is_null());
         assert!(super::aura_direct_map_discard(boxed, string_value(key)).is_null());
     }
-    assert_eq!(value_debug(viewed), value_debug(boxed));
+    assert_eq!(contents(viewed), contents(boxed));
 
     for key in ["ключ1", "ключ0", "missing"] {
         let by_view = super::aura_direct_map_probe_slot_view(viewed, key.as_ptr(), key.len(), 1);
@@ -38393,5 +38404,49 @@ fn replacing_a_string_from_a_view_copies_before_touching_shared_or_aliased_stora
     unsafe {
         release_value(copy);
         release_value(list);
+    }
+}
+
+#[test]
+fn a_text_word_probe_lends_only_a_private_scalar_and_detaches_a_snapshot() {
+    for shared in [false, true] {
+        let map = super::aura_direct_map_empty();
+        if shared {
+            unsafe { super::share_direct_value(map) };
+        }
+        let k = "λ🦀";
+        let slot =
+            |mutable| super::aura_direct_map_probe_text_word(map, k.as_ptr(), k.len(), mutable);
+        assert!(slot(1).is_null());
+        super::aura_direct_map_set_index_int64_view(map, k.as_ptr(), k.len(), 33);
+        let snapshot = super::with_map(map, |m| m.entries.clone());
+        assert_eq!(snapshot.get_text_word(k), Some(Some(33)));
+        let found = slot(1);
+        if shared {
+            assert_eq!(found.addr(), 1);
+        } else {
+            assert!(found.addr() > 1);
+            unsafe {
+                assert_eq!(*found, 33);
+                *found += 2;
+            }
+        }
+        let mut value = 0;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_str_word(map, k.as_ptr(), k.len(), &mut value) },
+            1
+        );
+        assert_eq!(value, if shared { 33 } else { 35 });
+        assert_eq!(snapshot.get_text_word(k), Some(Some(33)));
+        assert_eq!(
+            super::with_map(map, |m| m.entries.get_text_word(k)),
+            Some(Some(value))
+        );
+        super::aura_direct_map_discard_view(map, k.as_ptr(), k.len());
+        assert!(slot(1).is_null());
+        assert_eq!(snapshot.get_text_word(k), Some(Some(33)));
+        unsafe {
+            release_value(map);
+        }
     }
 }
