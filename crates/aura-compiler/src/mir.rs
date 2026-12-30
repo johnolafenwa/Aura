@@ -11175,7 +11175,6 @@ pub(crate) fn lower_implicit_with_constants<'a>(
     constants: impl Iterator<Item = &'a crate::sema::ConstantInfo>,
 ) -> MirModule {
     let mut module = lower_unresolved_with_constants(program, constants);
-    crate::mir_sandbox::describe_calls(&mut module);
     resolve_runtime_ops_and_unions(program, &mut module);
     module
 }
@@ -11507,6 +11506,7 @@ fn lower_unresolved_functions<'a>(
 
 /// Names the runtime operation each call runs and plans every union.
 fn resolve_runtime_ops_and_unions(program: &Program, module: &mut MirModule) {
+    crate::mir_sandbox::describe_calls(module);
     // From here on a trait object is a value of an erased type.
     trait_objects::erase_trait_objects(module);
     runtime_ops::resolve_runtime_ops(module);
