@@ -2266,3 +2266,32 @@ fn text_word_buckets_keep_short_long_and_zero_padded_keys_distinct_during_compac
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn numbered_text_words_keep_the_exact_key_spelling_and_order_on_materialization() {
+    for (prefix, start) in [("id-", 0), ("f7u", 10), ("β:", 999)] {
+        let mut entries = DictEntries::default();
+        let mut values = Vec::new();
+        for i in 0..100 {
+            let key = format!("{prefix}{}", start + i);
+            entries.set_text_word(&key, i);
+            values.push((text(&key), int(i)));
+        }
+        let snapshot = entries.clone();
+        let key = format!("{prefix}{}", start + 9);
+        entries.set_text_word(&key, 900);
+        let mut gaps = entries.clone();
+        gaps.set_text_word(format!("{prefix}{}", start + 108), -1);
+        assert_eq!(
+            gaps.get_text_word(&format!("{prefix}{}", start + 100)),
+            Some(None)
+        );
+        assert_eq!(gaps.get_text_word(&key), Some(Some(900)));
+        assert_eq!(snapshot.into_vec(), values);
+        values[9].1 = int(900);
+        assert_eq!(entries.iter().cloned().collect::<Vec<_>>(), values);
+        entries.set_text_word(&key, 999);
+        values[9].1 = int(999);
+        assert_eq!(entries.into_vec(), values);
+    }
+}

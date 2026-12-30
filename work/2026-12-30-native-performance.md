@@ -1412,3 +1412,47 @@ bounds checks and fallback. With the suite input, a heap buffer and
 19 rotations, the original took 57.53 ms. Packing up to six entries
 took 58.49 ms. Packing up to 64 took 61.12 ms. Other compilation was
 running during the experiment. Kept the original representation.
+
+## Whole Suite After Recursive Joins
+
+At `90f25d86`, 11 interleaved runs per program agreed on output across
+the branch, cutoff and both Rust profiles. The 34 programs took a
+median 0.920 times checked Rust and 0.948 times release Rust. Aura won
+21 and 20 comparisons respectively. At the cutoff the same ratios
+were 1.171 and 1.209. The median branch to cutoff ratio was 0.779.
+Excluding all five loopback programs gave 0.920 and 0.952, with 17
+wins out of 29 for both. The network timings vary with scheduling.
+
+| Program | Cutoff ms | Branch ms | Checked Rust ms | Release Rust ms |
+| --- | ---: | ---: | ---: | ---: |
+| SQL | 145.84 | 80.61 | 47.29 | 44.47 |
+| Spreadsheet | 90.03 | 56.87 | 34.19 | 32.21 |
+| Mini browser | 311.66 | 264.59 | 158.20 | 151.02 |
+| Interpreter | 499.12 | 365.42 | 413.85 | 403.94 |
+| Stream I/O | 415.81 | 533.59 | 441.76 | 422.86 |
+| Ray tracer | 28.31 | 31.28 | 29.58 | 29.76 |
+
+SQL had the largest ratios, 1.705 and 1.813. The interpreter stayed
+below both Rust profiles. Stream I/O and the ray tracer need repeated
+measurements to separate regressions from variability.
+
+## Numbered String Keys
+
+A dictionary with string keys and integer values can store one prefix
+and a vector of values when the first nine keys end in consecutive
+decimal numbers. It checks the prefix and the full decimal spelling.
+Different spellings, gaps and deletions use the ordinary hash table.
+Iteration reconstructs exact keys in insertion order.
+
+- The first test expected the ninth consecutive key to skip hashing.
+  It failed before the change. The tests cover nonzero starts, Unicode,
+  leading zeros, the maximum index, deletion, snapshots and iteration.
+  All 2,018 runtime tests passed. Five programs agreed with the previous
+  compiler and checked Rust at 24 extra input sizes.
+- In 31 rotations on CPU 4 during compilation, the ledger took 38.84 ms
+  against 39.76 ms and the LRU cache took 53.89 ms against 51.07 ms.
+  SQL took 136.64 ms against 132.01 ms in 15 rotations. A quieter
+  repeat with 55 rotations each took 35.62 versus 40.44 ms for the
+  ledger, 35.22 versus 35.48 for the cache and 86.24 versus 86.76
+  for SQL. The ledger improved in both comparisons. The other two
+  results vary with load.

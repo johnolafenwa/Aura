@@ -61,27 +61,19 @@ Last updated: 2026-12-30
   A dictionary can keep a string key and an int64 counter in one
   32-byte bucket on x86-64 and lend the counter to the update. A chain of
   literal replacements can compose a byte table and allocate once.
-  Private joins can append through recursive helper calls.
+  Private joins can append through recursive helper calls. A run of
+  string keys with consecutive decimal suffixes can share a prefix.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 2,006 runtime tests, 119 focused
-  compiler tests and 32 representation tests passed. A further
-  dictionary test crossed the slot limit. Unicode output agreed across
-  three execution modes. All 34 programs agreed with
-  the cutoff and both Rust profiles. In an 11-run comparison, Aura
-  won 21 of 34 against each. The medians were 0.928 times checked
-  Rust and 0.934 times release Rust. No ratio exceeded 1.78. Excluding
-  all five loopback programs gave 19 wins out of 29 against each.
-  A later run exposed a 3.13 times release Rust regression in the
-  interpreter after mixing boxed string reads and entry updates.
-  Keeping boxed reads in the compact table restored the interpreter
-  to 292 ms against 307 ms for release Rust in a focused run. All
-  2,008 runtime tests passed. Literal replacements brought template
-  rendering from 356 to 273 ms and passed 220 generated comparisons.
-  A recursive join took 254 ms against 267 ms in 19 rotations. All
-  2,016 runtime, 121 focused compiler and 32 representation tests passed.
-  Clippy passed with warnings denied on both libraries.
+  walk passed with the hosted budget. All 2,018 runtime, 121 focused
+  compiler and 32 representation tests passed. Clippy passed with
+  warnings denied on both libraries. The latest full comparison
+  matched all 34 outputs. Eleven runs gave a median 0.920 times
+  checked Rust with 21 wins and 0.948 times release Rust with
+  20 wins. SQL had the highest ratio at 1.813 times release Rust.
+  Excluding the five loopback programs left 17 wins out of 29 for
+  both profiles. The interpreter stayed below both Rust profiles.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

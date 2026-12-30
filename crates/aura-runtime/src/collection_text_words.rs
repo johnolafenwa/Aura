@@ -90,9 +90,85 @@ impl Entry {
     }
 }
 
+/// Strings ending in consecutive decimal numbers, such as `item9`,
+/// `item10`, ... . The prefix and first index reconstruct each exact key
+/// in insertion order. A gap, deletion or other spelling switches back
+/// to a regular hash table.
+#[derive(Clone, Debug)]
+struct Numbered {
+    prefix: Box<str>,
+    first: usize,
+    values: Vec<i64>,
+}
+
+impl Numbered {
+    /// Only canonical unsigned decimal spellings identify a slot. In
+    /// particular Rust's integer parser also accepts a leading plus.
+    #[inline]
+    fn number(suffix: &str) -> Option<usize> {
+        let bytes = suffix.as_bytes();
+        if !bytes.first()?.is_ascii_digit() || (bytes.len() > 1 && bytes[0] == b'0') {
+            return None;
+        }
+        suffix.parse().ok()
+    }
+
+    fn from_small(small: &Small<(Text, i64)>) -> Option<Self> {
+        let first_key = small.entries.first()?.0.as_str();
+        let prefix = first_key.trim_end_matches(|c: char| c.is_ascii_digit());
+        let first = Self::number(&first_key[prefix.len()..])?;
+        for (index, (key, _)) in small.entries.iter().enumerate().skip(1) {
+            if Self::number(key.strip_prefix(prefix)?)? != first.checked_add(index)? {
+                return None;
+            }
+        }
+        Some(Self {
+            prefix: prefix.into(),
+            first,
+            values: small.entries.iter().map(|(_, value)| *value).collect(),
+        })
+    }
+
+    #[inline]
+    fn slot(&self, key: &str) -> Option<usize> {
+        Self::number(key.strip_prefix(self.prefix.as_ref())?)?.checked_sub(self.first)
+    }
+
+    fn put(&mut self, key: &str, value: i64) -> bool {
+        let Some(index) = self.slot(key) else {
+            return false;
+        };
+        if index == self.values.len() {
+            self.values.push(value);
+        } else if let Some(slot) = self.values.get_mut(index) {
+            *slot = value;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn pairs(&self) -> impl Iterator<Item = (String, i64)> + '_ {
+        self.values.iter().enumerate().map(|(index, &value)| {
+            // Each stored index came from a representable number.
+            (format!("{}{}", self.prefix, self.first + index), value)
+        })
+    }
+
+    fn hashed(&self) -> Buckets {
+        let next = self.values.len();
+        let mut table = HashTable::with_capacity(next + 1);
+        for (order, (key, value)) in self.pairs().enumerate() {
+            table.insert_unique(hash_str(&key), Entry::new(key, value, order), Entry::hash);
+        }
+        Buckets::Large { table, next }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Buckets {
     Small(Small<(Text, i64)>),
+    Numbered(Numbered),
     Large {
         table: HashTable<Entry>,
         next: usize,
@@ -144,6 +220,7 @@ impl<T> TextWords<T> {
     pub(super) fn len(&self) -> usize {
         match &self.buckets {
             Buckets::Small(small) => small.len(),
+            Buckets::Numbered(keys) => keys.values.len(),
             Buckets::Large { table, .. } => table.len(),
         }
     }
@@ -176,6 +253,12 @@ impl<T> TextWords<T> {
                 small.entries.push((key, value));
                 return;
             }
+            if let Some(mut keys) = Numbered::from_small(small) {
+                if keys.put(text, value) {
+                    self.buckets = Buckets::Numbered(keys);
+                    return;
+                }
+            }
             let next = small.len();
             let mut table = HashTable::with_capacity(next * 2);
             for (order, (key, value)) in small.entries.drain(..).enumerate() {
@@ -186,6 +269,12 @@ impl<T> TextWords<T> {
                 );
             }
             self.buckets = Buckets::Large { table, next };
+        }
+        if let Buckets::Numbered(keys) = &mut self.buckets {
+            if keys.put(text, value) {
+                return;
+            }
+            self.buckets = keys.hashed();
         }
         let Buckets::Large { table, next } = &mut self.buckets else {
             unreachable!()
@@ -201,7 +290,12 @@ impl<T> TextWords<T> {
     }
 
     fn remove(&mut self, key: &str) -> Option<i64> {
+        if let Buckets::Numbered(keys) = &self.buckets {
+            keys.values.get(keys.slot(key)?)?;
+            self.buckets = keys.hashed();
+        }
         let (table, next) = match &mut self.buckets {
+            Buckets::Numbered(_) => unreachable!(),
             Buckets::Small(small) => {
                 let slot = small.counter_slot(key)?;
                 small.names.copy_within(slot + 1.., slot);
@@ -240,6 +334,13 @@ fn materialize(buckets: &Buckets) -> Eager<(Value, Value)> {
             return small
                 .iter()
                 .map(|(k, v)| pair(k.clone(), *v))
+                .collect::<DictEntries>()
+                .into_eager()
+        }
+        Buckets::Numbered(keys) => {
+            return keys
+                .pairs()
+                .map(|(key, value)| pair(key.into(), value))
                 .collect::<DictEntries>()
                 .into_eager()
         }
@@ -285,6 +386,7 @@ impl DictEntries {
         };
         Some(match &words.buckets {
             Buckets::Small(small) => small.counter_slot(key).map(|i| &small.entries[i].1),
+            Buckets::Numbered(keys) => keys.slot(key).and_then(|index| keys.values.get(index)),
             Buckets::Large { table, .. } => table
                 .find(hash_str(key), |e| e.matches(key))
                 .map(|e| &e.value),
@@ -304,6 +406,7 @@ impl DictEntries {
         let words = TextWords::unobserved_mut(words)?;
         Some(match &mut words.buckets {
             Buckets::Small(small) => small.counter_slot(key).map(|i| &mut small.entries[i].1),
+            Buckets::Numbered(keys) => keys.slot(key).and_then(|index| keys.values.get_mut(index)),
             Buckets::Large { table, .. } => table
                 .find_mut(hash_str(key), |e| e.matches(key))
                 .map(|e| &mut e.value),
@@ -350,4 +453,65 @@ fn counter_order_can_exceed_the_compact_range() {
     entry.reorder(7);
     assert_eq!(entry.order(), 7);
     assert_eq!(entry.value, i64::MAX);
+}
+
+#[test]
+fn consecutive_numbered_keys_skip_the_hash_table_until_a_gap_or_deletion() {
+    fn hashed(words: &DictEntries) -> bool {
+        let Storage::TextWords(entries) = &words.storage else {
+            panic!("expected unobserved text counters");
+        };
+        matches!(entries.buckets, Buckets::Large { .. })
+    }
+
+    for (prefix, first) in [
+        ("", 0),
+        ("key-", 8),
+        ("α\0#", 997),
+        ("long prefix for a row ", usize::MAX - 50),
+    ] {
+        let mut words = DictEntries::default();
+        for i in 0..=50 {
+            words.set_text_word(format!("{prefix}{}", first + i), i as i64);
+        }
+        assert_eq!(words.len(), 51);
+        assert!(!hashed(&words));
+        let mut copy = words.clone();
+        let key = format!("{prefix}{}", first + 13);
+        *copy.text_word_mut(&key).unwrap().unwrap() = -42;
+        assert_eq!(words.get_text_word(&key), Some(Some(13)));
+        assert_eq!(copy.get_text_word(&key), Some(Some(-42)));
+        for part in [
+            "",
+            "+9",
+            "-1",
+            "09",
+            "0xA",
+            "９",
+            " 9",
+            "18446744073709551616",
+        ] {
+            let other = format!("{prefix}{part}");
+            assert_eq!(copy.get_text_word(&other), Some(None));
+            assert_eq!(copy.take_text_word(&other), Some(None));
+        }
+        assert!(!hashed(&copy));
+        copy.set_text_word(format!("{prefix}0{}", first + 13), 21);
+        assert!(hashed(&copy));
+        assert_eq!(copy.get_text_word(&key), Some(Some(-42)));
+        assert_eq!(
+            copy.get_text_word(&format!("{prefix}0{}", first + 13)),
+            Some(Some(21))
+        );
+        assert_eq!(words.take_text_word(&key), Some(Some(13)));
+        assert!(hashed(&words));
+        words.set_text_word(&key, 42);
+        assert_eq!(
+            words.iter().last(),
+            Some(&(
+                Value::String(key.into()),
+                Value::Int(IntegerValue::from_i64(42))
+            ))
+        );
+    }
 }
