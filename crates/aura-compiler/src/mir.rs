@@ -15947,7 +15947,12 @@ impl<'a> Lowerer<'a> {
             crate::ast::ContractKind::Invariant => AssertKind::Invariant,
             crate::ast::ContractKind::Decreases => AssertKind::Decreases,
         };
+        // A contract is outside the surrounding statement block. Its
+        // temporary element loans must end before the body starts or
+        // the postcondition's result is moved to the caller.
+        self.loan_scopes.push(Vec::new());
         self.lower_check(&check, assert_kind);
+        self.end_innermost_loan_scope();
     }
 
     /// On entry to a function with a `decreases` measure, checks that it is
@@ -26542,11 +26547,15 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(rhs_block);
+        // Only this edge borrows the right operand's elements. Once the
+        // bool is stored the short path can join without those loans.
+        self.loan_scopes.push(Vec::new());
         let right_value = self.lower_expr(right);
         self.emit(Instruction::Assign {
             target: result.clone(),
             value: Rvalue::Use(right_value),
         });
+        self.end_innermost_loan_scope();
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(join_block);

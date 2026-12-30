@@ -17046,3 +17046,34 @@ fn regex_offset_loops_keep_checks_and_materialize_observable_matches() {
         include_str!("../tests/fixtures/run-pass/regex_match_offsets.stdout")
     );
 }
+
+#[test]
+fn contract_element_loans_end_before_the_body_and_result_move() {
+    let source = r#"
+def make(n: int64) -> list[list[int64]]:
+    ensures result.len() == 0 or result[0].len() == 2
+    if n == 0:
+        return []
+    return [[3, 7]]
+
+def take(rows: own list[list[int64]]) -> list[list[int64]]:
+    requires rows[0].len() == 2
+    ensures result[0].len() == 2
+    return rows
+
+def main():
+    print(make(0))
+    print(make(1))
+    print(take([[3, 7]]))
+"#;
+    let module = crate::lower_source_to_mir(source).unwrap();
+    assert_eq!(
+        crate::run_mir(&module).unwrap().stdout,
+        "[]\n[[3, 7]]\n[[3, 7]]\n"
+    );
+    crate::native_codegen::emit_host_object(&module).expect("balanced loan flow");
+    let failed =
+        crate::lower_source_to_mir(&source.replace("return [[3, 7]]", "return [[3]]")).unwrap();
+    let error = crate::run_mir(&failed).unwrap_err();
+    assert!(error.message.contains("ensures"), "{}", error.message);
+}

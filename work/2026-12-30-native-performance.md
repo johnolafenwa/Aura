@@ -336,3 +336,16 @@ The append still makes the destination's independent copy.
   The cutoff measured 1.259 and 1.166 respectively. SQL and the browser
   still exceeded twice Rust's time. Concurrent results vary with worker
   scheduling, particularly the publish and subscribe workload.
+
+## List Elements In Contracts
+
+Testing a four-field row with `ensures result[0].len() == 4` exposed a
+loan that survived the postcondition. MIR rejected the move at return
+with AU4001. Contract checks now end their own temporary loans. The
+right operand of a short-circuit expression ends its loans before the
+two paths join. The checker still tests the clause and captures values
+on failure.
+
+MIR ran both paths of the short-circuit check and a precondition on an
+owned argument. The row program passed in MIR and both native modes,
+including the build that retains proved checks. All 11 checks proved.
