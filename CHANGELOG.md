@@ -7,6 +7,13 @@ in this file.
 
 ## Unreleased
 
+- `aura build --dev` builds a program for quick rebuilds. It keeps compiled
+  code in Aura's cache, so a build after an edit compiles only what changed:
+  the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
+  before. The build proves the program, keeps every run-time check, and does
+  not optimize. Its binary runs on the machine that built it.
+- `aura build` generates code faster for programs that index lists. Code
+  generation for `sql_engine` takes 0.34 s against 1.1 s.
 - The manual has a page on [what proofs trust](docs/manual/trust.md): every
   part a proof relies on, the known gaps, and each trusted function of the
   standard library with its reason.

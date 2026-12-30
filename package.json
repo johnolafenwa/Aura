@@ -24,6 +24,7 @@
     "bench:cross-language": "python3 scripts/bench-cross-language.py",
     "bench:operation-probes": "python3 scripts/bench-operation-probes.py",
     "check:cross-language": "python3 scripts/bench-cross-language.py --check",
+    "check:build-times": "python3 scripts/bench-compile-time.py --check --repetitions 3",
     "check:operation-probes": "python3 scripts/bench-operation-probes.py --check",
     "test:bench-scalable-runtime": "python3 -m unittest scripts/test_bench_scalable_runtime.py",
     "test:bench-numeric-arrays": "python3 -m unittest scripts/test_bench_numeric_arrays.py",

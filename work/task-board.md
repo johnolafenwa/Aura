@@ -10,6 +10,14 @@ Last updated: 2026-12-30
   [Work note](2026-12-30-v0.19.0-preview-release.md)
 - Remaining: Chocolatey's moderators must approve the package.
 
+## Fast rebuilds after an edit (in review)
+
+- Target: rebuild `sql_engine` after a small edit in under 0.5 s.
+- Done: `aura build --dev`, faster code generation in every build, and the
+  build-time check. ADR-0330, ADR-0331, checkpoint 102, manual, book and
+  changelog. [Work note](2026-12-30-fast-rebuilds.md)
+- Remaining: CI on the PR.
+
 ## Trust page (in review)
 
 - Target: one public page with everything Aura's proofs trust and their
