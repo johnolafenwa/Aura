@@ -1,0 +1,95 @@
+"""The gzip format (RFC 1952) around DEFLATE streams, proved safe on any input.
+
+As `deflate` says for the core, the proof covers crashes, bounds, termination
+and the limit, not whether the output is right. The checksum and the length
+that gzip stores are checked at run time.
+"""
+
+from checksum import crc32, table
+from deflate import Error, MAX_SIZE, SLACK, inflate_into
+from fields import read16, read32
+
+const TEXT_CRC: int64 = 2
+const EXTRA: int64 = 4
+const NAME: int64 = 8
+const COMMENT: int64 = 16
+
+
+def after_text(data: list[uint8], start: int64) -> Result[int64, Error]:
+    """The place after the zero byte that ends the text at `start`."""
+    requires 0 <= start and start <= len(data)
+    ensures match result:
+        case Result.Ok(at): start < at and at <= len(data)
+        case Result.Err(_): true
+    for at in range(start, len(data)):
+        if data[at] == 0:
+            return Result.Ok(at + 1)
+    return Result.Err(Error.Truncated)
+
+
+def after_header(data: list[uint8], start: int64, crcs: list[uint32]) -> Result[int64, Error]:
+    """The place after the header of the gzip member at `start`."""
+    requires 0 <= start and start <= len(data) and len(data) <= MAX_SIZE
+    requires len(crcs) == 4096
+    ensures match result:
+        case Result.Ok(at): start < at and at <= len(data)
+        case Result.Err(_): true
+    if len(data) - start < 10:
+        return Result.Err(Error.Truncated)
+    if read16(data, start) != 35615:
+        return Result.Err(Error.BadHeader("this is not a gzip file"))
+    if data[start + 2] != 8:
+        return Result.Err(Error.Unsupported("a gzip method other than DEFLATE"))
+    flags = data[start + 3] as int64
+    if flags >= 32:
+        return Result.Err(Error.BadHeader("reserved gzip flags are set"))
+    mut at = start + 10
+    if flags & EXTRA != 0:
+        if len(data) - at < 2:
+            return Result.Err(Error.Truncated)
+        at += 2 + read16(data, at)
+        if at > len(data):
+            return Result.Err(Error.Truncated)
+    if flags & NAME != 0:
+        at = try after_text(data, at)
+    if flags & COMMENT != 0:
+        at = try after_text(data, at)
+    if flags & TEXT_CRC != 0:
+        if len(data) - at < 2:
+            return Result.Err(Error.Truncated)
+        if crc32(crcs, data, start, at) % 65536 != read16(data, at):
+            return Result.Err(Error.BadChecksum)
+        at += 2
+    return Result.Ok(at)
+
+
+public def gunzip(data: list[uint8], limit: int64) -> Result[list[uint8], Error]:
+    """Decompresses a gzip file, all of its members, into at most `limit` bytes."""
+    requires 0 <= limit and limit <= MAX_SIZE
+    ensures match result:
+        case Result.Ok(bytes): len(bytes) <= limit
+        case Result.Err(_): true
+    if len(data) > MAX_SIZE:
+        return Result.Err(Error.TooLarge(limit))
+    crcs = table()
+    mut out: list[uint8] = []
+    mut start = 0
+    mut base = 0
+    while true:
+        invariant 0 <= start and start <= len(data)
+        invariant 0 <= base and base <= limit and base <= len(out)
+        invariant len(out) <= limit + SLACK
+        decreases len(data) - start
+        body = try after_header(data, start, crcs)
+        end = try inflate_into(data, body, out, base, limit)
+        tail = (end.bit + 7) // 8
+        if len(data) - tail < 8:
+            return Result.Err(Error.Truncated)
+        if crc32(crcs, out, base, end.at) != read32(data, tail):
+            return Result.Err(Error.BadChecksum)
+        if (end.at - base) % 4294967296 != read32(data, tail + 4):
+            return Result.Err(Error.BadLength)
+        base = end.at
+        start = tail + 8
+        if start == len(data):
+            return Result.Ok(out[0:base])

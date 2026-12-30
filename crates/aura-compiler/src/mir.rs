@@ -245,6 +245,13 @@ fn is_integer_literal_expr(expr: &Expr) -> bool {
             op: UnaryOp::Neg,
             expr: inner,
         } => matches!(inner.kind, ExprKind::Int(_)),
+        // `1 if ready else 0` takes the type its context gives, as each of
+        // its literals does.
+        ExprKind::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => is_integer_literal_expr(then_expr) && is_integer_literal_expr(else_expr),
         _ => false,
     }
 }
@@ -14705,7 +14712,11 @@ impl<'a> Lowerer<'a> {
         if self.module_name == self.program.module_name {
             self.program.constants.get(name)
         } else {
-            self.current_module_namespace()?.all_constants.get(name)
+            let namespace = self.current_module_namespace()?;
+            namespace
+                .all_constants
+                .get(name)
+                .or_else(|| namespace.imported_constants.get(name))
         }
     }
 

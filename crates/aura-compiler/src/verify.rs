@@ -2262,15 +2262,30 @@ pub fn verify_module(
                 // report.
                 let sample = (floats && !options.sites_only)
                     .then(|| Lane::new(&mut sample_solver, &sample_start));
+                // An erased check left open keeps every check of the
+                // program, so a build with a short limit gives it the
+                // usual one.
+                let erased_only =
+                    options.sites_only && options.timeout_ms <= QUICK_TIMEOUT_MS;
+                let full_ms = if erased_only {
+                    Options::default().timeout_ms
+                } else {
+                    options.timeout_ms
+                };
+                let full_start = || match &command {
+                    Some(command) => smt::Solver::start(command, full_ms),
+                    None => Err(NO_SOLVER.to_string()),
+                };
                 // Only Z3 takes a new limit between queries.
                 let retry = (command
                     .as_ref()
                     .is_some_and(|command| command.kind == smt::SolverKind::Z3)
-                    && options.timeout_ms > QUICK_TIMEOUT_MS)
+                    && full_ms > QUICK_TIMEOUT_MS)
                     .then_some(Retry {
-                        quick_ms: QUICK_TIMEOUT_MS,
-                        full_ms: options.timeout_ms,
-                        start: &start,
+                        quick_ms: options.timeout_ms.min(QUICK_TIMEOUT_MS),
+                        full_ms,
+                        erased_only,
+                        start: &full_start,
                     });
                 let solved = solve(
                     main_lane,
@@ -2626,7 +2641,7 @@ fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String 
         hasher.update(text.len().to_le_bytes());
         hasher.update(text.as_bytes());
     };
-    part("aura-verify-cache-4");
+    part("aura-verify-cache-5");
     part(&smt::RLIMIT_PER_MS.to_string());
     part(version);
     // A run that keeps undecided answers keeps them apart from one that
@@ -2995,6 +3010,8 @@ struct Retry<'a> {
     quick_ms: u64,
     /// The limit of a check, in milliseconds.
     full_ms: u64,
+    /// Whether only an erased check gets the second attempt.
+    erased_only: bool,
     /// Starts a fresh solver with the full limit.
     start: &'a dyn Fn() -> std::result::Result<smt::Solver, String>,
 }
@@ -3209,7 +3226,7 @@ enum Effort {
     UntilOpen,
     /// For a build: none for a site that already has an open check, and
     /// only the built-in engine's answer once the solver has left
-    /// `undecided_limit` checks undecided.
+    /// `undecided_limit` checks undecided. An erased check is always asked.
     Sites {
         undecided_limit: Option<usize>,
     },
@@ -3285,6 +3302,7 @@ fn solve(
     let mut open_sites = BTreeSet::new();
     let mut undecided = 0usize;
     for (number, obligation) in exec.obligations.iter().enumerate() {
+        let retry = retry.filter(|retry| !retry.erased_only || obligation.erased);
         // Once a check is not proved, a caller that needs all of them
         // proved learns nothing from the rest.
         if let (Effort::Sites { .. }, Some(last)) = (effort, number.checked_sub(1)) {
@@ -3404,7 +3422,9 @@ fn solve(
             undecided_limit: Some(limit),
         } = effort
         {
-            if undecided >= limit {
+            // An erased check left open keeps every check of the program, so
+            // it is always asked.
+            if undecided >= limit && !obligation.erased {
                 statuses.push(Status::Unknown);
                 continue;
             }

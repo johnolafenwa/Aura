@@ -1,35 +1,73 @@
-import deflate
+"""Unpacks gzip and zip files with a decoder proved safe on every input.
+
+    inflate file.gz output
+    inflate file.zip
+    inflate file.zip name output
+
+The second form lists a zip file, and the third unpacks one of its files.
+"""
+
 import fs
 import sys
-import time
+from deflate import Error
+from gunzip import gunzip
+from unzip import Entry, entries, extract
+
+# The most bytes one file may unpack to.
+const LIMIT: int64 = 1 << 32
 
 
-@trusted("timing driver")
+def unpack(data: list[uint8], name: list[uint8]) -> Result[list[uint8], Error]:
+    """The bytes of the entry `name` of a zip file."""
+    for entry in try entries(data):
+        if entry.name == name:
+            return extract(data, entry, LIMIT)
+    return Result.Err(Error.BadHeader("the zip file has no such entry"))
+
+
+def show(data: list[uint8]) -> int32:
+    """Lists a zip file."""
+    match entries(data):
+        case Result.Ok(found):
+            for entry in found:
+                match str.from_bytes(entry.name):
+                    case Result.Ok(name):
+                        print(f"{entry.size} {name}")
+                    case Result.Err(_):
+                        print(f"{entry.size} {entry.name}")
+            return 0
+        case Result.Err(error):
+            print(error)
+            return 1
+
+
+def save(path: str, unpacked: Result[list[uint8], Error]) -> int32:
+    """Writes what was unpacked to `path`, or says why nothing was."""
+    match unpacked:
+        case Result.Ok(bytes):
+            match fs.write_bytes(path, bytes):
+                case Result.Ok(_):
+                    return 0
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(error):
+            print(error)
+            return 1
+
+
 def main() -> int32:
     args = sys.args()
-    if len(args) < 3:
+    if len(args) < 1 or len(args) > 3:
+        print("usage: inflate file.gz output | inflate file.zip [name output]")
         return 2
     match fs.read_bytes(args[0]):
         case Result.Ok(data):
-            mut best = Duration.seconds(100)
-            for i in range(9):
-                started = time.monotonic()
-                match deflate.inflate(data, 1 << 32):
-                    case Result.Ok(out):
-                        took = time.monotonic() - started
-                        if took < best:
-                            best = took
-                        if i == 0:
-                            print(out.len())
-                            match fs.write_bytes(args[1], out):
-                                case Result.Ok(_):
-                                    pass
-                                case Result.Err(_):
-                                    return 3
-                    case Result.Err(error):
-                        print(error)
-                        return 1
-            print(best)
-            return 0
-        case Result.Err(_):
-            return 2
+            if len(args) == 1:
+                return show(data)
+            if len(args) == 2:
+                return save(args[1], gunzip(data, LIMIT))
+            return save(args[2], unpack(data, args[1].to_bytes()))
+        case Result.Err(error):
+            print(error)
+            return 1

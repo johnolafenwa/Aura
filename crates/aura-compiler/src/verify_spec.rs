@@ -2318,6 +2318,7 @@ pub(super) fn scalar_constants<'d>(
     while let Some(namespace) = pending.pop() {
         if seen.insert(namespace.path.as_str()) {
             add(&namespace.path, &namespace.all_constants);
+            add(&namespace.path, &namespace.imported_constants);
             pending.extend(namespace.modules.values());
         }
     }
