@@ -10428,6 +10428,9 @@ def main() -> int32:
     assert!(
         !referenced
             .iter()
+            // The body's frame descriptor carries its name, and is data.
+            // Mach-O puts an underscore before each symbol.
+            .filter(|symbol| !symbol.trim_start_matches('_').starts_with("aura_frame_"))
             .any(|symbol| symbol.contains(&trait_symbol)),
         "Queue.get must not dispatch to the colliding trait body: {referenced:?}"
     );

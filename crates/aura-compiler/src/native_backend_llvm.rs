@@ -98,15 +98,26 @@ const VERSIONED_LOOP_WEIGHTS: (u64, u64) = (2000, 1);
 /// thread's.
 const UNIT_THREAD_STACK: usize = 8 << 20;
 
+/// What an object is built for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ObjectMode {
+    /// Runs the pass pipeline.
+    Release,
+    /// Written without the pass pipeline and with DWARF for the functions
+    /// that have a source.
+    Debug,
+    /// Written without the pass pipeline, in units an edit leaves alone
+    /// (see `native_backend_llvm_dev.rs`).
+    Dev,
+}
+
 /// One object built with LLVM for the host.
 pub(super) struct LlvmModule {
     module_asm: String,
     functions: Vec<FunctionDecl>,
     data: Vec<DataDecl>,
     names: HashMap<String, Symbol>,
-    /// Whether the object is a debug build, written without the pass
-    /// pipeline and with DWARF for the functions that have a source.
-    debug_info: bool,
+    mode: ObjectMode,
     /// The machine of a freestanding object. A host object has none.
     freestanding: Option<super::FreestandingTarget>,
 }
@@ -147,7 +158,7 @@ impl LlvmModule {
             functions: Vec::new(),
             data: Vec::new(),
             names: HashMap::new(),
-            debug_info: false,
+            mode: ObjectMode::Release,
             freestanding: None,
         })
     }
@@ -159,7 +170,7 @@ impl LlvmModule {
             functions: Vec::new(),
             data: Vec::new(),
             names: HashMap::new(),
-            debug_info: false,
+            mode: ObjectMode::Release,
             freestanding: Some(target),
         })
     }
@@ -196,9 +207,8 @@ impl LlvmModule {
         module.set_source_file_name(&name);
         module.set_triple(&machine.get_triple());
         module.set_data_layout(&machine.get_target_data().get_data_layout());
-        let debug = self
-            .debug_info
-            .then(|| DebugInfo::new(context, &module, self));
+        let debug =
+            (self.mode == ObjectMode::Debug).then(|| DebugInfo::new(context, &module, self));
         let lowerer = ObjectLowerer::new(context, &module, self, partition, unit, debug)?;
         lowerer.lower_bodies(self)?;
         if self.freestanding.is_some() {
@@ -371,7 +381,15 @@ impl ModuleBackend for LlvmModule {
     }
 
     fn enable_debug_info(&mut self) {
-        self.debug_info = true;
+        self.mode = ObjectMode::Debug;
+    }
+
+    fn enable_dev(&mut self) {
+        self.mode = ObjectMode::Dev;
+    }
+
+    fn symbol(&self, function: FuncHandle) -> &str {
+        &self.functions[function.0 as usize].name
     }
 
     fn describe_function(&mut self, function: FuncHandle, source: FunctionSource) {
@@ -390,6 +408,7 @@ impl ModuleBackend for LlvmModule {
             deferred_frame: None,
             cold_frame_enter: None,
             frame_branches: Vec::new(),
+            line_base: None,
         };
         // The body's own error comes first. The definition is checked only
         // once the body is built.
@@ -398,7 +417,7 @@ impl ModuleBackend for LlvmModule {
         }
         let mut ir = builder.ir;
         // A debug build keeps one body, as written.
-        if super::optimizes() && !self.debug_info {
+        if self.optimizes() {
             let recursive = ir.calls(function);
             let functions = &self.functions;
             ir.continue_slow_paths(recursive, &|callee| {
@@ -434,20 +453,29 @@ impl ModuleBackend for LlvmModule {
             &self.target_machine()?,
             &Partition::whole(&self),
             0,
-            super::optimizes() && !self.debug_info,
+            self.optimizes(),
         )
     }
 
     fn finish_units(self: Box<Self>) -> Result<Vec<Vec<u8>>, String> {
         // A debug build is one unit: it runs no passes, so it gains little
         // from threads, and one compile unit keeps its DWARF whole.
-        if self.debug_info {
+        if self.mode == ObjectMode::Debug {
             return self.finish().map(|object| vec![object]);
         }
         let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let mut module = self;
         module.inline_calls_copied_with_their_loops();
         module.unit_objects(&Partition::split(&module), threads)
+    }
+
+    fn finish_dev(
+        self: Box<Self>,
+        compiler: &str,
+        held: &(dyn Fn(&str) -> bool + Sync),
+    ) -> Result<Vec<super::DevObject>, String> {
+        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        self.dev_objects(compiler, held, threads)
     }
 
     #[cfg(test)]
@@ -487,7 +515,7 @@ impl LlvmModule {
     /// function or data object takes is left alone. A debug build runs no
     /// passes and keeps every function.
     fn inline_calls_copied_with_their_loops(&mut self) {
-        if self.debug_info || !super::optimizes() {
+        if !self.optimizes() {
             return;
         }
         let count = self.functions.len();
@@ -582,11 +610,15 @@ impl LlvmModule {
         if let Some(target) = self.freestanding {
             return freestanding_target_machine(target);
         }
-        if self.debug_info {
-            host_target_machine_at(OptimizationLevel::None)
-        } else {
-            host_target_machine()
+        match self.mode {
+            ObjectMode::Release => host_target_machine(),
+            ObjectMode::Debug | ObjectMode::Dev => host_target_machine_at(OptimizationLevel::None),
         }
+    }
+
+    /// Whether the object runs LLVM's pass pipeline.
+    fn optimizes(&self) -> bool {
+        super::optimizes() && self.mode == ObjectMode::Release
     }
 
     /// The object for `machine`: lowered, optimized, and written.
@@ -1775,6 +1807,8 @@ struct LlvmFunction<'a> {
     cold_frame_enter: Option<FuncRef>,
     /// Each `frame_branch`, as its instruction and `then` block.
     frame_branches: Vec<(u32, Blk)>,
+    /// See [`FunctionBackend::set_line_base`].
+    line_base: Option<(DataHandle, i64)>,
 }
 
 impl LlvmFunction<'_> {
@@ -1851,6 +1885,27 @@ impl LlvmFunction<'_> {
 impl FunctionBackend for LlvmFunction<'_> {
     fn module(&mut self) -> &mut dyn ModuleBackend {
         self.module
+    }
+
+    fn set_line_base(&mut self, data: DataHandle, line: i64) {
+        if self.module.mode == ObjectMode::Dev {
+            self.line_base = Some((data, line));
+        }
+    }
+
+    fn source_line(&mut self, line: i64) -> Val {
+        let Some((data, base)) = self.line_base else {
+            return self.iconst(ScalarType::I64, line);
+        };
+        let data = self.import_data(data);
+        let address = self.symbol_value(ScalarType::I64, data);
+        let held = self.load(
+            ScalarType::I64,
+            MemFlags::trusted(),
+            address,
+            super::LINE_BASE_OFFSET,
+        );
+        self.iadd_imm(held, line - base)
     }
 
     fn create_block(&mut self) -> Blk {
@@ -4617,6 +4672,9 @@ mod x86_kernel;
 
 #[path = "native_backend_llvm_units.rs"]
 mod units;
+
+#[path = "native_backend_llvm_dev.rs"]
+mod dev;
 
 #[path = "native_backend_llvm_slow_paths.rs"]
 mod slow_paths;

@@ -315,8 +315,9 @@ fn connect(
     read_answer(ours.as_raw_fd())
 }
 
-/// How far `thunk` is from code of the runtime, and the start of its code.
-/// The system moves a program each time it starts, but not its parts apart.
+/// How far `thunk` is from the start of the program, and the start of its
+/// code. The system moves a program each time it starts, but not the parts of
+/// its file apart.
 pub fn native_entry(thunk: i64) -> (i64, Vec<u8>) {
     let offset = thunk.wrapping_sub(anchor());
     // SAFETY: the entry of a function, which has at least this much code
@@ -327,8 +328,22 @@ pub fn native_entry(thunk: i64) -> (i64, Vec<u8>) {
 
 const ENTRY_BYTES: usize = 16;
 
+/// An address in the program's own file. The runtime can be a library, which
+/// the system moves apart from the program, so its addresses do not serve.
+#[cfg(target_os = "linux")]
 fn anchor() -> i64 {
-    is_host as fn() -> bool as usize as i64
+    // SAFETY: reads a value the kernel gave this process.
+    unsafe { libc::getauxval(libc::AT_PHDR) as i64 }
+}
+
+#[cfg(target_os = "macos")]
+fn anchor() -> i64 {
+    unsafe extern "C" {
+        /// The header of the main program, from `crt_externs.h`.
+        fn _NSGetMachExecuteHeader() -> *const libc::c_void;
+    }
+    // SAFETY: takes nothing and returns an address.
+    unsafe { _NSGetMachExecuteHeader() as i64 }
 }
 
 /// The function `native_entry` described, in this process. None when this

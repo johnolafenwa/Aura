@@ -20,6 +20,13 @@ in this file.
 - `control.budget(time, function, arguments...)` ends a call that takes too
   long, without a new process and on every system. See
   [`control.budget`](docs/manual/failure-recovery.md#control-budget).
+- `aura build --dev` builds a program for quick rebuilds. It keeps compiled
+  code in Aura's cache, so a build after an edit compiles only what changed:
+  the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
+  before. The build proves the program, keeps every run-time check, and does
+  not optimize. Its binary runs on the machine that built it.
+- `aura build` generates code faster for programs that index lists. Code
+  generation for `sql_engine` takes 0.34 s against 1.1 s.
 - The manual has a page on [what proofs trust](docs/manual/trust.md): every
   part a proof relies on, the known gaps, and each trusted function of the
   standard library with its reason.
@@ -41,7 +48,7 @@ in this file.
 
 Aura 0.19.0 makes proof part of every build. `aura build`, `aura run` and
 `aura test` verify the program first, each function has a proof status, and
-a release build leaves out the checks it proves can never fail. Release
+a release build drops the stops it proves can never be reached. Release
 archives carry the Z3 solver, so nothing else needs installing. Types can
 state ranges and tensor shapes, proofs can be written step by step, and the
 whole standard library is proved or trusted with a reason. New packages
@@ -70,7 +77,9 @@ Things that change existing programs:
   `--keep-proved-checks` to keep them all. `--debug`, `--no-verify`, level
   `off` and `--freestanding` builds keep every check, and so does
   `aura run`. `--remove-proved-checks` spends longer on finding checks to
-  remove. See [Trust](docs/manual/verification.md#trust).
+  remove. The condition of a removed `assert` or contract check may still be
+  computed, so a `forall` over a long list still takes time. See
+  [Trust](docs/manual/verification.md#trust).
 - `aura verify` accepts a negative `Duration`. It checks each wait instead:
   `sleep`, `select`, and the timeouts of tasks and queues need a duration
   that is not negative and at most 292 years. `Duration` comparisons and
