@@ -1710,3 +1710,26 @@ output allowance still checks the size before rendering a pattern.
   Against the build before arithmetic inlining, 27 pairs gave 0.961
   in wall time and 0.949 in CPU time. Whole-suite timings should
   come from the idle comparison.
+
+## Caller Records For Literal Contracts
+
+A small arithmetic helper can lend the next call a link to its
+callers. A failing precondition or postcondition with a literal
+message and no captures enters those records, then its own, before
+fetching the message. A successful call never touches the frame
+stack. Functions with loops, mutable arguments, general calls or
+cleanup keep the usual checks for eligibility. Recovery keeps its
+own entry and error path.
+
+- The initial object did not use the caller chain for a two-method
+  call and a free function. The regression checks all three links.
+  The new fixture preserves the previous output, the source location
+  and all four names in the diagnostic. The deliberately invalid
+  call uses `--no-verify` for the runtime comparison. In regular
+  verification the helper lacks the precondition to call `Clock.read`
+  and the verifier rejects the program.
+- All 153 focused compiler tests and all 26 diagnostic cases passed.
+  The success path of `DateTime.local_days` has no frame operations.
+  In 41 pairs against the formatter-only build on CPU 4, dates won
+  28 on wall time and 36 on CPU time. The median paired ratios were
+  0.969 and 0.953 respectively. Tests ran on the other cores.

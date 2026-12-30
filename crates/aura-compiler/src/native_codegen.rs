@@ -1236,7 +1236,7 @@ impl<'a> NativeCodegen<'a> {
             .iter()
             .filter(|function| {
                 !takes_mutable(function)
-                    && leaf_body_calling(function, &classes, Some(&total_leaves))
+                    && leaf_body_calling(function, &classes, Some(&total_leaves), false)
             })
             .map(|function| function.name.clone())
             .collect::<HashSet<_>>();
@@ -1313,7 +1313,7 @@ impl<'a> NativeCodegen<'a> {
                     "failed to declare the chain body of `{}`: {}",
                     function.name
                 );
-                if small_leaf(function) {
+                if small_leaf(function) || inline_contract_leaf(function, &classes) {
                     object.mark_inline(chain_id);
                 }
                 chain_twins.insert(function.name.clone(), chain_id);
@@ -7038,6 +7038,13 @@ impl<'a> FunctionCompiler<'a> {
             words.push(error);
             self.builder.return_(&words);
             return Ok(());
+        }
+
+        // A chain body has not touched the caller's frame stack. Enter
+        // all its records before even fetching a failed contract's text.
+        // Recovered scalar entries returned above with their own error.
+        if matches!(block.terminator, Terminator::AssertFail { .. }) {
+            self.push_frameless_frame();
         }
 
         let mut skipped = 0;
@@ -24431,7 +24438,7 @@ fn reads_numeric_c_union_member(instruction: &Instruction) -> bool {
 
 /// The body rule of `frameless_leaf`.
 fn leaf_body(function: &MirFunction, classes: &HashMap<String, MirClass>) -> bool {
-    leaf_body_calling(function, classes, None)
+    leaf_body_calling(function, classes, None, false)
 }
 
 /// The functions of `module` a frameless function may call and stay
@@ -24624,7 +24631,7 @@ fn frameless_caller(
     classes: &HashMap<String, MirClass>,
     total: &HashSet<String>,
 ) -> bool {
-    !takes_mutable(function) && leaf_body_calling(function, classes, Some(total))
+    !takes_mutable(function) && leaf_body_calling(function, classes, Some(total), false)
 }
 
 /// The body rule of `frameless_leaf`, which with `total` also admits a
@@ -24633,6 +24640,7 @@ fn leaf_body_calling(
     function: &MirFunction,
     classes: &HashMap<String, MirClass>,
     total: Option<&HashSet<String>>,
+    chain: bool,
 ) -> bool {
     fn words_only(ty: &DirectType) -> bool {
         match ty {
@@ -24801,6 +24809,16 @@ fn leaf_body_calling(
         instructions
             && match &block.terminator {
                 Terminator::Return(operand) => plain_operand(operand),
+                // Only a chain body (and its ordinary entry) knows how
+                // to reconstruct the caller stack on this path. Keep
+                // computed messages and captured values on their
+                // original reporting path.
+                Terminator::AssertFail {
+                    kind: AssertKind::Requires | AssertKind::Ensures,
+                    message: Some(Operand::String(_)),
+                    captures,
+                    ..
+                } => chain && captures.is_empty() && block.instructions.is_empty(),
                 Terminator::Goto(_) | Terminator::Branch { .. } => true,
                 _ => false,
             }

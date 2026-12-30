@@ -13,7 +13,8 @@
 //! trap paths enters the links' records, outermost first, before its own
 //! (see `aura_direct_enter_caller_chain`). The callee holds only words and
 //! is on no call cycle, so the trap path is the only one that reads the
-//! frame stack, and the call costs two stores.
+//! frame stack, and the call costs two stores. A literal contract
+//! failure enters the same chain before it reads the message.
 //!
 //! A function whose body is a frameless leaf's in all but direct calls of
 //! such functions, or of total leaves, is one too: it runs without its own
@@ -57,7 +58,7 @@ pub(super) fn chain_callees(
         let found = candidates
             .iter()
             .filter(|function| !chained.contains(&function.name))
-            .filter(|function| leaf_body_calling(function, classes, Some(&allowed)))
+            .filter(|function| leaf_body_calling(function, classes, Some(&allowed), true))
             .map(|function| function.name.clone())
             .collect::<Vec<_>>();
         if found.is_empty() {

@@ -19759,6 +19759,44 @@ fn guarded_index_choices_keep_a_fallback_and_refuse_intervening_writes() {
 }
 
 #[test]
+fn guarded_caller_chains_enter_every_frame_only_when_a_contract_fails() {
+    let source = include_str!("../tests/fixtures/run-fail/guarded_caller_chain.au");
+    let candidates = |src: &str| {
+        let mir = lower_source_to_mir(src).expect("the call chain lowers");
+        let recursive = crate::mir::recursion::recursive_functions(&mir);
+        let classes = mir
+            .classes
+            .iter()
+            .map(|class| (class.name.clone(), class.clone()))
+            .collect();
+        let total = super::total_leaves(&mir, &classes);
+        assert!(!total.contains("Clock.read"), "a contract can fail");
+        super::caller_chains::chain_callees(&mir, &classes, &total, &recursive)
+    };
+    let chained = candidates(source);
+    for expected in ["Clock.read", "Clock.shifted", "display"] {
+        assert!(chained.contains(expected), "{expected}: {chained:?}");
+    }
+    for changed in [
+        source.replace("0 <= self.ticks and self.ticks < 100", "self.ticks < 100"),
+        source.replace(
+            "return self.ticks + 1",
+            "print(self.ticks)\n        return self.ticks + 1",
+        ),
+        source.replace("return self.ticks + 1", "return self.read()"),
+    ] {
+        let chained = candidates(&changed);
+        assert!(!chained.contains("Clock.read"), "{changed}");
+        assert!(!chained.contains("Clock.shifted"), "{changed}");
+        assert!(!chained.contains("display"), "{changed}");
+    }
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    assert!(exact_referenced_symbols(&object).contains("aura_direct_enter_caller_chain"));
+    emit_host_object(&mir).expect("the contract chain optimizes");
+}
+
+#[test]
 fn small_contract_arithmetic_can_inline_without_weakening_recovery() {
     let source = r#"class Tick:
     seconds: int64
