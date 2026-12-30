@@ -13,6 +13,7 @@ pub(super) struct Words<T> {
     first: i64,
     slots: Vec<Slot>,
     index: Option<HashTable<(i64, usize)>>,
+    hints: Option<SlotHints>,
     len: usize,
     build: fn(&[Slot]) -> Eager<T>,
     values: OnceLock<Eager<T>>,
@@ -24,6 +25,7 @@ impl<T> Clone for Words<T> {
             first: self.first,
             slots: self.slots.clone(),
             index: self.index.clone(),
+            hints: self.hints.clone(),
             len: self.len,
             build: self.build,
             values: OnceLock::new(),
@@ -35,6 +37,11 @@ impl<T> Words<T> {
     #[cfg(test)]
     pub(super) fn is_dense(&self) -> bool {
         self.index.is_none()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_hints(&self) -> bool {
+        self.hints.is_some()
     }
 
     /// A reader can materialize the map and drop its last snapshot
@@ -57,6 +64,7 @@ impl<T> Words<T> {
     }
 
     pub(super) fn clear(&mut self) {
+        // Keep the hint buffer. A hit still needs a live slot with the full key.
         self.slots.clear();
         self.len = 0;
         self.values.take();
@@ -68,6 +76,17 @@ impl<T> Words<T> {
     #[inline]
     fn get(&self, key: i64) -> Option<i64> {
         let slot = if let Some(index) = &self.index {
+            if let Some(pos) = self
+                .hints
+                .as_ref()
+                .and_then(|hints| hints.candidate(key as u64))
+            {
+                if let Some(Some((candidate, value))) = self.slots.get(pos) {
+                    if *candidate == key {
+                        return Some(*value);
+                    }
+                }
+            }
             let hash = hash_i64(key);
             let Some(&(_, slot)) = index.find(hash, |&(k, _)| k == key) else {
                 remember_missed_i64(key, hash);
@@ -83,9 +102,15 @@ impl<T> Words<T> {
     fn indexed(&mut self) -> &mut HashTable<(i64, usize)> {
         self.index.get_or_insert_with(|| {
             let mut index = HashTable::with_capacity(self.len);
+            self.hints = (256..=u16::MAX as usize)
+                .contains(&self.slots.len())
+                .then(SlotHints::empty);
             for (pos, slot) in self.slots.iter().enumerate() {
                 if let Some((key, _)) = slot {
                     index.insert_unique(hash_i64(*key), (*key, pos), |&(k, _)| hash_i64(k));
+                    if let Some(hints) = &mut self.hints {
+                        hints.remember(*key as u64, pos);
+                    }
                 }
             }
             index
@@ -124,6 +149,19 @@ impl<T> Words<T> {
         if slot == end {
             self.slots.push(Some((key, value)));
             self.len += 1;
+            if end >= u16::MAX as usize {
+                self.hints = None;
+            } else if let Some(hints) = &mut self.hints {
+                hints.remember(key as u64, end);
+            } else if end == 255 {
+                let mut hints = SlotHints::empty();
+                for (pos, slot) in self.slots.iter().enumerate() {
+                    if let Some((k, _)) = slot {
+                        hints.remember(*k as u64, pos);
+                    }
+                }
+                self.hints = Some(hints);
+            }
         } else {
             self.slots[slot] = Some((key, value));
         }
@@ -185,6 +223,7 @@ impl DictEntries {
                 first: key,
                 slots: Vec::new(),
                 index: None,
+                hints: None,
                 len: 0,
                 build: materialize,
                 values: OnceLock::new(),

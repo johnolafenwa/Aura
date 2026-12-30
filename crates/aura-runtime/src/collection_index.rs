@@ -827,7 +827,7 @@ struct Large<T> {
     /// finds the next key in the slot after it without hashing.
     cursor: LookupCursor,
     /// Candidates for integer and short string queries. Always compare the key.
-    hint_slots: Option<Box<[u32]>>,
+    hint_slots: Option<SlotHints>,
 }
 
 /// [`Large::cursor`]: a word any thread may overwrite, since a wrong hint
@@ -890,6 +890,31 @@ fn slot_hint(word: u64) -> (usize, u32) {
     ((mixed >> 52) as usize, (mixed >> 36) as u16 as u32)
 }
 
+/// A hint can go stale on deletion or a bucket collision. Always
+/// check the complete key in the candidate slot before accepting it.
+#[derive(Debug, Clone)]
+struct SlotHints(Box<[u32]>);
+
+impl SlotHints {
+    fn empty() -> Self {
+        Self(vec![0; 4096].into_boxed_slice())
+    }
+
+    #[inline(always)]
+    fn remember(&mut self, word: u64, slot: usize) {
+        debug_assert!(slot < u16::MAX as usize);
+        let (bucket, tag) = slot_hint(word);
+        self.0[bucket] = (tag << 16) | (slot as u32 + 1);
+    }
+
+    #[inline(always)]
+    fn candidate(&self, word: u64) -> Option<usize> {
+        let (bucket, tag) = slot_hint(word);
+        let entry = self.0[bucket];
+        (entry != 0 && entry >> 16 == tag).then_some((entry as u16).wrapping_sub(1) as usize)
+    }
+}
+
 fn hint_word(key: &Value) -> Option<u64> {
     match key {
         Value::String(text) => text.short_bytes().map(|short| short.hint_word()),
@@ -908,10 +933,7 @@ impl<T: Keyed> Large<T> {
     /// replacement and deletion can all leave a stale slot behind.
     #[inline(always)]
     fn hinted_slot(&self, word: u64) -> Option<usize> {
-        let slots = self.hint_slots.as_ref()?;
-        let (bucket, tag) = slot_hint(word);
-        let entry = slots[bucket];
-        (entry != 0 && entry >> 16 == tag).then_some((entry as u16).wrapping_sub(1) as usize)
+        self.hint_slots.as_ref()?.candidate(word)
     }
 
     #[inline(always)]
@@ -933,8 +955,7 @@ impl<T: Keyed> Large<T> {
             return;
         }
         if let Some(hints) = &mut self.hint_slots {
-            let (bucket, tag) = slot_hint(word);
-            hints[bucket] = (tag << 16) | (slot as u32 + 1);
+            hints.remember(word, slot);
         } else if slot == 255 && self.index.len() == self.slots.len() {
             self.start_hints();
         }
@@ -942,11 +963,10 @@ impl<T: Keyed> Large<T> {
 
     #[cold]
     fn start_hints(&mut self) {
-        let mut hints = vec![0; 4096].into_boxed_slice();
+        let mut hints = SlotHints::empty();
         for (slot, entry) in self.slots.iter().enumerate() {
             if let Some(word) = entry.as_ref().and_then(|entry| hint_word(entry.key())) {
-                let (bucket, tag) = slot_hint(word);
-                hints[bucket] = (tag << 16) | (slot as u32 + 1);
+                hints.remember(word, slot);
             }
         }
         self.hint_slots = Some(hints);

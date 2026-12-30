@@ -698,3 +698,29 @@ We also tested keeping one empty buffer from a private list of 8 to 256
 strings for the next list. The browser took 258.26 ms against 250.58.
 SQL and word counts changed by less than one percent. We dropped the
 buffer cache.
+
+## Sparse Integer Lookups
+
+A sparse integer dictionary with 256 to 65,535 slots checks the same
+4,096 hints as the general dictionary. A hit needs a tag match, a live
+slot and the entire key. A stale hint after clearing or removing a key
+falls back to the keyed index. Larger dictionaries drop the hints.
+The red test lacked the new storage. It covers a collision in both the
+bucket and tag, deletion, reinsertion and clearing. All 1,982 runtime
+tests passed. Another test that crosses the slot limit and packs the
+table passed with 59 other dictionary tests.
+
+With only the runtime relinked, 27 paired runs on CPU 4 gave LZW
+46.88 ms against 52.44 and SQL 78.74 against 81.61. LRU, the browser
+and word counts were about 3% slower despite using string maps. In
+the 200,001-key probe, compact storage took 11.14 ms for consecutive
+keys and 66.12 ms for sparse keys. The corresponding general maps took
+108.05 and 117.33 ms.
+
+All four executables matched for the checks and full inputs of all
+34 programs. Eleven rotating runs gave a median wall time ratio of
+1.003 against release Rust and 0.988 against checked Rust, 17 wins
+each. The same run measured 1.301 and 1.104 at the cutoff. SQL and
+the browser still exceeded twice Rust's time. The broker and key-value
+server results changed sharply between runs. Treat their scheduler
+results separately from CPU improvements.

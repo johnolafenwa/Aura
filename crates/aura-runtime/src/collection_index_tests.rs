@@ -2054,3 +2054,59 @@ fn word_dictionaries_check_for_a_materialized_snapshot_after_detaching() {
     entries.discard_word(6);
     assert_eq!(entries.value_of_i64(6), None);
 }
+
+#[test]
+fn word_dictionaries_treat_a_sparse_hint_as_a_candidate_only() {
+    let mut entries = DictEntries::new();
+    for key in 0..450 {
+        entries.set_word_pair(key * 3, !key);
+    }
+    let Storage::Words(words) = &entries.storage else {
+        panic!("expected compact storage")
+    };
+    assert!(words.has_hints());
+    let key = 449 * 3_i64;
+    // This second key yields the same bucket and tag. Its mixed
+    // word differs only in the low bits.
+    let collision = (key as u64).wrapping_add(0xf1de83e19937733d) as i64;
+    assert_eq!(slot_hint(key as u64), slot_hint(collision as u64));
+    assert_eq!(entries.get_word_pair(collision), Some(None));
+    entries.set_word_pair(collision, -18);
+    assert_eq!(entries.get_word_pair(collision), Some(Some(-18)));
+    assert_eq!(entries.get_word_pair(key), Some(Some(!449)));
+    entries.discard_word(collision);
+    assert_eq!(entries.get_word_pair(collision), Some(None));
+    entries.discard_word(key);
+    entries.set_word_pair(key, 12);
+    assert_eq!(entries.get_word_pair(key), Some(Some(12)));
+    entries.clear();
+    entries.set_word_pair(1, 42);
+    assert_eq!(entries.get_word_pair(key), Some(None));
+    assert_eq!(entries.get_word_pair(1), Some(Some(42)));
+}
+
+#[test]
+fn word_dictionaries_drop_and_rebuild_hints_at_the_slot_limit() {
+    let mut entries = DictEntries::new();
+    let limit = i64::from(u16::MAX);
+    for key in 0..limit - 1 {
+        entries.set_word_pair(key, -key);
+    }
+    entries.set_word_pair(-1, 1);
+    assert!(matches!(&entries.storage, Storage::Words(words) if words.has_hints()));
+    assert_eq!(entries.get_word_pair(-1), Some(Some(1)));
+
+    entries.set_word_pair(-2, 2);
+    assert!(matches!(&entries.storage, Storage::Words(words) if !words.has_hints()));
+    assert_eq!(entries.get_word_pair(-2), Some(Some(2)));
+    for key in 0..limit / 2 + 2 {
+        entries.discard_word(key);
+    }
+    assert!(matches!(&entries.storage, Storage::Words(words) if words.has_hints()));
+    for key in [0, 42, limit / 2] {
+        assert_eq!(entries.get_word_pair(key), Some(None));
+    }
+    for key in [-1, -2, limit - 2] {
+        assert_eq!(entries.get_word_pair(key), Some(Some(-key)));
+    }
+}
