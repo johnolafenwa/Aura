@@ -2957,6 +2957,122 @@ impl FunctionCompiler<'_> {
             .ok_or_else(|| format!("direct backend read the deferred copy `{name}` early"))
     }
 
+    /// Copy the bytes of an immediately appended string field while the
+    /// row is live. A list walk can release the temporary row between
+    /// the clone and the append. Keep that storage until the append has
+    /// copied the field. Nothing else can intervene.
+    pub(super) fn push_record_field(
+        &mut self,
+        block: &BasicBlock,
+        pos: usize,
+    ) -> Result<Option<usize>, String> {
+        let rest = &block.instructions[pos..];
+        let Some((
+            copy,
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        op: RuntimeOp::Value(ValueOp::Clone),
+                        receiver: Some(Operand::Place(field)),
+                        ..
+                    },
+                args,
+                ..
+            },
+        )) = range_loops::assigned(&rest[0])
+        else {
+            return Ok(None);
+        };
+        let Some((row, name)) = field.split_once('.') else {
+            return Ok(None);
+        };
+        if !args.is_empty()
+            || !copy.starts_with("%t")
+            || name.contains(['.', '['])
+            || self.deferred_element_retain.is_some()
+            || self.str_slots.contains_key(copy)
+        {
+            return Ok(None);
+        }
+        let append = match rest.get(1) {
+            Some(Instruction::Release { place })
+                if place == row
+                    && row.starts_with("%t")
+                    && (self.lent_elements.contains_key(row)
+                        || self.instance_element_blocks.contains_key(row)) =>
+            {
+                2
+            }
+            _ => 1,
+        };
+        let Some((
+            _,
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        op: RuntimeOp::List(ListOp::Push),
+                        receiver: Some(Operand::Place(list)),
+                        receiver_place: Some(receiver),
+                    },
+                args,
+                ..
+            },
+        )) = rest.get(append).and_then(range_loops::assigned)
+        else {
+            return Ok(None);
+        };
+        let [MirArg {
+            value: Operand::MovePlace(moved),
+            writeback_place: None,
+            ..
+        }] = args.as_slice()
+        else {
+            return Ok(None);
+        };
+        let text = Type::named("str");
+        if copy != moved
+            || list != receiver
+            || row == list
+            || list.contains(['.', '['])
+            || self.private_joins.contains_key(list)
+            || self.view_places.contains_key(list)
+            || self.loan_locals.contains(list)
+            || self.variable_types.get(list)
+                != Some(&DirectType::Opaque(Type::Named(
+                    "list".into(),
+                    vec![text.clone()],
+                )))
+            || self.variable_types.get(copy) != Some(&DirectType::Opaque(text.clone()))
+            || !matches!(self.class_place(field)?, Some((_,_,DirectType::Opaque(ty))) if ty == text)
+        {
+            return Ok(None);
+        }
+        // The append releases the runtime copy, if any. The direct
+        // path lends the field and keeps the row alive until then.
+        let (value, owner) =
+            self.load_borrowed_field(&Operand::Place(field.clone()), &DirectType::Opaque(text))?;
+        let (ptr, len) = self.str_box_words(value.values[0]);
+        self.deferred_str_copies.insert(
+            copy.to_string(),
+            ViewArgument {
+                owner,
+                ptr,
+                len,
+                released: Some(owner),
+            },
+        );
+        self.current_snapshot_instruction = pos + append;
+        self.compile_instruction(&block.label, pos + append, &rest[append])?;
+        if self.deferred_str_copies.contains_key(copy) {
+            return Err("direct backend did not consume the field copy".to_string());
+        }
+        if append == 2 {
+            self.current_snapshot_instruction = pos + 1;
+            self.compile_instruction(&block.label, pos + 1, &rest[1])?;
+        }
+        Ok(Some(append))
+    }
+
     /// Appends the deferred copy `operand` moves to the `list[str]` `list`
     /// from its bytes, when it is one.
     pub(super) fn push_deferred_str_copy(&mut self, list: Val, operand: &Operand) -> bool {

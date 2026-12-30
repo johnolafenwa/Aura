@@ -19,7 +19,7 @@ impl FunctionCompiler<'_> {
     /// Limit the table to 256 bytes. A single short number already
     /// has its own fast path. Keep dynamic formatting on the usual path.
     fn simple_parts(&self, parts: &[MirFormatPart]) -> bool {
-        if !(4..=16).contains(&parts.len()) {
+        if !(3..=16).contains(&parts.len()) {
             return false;
         }
         let mut numbers = 0;
@@ -55,7 +55,9 @@ impl FunctionCompiler<'_> {
                 _ => return false,
             }
         }
-        numbers >= 2
+        // Three or more text values can share the same builder as a
+        // mixed row. One or two values still use their shorter paths.
+        (numbers >= 2 && parts.len() >= 4) || (numbers == 0 && temporaries.len() >= 3)
     }
 
     /// Only called after checking every part. A retained view stays

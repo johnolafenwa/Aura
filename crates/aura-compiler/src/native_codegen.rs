@@ -7154,6 +7154,10 @@ impl<'a> FunctionCompiler<'a> {
                     skipped = count;
                     continue;
                 }
+                if let Some(count) = self.push_record_field(block, instruction_index)? {
+                    skipped = count;
+                    continue;
+                }
                 if self.write_mixed_format(block, instruction_index)? {
                     skipped = 3;
                     continue;
@@ -9149,6 +9153,18 @@ impl<'a> FunctionCompiler<'a> {
         operand: &Operand,
         expected: &DirectType,
     ) -> std::result::Result<ValueRef, String> {
+        let (loaded, copy) = self.load_borrowed_field(operand, expected)?;
+        self.layout_scratch.opaque.insert(copy);
+        Ok(loaded)
+    }
+
+    /// Return the optional runtime copy separately. A consumer across
+    /// instructions releases this handle after its last use of the field.
+    fn load_borrowed_field(
+        &mut self,
+        operand: &Operand,
+        expected: &DirectType,
+    ) -> std::result::Result<(ValueRef, Val), String> {
         let copy = self.declare_word_var();
         let null = self.builder.iconst(types::I64, 0);
         self.builder.def_var(copy, null);
@@ -9161,8 +9177,7 @@ impl<'a> FunctionCompiler<'a> {
         self.field_read_copies = copies;
         let loaded = loaded?;
         let copy = self.builder.use_var(copy);
-        self.layout_scratch.opaque.insert(copy);
-        Ok(loaded)
+        Ok((loaded, copy))
     }
 
     /// Takes the next variable for the copy a borrowed field read makes on

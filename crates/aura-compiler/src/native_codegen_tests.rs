@@ -16487,6 +16487,31 @@ fn owned_clone_receiver_needs_the_temporary_released_next() {
 }
 
 #[test]
+fn pushed_record_fields_keep_the_row_alive_until_the_copy() {
+    let source = include_str!("../tests/fixtures/run-pass/append_record_names.au");
+    let compile = |src: &str| {
+        let mir = lower_source_to_mir(src).unwrap();
+        let validated = super::validated_for_emission(&mir).unwrap();
+        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", src)
+            .unwrap()
+            .emit_ir()
+            .unwrap();
+        ir_definition(&ir, "aura_fn_collect").to_string()
+    };
+    let code = compile(source);
+    assert!(code.contains("@aura_direct_vec_push_str_view("));
+    assert!(!code.contains("@aura_direct_string_clone("));
+
+    for changed in [
+        "copy = item.label.clone()\n        print(copy)\n        names.append(copy)",
+        "copy = item.label.clone()\n        print(item.index)\n        names.append(copy)",
+    ] {
+        let code = compile(&source.replace("names.append(item.label.clone())", changed));
+        assert!(code.contains("@aura_direct_string_clone("), "{changed}");
+    }
+}
+
+#[test]
 fn pushed_str_clone_needs_the_clone_moved_straight_into_the_append() {
     let source = "def copy_all(texts: list[str], out: mut list[str]):\n    for i in range(texts.len()):\n        out.append(texts[i].clone())\n\n\ndef main():\n    mut out: list[str] = []\n    copy_all([\"a\"], out)\n    print(out.len())\n";
     let mir = lower_source_to_mir(source).expect("the loop should lower");
@@ -21905,6 +21930,21 @@ fn a_single_int64_payload_can_use_the_immutable_variant_cache() {
     assert!(names.contains("aura_direct_enum_new_int64"), "{names:?}");
     // A pair still uses the ordinary constructor.
     assert!(names.contains("aura_direct_enum_new_typed"), "{names:?}");
+}
+
+#[test]
+fn adjacent_text_views_share_one_format_call() {
+    let source = include_str!("../tests/fixtures/run-pass/adjacent_text_views.au");
+    let calls = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_text")
+            .iter()
+            .any(|s| s.ends_with("aura_direct_format_parts"))
+    };
+    assert!(calls(source));
+    assert!(calls(&source.replace("{a}{b}{c}", "{b} text {c} {b}")));
+    assert!(!calls(&source.replace("{a}{b}{c}", "{a}{b}{c}{a == b}")));
 }
 
 #[test]

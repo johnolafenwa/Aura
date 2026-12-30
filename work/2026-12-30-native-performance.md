@@ -2080,3 +2080,25 @@ to store an ordered sequence.
   Both intervals included one for word frequency, the ledger, SQL and
   the document database over 19 pairs each. Compiler tests shared the
   machine. The final comparison uses a separate run.
+
+## Appending Fields And Joining Text
+
+A list can append the bytes of a string field directly when a temporary
+clone goes straight to that append. A list walk can release the row
+between the two instructions. In that case the compiler holds the row
+through the copy. An indirect field read can produce an owned string.
+The append releases that copy afterwards. Intervening work or a read
+of the clone prevents fusion. A format string with three or more
+eligible text values can share one builder with its literals.
+
+- The initial objects had no direct field append or combined text call.
+  The first implementation also failed on a field kept inside a list.
+  Reusing the existing borrowed field read fixed that failure.
+  All 166 focused tests passed. Both fixtures proved every check, two
+  for the append and five for formatting. MIR and both native modes
+  matched. Additional runs checked 25 lifetime results and 800 formats
+  with empty, multi-byte and zero-containing strings up to 2,048 bytes.
+- Sorting 1,000 records allocated and freed 1,017 boxes against 2,017.
+  With the same runtime and the usual suite input, 71 pairs gave median
+  wall and CPU time ratios of 0.953 and 0.957. Bootstrap intervals were
+  0.902 to 0.996 and 0.939 to 0.991. Compiler tests shared the machine.
