@@ -2135,3 +2135,37 @@ bound. The same calculation handles the direct arithmetic expression.
   On 64 changing limits near one million, the generator took 0.909
   times the corresponding loop over 17 rotations. Compiler tests
   shared the machine. Both Rust profiles agreed on seven input sizes.
+
+## Sums Over Proved Ranges
+
+A standalone native build can sum a polynomial of degree at most three
+over `range(n)` with a fixed number of operations. The pass reads MIR
+after verification. It accepts one addition to a private int64 total.
+An optional remainder test selects or excludes one arithmetic progression.
+A remaining trap, call, observable temporary, second update or scheduler
+poll requirement keeps the loop.
+
+The formula works modulo 2 to the power of 64. It divides the even
+factor and the multiple of three before multiplying. The verifier
+already checked that every executed product and sum in the source fits.
+The formula itself can have larger intermediate values. For example,
+the cube of the stride in the fixture exceeds 64 bits.
+
+- The initial test had no range plan. LLVM kept the filtered loops
+  with a dynamic endpoint. The new fixture proved 42 checks and matched
+  MIR and both native modes. Four dynamic programs matched 18 endpoints
+  apiece. LLVM kept all four loops with `--keep-proved-checks` and
+  removed all four with proved checks removed.
+- Twelve more sums proved 88 checks and matched 1,002 reference answers
+  at 91 endpoints in both native modes. Python computed the sums term
+  by term with unbounded integers. Nine smaller inputs also matched MIR.
+- On 64 different endpoints near one million, filtering out multiples
+  of three and summing the squares took 2.97 ms as a generator and
+  2.92 ms as a loop over 49 rotations. The iterator in checked Rust
+  took 71.64 ms and release Rust took 76.62 ms. In a separate 19-run
+  comparison, a hand-written formula in Rust took 2.19 and 2.37 ms
+  against 2.77 ms for the Aura generator. Timings include startup
+  and shared the machine with compiler tests. These are small separate
+  programs outside the 34-program comparison.
+- All 30 focused compiler tests, ten book checks and library Clippy
+  checks with warnings denied passed.

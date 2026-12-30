@@ -183,6 +183,11 @@ Aura checks this generator as a loop. It can follow the range into
 its argument. Run `aura verify --strict examples/collections/filtered_sum.au`
 to check both functions.
 
+For a sum such as `sum(i * i for i in range(limit) if i % 2 == 0)`,
+a native build can use a formula once Aura proves the arithmetic safe.
+You can write the same calculation as a loop with an invariant.
+Both forms keep any checks Aura still needs at run time.
+
 ## Reducing a collection to one value
 
 Five builtins take a collection and boil it down to a single answer:

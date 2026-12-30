@@ -1,0 +1,46 @@
+def linear(n: int64) -> int64:
+    requires n <= 2000
+    ensures result >= 0
+    return sum(7 * i + 5 for i in range(n))
+
+
+def squares(n: int64) -> int64:
+    requires 0 <= n and n <= 1_000_000
+    ensures 0 <= result and result <= n * 1_000_000_000_000
+    return sum(i * i for i in range(n) if i % 7 != 2)
+
+
+def cubes(n: int64) -> int64:
+    requires 0 <= n and n <= 10_000
+    ensures 0 <= result and result <= n * 1_000_000_000_000
+    return sum(i * i * i for i in range(n) if i % 5 == 3)
+
+
+def wide_stride(n: int64) -> int64:
+    requires 0 <= n and n <= 55_000
+    ensures 0 <= result and result <= n * 166_375_000_000_000
+    return sum(i * i * i for i in range(n) if i % 9223372036854775807 == 47)
+
+
+def loop_sum(n: int64) -> int64:
+    requires 0 <= n and n <= 2000
+    ensures 0 <= result and result <= n * 4_000_000
+    mut total = 0
+    for i in range(n):
+        invariant 0 <= total and total <= i * 4_000_000
+        if i % 3 == 0:
+            total += i * i
+    return total
+
+
+def main():
+    print(linear(-2))
+    print(linear(0))
+    print(linear(1))
+    print(linear(131))
+    print(squares(75))
+    print(cubes(5))
+    print(cubes(48))
+    print(wide_stride(47))
+    print(wide_stride(48))
+    print(loop_sum(50))

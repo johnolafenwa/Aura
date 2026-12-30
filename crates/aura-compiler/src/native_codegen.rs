@@ -3381,16 +3381,23 @@ impl<'a> NativeCodegen<'a> {
                     && !lookup_slots.contains(list)
                     && !lent_places.contains(list)
             });
-        let (fills, steps, grid, modular_folds) =
+        let (fills, steps, grid, modular_folds, series) =
             if !self.safepoints_enabled && !self.debug_info && self.freestanding.is_none() {
                 (
                     fills::plans(function),
                     float_steps::plans(self.module, function),
                     grids::plan(function),
                     modular::plans(function),
+                    series::plans(function),
                 )
             } else {
-                (HashMap::new(), HashMap::new(), None, HashMap::new())
+                (
+                    HashMap::new(),
+                    HashMap::new(),
+                    None,
+                    HashMap::new(),
+                    HashMap::new(),
+                )
             };
         let list_snapshots = list_snapshots::list_snapshot_regions(
             function,
@@ -3913,6 +3920,7 @@ impl<'a> NativeCodegen<'a> {
             sorted_walks: HashMap::new(),
             split_pairs: HashMap::new(),
             modular_folds,
+            series,
             snapshot_vals: HashMap::new(),
             entry_bounds: HashMap::new(),
             current_snapshot_label: String::new(),
@@ -5550,6 +5558,7 @@ struct FunctionCompiler<'a> {
     split_pairs: HashMap<String, split_pairs::Pair>,
     /// Entry blocks for grouped reductions over integers.
     modular_folds: HashMap<String, modular::Fold>,
+    series: HashMap<String, series::Series>,
     /// The list boxes the block being compiled reads views of from its
     /// loops' variables, with the index of each one's snapshot.
     snapshot_vals: HashMap<Val, usize>,
@@ -7347,8 +7356,16 @@ impl<'a> FunctionCompiler<'a> {
         if let Some(grid) = grid {
             self.emit_int64_grid(grid)?;
         }
+        let shortcut = match self.series.remove(&block.label) {
+            Some(plan) => self.emit_series(plan)?,
+            None => None,
+        };
         let compiled = self
-            .compile_terminator(&block.label, &block.terminator, return_ty)
+            .compile_terminator(
+                &block.label,
+                shortcut.as_ref().unwrap_or(&block.terminator),
+                return_ty,
+            )
             .and_then(|()| self.fill_snapshot_pads());
         self.layout_scratch.consumers.clear();
         debug_assert!(
@@ -27880,6 +27897,8 @@ mod recursive_leaves;
 mod replacements;
 #[path = "native_codegen_result_slots.rs"]
 mod result_slots;
+#[path = "native_codegen_series.rs"]
+mod series;
 #[path = "native_codegen_sorted.rs"]
 mod sorted;
 #[path = "native_codegen_spare_lists.rs"]

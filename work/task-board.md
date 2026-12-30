@@ -89,6 +89,8 @@ Last updated: 2026-12-30
   group of eight input loads. Sums and differences of two duration
   constructors keep both counts and box the final result once.
   Small text counters pack complete keys of up to seven bytes.
+  Proved polynomial sums over a range can use a formula, including
+  sums that select or skip a remainder.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -139,7 +141,9 @@ Last updated: 2026-12-30
   sorting took 0.953 times its previous time over 71 pairs. Generators
   with scalar helpers proved all 16 fixture checks, passed 14 focused
   tests and took 0.909 times a hand-written loop in a preliminary run.
-- Remaining: test direct sums over proved ranges, then profile the slow
+  Direct sums matched 1,002 reference answers. The filtered generator
+  took 1.015 times its corresponding loop over 49 rotations.
+- Remaining: test proved sums through simple helpers, then profile the slow
   programs in the new comparison.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
