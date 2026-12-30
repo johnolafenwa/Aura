@@ -1789,45 +1789,6 @@ impl OpaqueValue {
         }
     }
 
-    /// Records where every element of a confined `list[str]` lies and
-    /// switches the view to [`DirectListAccess::Str`] now, as
-    /// [`Self::note_str_view_miss`] does once reads have missed the view
-    /// often enough: for a list of literals, which a program builds to read.
-    fn build_str_view(&self) {
-        if self.list_access.load(Ordering::Relaxed) != DirectListAccess::Values as u32 {
-            return;
-        }
-        let _access = self.access(false);
-        if self.shared_lock().is_some() {
-            return;
-        }
-        // SAFETY: the access holds.
-        let Value::Vec(vector) = (unsafe { &*self.value.get() }) else {
-            return;
-        };
-        let ListElements::Values(values) = &vector.elements else {
-            return;
-        };
-        // SAFETY: the value is confined to this thread, and nothing else
-        // holds its view.
-        let view = unsafe { vector.str_view.get_or_create() };
-        view.misses = 0;
-        view.entries.clear();
-        for element in values.iter() {
-            let Value::String(text) = element else {
-                view.entries.clear();
-                return;
-            };
-            view.entries.push(DirectStrViewEntry {
-                ptr: text.as_ptr() as usize,
-                len: text.len(),
-            });
-        }
-        self.list_elements.set(view.entries.as_ptr() as usize);
-        self.list_access
-            .store(DirectListAccess::Str as u32, Ordering::Relaxed);
-    }
-
     /// Counts one element read of a confined `list[str]` that missed the
     /// list view. Once the misses since the last build reach an eighth of
     /// the length, it records where every element lies and switches the
@@ -1848,12 +1809,15 @@ impl OpaqueValue {
         let Value::Vec(vector) = (unsafe { &*self.value.get() }) else {
             return;
         };
-        let ListElements::Values(values) = &vector.elements else {
+        if !matches!(
+            vector.elements,
+            ListElements::Values(_) | ListElements::Texts(_)
+        ) {
             return;
-        };
+        }
         // SAFETY: the value is confined to this thread, and the access
         // holds.
-        unsafe { self.note_str_view_miss_in(vector, values) };
+        unsafe { self.note_str_view_miss_in(vector) };
     }
 
     /// [`Self::note_str_view_miss`] for a caller that already holds an
@@ -1862,21 +1826,20 @@ impl OpaqueValue {
     /// # Safety
     ///
     /// The list is confined to this thread, the caller holds an access to
-    /// it, `vector` is its value, and `values` its elements.
+    /// it and `vector` is its value. Its elements are whole values or texts.
     #[inline]
-    unsafe fn note_str_view_miss_in(&self, vector: &VecValue, values: &[Value]) {
+    unsafe fn note_str_view_miss_in(&self, vector: &VecValue) {
         // SAFETY: the value is confined to this thread, and nothing else
         // holds its view.
         let misses = unsafe { vector.str_view.note_miss() };
         if misses < STR_VIEW_MIN_MISSES
-            || misses.saturating_mul(LIST_VIEW_MISSES_PER_ELEMENT) < values.len()
+            || misses.saturating_mul(LIST_VIEW_MISSES_PER_ELEMENT) < vector.elements.len()
         {
             return;
         }
         // SAFETY: as for `note_miss`.
         let view = unsafe { vector.str_view.get_or_create() };
-        view.misses = 0;
-        self.fill_str_view(values, view);
+        self.fill_str_view(&vector.elements, view);
     }
 
     /// Switches the view of a confined `list[str]` back to the `Str` view
@@ -1890,17 +1853,23 @@ impl OpaqueValue {
         let Value::Vec(vector) = (unsafe { &*self.value.get() }) else {
             return;
         };
-        let (Some(values), false) = (vector.elements.as_values(), vector.str_view.is_empty())
-        else {
+        if vector.str_view.is_empty()
+            || !matches!(
+                vector.elements,
+                ListElements::Values(_) | ListElements::Texts(_)
+            )
+        {
             return;
-        };
+        }
         // SAFETY: the value is confined to this thread, and nothing else
         // holds its view.
         let view = unsafe { vector.str_view.get_or_create() };
-        let whole = view.entries.len() == values.len();
-        if let (Some(Value::String(text)), Some(entry), true) =
-            (values.get(position), view.entries.get_mut(position), whole)
-        {
+        let whole = view.entries.len() == vector.elements.len();
+        if let (Some(text), Some(entry), true) = (
+            vector.elements.text_at(position),
+            view.entries.get_mut(position),
+            whole,
+        ) {
             *entry = DirectStrViewEntry {
                 ptr: text.as_ptr() as usize,
                 len: text.len(),
@@ -1926,22 +1895,26 @@ impl OpaqueValue {
         let Value::Vec(vector) = (unsafe { &*self.value.get() }) else {
             return;
         };
-        let ListElements::Values(values) = &vector.elements else {
+        if !matches!(
+            vector.elements,
+            ListElements::Values(_) | ListElements::Texts(_)
+        ) {
             return;
-        };
+        }
         // SAFETY: the value is confined to this thread, and nothing else
         // holds its view.
         let view = unsafe { vector.str_view.get_or_create() };
-        self.fill_str_view(values, view);
+        self.fill_str_view(&vector.elements, view);
     }
 
     /// Fills `view` with the words of `values` and makes it the list's
     /// view, unless some value is not a `str`.
-    fn fill_str_view(&self, values: &[Value], view: &mut crate::list_elements::StrView) {
+    fn fill_str_view(&self, values: &ListElements, view: &mut crate::list_elements::StrView) {
+        view.misses = 0;
         view.entries.clear();
         view.entries.reserve(values.len());
-        for element in values.iter() {
-            let Value::String(text) = element else {
+        for index in 0..values.len() {
+            let Some(text) = values.text_at(index) else {
                 view.entries.clear();
                 return;
             };
@@ -10276,9 +10249,9 @@ pub extern "C-unwind" fn aura_direct_string_split_literal_words(
         // SAFETY: the bytes of a `str` are UTF-8.
         let text = unsafe { str::from_utf8_unchecked(bytes) };
         let separator = literal_str(separator_ptr, separator_len);
-        let part = |part: &str| Value::String(crate::text::Text::from(part));
+        let part = |part: &str| crate::text::Text::from(part);
         // The parts are made as `split_text` makes them from a `Text`.
-        let parts: Vec<Value> = match separator.as_bytes() {
+        let parts = match separator.as_bytes() {
             [byte] => {
                 let mut parts = Vec::with_capacity(memchr::memchr_iter(*byte, bytes).count() + 1);
                 let mut start = 0;
@@ -10409,10 +10382,10 @@ fn split_part_count(bytes: &[u8], separator: &[u8]) -> usize {
 /// A new `list[str]` box of `parts`, every one a `str`. Its `Str` view is
 /// left for enough reads to pay for it: most split lists are read once or
 /// twice, and building the view costs two allocations and a pass.
-fn boxed_str_list(parts: Vec<Value>) -> *mut OpaqueValue {
+fn boxed_str_list(parts: Vec<crate::text::Text>) -> *mut OpaqueValue {
     boxed_value(Value::Vec(VecValue {
         element_type: SharedType::named("str"),
-        elements: parts.into(),
+        elements: ListElements::texts(parts),
         str_view: Default::default(),
     }))
 }
@@ -10434,19 +10407,19 @@ fn split_value(value: *mut OpaqueValue, separator: &str) -> *mut OpaqueValue {
 /// The parts of `text` between occurrences of `separator`, as `str::split`
 /// gives them. A one-byte separator, such as a CSV comma, is found with
 /// `memchr`, and parts of ASCII text skip the ASCII check.
-fn split_text(text: &crate::text::Text, separator: &str) -> Vec<Value> {
+fn split_text(text: &crate::text::Text, separator: &str) -> Vec<crate::text::Text> {
     let [byte] = separator.as_bytes() else {
-        return text.split(separator).map(Value::string).collect();
+        return text.split(separator).map(crate::text::Text::from).collect();
     };
     // The list is made at its final size: a line of a few fields would
     // otherwise grow it once or twice.
     let mut parts = Vec::with_capacity(memchr::memchr_iter(*byte, text.as_bytes()).count() + 1);
     let mut start = 0;
     for position in memchr::memchr_iter(*byte, text.as_bytes()) {
-        parts.push(Value::String(text.slice(start..position)));
+        parts.push(text.slice(start..position));
         start = position + 1;
     }
-    parts.push(Value::String(text.slice(start..text.len())));
+    parts.push(text.slice(start..text.len()));
     parts
 }
 
@@ -11026,9 +10999,10 @@ fn join_parts(elements: &ListElements, separator: &crate::text::Text) -> crate::
         return join_values(values, separator);
     }
     let count = elements.len();
-    let part = |index: usize| match elements.value_at(index) {
-        Some(Value::String(part)) => part,
-        _ => runtime_error("`join` requires `list[str]`"),
+    let part = |index: usize| {
+        elements
+            .text_at(index)
+            .unwrap_or_else(|| runtime_error("`join` requires `list[str]`"))
     };
     let mut len = separator.len().checked_mul(count.saturating_sub(1));
     let mut ascii = count < 2 || separator.is_ascii();
@@ -11049,8 +11023,8 @@ fn join_parts(elements: &ListElements, separator: &crate::text::Text) -> crate::
     crate::text::Text::from_string_with(joined, ascii)
 }
 
-/// [`join_parts`] of a list that keeps its elements as `Value`s, as nearly
-/// every `list[str]` does: the parts are read straight from the slice.
+/// [`join_parts`] for a list that stores whole values. Read the parts
+/// straight from the slice.
 fn join_values(values: &[Value], separator: &crate::text::Text) -> crate::text::Text {
     let mut len = separator.len().checked_mul(values.len().saturating_sub(1));
     let mut ascii = values.len() < 2 || separator.is_ascii();
@@ -12824,7 +12798,7 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_literals(
         });
         // SAFETY: generated code passes a live list box.
         if let Some(header) = unsafe { vec.as_ref() } {
-            header.build_str_view();
+            header.make_str_view();
         }
     })
 }
@@ -14431,7 +14405,7 @@ fn lend_vec_element(value: &mut Value, index: i64) -> Option<*mut OpaqueValue> {
     let len = vector.elements.len();
     let position = normalize_vec_index(index, len).filter(|position| *position < len)?;
     let converts = match &vector.elements {
-        ListElements::Values(_) => true,
+        ListElements::Values(_) | ListElements::Texts(_) => true,
         ListElements::Boxes(_) => vector.elements.is_shared(),
         _ => false,
     };
@@ -14476,15 +14450,15 @@ pub extern "C-unwind" fn aura_direct_vec_index_scalar(
     })
 }
 
-/// Runs `read` on one element of `list` where it lies, so nothing is cloned
-/// or boxed. A negative index counts from the end. An index out of range
-/// traps with the list-index diagnostic at `line:column`.
-fn with_vec_element<T>(
+/// Reads a checked position without materializing the element. A
+/// negative index counts from the end. A bad index keeps its source span.
+#[inline]
+fn with_vec_position<T>(
     list: *mut OpaqueValue,
     index: i64,
     line: i64,
     column: i64,
-    read: impl FnOnce(&Value) -> T,
+    read: impl FnOnce(&ListElements, usize) -> T,
 ) -> T {
     with_vector(list, |vector| {
         let len = vector.elements.len();
@@ -14492,11 +14466,28 @@ fn with_vec_element<T>(
         else {
             direct_vec_index_error(index, len, line, column)
         };
-        match vector.elements.value_at(position) {
-            Some(value) => read(value),
-            None => read(&vector.elements.at(position)),
-        }
+        read(&vector.elements, position)
     })
+}
+
+/// Borrow an element stored as a whole value, or unpack one for this read.
+fn with_vec_element<T>(
+    list: *mut OpaqueValue,
+    index: i64,
+    line: i64,
+    column: i64,
+    read: impl FnOnce(&Value) -> T,
+) -> T {
+    with_vec_position(
+        list,
+        index,
+        line,
+        column,
+        |elements, position| match elements.value_at(position) {
+            Some(value) => read(value),
+            None => read(&elements.at(position)),
+        },
+    )
 }
 
 /// A new `list[uint8]` of `bytes`, with the name and shape a tag of
@@ -14797,15 +14788,15 @@ pub extern "C-unwind" fn aura_direct_vec_str_element(
                 direct_vec_index_error(index, len, line, column)
             };
             match (&vector.elements, confined) {
-                (ListElements::Values(values), Some(header)) => {
-                    let element = values[position].clone();
+                (elements @ (ListElements::Values(_) | ListElements::Texts(_)), Some(header)) => {
+                    let element = elements.at(position).into_owned();
                     // The miss is counted under this access: the list is
                     // confined, so nothing changes it in between.
                     if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Values as u32
                     {
                         // SAFETY: `list` is the live, confined list read
                         // here, under this access.
-                        unsafe { header.note_str_view_miss_in(vector, values) };
+                        unsafe { header.note_str_view_miss_in(vector) };
                     }
                     element
                 }
@@ -14849,10 +14840,8 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_str_element_words(
                 direct_vec_index_error(index, len, line, column)
             };
             match &vector.elements {
-                ListElements::Values(values) if confined => {
-                    let Value::String(text) = &values[position] else {
-                        return None;
-                    };
+                elements @ (ListElements::Values(_) | ListElements::Texts(_)) if confined => {
+                    let text = elements.text_at(position)?;
                     let words = (text.as_ptr(), text.len());
                     // The miss is counted under this access: the list is
                     // confined, so nothing changes it in between.
@@ -14861,7 +14850,7 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_str_element_words(
                     if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Values as u32
                     {
                         // SAFETY: as above, under this access.
-                        unsafe { header.note_str_view_miss_in(vector, values) };
+                        unsafe { header.note_str_view_miss_in(vector) };
                     }
                     Some(words)
                 }
@@ -15395,15 +15384,20 @@ pub extern "C-unwind" fn aura_direct_vec_element_len(
     column: i64,
 ) -> i64 {
     task_runtime_boundary(|| {
-        let len = with_vec_element(list, index, line, column, |element| match element {
-            Value::String(text) => text.char_len(),
-            Value::Vec(vector) => vector.elements.len(),
-            Value::Map(map) => map.entries.len(),
-            Value::Set(set) => set.elements.len(),
-            other => runtime_error(format!(
-                "`len()` is not defined for `{}`",
-                value_type_name(other)
-            )),
+        let len = with_vec_position(list, index, line, column, |elements, position| {
+            if let ListElements::Texts(texts) = elements {
+                return texts[position].char_len();
+            }
+            match &*elements.at(position) {
+                Value::String(text) => text.char_len(),
+                Value::Vec(vector) => vector.elements.len(),
+                Value::Map(map) => map.entries.len(),
+                Value::Set(set) => set.elements.len(),
+                other => runtime_error(format!(
+                    "`len()` is not defined for `{}`",
+                    value_type_name(other)
+                )),
+            }
         });
         match i64::try_from(len) {
             Ok(len) => len,

@@ -289,6 +289,9 @@ pub fn sort_elements(elements: &mut ListElements, reverse: bool) -> Result<()> {
                 reverse,
             )
         }),
+        ListElements::Texts(values) => {
+            values.sort_by(|a, b| directed(a.as_str().cmp(b.as_str()), reverse))
+        }
         ListElements::Values(values) => sort_values(values, itself, reverse)?,
         ListElements::Boxes(boxes) => sort_values(boxes, ElementBox::value, reverse)?,
         ListElements::Bool(_) => {
@@ -322,6 +325,10 @@ fn sorted_positions(keys: &ListElements, reverse: bool) -> Result<Vec<usize>> {
         ListElements::Float64(keys) => float_positions(keys.iter().copied(), reverse),
         ListElements::Float32(keys) => {
             float_positions(keys.iter().map(|key| f64::from(*key)), reverse)
+        }
+        ListElements::Texts(keys) => {
+            let texts = keys.iter().map(|s| s.as_bytes()).collect::<Vec<_>>();
+            str_positions(&texts, reverse)
         }
         ListElements::Values(keys) => value_positions(keys, itself, reverse)?,
         ListElements::Boxes(keys) => value_positions(keys, ElementBox::value, reverse)?,

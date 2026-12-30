@@ -13,6 +13,7 @@ use super::*;
 use regex::Regex;
 #[path = "regex_runs.rs"]
 mod regex_runs;
+use crate::text::Text;
 use regex_runs::Program;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -215,10 +216,10 @@ fn scalar_list<T>(
     })
 }
 
-fn str_list(values: impl IntoIterator<Item = Value>) -> Value {
+fn str_list(values: impl IntoIterator<Item = Text>) -> Value {
     Value::Vec(VecValue {
         element_type: SharedType::named("str"),
-        elements: ListElements::Values(values.into_iter().collect::<Vec<_>>().into()),
+        elements: ListElements::texts(values.into_iter().collect()),
         str_view: Default::default(),
     })
 }
@@ -355,7 +356,7 @@ pub fn evaluate_regex_builtin(
         "regex::__aura_find_all" => str_list(
             regex
                 .find_iter(text)
-                .map(|found| Value::string(found.as_str())),
+                .map(|found| Text::from(found.as_str())),
         ),
         "regex::__aura_captures" => {
             // Each group's text, then for each group `y` when it took part
@@ -368,8 +369,8 @@ pub fn evaluate_regex_builtin(
                 let n = groups.len();
                 return Ok(str_list(
                     (0..n)
-                        .map(|i| Value::string(groups.get(i).expect("a group of this match")))
-                        .chain((0..n).map(|_| Value::string("y"))),
+                        .map(|i| Text::from(groups.get(i).expect("a group of this match")))
+                        .chain((0..n).map(|_| Text::from("y"))),
                 ));
             }
             let mut groups = Vec::new();
@@ -378,12 +379,12 @@ pub fn evaluate_regex_builtin(
                 groups.extend(
                     captures
                         .iter()
-                        .map(|group| Value::string(group.map_or("", |group| group.as_str()))),
+                        .map(|group| Text::from(group.map_or("", |group| group.as_str()))),
                 );
                 groups.extend(
                     captures
                         .iter()
-                        .map(|group| Value::string(if group.is_some() { "y" } else { "" })),
+                        .map(|group| Text::from(if group.is_some() { "y" } else { "" })),
                 );
             }
             str_list(groups)
@@ -395,7 +396,7 @@ pub fn evaluate_regex_builtin(
                 .position(|group| group == Some(text))
                 .map_or(-1, |index| index as i64),
         )),
-        "regex::__aura_split" => str_list(split_pieces(&regex, text, Value::string)),
+        "regex::__aura_split" => str_list(split_pieces(&regex, text, Text::from)),
         "regex::__aura_split_lengths" => int64_list(split_pieces(&regex, text, |part| {
             part.chars().count() as i64
         })),

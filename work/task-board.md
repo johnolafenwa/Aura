@@ -4,204 +4,29 @@ Last updated: 2026-12-30
 
 ## 0.20 Native Performance (in progress)
 
-- Target: speed up ordinary Aura programs from the 0.19 source cutoff.
-  Compare the unchanged cross-language suite with both Rust profiles.
-- Done: branched from `d99a2145`, fused scalar generator reductions,
-  derived checked prefix bounds and profiled the slow programs. Added a
-  single-worker entry for native programs with no task starts and a bulk
-  fill for counted scalar lists. Added compact enum payloads, short
-  key lookups, match offsets, branchless index hints and borrowed
-  formatted integers. Corrected nested fills and checked LZW output.
-  Repeated numeric steps check storage once and keep elements in registers.
-  Square grid loops use runtime guards and symbolic bounds for each cell.
-  Equal nodes built from frozen recursive variants can share storage.
-  Calendar parsing checks fixed fields in pairs. Repeated read-only
-  visits to scalar rows can share a table of addresses and lengths.
-  Small dictionaries can lend a matching entry without allocating.
-  Appending decoded bytes can avoid an intermediate string box.
-  Short rows of variants keep their handles in the list value. Contract
-  checks end their element loans before a result moves. Read-only
-  string copies can cross branches as views. Saved int64 slices can
-  use two bytes per element after an exact range check. Private int64
-  stacks can keep the buffer and length in registers. Methods that
-  append split parts can copy them directly into a string list.
-  Repeated variants with one short text field can share frozen values.
-  Bounded modular reductions can group eight inputs. Repeated floor
-  remainders can share a result across a checked shift. An unobserved
-  local list of strings can build the result of a single literal join
-  directly. A size error still occurs at the join. Regex match offsets,
-  counts and splits can scan simple character runs on ASCII text.
-  Captures and replacement can follow runs with literal separators.
-  The runtime groups allocations of short rows after seeing one stored.
-  A private split at a literal can return two handles directly.
-  Native integer dictionaries store pairs of words. Consecutive keys
-  can use direct indexing until a gap or reinsertion. Sparse integer
-  lookups recheck the full key of a candidate slot. Case conversion
-  can read a view or edit the last private copy in place. Private
-  byte lists can lend UTF-8 slices for read-only string operations.
-  Private rows of plain records can share two buffers. The graph
-  benchmark uses 12 runtime boxes for 200,000 nodes. A pure loop
-  grouping contiguous record fields can count and scatter in two passes.
-  Immediate writes of short integer f-strings use the caller’s frame.
-  Private fixed-length int64 lists can use the caller's frame.
-  An append can keep its field in place across an empty variant release.
-  Independent method receivers can borrow collection fields. Short
-  key lookups, membership tests and frozen text can skip runtime calls
-  for locking. F-strings can use stable local text and borrowed bytes.
-  A private copy of sorted records can keep the stable permutation
-  and read each record by position. Small keys and positions can
-  share one sortable word when the full ordering fits. Comparing
-  adjacent string elements can read their bytes directly. Repeated
-  constant reads from one split can share a scan of its prefix.
-  A split inside a field can borrow the original text through
-  the last read. Stores into string lists and dictionary key updates
-  can pass bytes directly. A compact JSON dump can reuse the parsed
-  input when its exact spelling matches. Growing buffers reuse free
-  larger blocks from the current thread and from other threads.
-  A dictionary can keep a string key and an int64 counter in one
-  32-byte bucket on x86-64 and lend the counter to the update. A chain of
-  literal replacements can compose a byte table and allocate once.
-  Private joins can append through recursive helper calls. A run of
-  string keys with consecutive decimal suffixes can share a prefix.
-  A literal counter increment and its matching insert can share one
-  hash table search. Private row walks retain the two buffer addresses
-  until the next append, grouped scatter or reinitialization.
-  F-strings with several integers and a text temporary can share
-  a formatting buffer with an immediate write. Recursive calls can
-  resolve a terminal enum case with a guarded integer read.
-  Length-only reads of regex split pieces can use Unicode scalar
-  counts. Mixed f-strings can share several text temporaries.
-  Contract failures can defer their frame until message creation.
-  Consecutive guarded list comparisons can carry the value of a
-  selected index into the second comparison. A swap and matching
-  cursor update can keep the stored value across iterations.
-  Small arithmetic functions with contracts can inline across units.
-  Short timestamp layouts write digit pairs into inline text.
-  Simple failed contracts can enter the pending caller records.
-  Short text counters handle hint collisions in the inline lookup.
-  A failed int64 contract can format its operands at the reporting site.
-  Short decimal views write digits into the caller’s buffer.
-  Unlinked fields can reuse short text and scalar list storage.
-  Small decimal helpers can write directly to their caller. A private
-  list built for a join can start with literal strings. Formatted
-  rows can supply the builder without a separate box.
-  A bounded modular score and its running total can share a
-  group of eight input loads. Sums and differences of two duration
-  constructors keep both counts and box the final result once.
-  Small text counters pack complete keys of up to seven bytes.
-  An eight-entry table can address a key and its value together
-  and keep insertion order in eight bytes.
-  Proved polynomial sums over a range can use a formula, including
-  sums that select or skip a remainder. A helper's precondition
-  can guard the full range before a sum uses that helper's body.
-  Concatenating several strings keeps short results in the box.
-  Counter helpers can borrow cloned keys and consume concatenations
-  in a caller buffer, transferring a box for longer strings.
-  [Work note](2026-12-30-native-performance.md)
-- Verification: the generator matches the loop without per-item boxes or
-  clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 3,432 compiler tests passed
-  on the build with modular prefix totals. All 32 representation tests
-  at that point passed. Clippy passed with
-  warnings denied on both libraries. At `63697e8d` all 34 outputs
-  matched. Eleven runs gave a median 0.881 times checked Rust and
-  0.921 times release Rust, with 22 wins each. SQL had the highest
-  ratio at 1.867 times release Rust. Excluding the five loopback
-  programs gave medians of 0.882 and 0.907 respectively.
-  Further tests matched 19 row growth cases and four index diagnostics.
-  Graph paths took 210 ms against 227 ms in 21 rotations.
-  Streaming 30,000 lines used 30,251 boxes against 60,251.
-  The interpreter took 281 ms against 321 ms in 21 rotations.
-  All nine extra lookup cases and 432 split results matched MIR.
-  All 137 focused compiler tests passed. The 25 diagnostic fixtures
-  for assertions, contracts and deferred frames matched byte for byte.
-  Regex scanning took 378 ms
-  against 401 ms and CSV aggregation took 99 ms against 106 ms.
-  All 150 focused tests passed. A* won 54 of 75 paired runs.
-  The guarded comparisons matched 5,760 results and five errors.
-  The arithmetic inliner passed 151 focused tests and all 25 failure
-  diagnostics. The runtime suite passed 2,022 tests.
-  All 14 time tests passed. The date benchmark won 27 of 33 pairs.
-  Caller records passed 153 focused compiler tests and 26 exact
-  diagnostic comparisons. Five focused dictionary tests passed.
-  Integer comparisons passed 154 focused tests and all 27 diagnostic
-  cases. Six more cases matched MIR, including overflow and recovery.
-  All 20,006 decimal spellings and guard bytes matched.
-  All 2,029 runtime tests passed. SQL reused 20,021 of 20,022
-  short text buffers and won 63 of 101 pairs in a repeat run.
-  The focused compiler suite passed 158 tests and the runtime
-  passed 2,030. CSV used 46% less peak memory and took 33% less
-  time over 51 pairs against the build before the formatting work.
-  Moving cursors matched 5,000 output checks and three errors.
-  A* took 0.898 times its previous wall time over 77 pairs.
-  Modular totals matched 4,128 results and five overflow errors.
-  Hashing took 0.898 times its previous wall time over 89 pairs.
-  All 161 focused compiler tests passed.
-  Duration arithmetic matched 3,042 results and three error cases.
-  Date and time took 0.850 times its previous wall time over 53 pairs.
-  All 163 focused compiler tests and 2,032 runtime tests passed.
-  The interpreter took 0.923 times its previous time over 55 pairs.
-  Out-of-order numbered counter keys cut cache CPU time to 0.782
-  over 103 pairs. All 2,036 runtime tests passed. Kept signed-limit
-  lookup tests and dropped the inconclusive change to return values.
-  Appending a field and joining text passed 166 focused tests. Record
-  sorting took 0.953 times its previous time over 71 pairs. Generators
-  with scalar helpers proved all 16 fixture checks, passed 14 focused
-  tests and took 0.909 times a hand-written loop in a preliminary run.
-  Direct sums matched 1,002 reference answers. The filtered generator
-  took 1.015 times its corresponding loop over 49 rotations.
-  Sums through helpers proved 160 checks and matched 1,002 results.
-  They took 1.012 times their corresponding loop over 67 rotations.
-  The smaller table passed 94 focused tests. The interpreter won 67
-  of 99 pairs at 0.968 times the prior wall time.
-  All 171 focused compiler tests passed. Word frequency avoided
-  458,333 backing buffers with inconclusive timing in 69 pairs.
-  At `bb785c13` the 34 medians gave ratios of 0.927 to checked Rust
-  and 0.971 to release Rust. All outputs matched with 18 and 17 wins.
-  Excluding loopback programs gave 0.933 and 0.934. Variation across
-  samples still permits parity. With counter arguments passed as views,
-  word frequency used 958,333 fewer boxes and took 0.885 times
-  its previous wall time over 67 pairs.
-  All 2,040 runtime tests and 173 focused compiler tests passed.
-  Borrowing string parts across integer methods saved three boxes
-  per log line. Regex scanning took 0.928 times its previous
-  wall time over 57 pairs.
-  List copies with optional edits passed 174 focused tests and
-  matched an independent reference on 2,290 words. Word frequency
-  saved another 347,943 boxes with inconclusive timing.
-  Immediate copies with borrowed string indices passed 176 focused
-  tests, 234 lookups and five misses. Rendering 100 pages saved
-  2,400 boxes and clones. Timing was inconclusive.
-  Packed integer pairs passed 101 focused runtime tests and
-  agreed on 3,910,960 lookups per native mode. Compression took
-  0.885 times its previous wall time over 93 pairs. The full
-  comparison gave 23 wins per Rust profile and medians of 0.895
-  checked and 0.883 release. SQL exceeded the ceiling at 2.132.
-  Short replacement results use inline storage. All 12 text method
-  tests passed. Timing for the two renderers was inconclusive.
-  Read-only JSON walks passed 179 focused compiler tests and all
-  nine CLI backtrace tests. Both native modes matched 516 documents
-  and six errors. JSON round-tripping took 45.67 ms against 121.08
-  for checked Rust and 117.61 for release Rust in 25 rotations.
-  A string list can decode a slice directly when the error arm
-  returns a literal. All 180 focused compiler tests passed. MIR and
-  both native modes agreed on 4,282 slices and seven range failures.
-  The extra check disappeared from 213,398 SQL appends. The timing
-  interval included one.
-  At `34d1e21b` all 34 programs agreed across four builds.
-  Eleven runs gave medians of 0.824 times checked Rust and 0.831
-  times release Rust, with 25 and 24 wins. The browser had the
-  highest ratios at 1.928 and 1.899. Removing the five loopback
-  programs gave medians of 0.816 and 0.817.
-  Regex replacements consumed only for length count characters
-  during expansion. All 21 regex runtime tests passed. MIR and both
-  native modes agreed on 3,264 lengths. The scan took 0.948 times
-  its previous wall time in 47 pairs.
-- Remaining: reduce text temporaries and profile slow programs.
-  Verify the final build with the full test suite and both
-  Rust profiles. Discarded prefetch and zero-fill
-  experiments after mixed results. Dropped a change to arithmetic after
-  indexing when four of six programs slowed down.
+- Target: speed up ordinary Aura programs from the 0.19 source cutoff
+  `d99a2145` on `codex/0.20-optimization`. Compare the same 34 programs
+  against checked Rust and release Rust. Keep checked arithmetic, proof
+  obligations, ownership and diagnostics.
+- Done: fuse scalar generator reductions, prove bounded polynomial sums,
+  group private rows and use compact storage for enums, lists and small
+  dictionaries. Borrow text across reads, join private strings directly
+  and avoid building unobserved JSON and regex results. Store matched
+  and split strings without whole value tags.
+  The [work note](2026-12-30-native-performance.md) records the
+  implementation, experiments, measurements and limits.
+- Verification: all 44 operation probes matched checked Rust. The filtered
+  generator ran within 1.1 times the direct loop without per-item boxes.
+  At `34d1e21b` all 34 programs matched in four builds. Eleven runs gave
+  medians of 0.824 times checked Rust and 0.831 times release Rust, with
+  25 and 24 wins. The largest ratios were 1.928 and 1.899. Excluding the
+  five loopback programs gave medians of 0.816 and 0.817. These figures
+  predate the latest string work. All 2,056 runtime tests and ten
+  backtrace tests passed. Clippy passed on both libraries. Both native
+  modes matched MIR on 1,350 lists and 3,264 regex replacement lengths.
+- Remaining: measure private formatted strings and the slower programs.
+  Repeat the compiler, representation, example and comparison checks
+  on the final build.
 
 ## Remove proved checks by default (in review)
 

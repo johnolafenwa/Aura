@@ -6,8 +6,9 @@
 //! 1 byte, instead of a whole `Value`. A `list[float32]` keeps 4-byte
 //! elements. A list whose elements are all values of a class or tuple type
 //! that generated code registered a plain layout for keeps each value's
-//! bytes in that layout, one after another (see [`PlainLayout`]). Any other
-//! list keeps `Value`s, or each one in a box of its own once generated code
+//! bytes in that layout, one after another (see [`PlainLayout`]). A list of
+//! strings can keep the text payloads without their value tags. Other lists
+//! keep `Value`s, or each one in a box of its own once generated code
 //! lends one (see [`ElementBox`]). The storage follows the elements alone,
 //! and moving between the forms loses nothing, so a program cannot observe
 //! which one a list uses. Generated code reads and writes the scalar and
@@ -28,6 +29,7 @@ use crate::native_runtime::{
 };
 use crate::randomness::DeterministicRng;
 use crate::runtime_value::{InstanceFields, InstanceValue, Value};
+use crate::text::Text;
 
 /// A single byte holding an Aura `bool` (`0` = `false`, `1` = `true`).
 /// Backing `list[bool]` with raw bytes prevents undefined behavior if foreign
@@ -76,6 +78,9 @@ pub use box_storage::BoxList;
 #[derive(Clone)]
 pub enum ListElements {
     Values(SharedVec<Value>),
+    /// A homogeneous text list keeps only the text payload per entry.
+    /// Whole-value edits and loans can still materialize values or boxes.
+    Texts(SharedVec<Text>),
     Int64(SharedVec<i64>),
     Float64(SharedVec<f64>),
     Bool(SharedVec<BoolByte>),
@@ -133,6 +138,8 @@ pub enum ListForm {
     Instances(u32),
     /// Not a native scalar layout. Expose only the length to native code.
     PackedInt64,
+    /// A text payload has no scalar access code.
+    Texts,
 }
 
 impl ListForm {
@@ -141,7 +148,7 @@ impl ListForm {
     pub fn access(self) -> u32 {
         match self {
             Self::Typed(access) | Self::Instances(access) => access,
-            Self::PackedInt64 => Self::Values.access(),
+            Self::PackedInt64 | Self::Texts => Self::Values.access(),
             // SAFETY: a `repr(u32)` enum starts every variant with its
             // `u32` discriminant, which is the access code.
             form => unsafe { *std::ptr::from_ref(&form).cast::<u32>() },
@@ -742,6 +749,7 @@ macro_rules! each_form {
     ) => {
         match $list {
             ListElements::Values($values) => $body,
+            ListElements::Texts($values) => $body,
             ListElements::Int64($values) => $body,
             ListElements::Float64($values) => $body,
             ListElements::Bool($values) => $body,
@@ -886,6 +894,7 @@ fn scalar_form_of(value: &Value) -> Option<ListForm> {
 fn keeps(form: ListForm, value: &Value) -> bool {
     match form {
         ListForm::Values => true,
+        ListForm::Texts => matches!(value, Value::String(_)),
         ListForm::Int64 => i64::of(value).is_some(),
         ListForm::Float64 => f64::of(value).is_some(),
         ListForm::Bool => BoolByte::of(value).is_some(),
@@ -918,6 +927,10 @@ fn collect_form<T: Element>(values: &[Value]) -> Option<SharedVec<T>> {
 const KEPT_ROOM_ON_CLEAR: usize = 1024;
 
 impl ListElements {
+    pub(crate) fn texts(values: Vec<Text>) -> Self {
+        Self::Texts(values.into())
+    }
+
     pub fn new() -> Self {
         Self::Values(SharedVec::new())
     }
@@ -942,6 +955,7 @@ impl ListElements {
             ListForm::Int8 => empty(Self::Int8),
             ListForm::Int16 => empty(Self::Int16),
             ListForm::PackedInt64 => empty(Self::PackedInt64),
+            ListForm::Texts => empty(Self::Texts),
             ListForm::Int32 => empty(Self::Int32),
             ListForm::Uint8 => empty(Self::Uint8),
             ListForm::Uint16 => empty(Self::Uint16),
@@ -1057,12 +1071,15 @@ impl ListElements {
     /// in the scalar form `form`. The elements are laid out as a C array of
     /// that scalar.
     pub fn scalars(&self, form: ListForm) -> Option<*const u8> {
-        (self.form() == form).then(|| self.as_ptr() as *const u8)
+        (form != ListForm::Texts && self.form() == form).then(|| self.as_ptr() as *const u8)
     }
 
     /// A list of the same elements in the scalar form `form`, when the form
     /// keeps every one exactly.
     pub fn in_scalar_form(&self, form: ListForm) -> Option<Self> {
+        if form == ListForm::Texts {
+            return None;
+        }
         let mut copy = self.clone();
         if form == ListForm::Float32 {
             copy.narrow_to_float32();
@@ -1114,6 +1131,7 @@ impl ListElements {
     fn collect(form: ListForm, values: &[Value]) -> Option<Self> {
         Some(match form {
             ListForm::Values => Self::Values(values.to_vec().into()),
+            ListForm::Texts => return None,
             ListForm::Int64 => Self::Int64(collect_form(values)?),
             ListForm::Float64 => Self::Float64(collect_form(values)?),
             ListForm::Bool => Self::Bool(collect_form(values)?),
@@ -1159,6 +1177,7 @@ impl ListElements {
     pub fn form(&self) -> ListForm {
         match self {
             Self::Values(_) => ListForm::Values,
+            Self::Texts(_) => ListForm::Texts,
             Self::Int64(_) => ListForm::Int64,
             Self::Float64(_) => ListForm::Float64,
             Self::Bool(_) => ListForm::Bool,
@@ -1208,6 +1227,7 @@ impl ListElements {
             self,
             values => values.holds_nothing(),
             Self::Values(values) => values.holds_nothing(),
+            Self::Texts(values) => values.holds_nothing(),
             Self::Boxes(values) => values.holds_nothing(),
             Self::Typed(_) | Self::Instances(_) => false,
         )
@@ -1232,6 +1252,7 @@ impl ListElements {
             Self::Int8(values) => scalar(ListForm::Int8, values),
             Self::Int16(values) => scalar(ListForm::Int16, values),
             Self::PackedInt64(values) => (ListForm::Values, 0, values.len(), 0),
+            Self::Texts(values) => (ListForm::Values, 0, values.len(), 0),
             Self::Int32(values) => scalar(ListForm::Int32, values),
             Self::Uint8(values) => scalar(ListForm::Uint8, values),
             Self::Uint16(values) => scalar(ListForm::Uint16, values),
@@ -1276,7 +1297,7 @@ impl ListElements {
         each_scalar_form!(
             self,
             values => unsafe { adopt_appended(values, len) },
-            Self::Values(_) | Self::Boxes(_) => {},
+            Self::Values(_) | Self::Boxes(_) | Self::Texts(_) => {},
             Self::Typed(typed) => unsafe { typed.adopt_appended(len) },
             // The form's view has no room, so generated code appends
             // nothing in place.
@@ -1312,6 +1333,7 @@ impl ListElements {
             self,
             values => values.get(index).map(|element| Cow::Owned(element.value())),
             Self::Values(values) => values.get(index).map(Cow::Borrowed),
+            Self::Texts(values) => values.get(index).map(|text| Cow::Owned(Value::String(text.clone()))),
             Self::Boxes(boxes) => boxes.get(index).map(|element| Cow::Borrowed(element.value())),
             Self::Typed(typed) => typed.get(index),
             Self::Instances(instances) => instances.get(index),
@@ -1345,6 +1367,7 @@ impl ListElements {
     pub fn iter(&self) -> Iter<'_> {
         match self {
             Self::Values(values) => Iter::Values(values.iter()),
+            Self::Texts(values) => Iter::Texts(values.iter()),
             Self::Int64(values) => Iter::Int64(values.iter()),
             Self::Float64(values) => Iter::Float64(values.iter()),
             Self::Bool(values) => Iter::Bool(values.iter()),
@@ -1402,6 +1425,18 @@ impl ListElements {
         }
     }
 
+    /// Returns the text in place, including when it has no value tag.
+    #[inline]
+    pub(crate) fn text_at(&self, index: usize) -> Option<&Text> {
+        match self {
+            Self::Texts(values) => values.get(index),
+            _ => match self.value_at(index)? {
+                Value::String(text) => Some(text),
+                _ => None,
+            },
+        }
+    }
+
     /// The elements as a `Vec` of `Value`s to edit in place. A list in
     /// another form moves to the `Value` form first and keeps it. Edits of
     /// whole elements have their own methods, which keep the form, and so
@@ -1449,6 +1484,7 @@ impl ListElements {
     pub fn into_vec(self) -> Vec<Value> {
         match self {
             Self::Values(values) => values.into_vec(),
+            Self::Texts(values) => values.into_vec().into_iter().map(Value::String).collect(),
             Self::Boxes(boxes) => boxes.into_iter().map(ElementBox::into_value).collect(),
             Self::Instances(instances) => instances.into_values(),
             other => other.to_vec(),
@@ -1485,7 +1521,7 @@ impl ListElements {
             // Another list shares the boxes, so this one takes boxes of
             // its own, which only it reaches.
             Self::Boxes(boxes) if boxes.is_shared() => *boxes = boxes.iter().cloned().collect(),
-            Self::Instances(_) => {
+            Self::Instances(_) | Self::Texts(_) => {
                 let boxes = std::mem::take(self)
                     .into_vec()
                     .into_iter()
@@ -1529,6 +1565,13 @@ impl ListElements {
                     true
                 }
                 None => false,
+            },
+            Self::Texts(values) => {
+                if let Value::String(text) = value {
+                    values.push(text);
+                    return;
+                }
+                false
             },
             Self::Values(_) | Self::Boxes(_) | Self::Instances(_) => false,
             Self::Typed(typed) => {
@@ -1679,6 +1722,7 @@ impl ListElements {
             self,
             values => values.pop().map(Element::value),
             Self::Values(values) => values.pop(),
+            Self::Texts(values) => values.pop().map(Value::String),
             Self::Boxes(boxes) => boxes.growable().pop().map(ElementBox::into_value),
             Self::Typed(typed) => typed.pop(),
             Self::Instances(_) => unreachable!("the list left the instance form"),
@@ -1701,6 +1745,12 @@ impl ListElements {
             values => Element::of(&value)
                 .map(|element| std::mem::replace(&mut values[index], element).value()),
             Self::Values(_) => None,
+            Self::Texts(values) => {
+                if let Value::String(text) = value {
+                    return Value::String(std::mem::replace(&mut values[index], text));
+                }
+                None
+            },
             Self::Boxes(boxes) => {
                 return std::mem::replace(&mut boxes[index], ElementBox::new(value)).into_value()
             },
@@ -1737,6 +1787,13 @@ impl ListElements {
                 None => false,
             },
             Self::Values(_) | Self::Instances(_) => false,
+            Self::Texts(values) => {
+                if let Value::String(text) = value {
+                    values.insert(index, text);
+                    return;
+                }
+                false
+            },
             Self::Boxes(boxes) => {
                 boxes.growable().insert(index, ElementBox::new(value));
                 return;
@@ -1775,6 +1832,7 @@ impl ListElements {
             self,
             values => values.remove(index).value(),
             Self::Values(values) => values.remove(index),
+            Self::Texts(values) => Value::String(values.remove(index)),
             Self::Boxes(boxes) => boxes.growable().remove(index).into_value(),
             Self::Typed(typed) => typed.remove(index),
             Self::Instances(_) => unreachable!("the list left the instance form"),
@@ -1868,7 +1926,7 @@ impl ListElements {
                 values.clear();
                 Some((values.as_ptr() as usize, room))
             },
-            Self::Values(_) | Self::Boxes(_) | Self::Typed(_) | Self::Instances(_) => None
+            Self::Values(_) | Self::Texts(_) | Self::Boxes(_) | Self::Typed(_) | Self::Instances(_) => None
         )
     }
 
@@ -1897,6 +1955,7 @@ impl ListElements {
             (&mut *self, other),
             (values, more) => values.extend_from_slice(&more),
             (Self::Boxes(boxes), Self::Boxes(more)) => boxes.growable().extend(more),
+            (Self::Texts(values), Self::Texts(more)) => values.extend(more.into_vec()),
             (Self::Typed(typed), Self::Typed(more)) if std::ptr::eq(typed.layout, more.layout) => {
                 typed.words.extend_from_slice(&more.words)
             },
@@ -1951,6 +2010,7 @@ impl ListElements {
         self.leave_instances();
         match self {
             Self::Values(values) => Self::from(values.drain(start..end).collect::<Vec<_>>()),
+            Self::Texts(values) => Self::Texts(values.drain(start..end).collect()),
             Self::Int64(values) => Self::Int64(values.drain(start..end).collect()),
             Self::Float64(values) => Self::Float64(values.drain(start..end).collect()),
             Self::Bool(values) => Self::Bool(values.drain(start..end).collect()),
@@ -2060,6 +2120,7 @@ impl ListElements {
             self,
             values => Element::equal_to(needle).map(|element| values.contains(&element)),
             Self::Values(_) | Self::Boxes(_) | Self::Typed(_) | Self::Instances(_) => None,
+            Self::Texts(values) => Some(matches!(needle, Value::String(s) if values.contains(s))),
         );
         found.unwrap_or_else(|| self.iter().any(|element| *element == *needle))
     }
@@ -2187,6 +2248,7 @@ pub enum Iter<'a> {
     Int8(std::slice::Iter<'a, i8>),
     Int16(std::slice::Iter<'a, i16>),
     PackedInt64(std::slice::Iter<'a, PackedInt64>),
+    Texts(std::slice::Iter<'a, Text>),
     Int32(std::slice::Iter<'a, i32>),
     Uint8(std::slice::Iter<'a, u8>),
     Uint16(std::slice::Iter<'a, u16>),
@@ -2256,6 +2318,7 @@ impl<'a> Iterator for Iter<'a> {
             self,
             values => values.next().map(|element| Cow::Owned(element.value())),
             Self::Values(values) => values.next().map(Cow::Borrowed),
+            Self::Texts(values) => values.next().map(|text| Cow::Owned(Value::String(text.clone()))),
             Self::Boxes(boxes) => boxes.next().map(|element| Cow::Borrowed(element.value())),
             Self::Typed { layout, words } => {
                 if words.is_empty() {
@@ -2284,6 +2347,7 @@ impl<'a> Iterator for Iter<'a> {
             self,
             values => values.nth(n).map(|element| Cow::Owned(element.value())),
             Self::Values(values) => values.nth(n).map(Cow::Borrowed),
+            Self::Texts(values) => values.nth(n).map(|text| Cow::Owned(Value::String(text.clone()))),
             Self::Boxes(boxes) => boxes.nth(n).map(|element| Cow::Borrowed(element.value())),
             Self::Typed { layout, words } => {
                 let skipped = n.saturating_mul(layout.stride_words()).min(words.len());
@@ -2312,6 +2376,7 @@ impl DoubleEndedIterator for Iter<'_> {
             self,
             values => values.next_back().map(|element| Cow::Owned(element.value())),
             Self::Values(values) => values.next_back().map(Cow::Borrowed),
+            Self::Texts(values) => values.next_back().map(|text| Cow::Owned(Value::String(text.clone()))),
             Self::Boxes(boxes) => boxes
                 .next_back()
                 .map(|element| Cow::Borrowed(element.value())),
@@ -2339,6 +2404,7 @@ impl DoubleEndedIterator for Iter<'_> {
             self,
             values => values.nth_back(n).map(|element| Cow::Owned(element.value())),
             Self::Values(values) => values.nth_back(n).map(Cow::Borrowed),
+            Self::Texts(values) => values.nth_back(n).map(|text| Cow::Owned(Value::String(text.clone()))),
             Self::Boxes(boxes) => boxes.nth_back(n).map(|element| Cow::Borrowed(element.value())),
             Self::Typed { layout, words } => {
                 let skipped = n.saturating_mul(layout.stride_words()).min(words.len());
@@ -2361,6 +2427,7 @@ impl ExactSizeIterator for Iter<'_> {
             self,
             values => values.len(),
             Self::Values(values) => values.len(),
+            Self::Texts(values) => values.len(),
             Self::Boxes(boxes) => boxes.len(),
             Self::Typed { layout, words } => words.len() / layout.stride(),
             Self::Instances { layout, words } => words.len() / layout.stride_words(),

@@ -2598,3 +2598,46 @@ A named result with any other use still holds a string.
   0.913 to 0.964. In 21 rotations the scan took 303.01 ms against
   326.93 before the change, 288.63 for checked Rust and 276.92 for
   release Rust.
+
+## Lists Of Matched And Split Text
+
+A regex search that returns strings keeps the text payloads together.
+This includes the list of captures, its participation flags, matches
+from `find_all` and fields from `split`. Native string splits can use
+the same storage. Each entry occupies 32 bytes on this x86-64 host.
+A general value occupies 64. A copy shares its buffer until a write.
+A mixed edit restores whole values. A loan that needs separate boxes
+uses the existing read threshold before converting the whole list.
+
+The native view exposes only the length until repeated string reads
+pay for a table of byte addresses. A write that detaches the buffer
+invalidates the old table. Taking a length reads the string in place.
+Whole-value access, sorting, slicing, joining and iterator traversal
+also accept the packed form.
+
+- The first tests had no text storage to call. Further tests exposed
+  a missing join case, a conversion through the scalar API, a missed
+  view promotion and a first read that boxed every item.
+- A separate test on this branch passed one word of output storage
+  to `aura_direct_vec_str_element_words`, which writes two. The test
+  reserves both words and checks the size and owner. Generated code
+  already reserves 16 bytes for this call.
+- All 2,056 runtime tests passed. Both libraries passed Clippy with
+  warnings denied. All ten backtrace tests passed against the installed
+  compiler. An earlier run during the runtime build returned AU2002
+  instead of the expected application diagnostics in three cases.
+- The new fixture proved all ten checks and ran under MIR and both
+  native modes. Each native mode matched the original interpreter
+  byte for byte on 1,350 lists, including split results, edits to a
+  copy, Unicode, repeated reads and stable sorting. The replacement
+  tests still matched 3,264 lengths and the AU4005 diagnostic.
+- In a process that keeps the 500,000 results of `find_all` for a
+  single letter, median peak resident memory fell from 35,252 to
+  19,576 KiB over 23 rotations. The program prints the count and
+  the first and last results. Its median wall time fell from 70.64
+  to 56.75 ms on a loaded host.
+- The full scan and match programs took 0.988 and 1.028 times their
+  previous wall times in 47 pairs. Both intervals included one.
+  The memory result applies to large retained lists. Neither program
+  showed a reliable wall time improvement. Ten programs matched the
+  previous build and both Rust profiles over 17 rotations.

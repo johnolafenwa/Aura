@@ -29483,7 +29483,7 @@ fn short_text_lists_reuse_the_buffer_only_after_the_last_reader() {
             append(first, "é");
             let allocation = storage(first);
             // Borrowed text pointers must not survive reuse.
-            unsafe { &*first }.build_str_view();
+            unsafe { &*first }.make_str_view();
             assert_eq!(list_view_access(first), super::DirectListAccess::Str as u32);
             unsafe { super::aura_direct_release_last_owned_value(first) };
             assert!(entries().is_empty());
@@ -33478,12 +33478,18 @@ fn a_split_of_words_gives_the_parts_a_split_of_the_box_gives() {
             separator.as_ptr(),
             separator.len(),
         );
-        let boxed = super::aura_direct_string_split_literal(
-            string_value(text),
-            separator.as_ptr(),
-            separator.len(),
-        );
+        let source = string_value(text);
+        let boxed =
+            super::aura_direct_string_split_literal(source, separator.as_ptr(), separator.len());
         let (parts, boxed) = unsafe { (take_value(parts), take_value(boxed)) };
+        unsafe { release_value(source) };
+        for value in [&parts, &boxed] {
+            let Value::Vec(vector) = value else { panic!() };
+            assert_eq!(
+                vector.elements.form(),
+                crate::list_elements::ListForm::Texts
+            );
+        }
         assert_eq!(parts, boxed);
         parts
     };
@@ -33615,12 +33621,9 @@ fn one_byte_replace_count_and_split_match_the_substring_search() {
         );
         let parts: Vec<String> = super::split_text(&Text::from(text), from)
             .into_iter()
-            .map(|part| match part {
-                Value::String(part) => {
-                    assert_eq!(part.is_ascii(), part.as_str().is_ascii(), "{text}");
-                    part.as_str().to_owned()
-                }
-                other => panic!("{other:?}"),
+            .map(|part| {
+                assert_eq!(part.is_ascii(), part.as_str().is_ascii(), "{text}");
+                part.into_string()
             })
             .collect();
         assert_eq!(parts, text.split(from).collect::<Vec<_>>(), "{text}");
@@ -38814,14 +38817,18 @@ fn replacing_a_string_from_a_view_copies_before_touching_shared_or_aliased_stora
     let list = string_vec(&["α", &long, ""]);
     unsafe { &*list }.make_str_view();
     assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
-    let mut len = 0;
-    let ptr = unsafe { super::aura_direct_vec_str_element_words(list, 1, 7, 4, &mut len) };
+    let mut words = [-1_i64; 2];
+    let ptr =
+        unsafe { super::aura_direct_vec_str_element_words(list, 1, 7, 4, words.as_mut_ptr()) };
+    assert_eq!(words, [long.len() as i64, 0]);
     // Overwrite the very string we read. Its original bytes can be freed.
-    super::aura_direct_vec_set_str_view(list, 1, ptr, len as usize, 7, 4);
+    super::aura_direct_vec_set_str_view(list, 1, ptr, words[0] as usize, 7, 4);
     assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
     assert_eq!(str_view_texts(list), ["α", long.as_str(), ""]);
-    let ptr = unsafe { super::aura_direct_vec_str_element_words(list, 0, 7, 4, &mut len) };
-    super::aura_direct_vec_set_str_view(list, -1, ptr, len as usize, 7, 4);
+    let ptr =
+        unsafe { super::aura_direct_vec_str_element_words(list, 0, 7, 4, words.as_mut_ptr()) };
+    assert_eq!(words, ["α".len() as i64, 0]);
+    super::aura_direct_vec_set_str_view(list, -1, ptr, words[0] as usize, 7, 4);
     assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
     assert_eq!(str_view_texts(list), ["α", long.as_str(), "α"]);
     let before = unsafe { super::value_ref(list) };
@@ -39130,4 +39137,111 @@ fn decoded_byte_appends_validate_once_and_copy_the_error_literal() {
         release_value(list);
         release_value(expected);
     }
+}
+
+#[test]
+fn packed_text_lists_lend_confined_bytes_and_copy_for_shared_reads() {
+    use crate::list_elements::ListElements;
+    let long = "猫🚩".repeat(13);
+    let list = super::boxed_value(Value::Vec(crate::runtime_value::VecValue {
+        element_type: crate::runtime_value::SharedType::named("str"),
+        elements: ListElements::texts(vec!["".into(), "ä".into(), long.as_str().into()]),
+        str_view: Default::default(),
+    }));
+    let read = |i| {
+        let mut words = [-1_i64; 2];
+        let data =
+            unsafe { super::aura_direct_vec_str_element_words(list, i, 7, 4, words.as_mut_ptr()) };
+        let bytes = unsafe { std::slice::from_raw_parts(data, words[0] as usize) };
+        (bytes.to_vec(), words[1] as *mut OpaqueValue)
+    };
+    assert_eq!(read(0), (vec![], std::ptr::null_mut()));
+    assert_eq!(read(-1), (long.as_bytes().to_vec(), std::ptr::null_mut()));
+    assert_eq!(super::aura_direct_vec_element_len(list, -1, 7, 4), 26);
+    assert_eq!(
+        expect_string(super::aura_direct_vec_str_element(list, 1, 7, 4)),
+        "ä"
+    );
+    unsafe { super::share_direct_value(list) };
+    let (bytes, owner) = read(-1);
+    assert!(!owner.is_null());
+    assert_eq!(bytes, long.as_bytes());
+    super::aura_direct_vec_set_str_view(list, -1, b"ok".as_ptr(), 2, 7, 4);
+    unsafe { release_value(list) };
+    assert_eq!(expect_string(owner), long);
+}
+
+#[test]
+fn packed_text_lists_join_all_parts_and_separators() {
+    use crate::list_elements::ListElements;
+    let long = "🐈".repeat(20);
+    let elements = ListElements::texts(vec![
+        "猫".into(),
+        "".into(),
+        "a\0b".into(),
+        long.as_str().into(),
+    ]);
+    let result = super::join_parts(&elements, &"–".into());
+    assert_eq!(&*result, format!("猫––a\0b–{long}"));
+    assert!(!result.is_ascii());
+    let empty = ListElements::texts(Vec::new());
+    assert_eq!(&*super::join_parts(&empty, &"ß".into()), "");
+}
+
+#[test]
+fn packed_text_lists_build_views_and_discard_stale_pointers_on_detach() {
+    use super::DirectListAccess;
+    let list = super::boxed_value(Value::Vec(crate::runtime_value::VecValue {
+        element_type: crate::runtime_value::SharedType::named("str"),
+        elements: crate::list_elements::ListElements::texts(vec!["cat".into(), "β".into()]),
+        str_view: Default::default(),
+    }));
+    for _ in 0..4 {
+        let mut words = [-1_i64; 2];
+        unsafe { super::aura_direct_vec_str_element_words(list, 0, 7, 4, words.as_mut_ptr()) };
+        assert_eq!(words, [3, 0]);
+    }
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    assert_eq!(str_view_texts(list), ["cat", "β"]);
+    super::aura_direct_vec_set_str_view(list, -1, b"ok".as_ptr(), 2, 7, 4);
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    assert_eq!(str_view_texts(list), ["cat", "ok"]);
+    let snap = unsafe { super::value_ref(list) }.clone();
+    super::aura_direct_vec_set_str_view(list, 0, b"new".as_ptr(), 3, 7, 4);
+    assert_eq!(list_view_access(list), DirectListAccess::Values as u32);
+    let Value::Vec(old) = snap else { panic!() };
+    assert_eq!(
+        old.elements.to_vec(),
+        vec![Value::string("cat"), Value::string("ok")]
+    );
+    drop(old);
+    unsafe { &*list }.make_str_view();
+    assert_eq!(str_view_texts(list), ["new", "ok"]);
+    unsafe { release_value(list) };
+}
+
+#[test]
+fn packed_text_lists_copy_a_slice_and_charge_for_whole_list_loans() {
+    use crate::list_elements::{ListElements, ListForm};
+    let vector = VecValue {
+        element_type: crate::runtime_value::SharedType::named("str"),
+        elements: ListElements::texts((0..16).map(|i| format!("β{i}").into()).collect()),
+        str_view: Default::default(),
+    };
+    let part = crate::runtime_value::slice_vec_owned(&vector, Some(-3), Some(-1)).unwrap();
+    assert_eq!(part.elements.form(), ListForm::Texts);
+    assert_eq!(
+        part.elements.to_vec(),
+        vec![Value::string("β13"), Value::string("β14")]
+    );
+    let mut list = Value::Vec(vector);
+    assert!(super::lend_vec_element(&mut list, -1).is_none());
+    let Value::Vec(ref vector) = list else {
+        panic!()
+    };
+    assert_eq!(vector.elements.form(), ListForm::Texts);
+    assert!(super::lend_vec_element(&mut list, -1).is_some());
+    let Value::Vec(vector) = list else { panic!() };
+    assert_eq!(vector.elements.form(), ListForm::Boxes);
+    assert_eq!(*vector.elements.at(15), Value::string("β15"));
 }

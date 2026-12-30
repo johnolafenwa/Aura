@@ -4478,12 +4478,13 @@ pub fn slice_vec_owned(
     let (start, end) = normalize_slice_bounds(start, end, vector.elements.len())?;
     // Each form copies only the slice, so the cost follows its length and
     // not how far into the list it starts.
-    fn copy_scalars<T: Copy>(values: &[T]) -> Result<SharedVec<T>> {
+    fn copy_elements<T: Clone>(values: &[T]) -> Result<SharedVec<T>> {
         let mut copy = try_array_buffer(values.len(), "Array-containing Vec slice")?;
         copy.extend_from_slice(values);
         Ok(copy.into())
     }
     let elements = match &vector.elements {
+        ListElements::Texts(texts) => ListElements::Texts(copy_elements(&texts[start..end])?),
         ListElements::Values(values) => {
             let mut elements = try_array_buffer(end - start, "Array-containing Vec slice")?;
             for value in &values[start..end] {
@@ -4498,14 +4499,14 @@ pub fn slice_vec_owned(
             }
             ListElements::from(elements)
         }
-        ListElements::Int64(values) => ListElements::Int64(copy_scalars(&values[start..end])?),
+        ListElements::Int64(values) => ListElements::Int64(copy_elements(&values[start..end])?),
         ListElements::PackedInt64(values) => {
             check_int64_slice_limit(end - start)?;
-            ListElements::PackedInt64(copy_scalars(&values[start..end])?)
+            ListElements::PackedInt64(copy_elements(&values[start..end])?)
         }
-        ListElements::Float64(values) => ListElements::Float64(copy_scalars(&values[start..end])?),
-        ListElements::Float32(values) => ListElements::Float32(copy_scalars(&values[start..end])?),
-        ListElements::Bool(values) => ListElements::Bool(copy_scalars(&values[start..end])?),
+        ListElements::Float64(values) => ListElements::Float64(copy_elements(&values[start..end])?),
+        ListElements::Float32(values) => ListElements::Float32(copy_elements(&values[start..end])?),
+        ListElements::Bool(values) => ListElements::Bool(copy_elements(&values[start..end])?),
         ListElements::Typed(typed) => ListElements::Typed(Box::new(typed.slice(start, end))),
         ListElements::Instances(_) => {
             let mut elements = try_array_buffer(end - start, "Array-containing Vec slice")?;
@@ -4519,13 +4520,13 @@ pub fn slice_vec_owned(
             );
             ListElements::from(elements)
         }
-        ListElements::Int8(values) => ListElements::Int8(copy_scalars(&values[start..end])?),
-        ListElements::Int16(values) => ListElements::Int16(copy_scalars(&values[start..end])?),
-        ListElements::Int32(values) => ListElements::Int32(copy_scalars(&values[start..end])?),
-        ListElements::Uint8(values) => ListElements::Uint8(copy_scalars(&values[start..end])?),
-        ListElements::Uint16(values) => ListElements::Uint16(copy_scalars(&values[start..end])?),
-        ListElements::Uint32(values) => ListElements::Uint32(copy_scalars(&values[start..end])?),
-        ListElements::Uint64(values) => ListElements::Uint64(copy_scalars(&values[start..end])?),
+        ListElements::Int8(values) => ListElements::Int8(copy_elements(&values[start..end])?),
+        ListElements::Int16(values) => ListElements::Int16(copy_elements(&values[start..end])?),
+        ListElements::Int32(values) => ListElements::Int32(copy_elements(&values[start..end])?),
+        ListElements::Uint8(values) => ListElements::Uint8(copy_elements(&values[start..end])?),
+        ListElements::Uint16(values) => ListElements::Uint16(copy_elements(&values[start..end])?),
+        ListElements::Uint32(values) => ListElements::Uint32(copy_elements(&values[start..end])?),
+        ListElements::Uint64(values) => ListElements::Uint64(copy_elements(&values[start..end])?),
     };
     Ok(VecValue {
         element_type: vector.element_type.clone(),

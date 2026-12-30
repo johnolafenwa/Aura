@@ -628,3 +628,19 @@ fn replacement_lengths_match_expansion_and_enforce_the_byte_limit() {
     assert_eq!(error, replacement_too_long());
     assert!(regex_replacement_length(-1, "bad", "", false).is_err());
 }
+
+#[test]
+fn regex_text_lists_keep_their_payloads_without_value_tags() {
+    for operation in [
+        "regex::__aura_find_all",
+        "regex::__aura_split",
+        "regex::__aura_captures",
+    ] {
+        for text in ["foo:a", "", "🚩a🍀ab"] {
+            let Value::Vec(list) = call(operation, &["(a)(b)?", text]).unwrap() else {
+                panic!("expected a string list");
+            };
+            assert!(matches!(list.elements, ListElements::Texts(_)));
+        }
+    }
+}
