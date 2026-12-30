@@ -11749,7 +11749,7 @@ fn spare_list_slot<'a>() -> Option<&'a SpareList> {
 
 /// A separate slot holds one short list of strings. Its view may name
 /// borrowed bytes inside the old elements. Discard that view before
-/// releasing the texts, and keep only the empty Values buffer.
+/// releasing the texts, and keep only the empty buffer.
 ///
 /// # Safety
 ///
@@ -11766,25 +11766,23 @@ unsafe fn keep_spare_text_list(value: *mut OpaqueValue) -> bool {
         let Value::Vec(vector) = (unsafe { &mut *header.value.get() }) else {
             return false;
         };
+        // A generic list of strings also has Values access. Reusing it
+        // here would make every later append store a whole Value.
+        let ListElements::Texts(texts) = &mut vector.elements else {
+            return false;
+        };
         if !matches!(&*vector.element_type, Type::Named(name, args) if name == "str" && args.is_empty()) {
             return false;
         }
-        let ListElements::Values(values) = &mut vector.elements else {
+        let Some(texts) = texts.unshared_mut() else {
             return false;
         };
-        let Some(values) = values.unshared_mut() else {
-            return false;
-        };
-        // Bound both retained storage and the scan. Only strings can be
-        // destroyed here, so no nested box can reenter the list cache.
-        if !(1..=256).contains(&values.capacity())
-            || !values.iter().all(|value| matches!(value, Value::String(_)))
-        {
+        if !(1..=256).contains(&texts.capacity()) {
             return false;
         }
         vector.str_view = Default::default();
-        values.clear();
-        show_values_view(header, values);
+        texts.clear();
+        show_text_list_view(header, 0, 0);
         let older = spare.2.replace(value);
         if !older.is_null() {
             // SAFETY: only this slot held the older empty list.
@@ -12580,12 +12578,30 @@ unsafe fn grow_box_list(vec: *mut OpaqueValue, element: ElementBox) -> Option<El
     None
 }
 
-/// The storage of the list `vec` for an append of a `str` in place, with
-/// the list's box: a list confined to this thread that keeps `Value`s in
-/// storage no other list shares and knows its element type. `None` for
-/// any other list, which takes the append through [`with_vector_mut`].
-/// The caller shows the storage with [`show_values_view`] once it has
-/// appended.
+/// Storage that can accept a string without detaching or changing form.
+enum TextStorage<'a> {
+    Texts(&'a mut Vec<crate::text::Text>),
+    Values(&'a mut Vec<Value>),
+}
+
+impl TextStorage<'_> {
+    #[inline(always)]
+    fn push(self, header: &OpaqueValue, text: crate::text::Text) {
+        match self {
+            Self::Texts(values) => {
+                values.push(text);
+                show_text_list_view(header, 0, values.len());
+            }
+            Self::Values(values) => {
+                values.push(Value::String(text));
+                show_text_list_view(header, values.as_ptr() as usize, values.len());
+            }
+        }
+    }
+}
+
+/// A confined list with unshared storage and a known element type.
+/// All other appends go through [`with_vector_mut`].
 ///
 /// # Safety
 ///
@@ -12593,7 +12609,7 @@ unsafe fn grow_box_list(vec: *mut OpaqueValue, element: ElementBox) -> Option<El
 #[inline(always)]
 unsafe fn str_push_storage<'a>(
     vec: *mut OpaqueValue,
-) -> Option<(&'a OpaqueValue, &'a mut Vec<Value>)> {
+) -> Option<(&'a OpaqueValue, TextStorage<'a>)> {
     // SAFETY: the caller's contract.
     let header = unsafe { vec.as_ref() }?;
     if !header.shared_lock.load(Ordering::Acquire).is_null() {
@@ -12616,82 +12632,29 @@ unsafe fn str_push_storage<'a>(
     if is_unknown_runtime_type(&vector.element_type) {
         return None;
     }
-    let ListElements::Values(values) = &mut vector.elements else {
-        return None;
+    let storage = match &mut vector.elements {
+        ListElements::Texts(values) => TextStorage::Texts(values.unshared_mut()?),
+        ListElements::Values(values) => TextStorage::Values(values.unshared_mut()?),
+        _ => return None,
     };
-    Some((header, values.unshared_mut()?))
+    Some((header, storage))
 }
 
-/// Appends `text` to `values` as a `str` value, written where the
-/// element lies.
+/// Publish the new length and end any previous `Str` view. Packed
+/// strings expose no whole-value pointer or scalar append capacity.
 #[inline(always)]
-fn push_text_value(values: &mut Vec<Value>, text: crate::text::Text) {
-    let len = values.len();
-    if len == values.capacity() {
-        values.reserve(1);
-    }
-    // SAFETY: the storage has room past `len`, which nothing reads until
-    // the length covers it.
-    unsafe {
-        values.as_mut_ptr().add(len).write(Value::String(text));
-        values.set_len(len + 1);
-    }
-}
-
-/// Shows `values`, the storage [`str_push_storage`] gave for the list in
-/// `header`, as [`OpaqueValue::refresh_list_view`] shows a list of
-/// `Value`s after a write: where its elements lie and how many there are,
-/// with no room, no shape and the `Values` access, which also ends a
-/// `Str` view the append left behind.
-#[inline(always)]
-fn show_values_view(header: &OpaqueValue, values: &[Value]) {
+fn show_text_list_view(header: &OpaqueValue, address: usize, len: usize) {
     header
         .shape_tag
         .store(std::ptr::null_mut(), Ordering::Relaxed);
-    header.list_elements.set(values.as_ptr() as usize);
-    header.list_len.set(values.len());
+    header.list_elements.set(address);
+    header.list_len.set(len);
     header.array_holders.set(0);
     header.list_capacity.store(0, Ordering::Relaxed);
     header.list_access.store(
         crate::list_elements::ListForm::Values.access(),
         Ordering::Relaxed,
     );
-}
-
-/// Frees the block of a `str` box whose text was moved out bit for bit,
-/// when the running task's ledger links the box and holds its only
-/// reference, and returns whether it did. On `false` the box is unchanged:
-/// the caller writes a value into it and releases it.
-///
-/// # Safety
-///
-/// `value` is a live box confined to this thread with one reference,
-/// which the caller owns, no type name and no lock, and its value's bits
-/// were moved out.
-#[inline(always)]
-unsafe fn free_moved_out_str_box(value: *mut OpaqueValue) -> bool {
-    let unlinked = current_direct_frame_stack().is_some_and(|stack| {
-        // SAFETY: the stack belongs to the running task, and the box is
-        // live.
-        unsafe {
-            (*stack.as_ptr())
-                .owned_values
-                .remove_last(stack.as_ptr(), value)
-        }
-    });
-    if !unlinked {
-        return false;
-    }
-    // SAFETY: the caller's contract.
-    unsafe { &*value }.ref_count.store(0, Ordering::Relaxed);
-    crate::runtime_value::representation_stats::note_box_freed();
-    #[cfg(coverage)]
-    DIRECT_VALUE_LIVE_COUNT.fetch_sub(1, Ordering::AcqRel);
-    // SAFETY: the last reference is gone, no ledger links the box, and it
-    // owns nothing: its text moved out, and it has no type name and no
-    // lock. Only the block is left.
-    unsafe { free_box_block(value) };
-    true
 }
 
 /// Appends the text of `value` to the list `vec` when `value` is a `str`
@@ -12720,52 +12683,24 @@ unsafe fn push_only_str_box(vec: *mut OpaqueValue, value: *mut OpaqueValue) -> b
     if !matches!(cell, Value::String(_)) || named.is_some() {
         return false;
     }
-    // A list of `Value`s this thread alone holds takes the text's bits
-    // where its next element lies, and its view is set as a write sets
-    // it. The room is made first, so nothing can fail once the bits
-    // moved.
-    // SAFETY: generated code passes null or a live list, which is not the
-    // `str` box, and no access to it is in progress.
-    if let Some((list, values)) = unsafe { str_push_storage(vec) } {
-        let len = values.len();
-        if len == values.capacity() {
-            values.reserve(1);
-        }
-        // SAFETY: the storage has room past `len`, the box's value is
-        // read once and never used again as a value, and the two do not
-        // overlap.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                std::ptr::from_ref(cell),
-                values.as_mut_ptr().add(len),
-                1,
-            );
-            values.set_len(len + 1);
-        }
-        show_values_view(list, values);
-        // SAFETY: the checks above, and the text moved out.
-        unsafe {
-            if !free_moved_out_str_box(value) {
-                std::ptr::from_mut(cell).write(Value::Unit);
-                aura_direct_release_value(value);
+    // SAFETY: generated code passes null or a live list, distinct
+    // from the string box, with no other access in progress.
+    if let Some((list, storage)) = unsafe { str_push_storage(vec) } {
+        let Value::String(text) = std::mem::replace(cell, Value::Unit) else {
+            unreachable!("checked above")
+        };
+        storage.push(list, text);
+    } else {
+        with_vector_mut(vec, |vector| {
+            if is_unknown_runtime_type(&vector.element_type) {
+                let inferred = inferred_collection_type(cell);
+                if !is_unknown_runtime_type(&inferred) {
+                    vector.element_type = SharedType::from(inferred);
+                }
             }
-        }
-        return true;
+            push_str_element(&mut vector.elements, std::mem::replace(cell, Value::Unit));
+        });
     }
-    // The text moves out of the box where the list takes it, so its words
-    // are copied once instead of through each call on the way.
-    with_vector_mut(vec, |vector| {
-        if is_unknown_runtime_type(&vector.element_type) {
-            let inferred = inferred_collection_type(cell);
-            if !is_unknown_runtime_type(&inferred) {
-                vector.element_type = SharedType::from(inferred);
-            }
-        }
-        match &mut vector.elements {
-            ListElements::Values(values) => values.push(std::mem::replace(cell, Value::Unit)),
-            elements => elements.push(std::mem::replace(cell, Value::Unit)),
-        }
-    });
     // SAFETY: the caller's reference, which this function took.
     unsafe {
         if !free_emptied_box(value) {
@@ -12787,8 +12722,7 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_literal(
         let text = literal_text(ptr, len);
         // SAFETY: generated code passes null or a live list.
         if let Some((list, values)) = unsafe { str_push_storage(vec) } {
-            push_text_value(values, text);
-            show_values_view(list, values);
+            values.push(list, text);
             return;
         }
         let value = Value::String(text);
@@ -12815,11 +12749,11 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_literals(
             let len = unsafe { slice::from_raw_parts(lens.add(index * 4), 4) };
             let len = u32::from_le_bytes([len[0], len[1], len[2], len[3]]) as usize;
             let text = literal_str(unsafe { texts.add(at) }, len);
-            values.push(Value::String(text.into()));
+            values.push(crate::text::Text::from(text));
             at += len;
         }
         with_vector_mut(vec, |vector| {
-            vector.elements.append(ListElements::from(values))
+            vector.elements.append(ListElements::texts(values))
         });
         // SAFETY: generated code passes a live list box.
         if let Some(header) = unsafe { vec.as_ref() } {
@@ -13030,8 +12964,7 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_push_bytes_or(
 fn push_copied_text(vec: *mut OpaqueValue, text: crate::text::Text) {
     // SAFETY: generated code passes null or a live list.
     if let Some((list, values)) = unsafe { str_push_storage(vec) } {
-        push_text_value(values, text);
-        show_values_view(list, values);
+        values.push(list, text);
         return;
     }
     let value = Value::String(text);
@@ -13061,7 +12994,7 @@ fn scalar_list_value(bits: i64, kind: i64) -> Value {
 }
 
 /// An empty list in the form that keeps elements of `element_type`
-/// unboxed, so its first append changes no form. Any other element type
+/// compact, so its first append changes no form. Any other element type
 /// starts with `Values`.
 fn empty_elements_for(element_type: &Type) -> ListElements {
     let Type::Named(name, args) = element_type else {
@@ -13071,6 +13004,7 @@ fn empty_elements_for(element_type: &Type) -> ListElements {
         return ListElements::new();
     }
     match name.as_str() {
+        "str" => ListElements::Texts(SharedVec::new()),
         "int64" => ListElements::Int64(SharedVec::new()),
         "float64" => ListElements::Float64(SharedVec::new()),
         "bool" => ListElements::Bool(SharedVec::new()),
@@ -13677,14 +13611,15 @@ unsafe fn confined_text_membership(
     let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
         return None;
     };
-    let ListElements::Values(values) = &vector.elements else {
-        return None;
-    };
-    Some(
-        values
-            .iter()
-            .any(|v| matches!(v, Value::String(other) if other == text)),
-    )
+    match &vector.elements {
+        ListElements::Texts(texts) => Some(texts.contains(text)),
+        ListElements::Values(values) => Some(
+            values
+                .iter()
+                .any(|v| matches!(v, Value::String(other) if other == text)),
+        ),
+        _ => None,
+    }
 }
 
 #[cfg_attr(not(coverage), no_mangle)]

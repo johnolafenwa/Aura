@@ -240,3 +240,22 @@ fn literal_replace_chains_keep_short_outputs_inline() {
         }
     }
 }
+
+#[test]
+fn line_and_whitespace_lists_keep_texts_in_order() {
+    for (value, expected) in [
+        (super::lines("a\r\n\nβ\0\n"), vec!["a", "", "β\0"]),
+        (
+            super::split_whitespace("\t🌿\u{2002}a\0b  "),
+            vec!["🌿", "a\0b"],
+        ),
+        (super::lines(""), vec![]),
+    ] {
+        let Value::Vec(list) = value else { panic!() };
+        assert_eq!(list.elements.form(), crate::list_elements::ListForm::Texts);
+        assert_eq!(
+            list.elements.to_vec(),
+            expected.into_iter().map(Value::string).collect::<Vec<_>>()
+        );
+    }
+}

@@ -936,10 +936,9 @@ impl ListElements {
     }
 
     /// An empty list in `form`, one of the forms an empty list of some
-    /// type starts in (values or a scalar form), with the address of its
-    /// first element as [`Self::view`] shows it. No storage is allocated,
-    /// so the address is the form's dangling one, the same for every empty
-    /// list of the form. Any other form gives the values form.
+    /// type starts in, with the address that [`Self::view`] shows.
+    /// A packed list exposes only its length, so its address is zero.
+    /// Other empty lists use the dangling address for the element type.
     #[inline(always)]
     pub fn empty_in(form: ListForm) -> (Self, usize) {
         #[inline(always)]
@@ -955,7 +954,7 @@ impl ListElements {
             ListForm::Int8 => empty(Self::Int8),
             ListForm::Int16 => empty(Self::Int16),
             ListForm::PackedInt64 => empty(Self::PackedInt64),
-            ListForm::Texts => empty(Self::Texts),
+            ListForm::Texts => (Self::Texts(SharedVec::new()), 0),
             ListForm::Int32 => empty(Self::Int32),
             ListForm::Uint8 => empty(Self::Uint8),
             ListForm::Uint16 => empty(Self::Uint16),

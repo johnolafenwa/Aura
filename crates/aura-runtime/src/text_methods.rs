@@ -79,10 +79,12 @@ fn int64_value(value: usize) -> Value {
     ))
 }
 
-fn string_list<T: Into<crate::text::Text>>(parts: impl IntoIterator<Item = T>) -> Value {
+pub(crate) fn string_list<T: Into<crate::text::Text>>(parts: impl IntoIterator<Item = T>) -> Value {
     Value::Vec(VecValue {
         element_type: SharedType::from(str_type()),
-        elements: parts.into_iter().map(Value::string).collect(),
+        elements: crate::list_elements::ListElements::texts(
+            parts.into_iter().map(Into::into).collect(),
+        ),
         str_view: Default::default(),
     })
 }

@@ -28242,9 +28242,10 @@ fn a_literal_list_cell_makes_one_frozen_list_with_its_str_view() {
             assert_eq!(*vector.element_type, Type::named("str"));
             assert_eq!(vector.elements.len(), 3);
             assert_eq!(
-                vector.elements.value_at(2),
-                Some(&Value::String("yz".into()))
+                vector.elements.form(),
+                crate::list_elements::ListForm::Texts
             );
+            assert_eq!(vector.elements.text_at(2).unwrap().as_str(), "yz");
         }
         other => panic!("expected a list, found {other:?}"),
     }
@@ -29428,13 +29429,13 @@ fn spare_text_storage_can_return_from_a_field_but_not_a_shared_or_linked_box() {
                 || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
             let list = empty();
             append(list);
-            let buffer = super::with_vector(list, |v| v.elements.view().1);
+            let buffer = super::with_vector(list, |v| v.elements.as_ptr());
             // The containing object has the last reference to this field.
             let field = unsafe { super::adopt_field_box(list) };
             assert!(entries().is_empty());
             drop(field);
             let reused = empty();
-            assert_eq!(super::with_vector(reused, |v| v.elements.view().1), buffer);
+            assert_eq!(super::with_vector(reused, |v| v.elements.as_ptr()), buffer);
             assert_eq!(list_view_len(reused), 0);
             assert_eq!(entries().len(), 1);
             append(reused);
@@ -29472,7 +29473,7 @@ fn short_text_lists_reuse_the_buffer_only_after_the_last_reader() {
                 vec![Type::named("str")],
             ));
             let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
-            let storage = |list| super::with_vector(list, |v| v.elements.view().1);
+            let storage = |list| super::with_vector(list, |v| v.elements.as_ptr());
             let append = |list, text: &str| {
                 super::aura_direct_vec_push_str_view(list, text.as_ptr(), text.len());
             };
@@ -31433,7 +31434,7 @@ fn direct_empty_tagged_lists_start_in_their_element_form() {
         ("uint32", ListForm::Uint32),
         ("uint64", ListForm::Uint64),
         ("float32", ListForm::Float32),
-        ("str", ListForm::Values),
+        ("str", ListForm::Texts),
     ] {
         let elements = super::empty_elements_for(&Type::named(element));
         assert!(elements.is_empty());
@@ -36423,9 +36424,9 @@ fn appending_a_text_read_in_place_copies_it_into_the_list() {
     super::aura_direct_vec_push_str_view(vec, long.as_ptr(), long.len());
     super::aura_direct_vec_push_str_view(vec, "é".as_ptr(), "é".len());
     // The text may lie in the list it is appended to.
-    let (ptr, len) = super::with_vector(vec, |vector| match vector.elements.at(1).as_ref() {
-        Value::String(text) => (text.as_str().as_ptr(), text.as_str().len()),
-        other => panic!("expected a string, found {other:?}"),
+    let (ptr, len) = super::with_vector(vec, |vector| {
+        let text = vector.elements.text_at(1).unwrap();
+        (text.as_ptr(), text.len())
     });
     super::aura_direct_vec_push_str_view(vec, ptr, len);
     let texts = super::with_vector(vec, |vector| {
@@ -37517,11 +37518,10 @@ fn a_str_joins_a_confined_list_of_values_where_its_storage_lies() {
             }
             // A copy from words, which may lie in the list itself, and a
             // literal take the same path.
-            let (ptr, len) =
-                super::with_vector(list, |vector| match vector.elements.at(1).as_ref() {
-                    Value::String(text) => (text.as_str().as_ptr(), text.as_str().len()),
-                    other => panic!("expected a string, found {other:?}"),
-                });
+            let (ptr, len) = super::with_vector(list, |vector| {
+                let text = vector.elements.text_at(1).unwrap();
+                (text.as_ptr(), text.len())
+            });
             super::aura_direct_vec_push_str_view(list, ptr, len);
             expected.push("w1".to_string());
             super::aura_direct_vec_push_str_literal(list, "é".as_ptr(), "é".len());
@@ -39216,6 +39216,7 @@ fn packed_text_lists_build_views_and_discard_stale_pointers_on_detach() {
     );
     drop(old);
     unsafe { &*list }.make_str_view();
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
     assert_eq!(str_view_texts(list), ["new", "ok"]);
     unsafe { release_value(list) };
 }
@@ -39287,4 +39288,111 @@ fn concatenated_format_parts_finish_the_suffix_before_the_sum() {
         assert_eq!(diagnostic.code, "AU4005");
         assert_eq!(diagnostic.span == Some(Span::new(9, 7)), !overflow_suffix);
     }
+}
+
+#[test]
+fn typed_string_appends_keep_text_storage_across_copy_move_and_literal_paths() {
+    use crate::list_elements::ListForm;
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let name = super::canonical_runtime_type_name(&Type::Named(
+        "list".to_string(),
+        vec![Type::named("str")],
+    ));
+    let list = super::aura_direct_vec_empty_tagged_with_room(&cell, name.as_ptr(), name.len(), 7);
+    let check = |expected: &[&str]| {
+        super::with_vector(list, |v| {
+            assert_eq!(v.elements.form(), ListForm::Texts);
+            assert_eq!(
+                v.elements.to_vec(),
+                expected
+                    .iter()
+                    .copied()
+                    .map(Value::string)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(v.elements.view().1, 0);
+        });
+        assert_eq!(list_view_len(list), expected.len());
+    };
+    check(&[]);
+    let first = "🌿\0";
+    super::aura_direct_vec_push_str_view(list, first.as_ptr(), first.len());
+    check(&[first]);
+    let long = "ç".repeat(60);
+    super::aura_direct_vec_push_in_place(list, string_value(&long));
+    check(&[first, &long]);
+    let snapshot = super::with_vector(list, |v| v.elements.clone());
+    super::aura_direct_vec_push_str_literal(list, b"one".as_ptr(), 3);
+    check(&[first, &long, "one"]);
+    let sizes = [1_u8, 0, 0, 0, 2, 0, 0, 0];
+    super::aura_direct_vec_push_str_literals(list, b"two".as_ptr(), sizes.as_ptr(), 2);
+    check(&[first, &long, "one", "t", "wo"]);
+    assert_eq!(list_view_access(list), super::DirectListAccess::Str as u32);
+    assert_eq!(
+        str_view_texts(list),
+        [first, long.as_str(), "one", "t", "wo"]
+    );
+    super::aura_direct_vec_push_str_view(list, first.as_ptr(), first.len());
+    check(&[first, &long, "one", "t", "wo", first]);
+    assert_eq!(
+        list_view_access(list),
+        super::DirectListAccess::Values as u32
+    );
+    let needle = string_value(first);
+    assert_eq!(
+        unsafe { super::confined_text_membership(list, needle) },
+        Some(true)
+    );
+    unsafe {
+        release_value(needle);
+        release_value(list);
+    }
+    assert_eq!(
+        snapshot.to_vec(),
+        vec![Value::string(first), Value::string(long)]
+    );
+}
+
+#[test]
+fn program_arguments_use_text_storage_including_the_empty_list() {
+    use crate::list_elements::ListForm;
+    for args in [vec![], vec!["ab".to_owned(), "🌷".to_owned()]] {
+        let Value::Vec(vector) = super::host_builtins::host_sys_args(vec![], Some(&args)).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(vector.elements.form(), ListForm::Texts);
+        assert_eq!(
+            vector.elements.to_vec(),
+            args.into_iter().map(Value::string).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_generic_spare_does_not_change_the_storage_of_a_fresh_string_list() {
+    use crate::list_elements::{ListElements, ListForm};
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let first = empty();
+            super::with_vector_mut(first, |v| {
+                v.elements = ListElements::from(vec![Value::string("a")]);
+                assert_eq!(v.elements.form(), ListForm::Values);
+            });
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            let next = empty();
+            super::aura_direct_vec_push_str_literal(next, b"x".as_ptr(), 1);
+            let form = super::with_vector(next, |v| v.elements.form());
+            unsafe { super::aura_direct_release_last_owned_value(next) };
+            assert_eq!(form, ListForm::Texts);
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
 }

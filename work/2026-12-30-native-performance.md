@@ -2663,3 +2663,44 @@ length, so an error still points to the operation that failed.
   from 0.980 to 1.049. It showed no reliable improvement.
 - The interpreter with packed split and match results also matched
   the original interpreter on the 1,350 lists above.
+
+## Typed String Lists
+
+A typed empty string list starts in packed storage. Literal, copied and
+moved strings append directly to that storage. Line splitting,
+whitespace splitting and program arguments also return packed lists.
+A spare string list keeps only a packed buffer. Reusing a generic
+buffer would change the representation of the next fresh list.
+
+- The first tests expected packed strings and found whole values.
+  A separate test borrowed bytes from a temporary copy, which died
+  before the call. Two tests now borrow the bytes from the actual
+  list element, matching generated code.
+- All 2,061 runtime tests passed. Before the final buffer correction,
+  both native modes and the updated interpreter matched the original
+  interpreter on 162 cases and 2,193,598 output bytes. The cases cover
+  copies, shared storage, appends from a prior read, sorting, slicing,
+  clearing, joining and Unicode. The checker rejects an overlapping
+  read and append in one call with AU3002.
+- The first append measurement took 1.106 times the previous wall
+  time. A trace showed that the spare from program arguments grew to
+  32 MiB for 500,000 words. Two tests reproduced the unexpected
+  representation, one through the host function and one with an
+  explicitly generic spare.
+- After the correction, the same trace grew to 16 MiB. Both native
+  modes still matched all 162 cases. With 39 pairs on CPU 4, each
+  program retained 500,000 strings and printed the count and the
+  first and last strings after reversing the list.
+
+| Source | Old peak KiB | New peak KiB | Paired CPU ratio | Paired wall ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Append short strings | 33,616 | 18,000 | 0.749 | 0.725 |
+| Whitespace split | 35,780 | 20,180 | 0.776 | 0.662 |
+| Lines | 43,344 | 27,704 | 0.697 | 0.615 |
+
+The host was busy. The whitespace wall interval included one. The
+peak memory was lower in every pair for all three workloads. In 57
+pairs each the browser, SQL, word frequency and spreadsheet measured
+1.023, 1.020, 1.061 and 1.000 times the previous wall times. Every
+interval included one. The improvement is clearest when a program
+keeps a large number of short strings.

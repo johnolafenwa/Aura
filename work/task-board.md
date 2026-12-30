@@ -11,7 +11,7 @@ Last updated: 2026-12-30
 - Done: fuse scalar generator reductions, prove bounded polynomial sums,
   group private rows and use compact storage for enums, lists and small
   dictionaries. Borrow text across reads, join private strings directly
-  and avoid building unobserved JSON and regex results. Store matched
+  and avoid building unobserved JSON and regex results. Store typed, matched
   and split strings without whole value tags. Format private suffixes
   directly into a string addition.
   The [work note](2026-12-30-native-performance.md) records the
@@ -22,10 +22,10 @@ Last updated: 2026-12-30
   medians of 0.824 times checked Rust and 0.831 times release Rust, with
   25 and 24 wins. The largest ratios were 1.928 and 1.899. Excluding the
   five loopback programs gave medians of 0.816 and 0.817. These figures
-  predate the latest string work. All 2,056 runtime tests and ten
+  predate the latest string work. All 2,061 runtime tests and ten
   backtrace tests passed. Clippy passed on both libraries. Both native
   modes matched MIR on 1,350 lists and 3,264 regex replacement lengths.
-- Remaining: measure typed string lists and the slower programs.
+- Remaining: measure escaping into a join and the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 
