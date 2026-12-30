@@ -168,6 +168,9 @@ still running
     }
 }
 
+/// The status a program ends with, its output, and a part of its errors.
+type Ended = (i32, String, String);
+
 #[test]
 fn a_whole_program_runs_within_its_limits() {
     let temp = TempDir::new();
@@ -176,7 +179,7 @@ fn a_whole_program_runs_within_its_limits() {
     let file = file.to_str().expect("the path is text");
     let stopped = |what: &str| (1, String::new(), format!("error[AU4011]: {what}"));
     let returned = |stdout: &str| (7, format!("{stdout}\n"), String::new());
-    let cases: [(&[&str], &[&str], (i32, String, String)); 10] = [
+    let cases: [(&[&str], &[&str], Ended); 10] = [
         (&[], &["plain", "x"], returned("[plain, x]")),
         (&[], &["read", file], returned("false")),
         (&["--read", file], &["read", file], returned("true")),
