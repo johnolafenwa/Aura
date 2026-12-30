@@ -64,11 +64,12 @@ Last updated: 2026-12-30
   Private joins can append through recursive helper calls. A run of
   string keys with consecutive decimal suffixes can share a prefix.
   A literal counter increment and its matching insert can share one
-  hash table search.
+  hash table search. Private row walks retain the two buffer addresses
+  until the next append, grouped scatter or reinitialization.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 2,018 runtime, 121 focused
+  walk passed with the hosted budget. All 2,018 runtime, 123 focused
   compiler and 32 representation tests passed. Clippy passed with
   warnings denied on both libraries. The latest full comparison
   matched all 34 outputs. Eleven runs gave a median 0.920 times
@@ -76,6 +77,8 @@ Last updated: 2026-12-30
   20 wins. SQL had the highest ratio at 1.813 times release Rust.
   Excluding the five loopback programs left 17 wins out of 29 for
   both profiles. The interpreter stayed below both Rust profiles.
+  Further tests matched 19 row growth cases and four index diagnostics.
+  Graph paths took 210 ms against 227 ms in 21 rotations.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

@@ -281,6 +281,7 @@ impl FunctionCompiler<'_> {
             self.runtime[RuntimeFn::RowsGroup],
             &[table, list, cell, key, start, line, column],
         );
+        self.forget_row_window(&group.table);
         self.store_place(
             &group.cursor,
             ValueRef {

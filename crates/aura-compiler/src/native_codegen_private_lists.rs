@@ -66,7 +66,10 @@ pub(super) fn list_call(inst: &Instruction) -> Option<(&str, ListOp, &str, &[Mir
         && root(target) != receiver
         && args.iter().all(|a| a.writeback_place.is_none())
         && (args.iter().all(|a| a.name.is_none())
-            || matches!(op, ListOp::IndexScalar(_)) && crate::mir::checks::is_proved_read(args)))
+            || matches!(
+                op,
+                ListOp::IndexScalar(_) | ListOp::Index | ListOp::IndexUnchecked
+            ) && crate::mir::checks::is_proved_read(args)))
     .then_some((target, *op, receiver, args))
 }
 

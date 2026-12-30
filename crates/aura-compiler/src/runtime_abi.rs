@@ -291,7 +291,7 @@ runtime_functions! {
     RowsIndex => ("aura_direct_rows_index", [I64, I64, I64, I64], Some(I64)),
     RowsGroup => ("aura_direct_rows_group", [I64, I64, I64, I64, I64, I64, I64], Some(I64)),
     RowsPush => ("aura_direct_rows_push", [I64, I64, I64], None),
-    RowsView => ("aura_direct_rows_view", [I64, I64, I64, I64, I64], Some(I64)),
+    RowsWindow => ("aura_direct_rows_window", [I64, I64, I64, I64, I64], Some(I64)),
     VecReadPlain => ("aura_direct_vec_read_plain", [I64, I64, I64, I64, I64, I64], None),
     VecPushPlain => ("aura_direct_vec_push_plain", [I64, I64, I64], None),
     VecSetPlain => ("aura_direct_vec_set_plain", [I64, I64, I64, I64, I64, I64], None),

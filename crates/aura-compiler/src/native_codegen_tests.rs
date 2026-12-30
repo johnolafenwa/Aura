@@ -22169,6 +22169,21 @@ fn private_plain_rows_require_unaliased_appends_and_read_only_walks() {
 }
 
 #[test]
+fn private_plain_rows_refresh_the_window_between_mutations() {
+    let source = include_str!("../tests/fixtures/run-pass/private_rows_refresh.au");
+    let object = emit_unoptimized_object(&lower_source_to_mir(source).unwrap()).unwrap();
+    let calls = object_function_referenced_symbols(&object, "aura_fn_report");
+    for expected in ["rows_window", "rows_push", "rows_add"] {
+        assert!(
+            calls
+                .iter()
+                .any(|s| s.ends_with(&format!("aura_direct_{expected}"))),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
 fn private_plain_rows_group_only_pure_contiguous_projections() {
     let source = include_str!("../tests/fixtures/run-pass/private_row_group.au");
     let groups = |text: &str| {

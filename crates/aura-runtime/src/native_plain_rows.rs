@@ -168,33 +168,36 @@ pub unsafe extern "C-unwind" fn aura_direct_rows_push(
     })
 }
 
-/// Return a row's address and write its length in records. An empty row
-/// has a non-null, aligned address and no readable records.
+/// Check the index and lend all descriptors and records until the next
+/// table change. Each descriptor holds a word offset and a record count.
+/// An empty row has zero records and may point at the data header.
 ///
 /// # Safety
 ///
-/// As for [`aura_direct_rows_len`]. `out` points to a separate, writable
-/// word. The result may only be read until the next change or release.
+/// As for [`aura_direct_rows_len`]. `out` points to three separate,
+/// writable words. No address may be used after a change or release.
 #[cfg_attr(not(coverage), no_mangle)]
-pub unsafe extern "C-unwind" fn aura_direct_rows_view(
+pub unsafe extern "C-unwind" fn aura_direct_rows_window(
     table: *mut OpaqueValue,
     index: i64,
     line: i64,
     column: i64,
     out: *mut usize,
-) -> *const u64 {
+) -> usize {
     task_runtime_boundary(|| {
-        // SAFETY: the caller keeps the tuple alive and unchanged while
-        // reading the result and supplies the output word.
+        // SAFETY: the caller keeps the table alive and unchanged while
+        // reading either buffer and supplies the three output words.
         unsafe {
             with_unlisted_value(table, |value| {
                 let (rows, data) = buffers(value);
-                let at = position(index, rows.len() / 2, line, column) * 2;
-                let offset = rows[at] as usize;
-                let len = rows[at + 1] as usize;
-                let words = &data[offset..][..len * data[0] as usize];
-                out.write(len);
-                words.as_ptr()
+                let count = rows.len() / 2;
+                let at = position(index, count, line, column);
+                out.cast::<[usize; 3]>().write([
+                    count,
+                    rows.as_ptr() as usize,
+                    data.as_ptr() as usize,
+                ]);
+                at
             })
         }
     })

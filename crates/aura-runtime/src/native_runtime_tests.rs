@@ -38198,11 +38198,29 @@ fn text_view_search_and_strip_preserve_empty_and_multibyte_parts() {
     }
 }
 
+/// Read the two words for a row the same way generated code does.
+unsafe fn private_row(table: *mut OpaqueValue, index: i64) -> (*const u64, usize) {
+    let mut window = [0_usize; 3];
+    // SAFETY: the caller holds the table through this walk. The runtime
+    // checks the index before we use it to address the descriptor.
+    unsafe {
+        let at = super::aura_direct_rows_window(table, index, 1, 2, window.as_mut_ptr());
+        let [count, rows, data] = window;
+        assert_eq!(count, super::aura_direct_rows_len(table));
+        assert!(at < count);
+        let row = (rows as *const u64).add(2 * at);
+        (
+            (data as *const u64).add(*row as usize),
+            *row.add(1) as usize,
+        )
+    }
+}
+
 #[test]
 fn private_plain_rows_preserve_growing_rows_and_empty_views() {
     use super::{
         aura_direct_rows_add, aura_direct_rows_index, aura_direct_rows_len, aura_direct_rows_new,
-        aura_direct_rows_push, aura_direct_rows_view,
+        aura_direct_rows_push,
     };
     let table = aura_direct_rows_new(2);
     let mut rows = Vec::new();
@@ -38221,8 +38239,7 @@ fn private_plain_rows_preserve_growing_rows_and_empty_views() {
                 rows[at].extend_from_slice(&record);
             }
             for (at, words) in rows.iter().enumerate() {
-                let mut n = usize::MAX;
-                let ptr = aura_direct_rows_view(table, at as i64 - rows.len() as i64, 1, 2, &mut n);
+                let (ptr, n) = private_row(table, at as i64 - rows.len() as i64);
                 assert_eq!(n * 2, words.len());
                 assert_eq!(std::slice::from_raw_parts(ptr, n * 2), words);
             }
@@ -38235,7 +38252,7 @@ fn private_plain_rows_preserve_growing_rows_and_empty_views() {
 fn private_plain_rows_keep_wide_records_and_original_index_errors() {
     use super::{
         aura_direct_rows_add, aura_direct_rows_index, aura_direct_rows_new, aura_direct_rows_push,
-        aura_direct_rows_view,
+        aura_direct_rows_window,
     };
     // SAFETY: all records have the declared width. Each borrowed slice
     // is consumed before the next change to the private table.
@@ -38249,8 +38266,7 @@ fn private_plain_rows_keep_wide_records_and_original_index_errors() {
             }
         }
         for i in 0..24 {
-            let mut len = 0;
-            let ptr = aura_direct_rows_view(table, i, 1, 1, &mut len);
+            let (ptr, len) = private_row(table, i);
             assert_eq!(len, 33);
             for (k, record) in std::slice::from_raw_parts(ptr, len * 7)
                 .chunks_exact(7)
@@ -38271,7 +38287,7 @@ fn private_plain_rows_keep_wide_records_and_original_index_errors() {
                 unsafe {
                     aura_direct_rows_add(table);
                     if read {
-                        aura_direct_rows_view(table, index, 2, 3, &mut 0);
+                        aura_direct_rows_window(table, index, 2, 3, [0; 3].as_mut_ptr());
                     } else {
                         aura_direct_rows_index(table, index, 2, 3);
                     }

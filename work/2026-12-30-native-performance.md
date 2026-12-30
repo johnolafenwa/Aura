@@ -1484,3 +1484,31 @@ shared dictionaries keep their existing miss behavior.
 - All 70 targeted runtime tests passed. The compiler's runtime
   interface test caught the new probe missing from its list of
   codegen helpers. The updated test and 122 others passed.
+
+## Retaining Private Row Addresses
+
+A walk over a private table of records can keep the bases of its two
+buffers and the row count. The first access checks the index and lends
+the addresses. An unsigned range test lets later reads load a row's
+offset and length directly. Negative or out-of-range indices go to
+the original runtime check. A new table, append or grouped scatter
+invalidates both addresses. The analysis accepts a proved range fact
+on the outer table alongside the read that uses it.
+
+- The initial program lost private storage when proof removal inserted
+  a range fact. The new fixture proves all 17 checks. It refreshes after
+  growing either buffer and reads the last row with a negative index.
+  Three fixtures agreed under MIR and both native check modes.
+- The new runtime test initially failed without the window helper.
+  Four targeted runtime tests and 123 focused compiler tests passed
+  in the experimental build. A separate program matched 19 sizes up
+  to 4,097 rows. Indices -2, 1 and both int64 limits against one row
+  gave the same AU4003 message as MIR after a successful read.
+- Graph paths took 209.77 ms in 21 rotations on CPU 4. The earlier
+  build took 226.89 ms and the two Rust profiles took 302.65 and
+  250.22 ms. Peak resident memory stayed around 54 MiB.
+
+In a quieter repeat, streaming I/O took 443.83 ms versus 441.02 ms at
+the cutoff. Its CPU time was 414.95 versus 433.60 ms. The ray tracer
+took 32.35 ms against 30.49 ms on the earlier branch build, with CPU
+times of 30.68 and 30.40 ms. Both need a final full-suite comparison.

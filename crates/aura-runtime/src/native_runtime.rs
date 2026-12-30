@@ -11822,7 +11822,7 @@ mod row_blocks;
 mod plain_rows;
 pub use plain_rows::{
     aura_direct_rows_add, aura_direct_rows_group, aura_direct_rows_index, aura_direct_rows_len,
-    aura_direct_rows_new, aura_direct_rows_push, aura_direct_rows_view,
+    aura_direct_rows_new, aura_direct_rows_push, aura_direct_rows_window,
 };
 
 /// A new box of an empty list of the list type `tag` names, with storage

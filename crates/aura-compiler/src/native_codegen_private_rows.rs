@@ -15,6 +15,9 @@ struct Table {
     list: Type,
     element: DirectType,
     record: plain::PlainRecord,
+    // Row count, descriptor base and record base. Zero rows forces
+    // the next read through the checked runtime path.
+    window: [Var; 3],
 }
 
 #[derive(Default)]
@@ -90,6 +93,7 @@ fn plan<'a>(
     for &(b, i, inst) in uses.of(name)? {
         if std::ptr::eq(init, inst)
             || matches!(inst, Instruction::Release { place } if place == name)
+            || matches!(inst, Instruction::IndexInRange { list, .. } if list == name)
         {
             continue;
         }
@@ -220,12 +224,14 @@ impl FunctionCompiler<'_> {
             let DirectType::Opaque(list) = self.local_type(name)? else {
                 continue;
             };
+            let window = std::array::from_fn(|_| self.declare_word_var());
             self.private_rows.tables.insert(
                 name.into(),
                 Table {
                     list,
                     element,
                     record,
+                    window,
                 },
             );
             self.private_rows
@@ -260,6 +266,63 @@ impl FunctionCompiler<'_> {
     fn table_word(&mut self, table: &str) -> Result<Val, String> {
         let var = self.local_vars(table)?[0];
         Ok(self.builder.use_var(var))
+    }
+
+    /// A push can reallocate either buffer. This also runs at the
+    /// initializer, including on a back edge that creates a new table.
+    fn forget_row_window(&mut self, name: &str) {
+        let zero = self.builder.iconst(types::I64, 0);
+        for word in self.private_rows.tables[name].window {
+            self.builder.def_var(word, zero);
+        }
+    }
+
+    /// An unsigned comparison sends negative indices and misses to
+    /// the runtime, which normalizes or reports the original position.
+    /// Every in-range descriptor belongs to this table. A walk cannot
+    /// escape or overlap a mutation, as checked by `walk` and `plan`.
+    fn private_row_view(
+        &mut self,
+        name: &str,
+        table: Val,
+        index: Val,
+        line: Val,
+        col: Val,
+    ) -> (Val, Val) {
+        let window = self.private_rows.tables[name].window;
+        let count = self.builder.use_var(window[0]);
+        let hit = self.builder.icmp(IntCC::UnsignedLessThan, index, count);
+        let refresh = self.builder.create_block();
+        let read = self.builder.create_block();
+        self.builder.append_block_param(read, types::I64);
+        self.builder.brif(hit, read, &[index], refresh, &[]);
+
+        self.builder.switch_to_block(refresh);
+        self.builder.seal_block(refresh);
+        let slot = self.builder.create_sized_stack_slot(24, 3);
+        let out = self.builder.stack_addr(types::I64, slot, 0);
+        let call = self.builder.call(
+            self.runtime[RuntimeFn::RowsWindow],
+            &[table, index, line, col, out],
+        );
+        let flags = MemFlags::trusted();
+        for (var, offset) in window.into_iter().zip([0, 8, 16]) {
+            let value = self.builder.load(types::I64, flags, out, offset);
+            self.builder.def_var(var, value);
+        }
+        self.builder.jump(read, &call.results);
+
+        self.builder.switch_to_block(read);
+        self.builder.seal_block(read);
+        let at = self.builder.block_params(read)[0];
+        let rows = self.builder.use_var(window[1]);
+        let data = self.builder.use_var(window[2]);
+        let offset = self.builder.imul_imm(at, 16);
+        let descriptor = self.builder.iadd(rows, offset);
+        let start = self.builder.load(types::I64, flags, descriptor, 0);
+        let len = self.builder.load(types::I64, flags, descriptor, 8);
+        let bytes = self.builder.imul_imm(start, 8);
+        (self.builder.iadd(data, bytes), len)
     }
 
     pub(super) fn compile_private_row(&mut self, inst: &Instruction) -> Result<bool, String> {
@@ -303,6 +366,7 @@ impl FunctionCompiler<'_> {
                     .call(self.runtime[RuntimeFn::RowsNew], &[width]);
                 let value = self.owned_opaque_result(call.results, table.list.clone());
                 self.store_root(target, value)?;
+                self.forget_row_window(target);
                 return Ok(true);
             }
             return Ok(self.private_rows.empty.contains(target));
@@ -326,6 +390,7 @@ impl FunctionCompiler<'_> {
                 ListOp::Push => {
                     self.builder
                         .call(self.runtime[RuntimeFn::RowsAdd], &[table]);
+                    self.forget_row_window(receiver);
                     unit_value(&mut *self.builder)
                 }
                 ListOp::Index | ListOp::IndexUnchecked => {
@@ -333,14 +398,8 @@ impl FunctionCompiler<'_> {
                     let index = self.load_word(&args[0], ScalarKind::Int64, true)?;
                     let line = self.load_word(&args[1], ScalarKind::Int64, true)?;
                     let col = self.load_word(&args[2], ScalarKind::Int64, true)?;
-                    let slot = self.builder.create_sized_stack_slot(8, 3);
-                    let out = self.builder.stack_addr(types::I64, slot, 0);
-                    let call = self.builder.call(
-                        self.runtime[RuntimeFn::RowsView],
-                        &[table, index, line, col, out],
-                    );
-                    self.builder.def_var(data, call.results[0]);
-                    let size = self.builder.load(types::I64, MemFlags::trusted(), out, 0);
+                    let (address, size) = self.private_row_view(receiver, table, index, line, col);
+                    self.builder.def_var(data, address);
                     self.builder.def_var(len, size);
                     return Ok(true);
                 }
@@ -356,6 +415,7 @@ impl FunctionCompiler<'_> {
             self.store_plain_record(&layout.record, &value.values, slot, true);
             self.builder
                 .call(self.runtime[RuntimeFn::RowsPush], &[table, at, slot]);
+            self.forget_row_window(&name);
             unit_value(&mut *self.builder)
         } else if let Some((name, data, len)) = self.private_rows.views.get(receiver).cloned() {
             match op {
