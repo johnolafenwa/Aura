@@ -855,3 +855,30 @@ runs intervening releases, including the last use of a file.
   against 252 ms. Elapsed time was 263 ms against 258 ms, with
   231 ms for release Rust and 245 ms for checked Rust. This establishes
   an allocation reduction. Filesystem timing remains variable.
+
+## All Programs After Grouped Rows And File Writes
+
+Eleven interleaved runs per binary compared the 0.19 cutoff and this
+branch at `969dbcb8` against both Rust profiles. The 28 single-core
+comparisons used CPU 4. Six concurrent workloads used the available
+CPUs. All check and timed outputs agreed.
+
+| Rust profile | Cutoff median | Branch median | Branch wins | Worst |
+| --- | ---: | ---: | ---: | ---: |
+| Release | 1.262 | 0.968 | 19 | 2.163 |
+| Overflow checks | 1.127 | 0.974 | 19 | 2.070 |
+
+The single-core medians were 0.985 and 1.014. SQL was the only program
+over 2 in either comparison. The browser reached 1.942 and 1.891.
+Concurrent results depend on the scheduler.
+
+## Unread String Initializers
+
+An owned string initialized with a literal and immediately released
+without a read can stay empty. A read, a field target, a loan or a
+conditional overwrite needs the original assignment. The initial
+object materialized the literal before both arms replaced it. The
+compiler test checks the missing and the necessary calls. A trial on
+the SQL loop measured 84.7 ms against 85.4 ms for the same LLVM pass
+pipeline with the initializer. This small difference needs no speed
+claim.

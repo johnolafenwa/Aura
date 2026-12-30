@@ -7069,6 +7069,29 @@ impl<'a> FunctionCompiler<'a> {
                 self.compile_str_chain_run(block, instruction_index, chain)?;
                 continue;
             }
+            // A tracked root is empty before assignment. If its only use
+            // is the very next release, leave it empty. A literal needs
+            // neither evaluation nor a destructor. Do not fold a call,
+            // a field write, a loan or even a read in between.
+            if let [Instruction::Assign {
+                target,
+                value: Rvalue::Use(Operand::String(_)),
+            }, Instruction::Release { place }, ..] = &block.instructions[instruction_index..]
+            {
+                if target == place
+                    && !self.debugged
+                    && self.freestanding.is_none()
+                    && !target.contains(['.', '['])
+                    && self.owns_counted_handle(target)
+                    && matches!(self.variable_types.get(target), Some(DirectType::Opaque(Type::Named(n, a))) if n == "str" && a.is_empty())
+                {
+                    let var = self.local_vars(target)?[0];
+                    let zero = self.builder.iconst(types::I64, 0);
+                    self.builder.def_var(var, zero);
+                    skipped = 1;
+                    continue;
+                }
+            }
             if !self.debugged
                 && self.freestanding.is_none()
                 && self.write_integer_format(&block.instructions[instruction_index..])?

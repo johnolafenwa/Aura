@@ -22176,3 +22176,34 @@ fn formatted_file_writes_use_stack_words_only_for_bounded_immediate_text() {
     let general = source.replace("closed {first}", "closed {path}");
     assert_eq!(calls(&general), (true, true));
 }
+
+#[test]
+fn unread_string_initializers_require_an_immediate_release_of_the_same_root() {
+    let source = r#"
+def select_name(side: bool, a: str, b: str) -> str:
+    mut name = "unused"
+    if side:
+        name = a.clone()
+    else:
+        name = b.clone()
+    return name
+
+def main() -> int32:
+    print(select_name(true, "left", "right"))
+    print(select_name(false, "α", "β"))
+    return 0
+"#;
+    let materializes = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_select_name")
+            .iter()
+            .any(|s| s.ends_with("aura_direct_string_literal_cell"))
+    };
+    assert!(!materializes(source));
+    assert!(materializes(
+        &source.replace("    if side:", "    print(name)\n    if side:")
+    ));
+    assert!(materializes(
+        &source.replace("name = b.clone()", "print(b)")
+    ));
+}
