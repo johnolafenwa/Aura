@@ -12886,30 +12886,90 @@ pub extern "C-unwind" fn aura_direct_concat_str_parts(
     column: i64,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        // SAFETY: the caller passes `count` pairs of words.
+        // SAFETY: the caller passes `count` pairs of words. No scratch
+        // storage is available, so even an empty result gets a box.
         let words = unsafe { slice::from_raw_parts(parts, count * 2) };
-        let texts = words
-            .chunks_exact(2)
-            .map(|pair| literal_str(pair[0] as *const u8, pair[1]));
-        let len = texts
-            .clone()
-            .fold(0_usize, |len, text| len.saturating_add(text.len()));
-        if len <= crate::text::INLINE_CAPACITY {
-            let mut bytes = [0; crate::text::INLINE_CAPACITY];
-            let mut at = 0;
-            for pair in words.chunks_exact(2) {
-                // SAFETY: the fold validated each live part as UTF-8.
-                // Their total fits the array and no part aliases it.
-                unsafe {
-                    let src = slice::from_raw_parts(pair[0] as *const u8, pair[1]);
-                    copy_join_bytes(src, bytes.as_mut_ptr().add(at));
-                }
-                at += pair[1];
-            }
-            // SAFETY: concatenation preserves UTF-8 and the suffix is zero.
-            let text = unsafe { crate::text::Text::from_inline_bytes(bytes, len) };
-            return boxed_value(Value::String(text));
+        unsafe { join_str_parts(words, line, column, None).0 }
+    })
+}
+
+/// A chain consumed by a view argument. Replace the first pair with
+/// the result's bytes and length. A non-null return transfers the
+/// owner of those bytes to the callee.
+///
+/// # Safety
+///
+/// `parts` holds at least one writable pair and `count` readable pairs
+/// of live byte pointers and lengths. The caller lends `capacity` bytes
+/// of disjoint writable storage at `scratch` until the call returns.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_concat_str_parts_view(
+    parts: *mut usize,
+    count: usize,
+    line: i64,
+    column: i64,
+    scratch: *mut u8,
+    capacity: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: all input reads finish before the first pair is reused.
+        // The returned box, when present, keeps its published view live.
+        unsafe {
+            let words = slice::from_raw_parts(parts, count * 2);
+            let (owner, len) = join_str_parts(words, line, column, Some((scratch, capacity)));
+            let ptr = if owner.is_null() {
+                scratch as usize
+            } else {
+                (*owner).list_elements.get()
+            };
+            parts.write(ptr);
+            parts.add(1).write(len);
+            owner
         }
+    })
+}
+
+/// # Safety
+///
+/// Each pair in `words` describes live bytes, disjoint from any
+/// writable storage lent in `scratch`.
+#[inline(always)]
+unsafe fn join_str_parts(
+    words: &[usize],
+    line: i64,
+    column: i64,
+    scratch: Option<(*mut u8, usize)>,
+) -> (*mut OpaqueValue, usize) {
+    let texts = words
+        .chunks_exact(2)
+        .map(|pair| literal_str(pair[0] as *const u8, pair[1]));
+    let len = texts
+        .clone()
+        .fold(0_usize, |len, text| len.saturating_add(text.len()));
+    let copy = |dest: *mut u8| {
+        let mut at = 0;
+        for pair in words.chunks_exact(2) {
+            // SAFETY: the fold validated each part as UTF-8. Both
+            // destinations below have room for all the bytes.
+            unsafe {
+                let src = slice::from_raw_parts(pair[0] as *const u8, pair[1]);
+                copy_join_bytes(src, dest.add(at));
+            }
+            at += pair[1];
+        }
+    };
+    if let Some((dest, capacity)) = scratch {
+        if len <= capacity.min(crate::runtime_value::MAX_STRING_BYTES) {
+            copy(dest);
+            return (std::ptr::null_mut(), len);
+        }
+    }
+    let text = if len <= crate::text::INLINE_CAPACITY {
+        let mut bytes = [0; crate::text::INLINE_CAPACITY];
+        copy(bytes.as_mut_ptr());
+        // SAFETY: concatenation preserves UTF-8 and the suffix is zero.
+        unsafe { crate::text::Text::from_inline_bytes(bytes, len) }
+    } else {
         let mut joined = String::with_capacity(len.min(crate::runtime_value::MAX_STRING_BYTES));
         for text in texts {
             if joined.len() + text.len() > crate::runtime_value::MAX_STRING_BYTES {
@@ -12919,8 +12979,9 @@ pub extern "C-unwind" fn aura_direct_concat_str_parts(
             }
             joined.push_str(text);
         }
-        boxed_value(Value::String(joined.into()))
-    })
+        joined.into()
+    };
+    (boxed_value(Value::String(text)), len)
 }
 
 /// Appends a copy of the `str` whose bytes are at `ptr` to a list, as

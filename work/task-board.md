@@ -95,11 +95,14 @@ Last updated: 2026-12-30
   sums that select or skip a remainder. A helper's precondition
   can guard the full range before a sum uses that helper's body.
   Concatenating several strings keeps short results in the box.
+  Counter helpers can borrow cloned keys and consume concatenations
+  in a caller buffer, transferring a box for longer strings.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 3,421 compiler tests passed
-  at `af3b138d`. All 32 representation tests passed. Clippy passed with
+  walk passed with the hosted budget. All 3,432 compiler tests passed
+  on the build with modular prefix totals. All 32 representation tests
+  at that point passed. Clippy passed with
   warnings denied on both libraries. At `63697e8d` all 34 outputs
   matched. Eleven runs gave a median 0.881 times checked Rust and
   0.921 times release Rust, with 22 wins each. SQL had the highest
@@ -153,8 +156,13 @@ Last updated: 2026-12-30
   of 99 pairs at 0.968 times the prior wall time.
   All 171 focused compiler tests passed. Word frequency avoided
   458,333 backing buffers with inconclusive timing in 69 pairs.
-- Remaining: measure common lookups and temporary key objects, then
-  rerun the suite and profile the slow programs.
+  At `bb785c13` the 34 medians gave ratios of 0.927 to checked Rust
+  and 0.971 to release Rust. All outputs matched with 18 and 17 wins.
+  Excluding loopback programs gave 0.933 and 0.934. Variation across
+  samples still permits parity. With counter arguments passed as views,
+  word frequency used 958,333 fewer boxes and took 0.885 times
+  its previous wall time over 67 pairs.
+- Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
   experiments after mixed results. Dropped a change to arithmetic after

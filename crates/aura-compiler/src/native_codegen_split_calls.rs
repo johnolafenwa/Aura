@@ -3,6 +3,9 @@
 //! it. The split walk keeps the source text until the call has returned.
 //! Ordinary calls, including callers with an actual owner, retain the
 //! original method and its ownership convention.
+//!
+//! A counter update can also consume a key directly. A clone borrows
+//! its local, and a chain uses a caller buffer or transfers its box.
 
 use super::*;
 
@@ -135,9 +138,51 @@ fn call(triple: &[Instruction]) -> Option<(&str, &str, &str)> {
         .then_some((function, temp, word))
 }
 
+/// A direct call that moves a key and writes back its dictionary.
+fn counter_call(inst: &Instruction) -> Option<(&str, &str)> {
+    let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee: CallTarget::Name(name),
+                args,
+                type_args,
+                ..
+            },
+        ..
+    } = inst
+    else {
+        return None;
+    };
+    let [MirArg {
+        value: Operand::Place(map),
+        writeback_place: Some(place),
+        name: None,
+        ..
+    }, MirArg {
+        value: Operand::MovePlace(key),
+        writeback_place: None,
+        name: None,
+        ..
+    }] = args.as_slice()
+    else {
+        return None;
+    };
+    (type_args.is_empty() && place == map && !map.contains(['.', '[']) && key.starts_with("%t"))
+        .then_some((name, key))
+}
+
 pub(super) fn add_views(module: &MirModule, views: &mut HashMap<String, Vec<ViewParam>>) {
     let mut used = HashSet::new();
+    let mut counters = HashSet::new();
     for caller in &module.functions {
+        counters.extend(
+            caller
+                .blocks
+                .iter()
+                .flat_map(|b| &b.instructions)
+                .filter_map(counter_call)
+                .map(|(name, _)| name),
+        );
         let mut loops = None;
         for (name, _, word) in calls(caller) {
             // Only a caller that walks the split can use this convention.
@@ -148,16 +193,21 @@ pub(super) fn add_views(module: &MirModule, views: &mut HashMap<String, Vec<View
         }
     }
     for f in &module.functions {
-        if used.contains(f.name.as_str()) && appends_argument(f) {
-            views.insert(
-                f.name.clone(),
-                vec![ViewParam {
-                    position: 0,
-                    pure: true,
-                    append: true,
-                }],
-            );
-        }
+        let position = if used.contains(f.name.as_str()) && appends_argument(f) {
+            0
+        } else if counters.contains(f.name.as_str()) && element_loans::consumes_counter_key(f) {
+            1
+        } else {
+            continue;
+        };
+        views.insert(
+            f.name.clone(),
+            vec![ViewParam {
+                position,
+                pure: true,
+                consumed: true,
+            }],
+        );
     }
 }
 
@@ -170,7 +220,7 @@ fn calls(function: &MirFunction) -> impl Iterator<Item = (&str, &str, &str)> {
 }
 
 impl FunctionCompiler<'_> {
-    pub(in super::super) fn plan_split_calls(&mut self, function: &MirFunction) {
+    pub(in super::super) fn plan_consuming_calls(&mut self, function: &MirFunction) {
         let words = self
             .split_part_steps
             .values()
@@ -179,7 +229,12 @@ impl FunctionCompiler<'_> {
                 _ => None,
             })
             .collect::<HashSet<_>>();
-        if words.is_empty() {
+        if words.is_empty()
+            && !self
+                .view_twin_refs
+                .values()
+                .any(|v| matches!(v.params.as_slice(), [p] if p.consumed && p.position == 1))
+        {
             return;
         }
         // A temporary must have exactly this definition and one use.
@@ -197,13 +252,45 @@ impl FunctionCompiler<'_> {
         for place in mentions {
             *counts.entry(list_snapshots::root(place)).or_insert(0usize) += 1;
         }
+        for block in &function.blocks {
+            for (i, inst) in block.instructions.iter().enumerate() {
+                let Some((callee, key)) = counter_call(inst) else {
+                    continue;
+                };
+                if counts.get(key) != Some(&2)
+                    || !self.owns_counted_handle(key)
+                    || !self.view_twin_refs.get(callee).is_some_and(|v|
+                        matches!(v.params.as_slice(), [param] if param.consumed && param.position == 1))
+                {
+                    continue;
+                }
+                let Some(previous) = block.instructions[..i].last() else {
+                    continue;
+                };
+                if let Some((temp, copied)) = copied_str(previous) {
+                    // A separate owning local stays live throughout this
+                    // call. The helper only has access to the dictionary.
+                    if key == temp && self.owns_counted_handle(copied) {
+                        self.stored_copies.insert(key.into(), copied.into());
+                    }
+                } else if matches!(
+                    block.instructions[..i].iter().rev().find(|inst| !matches!(inst, Instruction::Release { .. })),
+                    Some(Instruction::Assign { target, value: Rvalue::Binary { op: BinaryOp::Add, .. } }) if target == key
+                ) {
+                    // A chain may release intermediate sums. Its compiler
+                    // checks the exact call position before using this plan.
+                    self.counter_key_chains
+                        .insert(key.into(), (block.label.clone(), i));
+                }
+            }
+        }
         for (callee, temp, word) in calls(function) {
             if words.contains(word)
                 && counts.get(temp) == Some(&2)
                 && self
                     .view_twin_refs
                     .get(callee)
-                    .is_some_and(|v| matches!(v.params.as_slice(), [param] if param.append))
+                    .is_some_and(|v| matches!(v.params.as_slice(), [param] if param.consumed))
             {
                 self.stored_copies.insert(temp.into(), word.into());
             }

@@ -87,7 +87,7 @@ fn view(position: usize, pure: bool) -> ViewParam {
     ViewParam {
         position,
         pure,
-        append: false,
+        consumed: false,
     }
 }
 

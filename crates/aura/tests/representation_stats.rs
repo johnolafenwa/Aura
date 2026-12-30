@@ -831,6 +831,40 @@ def main() -> None:
 }
 
 #[test]
+fn short_counter_keys_need_no_temporary_boxes_per_call() {
+    let sample = |n: i64| {
+        let source = format!(
+            r#"def tally(counts: mut dict[str, int64], key: own str):
+    match mut counts.lookup(key):
+        case Lookup.Found(value):
+            value += 1
+        case Lookup.Missing:
+            counts[key] = 1
+
+def repeat(left: own str, right: own str):
+    mut counts: dict[str, int64] = {{}}
+    for _ in range({n}):
+        tally(counts, left.clone())
+        tally(counts, left + right)
+        tally(counts, left + "/" + right)
+    print(counts.values())
+
+def main():
+    repeat("red", "é")
+"#
+        );
+        let (output, stats) = run_with_stats("repr-counter-keys", &source, "direct");
+        assert_eq!(output, format!("[{n}, {n}, {n}]\n"));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats
+    };
+    let short = sample(2);
+    let long = sample(200);
+    assert_eq!(long.opaque_boxes, short.opaque_boxes);
+    assert_eq!(long.clones, short.clones);
+}
+
+#[test]
 fn small_bigint_arithmetic_keeps_the_loop_accumulator_inline() {
     let sample = |count: u64| {
         let source = format!(

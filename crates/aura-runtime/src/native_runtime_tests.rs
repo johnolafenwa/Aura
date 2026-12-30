@@ -33026,6 +33026,62 @@ fn literal_affix_tests_agree_whether_the_text_is_confined_shared_or_frozen() {
 }
 
 #[test]
+fn temporary_string_chains_borrow_only_storage_that_fits() {
+    for len in 0..=96 {
+        let head = if len >= 3 { "猫" } else { "" };
+        let tail = "w".repeat(len - head.len());
+        let parts = [head, "", tail.as_str()];
+        let mut words = parts.map(|part| [part.as_ptr() as usize, part.len()]);
+        let mut scratch = [0x7b; 66];
+        // SAFETY: the pairs outlive the call, and the middle 64 bytes
+        // are exclusively available to the operation.
+        let owner = unsafe {
+            super::aura_direct_concat_str_parts_view(
+                words.as_mut_ptr().cast(),
+                parts.len(),
+                3,
+                7,
+                scratch.as_mut_ptr().add(1),
+                64,
+            )
+        };
+        let [ptr, size] = words[0];
+        assert_eq!(size, len);
+        assert_eq!(owner.is_null(), len <= 64);
+        if owner.is_null() {
+            assert_eq!(ptr, scratch[1..].as_ptr() as usize);
+        } else {
+            assert_placed_text_view(owner, &parts.concat());
+        }
+        // SAFETY: both possible owners live until after the check.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, size) };
+        assert_eq!(bytes, parts.concat().as_bytes());
+        if !owner.is_null() {
+            unsafe { release_value(owner) };
+        }
+        assert_eq!(scratch[0], 0x7b);
+        assert_eq!(scratch[65], 0x7b);
+    }
+    let error = capture_direct_boundary_error_message(|| {
+        let raw = "é".as_bytes();
+        let mut parts = [[raw.as_ptr() as usize, 1], [raw[1..].as_ptr() as usize, 1]];
+        let mut scratch = [0; 4];
+        // SAFETY: both halves are readable, but neither is valid UTF-8.
+        unsafe {
+            super::aura_direct_concat_str_parts_view(
+                parts.as_mut_ptr().cast(),
+                parts.len(),
+                3,
+                7,
+                scratch.as_mut_ptr(),
+                scratch.len(),
+            )
+        };
+    });
+    assert!(error.contains("invalid UTF-8"), "{error}");
+}
+
+#[test]
 fn a_chain_of_short_strings_keeps_its_bytes_in_the_result_box() {
     use crate::text::INLINE_CAPACITY;
     for size in 0..=INLINE_CAPACITY + 1 {

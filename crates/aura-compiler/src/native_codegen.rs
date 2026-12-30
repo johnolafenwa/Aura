@@ -3737,6 +3737,7 @@ impl<'a> NativeCodegen<'a> {
                 None => str_slots::clone_moves(function),
             },
             stored_copies,
+            counter_key_chains: HashMap::new(),
             word_copies,
             decoded_temporaries,
             decoded_locals,
@@ -3997,7 +3998,7 @@ impl<'a> NativeCodegen<'a> {
         {
             compiler.plan_split_parts(function);
             compiler.plan_split_loops(function);
-            compiler.plan_split_calls(function);
+            compiler.plan_consuming_calls(function);
         }
         let return_ty = ensure_direct_type(
             &function.return_type,
@@ -5457,6 +5458,8 @@ struct FunctionCompiler<'a> {
     clone_moves: HashMap<String, str_slots::CloneMove>,
     /// String copies used only for a list write or a dictionary key store.
     stored_copies: HashMap<String, String>,
+    /// Potential moves of a concatenation into a counter, by temporary.
+    counter_key_chains: HashMap<String, (String, usize)>,
     /// Local word slots for clones of elements in read-only list parameters.
     word_copies: HashMap<String, str_slots::WordCopy>,
     /// Decoder results lent to the next append or the named string slot.

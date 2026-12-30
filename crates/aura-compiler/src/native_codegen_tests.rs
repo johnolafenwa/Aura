@@ -23107,6 +23107,40 @@ fn string_list_replacement_copies_the_bytes_into_the_destination() {
 }
 
 #[test]
+fn temporary_counter_keys_use_views_only_for_immediate_consumers() {
+    let source = include_str!("../tests/fixtures/run-pass/temporary_counter_keys.au");
+    let calls = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_record")
+    };
+    let lends = |source: &str| {
+        calls(source)
+            .iter()
+            .any(|s| s.contains("aura_view") && s.contains("aura_fn_tally"))
+    };
+    let clone_only = source.replace("    tally(counts, left + \"/\" + right)\n", "");
+    let chain_only = source.replace("    tally(counts, left.clone())\n", "");
+    assert!(lends(&clone_only));
+    assert!(lends(&chain_only));
+    let pair = chain_only.replace("left + \"/\" + right", "left + right");
+    assert!(lends(&pair));
+    assert!(!calls(&pair).contains("aura_direct_concat_str_words"));
+    assert!(!calls(source).contains("aura_direct_concat_str_parts"));
+    for changed in [
+        source.replace("counts[key] = 3", "print(key)\n            counts[key] = 3"),
+        source.replace("counts[key] = 3", "counts[key] = 4"),
+        clone_only.replace("left.clone()", "left.to_lower()"),
+        chain_only.replace(
+            "tally(counts, left + \"/\" + right)",
+            "copy = left + \"/\" + right\n    print(copy)\n    tally(counts, copy)",
+        ),
+    ] {
+        assert!(!lends(&changed), "{changed}");
+    }
+}
+
+#[test]
 fn text_counter_updates_insert_only_when_both_arms_agree_on_the_first_count() {
     let source = include_str!("../tests/fixtures/run-pass/text_counter_updates.au");
     let combines = |source: &str| {

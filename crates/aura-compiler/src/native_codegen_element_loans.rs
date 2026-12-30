@@ -3394,6 +3394,55 @@ fn zero_seeded_counter(
         ] if k == key && n == initial)
 }
 
+/// A complete helper that updates one int64 counter. The normal probe
+/// plan already checks the found and missing arms, including how each
+/// arm disposes of the key. Require a bare lookup and an empty return
+/// as well, so no other use can retain the caller's storage.
+pub(super) fn consumes_counter_key(function: &MirFunction) -> bool {
+    let [map, key] = function.params.as_slice() else {
+        return false;
+    };
+    if function.receiver.is_some()
+        || function.return_type != Type::Unit
+        || function.blocks.len() != 4
+        || map.passing != MirReceiverKind::BorrowMut
+        || !matches!(&map.ty, Type::Named(n, args) if n == "dict" &&
+            matches!(args.as_slice(), [k, v] if *k == Type::named("str") && *v == Type::named("int64")))
+        || key.passing != MirReceiverKind::Value
+        || key.ty != Type::named("str")
+        || key.keyword_only
+    {
+        return false;
+    }
+    let Some(entry) = function.blocks.iter().find(|b| b.label == function.entry) else {
+        return false;
+    };
+    let [Instruction::Assign {
+        target,
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        receiver: Some(Operand::Place(dict)),
+                        ..
+                    },
+                args,
+                ..
+            },
+    }] = entry.instructions.as_slice()
+    else {
+        return false;
+    };
+    *dict == map.name
+        && matches!(args.as_slice(), [MirArg { value: Operand::Place(k), .. }] if *k == key.name)
+        && function.blocks.iter().any(|b| {
+            b.instructions.is_empty() && matches!(b.terminator, Terminator::Return(Operand::Unit))
+        })
+        && fused_entry_probes(function)
+            .get(target)
+            .is_some_and(|probe| probe.zero_seeded)
+}
+
 /// The `contains_key` temporaries of `function` whose test and following
 /// entry loan share one probe, by temporary. The loan's block has the test's
 /// block as its only predecessor, so the probe is still current when the

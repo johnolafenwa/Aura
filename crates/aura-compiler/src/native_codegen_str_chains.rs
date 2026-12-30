@@ -18,6 +18,8 @@ pub(super) struct StrChain {
     /// which come after it.
     reads: Vec<usize>,
     releases: Vec<usize>,
+    /// An immediate counter call can read even a single addition from the frame.
+    counter_key: bool,
     /// How many instructions the run covers.
     pub(super) covered: usize,
 }
@@ -37,7 +39,8 @@ impl FunctionCompiler<'_> {
     }
 
     /// The run of `+` on `str`s `instructions` open with, when there are
-    /// two steps or more: each step after the first adds to the temporary
+    /// two steps or more, or one supplying a counter key. Each step
+    /// after the first adds to the temporary
     /// the step before it made, only releases and reads of loans come
     /// between them, and each
     /// temporary between steps is released in the run and read nowhere
@@ -128,14 +131,21 @@ impl FunctionCompiler<'_> {
             self.element_promotions
                 .contains_key(&(label.to_string(), index))
         });
-        (!joined.is_empty() && every_temporary_released && !promoted).then_some(StrChain {
-            parts,
-            span: *span,
-            last,
-            reads,
-            releases,
-            covered,
-        })
+        let counter_key = self
+            .counter_key_chains
+            .get(previous)
+            .is_some_and(|(block, call)| block == label && *call == start + covered);
+        ((!joined.is_empty() || counter_key) && every_temporary_released && !promoted).then_some(
+            StrChain {
+                counter_key,
+                parts,
+                span: *span,
+                last,
+                reads,
+                releases,
+                covered,
+            },
+        )
     }
 
     /// Compiles the run `chain` opening at `start` in `block`: the reads
@@ -148,19 +158,48 @@ impl FunctionCompiler<'_> {
         chain: StrChain,
     ) -> std::result::Result<(), String> {
         let last = &block.instructions[start + chain.last];
-        let Instruction::Assign { value, .. } = last else {
+        let Instruction::Assign { target, value } = last else {
             unreachable!("a run of `+` ends with a step");
         };
         for index in chain.reads {
             let index = start + index;
             self.compile_instruction(&block.label, index, &block.instructions[index])?;
         }
-        self.pending_str_chain = Some((value as *const Rvalue, chain.parts, chain.span));
-        self.compile_instruction(&block.label, start + chain.last, last)?;
-        debug_assert!(
-            self.pending_str_chain.is_none(),
-            "the run's last step joins it"
-        );
+        if chain.counter_key {
+            // The callee consumes this temporary before the caller can
+            // reuse its frame. A longer chain transfers a normal owner.
+            let (parts, count) = self.str_chain_words(&chain.parts)?;
+            let (line, column) = self.span_values(Some(chain.span));
+            const CAPACITY: u32 = 64;
+            let slot = self.builder.create_sized_stack_slot(CAPACITY, 3);
+            let scratch = self.builder.stack_addr(types::I64, slot, 0);
+            let capacity = self.builder.iconst(types::I64, i64::from(CAPACITY));
+            let owner = self
+                .builder
+                .call(
+                    self.runtime[RuntimeFn::ConcatStrPartsView],
+                    &[parts, count, line, column, scratch, capacity],
+                )
+                .results[0];
+            let ptr = self.builder.load(types::I64, MemFlags::trusted(), parts, 0);
+            let len = self.builder.load(types::I64, MemFlags::trusted(), parts, 8);
+            self.deferred_str_copies.insert(
+                target.clone(),
+                str_slots::ViewArgument {
+                    owner,
+                    ptr,
+                    len,
+                    released: None,
+                },
+            );
+        } else {
+            self.pending_str_chain = Some((value as *const Rvalue, chain.parts, chain.span));
+            self.compile_instruction(&block.label, start + chain.last, last)?;
+            debug_assert!(
+                self.pending_str_chain.is_none(),
+                "the run's last step joins it"
+            );
+        }
         for index in chain.releases {
             let index = start + index;
             self.compile_instruction(&block.label, index, &block.instructions[index])?;
@@ -182,8 +221,19 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         }
         let (_, parts, span) = self.pending_str_chain.take().expect("the run is pending");
+        let (parts_at, count) = self.str_chain_words(&parts)?;
+        let (line, column) = self.span_values(Some(span));
+        let results = self.runtime_call_results(
+            self.runtime[RuntimeFn::ConcatStrParts],
+            &[parts_at, count, line, column],
+        );
+        Ok(Some(self.owned_opaque_result(results, Type::named("str"))))
+    }
+
+    /// Write the parts as adjacent pointer and length pairs in the frame.
+    fn str_chain_words(&mut self, parts: &[Operand]) -> std::result::Result<(Val, Val), String> {
         let mut words = Vec::with_capacity(parts.len() * 2);
-        for part in &parts {
+        for part in parts {
             let (ptr, len) = match part {
                 Operand::String(text) => self.string_constant(text.as_bytes())?,
                 _ => match self.str_slot_words(part) {
@@ -206,11 +256,6 @@ impl FunctionCompiler<'_> {
                 .store(MemFlags::trusted(), *word, parts_at, 8 * index as i32);
         }
         let count = self.builder.iconst(types::I64, parts.len() as i64);
-        let (line, column) = self.span_values(Some(span));
-        let results = self.runtime_call_results(
-            self.runtime[RuntimeFn::ConcatStrParts],
-            &[parts_at, count, line, column],
-        );
-        Ok(Some(self.owned_opaque_result(results, Type::named("str"))))
+        Ok((parts_at, count))
     }
 }

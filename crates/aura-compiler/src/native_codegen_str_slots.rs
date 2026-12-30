@@ -87,8 +87,8 @@ pub(super) struct ViewParam {
     /// Whether the twin never loads its box, so a caller need not pass one
     /// it would have to make or look up.
     pub(super) pure: bool,
-    /// A by-value argument supplied only from a stable split walk.
-    append: bool,
+    /// A by-value argument consumed entirely during the call.
+    consumed: bool,
 }
 
 /// What a function does with one of its `str` parameters.
@@ -462,7 +462,7 @@ fn borrowed_views(
             views.entry(name.to_string()).or_default().push(ViewParam {
                 position: *position,
                 pure: false,
-                append: false,
+                consumed: false,
             });
         }
         views
@@ -536,7 +536,7 @@ fn borrowed_views(
             .map(|param| ViewParam {
                 position: param.1,
                 pure: pure.contains(param),
-                append: false,
+                consumed: false,
             })
             .collect::<Vec<_>>();
         params.sort_by_key(|param| param.position);
@@ -1784,13 +1784,14 @@ pub(super) struct StrSlot {
     /// For a parameter of a view twin, the box this body made for the
     /// owner, or 0. A local releases its owner itself.
     made: Option<Var>,
-    append: bool,
+    consumed: bool,
 }
 
 impl StrSlot {
-    /// Whether a borrowed parameter needs the twin to release its owner.
+    /// A probe can borrow either kind of parameter. Only a failed probe
+    /// needs the key in a box for the ordinary dictionary walk.
     pub(super) fn is_param(&self) -> bool {
-        self.made.is_some()
+        self.made.is_some() || self.consumed
     }
 
     /// The slot of a local, which releases any box it made itself.
@@ -1799,7 +1800,7 @@ impl StrSlot {
             ptr,
             len,
             made: None,
-            append: false,
+            consumed: false,
         }
     }
 }
@@ -1830,7 +1831,7 @@ pub(super) fn declare_local_slots<'a>(
                 ptr,
                 len,
                 made: None,
-                append: false,
+                consumed: false,
             },
         );
     }
@@ -1859,7 +1860,7 @@ pub(super) fn bind_view_params(
         let len = declare(builder, pair[1]);
         // A by-value argument uses the ordinary moves and releases in
         // its body. Only a borrowed parameter needs cleanup on return.
-        let made = (!param.append).then(|| {
+        let made = (!param.consumed).then(|| {
             let zero = builder.iconst(types::I64, 0);
             declare(builder, zero)
         });
@@ -1869,7 +1870,7 @@ pub(super) fn bind_view_params(
                 ptr,
                 len,
                 made,
-                append: param.append,
+                consumed: param.consumed,
             },
         );
     }
@@ -1913,8 +1914,8 @@ pub(super) enum HeldWords {
     Slot(String),
     /// An element of a `list[str]` a loan selects.
     Loan(DirectViewAlternative),
-    /// A deferred copy whose original split walk is still live.
-    SplitCopy(String),
+    /// A string temporary whose bytes remain live through this call.
+    ConsumedCopy(String),
 }
 
 /// The words of one argument a call passes to a view twin.
@@ -2632,14 +2633,14 @@ impl FunctionCompiler<'_> {
             let argument = args
                 .get(param.position)
                 .filter(|argument| argument.writeback_place.is_none())?;
-            let words = if param.append {
+            let words = if param.consumed {
                 let Operand::MovePlace(name) = &argument.value else {
                     return None;
                 };
                 if !self.deferred_str_copies.contains_key(name) {
                     return None;
                 }
-                HeldWords::SplitCopy(name.clone())
+                HeldWords::ConsumedCopy(name.clone())
             } else {
                 self.words_of(&argument.value)?
             };
@@ -2693,13 +2694,16 @@ impl FunctionCompiler<'_> {
                     released: None,
                 }
             }
-            HeldWords::SplitCopy(name) => {
+            HeldWords::ConsumedCopy(name) => {
                 let words = self
                     .deferred_str_copies
                     .remove(name)
                     .expect("checked by view_twin_call");
-                // The loop holds the bytes. The part has already released
-                // any box it materialized for another use.
+                // A chain transfers its fallback box, if any. A split
+                // walk or a local backing a clone keeps its own owner.
+                if self.counter_key_chains.contains_key(name) {
+                    return Ok(words);
+                }
                 ViewArgument {
                     owner: self.builder.iconst(types::I64, 0),
                     ptr: words.ptr,
@@ -3094,7 +3098,7 @@ impl FunctionCompiler<'_> {
             return None;
         };
         let words = if self.word_copies.contains_key(place)
-            || self.str_slots.get(place).is_some_and(|slot| slot.append)
+            || self.str_slots.get(place).is_some_and(|slot| slot.consumed)
         {
             let slot = self.str_slots[place];
             let variable = self.variables[place][0];

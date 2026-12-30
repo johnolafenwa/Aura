@@ -243,6 +243,7 @@ runtime_functions! {
         Some(I64)
     ),
     ConcatStrParts => ("aura_direct_concat_str_parts", [I64, I64, I64, I64], Some(I64)),
+    ConcatStrPartsView => ("aura_direct_concat_str_parts_view", [I64, I64, I64, I64, I64, I64], Some(I64)),
     StrAppendWords => (
         "aura_direct_str_append_words",
         [I64, I64, I64, I64, I64],

@@ -2246,3 +2246,92 @@ still allocates a box. In 69 pairs wall time was 0.978 times the
 previous implementation. The interval ran from 0.950 to 1.005,
 so this run does not establish a speedup. Record sorting used no
 such calls and measured 0.994. All 171 focused compiler tests passed.
+
+## Lookup And Dispatch Experiments
+
+A dictionary probe tried a separate fast return for a hit in the
+preferred slot. The interpreter hit all 9,705,140 inline probes in
+an instrumented run. In 79 pairs the separate return won 38 times.
+Its median ratio was 1.009 with a wall time interval from 0.989 to
+1.026. CPU time gave 1.010. The branch keeps the combined probe.
+
+Varying LLVM's threshold for copying a short tail of instructions
+did not duplicate the interpreter's jump table. In 29 rotations
+the bytecode program took 47.99 ms with the usual settings and
+46.60 to 48.69 ms with the alternatives. No flags changed.
+
+The full compiler library build that includes the modular prefix
+work passed all 3,432 tests. It predates the changes to generator
+helpers, polynomial sums and counter calls.
+
+## Whole Suite After Numeric And Dictionary Changes
+
+At `bb785c13`, all four builds agreed on the check output and
+the timed output of all 34 programs. The order rotated for 11
+measurements. The 28 single-threaded programs ran on CPU 2,
+with the other six free to use every CPU. A compiler build ran
+on other CPUs during part of this comparison.
+
+| Programs | Checked Rust | Release Rust | 0.19 cutoff |
+| --- | ---: | ---: | ---: |
+| All 34 | 0.927 | 0.971 | 0.772 |
+| Excluding five loopback cases | 0.933 | 0.934 | 0.712 |
+| Excluding task pool as well | 0.943 | 0.971 | 0.700 |
+
+Aura won 18 against checked Rust and 17 against release Rust.
+The browser had the highest ratios, 1.815 and 1.761. SQL was
+at 1.710 and 1.675. Word frequency was at 1.157 and 1.181.
+
+The result varies with conditions. Resampling whole rotations
+within each of the same 34 programs 3,000 times gave central
+95% intervals of 0.861 to 1.008 for checked Rust and 0.870 to
+1.021 for release Rust. This measures the sensitivity of this
+fixed suite to the timings. It does not measure how representative
+the programs are. The corresponding interval against the 0.19
+cutoff was 0.695 to 0.821. This run misses the 18-win target
+against release Rust. It cannot establish a general lead over Rust.
+
+## Temporary Counter Keys
+
+A helper can take a string key by value, update a counter on a
+hit and insert the same increment on a miss. The compiler checks
+that both arms dispose of the key and do nothing else. If a
+direct call consumes a fresh clone of a separate local, the
+caller lends the local's bytes. If it consumes a concatenation,
+the caller provides 64 bytes in its frame. Longer results transfer
+an ordinary box to the helper. All paths check UTF-8, the total
+length and the original arithmetic.
+
+The first object test failed on a clone. A separate check found
+a two-part sum still calling the boxed helper. The runtime test
+failed until the new call was available. It checks lengths zero
+through 96, guard bytes, invalid UTF-8 and a separate box above
+the limit. Merely changing the caller was insufficient. In two
+and 200 iterations combining a clone and a three-part sum, boxes
+rose from 7 to 205 on the previous build and from 7 to 403 on the
+first attempt. The entry loan was materializing both keys after
+the probe. Only a probe that needs the ordinary walk requires
+a box there.
+
+With the correction, the two calls together use five setup boxes
+and free all five after 200 iterations. The allocation regression
+also includes a two-part key and checks constant counts for all
+three forms. Three fixtures agree under MIR and both native check
+modes. The new fixture proves one of two checks. The verifier does
+not model the previous value of a dictionary counter, so its
+addition remains runtime-checked. Another test ran 218 calls with
+short, empty, Unicode, long and repeated keys, preserving the
+dictionary's iteration order and a snapshot in both native modes.
+The interpreter and an independent reference gave the same results.
+
+On the word frequency input of 500,000 words the number of boxes
+fell from 2,084,691 to 1,126,358, and clones from 1,000,001 to
+500,001. Both runs freed every box. The new build won 50 of 67
+pairs, with median wall and CPU time ratios of 0.885. The wall
+time interval was 0.861 to 0.916. In 29 rotations on CPU 4 the
+program took 284.09 ms against 314.03 ms before, 261.45 ms for
+checked Rust and 266.75 ms for release Rust.
+
+Six overflow cases covering both kinds of key, Unicode, empty text
+and a 98-byte local preserved AU4002, the value 9,223,372,036,854,775,809,
+line 4 column 13 and the helper's name in both native modes and MIR.
