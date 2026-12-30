@@ -9433,6 +9433,49 @@ pub unsafe extern "C-unwind" fn aura_direct_file_write_parts_try(
     unsafe { aura_direct_file_write_view_try(file, text.as_ptr(), text.len()) }
 }
 
+/// Write a nonnegative short decimal in place. Each pair has a known
+/// width so the hot path needs neither a scratch buffer nor a variable
+/// size copy. Wider and negative values use the full formatter.
+///
+/// # Safety
+///
+/// `out` has at least `I64_DECIMAL_BYTES` writable bytes.
+#[inline(always)]
+unsafe fn write_decimal_view(out: *mut u8, value: i64) -> usize {
+    if (value as u64) < 10_000 {
+        let n = value as usize;
+        // SAFETY: the prefix of one or two digits and the final pair
+        // occupy at most four bytes. Every table index is below 200.
+        unsafe {
+            if n < 10 {
+                out.write(b'0' + n as u8);
+                return 1;
+            }
+            let high = n / 100;
+            let width = if high == 0 {
+                0
+            } else if high < 10 {
+                out.write(b'0' + high as u8);
+                1
+            } else {
+                std::ptr::copy_nonoverlapping(DECIMAL_PAIRS.as_ptr().add(2 * high), out, 2);
+                2
+            };
+            std::ptr::copy_nonoverlapping(
+                DECIMAL_PAIRS.as_ptr().add(2 * (n % 100)),
+                out.add(width),
+                2,
+            );
+            return width + 2;
+        }
+    }
+    let mut scratch = [0; I64_DECIMAL_BYTES];
+    let digits = i64_decimal(value, &mut scratch);
+    // SAFETY: the entire decimal including its sign fits the output.
+    unsafe { std::ptr::copy_nonoverlapping(digits.as_ptr(), out, digits.len()) };
+    digits.len()
+}
+
 /// Write a short f-string into the caller's frame and return its byte
 /// length. The decimal part uses at most 20 bytes, including the sign.
 ///
@@ -9448,17 +9491,14 @@ pub unsafe extern "C-unwind" fn aura_direct_format_view_i64(
     value: i64,
 ) -> usize {
     debug_assert!(len <= 12);
-    let mut scratch = [0; I64_DECIMAL_BYTES];
-    let digits = i64_decimal(value, &mut scratch);
-    // SAFETY: both sources are live and disjoint from the output.
-    // The two copies together fit by the bounds above.
+    // SAFETY: the prefix is live and disjoint from the output.
+    // The remaining twenty bytes fit every signed decimal int64.
     unsafe {
         if len != 0 {
             std::ptr::copy_nonoverlapping(ptr, out, len);
         }
-        std::ptr::copy_nonoverlapping(digits.as_ptr(), out.add(len), digits.len());
+        len + write_decimal_view(out.add(len), value)
     }
-    len + digits.len()
 }
 
 /// Starts an f-string whose leading literal is followed by an `int64`. It

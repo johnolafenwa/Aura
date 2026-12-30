@@ -1775,3 +1775,26 @@ MIR validation. It changes neither the proof nor the recovery policy.
   the compiler gave a median paired ratio of 0.951 for wall time
   and 0.954 for CPU time. Other tests ran on different cores.
 - All 154 focused compiler tests passed.
+
+## Decimal Views
+
+The runtime writes up to four unsigned decimal digits in place
+when an f-string uses the caller's buffer. It uses a pair of digits
+for the final two bytes. Negative and wider values keep the full
+int64 formatter. The guard checks the sign before narrowing.
+
+- The focused test first lacked a direct writer. All 20,006 values
+  matched Rust's spelling without touching either guard. The existing
+  prefix test covers Unicode, a zero byte and the twelve-byte limit.
+- An isolated comparison compiled the two writers at optimization
+  level 3 with the shared wide formatter out of line. It alternated
+  both over the same 65,536 values sixteen times per measurement.
+  Median ratios over 27 pairs were 0.658 for up to three digits,
+  0.592 for up to four, 0.877 for signed four-digit magnitudes and
+  1.015 for random full-width integers.
+- Bank ledger took 0.958 times the prior wall time in 77 pairs and
+  0.908 in another 125, with both bootstrap intervals spanning 1.
+  Those runs also include the short-key collision change. The
+  interpreter gave 1.030 in 35 pairs and 0.970 in another 43.
+  Word counting gave 0.994 in 35 pairs. Whole-program results on
+  this loaded machine do not isolate a reliable improvement.

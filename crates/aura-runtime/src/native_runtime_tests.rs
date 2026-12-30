@@ -37730,6 +37730,21 @@ fn native_scalar_fill_checks_shape_length_and_unshared_storage() {
 }
 
 #[test]
+fn formatted_integer_views_write_only_the_decimal_digits() {
+    // Cover every position of a zero in the fast pairs, both sides of
+    // each width transition, the signed limits, and the wide fallback.
+    for value in (-10001..=10001).chain([i64::MIN, i64::MAX, 123456789012345]) {
+        let mut bytes = [0xff; 22];
+        // SAFETY: the twenty bytes following the first guard are writable.
+        let len = unsafe { super::write_decimal_view(bytes[1..].as_mut_ptr(), value) };
+        let expected = value.to_string();
+        assert_eq!(&bytes[1..1 + len], expected.as_bytes());
+        assert_eq!(bytes[0], 0xff);
+        assert!(bytes[1 + len..].iter().all(|&b| b == 0xff));
+    }
+}
+
+#[test]
 fn formatted_integer_views_fit_the_callers_buffer() {
     for prefix in ["", "clé:", "0123456789ab", "x\0β"] {
         for value in [0, -1, 9, 10, -100, i64::MIN, i64::MAX] {
