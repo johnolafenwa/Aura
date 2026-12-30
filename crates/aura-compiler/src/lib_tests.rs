@@ -177,6 +177,42 @@ fn budget_and_sandbox_reject_invalid_targets_and_arguments() {
     }
 }
 
+#[test]
+fn a_sandbox_walks_the_types_inside_a_type() {
+    let check = |types: &str, value: &str| {
+        check_source(&format!(
+            "import sandbox\n{types}\ndef one(value: Held) -> int64:\n    return 1\n\
+             def main():\n    print(sandbox.run(sandbox.Limits(), one, {value}).is_ok())\n"
+        ))
+    };
+    let node = "class Held:\n    next: indirect Held | None\n";
+    let program = check(node, "Held(Held(None))").expect("a type may hold itself");
+    assert!(crate::mir_sandbox::is_used(&crate::mir::lower_implicit(
+        &program
+    )));
+    let plain = check_source("def main():\n    print(1)\n").unwrap();
+    assert!(!crate::mir_sandbox::is_used(&crate::mir::lower_implicit(
+        &plain
+    )));
+
+    for (types, value, reason) in [
+        (
+            "class Grow[T]:\n    next: indirect list[Grow[list[T]]]\nclass Held:\n    grow: Grow[int64]\n",
+            "Held(Grow[int64]([]))",
+            "because the types it holds have no end",
+        ),
+        (
+            "trait Named: Transfer:\n    def name(self) -> str\nclass Held:\n    items: list[dyn Named]\n",
+            "Held([])",
+            "field `items` of `Held`: `dyn Named` is a trait object",
+        ),
+    ] {
+        let error = check(types, value).expect_err(reason);
+        assert_eq!(error.code, "AU3008");
+        assert!(error.message.contains(reason), "{}", error.message);
+    }
+}
+
 /// A program that embeds the interpreter is not one a sandbox can start again.
 #[test]
 fn a_sandboxed_call_is_refused_where_the_program_cannot_start_itself() {

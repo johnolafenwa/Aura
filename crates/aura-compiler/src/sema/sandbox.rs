@@ -40,6 +40,10 @@ pub(crate) fn raw_result_type(child_return: Type) -> Type {
     Type::Named("Result".to_string(), vec![child_return, Type::named("str")])
 }
 
+/// A type that grows as it nests, such as a `Grow[T]` that holds a
+/// `Grow[list[T]]`, has no end to walk to.
+const MOST_TYPES: usize = 1_000;
+
 const PLAIN_DATA_HELP: &str =
     "pass data the function can copy: numbers, text, `None`, tuples, collections, and classes and \
      enums made of them";
@@ -177,9 +181,13 @@ impl FunctionChecker<'_> {
     }
 
     fn require_sandbox_value(&self, ty: &Type, what: &str, result: bool, span: Span) -> Result<()> {
-        let Some(reason) = self.sandbox_failure(ty, result, &mut BTreeSet::new()) else {
+        let mut seen = BTreeSet::new();
+        let Some(mut reason) = self.sandbox_failure(ty, result, &mut seen) else {
             return Ok(());
         };
+        if seen.len() > MOST_TYPES {
+            reason = "the types it holds have no end".to_string();
+        }
         Err(Diagnostic::coded_at(
             "AU3008",
             span,
@@ -229,9 +237,8 @@ impl FunctionChecker<'_> {
         if !seen.insert(ty.to_string()) {
             return None;
         }
-        // A type that grows as it nests has no end to walk to.
-        if seen.len() > 1_000 {
-            return Some(format!("`{ty}` holds too many types"));
+        if seen.len() > MOST_TYPES {
+            return Some(String::new());
         }
         if let Some(class) = self.classes.get(name).or_else(|| {
             copy_class_info_from_modules(name, self.imported_modules, self.module_registry)
