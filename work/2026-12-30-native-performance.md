@@ -983,3 +983,28 @@ same word from a stable list can share the view.
 - Instrumented builds removed 35,823 temporary format builders from
   SQL insertion and 67,368 from the browser's inline text function.
   These counts measure calls avoided, not elapsed time.
+
+## Compact Dictionary Hits And Misses
+
+Sparse word dictionaries can keep a short key and its value in a
+single 64-bit entry. The key is a nonnegative integer below the
+int32 maximum and the value must fit in int32. Other keys use the
+ordinary index. Replacing a different key or storing a wide value
+marks the bucket as incomplete. Only a complete bucket can show
+that a key is absent. Updates, deletion, packing and clearing all
+maintain that rule. The index still owns all the slot numbers.
+
+- The first test lacked the compact lookup. It checks collisions
+  between two small keys, copies, wide values, updates, clearing and
+  deletion. All 59 collection index tests passed.
+- The buffer starts at 8 KiB for 256 entries and grows to at most
+  128 KiB. It replaces the 16 KiB array of slot hints for this
+  representation. Dense dictionaries use neither buffer. The first
+  insertion past 65,535 slots drops the cache.
+- With the same object files and 31 rotating runs, LZW compression
+  took 45.00 ms of median CPU time against 50.62 ms, 39.71 ms in
+  checked Rust and 37.81 ms in release Rust. Peak resident memory
+  was the same at the resolution of this run. A separate comparison
+  combining the dictionary and interpolation changes measured SQL at
+  76.75 against 76.47 ms and the browser at 248.02 against 238.89 ms.
+  Fewer temporary strings alone did not predict the timing.

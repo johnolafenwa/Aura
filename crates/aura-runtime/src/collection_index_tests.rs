@@ -2110,3 +2110,50 @@ fn word_dictionaries_drop_and_rebuild_hints_at_the_slot_limit() {
         assert_eq!(entries.get_word_pair(key), Some(Some(-key)));
     }
 }
+
+#[test]
+fn word_dictionaries_cache_exact_small_pairs_and_disambiguate_misses() {
+    let mut entries = DictEntries::new();
+    for i in 0..512 {
+        entries.set_word_pair(i * 37, i - 50);
+    }
+    let cached = |entries: &DictEntries, key| {
+        let Storage::Words(words) = &entries.storage else {
+            panic!("expected word storage")
+        };
+        words.cached(key)
+    };
+    let key = 511 * 37_i64;
+    assert_eq!(cached(&entries, key), Some(Some(461)));
+    // Select another small key in the same bucket even at the largest
+    // cache size. An empty bucket can establish a miss. A collision cannot.
+    let bucket = |k: i64| (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 50;
+    let collision = (20_000..).find(|&k| bucket(k) == bucket(key)).unwrap();
+    assert_eq!(entries.get_word_pair(collision), Some(None));
+    entries.set_word_pair(collision, i64::from(i32::MIN));
+    assert_eq!(cached(&entries, collision), Some(Some(i64::from(i32::MIN))));
+    assert_eq!(cached(&entries, key), None);
+    assert_eq!(entries.get_word_pair(key), Some(Some(461)));
+    let snapshot = entries.clone();
+    for value in [i64::MIN, i64::from(i32::MAX), i64::MAX, 0] {
+        entries.set_word_pair(key, value);
+        assert_eq!(entries.get_word_pair(key), Some(Some(value)));
+        assert_eq!(
+            entries.get_word_pair(collision),
+            Some(Some(i64::from(i32::MIN)))
+        );
+    }
+    entries.discard_word(key);
+    assert_eq!(entries.get_word_pair(key), Some(None));
+    assert_eq!(snapshot.get_word_pair(key), Some(Some(461)));
+    for wide in [i64::MIN, -1, i64::from(i32::MAX), i64::MAX, key + (1 << 32)] {
+        entries.set_word_pair(wide, 83);
+        assert_eq!(cached(&entries, wide), None);
+        assert_eq!(entries.get_word_pair(wide), Some(Some(83)));
+    }
+    entries.clear();
+    entries.set_word_pair(0, 0);
+    assert_eq!(entries.get_word_pair(0), Some(Some(0)));
+    assert_eq!(cached(&entries, key), Some(None));
+    assert_eq!(entries.get_word_pair(collision), Some(None));
+}

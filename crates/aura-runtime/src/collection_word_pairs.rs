@@ -8,12 +8,83 @@ use super::*;
 
 type Slot = Option<(i64, i64)>;
 
+/// One exact pair per bucket, for nonnegative keys below i32::MAX
+/// and signed 32-bit values. A collision or an unrepresentable value
+/// sets MORE until the next clear or rebuild. Only a bucket without MORE
+/// can establish a miss. The keyed index remains authoritative.
+#[derive(Debug, Clone)]
+struct WordHints(Box<[u64]>);
+
+impl WordHints {
+    const MORE: u64 = 1 << 31;
+    const KEY: u64 = Self::MORE - 1;
+    const MAX: usize = 1 << 14;
+
+    fn build(slots: &[Slot]) -> Option<Self> {
+        if !(256..=u16::MAX as usize).contains(&slots.len()) {
+            return None;
+        }
+        let size = Self::MAX.min(4 * slots.len().next_power_of_two());
+        let mut hints = Self(vec![0; size].into_boxed_slice());
+        for &(key, value) in slots.iter().flatten() {
+            hints.record(key, value);
+        }
+        Some(hints)
+    }
+
+    #[inline(always)]
+    fn bucket(&self, key: i64) -> usize {
+        let mixed = (key as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ((mixed >> 50) as usize) & (self.0.len() - 1)
+    }
+
+    #[inline(always)]
+    fn lookup(&self, key: i64) -> Option<Option<i64>> {
+        if key as u64 >= Self::KEY {
+            return None;
+        }
+        let entry = self.0[self.bucket(key)];
+        if entry & Self::KEY == key as u64 + 1 {
+            return Some(Some((entry as i64) >> 32));
+        }
+        (entry & Self::MORE == 0).then_some(None)
+    }
+
+    fn record(&mut self, key: i64, value: i64) {
+        if key as u64 >= Self::KEY {
+            return;
+        }
+        let bucket = self.bucket(key);
+        let slot = &mut self.0[bucket];
+        let Ok(small) = i32::try_from(value) else {
+            // An update may have displaced the old cached value.
+            *slot = Self::MORE;
+            return;
+        };
+        let stored = key as u64 + 1;
+        let more = if *slot != 0 && *slot & Self::KEY != stored {
+            Self::MORE
+        } else {
+            *slot & Self::MORE
+        };
+        *slot = ((small as u64) << 32) | more | stored;
+    }
+
+    fn discard(&mut self, key: i64) {
+        if (key as u64) < Self::KEY {
+            let bucket = self.bucket(key);
+            // Forget the bucket. A different key may still be live.
+            self.0[bucket] = Self::MORE;
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Words<T> {
     first: i64,
     slots: Vec<Slot>,
     index: Option<HashTable<(i64, usize)>>,
-    hints: Option<SlotHints>,
+    hints: Option<WordHints>,
     len: usize,
     build: fn(&[Slot]) -> Eager<T>,
     values: OnceLock<Eager<T>>,
@@ -64,7 +135,9 @@ impl<T> Words<T> {
     }
 
     pub(super) fn clear(&mut self) {
-        // Keep the hint buffer. A hit still needs a live slot with the full key.
+        if let Some(hints) = &mut self.hints {
+            hints.0.fill(0);
+        }
         self.slots.clear();
         self.len = 0;
         self.values.take();
@@ -73,19 +146,16 @@ impl<T> Words<T> {
         }
     }
 
+    #[inline(always)]
+    pub(super) fn cached(&self, key: i64) -> Option<Option<i64>> {
+        self.hints.as_ref()?.lookup(key)
+    }
+
     #[inline]
     fn get(&self, key: i64) -> Option<i64> {
         let slot = if let Some(index) = &self.index {
-            if let Some(pos) = self
-                .hints
-                .as_ref()
-                .and_then(|hints| hints.candidate(key as u64))
-            {
-                if let Some(Some((candidate, value))) = self.slots.get(pos) {
-                    if *candidate == key {
-                        return Some(*value);
-                    }
-                }
+            if let Some(result) = self.cached(key) {
+                return result;
             }
             let hash = hash_i64(key);
             let Some(&(_, slot)) = index.find(hash, |&(k, _)| k == key) else {
@@ -102,15 +172,10 @@ impl<T> Words<T> {
     fn indexed(&mut self) -> &mut HashTable<(i64, usize)> {
         self.index.get_or_insert_with(|| {
             let mut index = HashTable::with_capacity(self.len);
-            self.hints = (256..=u16::MAX as usize)
-                .contains(&self.slots.len())
-                .then(SlotHints::empty);
+            self.hints = WordHints::build(&self.slots);
             for (pos, slot) in self.slots.iter().enumerate() {
                 if let Some((key, _)) = slot {
                     index.insert_unique(hash_i64(*key), (*key, pos), |&(k, _)| hash_i64(k));
-                    if let Some(hints) = &mut self.hints {
-                        hints.remember(*key as u64, pos);
-                    }
                 }
             }
             index
@@ -149,21 +214,19 @@ impl<T> Words<T> {
         if slot == end {
             self.slots.push(Some((key, value)));
             self.len += 1;
-            if end >= u16::MAX as usize {
-                self.hints = None;
-            } else if let Some(hints) = &mut self.hints {
-                hints.remember(key as u64, end);
-            } else if end == 255 {
-                let mut hints = SlotHints::empty();
-                for (pos, slot) in self.slots.iter().enumerate() {
-                    if let Some((k, _)) = slot {
-                        hints.remember(*k as u64, pos);
-                    }
-                }
-                self.hints = Some(hints);
-            }
         } else {
             self.slots[slot] = Some((key, value));
+        }
+        if end >= u16::MAX as usize && slot == end {
+            self.hints = None;
+        } else if let Some(hints) = &mut self.hints {
+            if hints.0.len() < WordHints::MAX && self.slots.len() > hints.0.len() / 4 {
+                self.hints = WordHints::build(&self.slots);
+            } else {
+                hints.record(key, value);
+            }
+        } else if end == 255 && slot == end {
+            self.hints = WordHints::build(&self.slots);
         }
     }
 
@@ -181,6 +244,9 @@ impl<T> Words<T> {
         };
         if self.slots.get_mut(pos).and_then(Option::take).is_none() {
             return;
+        }
+        if let Some(hints) = &mut self.hints {
+            hints.discard(key);
         }
         self.len -= 1;
         if self.len == 0 {
