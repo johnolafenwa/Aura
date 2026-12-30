@@ -57,7 +57,9 @@ Last updated: 2026-12-30
   Sorting 350,000 nearby integers took 0.730 times the previous wall
   time across 67 pairs.
   Word frequency took 0.896 times its prior wall time across 49 pairs.
-- Remaining: measure the full suite and test smaller dictionary allocations.
+  With compiler tests running, all 34 outputs matched at `a00b24b2`.
+  Medians were 0.939 times checked Rust and 0.925 times release Rust.
+- Remaining: test smaller dictionary allocations and sparse deletions.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

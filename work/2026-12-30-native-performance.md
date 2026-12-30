@@ -3102,3 +3102,36 @@ strings and Unicode use the checked string conversion.
   39 pairs per input. The last interval included one. The probe's
   addition remains runtime-checked because the verifier does not
   model the length after case conversion.
+
+## Comparison Under Concurrent Load
+
+At `a00b24b2` the 34 programs matched their check and timing outputs
+in all four builds. With compiler tests running on the same host, 11
+rotations gave these ratios of median wall times. Each program counts
+once. The six scheduler-sensitive programs ran without CPU affinity.
+
+| Build | Checked Rust | Wins | Worst | Release Rust | Wins | Worst |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Source cutoff | 1.194 | 9 | 3.180 | 1.332 | 8 | 3.277 |
+| Branch | 0.939 | 25 | 1.844 | 0.925 | 22 | 1.807 |
+
+Excluding the five loopback programs gave 0.942 and 0.915 for the
+branch. The browser was slowest against checked Rust and SQL against
+release Rust. The branch took 0.720 times the cutoff across all 34.
+The key-value server alone took 5.12 times the cutoff in this run.
+Do not infer a network advantage from these timings.
+
+Among the 28 pinned programs the median slowdown against the earlier
+quiet comparison at `4666be60` was 1.35 for the unchanged checked Rust
+binaries, 1.44 for release Rust and 1.50 for the cutoff. The branch
+ratio was 1.38. An isolated comparison is needed to distinguish changes
+in the programs from changes in the host.
+
+## Inline Dependency Rows
+
+A link-time experiment stored up to two, six or fourteen integers
+inside each row descriptor. Longer rows kept the original pointer.
+All four layouts agreed at five spreadsheet sizes. The original
+16-byte descriptor won at all three timed sizes. At 1,200 rows, 47
+rotations gave 75.98 ms for the control and 78.71, 78.08 and 82.73 ms
+for the larger descriptors. The row layout stays unchanged.
