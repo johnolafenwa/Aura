@@ -210,6 +210,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
                     | RuntimeFn::StringAffixLiteral
                     | RuntimeFn::StringStripLiteral
                     | RuntimeFn::StringReplaceLiteral
+                    | RuntimeFn::StringReplaceTable
                     | RuntimeFn::StringReplaceLiteralOwned
                     | RuntimeFn::StringToLowerView
                     | RuntimeFn::StringToUpperView

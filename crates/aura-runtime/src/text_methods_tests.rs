@@ -1,6 +1,7 @@
 use super::{
     change_case_checked, chars, chr, evaluate_bytes_search, evaluate_text_method,
-    is_bytes_search_builtin, join_checked, ord, replace_checked,
+    is_bytes_search_builtin, join_checked, literal_replace_table, ord, replace_checked,
+    replace_from_table, MAX_STRING_BYTES,
 };
 use crate::runtime_value::Value;
 
@@ -171,4 +172,54 @@ fn split_once_finds_one_byte_and_longer_separators_alike() {
     assert_eq!(split("日本語", "本"), Some("(日, 語)".to_string()));
     assert_eq!(split("日本語", "é"), None);
     assert!(super::split_once("a", "", false).is_err());
+}
+
+#[test]
+fn literal_replace_chains_compose_only_whole_bytes_and_keep_the_string_limit() {
+    for steps in [
+        [("x", "yy"), ("y", "é"), ("x", "unused")],
+        [("&", "&amp;"), ("<", "&lt;"), ("x", "&")],
+        [("x", "xx"), ("x", "λx"), ("x", "123")],
+        [("\0", "!"), ("y", "🦀"), ("x", "?")],
+    ] {
+        let table = literal_replace_table(&steps).unwrap();
+        for mut n in 0..6usize.pow(4) {
+            let text: String = (0..4)
+                .map(|_| {
+                    let c = ['<', 'x', 'y', '&', '\0', 'λ'][n % 6];
+                    n /= 6;
+                    c
+                })
+                .collect();
+            let expected = steps
+                .iter()
+                .fold(text.clone(), |s, (from, to)| s.replace(from, to));
+            let actual = replace_from_table(&text.clone().into(), &table).unwrap();
+            assert_eq!(actual.as_str(), expected, "{steps:?} on {text:?}");
+        }
+    }
+    for from in ["", "ab", "λ"] {
+        assert!(literal_replace_table(&[(from, "b"), ("b", "x")]).is_none());
+    }
+    assert!(literal_replace_table(&[("a", "b"), ("b", "")]).is_none());
+    assert!(literal_replace_table(&[("a", "aa"); 9]).is_none());
+    let table = literal_replace_table(&[("a", "aa"); 7]).unwrap();
+    let text = "a".repeat(MAX_STRING_BYTES / 128 + 1).into();
+    assert_eq!(
+        replace_from_table(&text, &table).unwrap_err().code,
+        "AU4005"
+    );
+}
+
+#[test]
+fn literal_replace_chains_check_the_limit_even_without_a_match() {
+    let table = literal_replace_table(&[("a", "a"), ("b", "x")]).unwrap();
+    let text = "z".repeat(MAX_STRING_BYTES + 1);
+    let reason = super::replaced_len_checked(&text, "a", "a")
+        .unwrap_err()
+        .code;
+    let got = replace_from_table(&text.into(), &table)
+        .err()
+        .map(|e| e.code);
+    assert_eq!(got, Some(reason));
 }

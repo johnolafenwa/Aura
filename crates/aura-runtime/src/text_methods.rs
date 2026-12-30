@@ -12,6 +12,11 @@ use crate::runtime_value::{
 };
 use aura_core::types::Type;
 
+#[path = "text_replace_table.rs"]
+mod replace_table;
+pub use replace_table::literal_replace_table;
+pub(crate) use replace_table::replace_from_table;
+
 /// The `str` text-convenience methods, in the order the direct backend
 /// numbers them for its runtime dispatcher.
 pub const TEXT_METHOD_NAMES: [&str; 11] = [

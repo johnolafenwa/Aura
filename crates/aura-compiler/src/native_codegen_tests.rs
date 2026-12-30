@@ -22502,3 +22502,32 @@ fn text_word_loans_use_scalar_slots_only_for_int64_values() {
         .replace("mut literal =", "mut literal: dict[str, int32] =");
     assert!(!uses_slot(&narrow));
 }
+
+#[test]
+fn literal_replace_chains_need_byte_patterns_and_nondecreasing_lengths() {
+    let uses_table = |body: &str| {
+        let source = format!(
+            "def apply(x: str, key: str) -> str:\n    {body}\n\n\ndef main():\n    print(apply(\"abba\", \"x\"))\n"
+        );
+        let module = lower_source_to_mir(&source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_string_replace_table")
+    };
+    assert!(uses_table(
+        r#"return x.replace("a", "b").replace("b", "ç")"#
+    ));
+    assert!(uses_table(
+        r#"return x.replace("x", "xx").replace("x", "λ")"#
+    ));
+    for body in [
+        r#"return x.replace("a", "b")"#,
+        r#"return x.replace("a", "bb").replace("b", "")"#,
+        r#"return x.replace("", "b").replace("c", "d")"#,
+        r#"return x.replace("λ", "x").replace("a", "bc")"#,
+        r#"return x.replace(key, "x").replace("a", "bc")"#,
+        r#"return x.replace("a", "b").replace("b", key)"#,
+        "kept = x.replace(\"a\", \"b\")\n    return kept.replace(\"b\", \"c\") + kept",
+    ] {
+        assert!(!uses_table(body), "{body}");
+    }
+}

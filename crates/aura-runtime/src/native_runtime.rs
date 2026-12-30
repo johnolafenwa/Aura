@@ -10420,6 +10420,34 @@ pub extern "C-unwind" fn aura_direct_string_replace_literal(
     })
 }
 
+/// Apply a table of nonshrinking literal replacements. The input is
+/// borrowed and the result owns one reference, like the first replace.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_string_replace_table(
+    value: *mut OpaqueValue,
+    table_ptr: *const u8,
+    table_len: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: generated code passes a live box and the constant bytes
+        // it obtained from text_methods::literal_replace_table.
+        unsafe {
+            let table = slice::from_raw_parts(table_ptr, table_len);
+            with_value(value, |value| match value {
+                Value::String(text) => {
+                    let replaced = text_methods::replace_from_table(text, table)
+                        .unwrap_or_else(|error| runtime_diagnostic_error(error));
+                    boxed_value(Value::String(replaced))
+                }
+                other => runtime_error(format!(
+                    "expected `str`, found `{}`",
+                    value_type_name(other)
+                )),
+            })
+        }
+    })
+}
+
 /// [`aura_direct_string_replace_literal`] on a `str` box the caller owns
 /// one reference to and hands over, as each later step of
 /// `text.replace(..).replace(..)` does with the step before it. The only

@@ -1320,3 +1320,29 @@ a ninth key builds the hash table in insertion order.
   in 13 rotations on CPU 4. Checked and release Rust took 338.36 and
   306.90 ms. Compilation of a separate test ran concurrently, so
   check this again on an idle machine.
+
+## Literal Replacement Chains
+
+For two to sixteen adjacent literal replacements, the native compiler
+can compose a table of what each byte becomes. Each pattern must be
+a single ASCII byte and each replacement must be nonempty. A match
+cannot cross a character boundary. Later replacements see the bytes
+inserted by earlier ones. An empty replacement, a larger table or an
+observed intermediate result keeps the ordinary calls.
+
+The output length can only increase. Checking it before building the
+result covers each intermediate limit. The runtime also checks an
+oversized input with no matches. An unchanged string can share its
+storage. The table is constant data and the result needs one box.
+
+- The fixture first ran without the table call. The generated object
+  now uses it. All 120 focused compiler tests passed. The fixture passed
+  strict verification with no proof obligations. Its output matched
+  the interpreter in both native check modes. Another 220 generated
+  chains agreed across those modes and the interpreter. Expanding
+  beyond the limit reported AU4005 even with a later deletion.
+- A separate oversized no-match test failed, then passed with the input
+  check. The 64 MiB string limit still applies on that path.
+- In 19 alternating runs on CPU 4, template rendering took 273.30 ms
+  against 355.95 ms before the change. Rust took 249.30 ms with
+  overflow checks and 251.56 ms in release mode.

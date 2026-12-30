@@ -38542,3 +38542,24 @@ fn boxed_word_reads_check_the_complete_short_name_before_using_a_slot() {
         release_value(map);
     }
 }
+
+#[test]
+fn literal_replace_chains_return_a_new_value_and_borrow_the_input() {
+    let table =
+        crate::text_methods::literal_replace_table(&[("&", "&amp;"), ("<", "&lt;")]).unwrap();
+    for original in [
+        "",
+        "nothing",
+        "<&",
+        "λ&🦀",
+        "this is a long input with << and &&",
+    ] {
+        let input = string_value(original);
+        let result = super::aura_direct_string_replace_table(input, table.as_ptr(), table.len());
+        assert_eq!(
+            expect_string(result),
+            original.replace('&', "&amp;").replace('<', "&lt;")
+        );
+        assert_eq!(expect_string(input), original);
+    }
+}

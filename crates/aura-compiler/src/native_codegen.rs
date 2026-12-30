@@ -7146,6 +7146,13 @@ impl<'a> FunctionCompiler<'a> {
                     continue;
                 }
             }
+            if !self.debugged && self.freestanding.is_none() {
+                let covered = self.replace_chain(&block.instructions[instruction_index..])?;
+                if covered > 0 {
+                    skipped = covered;
+                    continue;
+                }
+            }
             if let Some(receiver) = owned_string_receiver(&block.instructions[instruction_index..])
                 .filter(|receiver| {
                     self.owns_str_temporary(receiver)
@@ -27663,6 +27670,8 @@ mod private_lists;
 mod private_rows;
 #[path = "native_codegen_reachability.rs"]
 mod reachability;
+#[path = "native_codegen_replacements.rs"]
+mod replacements;
 #[path = "native_codegen_result_slots.rs"]
 mod result_slots;
 #[path = "native_codegen_sorted.rs"]
