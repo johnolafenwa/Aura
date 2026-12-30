@@ -51,5 +51,5 @@ nothing about its answers.
 - A contract that asks for too little lets poor code through. That is the
   host's part to get right.
 - `aura verify` and `aura build` read the agent's code outside the sandbox.
-- The sandbox has not had a security review, so the example says that it does
-  not hold hostile code.
+- The sandbox is new and has had one security review, so the example says not to
+  make it the only thing between hostile code and the machine.

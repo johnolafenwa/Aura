@@ -39,4 +39,3 @@ for 0.20.
 - A run with a live model. The Claude command line was not signed in on the
   machine this was built on, so only recorded attempts were used.
 - macOS runs in CI only.
-- The sandbox's security review.

@@ -93,8 +93,8 @@ the tool, starting the sandbox, and writing the answer.
 
 ## Limits
 
-- The sandbox has not had a security review. Do not use this as the only thing
-  between hostile code and your machine.
+- The sandbox is new. It has had one security review. Do not use this as the
+  only thing between hostile code and your machine.
 - `aura verify` and `aura build` read the agent's code outside the sandbox.
   They do not run it.
 - The proof covers the returned value. It does not say that the code ends, or

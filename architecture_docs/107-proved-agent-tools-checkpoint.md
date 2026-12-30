@@ -48,7 +48,6 @@ without times. `scripts/bench-compile-time.py` builds the runner itself.
 
 ## Gaps Left
 
-- The security review of the sandbox.
 - The solver has a time limit and no memory limit while it reads an agent's code.
 - Tools that need files or the network. The limits are in the host's file, and
   none of the three examples asks for any.
