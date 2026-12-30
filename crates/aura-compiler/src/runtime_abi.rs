@@ -180,6 +180,7 @@ runtime_functions! {
     JoinPushParts => ("aura_direct_join_push_parts", [I64, I64, I64, I64, I64, I64], Some(I64)),
     JoinBufferBegin => ("aura_direct_join_buffer_begin", [I64, I64], Some(I64)),
     JoinBufferPush => ("aura_direct_join_buffer_push", [I64, I64, I64, I64], None),
+    TryJoinReplaced => ("aura_direct_try_join_replaced", [I64, I64, I64, I64, I64], Some(I64)),
     JoinBufferFinish => ("aura_direct_join_buffer_finish", [I64], Some(I64)),
     JoinFinish => ("aura_direct_join_finish", [I64, I64], Some(I64)),
     StringJoin => ("aura_direct_string_join", [I64, I64], Some(I64)),

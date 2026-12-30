@@ -22431,6 +22431,39 @@ fn private_string_joins_follow_only_append_only_arguments_through_recursion() {
 }
 
 #[test]
+fn private_string_joins_can_take_exact_replacement_helpers() {
+    let source = include_str!("../tests/fixtures/run-pass/replace_into_join.au");
+    let direct = |source: &str, name: &str| {
+        let mir = lower_source_to_mir(source).expect("replacement join lowers");
+        let object = emit_unoptimized_object(&mir).expect("replacement join emits");
+        let calls = object_function_referenced_symbols(&object, name);
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_try_join_replaced"))
+    };
+    assert!(direct(source, "aura_fn_write_text"));
+    assert!(direct(source, "aura_fn_write_trimmed"));
+    for changed in [
+        source.replace(
+            "    return text.replace",
+            "    print(text)\n    return text.replace",
+        ),
+        source.replace("\"&lt;\"", "\"\""),
+        source.replace("\"&lt;\"", "text"),
+        source.replace(
+            "    out.append(escape(text))",
+            "    escaped = escape(text)\n    print(escaped)\n    out.append(escaped)",
+        ),
+        source.replace(
+            "    out.append(escape(text))",
+            "    print(out.len())\n    out.append(escape(text))",
+        ),
+    ] {
+        assert!(!direct(&changed, "aura_fn_write_text"), "{changed}");
+    }
+}
+
+#[test]
 fn private_string_joins_can_take_an_unobserved_mixed_row_directly() {
     let source = include_str!("../tests/fixtures/run-pass/formatted_join.au");
     let direct = |src: &str, name: &str| {

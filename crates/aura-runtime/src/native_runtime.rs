@@ -10991,7 +10991,7 @@ pub extern "C-unwind" fn aura_direct_string_text_method(
 mod string_joins;
 pub use string_joins::{
     aura_direct_join_buffer_begin, aura_direct_join_buffer_finish, aura_direct_join_buffer_push,
-    aura_direct_join_finish, aura_direct_join_push,
+    aura_direct_join_finish, aura_direct_join_push, aura_direct_try_join_replaced,
 };
 
 #[cfg_attr(not(coverage), no_mangle)]

@@ -39396,3 +39396,45 @@ fn a_generic_spare_does_not_change_the_storage_of_a_fresh_string_list() {
     });
     assert_eq!(result.expect("root task should complete"), Value::Unit);
 }
+
+#[test]
+fn appending_replaced_text_preserves_separators_and_retries_without_mutating() {
+    let table =
+        crate::text_methods::literal_replace_table(&[("&", "&amp;"), ("<", "&lt;")]).unwrap();
+    let add = |builder, part: &str| {
+        super::aura_direct_try_join_replaced(
+            builder,
+            part.as_ptr(),
+            part.len(),
+            table.as_ptr(),
+            table.len(),
+        )
+    };
+    let builder = super::aura_direct_join_buffer_begin("•".as_ptr(), 3);
+    assert_eq!(add(builder, ""), 1);
+    assert_eq!(add(builder, "α<&"), 1);
+    assert_eq!(
+        add(
+            builder,
+            &"&".repeat(crate::runtime_value::MAX_STRING_BYTES / 5 + 1)
+        ),
+        0
+    );
+    assert_eq!(add(builder, "🐈"), 1);
+    assert_eq!(add(builder, ""), 1);
+    assert_eq!(
+        expect_string(super::aura_direct_join_buffer_finish(builder)),
+        "•α&lt;&amp;•🐈•"
+    );
+    for shared in [false, true] {
+        let list = string_vec(&["head"]);
+        if shared {
+            unsafe { super::share_direct_value(list) };
+        }
+        assert_eq!(add(list, "<"), 0);
+        assert_eq!(
+            direct_text_list(unsafe { super::consume_value(list) }),
+            ["head"]
+        );
+    }
+}

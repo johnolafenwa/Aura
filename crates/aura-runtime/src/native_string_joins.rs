@@ -155,18 +155,63 @@ pub extern "C-unwind" fn aura_direct_join_buffer_push(
             moved = text;
             moved.as_bytes()
         };
-        // SAFETY: only an append can reach this confined tuple. A part
-        // cannot alias it because no instruction may read from it.
-        let Value::Tuple(tuple) = (unsafe { &mut *(*builder).value.get() }) else {
-            unreachable!()
+        // SAFETY: the private builder passed the tuple check above.
+        unsafe { append_to_buffer(builder, bytes) };
+    })
+}
+
+/// The caller holds a private join tuple for writing. No part can
+/// alias it because the compiler permits only appends before the join.
+#[inline]
+unsafe fn append_to_buffer(builder: *mut OpaqueValue, bytes: &[u8]) {
+    // SAFETY: only an append can reach this confined tuple. A part
+    // cannot alias it because no instruction may read from it.
+    let Value::Tuple(tuple) = (unsafe { &mut *(*builder).value.get() }) else {
+        unreachable!()
+    };
+    let [Value::String(output), Value::String(separator), Value::Int(state)] =
+        tuple.elements.as_mut_slice()
+    else {
+        runtime_error("expected a private join buffer")
+    };
+    let status = state.as_i128().expect("join status") as i64;
+    *state = IntegerValue::from_i64(append(output, status, separator.as_bytes(), bytes));
+}
+
+/// A failed replacement needs the original helper's frame. Return
+/// zero before changing the builder in that case. A join failure
+/// still belongs to the final join, even after a successful replace.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_try_join_replaced(
+    builder: *mut OpaqueValue,
+    input: *const u8,
+    input_len: usize,
+    table_ptr: *const u8,
+    table_len: usize,
+) -> i64 {
+    // SAFETY: a forwarded parameter can also hold a real list. Let
+    // the normal call handle that case, including a shared list.
+    if crate::builtin_limit::active()
+        || !matches!(
+            unsafe { confined_unlisted_value(builder) },
+            Some(Value::Tuple(_))
+        )
+    {
+        return 0;
+    }
+    task_runtime_boundary(|| {
+        // SAFETY: the compiler lends UTF-8 bytes and a table made
+        // by literal_replace_table for this exact helper.
+        let table = unsafe { slice::from_raw_parts(table_ptr, table_len) };
+        let input = literal_str(input, input_len);
+        let Ok(replaced) = text_methods::replace_view(input, table) else {
+            return 0;
         };
-        let [Value::String(output), Value::String(separator), Value::Int(state)] =
-            tuple.elements.as_mut_slice()
-        else {
-            runtime_error("expected a private join buffer")
-        };
-        let status = state.as_i128().expect("join status") as i64;
-        *state = IntegerValue::from_i64(append(output, status, separator.as_bytes(), bytes));
+        let part = replaced.as_ref().map_or(input, Text::as_str);
+        // SAFETY: the input and its replacement are separate from
+        // the private tuple. The caller holds them until this returns.
+        unsafe { append_to_buffer(builder, part.as_bytes()) };
+        1
     })
 }
 

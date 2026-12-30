@@ -1508,6 +1508,7 @@ impl<'a> NativeCodegen<'a> {
         );
         if safepoints_enabled {
             program_shapes.regex_replacements.clear();
+            program_shapes.replacement_helpers.clear();
         }
         let shape_keepers = element_loans::receiver_shape_keepers(module, &method_receivers);
         program_shapes.set_field_only_methods(
@@ -7218,6 +7219,14 @@ impl<'a> FunctionCompiler<'a> {
                     continue;
                 }
                 if !self.private_joins.is_empty() {
+                    if !self.program_shapes.replacement_helpers.is_empty() {
+                        if let Some(count) =
+                            self.join_replaced(references, block, instruction_index)?
+                        {
+                            skipped = count;
+                            continue;
+                        }
+                    }
                     if let Some(count) = self.join_mixed_format(block, instruction_index)? {
                         skipped = count;
                         continue;

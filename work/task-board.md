@@ -13,7 +13,8 @@ Last updated: 2026-12-30
   dictionaries. Borrow text across reads, join private strings directly
   and avoid building unobserved JSON and regex results. Store typed, matched
   and split strings without whole value tags. Format private suffixes
-  directly into a string addition.
+  directly into a string addition. Append literal replacement results
+  directly into private joins.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -24,8 +25,10 @@ Last updated: 2026-12-30
   five loopback programs gave medians of 0.816 and 0.817. These figures
   predate the latest string work. All 2,061 runtime tests and ten
   backtrace tests passed. Clippy passed on both libraries. Both native
-  modes matched MIR on 1,350 lists and 3,264 regex replacement lengths.
-- Remaining: measure escaping into a join and the slower programs.
+  modes matched MIR on 1,350 lists, 3,264 regex replacement lengths
+  and 3,200 escaping cases. Template rendering used 830,000 fewer boxes
+  and took 0.886 times its prior wall time across 63 pairs.
+- Remaining: measure compact dictionary access and the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

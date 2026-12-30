@@ -2704,3 +2704,30 @@ pairs each the browser, SQL, word frequency and spreadsheet measured
 1.023, 1.020, 1.061 and 1.000 times the previous wall times. Every
 interval included one. The improvement is clearest when a program
 keeps a large number of short strings.
+
+## Escaping Into A Join
+
+A private string buffer can append the output of a helper that only
+replaces literal ASCII bytes in a borrowed string. The compiler checks
+the helper body, the use of the result and the buffer's uses through
+calls. Unchanged input stays borrowed. Ordinary lists, active builtin
+limits and oversized replacements take the original call path. Debug
+and safepoint builds keep the call.
+
+- The first tests found a separate call and 105 boxes on a small input.
+  The revised program uses 15. Seven compiler and 21 runtime tests
+  passed. The fixture and two related fixtures matched in MIR and
+  both native modes. The CLI allocation test passed.
+- Both native modes matched MIR on 3,200 combinations and 1,219,433
+  output bytes. A 14 million byte input that failed during escaping and
+  a seven million byte input that failed at the final join retained
+  AU4005, the source positions and each original call frame.
+- The verifier does not model the length of the final join. It reported
+  AU5104 for a positive length postcondition. The run fixture checks the
+  actual empty and Unicode outputs and makes no claim about a proof.
+- A short repeated escape went from 850,007 boxes to seven. In 63
+  alternating pairs the median wall time ratio was 0.820. The template
+  benchmark on 10,000 pages went from 2,750,050 boxes to 1,920,050.
+  All were freed. The byte count of 24,538,410 and checksum of
+  497,128,416 matched. The paired wall time ratio was 0.886, with
+  a bootstrap interval of 0.860 to 0.905.

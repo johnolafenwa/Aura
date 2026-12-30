@@ -1,7 +1,7 @@
 use super::{
     change_case_checked, chars, chr, evaluate_bytes_search, evaluate_text_method,
     is_bytes_search_builtin, join_checked, literal_replace_table, ord, replace_checked,
-    replace_from_table, MAX_STRING_BYTES,
+    replace_from_table, replace_view, MAX_STRING_BYTES,
 };
 use crate::runtime_value::Value;
 
@@ -258,4 +258,13 @@ fn line_and_whitespace_lists_keep_texts_in_order() {
             expected.into_iter().map(Value::string).collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn a_table_can_return_an_unchanged_borrowed_view() {
+    let table = literal_replace_table(&[("a", "ab"), ("b", "🍎")]).unwrap();
+    let input = "   no edits ✨   ".trim();
+    assert_eq!(replace_view(input, &table).unwrap(), None);
+    let changed = replace_view("  aβ  ".trim(), &table).unwrap().unwrap();
+    assert_eq!(changed.as_str(), "a🍎β");
 }

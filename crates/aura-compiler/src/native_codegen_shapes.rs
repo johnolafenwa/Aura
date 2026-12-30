@@ -46,6 +46,7 @@ pub(super) struct ProgramShapes {
     /// Only compiler-supplied methods have no user source path.
     collection_methods: HashMap<String, crate::diag::Span>,
     pub(super) regex_replacements: HashMap<String, bool>,
+    pub(super) replacement_helpers: HashMap<String, Vec<u8>>,
 }
 
 impl ProgramShapes {
@@ -62,6 +63,11 @@ impl ProgramShapes {
                 shapes
                     .collection_methods
                     .insert(function.name.clone(), function.span);
+            }
+            if let Some(table) = super::replacements::replacement_helper(function) {
+                shapes
+                    .replacement_helpers
+                    .insert(function.name.clone(), table);
             }
             if let Some(all) = super::regex_replacements::standard_method(function) {
                 shapes.regex_replacements.insert(function.name.clone(), all);

@@ -1097,3 +1097,31 @@ fn private_format_suffix_needs_only_the_prefix_and_final_result() {
     };
     assert!(sample(100) <= sample(10) + 2 * 90);
 }
+
+#[test]
+fn a_replacement_helper_can_append_without_a_box_per_part() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;")
+
+def write(out: mut list[str], text: str):
+    out.append(escape(text))
+
+def render(text: str) -> str:
+    mut parts: list[str] = []
+    for _ in range({n}):
+        write(parts, text)
+    return "-".join(parts)
+
+def main():
+    print(render("β<&"))
+"#
+        );
+        let (out, stats) = run_with_stats("repr-replacement-join", &source, "direct");
+        assert_eq!(out, format!("{}\n", vec!["β&lt;&amp;"; n].join("-")));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(sample(100), sample(10));
+}

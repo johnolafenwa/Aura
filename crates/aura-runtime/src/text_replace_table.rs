@@ -50,6 +50,11 @@ pub fn literal_replace_table(steps: &[(&str, &str)]) -> Option<Vec<u8>> {
 /// Apply a table from [`literal_replace_table`]. The size pass also
 /// detects unchanged text, which can share its original storage.
 pub(crate) fn replace_from_table(text: &Text, table: &[u8]) -> Result<Text> {
+    Ok(replace_view(text, table)?.unwrap_or_else(|| text.clone()))
+}
+
+/// Return None when the caller can use the original bytes unchanged.
+pub(crate) fn replace_view(text: &str, table: &[u8]) -> Result<Option<Text>> {
     // Even a no-match replacement checks the allocation limit.
     if text.len() > MAX_STRING_BYTES {
         return Err(string_too_long());
@@ -67,7 +72,7 @@ pub(crate) fn replace_from_table(text: &Text, table: &[u8]) -> Result<Text> {
         }
     }
     if first == text.len() {
-        return Ok(text.clone());
+        return Ok(None);
     }
     let mut output = if len <= INLINE_CAPACITY {
         Text::default()
@@ -85,5 +90,5 @@ pub(crate) fn replace_from_table(text: &Text, table: &[u8]) -> Result<Text> {
         }
     }
     output.push_str(&text[last..]);
-    Ok(output)
+    Ok(Some(output))
 }
