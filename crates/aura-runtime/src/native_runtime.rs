@@ -9998,6 +9998,39 @@ pub extern "C-unwind" fn aura_direct_string_split(
     })
 }
 
+/// Split directly into two owned string handles. A miss returns two
+/// null handles. Empty halves still have a non-null box.
+///
+/// # Safety
+///
+/// `ptr` and `separator` span the stated numbers of live UTF-8 bytes.
+/// `right` is a separate, writable slot for one handle.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_split_pair(
+    ptr: *const u8,
+    len: usize,
+    separator: *const u8,
+    size: usize,
+    right: *mut *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: generated code keeps both strings alive during the call.
+        let text = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(ptr, len)) };
+        let separator = literal_str(separator, size);
+        let (first, second) = match text_methods::split_pair(text, separator, false) {
+            Ok(Some((left, right))) => (
+                boxed_str_value(Value::string(left)),
+                boxed_str_value(Value::string(right)),
+            ),
+            Ok(None) => (std::ptr::null_mut(), std::ptr::null_mut()),
+            Err(error) => runtime_diagnostic_error(error),
+        };
+        // SAFETY: the caller supplies storage for the second result.
+        unsafe { right.write(second) };
+        first
+    })
+}
+
 /// `split` whose separator is a literal, read where the program keeps it.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_string_split_literal(

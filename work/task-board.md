@@ -32,6 +32,7 @@ Last updated: 2026-12-30
   directly. A size error still occurs at the join. Regex match offsets,
   counts and splits can scan simple character runs on ASCII text.
   The runtime groups allocations of short rows after seeing one stored.
+  A private split at a literal can return two handles directly.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -40,7 +41,8 @@ Last updated: 2026-12-30
 - Remaining: reduce the cost of temporary strings, dictionary probes
   and boxed rows in the slowest programs. Remeasure the full
   suite on both Rust profiles. Discarded prefetch and zero-fill
-  experiments after mixed results.
+  experiments after mixed results. Dropped a change to arithmetic after
+  indexing when four of six programs slowed down.
 
 ## Remove proved checks by default (in review)
 

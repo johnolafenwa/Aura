@@ -3857,6 +3857,7 @@ impl<'a> NativeCodegen<'a> {
             spare_lists,
             scalar_stacks: HashMap::new(),
             private_joins: HashMap::new(),
+            split_pairs: HashMap::new(),
             modular_folds,
             snapshot_vals: HashMap::new(),
             entry_bounds: HashMap::new(),
@@ -3902,6 +3903,7 @@ impl<'a> NativeCodegen<'a> {
             && self.module.ownership == crate::mir::MirOwnership::Explicit
         {
             compiler.plan_joins(function);
+            compiler.plan_split_pairs(function);
         }
         compiler.retain_str_element_slots(|compiler, local, list| {
             compiler.result_slots.contains_key(local)
@@ -5432,6 +5434,8 @@ struct FunctionCompiler<'a> {
     scalar_stacks: HashMap<String, stacks::Stack>,
     /// Locals observed only by appends and one final literal join.
     private_joins: HashMap<String, joins::Join>,
+    /// Locally destructured optional pairs produced by split_once.
+    split_pairs: HashMap<String, split_pairs::Pair>,
     /// Entry blocks for grouped reductions over integers.
     modular_folds: HashMap<String, modular::Fold>,
     /// The list boxes the block being compiled reads views of from its
@@ -7790,6 +7794,9 @@ impl<'a> FunctionCompiler<'a> {
         instruction_index: usize,
         instruction: &Instruction,
     ) -> std::result::Result<(), String> {
+        if !self.split_pairs.is_empty() && self.compile_split_pair(instruction)? {
+            return Ok(());
+        }
         if self.store_fixed_element_in_place(instruction)? {
             return Ok(());
         }
@@ -27357,6 +27364,8 @@ mod result_slots;
 mod spare_lists;
 #[path = "native_codegen_split_loops.rs"]
 mod split_loops;
+#[path = "native_codegen_split_pairs.rs"]
+mod split_pairs;
 #[path = "native_codegen_split_parts.rs"]
 mod split_parts;
 #[path = "native_codegen_stacks.rs"]

@@ -605,3 +605,33 @@ In 29 paired runs on CPU 4, SQL took 85.18 ms against 87.15. Checked
 Rust took 41.60 ms and release Rust took 41.30. On CPU 0, 15 paired runs
 took 100.74 ms against 113.61, with 48.39 for both Rust profiles.
 The browser took 268.54 ms against 264.21 on CPU 4 in 11 runs.
+
+## Private Split Results
+
+When a function splits once at a nonempty literal and only tests,
+moves and destructures the result, the native code carries two string
+handles. Both are null on a miss. Empty halves have real boxes.
+A second assignment, a dynamic separator or another use of the pair
+keeps the ordinary tuple. Both paths use the same separator search.
+
+The new fixture used four tuple extractions before the change. The
+generated code now calls the pair helper twice and extracts no tuples.
+The fixture proved all three checks and agreed across MIR and both
+native modes, including an empty half and a multibyte separator.
+The runtime tests cover both halves and a miss. All 31 representation
+tests and 52 focused compiler tests passed, including one experiment
+removed below.
+
+On 500 pages, the browser allocated 5,520 union payload boxes against
+75,588 and 1,891,499 total boxes against 1,973,070. The counters recorded
+as many frees as allocations. On CPU 4 the browser took 260.62 ms against
+282.08 in 19 paired runs. Checked Rust took 131.10 and release took 133.54.
+These timings include an experimental index optimization on the branch.
+The comparison with that optimization disabled took 263.76 ms against
+256.89 in 17 runs.
+
+We discarded a separate change that removed checked additions and
+subtractions next to successful scalar reads. It removed 18 operations
+from the virtual machine, but the machine took 34.76 ms against 33.61.
+Graph paths, SQL and file I/O also slowed down. Each comparison used the
+same compiler and runtime with just that optimization switched off.

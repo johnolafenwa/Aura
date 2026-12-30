@@ -96,10 +96,13 @@ pub fn trim_end(text: &str) -> Value {
     Value::String(crate::text::Text::from(text.trim_end()))
 }
 
-/// `str.split_once(separator)` and `str.rsplit_once(separator)`.
-///
-/// Returns `(before, after) | None`. An empty separator traps with `AU4003`.
-pub fn split_once(text: &str, separator: &str, from_end: bool) -> Result<Value> {
+/// The two borrowed halves for both the ordinary tuple and a direct
+/// destructuring. A missing match and an empty half are distinct.
+pub(crate) fn split_pair<'a>(
+    text: &'a str,
+    separator: &str,
+    from_end: bool,
+) -> Result<Option<(&'a str, &'a str)>> {
     let method = if from_end {
         "rsplit_once"
     } else {
@@ -120,6 +123,14 @@ pub fn split_once(text: &str, separator: &str, from_end: bool) -> Result<Value> 
         }
         (false, _) => text.split_once(separator),
     };
+    Ok(split)
+}
+
+/// `str.split_once(separator)` and `str.rsplit_once(separator)`.
+///
+/// Returns `(before, after) | None`. An empty separator traps with `AU4003`.
+pub fn split_once(text: &str, separator: &str, from_end: bool) -> Result<Value> {
+    let split = split_pair(text, separator, from_end)?;
     let pair_type = || Type::Tuple(vec![str_type(), str_type()]);
     Ok(optional_kept(
         "(str, str)",

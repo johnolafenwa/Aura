@@ -21896,3 +21896,38 @@ fn private_string_joins_accept_only_an_unobserved_list_and_constant_separator() 
         assert!(!streams(&changed), "{changed}");
     }
 }
+
+#[test]
+fn split_pairs_elide_only_private_destructured_results() {
+    let source = include_str!("../tests/fixtures/run-pass/split_pairs.au");
+    let direct = |source: &str, function| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, function);
+        calls.iter().any(|s| s.ends_with("aura_direct_split_pair"))
+            && !calls
+                .iter()
+                .any(|s| s.ends_with("aura_direct_tuple_take_element"))
+    };
+    for function in ["aura_fn_unpack", "aura_fn_report"] {
+        assert!(direct(source, function), "{function}");
+    }
+    for changed in [
+        source.replace(
+            "    if pair is None:",
+            "    print(pair)\n    if pair is None:",
+        ),
+        source.replace("line.split_once(\"→\")", "line.split_once(line)"),
+        source.replace("line.split_once(\"→\")", "line.split_once(\"\")"),
+        source.replace(
+            "pair = line.split_once(\"→\")",
+            "mut pair = line.split_once(\"→\")\n    pair = line.split_once(\">\")",
+        ),
+        source.replace(
+            "    left, right = pair",
+            "    print(pair)\n    left, right = pair",
+        ),
+    ] {
+        assert!(!direct(&changed, "aura_fn_unpack"), "{changed}");
+    }
+}

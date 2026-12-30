@@ -37929,3 +37929,34 @@ fn private_joins_remember_empty_parts_and_delay_a_limit_error_until_the_join() {
     assert_eq!(diagnostic.code, "AU4005");
     assert!(diagnostic.message.contains("allocation limit"));
 }
+
+#[test]
+fn splitting_a_pair_writes_two_owned_strings_or_two_nulls() {
+    for (text, sep) in [
+        ("雪→→☀", "→"),
+        ("=", "="),
+        ("x=", "="),
+        ("no", "="),
+        ("", "ab"),
+    ] {
+        let mut right = std::ptr::dangling_mut::<OpaqueValue>();
+        let left = unsafe {
+            super::aura_direct_split_pair(
+                text.as_ptr(),
+                text.len(),
+                sep.as_ptr(),
+                sep.len(),
+                &mut right,
+            )
+        };
+        if let Some((a, b)) = text.split_once(sep) {
+            assert!(!left.is_null() && !right.is_null());
+            assert_eq!(unsafe { value_ref(left) }, Value::string(a));
+            assert_eq!(unsafe { value_ref(right) }, Value::string(b));
+            unsafe { release_value(left) };
+            unsafe { release_value(right) };
+        } else {
+            assert!(left.is_null() && right.is_null());
+        }
+    }
+}
