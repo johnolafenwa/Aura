@@ -144,9 +144,11 @@ fn a_full_answer_socket_does_not_hold_the_caller() {
     let limits = Limits::default();
     let watch = watch(&limits, true);
     let (_ours, theirs) = wire::socket_pair().unwrap();
-    let flags = libc::MSG_DONTWAIT;
-    let full = |socket: RawFd| wire::send_with_descriptor(socket, &[0; 4096], None, flags).is_err();
-    while !full(theirs.as_raw_fd()) {}
+    set_nonblocking(&theirs).unwrap();
+    while wire::send_with_descriptor(theirs.as_raw_fd(), &[0; 4096], None, 0).is_ok() {}
+    // The process can always make its socket one that waits.
+    // SAFETY: changes the flags of the test's own socket.
+    unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_SETFL, 0) };
     for connecting in [0, MAX_CONNECTING] {
         watch.connecting.store(connecting, Ordering::SeqCst);
         let asked = Instant::now();

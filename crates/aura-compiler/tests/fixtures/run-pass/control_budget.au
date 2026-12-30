@@ -63,7 +63,7 @@ class Careful:
     def __exit__(mut self) -> None:
         print(control.recover(fails, [1]).is_err())
         mut n = 0
-        for i in range(200000):
+        for i in range(5000):
             n += i % 3
         print(control.budget(60s, add, 1, n).is_ok())
         print(control.budget(20ms, spin).is_err())

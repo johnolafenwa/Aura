@@ -70,6 +70,8 @@ pub struct Stop {
 impl Stop {
     pub fn new() -> io::Result<Self> {
         let (wake, waker) = wire::socket_pair()?;
+        // `ask` can come many times, and never waits.
+        set_nonblocking(&waker)?;
         Ok(Self {
             asked: AtomicBool::new(false),
             wake,
@@ -81,8 +83,7 @@ impl Stop {
 
     pub fn ask(&self) {
         self.asked.store(true, Ordering::SeqCst);
-        let flags = libc::MSG_DONTWAIT;
-        let _ = wire::send_with_descriptor(self.waker.as_raw_fd(), &[0], None, flags);
+        let _ = wire::send_with_descriptor(self.waker.as_raw_fd(), &[0], None, 0);
     }
 
     fn asked(&self) -> bool {
@@ -502,19 +503,14 @@ impl Watch<'_> {
         let Ok(request) = serde_json::from_slice::<wire::ConnectRequest>(&message.payload) else {
             return false;
         };
-        let refuse = |code| answer(&reply, Err(io::Error::from_raw_os_error(code)));
         let address = Address::parse(&request.address)
             .filter(|address| self.limits.net.iter().any(|rule| rule.allows(address)));
-        let Some(address) = address else {
-            refuse(libc::EACCES);
-            return true;
-        };
         let slot = ConnectSlot(self.connecting.clone());
         // The slot gives back both counts.
         let mine = slot.0.fetch_add(1, Ordering::SeqCst);
         let everywhere = CONNECTING.fetch_add(1, Ordering::SeqCst);
         if mine >= MAX_CONNECTING || everywhere >= MAX_CONNECTING_EVERYWHERE {
-            refuse(libc::EMFILE);
+            // Closing the socket says so.
             return true;
         }
         let mut limit = request
@@ -529,7 +525,11 @@ impl Watch<'_> {
             .name("aura-sandbox-connect".to_string())
             .spawn(move || {
                 let _slot = slot;
-                answer(&reply, connect(&address, limit, &over));
+                let outcome = match address {
+                    Some(address) => connect(&address, limit, &over),
+                    None => Err(io::Error::from_raw_os_error(libc::EACCES)),
+                };
+                answer(&reply, outcome);
             });
         true
     }
@@ -596,7 +596,8 @@ fn connected(
 
 /// One message on the socket the request came with: `0` and the connection,
 /// or the number of an error (0 when it has none) and its text. The socket
-/// is the process's own: it can be full, and the caller must not wait for it.
+/// is the process's own and can be full. macOS may then wait even so, which
+/// is why a thread of its own answers: it goes on when the process ends.
 fn answer(reply: &OwnedFd, outcome: io::Result<TcpStream>) {
     let (reply, flags) = (reply.as_raw_fd(), libc::MSG_DONTWAIT);
     let _ = match outcome {
@@ -628,7 +629,9 @@ pub fn read_answer(socket: RawFd) -> io::Result<TcpStream> {
                 io::Error::from_raw_os_error(code)
             })
         }
-        _ => Err(io::Error::other("the sandbox's caller did not answer")),
+        // The caller has too many connections to open.
+        (0, _) => Err(io::Error::from_raw_os_error(libc::EMFILE)),
+        _ => Err(io::Error::other("the sandbox's caller sent a bad answer")),
     }
 }
 
