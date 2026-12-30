@@ -3196,3 +3196,23 @@ incoming value of a loop variable. Nine programs agreed on both
 inputs. Median paired wall times across programs were 1.008 and 1.012
 times the control for one fold and two folds. CPU ratios were 1.010
 and 0.993. LLVM keeps choosing the instruction sequence for remainder.
+
+## Borrowed Keys In A Numbered Dictionary
+
+A private dictionary with an index of decimal suffixes can read a
+borrowed key before entering a runtime boundary. It checks the complete
+prefix, spelling, position and live entry. A valid miss returns zero and
+a separate flag. This leaves every integer available to the dictionary.
+Shared dictionaries, other layouts and invalid UTF-8 take the general
+path, including its locking and diagnostics.
+
+- The test initially lacked the private read. All 23 focused tests
+  passed, including shared access, both integer limits, Unicode, leading
+  zeros, a trailing zero byte, invalid UTF-8, misses and a snapshot.
+- In 41 pairs, 2.5 million successful and unsuccessful reads took
+  0.820 times the previous wall time. All eleven checks proved. The
+  harness checked that the object called the borrowed-key operation.
+- The cache took 0.935 times its control over 89 alternating pairs. The
+  interval was 0.909 to 0.967. The paired CPU ratio was 0.937. In 29
+  pairs each the intervals included one for the ledger, SQL and word
+  count.

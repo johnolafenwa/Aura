@@ -25,7 +25,8 @@ Last updated: 2026-12-30
   Sort short compact strings together with their original positions.
   Use two radix passes on large lists of nearby int64 values. Convert
   the case of short borrowed ASCII strings in one word. Write escaped
-  text into the space a private join reserves for it.
+  text into the space a private join reserves for it. Look up borrowed
+  keys in a private numbered dictionary without entering a task boundary.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -63,7 +64,9 @@ Last updated: 2026-12-30
   The template renderer took 0.959 times its previous wall time over
   49 pairs. Both native modes matched MIR on 3,200 escaping cases.
   The larger counter layout slowed the interpreter and was dropped.
-- Remaining: measure sparse deletions, text lookups and JSON object reads.
+  All 23 text lookup tests passed. The cache took 0.935 times its
+  previous wall time over 89 pairs.
+- Remaining: measure sparse deletions and JSON object reads.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

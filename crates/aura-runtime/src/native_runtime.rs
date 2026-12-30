@@ -17759,12 +17759,29 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_word(
     })
 }
 
+/// A read of numbered counters needs no lock, allocation or
+/// diagnostic on a confined map. The outer option asks for the
+/// general lookup, including when a view needs a UTF-8 diagnostic.
+///
+/// # Safety
+///
+/// The caller holds `map` live for the duration of the read.
+#[inline(always)]
+unsafe fn confined_text_word(map: *mut OpaqueValue, key: &[u8]) -> Option<Option<i64>> {
+    // SAFETY: the caller holds the box during this read.
+    let Value::Map(map) = (unsafe { confined_unlisted_value(map) })? else {
+        return None;
+    };
+    map.entries.numbered_text_word(key)
+}
+
 /// `aura_direct_map_get_str_payload` for a dict of `int64` values, as the
 /// two words of [`map_lookup_word`].
 ///
 /// # Safety
 ///
-/// `out` points to writable storage for one aligned `i64`.
+/// The caller holds `map` live and `key_ptr` valid for a slice of
+/// `key_len` bytes. The separate output `out` holds one aligned `i64`.
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_map_get_str_word(
     map: *mut OpaqueValue,
@@ -17772,8 +17789,15 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_str_word(
     key_len: usize,
     out: *mut i64,
 ) -> i64 {
+    // SAFETY: the caller holds the dictionary and the borrowed view
+    // until the operation returns. The output is separate storage.
+    let key = unsafe { slice::from_raw_parts(key_ptr, key_len) };
+    if let Some(found) = unsafe { confined_text_word(map, key) } {
+        unsafe { out.write(found.unwrap_or(0)) };
+        return i64::from(found.is_some());
+    }
     task_runtime_boundary(|| {
-        let key = literal_str(key_ptr, key_len);
+        let key = utf8_text(key);
         with_map(map, |map| match tape_lookup_str(map, key) {
             // SAFETY: the caller's contract.
             Some(found) => unsafe { map_lookup_word(found.as_ref(), out) },

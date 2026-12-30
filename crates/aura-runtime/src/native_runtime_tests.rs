@@ -39535,3 +39535,58 @@ fn native_scalar_fill_starts_with_zero_storage_and_preserves_later_writes() {
         unsafe { release_value(list) };
     }
 }
+
+#[test]
+fn a_confined_text_word_read_distinguishes_fallback_from_miss_and_any_integer() {
+    for prefix in ["", "k-", "λ-"] {
+        let map = super::aura_direct_map_empty();
+        let read = |bytes: &[u8]| unsafe { super::confined_text_word(map, bytes) };
+        assert_eq!(read(b"k-1"), None);
+        for i in 0..2048 {
+            let key = format!("{prefix}{}", (i * 197) % 2048);
+            let value = if i == 0 {
+                i64::MIN
+            } else if i == 1 {
+                i64::MAX
+            } else {
+                -i
+            };
+            super::aura_direct_map_set_index_int64_view(map, key.as_ptr(), key.len(), value);
+        }
+        let snapshot = super::with_map(map, |m| m.entries.clone());
+        for (k, expected) in [
+            ("0", Some(i64::MIN)),
+            ("197", Some(i64::MAX)),
+            ("394", Some(-2)),
+            ("00197", None),
+            ("197\0", None),
+            ("99999", None),
+            ("", None),
+        ] {
+            let key = format!("{prefix}{k}");
+            assert_eq!(read(key.as_bytes()), Some(expected));
+            let mut out = 777;
+            let found = unsafe {
+                super::aura_direct_map_get_str_word(map, key.as_ptr(), key.len(), &mut out)
+            };
+            assert_eq!(found, i64::from(expected.is_some()));
+            assert_eq!(out, expected.unwrap_or(0));
+        }
+        assert_eq!(read(&[255]), None);
+        let key = format!("{prefix}197");
+        super::aura_direct_map_set_index_int64_view(map, key.as_ptr(), key.len(), 71);
+        assert_eq!(snapshot.get_text_word(&key), Some(Some(i64::MAX)));
+        assert_eq!(read(key.as_bytes()), Some(Some(71)));
+        unsafe { super::share_direct_value(map) };
+        assert_eq!(read(key.as_bytes()), None);
+        let mut value = 0;
+        assert_eq!(
+            unsafe {
+                super::aura_direct_map_get_str_word(map, key.as_ptr(), key.len(), &mut value)
+            },
+            1
+        );
+        assert_eq!(value, 71);
+        unsafe { release_value(map) };
+    }
+}
