@@ -1686,3 +1686,27 @@ paths use several blocks. It leaves recovery eligibility unchanged.
   was 0.988. This result alone does not establish a timing gain.
   The method computing local days still enters and exits a diagnostic
   frame on the successful path.
+
+## Inline Date Text
+
+An RFC 3339 timestamp with milliseconds and a signed offset uses
+29 bytes. A short Aura string can hold all of them. The formatter
+writes digit pairs into a fixed buffer, then copies the result into
+the value. Short layouts with fixed-width directives use the same
+digit pairs. Long layouts, variable-width directives, years outside
+four digits and invalid patterns keep their general paths. An active
+output allowance still checks the size before rendering a pattern.
+
+- The new test initially found a 35-byte heap buffer for the 29-byte
+  timestamp. Two prototypes that appended one character or field at
+  a time into inline storage were slower. The grouped writes retained
+  the expected capacity and matched the output.
+- All 14 time tests passed. They include 4,368 layout comparisons
+  against the general formatter, 336 RFC 3339 comparisons, five
+  invalid patterns and a calendar round trip for every supported day.
+- The full date benchmark with only the runtime relinked won 27 of
+  33 pairs on CPU 4. The median paired ratio was 0.941 in both wall
+  and CPU time. Compilation and tests were active on other cores.
+  Against the build before arithmetic inlining, 27 pairs gave 0.961
+  in wall time and 0.949 in CPU time. Whole-suite timings should
+  come from the idle comparison.

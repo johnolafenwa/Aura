@@ -102,6 +102,97 @@ fn civil_dates_round_trip_across_every_supported_day() {
 }
 
 #[test]
+fn short_date_strings_fit_the_inline_buffer_and_longer_fields_keep_all_digits() {
+    use crate::text::INLINE_CAPACITY;
+    let rfc = rfc3339_text(0, 123_000_000, 60);
+    assert_eq!(rfc.as_str(), "1970-01-01T01:00:00.123+01:00");
+    assert_eq!(rfc.capacity(), INLINE_CAPACITY);
+    let pattern = format_text(0, 0, -60, "%y-%m-%d 🕛 %H:%M:%S %z");
+    assert_eq!(pattern.as_str(), "69-12-31 🕛 23:00:00 -0100");
+    assert_eq!(pattern.capacity(), INLINE_CAPACITY);
+    for (nanos, tail) in [
+        (0, ""),
+        (1_000_000, ".001"),
+        (99_000, ".000099"),
+        (100, ".000000100"),
+    ] {
+        let date = rfc3339_text(-1, nanos, -765);
+        assert_eq!(date.as_str(), format!("1969-12-31T11:14:59{tail}-12:45"));
+        assert_eq!(parse_rfc3339(&date), Ok((-1, nanos, -765)));
+    }
+    let wide = "📅%A %B %Y %H:%M:%S %:z %f".repeat(12);
+    let expanded = format_text(0, 1_234_567, 0, &wide);
+    assert_eq!(
+        expanded.as_str(),
+        "📅Thursday January 1970 00:00:00 +00:00 001234".repeat(12)
+    );
+}
+
+#[test]
+fn compact_date_fields_match_the_general_formatter_at_boundaries() {
+    let p29 = "💡".repeat(7) + "z";
+    let p30 = p29.clone() + "x";
+    let p58 = "%%".repeat(29);
+    let p59 = p58.clone() + "x";
+    for stamp in [
+        MIN_UNIX_SECONDS,
+        -62_135_510_400,
+        -1,
+        0,
+        951_782_400,
+        MAX_UNIX_SECONDS,
+    ] {
+        for offset in [-1439, -601, -1, 0, 1, 359, 1439] {
+            for ns in [
+                0,
+                1,
+                1_000,
+                900_000,
+                22_000_000,
+                100_010_900,
+                123_456_000,
+                999_999_999,
+            ] {
+                let fields = Fields::new(stamp, ns, offset);
+                let rfc = fields.write_rfc3339();
+                assert_eq!(rfc.as_str(), fields.rfc3339());
+                assert!(rfc.is_ascii());
+                for pattern in [
+                    "",
+                    "%y%m%d%H%M%S",
+                    "%Y-%m-%dT%H:%M:%S%:z",
+                    "%a %b %% %z",
+                    "%z%:z%z%:z%z",
+                    "ℍ%H時%M分%S秒",
+                    "%p %I %M %b %B",
+                    "%f",
+                    "%Y年",
+                    &p29,
+                    &p30,
+                    &p58,
+                    &p59,
+                ] {
+                    let expected = fields.format(pattern).unwrap();
+                    let actual = format_text(stamp, ns, offset, pattern);
+                    assert_eq!(actual.as_str(), expected, "{pattern}");
+                    assert_eq!(actual.is_ascii(), expected.is_ascii());
+                }
+            }
+        }
+    }
+    for bad in ["%", "%:", "%:q", "%λ", "x%Y%_"] {
+        assert!(format_text(0, 0, 0, bad).is_empty());
+        assert!(outcome_failed());
+        assert_eq!(
+            outcome_message(),
+            Fields::new(0, 0, 0).format(bad).unwrap_err()
+        );
+        assert_eq!(format_text(0, 0, 0, "%H").as_str(), "00");
+        assert!(!outcome_failed());
+    }
+}
+
+#[test]
 fn rfc3339_text_shows_the_offset_and_the_shortest_fraction() {
     assert_eq!(rfc3339(MOMENT, 0, 0), "2026-11-10T20:14:38Z");
     assert_eq!(

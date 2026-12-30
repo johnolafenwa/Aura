@@ -173,6 +173,161 @@ struct Fields {
     days: i64,
 }
 
+#[inline(always)]
+fn last_two_digits(value: u32) -> [u8; 2] {
+    let n = (value % 100) as usize * 2;
+    let pairs = crate::native_runtime::DECIMAL_PAIRS;
+    [pairs[n], pairs[n + 1]]
+}
+
+#[inline(always)]
+fn year_digits(value: u32) -> [u8; 4] {
+    let [a, b] = last_two_digits(value / 100);
+    let [c, d] = last_two_digits(value);
+    [a, b, c, d]
+}
+
+impl Fields {
+    #[inline]
+    fn fixed_width_fields(&self) -> bool {
+        (0..10000).contains(&self.year)
+            && (0..1_000_000_000).contains(&self.nanos)
+            && (-1439..=1439).contains(&self.offset_minutes)
+    }
+
+    /// Render short fixed-width directives directly into the inline
+    /// string. Long output, variable-width names and invalid patterns
+    /// use the general formatter, including its exact diagnostics.
+    fn compact_format(&self, pattern: &str) -> Option<Text> {
+        use crate::text::INLINE_CAPACITY;
+        if pattern.len() > 2 * INLINE_CAPACITY || !self.fixed_width_fields() {
+            return None;
+        }
+        // Each directive below writes at most six bytes.
+        let mut buf = [0; INLINE_CAPACITY + 6];
+        let mut i = 0;
+        let mut chars = pattern.bytes();
+        while let Some(b) = chars.next() {
+            if i >= INLINE_CAPACITY {
+                return None;
+            }
+            if b != b'%' {
+                buf[i] = b;
+                i += 1;
+                continue;
+            }
+            let two = match chars.next()? {
+                b'Y' => {
+                    buf[i..i + 4].copy_from_slice(&year_digits(self.year as u32));
+                    i += 4;
+                    continue;
+                }
+                b'y' => last_two_digits(self.year as u32),
+                b'm' => last_two_digits(self.month as u32),
+                b'd' => last_two_digits(self.day as u32),
+                b'H' => last_two_digits(self.hour as u32),
+                b'M' => last_two_digits(self.minute as u32),
+                b'S' => last_two_digits(self.second as u32),
+                b'b' => {
+                    buf[i..i + 3].copy_from_slice(&MONTHS[self.month as usize - 1].as_bytes()[..3]);
+                    i += 3;
+                    continue;
+                }
+                b'a' => {
+                    buf[i..i + 3].copy_from_slice(&WEEKDAYS[self.weekday].as_bytes()[..3]);
+                    i += 3;
+                    continue;
+                }
+                flag @ (b'z' | b':') => {
+                    let m = self.offset_minutes.unsigned_abs() as u32;
+                    buf[i] = if self.offset_minutes < 0 { b'-' } else { b'+' };
+                    buf[i + 1..i + 3].copy_from_slice(&last_two_digits(m / 60));
+                    i += 3;
+                    if flag == b':' {
+                        if chars.next() != Some(b'z') {
+                            return None;
+                        }
+                        buf[i] = b':';
+                        i += 1;
+                    }
+                    last_two_digits(m % 60)
+                }
+                b'%' => {
+                    buf[i] = b'%';
+                    i += 1;
+                    continue;
+                }
+                _ => return None,
+            };
+            buf[i..i + 2].copy_from_slice(&two);
+            i += 2;
+        }
+        if i > INLINE_CAPACITY {
+            return None;
+        }
+        // SAFETY: literal UTF-8 bytes were copied unchanged. Each
+        // directive starts and ends in ASCII and emits ASCII.
+        Some(Text::from_str_with(
+            unsafe { std::str::from_utf8_unchecked(&buf[..i]) },
+            pattern.is_ascii(),
+        ))
+    }
+
+    /// Lay out all fixed fields at once. An offset can take the local
+    /// year past 9999, in which case the full year needs another digit.
+    fn write_rfc3339(&self) -> Text {
+        if !self.fixed_width_fields() {
+            return self.rfc3339().into();
+        }
+        let mut buf = *b"0000-00-00T00:00:00.000000000+00:00";
+        buf[..4].copy_from_slice(&year_digits(self.year as u32));
+        buf[5..7].copy_from_slice(&last_two_digits(self.month as u32));
+        buf[8..10].copy_from_slice(&last_two_digits(self.day as u32));
+        buf[11..13].copy_from_slice(&last_two_digits(self.hour as u32));
+        buf[14..16].copy_from_slice(&last_two_digits(self.minute as u32));
+        buf[17..19].copy_from_slice(&last_two_digits(self.second as u32));
+        let n = self.nanos as u32;
+        let mut end = 19;
+        if n != 0 {
+            let ms = n / 1_000_000;
+            buf[20] = b'0' + (ms / 100) as u8;
+            buf[21..23].copy_from_slice(&last_two_digits(ms));
+            end = 23;
+            if !n.is_multiple_of(1_000_000) {
+                let us = n / 1_000;
+                buf[23] = b'0' + ((us / 100) % 10) as u8;
+                buf[24..26].copy_from_slice(&last_two_digits(us));
+                end = 26;
+                if !n.is_multiple_of(1_000) {
+                    buf[26] = b'0' + ((n / 100) % 10) as u8;
+                    buf[27..29].copy_from_slice(&last_two_digits(n));
+                    end = 29;
+                }
+            }
+        }
+        let offset = self.offset_minutes;
+        if offset == 0 {
+            buf[end] = b'Z';
+            end += 1;
+        } else {
+            let m = offset.unsigned_abs() as u32;
+            let [h1, h2] = last_two_digits(m / 60);
+            let [m1, m2] = last_two_digits(m % 60);
+            buf[end..end + 6].copy_from_slice(&[
+                if offset < 0 { b'-' } else { b'+' },
+                h1,
+                h2,
+                b':',
+                m1,
+                m2,
+            ]);
+            end += 6;
+        }
+        // SAFETY: the template and every byte written into it are ASCII.
+        Text::from_str_with(unsafe { std::str::from_utf8_unchecked(&buf[..end]) }, true)
+    }
+}
+
 impl Fields {
     fn new(unix_seconds: i64, nanos: i64, offset_minutes: i64) -> Self {
         let local = unix_seconds.saturating_add(offset_minutes.saturating_mul(60));
@@ -682,8 +837,18 @@ pub(crate) fn format_text(
     nanos: i64,
     offset_minutes: i64,
     pattern: &str,
-) -> String {
-    let formatted = Fields::new(unix_seconds, nanos, offset_minutes).format(pattern);
+) -> Text {
+    let fields = Fields::new(unix_seconds, nanos, offset_minutes);
+    // Keep the same conservative size check under an output allowance.
+    let short = if crate::builtin_limit::active() {
+        None
+    } else {
+        fields.compact_format(pattern)
+    };
+    let formatted = match short {
+        Some(text) => Ok(text),
+        None => fields.format(pattern).map(Text::from),
+    };
     OUTCOME.with(|outcome| match formatted {
         Ok(text) => {
             outcome.failed.set(false);
@@ -691,7 +856,7 @@ pub(crate) fn format_text(
         }
         Err(message) => {
             keep_failure(outcome, message);
-            String::new()
+            Text::new()
         }
     })
 }
@@ -860,8 +1025,8 @@ pub fn host_time_duration(args: Vec<Value>, _program_args: Option<&[String]>) ->
 }
 
 /// The RFC 3339 text of an instant read at `offset_minutes`.
-pub(crate) fn rfc3339_text(unix_seconds: i64, nanos: i64, offset_minutes: i64) -> String {
-    Fields::new(unix_seconds, nanos, offset_minutes).rfc3339()
+pub(crate) fn rfc3339_text(unix_seconds: i64, nanos: i64, offset_minutes: i64) -> Text {
+    Fields::new(unix_seconds, nanos, offset_minutes).write_rfc3339()
 }
 
 /// `time::__aura_rfc3339`.

@@ -75,6 +75,7 @@ Last updated: 2026-12-30
   Consecutive guarded list comparisons can carry the value of a
   selected index into the second comparison.
   Small arithmetic functions with contracts can inline across units.
+  Short timestamp layouts write digit pairs into inline text.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -98,6 +99,7 @@ Last updated: 2026-12-30
   The guarded comparisons matched 5,760 results and five errors.
   The arithmetic inliner passed 151 focused tests and all 25 failure
   diagnostics. The runtime suite passed 2,022 tests.
+  All 14 time tests passed. The date benchmark won 27 of 33 pairs.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
