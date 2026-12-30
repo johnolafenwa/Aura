@@ -287,3 +287,38 @@ fn deep_values_stop_at_the_limit() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn arrays_of_each_element_type_cross() {
+    let arrays = [
+        ("int32", ArrayStorage::Int32(vec![-1, 7].into())),
+        ("int64", ArrayStorage::Int64(vec![i64::MIN, 7].into())),
+        ("float32", ArrayStorage::Float32(vec![1.5, -0.0].into())),
+        ("float64", ArrayStorage::Float64(vec![0.1, 2.0].into())),
+        ("bool", ArrayStorage::Bool(vec![true, false].into())),
+    ];
+    for (name, storage) in arrays {
+        let array = ArrayValue::new(vec![1, 2].into_boxed_slice(), storage).unwrap();
+        crosses(Value::Array(array), applied("Array", vec![named(name)]));
+    }
+}
+
+#[test]
+fn an_array_that_does_not_match_its_type_is_refused() {
+    let one = |value: u8| {
+        let mut bytes = 1u64.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.push(value);
+        bytes
+    };
+    let read = |bytes: &[u8], ty: Type| types().decode(bytes, &applied("Array", vec![ty]));
+    assert!(read(&one(1), named("bool")).is_ok());
+    for (bytes, ty) in [
+        (one(2), named("bool")),
+        (one(1), named("str")),
+        (one(1), Type::Unit),
+        (one(1), named("int64")),
+    ] {
+        assert!(read(&bytes, ty.clone()).is_err(), "{ty}");
+    }
+}

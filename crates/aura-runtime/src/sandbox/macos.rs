@@ -1,7 +1,6 @@
 //! What macOS enforces: a Seatbelt profile holds the files, the network and
-//! other processes. Memory is held only in part. The system refuses most
-//! new mappings past the limit, and the caller watches what the process
-//! really uses and ends it when that goes over.
+//! other processes. Memory is held only in part: the caller watches what the
+//! process really uses and ends it when that goes over.
 
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::fmt::Write;
@@ -11,7 +10,7 @@ use std::process::Child;
 
 use super::limits::{Failure, Limits};
 
-/// The caller has to look: some allocations are not refused at the limit.
+/// The caller has to look: the system refuses nothing at the limit.
 pub const MEMORY_IS_WATCHED: bool = true;
 
 /// The most descriptors a sandboxed process holds.
@@ -113,27 +112,13 @@ fn set_limit(resource: c_int, value: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Lets the process map `limit` bytes more than it has now. The caller
-/// watches the rest.
-pub fn limit_memory(limit: u64) -> Result<(), String> {
-    let failed = |error: io::Error| format!("cannot limit memory in the sandbox process: {error}");
-    // SAFETY: fills the value given with facts of this process.
-    let mapped = unsafe {
-        let mut info: libc::proc_taskinfo = std::mem::zeroed();
-        let size = std::mem::size_of::<libc::proc_taskinfo>() as c_int;
-        let filled = libc::proc_pidinfo(
-            libc::getpid(),
-            libc::PROC_PIDTASKINFO,
-            0,
-            (&mut info as *mut libc::proc_taskinfo).cast(),
-            size,
-        );
-        if filled != size {
-            return Err(failed(io::Error::last_os_error()));
-        }
-        info.pti_virtual_size
-    };
-    set_limit(libc::RLIMIT_AS, mapped.saturating_add(limit)).map_err(failed)
+/// The caller watches the memory, so the process has nothing to set.
+///
+/// `RLIMIT_AS` would count address space, and the system's allocator
+/// reserves hundreds of megabytes of that at times it chooses, without using
+/// them. About one correct call in 170 failed on macOS 15 for that reason.
+pub fn limit_memory(_limit: u64) -> Result<(), String> {
+    Ok(())
 }
 
 /// What every process gets: the system's own libraries and settings, which

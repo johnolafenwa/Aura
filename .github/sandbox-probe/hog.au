@@ -1,0 +1,14 @@
+import sandbox
+
+def hog(n: int64) -> int64:
+    mut parts: list[list[int64]] = []
+    for i in range(n):
+        parts.append([i] * 100000)
+    return len(parts)
+
+def main():
+    match sandbox.run(sandbox.Limits(memory="256MB", allow_partial=true), hog, 100000):
+        case Result.Ok(_):
+            print("not stopped")
+        case Result.Err(error):
+            print(error)

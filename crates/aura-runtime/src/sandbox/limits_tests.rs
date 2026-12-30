@@ -89,3 +89,47 @@ fn a_net_rule_that_would_match_nothing_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_time_is_a_whole_number_and_a_unit() {
+    assert_eq!(parse_time("wall", "1500ms"), Ok(1_500_000_000));
+    assert_eq!(parse_time("wall", " 2s "), Ok(2_000_000_000));
+    assert_eq!(parse_time("wall", "3m"), Ok(180_000_000_000));
+    assert_eq!(parse_time("wall", "1h"), Ok(3_600_000_000_000));
+    for text in [
+        "",
+        "5",
+        "s",
+        "1.5s",
+        "-1s",
+        "3 s",
+        "4d",
+        "99999999999999999999s",
+    ] {
+        assert!(
+            invalid(parse_time("wall", text)).contains("is not a time"),
+            "{text}"
+        );
+    }
+    assert!(invalid(parse_time("wall", "0s")).contains("more than zero"));
+}
+
+#[test]
+fn a_memory_size_past_every_address_is_refused() {
+    assert!(invalid(parse_memory("9223372036854775808")).contains("is not a memory size"));
+    assert!(invalid(parse_memory("99999999999GB")).contains("is not a memory size"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_that_is_not_utf_8_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let directory = std::env::temp_dir().join(format!("aura-limits-{}", std::process::id()));
+    let target = directory.join(std::ffi::OsStr::from_bytes(b"bad-\xff"));
+    std::fs::create_dir_all(&target).unwrap();
+    let link = directory.join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let found = resolve_path("read", link.to_str().unwrap());
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert!(invalid(found).contains("not UTF-8"));
+}

@@ -331,3 +331,7 @@ pub fn decode_arguments(
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod tests;
