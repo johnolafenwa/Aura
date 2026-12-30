@@ -3135,3 +3135,64 @@ All four layouts agreed at five spreadsheet sizes. The original
 16-byte descriptor won at all three timed sizes. At 1,200 rows, 47
 rotations gave 75.98 ms for the control and 78.71, 78.08 and 82.73 ms
 for the larger descriptors. The row layout stays unchanged.
+
+## Small Counter Allocation Experiment
+
+Placing the eight short counter slots in the dictionary's existing
+allocation removed one allocation. The first test found the keys
+outside it. With inline slots all 82 collection and counter tests
+passed. A four-key create, update and read probe proved all 18 checks
+and took 0.983 times the previous wall time over 39 pairs.
+
+The interpreter took 1.087 times its control over 61 pairs. Its
+interval was 1.071 to 1.101. The wall time intervals included one
+for the cache, ledger, word count and SQL over 31 pairs each. The
+branch keeps the smaller outer allocation and separate counter slots.
+
+## Write Replacements Into Reserved Space
+
+Check the size of a literal replacement chain before changing the
+output, even when a pending join has failed. This pass records the
+first change and the exact byte count. The join reserves the separator
+and escaped part together. Replacement then writes into that space.
+An unchanged part needs one copy. A replacement that exceeds the
+limit runs the original call so the failure belongs to the helper.
+
+- The new test needed the size and write operations. It checks the
+  output bytes, ASCII bit, allocation address and capacity for inline,
+  Unicode, repeated and long strings. It also checks overflow before a
+  write. All 141 focused runtime tests passed.
+- Release and retained-check builds matched MIR on 3,200 inputs.
+  Both large failure probes kept AU4005 and the diagnostic message.
+  Neither diagnostic had a source span. The first named `escape`
+  and its callers. The other named `render` and its caller.
+- Short and longer escaping probes took 0.807 and 0.852 times their
+  previous wall times across 39 alternating pairs each. Plain text
+  took 1.009 and its interval included one. The probes call the
+  existing fixture helper. Five checks proved. An extra assertion
+  about output length did not prove because the verifier does not
+  model the length after replacement. The harness checked the byte
+  length against independent replacements for all three inputs.
+- The template renderer took 0.959 times its control over 49 pairs.
+  The wall time interval was 0.945 to 0.984. The CPU ratio was 0.959.
+  The intervals included one for Markdown, the browser, word count
+  and SQL. These timings shared the host with compiler tests.
+
+## Two Compiler Experiments
+
+A second attempt at the regex state transition checked list shapes
+and available capacity before changing a mark or appending. It
+resumed the original function on the first guard failure. All four
+variants agreed with the control on five inputs. At 5,000 lines the
+inline transition took 165.79 ms against 170.24. At 18,000 lines it
+took 610.17 ms against 612.96. The single-iteration version took
+172.88 and 655.34 ms. The small gain varied with the input and the
+placement of the call. The compiler keeps the existing method call.
+
+For unsigned products with both factors bounded by a modulus of the
+form `2^k - 1`, a shift and mask can fold the high bits into the low
+bits. The prototype checked the range of each input, including every
+incoming value of a loop variable. Nine programs agreed on both
+inputs. Median paired wall times across programs were 1.008 and 1.012
+times the control for one fold and two folds. CPU ratios were 1.010
+and 0.993. LLVM keeps choosing the instruction sequence for remainder.

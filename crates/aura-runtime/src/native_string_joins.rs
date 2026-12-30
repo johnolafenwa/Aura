@@ -9,14 +9,20 @@ use crate::text::Text;
 const TOO_LONG: i64 = -1;
 const ALLOCATION_FAILED: i64 = -2;
 
-fn append(output: &mut Text, status: i64, separator: &[u8], part: &[u8]) -> i64 {
+fn append(
+    output: &mut Text,
+    status: i64,
+    separator: &[u8],
+    part_len: usize,
+    write: impl FnOnce(&mut Text),
+) -> i64 {
     if status < 0 {
         return status;
     }
     let separator = if status == 0 { &[] } else { separator };
     let Some(extra) = separator
         .len()
-        .checked_add(part.len())
+        .checked_add(part_len)
         .filter(|&n| n <= crate::runtime_value::MAX_STRING_BYTES.saturating_sub(output.len()))
     else {
         return TOO_LONG;
@@ -24,14 +30,18 @@ fn append(output: &mut Text, status: i64, separator: &[u8], part: &[u8]) -> i64 
     if output.try_reserve(extra).is_err() {
         return ALLOCATION_FAILED;
     }
-    for bytes in [separator, part] {
-        if !bytes.is_empty() {
-            let (word, ascii) = literal_part(bytes);
-            let fits = output.push_within_capacity(word, ascii);
-            debug_assert!(fits, "reserved both parts");
-        }
-    }
+    write_part(output, separator);
+    write(output);
     1
+}
+
+#[inline]
+fn write_part(output: &mut Text, bytes: &[u8]) {
+    if !bytes.is_empty() {
+        let (word, ascii) = literal_part(bytes);
+        let fits = output.push_within_capacity(word, ascii);
+        debug_assert!(fits, "reserved both parts");
+    }
 }
 
 fn fail(status: i64) -> ! {
@@ -68,7 +78,9 @@ pub extern "C-unwind" fn aura_direct_join_push(
         // SAFETY: the caller keeps both views available until this call returns.
         let separator = unsafe { view(separator, separator_len) };
         let part = unsafe { view(part, part_len) };
-        let status = append(output, status, separator, part);
+        let status = append(output, status, separator, part.len(), |out| {
+            write_part(out, part)
+        });
         // SAFETY: the builder is private. Reserving may move its bytes.
         unsafe { refresh_text_view(header, output) };
         status
@@ -156,14 +168,18 @@ pub extern "C-unwind" fn aura_direct_join_buffer_push(
             moved.as_bytes()
         };
         // SAFETY: the private builder passed the tuple check above.
-        unsafe { append_to_buffer(builder, bytes) };
+        unsafe { append_to_buffer(builder, bytes.len(), |out| write_part(out, bytes)) };
     })
 }
 
 /// The caller holds a private join tuple for writing. No part can
 /// alias it because the compiler permits only appends before the join.
 #[inline]
-unsafe fn append_to_buffer(builder: *mut OpaqueValue, bytes: &[u8]) {
+unsafe fn append_to_buffer(
+    builder: *mut OpaqueValue,
+    part_len: usize,
+    write: impl FnOnce(&mut Text),
+) {
     // SAFETY: only an append can reach this confined tuple. A part
     // cannot alias it because no instruction may read from it.
     let Value::Tuple(tuple) = (unsafe { &mut *(*builder).value.get() }) else {
@@ -175,7 +191,13 @@ unsafe fn append_to_buffer(builder: *mut OpaqueValue, bytes: &[u8]) {
         runtime_error("expected a private join buffer")
     };
     let status = state.as_i128().expect("join status") as i64;
-    *state = IntegerValue::from_i64(append(output, status, separator.as_bytes(), bytes));
+    *state = IntegerValue::from_i64(append(
+        output,
+        status,
+        separator.as_bytes(),
+        part_len,
+        write,
+    ));
 }
 
 /// A failed replacement needs the original helper's frame. Return
@@ -204,13 +226,12 @@ pub extern "C-unwind" fn aura_direct_try_join_replaced(
         // by literal_replace_table for this exact helper.
         let table = unsafe { slice::from_raw_parts(table_ptr, table_len) };
         let input = literal_str(input, input_len);
-        let Ok(replaced) = text_methods::replace_view(input, table) else {
+        let Ok(plan) = text_methods::checked_replacement(input, table) else {
             return 0;
         };
-        let part = replaced.as_ref().map_or(input, Text::as_str);
-        // SAFETY: the input and its replacement are separate from
-        // the private tuple. The caller holds them until this returns.
-        unsafe { append_to_buffer(builder, part.as_bytes()) };
+        // SAFETY: the input and table are separate from the private
+        // tuple. The caller holds both until the write completes.
+        unsafe { append_to_buffer(builder, plan.len(), |out| plan.write_to(out)) };
         1
     })
 }

@@ -24,7 +24,8 @@ Last updated: 2026-12-30
   large scalar fills. Keep bulk fills with a proved length invariant.
   Sort short compact strings together with their original positions.
   Use two radix passes on large lists of nearby int64 values. Convert
-  the case of short borrowed ASCII strings in one word.
+  the case of short borrowed ASCII strings in one word. Write escaped
+  text into the space a private join reserves for it.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -59,7 +60,10 @@ Last updated: 2026-12-30
   Word frequency took 0.896 times its prior wall time across 49 pairs.
   With compiler tests running, all 34 outputs matched at `a00b24b2`.
   Medians were 0.939 times checked Rust and 0.925 times release Rust.
-- Remaining: test smaller dictionary allocations and sparse deletions.
+  The template renderer took 0.959 times its previous wall time over
+  49 pairs. Both native modes matched MIR on 3,200 escaping cases.
+  The larger counter layout slowed the interpreter and was dropped.
+- Remaining: measure sparse deletions, text lookups and JSON object reads.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

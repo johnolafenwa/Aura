@@ -55,6 +55,23 @@ pub(crate) fn replace_from_table(text: &Text, table: &[u8]) -> Result<Text> {
 
 /// Return None when the caller can use the original bytes unchanged.
 pub(crate) fn replace_view(text: &str, table: &[u8]) -> Result<Option<Text>> {
+    let plan = checked_replacement(text, table)?;
+    if plan.first == text.len() {
+        return Ok(None);
+    }
+    let mut output = if plan.len() <= INLINE_CAPACITY {
+        Text::default()
+    } else {
+        reserved_string(Some(plan.len()))?.into()
+    };
+    plan.write_to(&mut output);
+    Ok(Some(output))
+}
+
+/// Preflight a literal chain before changing a caller's output. A
+/// failed replacement still belongs to the method, even when the
+/// enclosing join has already exceeded its own limit.
+pub(crate) fn checked_replacement<'a>(text: &'a str, table: &'a [u8]) -> Result<Replacement<'a>> {
     // Even a no-match replacement checks the allocation limit.
     if text.len() > MAX_STRING_BYTES {
         return Err(string_too_long());
@@ -71,24 +88,55 @@ pub(crate) fn replace_view(text: &str, table: &[u8]) -> Result<Option<Text>> {
                 .ok_or_else(string_too_long)?;
         }
     }
-    if first == text.len() {
-        return Ok(None);
+    if len > MAX_STRING_BYTES {
+        return Err(string_too_long());
     }
-    let mut output = if len <= INLINE_CAPACITY {
-        Text::default()
-    } else {
-        reserved_string(Some(len))?.into()
-    };
-    let mut last = 0;
-    for (index, &byte) in text.as_bytes().iter().enumerate().skip(first) {
-        let at = offsets[byte as usize] as usize;
-        if at != 0 {
-            let size = data[at - 1] as usize;
-            output.push_str(&text[last..index]);
-            output.push_str(std::str::from_utf8(&data[at..at + size]).expect("UTF-8 replacement"));
-            last = index + 1;
+    Ok(Replacement {
+        text,
+        offsets,
+        data,
+        len,
+        first,
+    })
+}
+
+pub(crate) struct Replacement<'a> {
+    text: &'a str,
+    offsets: &'a [u8],
+    data: &'a [u8],
+    len: usize,
+    first: usize,
+}
+
+impl Replacement<'_> {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Write directly into the space reserved by the string or join.
+    pub(crate) fn write_to(self, output: &mut Text) {
+        debug_assert!(self.len <= output.capacity() - output.len());
+        let Self {
+            text,
+            offsets,
+            data,
+            first,
+            ..
+        } = self;
+        let mut last = 0;
+        for (index, &byte) in text.as_bytes().iter().enumerate().skip(first) {
+            let at = offsets[byte as usize] as usize;
+            if at != 0 {
+                let size = data[at - 1] as usize;
+                if last != index {
+                    output.push_str(&text[last..index]);
+                }
+                output.push_str(
+                    std::str::from_utf8(&data[at..at + size]).expect("UTF-8 replacement"),
+                );
+                last = index + 1;
+            }
         }
+        output.push_str(&text[last..]);
     }
-    output.push_str(&text[last..]);
-    Ok(Some(output))
 }

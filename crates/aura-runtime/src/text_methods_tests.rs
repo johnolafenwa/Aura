@@ -268,3 +268,42 @@ fn a_table_can_return_an_unchanged_borrowed_view() {
     let changed = replace_view("  aβ  ".trim(), &table).unwrap().unwrap();
     assert_eq!(changed.as_str(), "a🍎β");
 }
+
+#[test]
+fn checked_replacements_write_into_the_reserved_join_without_growing_it() {
+    use crate::text::Text;
+    for changes in [
+        [("x", "xy"), ("y", "yes")],
+        [("<", "&lt;"), ("&", "🐞")],
+        [("x", "xx"), ("x", "yx")],
+    ] {
+        let table = literal_replace_table(&changes).unwrap();
+        for prefix in ["", "head", "ç", "a long prefix that lives on the heap"] {
+            for input in ["", "xy", "hello", "x&y<", "🌷x<&", &"x<y🌷&".repeat(300)] {
+                let expected = changes
+                    .iter()
+                    .fold(input.to_owned(), |x, &(from, to)| x.replace(from, to));
+                let plan = super::checked_replacement(input, &table).unwrap();
+                assert_eq!(plan.len(), expected.len());
+                let mut result = Text::from(prefix);
+                result.try_reserve(plan.len()).unwrap();
+                let ptr = result.as_bytes().as_ptr();
+                let capacity = result.capacity();
+                plan.write_to(&mut result);
+                assert_eq!(result.as_str(), format!("{prefix}{expected}"));
+                assert_eq!(result.as_bytes().as_ptr(), ptr);
+                assert_eq!(result.capacity(), capacity);
+                assert_eq!(result.is_ascii(), result.as_str().is_ascii());
+            }
+        }
+    }
+    let table = literal_replace_table(&[("a", "aa"); 7]).unwrap();
+    let over = "a".repeat(MAX_STRING_BYTES / 128 + 1);
+    assert_eq!(
+        super::checked_replacement(&over, &table)
+            .err()
+            .unwrap()
+            .code,
+        "AU4005"
+    );
+}
