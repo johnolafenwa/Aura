@@ -6178,6 +6178,94 @@ def every(xs: list[int64]) -> bool:
 }
 
 #[test]
+fn scalar_generator_reductions_keep_direct_scalar_calls_and_reject_other_calls() {
+    let source = r#"
+def times(x: int64, k: int64) -> int64:
+    return x * k
+
+def keeps(x: int64) -> bool:
+    return x > 0
+
+def square(x: int64) -> int64:
+    return x * x
+
+def visit(x: int64) -> int64:
+    print(x)
+    return x
+
+def shifted(x: int64, by: int64 = 1) -> int64:
+    return x + by
+
+def identity[T](x: own T) -> T:
+    return x
+
+def sum_scaled(xs: list[int64], k: int64) -> int64:
+    return sum(times(x, k) for x in xs if keeps(x))
+
+def nested(n: int64) -> int64:
+    return max(times(square(x), 2) for x in range(n))
+
+def filtered(n: int64) -> bool:
+    return all(keeps(i) for i in range(n))
+
+def with_effects(n: int64) -> int64:
+    return sum(visit(x) for x in range(n))
+
+def shadowed(n: int64) -> int64:
+    square = visit
+    return sum(square(x) for x in range(n))
+
+def with_default(n: int64) -> int64:
+    return sum(shifted(x) for x in range(n))
+
+def generic(n: int64) -> int64:
+    return sum(identity(x) for x in range(n))
+"#;
+    let module = crate::lower_source_to_mir(source).expect("generator helper calls");
+    validate_loan_flow(&module).expect("the direct calls preserve loans");
+    for (name, direct) in [
+        ("sum_scaled", true),
+        ("nested", true),
+        ("filtered", true),
+        ("with_effects", false),
+        ("shadowed", false),
+        ("with_default", false),
+        ("generic", false),
+    ] {
+        let function = module.functions.iter().find(|f| f.name == name).unwrap();
+        let adapter = function.blocks.iter().flat_map(|b| &b.instructions).any(|i| {
+            matches!(i, Instruction::Assign { value: Rvalue::Call { callee, .. }, .. }
+                if callee.member_parts().is_some_and(|part| matches!(part.field, "map" | "filter" | "collect" | "all")))
+        });
+        assert_eq!(!adapter, direct, "{name}");
+    }
+}
+
+#[test]
+fn scalar_generator_reductions_helper_traps_keep_the_original_order() {
+    let source = r#"
+def scaled(i: int64) -> int64:
+    return i * 4500000000000000000
+
+def main():
+    print(sum(scaled(i) for i in range(1, 4)))
+"#;
+    let error = crate::run_source(source).expect_err("the third product overflows before the sum");
+    assert_eq!(error.code, "AU4002");
+    assert_eq!(error.span.unwrap().line, 3, "{error:?}");
+    let source = r#"
+def less(x: int64) -> bool:
+    return 8 // x < 4
+
+def main():
+    values = [1, 0]
+    print(all(less(x) for x in values))
+    print(any(less(x) for x in [0] if x != 0))
+"#;
+    assert_eq!(crate::run_source(source).unwrap().stdout, "false\nfalse\n");
+}
+
+#[test]
 fn scalar_generator_reductions_preserve_failure_order_and_first_overflow() {
     // The producer fails before sum would report an earlier overflowing prefix.
     let source = r#"

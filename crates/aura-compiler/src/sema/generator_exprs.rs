@@ -131,7 +131,11 @@ impl FunctionChecker<'_> {
 /// A direct reduction can bind a scalar in its caller, without creating an
 /// iterator or a closure. No call in the producer can mutate the source or
 /// a capture: reading a list in place then sees exactly its snapshot.
-pub(super) fn scalar_reduction(argument: &Expr, locals: &HashMap<String, LocalBinding>) -> bool {
+pub(super) fn scalar_reduction(
+    checker: &FunctionChecker<'_>,
+    argument: &Expr,
+    locals: &HashMap<String, LocalBinding>,
+) -> bool {
     let ExprKind::Comprehension {
         output: ComprehensionOutput::Generator(element),
         clauses,
@@ -184,35 +188,93 @@ pub(super) fn scalar_reduction(argument: &Expr, locals: &HashMap<String, LocalBi
         }
         _ => return false,
     }
-    fn pure(expr: &Expr, target: &str, locals: &HashMap<String, LocalBinding>) -> bool {
-        let visit = |e: &Expr| pure(e, target, locals);
-        match &expr.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
-            ExprKind::Name(name) => {
-                name == target
-                    || locals.get(name).is_some_and(|b| {
-                        !b.assignable
-                            && !b.mutable_place
-                            && b.view.is_none()
-                            && b.passing != ReceiverKind::BorrowMut
-                            && (super::is_numeric_type(&b.ty) || b.ty == Type::named("bool"))
-                    })
-            }
-            ExprKind::Unary { expr, .. } | ExprKind::Group(expr) => visit(expr),
-            ExprKind::Binary { left, right, .. } => visit(left) && visit(right),
-            ExprKind::CompareChain { first, links } => {
-                visit(first) && links.iter().all(|link| visit(&link.operand))
-            }
-            ExprKind::Conditional {
-                then_expr,
-                condition,
-                else_expr,
-            } => visit(condition) && visit(then_expr) && visit(else_expr),
-            _ => false,
-        }
-    }
-    let eligible = |expr: &Expr| pure(expr, target, locals);
+    let variable = |name: &str| {
+        name == target
+            || locals.get(name).is_some_and(|b| {
+                !b.assignable
+                    && !b.mutable_place
+                    && b.view.is_none()
+                    && b.passing != ReceiverKind::BorrowMut
+                    && scalar(&b.ty)
+            })
+    };
+    // A call through a local can capture the source. Neither a local nor
+    // the item binder may stand between the name and its declaration.
+    let helper = |name: &str, arity| {
+        name != target
+            && !locals.contains_key(name)
+            && super::BuiltinFunction::from_name(name).is_none()
+            && checker.resolve_function_info(name).is_some_and(|function| {
+                function.module_name == checker.module_name && scalar_helper(function, arity)
+            })
+    };
+    let eligible = |expr: &Expr| scalar_expression(expr, &variable, &helper);
     eligible(element) && clause.filters.iter().all(eligible)
+}
+
+/// A single scalar return can neither mutate a capture nor observe a
+/// change to the source list. Check the body and contracts structurally,
+/// without assuming a proof marker implies purity. Keep the actual call:
+/// preconditions, arithmetic and postconditions run in their usual order.
+fn scalar_helper(function: &super::FunctionInfo, arity: usize) -> bool {
+    let decl = &function.decl;
+    let [crate::ast::Stmt::Return(ret)] = decl.body.as_slice() else {
+        return false;
+    };
+    let scalar = |ty: &Type| super::is_numeric_type(ty) || *ty == Type::named("bool");
+    let parameter = |name: &str| decl.params.iter().any(|p| p.name == name);
+    let no_calls = |_: &str, _: usize| false;
+    decl.params.len() == arity
+        && decl
+            .params
+            .iter()
+            .all(|p| p.mode == ParamMode::Default && !p.keyword_only && p.default.is_none())
+        && decl.type_params.is_empty()
+        && decl.decorators.is_empty()
+        && decl.machine.is_none()
+        && !decl.spec
+        && !decl.lemma
+        && function.signature.params.iter().all(scalar)
+        && scalar(&function.signature.return_type)
+        && ret
+            .value
+            .as_ref()
+            .is_some_and(|expr| scalar_expression(expr, &parameter, &no_calls))
+        && decl.contracts.iter().all(|c| {
+            let name = |n: &str| {
+                parameter(n) || n == "result" && c.kind == crate::ast::ContractKind::Ensures
+            };
+            c.olds.is_empty() && scalar_expression(&c.condition, &name, &no_calls)
+        })
+}
+
+fn scalar_expression(
+    expr: &Expr,
+    variable: &impl Fn(&str) -> bool,
+    helper: &impl Fn(&str, usize) -> bool,
+) -> bool {
+    let visit = |e: &Expr| scalar_expression(e, variable, helper);
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+        ExprKind::Name(name) => variable(name),
+        ExprKind::Call { callee, args } => {
+            matches!(&callee.kind, ExprKind::Name(name) if helper(name, args.len()))
+                && args
+                    .iter()
+                    .all(|arg| arg.name.is_none() && visit(&arg.value))
+        }
+        ExprKind::Unary { expr, .. } | ExprKind::Group(expr) => visit(expr),
+        ExprKind::Binary { left, right, .. } => visit(left) && visit(right),
+        ExprKind::CompareChain { first, links } => {
+            visit(first) && links.iter().all(|link| visit(&link.operand))
+        }
+        ExprKind::Conditional {
+            then_expr,
+            condition,
+            else_expr,
+        } => visit(condition) && visit(then_expr) && visit(else_expr),
+        _ => false,
+    }
 }
 
 /// Records that the direct generator expression argument of the builtin

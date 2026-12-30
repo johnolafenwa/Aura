@@ -226,6 +226,37 @@ impl Lowerer<'_> {
         }
     }
 
+    /// For a direct unary call on the loop index, also try the same
+    /// polynomial bound on its scalar return. Only the checker-approved
+    /// calls in a direct reduction reach here. Compute the bound from the
+    /// body, never from an unproved postcondition. The actual call stays
+    /// in the loop and the verifier must check the resulting invariant.
+    fn generator_item_maximum(&self, element: &Expr, index: &str, limit: u128) -> Option<u128> {
+        let ExprKind::Call { callee, args } = &element.kind else {
+            return maximum(element, index, limit);
+        };
+        let ExprKind::Name(name) = &callee.kind else {
+            return None;
+        };
+        let [arg] = args.as_slice() else { return None };
+        if !matches!(&arg.value.kind, ExprKind::Name(n) if n == index) {
+            return None;
+        }
+        let function = self.resolve_function_info(name)?;
+        if function.signature.params.as_slice() != [Type::named("int64")]
+            || function.signature.return_type != Type::named("int64")
+        {
+            return None;
+        }
+        let [param] = function.decl.params.as_slice() else {
+            return None;
+        };
+        let [crate::ast::Stmt::Return(ret)] = function.decl.body.as_slice() else {
+            return None;
+        };
+        maximum(ret.value.as_ref()?, &param.name, limit)
+    }
+
     /// When even the largest possible prefix fits, a producer error can
     /// never compete with a sum overflow. Use a normal checked addition
     /// and offer the corresponding invariant to the ordinary loop checker.
@@ -256,7 +287,7 @@ impl Lowerer<'_> {
             }
             _ => return None,
         };
-        let item = maximum(element, index, limit)?;
+        let item = self.generator_item_maximum(element, index, limit)?;
         if limit.checked_mul(item)? > i64::MAX as u128 {
             return None;
         }

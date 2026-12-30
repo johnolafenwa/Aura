@@ -2102,3 +2102,36 @@ eligible text values can share one builder with its literals.
   With the same runtime and the usual suite input, 71 pairs gave median
   wall and CPU time ratios of 0.953 and 0.957. Bootstrap intervals were
   0.902 to 0.996 and 0.939 to 0.991. Compiler tests shared the machine.
+
+## Scalar Helpers In Generators
+
+A direct scalar reduction can call an ordinary function in the same
+module. The function must have a single scalar return expression over
+its scalar parameters. Both the body and contracts exclude calls and
+reads of other state. Positional, shared parameters keep the original
+calling convention. Captured callables, effects, defaults, generics,
+decorators and mutable arguments keep the iterator adapters.
+
+The reduction still calls the helper. A unary integer helper applied
+to the range index can supply a polynomial upper bound from its body.
+The verifier checks the precondition at the call and checks the
+resulting prefix invariant. A postcondition alone cannot supply this
+bound. The same calculation handles the direct arithmetic expression.
+
+- Initially the adapter collected the result and strict verification
+  failed on the helper precondition and the sum. With direct calls,
+  all 16 fixture checks proved. Fourteen focused tests passed, including
+  negative tests for a stronger precondition, an incorrect return and
+  an incorrect bound. All 11 example checks proved. The example printed
+  120 on MIR and native. The ten book checks passed.
+- Additional programs matched 69 results across fallback calls,
+  bounded sums, nested arithmetic, filters and short-circuiting.
+  Four error cases retained the code, message and location, including
+  an earlier prefix overflow followed by a later failing product.
+- With 200,000 inputs the generator with helpers allocated and freed
+  three boxes against 3,666,680. The old example required verification
+  to be disabled to run. The new version proved all 15 checks.
+  Over seven runs the medians were 2.82 and 858.54 ms respectively.
+  On 64 changing limits near one million, the generator took 0.909
+  times the corresponding loop over 17 rotations. Compiler tests
+  shared the machine. Both Rust profiles agreed on seven input sizes.

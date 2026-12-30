@@ -1192,6 +1192,20 @@ def main():
 }
 
 #[test]
+fn scalar_generator_reductions_check_helper_contracts_in_the_loop() {
+    let source = include_str!("../tests/fixtures/run-pass/generator_scalar_helpers.au");
+    assert_proved(source);
+    for wrong in [
+        source.replace("x < 1_000_000", "x < 5"),
+        source.replace("result <= n * 1_000_000_000_000", "result == 0"),
+        source.replace("return x * x", "return x * x + 1"),
+    ] {
+        let Some(report) = verify(&wrong) else { return };
+        assert!(!report.is_proved(), "{wrong}");
+    }
+}
+
+#[test]
 fn scalar_generator_reductions_refuse_false_or_overflowing_bounds() {
     for source in [
         "def f(n: int64) -> int64:\n    requires 0 <= n and n <= 50\n    ensures result == 0\n    return sum(i * i for i in range(n))\n",

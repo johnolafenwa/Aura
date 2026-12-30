@@ -13004,7 +13004,7 @@ impl<'a> FunctionChecker<'a> {
                                 builtin.name()
                             ),
                         )?;
-                        if generator_exprs::scalar_reduction(&values_arg.value, locals) {
+                        if generator_exprs::scalar_reduction(self, &values_arg.value, locals) {
                             return Err(self.record_generator(
                                 values_arg.value.span,
                                 generator_exprs::GeneratorSource::Reduction,

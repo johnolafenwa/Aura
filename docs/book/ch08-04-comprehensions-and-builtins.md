@@ -173,10 +173,15 @@ $ aura run examples/collections/filtered_sum.au
 120
 ```
 
-The `requires` clause caps the limit at 1,000. Each square is at most
-1,000,000, and the filter can only reduce the number of squares we add.
-That gives us the upper bound in `ensures`. Run `aura verify --strict
-examples/collections/filtered_sum.au` to check it.
+The range starts at zero and stops before `limit`. Since `limit` is at
+most 1,000, every call to `square` meets its precondition. Each square
+is at most 1,000,000. The filter can only reduce the number of terms.
+That gives us the upper bound in `ensures`.
+
+Aura checks this generator as a loop. It can follow the range into
+`square` because the helper returns a single arithmetic expression of
+its argument. Run `aura verify --strict examples/collections/filtered_sum.au`
+to check both functions.
 
 ## Reducing a collection to one value
 

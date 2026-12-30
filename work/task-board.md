@@ -135,8 +135,12 @@ Last updated: 2026-12-30
   Out-of-order numbered counter keys cut cache CPU time to 0.782
   over 103 pairs. All 2,036 runtime tests passed. Kept signed-limit
   lookup tests and dropped the inconclusive change to return values.
-- Remaining: check direct field appends, adjacent text formatting and
-  generator reductions that call scalar helpers. Profile SQL and the browser.
+  Appending a field and joining text passed 166 focused tests. Record
+  sorting took 0.953 times its previous time over 71 pairs. Generators
+  with scalar helpers proved all 16 fixture checks, passed 14 focused
+  tests and took 0.909 times a hand-written loop in a preliminary run.
+- Remaining: test direct sums over proved ranges, then profile the slow
+  programs in the new comparison.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
   experiments after mixed results. Dropped a change to arithmetic after
