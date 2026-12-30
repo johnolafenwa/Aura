@@ -16,7 +16,7 @@ Last updated: 2026-12-30
 - Done: `aura build --dev`, faster code generation in every build, and the
   build-time check. ADR-0330, ADR-0331, checkpoint 102, manual, book and
   changelog. [Work note](2026-12-30-fast-rebuilds.md)
-- Remaining: CI. Merges after 0.19.0 is published.
+- Remaining: CI on the PR.
 
 ## Remove proved checks by default (in review)
 
