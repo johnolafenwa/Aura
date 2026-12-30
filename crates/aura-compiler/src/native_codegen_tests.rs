@@ -19853,6 +19853,93 @@ def main():
 }
 
 #[test]
+fn integer_contract_captures_keep_the_comparison_operands_until_failure() {
+    let source = include_str!("../tests/fixtures/run-fail/contract_capture_chain.au");
+    let mir = lower_source_to_mir(source).expect("the detailed comparison lowers");
+    let uses_links = |mir: &crate::mir::MirModule| {
+        let m = super::validated_for_emission(mir).expect("the detailed comparison validates");
+        let recursive = crate::mir::recursion::recursive_functions(&m);
+        let classes = m
+            .classes
+            .iter()
+            .map(|c| (c.name.clone(), c.clone()))
+            .collect();
+        let total = super::total_leaves(&m, &classes);
+        assert!(!total.contains("reserve"));
+        super::caller_chains::chain_callees(&m, &classes, &total, &recursive)
+    };
+    let links = uses_links(&mir);
+    assert!(
+        links.contains("reserve") && links.contains("transfer"),
+        "{links:?}"
+    );
+    let narrow = lower_source_to_mir(&source.replace("int64", "int32")).unwrap();
+    assert!(!uses_links(&narrow).contains("reserve"));
+
+    // Test the rewrite itself here. Module resolution would specialize
+    // a general format of a known integer before this pass can see it.
+    for extra_use in [false, true] {
+        let mut changed = mir.clone();
+        let reserve = changed
+            .functions
+            .iter_mut()
+            .find(|f| f.name == "reserve")
+            .unwrap();
+        let fail = reserve
+            .blocks
+            .iter_mut()
+            .find(|b| matches!(b.terminator, Terminator::AssertFail { .. }))
+            .unwrap();
+        let label = fail.label.clone();
+        let Instruction::Assign {
+            target,
+            value: Rvalue::FormatString { parts },
+        } = &mut fail.instructions[0]
+        else {
+            panic!()
+        };
+        if extra_use {
+            // A use elsewhere must also keep the string temporary live,
+            // even when the failure block still has exactly two statements.
+            let extra = Instruction::Retain {
+                place: target.clone(),
+            };
+            reserve
+                .blocks
+                .iter_mut()
+                .find(|b| b.label != label)
+                .unwrap()
+                .instructions
+                .push(extra);
+        } else {
+            let crate::mir::MirFormatPart::Int64(operand) = &parts[0] else {
+                panic!()
+            };
+            parts[0] = crate::mir::MirFormatPart::Value(operand.clone());
+            assert!(uses_links(&changed).contains("reserve"));
+        }
+        super::caller_chains::delay_integer_captures(&mut changed);
+        let reserve = changed
+            .functions
+            .iter()
+            .find(|f| f.name == "reserve")
+            .unwrap();
+        let fail = reserve.blocks.iter().find(|b| b.label == label).unwrap();
+        assert_eq!(fail.instructions.len(), 2);
+    }
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let symbols = exact_referenced_symbols(&object);
+    for name in [
+        "aura_direct_enter_caller_chain",
+        "aura_direct_assert_fail_detailed",
+        "aura_direct_format_begin_i64",
+    ] {
+        assert!(symbols.contains(name), "{name}");
+    }
+    emit_host_object(&mir).expect("the captured operands emit");
+}
+
+#[test]
 fn contract_failures_defer_the_frame_until_the_failing_edge() {
     for (source, callee) in [
         (
@@ -19864,7 +19951,9 @@ fn contract_failures_defer_the_frame_until_the_failing_edge() {
             "aura_fn_next_up",
         ),
     ] {
-        let mir = lower_source_to_mir(source).expect("the contract lowers");
+        // A non-int64 capture still goes through the general formatter.
+        let mir =
+            lower_source_to_mir(&source.replace("int64", "int32")).expect("the contract lowers");
         let object = emit_unoptimized_object(&mir).expect("the contract emits");
         let calls = object_function_referenced_symbols(&object, callee);
         assert!(

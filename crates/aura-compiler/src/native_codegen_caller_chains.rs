@@ -25,6 +25,102 @@ use std::collections::{HashMap, HashSet};
 
 use super::*;
 
+/// In the native copy, carry a checked comparison's two int64 operands
+/// into the failure terminator. Rendering them there keeps the same order
+/// and allows the call graph to see that printing these integers cannot
+/// invoke a user-defined Display method. Other captures stay as strings.
+pub(super) fn delay_integer_captures(module: &mut MirModule) {
+    for function in &mut module.functions {
+        let possible = |block: &BasicBlock| {
+            matches!(
+                &block.terminator,
+                Terminator::AssertFail {
+                    kind: AssertKind::Requires | AssertKind::Ensures,
+                    message: Some(Operand::String(_)),
+                    captures, ..
+                } if captures.len() == 2 && block.instructions.len() == 2
+            )
+        };
+        if !function.blocks.iter().any(possible) {
+            continue;
+        }
+        let mut mentions = Vec::new();
+        for block in &function.blocks {
+            for inst in &block.instructions {
+                if let Instruction::Assign { target, .. } = inst {
+                    mentions.push(target.as_str());
+                }
+                crate::mir::instruction_place_mentions(inst, &mut mentions);
+            }
+            mentions.extend(crate::mir::terminator_place_mentions(&block.terminator));
+        }
+        let mut counts = HashMap::new();
+        for name in mentions {
+            let root = name.split(['.', '[']).next().unwrap_or(name);
+            *counts.entry(root).or_insert(0usize) += 1;
+        }
+        let types: HashMap<_, _> = function
+            .local_types
+            .iter()
+            .map(|l| (l.name.as_str(), &l.ty))
+            .collect();
+        let operand = |inst: &Instruction, capture: &crate::mir::AssertionCapture| {
+            let Instruction::Assign {
+                target,
+                value: Rvalue::FormatString { parts },
+            } = inst
+            else {
+                return None;
+            };
+            let [MirFormatPart::Int64(Operand::Place(word))] = parts.as_slice() else {
+                return None;
+            };
+            if !target.starts_with("%t")
+                || counts.get(target.as_str()) != Some(&2)
+                || !matches!(&capture.value, Operand::Place(p) if p == target)
+                || capture.ty != Type::named("int64")
+                || *types.get(target.as_str())? != &Type::named("str")
+                || *types.get(word.as_str())? != &capture.ty
+            {
+                return None;
+            }
+            Some((target.clone(), Operand::Place(word.clone())))
+        };
+        let mut changes = Vec::new();
+        for (id, block) in function
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| possible(b))
+        {
+            let Terminator::AssertFail { captures, .. } = &block.terminator else {
+                unreachable!()
+            };
+            if let (Some(left), Some(right)) = (
+                operand(&block.instructions[0], &captures[0]),
+                operand(&block.instructions[1], &captures[1]),
+            ) {
+                changes.push((id, left, right));
+            }
+        }
+        if changes.is_empty() {
+            continue;
+        }
+        let mut removed = HashSet::new();
+        for (id, (a, left), (b, right)) in changes {
+            let block = &mut function.blocks[id];
+            let Terminator::AssertFail { captures, .. } = &mut block.terminator else {
+                unreachable!()
+            };
+            captures[0].value = left;
+            captures[1].value = right;
+            block.instructions.clear();
+            removed.extend([a, b]);
+        }
+        function.local_types.retain(|l| !removed.contains(&l.name));
+    }
+}
+
 /// The functions of `module` whose calls lend a caller chain link (see the
 /// module documentation): frameless in body, on no call cycle, with no
 /// `mut` parameter and no safepoint, whose direct calls name only `total`

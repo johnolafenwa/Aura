@@ -78,6 +78,7 @@ Last updated: 2026-12-30
   Short timestamp layouts write digit pairs into inline text.
   Simple failed contracts can enter the pending caller records.
   Short text counters handle hint collisions in the inline lookup.
+  A failed int64 contract can format its operands at the reporting site.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -104,6 +105,8 @@ Last updated: 2026-12-30
   All 14 time tests passed. The date benchmark won 27 of 33 pairs.
   Caller records passed 153 focused compiler tests and 26 exact
   diagnostic comparisons. Five focused dictionary tests passed.
+  Integer comparisons passed 154 focused tests and all 27 diagnostic
+  cases. Six more cases matched MIR, including overflow and recovery.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

@@ -150,6 +150,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     frozen::omit_initializers(&mut module);
     peeled_loops::peel_short_loops(&mut module);
     index_choices::forward(&mut module);
+    caller_chains::delay_integer_captures(&mut module);
     Ok(module)
 }
 
@@ -8879,6 +8880,27 @@ impl<'a> FunctionCompiler<'a> {
                 span,
                 kind,
             } => {
+                // Render the two original words in order, before the
+                // message and labels, exactly where the MIR did so.
+                let is_word = |operand: &Operand| {
+                    let Operand::Place(word) = operand else {
+                        return false;
+                    };
+                    matches!(
+                        self.variable_types.get(word),
+                        Some(DirectType::Scalar(ScalarKind::Int64))
+                    )
+                };
+                let rendered = match captures.as_slice() {
+                    [left, right] if is_word(&left.value) && is_word(&right.value) => {
+                        let mut render = |value: &Operand| {
+                            self.compile_format_string(&[MirFormatPart::Int64(value.clone())])
+                                .map(|text| text.values[0])
+                        };
+                        Some((render(&left.value)?, render(&right.value)?))
+                    }
+                    _ => None,
+                };
                 let message = match message {
                     Some(message) => {
                         let message = self.load_operand(message)?;
@@ -8908,10 +8930,16 @@ impl<'a> FunctionCompiler<'a> {
                     [left, right] => {
                         let left_label = self.string_value(&left.label)?.values[0];
                         let left_type = self.string_value(&left.ty.to_string())?.values[0];
-                        let left_value = self.load_assertion_capture_value(&left.value)?;
+                        let left_value = match rendered {
+                            Some(words) => words.0,
+                            None => self.load_assertion_capture_value(&left.value)?,
+                        };
                         let right_label = self.string_value(&right.label)?.values[0];
                         let right_type = self.string_value(&right.ty.to_string())?.values[0];
-                        let right_value = self.load_assertion_capture_value(&right.value)?;
+                        let right_value = match rendered {
+                            Some(words) => words.1,
+                            None => self.load_assertion_capture_value(&right.value)?,
+                        };
                         self.builder.call(
                             self.runtime[RuntimeFn::AssertFailDetailed],
                             &[
@@ -24811,14 +24839,27 @@ fn leaf_body_calling(
                 Terminator::Return(operand) => plain_operand(operand),
                 // Only a chain body (and its ordinary entry) knows how
                 // to reconstruct the caller stack on this path. Keep
-                // computed messages and captured values on their
+                // computed messages and general formatting on their
                 // original reporting path.
                 Terminator::AssertFail {
                     kind: AssertKind::Requires | AssertKind::Ensures,
                     message: Some(Operand::String(_)),
                     captures,
                     ..
-                } => chain && captures.is_empty() && block.instructions.is_empty(),
+                } => {
+                    chain
+                        && block.instructions.is_empty()
+                        && captures.iter().all(|capture| {
+                            let Operand::Place(word) = &capture.value else {
+                                return false;
+                            };
+                            capture.ty == Type::named("int64")
+                                && function
+                                    .local_types
+                                    .iter()
+                                    .any(|local| local.name == *word && local.ty == capture.ty)
+                        })
+                }
                 Terminator::Goto(_) | Terminator::Branch { .. } => true,
                 _ => false,
             }

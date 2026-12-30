@@ -1750,3 +1750,28 @@ general lookup. The stored value was already correct.
   The interpreter's wall time ratio to the previous build was 1.015
   for 21 pairs and 0.999 for 51 more. The simpler fix keeps the
   existing hints. These timings do not measure the surviving change.
+
+## Integer Comparisons In Contracts
+
+A direct build can carry two int64 operands of a failed comparison
+to the reporting instruction. It still formats the left value before
+the right and both before the message. Dropping the two single-use
+formatting temporaries lets the call graph recognize small functions
+that need caller records only on failure. The rewrite applies after
+MIR validation. It changes neither the proof nor the recovery policy.
+
+- The new fixture initially emitted no call to enter the pending
+  records. Native and interpreted execution agree on the earlier
+  successful output, the failed comparison, both values and the full
+  chain of three functions. The intentionally invalid call uses
+  `--no-verify`. Its caller does not establish the required balance.
+- All 27 diagnostic fixtures matched. Six additional comparisons
+  with the interpreter covered both signed limits, a failed
+  postcondition, arithmetic overflow, recovery and a second trap
+  after recovery. The unit test checks an extra use of the temporary,
+  a general formatter and a narrower integer. Resolution specializes
+  a known int64 before the pass, so that case tests both stages.
+- In 41 paired runs of the date program on CPU 4, changing just
+  the compiler gave a median paired ratio of 0.951 for wall time
+  and 0.954 for CPU time. Other tests ran on different cores.
+- All 154 focused compiler tests passed.
