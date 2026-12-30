@@ -20023,7 +20023,7 @@ pub(crate) fn deferred_recovered_trap_value(
     })
 }
 
-fn recovered_trap_fields(mut trap: Diagnostic) -> BTreeMap<String, Value> {
+pub(crate) fn recovered_trap_fields(mut trap: Diagnostic) -> BTreeMap<String, Value> {
     let path = trap
         .call_frames
         .first_mut()

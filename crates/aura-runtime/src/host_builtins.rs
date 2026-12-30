@@ -1437,6 +1437,7 @@ pub fn host_builtin_function(name: &str) -> Option<HostBuiltinFn> {
         "math::factorial" => host_math_factorial,
         "math::comb" => host_math_comb,
         "math::perm" => host_math_perm,
+        crate::sandbox::host::NAME => crate::sandbox::host::host_sandbox_call,
         "control::__retry_validate" => host_control_retry_validate,
         "control::__retry_next_backoff" => host_control_retry_next_backoff,
         "control::__retry_cancel_if_requested" => host_control_retry_cancel_if_requested,

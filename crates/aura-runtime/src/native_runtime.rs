@@ -7322,6 +7322,104 @@ pub unsafe extern "C-unwind" fn aura_direct_run_root(thunk_ptr: i64) -> i32 {
     })
 }
 
+/// What a program that can be its own sandbox does first in `main`: a
+/// process its caller started as a sandbox gives up its rights here
+/// (ADR-0315).
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_sandbox_enter() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    crate::sandbox::child::enter(|_, _| Ok(()));
+}
+
+/// `aura_direct_run_root` for a program that can be its own sandbox. In a
+/// sandbox it runs the function the caller asked for, or `main` under the
+/// caller's limits, and ends the process.
+///
+/// # Safety
+///
+/// As for `aura_direct_run_root`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_sandbox_run_root(thunk_ptr: i64) -> i32 {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(child) = crate::sandbox::child::current() {
+        if child.runs_program() {
+            child.begin();
+            // SAFETY: the caller's contract.
+            let status = unsafe { aura_direct_run_root(thunk_ptr) };
+            child.finish_status(status);
+        }
+        run_sandboxed_function(child);
+    }
+    // SAFETY: the caller's contract.
+    unsafe { aura_direct_run_root(thunk_ptr) }
+}
+
+/// Runs the native function a sandbox was started for, and ends the process
+/// with its value or its trap.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_sandboxed_function(child: &'static crate::sandbox::child::Child) -> ! {
+    use crate::sandbox::{child::native_target, host::decode_arguments, limits::Trap, wire::Target};
+    let Target::Native {
+        offset,
+        code,
+        types,
+    } = &child.start.target
+    else {
+        child.finish_failed("the caller asked for an interpreted function");
+    };
+    let Some(thunk) = native_target(*offset, code) else {
+        child.finish_failed("the program's file changed after it started");
+    };
+    // SAFETY: the caller took the address from a function value of this same
+    // program, whose thunks all have this type.
+    let thunk: NativeThunk = unsafe { std::mem::transmute(thunk as usize) };
+    let run = move || {
+        with_direct_task_runtime_scope(|| {
+            with_cancellation_scope(CancellationContext::default(), || {
+                Ok(with_task_runtime_error_capture(|| {
+                    let arguments = decode_arguments(types, &child.body)
+                        .unwrap_or_else(|reason| child.finish_failed(&reason));
+                    let handles = arguments
+                        .into_iter()
+                        .map(|argument| {
+                            let handle = boxed_value(argument);
+                            // The function takes it over below.
+                            unregister_direct_owned_value(handle);
+                            handle as i64
+                        })
+                        .collect::<Vec<_>>();
+                    let claimed = allocate_direct_task_claim_flag();
+                    child.begin();
+                    // SAFETY: the handles were just made, one for each
+                    // parameter, and the process ends before they could be
+                    // released twice.
+                    let bytes = unsafe {
+                        claim_direct_task_args(&handles, claimed);
+                        let result = thunk(handles.as_ptr(), handles.len());
+                        with_value(result, |value| types.encode(value, &types.result))
+                    };
+                    match bytes {
+                        Ok(bytes) => child.finish_value(&bytes),
+                        Err(reason) => child.finish_failed(&reason),
+                    }
+                }))
+            })
+        })
+    };
+    let outcome = std::thread::Builder::new()
+        .stack_size(DIRECT_RUNTIME_STACK_SIZE)
+        .spawn(move || {
+            // SAFETY: the process ends with a trap, so what the abandoned
+            // frames owned needs no release.
+            unsafe { run_lightweight_root_task_with_forced_exit_cleanup(run, || {}) }
+        })
+        .map(std::thread::JoinHandle::join);
+    match outcome {
+        Ok(Ok(Err(trap))) => child.finish_trap(&Trap::of(trap)),
+        _ => child.finish_failed("the runtime failed to run the function"),
+    }
+}
+
 fn run_direct_root_task(thunk: NativeThunk) -> std::result::Result<Value, Diagnostic> {
     unsafe {
         run_direct_root_task_with_forced_exit_cleanup(thunk, || {
@@ -22042,6 +22140,7 @@ host_builtin_entries! {
     owned "math::factorial" => aura_host_math_factorial(host_builtins::host_math_factorial);
     owned "math::comb" => aura_host_math_comb(host_builtins::host_math_comb);
     owned "math::perm" => aura_host_math_perm(host_builtins::host_math_perm);
+    owned "sandbox::__aura_call" => aura_host_sandbox_call(crate::sandbox::host::host_sandbox_call);
     owned "control::__retry_validate" => aura_host_control_retry_validate(host_builtins::host_control_retry_validate);
     owned "control::__retry_next_backoff" => aura_host_control_retry_next_backoff(host_builtins::host_control_retry_next_backoff);
     owned "control::__retry_cancel_if_requested" => aura_host_control_retry_cancel_if_requested(host_builtins::host_control_retry_cancel_if_requested);

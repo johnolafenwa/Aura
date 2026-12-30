@@ -7,11 +7,13 @@
 //! makes the network connections it allows, and reads the result back. The
 //! caller trusts nothing the process sends once the function has started.
 //!
-//! `codec` carries the values, `limits` holds what a call may use, `wire`
-//! the messages, `supervisor` is the caller's side, and `child` the new
+//! `codec` carries the values, `limits` holds what a call may use, `host`
+//! is the operation both ways of running a program call, `wire` has the
+//! messages, `supervisor` is the caller's side, and `child` the new
 //! process, which `linux` and `macos` lock down.
 
 pub mod codec;
+pub mod host;
 pub mod limits;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

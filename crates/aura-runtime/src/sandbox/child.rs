@@ -197,6 +197,40 @@ impl Child {
     }
 }
 
+impl Trap {
+    /// The trap that ended the function, as the caller sees it.
+    pub fn of(diagnostic: crate::diag::Diagnostic) -> Self {
+        use crate::runtime_value::{recovered_trap_fields, Value};
+        let fields = recovered_trap_fields(diagnostic);
+        let text = |name: &str| match fields.get(name) {
+            Some(Value::String(text)) => text.as_str().to_string(),
+            _ => String::new(),
+        };
+        let number = |name: &str| match fields.get(name) {
+            Some(Value::Int(number)) => number.as_i128().unwrap_or_default() as i64,
+            _ => 0,
+        };
+        Trap {
+            code: text("code"),
+            message: text("message"),
+            path: text("path"),
+            line: number("line"),
+            column: number("column"),
+            frames: match fields.get("frames") {
+                Some(Value::Vec(frames)) => frames
+                    .elements
+                    .iter()
+                    .filter_map(|frame| match &*frame {
+                        Value::String(text) => Some(text.as_str().to_string()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            },
+        }
+    }
+}
+
 /// Writes out what the function printed: `exit` skips every handler.
 fn flush() {
     crate::runtime_value::flush_buffered_files();
@@ -252,4 +286,27 @@ fn connect(
     drop(theirs);
     wait(ours.as_raw_fd())?;
     read_answer(ours.as_raw_fd())
+}
+
+/// How far `thunk` is from code of the runtime, and the start of its code.
+/// The system moves a program each time it starts, but not its parts apart.
+pub fn native_entry(thunk: i64) -> (i64, Vec<u8>) {
+    let offset = thunk.wrapping_sub(anchor());
+    // SAFETY: the entry of a function, which has at least this much code
+    // before the end of the program's text.
+    let code = unsafe { std::slice::from_raw_parts(thunk as *const u8, ENTRY_BYTES) };
+    (offset, code.to_vec())
+}
+
+const ENTRY_BYTES: usize = 16;
+
+fn anchor() -> i64 {
+    is_host as fn() -> bool as usize as i64
+}
+
+/// The function `native_entry` described, in this process. None when this
+/// is another program: its file changed under the caller.
+pub fn native_target(offset: i64, code: &[u8]) -> Option<i64> {
+    let thunk = anchor().wrapping_add(offset);
+    (native_entry(thunk).1 == code).then_some(thunk)
 }

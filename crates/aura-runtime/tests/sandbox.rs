@@ -26,7 +26,7 @@ mod cases {
     use aura_runtime::sandbox::child;
     use aura_runtime::sandbox::codec::CallTypes;
     use aura_runtime::sandbox::limits::{Failure, Limits, NetRule, Trap};
-    use aura_runtime::sandbox::supervisor::{run, Reply};
+    use aura_runtime::sandbox::supervisor::{run, Launch, Reply};
     use aura_runtime::sandbox::wire::{Start, Target};
 
     const MACOS: bool = cfg!(target_os = "macos");
@@ -133,11 +133,16 @@ mod cases {
                     classes: BTreeMap::new(),
                     enums: BTreeMap::new(),
                 },
-                program_len: 0,
+                arguments_len: 0,
             },
             limits,
         };
-        match run(&start, &[argument.as_bytes()], cancelled)? {
+        match run(
+            &start,
+            &[argument.as_bytes()],
+            &Launch::default(),
+            cancelled,
+        )? {
             Reply::Value(bytes) => Ok(String::from_utf8(bytes).unwrap()),
             Reply::Status(status) => panic!("unexpected status {status}"),
         }
@@ -277,36 +282,49 @@ mod cases {
             }
             "kill" => c_call(unsafe { libc::kill(argument.parse().unwrap(), 9) }.into()),
             "kill group" => c_call(unsafe { libc::kill(0, 9) }.into()),
-            "socket" => {
-                let family = argument.parse().unwrap();
-                let kinds = [libc::SOCK_STREAM, libc::SOCK_DGRAM];
-                kinds
-                    .map(|kind| unsafe {
-                        // macOS makes the socket and refuses to use it.
-                        let socket = libc::socket(family, kind, 0);
+            "send" => {
+                // SAFETY: plain system calls on a socket and an address of
+                // their own.
+                unsafe {
+                    let last = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    let mut address: libc::sockaddr_in = std::mem::zeroed();
+                    address.sin_family = libc::AF_INET as _;
+                    address.sin_port = argument.parse::<u16>().unwrap().to_be();
+                    address.sin_addr.s_addr = u32::from_be_bytes([127, 0, 0, 1]).to_be();
+                    let size = std::mem::size_of::<libc::sockaddr_in>() as u32;
+                    let address = (&raw const address).cast::<libc::sockaddr>();
+                    let mut answers = Vec::new();
+                    for connect in [false, true] {
+                        let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
                         if socket < 0 {
-                            return "closed";
+                            answers.push(format!("socket {}", last()));
+                            continue;
                         }
-                        let mut address: libc::sockaddr_in = std::mem::zeroed();
-                        address.sin_family = libc::AF_INET as _;
-                        address.sin_port = 9u16.to_be();
-                        address.sin_addr.s_addr = u32::from_be_bytes([127, 0, 0, 1]).to_be();
-                        let size = std::mem::size_of::<libc::sockaddr_in>() as u32;
-                        let address = (&raw const address).cast::<libc::sockaddr>();
-                        let connected = libc::connect(socket, address, size) == 0;
-                        let sent = libc::sendto(socket, b"x".as_ptr().cast(), 1, 0, address, size);
-                        let refused = matches!(
-                            std::io::Error::last_os_error().raw_os_error(),
-                            Some(libc::EPERM | libc::ENOTCONN | libc::EACCES)
-                        );
-                        if !connected && sent < 0 && refused {
-                            "closed"
+                        let bytes = b"x".as_ptr().cast();
+                        let sent = if connect {
+                            if libc::connect(socket, address, size) != 0 {
+                                answers.push(format!("connect {}", last()));
+                            }
+                            libc::send(socket, bytes, 1, 0)
                         } else {
-                            "open"
-                        }
-                    })
-                    .join(" ")
+                            libc::sendto(socket, bytes, 1, 0, address, size)
+                        };
+                        answers.push(match sent {
+                            1 => "sent".to_string(),
+                            _ => format!("send {}", last()),
+                        });
+                    }
+                    answers.join(", ")
+                }
             }
+            "listen" => match TcpListener::bind("127.0.0.1:0") {
+                Ok(_) => "ok".to_string(),
+                Err(error) => format!("{:?}", error.kind()),
+            },
+            "unix" => match std::os::unix::net::UnixStream::connect(argument) {
+                Ok(_) => "ok".to_string(),
+                Err(error) => format!("{:?}", error.kind()),
+            },
             "connect" => {
                 let mut answer = Vec::new();
                 for address in argument.split('|') {
@@ -567,7 +585,11 @@ mod cases {
         };
         let own = std::process::id().to_string();
         assert_eq!(call("kill", &own, everything()).unwrap(), DENIED);
-        assert_eq!(call("kill", "-1", everything()).unwrap(), DENIED);
+        // macOS lets the signal through to the process itself and no other.
+        match call("kill", "-1", everything()) {
+            Ok(answer) => assert_eq!(answer, DENIED),
+            Err(failure) => assert!(MACOS && failure == Failure::Crashed(9), "{failure:?}"),
+        }
         for program in ["/bin/echo", "/bin/sh"] {
             assert_eq!(call("command", program, everything()).unwrap(), DENIED);
             assert_eq!(call("exec", program, everything()).unwrap(), DENIED);
@@ -591,10 +613,24 @@ mod cases {
     }
 
     fn the_network_is_closed() {
-        for family in [libc::AF_INET, libc::AF_INET6, libc::AF_UNIX] {
-            let answer = call("socket", &family.to_string(), none()).unwrap();
-            assert_eq!(answer, "closed closed");
-        }
+        let receiver = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let port = receiver.local_addr().unwrap().port().to_string();
+        let answer = call("send", &port, none()).unwrap();
+        assert!(!answer.contains("sent"), "{answer}");
+        assert!(receiver.recv(&mut [0]).is_err(), "{answer}");
+        assert_eq!(call("listen", "", none()).unwrap(), DENIED);
+        let root = scratch("network");
+        let path = root.join("socket");
+        let _server = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let limits = Limits {
+            write: vec![resolved(&root)],
+            ..none()
+        };
+        assert_eq!(call("unix", &resolved(&path), limits).unwrap(), DENIED);
+        std::fs::remove_dir_all(&root).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         assert_eq!(call("connect", &address, none()).unwrap(), DENIED);

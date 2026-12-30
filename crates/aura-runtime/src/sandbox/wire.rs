@@ -52,17 +52,16 @@ pub enum Target {
     Native {
         offset: i64,
         code: Vec<u8>,
-        result_is_copy: bool,
         types: CallTypes,
     },
     /// A function of an interpreted program. The program follows the
-    /// arguments.
+    /// arguments, which take this many bytes.
     Interpreted {
         function: String,
         types: CallTypes,
-        program_len: usize,
+        arguments_len: usize,
     },
-    /// The program's `main`.
+    /// A program's `main`, with the caller's standard input.
     Program,
 }
 

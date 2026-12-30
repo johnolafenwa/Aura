@@ -4,6 +4,7 @@
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -36,15 +37,28 @@ const SHORTEST_WAIT: Duration = Duration::from_millis(2);
 const MAX_CONNECTING: usize = 64;
 const CONNECT_LIMIT: Duration = Duration::from_secs(75);
 
+/// A program other than this one to start as the sandbox.
+#[derive(Clone, Debug, Default)]
+pub struct Launch {
+    pub executable: Option<PathBuf>,
+    pub arguments: Vec<String>,
+}
+
 /// Runs `start` in a process of its own. `body` follows it on the wire. Ends
 /// the process when `cancelled` is set.
-pub fn run(start: &Start, body: &[&[u8]], cancelled: &AtomicBool) -> Result<Reply, Failure> {
+pub fn run(
+    start: &Start,
+    body: &[&[u8]],
+    launch: &Launch,
+    cancelled: &AtomicBool,
+) -> Result<Reply, Failure> {
     system::check(&start.limits)?;
     let failed = |what: &str, error: io::Error| Failure::Failed(format!("{what}: {error}"));
     let (channel, theirs) =
         wire::socket_pair().map_err(|error| failed("cannot open a socket", error))?;
     let mut process = Process(
-        spawn(start, theirs).map_err(|error| failed("cannot start the sandbox process", error))?,
+        spawn(start, launch, theirs)
+            .map_err(|error| failed("cannot start the sandbox process", error))?,
     );
     let header = serde_json::to_vec(start).expect("a start message is plain data");
     let header_len = (header.len() as u64).to_le_bytes();
@@ -84,21 +98,22 @@ impl Drop for Process {
     }
 }
 
-fn spawn(start: &Start, channel: OwnedFd) -> io::Result<Child> {
+fn spawn(start: &Start, launch: &Launch, channel: OwnedFd) -> io::Result<Child> {
     let program = matches!(start.target, Target::Program);
-    // The running file itself, even when its path now names another.
-    #[cfg(target_os = "linux")]
-    let executable = "/proc/self/exe";
-    #[cfg(not(target_os = "linux"))]
-    let executable = std::env::current_exe()?;
-    let mut command = Command::new(executable);
-    let mut arguments = std::env::args_os();
-    if let Some(name) = arguments.next() {
-        command.arg0(name);
+    let executable = match &launch.executable {
+        Some(executable) => executable.clone(),
+        // The running file itself, even when its path now names another.
+        None if cfg!(target_os = "linux") => PathBuf::from("/proc/self/exe"),
+        None => std::env::current_exe()?,
+    };
+    let mut command = Command::new(&executable);
+    if launch.executable.is_none() {
+        if let Some(name) = std::env::args_os().next() {
+            command.arg0(name);
+        }
     }
-    if program {
-        command.args(arguments);
-    } else {
+    command.args(&launch.arguments);
+    if !program {
         command.stdin(Stdio::null());
     }
     command.env_clear();
