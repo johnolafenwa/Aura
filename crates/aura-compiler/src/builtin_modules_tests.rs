@@ -265,6 +265,7 @@ fn host_builtin_metadata_covers_module_functions_and_associated_string_codecs() 
         "regex::__aura_captures",
         "regex::__aura_group_index",
         "regex::__aura_split",
+        "regex::__aura_split_lengths",
         "regex::__aura_replace",
         "regex::__aura_replace_all",
         "time::__aura_now",

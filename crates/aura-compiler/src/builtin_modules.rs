@@ -2190,6 +2190,7 @@ fn regex_namespace() -> ModuleNamespace {
             search("__aura_captures", list_of(text())),
             search("__aura_group_index", int64()),
             search("__aura_split", list_of(text())),
+            search("__aura_split_lengths", list_of(int64())),
             substitute("__aura_replace"),
             substitute("__aura_replace_all"),
         ],

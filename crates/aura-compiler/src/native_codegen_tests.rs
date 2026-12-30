@@ -22260,6 +22260,8 @@ fn formatted_parts_require_evaluated_words_and_an_immediate_write() {
     };
     let text = include_str!("../tests/fixtures/run-pass/formatted_parts.au");
     assert!(symbols(text).contains("aura_direct_format_parts"));
+    let multiple = include_str!("../tests/fixtures/run-pass/multi_text_format.au");
+    assert!(symbols(multiple).contains("aura_direct_format_parts"));
     let write = include_str!("../tests/fixtures/run-pass/formatted_file_writes.au");
     let mixed = write.replace("closed {first}", "{first} {path} {second}");
     assert!(symbols(&mixed).contains("aura_direct_file_write_parts_try"));

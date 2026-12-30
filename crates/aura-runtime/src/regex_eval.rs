@@ -84,7 +84,10 @@ pub(super) fn bound_search(
     let length = text.len() as u64;
     let bytes = match name {
         "regex::__aura_find" => regex.find(text).map_or(0, |m| m.len() as u64 + 32),
-        "regex::__aura_find_all" | "regex::__aura_matches" | "regex::__aura_split" => {
+        "regex::__aura_find_all"
+        | "regex::__aura_matches"
+        | "regex::__aura_split"
+        | "regex::__aura_split_lengths" => {
             let count = regex.find_iter(text).count() as u64;
             length.saturating_add((count + 1).saturating_mul(32))
         }

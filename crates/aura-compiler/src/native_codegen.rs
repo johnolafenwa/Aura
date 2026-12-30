@@ -4807,6 +4807,7 @@ fn function_op_arg_layout(op: FunctionOp, index: usize) -> FunctionOpArgLayout {
         | FunctionOp::RegexFindAll
         | FunctionOp::RegexCaptures
         | FunctionOp::RegexSplit
+        | FunctionOp::RegexSplitLengths
         | FunctionOp::RegexReplace
         | FunctionOp::RegexReplaceAll
             if index == 0 =>

@@ -109,6 +109,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             "regex::__aura_captures",
             "regex::__aura_group_index",
             "regex::__aura_split",
+            "regex::__aura_split_lengths",
             "regex::__aura_replace",
             "regex::__aura_replace_all",
         ]

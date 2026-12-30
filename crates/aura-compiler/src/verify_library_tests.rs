@@ -353,6 +353,10 @@ def split_size(pattern: int64, text: str) -> int64:
     ensures result > 0
     return len(__aura_split(pattern, text))
 
+def lengths_size(pattern: int64, text: str) -> int64:
+    ensures result > 0
+    return len(__aura_split_lengths(pattern, text))
+
 def packed_size(pattern: int64, text: str) -> int64:
     ensures result % 2 == 0
     return len(__aura_matches(pattern, text))
@@ -362,7 +366,7 @@ def packed_size(pattern: int64, text: str) -> int64:
         return;
     };
     assert!(
-        report.proved() >= 3 && report.is_proved(),
+        report.proved() >= 4 && report.is_proved(),
         "{:#?}",
         report.obligations
     );

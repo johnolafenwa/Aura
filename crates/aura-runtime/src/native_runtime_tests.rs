@@ -34000,7 +34000,7 @@ fn direct_regex_helpers_search_with_a_pattern_number() {
     assert_eq!(super::aura_direct_regex_scalar(number, text, 1), 2);
     assert_eq!(super::aura_direct_regex_scalar(number, name, 2), 1);
     assert_eq!(super::aura_direct_regex_scalar(number, text, 2), -1);
-    for operation in 0..5 {
+    for operation in 0..super::DIRECT_REGEX_SEARCHES.len() as i64 {
         let found = super::aura_direct_regex_search(number, text, operation);
         let direct = unsafe { take_value(found) };
         let builtin = super::DIRECT_REGEX_SEARCHES[operation as usize];
@@ -34087,6 +34087,7 @@ fn every_regex_search_entry_reads_borrowed_handles() {
         ("regex::__aura_captures", &["a12b3"][..]),
         ("regex::__aura_group_index", &["digits"][..]),
         ("regex::__aura_split", &["a12b3"][..]),
+        ("regex::__aura_split_lengths", &["a12b3"][..]),
         ("regex::__aura_replace", &["a12b3", "#"][..]),
         ("regex::__aura_replace_all", &["a12b3", "#"][..]),
     ] {

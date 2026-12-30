@@ -4896,6 +4896,10 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
         params: &[borrowed("stream")],
     },
     DynamicHostAbi {
+        name: "regex::__aura_split_lengths",
+        params: &[borrowed("pattern"), borrowed("text")],
+    },
+    DynamicHostAbi {
         name: "regex::__aura_split",
         params: &[borrowed("pattern"), borrowed("text")],
     },
@@ -23442,6 +23446,7 @@ host_builtin_entries! {
     borrowed "regex::__aura_captures" => aura_host_regex_captures(|args| direct_regex("regex::__aura_captures", args));
     borrowed "regex::__aura_group_index" => aura_host_regex_group_index(|args| direct_regex("regex::__aura_group_index", args));
     borrowed "regex::__aura_split" => aura_host_regex_split(|args| direct_regex("regex::__aura_split", args));
+    borrowed "regex::__aura_split_lengths" => aura_host_regex_split_lengths(|args| direct_regex("regex::__aura_split_lengths", args));
     borrowed "regex::__aura_replace" => aura_host_regex_replace(|args| direct_regex("regex::__aura_replace", args));
     borrowed "regex::__aura_replace_all" => aura_host_regex_replace_all(|args| direct_regex("regex::__aura_replace_all", args));
     borrowed "json::parse" => aura_host_json_parse(direct_json_parse);
@@ -29174,12 +29179,13 @@ pub extern "C-unwind" fn aura_direct_regex_replace(
 }
 
 /// The builtin each `aura_direct_regex_search` operation runs.
-const DIRECT_REGEX_SEARCHES: [&str; 5] = [
+const DIRECT_REGEX_SEARCHES: [&str; 6] = [
     "regex::__aura_find",
     "regex::__aura_matches",
     "regex::__aura_find_all",
     "regex::__aura_captures",
     "regex::__aura_split",
+    "regex::__aura_split_lengths",
 ];
 
 fn direct_regex_search_name(operation: i64) -> &'static str {

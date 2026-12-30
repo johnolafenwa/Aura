@@ -12,7 +12,9 @@ impl FunctionCompiler<'_> {
             return false;
         }
         let mut numbers = 0;
-        let mut text = false;
+        // A deferred copy has one owner. Consume it only once even
+        // when the same source appears more than once in the f-string.
+        let mut temporaries = Vec::new();
         for part in parts {
             match part {
                 MirFormatPart::Literal(_) => {}
@@ -23,8 +25,12 @@ impl FunctionCompiler<'_> {
                     numbers += 1;
                 }
                 MirFormatPart::Value(Operand::Place(p))
-                    if !text && p.starts_with("%t") && !p.contains(['.', '[']) =>
+                    if p.starts_with("%t") && !p.contains(['.', '[']) =>
                 {
+                    if temporaries.contains(&p) {
+                        return false;
+                    }
+                    temporaries.push(p);
                     if let Some(words) = self.spliced_formats.get(p) {
                         if words.len() != 1 {
                             return false;
@@ -34,7 +40,6 @@ impl FunctionCompiler<'_> {
                     {
                         return false;
                     }
-                    text = true;
                 }
                 _ => return false,
             }
@@ -53,7 +58,7 @@ impl FunctionCompiler<'_> {
             .builder
             .create_sized_stack_slot(16 * parts.len() as u32, 3);
         let base = self.builder.stack_addr(types::I64, slot, 0);
-        let mut owner = None;
+        let mut owners = Vec::new();
         for (i, part) in parts.iter().enumerate() {
             let (value, size) = match part {
                 MirFormatPart::Literal(text) => self.string_constant(text.as_bytes())?,
@@ -68,7 +73,7 @@ impl FunctionCompiler<'_> {
                         .and_then(|mut words| words.pop())
                         .or_else(|| self.deferred_str_copies.remove(name));
                     if let Some(words) = held {
-                        owner = words.released;
+                        owners.extend(words.released);
                         (words.ptr, words.len)
                     } else {
                         let value = self.load_operand(arg)?;
@@ -92,7 +97,7 @@ impl FunctionCompiler<'_> {
                 .builder
                 .call(self.runtime[RuntimeFn::FormatParts], &[base, count]),
         };
-        self.release_view_arguments(owner.into_iter().collect());
+        self.release_view_arguments(owners);
         Ok(call.results)
     }
 
@@ -142,7 +147,11 @@ impl FunctionCompiler<'_> {
             || !self.simple_parts(parts)
             || !parts
                 .iter()
-                .any(|p| matches!(p, MirFormatPart::Value(Operand::Place(name)) if name == part))
+                .filter_map(|p| match p {
+                    MirFormatPart::Value(Operand::Place(name)) => Some(name),
+                    _ => None,
+                })
+                .eq([part])
             || self.opens_with_try_write(&instructions[2..]) != Some(RuntimeFn::FileWriteAllTry)
         {
             return Ok(false);

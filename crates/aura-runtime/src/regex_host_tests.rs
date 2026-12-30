@@ -437,6 +437,29 @@ fn ascii_character_runs_decline_empty_lazy_anchored_and_multi_byte_repeats() {
 }
 
 #[test]
+fn regex_split_lengths_count_scalars_including_empty_pieces() {
+    for (pattern, input) in [
+        (r"[a-z]+", "a1abc45d"),
+        (r"[,;]\s*", "猫☀, a; 🍀"),
+        (r"[,:]+", "a,::,b"),
+        (r",", ",é,,猫,"),
+        (r",", "🚀π"),
+        (r"\d+", ""),
+        (r"", "a🍀"),
+        (r"a*", "abaa"),
+    ] {
+        let split = call("regex::__aura_split", &[pattern, input]).unwrap();
+        let expected = texts(&split)
+            .iter()
+            .map(|part| Value::Int(IntegerValue::from_i64(part.chars().count() as i64)))
+            .collect::<Vec<_>>();
+        let lengths = call("regex::__aura_split_lengths", &[pattern, input]).unwrap();
+        assert!(!expected.is_empty());
+        assert_eq!(items(&lengths), expected, "{pattern:?} on {input:?}");
+    }
+}
+
+#[test]
 fn captures_of_separated_runs_agree_with_regex() {
     for pattern in [
         r"(?P<key>[a-z]+)=(\d+)",

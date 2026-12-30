@@ -1561,3 +1561,36 @@ with task safepoints keep all calls.
   321.19 ms without the change, 375.23 ms for checked Rust and 332.79
   ms for release Rust. The spreadsheet took 59.19 ms against 62.33
   ms, 36.63 ms and 33.50 ms respectively.
+
+## Lengths Of Split Pieces
+
+A local result of `Regex.split` can hold integer lengths when the
+function only counts the pieces or reads a piece's length through
+a shared view. The compiler checks every use before changing the
+list type. The index checks, positions and loan lifetimes stay in
+place. Reading the bytes, printing or changing a piece, or compiling
+with source locations keeps the list of strings.
+
+Both host operations use the same split iterator and evaluation
+allowance. The new internal operation counts Unicode scalars. Its
+trusted contract says that the list includes at least the final piece.
+The public method and its contract are unchanged.
+
+- The first fixture built all the strings and both new runtime tests
+  failed to find the operation. The first compiler attempt also missed
+  the move into the local. The new fixture proves five of five checks.
+  All 26 focused runtime and 128 compiler tests passed.
+- MIR and both native modes agreed on 432 length results from eight
+  patterns and 18 inputs. They included empty pieces and zero-width
+  matches. Indices 3, -4 and the lowest int64 on a three-piece result
+  kept the same AU4003 message and location.
+- The f-string buffer can also collect several distinct text
+  temporaries. Each copy stays live until the last part is written.
+  The file path still requires a single immediate text release. The
+  multi-text fixture proves both checks and all four fixtures for
+  splitting and formatting agree under MIR and both native modes.
+- With both changes the regex scanner took 377.90 ms against 401.20
+  ms in 21 rotations on CPU 4. Checked Rust took 328.23 ms and release
+  Rust 325.48 ms. CSV aggregation took 98.70 ms against 106.41 ms,
+  120.71 ms and 123.10 ms respectively. Its peak resident size fell
+  from 34,724 to 31,592 KiB.

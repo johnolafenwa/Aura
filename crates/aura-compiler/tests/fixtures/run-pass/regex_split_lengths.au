@@ -1,0 +1,33 @@
+import regex
+
+
+def lengths(pattern: regex.Regex, text: str):
+    parts = pattern.split(text)
+    view first = parts[0]
+    view last = parts[parts.len() - 1]
+    print(parts.len())
+    print(first.len())
+    print(last.len())
+
+
+def contents(pattern: regex.Regex, text: str):
+    parts = pattern.split(text)
+    view last = parts[parts.len() - 1]
+    print(last)
+
+
+def main():
+    match regex.compile(r"[,;]\s*"):
+        case Result.Ok(separator):
+            lengths(separator, "猫☀, a; 🍀")
+            lengths(separator, "hi,")
+            lengths(separator, "")
+            lengths(separator, "🚀aé")
+            contents(separator, "x, final")
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)
+    match regex.compile(""):
+        case Result.Ok(empty):
+            lengths(empty, "π🙂")
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)

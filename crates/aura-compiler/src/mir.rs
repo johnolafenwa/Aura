@@ -1,5 +1,6 @@
 mod generator_reductions;
 mod module_state;
+mod regex_lengths;
 mod regex_offsets;
 #[path = "mir_shared.rs"]
 mod shared;
@@ -11145,6 +11146,7 @@ pub fn lower_with_proved_checks<E>(
     methods::resolve_methods(&mut module);
     let removed = checks::remove_proved_checks(&mut module, &verified, &proved);
     regex_offsets::specialize(&mut module);
+    regex_lengths::specialize(&mut module);
     ownership::insert_ownership(&mut module);
     Ok((module, removed))
 }
@@ -11157,6 +11159,7 @@ fn make_explicit(program: &Program, mut module: MirModule) -> MirModule {
     type_args::record_call_type_args(&mut module);
     methods::resolve_methods(&mut module);
     regex_offsets::specialize(&mut module);
+    regex_lengths::specialize(&mut module);
     ownership::insert_ownership(&mut module);
     module
 }

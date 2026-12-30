@@ -16997,6 +16997,46 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
 }
 
 #[test]
+fn regex_split_lengths_only_project_unobserved_pieces() {
+    let program = checked_program(include_str!(
+        "../tests/fixtures/run-pass/regex_split_lengths.au"
+    ));
+    let specialized = |module: &MirModule, caller: &str| {
+        function_callees(module, caller)
+            .iter()
+            .any(|op| matches!(op, CallTarget::Name(name) if name == "regex::__aura_split_lengths"))
+    };
+    let module = lower(&program);
+    assert!(specialized(&module, "lengths"));
+    assert!(!specialized(&module, "contents"));
+    assert!(!specialized(
+        &lower_with_source_locations(&program),
+        "lengths"
+    ));
+    let kept = lower_with_proved_checks(&program, false, |_| Ok::<_, ()>(BTreeSet::new()))
+        .unwrap()
+        .0;
+    assert!(specialized(&kept, "lengths"));
+    crate::native_codegen::emit_host_object(&module).expect("projected lengths emit");
+    let output = crate::run_mir(&module).expect("projected lengths run");
+    assert_eq!(
+        output.stdout,
+        include_str!("../tests/fixtures/run-pass/regex_split_lengths.stdout")
+    );
+    for use_text in [
+        "print(first)",
+        "print(first.byte_len())",
+        "print(parts[0])",
+        "if text.len() > 1:\n        print(parts[0])",
+        "parts[0] = text.clone()",
+    ] {
+        let source = format!("import regex\n\ndef keep(pattern: regex.Regex, text: str):\n    mut parts = pattern.split(text)\n    view first = parts[0]\n    print(first.len())\n    {use_text}\n");
+        let kept = crate::lower_source_to_mir(&source).expect("observable split lowers");
+        assert!(!specialized(&kept, "keep"), "{source}");
+    }
+}
+
+#[test]
 fn regex_offset_loops_keep_checks_and_materialize_observable_matches() {
     let program = checked_program(include_str!(
         "../tests/fixtures/run-pass/regex_match_offsets.au"

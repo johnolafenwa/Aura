@@ -395,21 +395,10 @@ pub fn evaluate_regex_builtin(
                 .position(|group| group == Some(text))
                 .map_or(-1, |index| index as i64),
         )),
-        "regex::__aura_split" => {
-            if let Some(runs) = regex.runs(text) {
-                let mut start = 0;
-                str_list(
-                    runs.chain(std::iter::once(text.len()..text.len()))
-                        .map(|range| {
-                            let part = Value::string(&text[start..range.start]);
-                            start = range.end;
-                            part
-                        }),
-                )
-            } else {
-                str_list(regex.split(text).map(Value::string))
-            }
-        }
+        "regex::__aura_split" => str_list(split_pieces(&regex, text, Value::string)),
+        "regex::__aura_split_lengths" => int64_list(split_pieces(&regex, text, |part| {
+            part.chars().count() as i64
+        })),
         "regex::__aura_replace" | "regex::__aura_replace_all" => {
             let RegexArgument::Text(replacement) = argument else {
                 return Err(Diagnostic::coded(
@@ -432,6 +421,27 @@ pub fn evaluate_regex_builtin(
             ))
         }
     })
+}
+
+/// Both representations include empty pieces and the final suffix.
+/// The lengths projection drops the slices before allocating strings.
+fn split_pieces<'a, T>(
+    regex: &'a Program,
+    text: &'a str,
+    mut project: impl FnMut(&'a str) -> T,
+) -> Vec<T> {
+    if let Some(runs) = regex.runs(text) {
+        let mut start = 0;
+        runs.chain(std::iter::once(text.len()..text.len()))
+            .map(|range| {
+                let part = project(&text[start..range.start]);
+                start = range.end;
+                part
+            })
+            .collect()
+    } else {
+        regex.split(text).map(project).collect()
+    }
 }
 
 fn replacement_too_long() -> Diagnostic {
@@ -653,6 +663,7 @@ regex_host_functions! {
     host_regex_captures => host_regex_search "regex::__aura_captures";
     host_regex_group_index => host_regex_search "regex::__aura_group_index";
     host_regex_split => host_regex_search "regex::__aura_split";
+    host_regex_split_lengths => host_regex_search "regex::__aura_split_lengths";
     host_regex_replace => host_regex_substitute "regex::__aura_replace";
     host_regex_replace_all => host_regex_substitute "regex::__aura_replace_all";
 }
