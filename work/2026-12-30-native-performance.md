@@ -1667,3 +1667,22 @@ pair in a function changes.
   medians were 77.40 and 74.32 ms, with a median paired ratio of
   0.930. Two identical graph binaries gave a median paired ratio of
   0.998 in 65 pairs.
+
+## Inlining Checked Arithmetic
+
+The compiler can inline small acyclic arithmetic functions with
+contracts, including methods on a plain record. It counts up to
+24 blocks and 64 instructions, since a range test and its failure
+paths use several blocks. It leaves recovery eligibility unchanged.
+
+- The date benchmark called the same local seconds method three
+  times with identical arguments. The optimized code has no calls
+  to this method. The executable's text section shrank by 1,312 bytes.
+- All 151 focused tests passed, including the exclusions for a
+  mutable receiver, a loop and a print. The same 25 diagnostic
+  fixtures matched. The full runtime suite passed all 2,022 tests
+  before the next formatting changes.
+- In 39 alternating pairs during other tests, the ratio for dates
+  was 0.988. This result alone does not establish a timing gain.
+  The method computing local days still enters and exits a diagnostic
+  frame on the successful path.

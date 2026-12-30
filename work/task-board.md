@@ -74,6 +74,7 @@ Last updated: 2026-12-30
   Contract failures can defer their frame until message creation.
   Consecutive guarded list comparisons can carry the value of a
   selected index into the second comparison.
+  Small arithmetic functions with contracts can inline across units.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -95,6 +96,8 @@ Last updated: 2026-12-30
   against 401 ms and CSV aggregation took 99 ms against 106 ms.
   All 150 focused tests passed. A* won 54 of 75 paired runs.
   The guarded comparisons matched 5,760 results and five errors.
+  The arithmetic inliner passed 151 focused tests and all 25 failure
+  diagnostics. The runtime suite passed 2,022 tests.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

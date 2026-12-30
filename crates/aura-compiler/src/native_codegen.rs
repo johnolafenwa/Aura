@@ -1343,9 +1343,10 @@ impl<'a> NativeCodegen<'a> {
                 if small_leaf(function) || small_loop(function) {
                     object.mark_inline(sinkless_id);
                 }
-            } else if small_leaf(function)
+            } else if (small_leaf(function)
                 && (frameless_leaf(function, &classes)
-                    || frameless_caller(function, &classes, &total_leaves))
+                    || frameless_caller(function, &classes, &total_leaves)))
+                || inline_contract_leaf(function, &classes)
             {
                 object.mark_inline(func_id);
             }
@@ -24135,6 +24136,58 @@ fn small_leaf(function: &MirFunction) -> bool {
     small_body(function)
         && !has_cycle(function)
         && (branches_only_forward(function) || calls_only_runtime(function))
+}
+
+/// A few scalar operations can carry many blocks for range contracts.
+/// Inline the original body so the caller can share computations across
+/// field reads. The diagnostic and any arithmetic traps stay in the body.
+/// This has no bearing on frame omission or on recovery eligibility.
+fn inline_contract_leaf(function: &MirFunction, classes: &HashMap<String, MirClass>) -> bool {
+    if function.blocks.len() > 3 * LEAF_INLINE_BLOCKS
+        || function.name == "main"
+        || takes_mutable(function)
+    {
+        return false;
+    }
+    let mut checks = 0;
+    let mut cost = 0;
+    for block in &function.blocks {
+        if let Terminator::AssertFail {
+            kind: AssertKind::Requires | AssertKind::Ensures,
+            ..
+        } = block.terminator
+        {
+            checks += 1;
+        }
+        cost += block.instructions.len();
+        if cost > 2 * LEAF_INLINE_INSTRUCTIONS
+            || !block.instructions.iter().all(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Assign {
+                        value: Rvalue::Use(_) | Rvalue::Binary { .. } | Rvalue::Unary { .. },
+                        ..
+                    } | Instruction::SourceLocation { .. }
+                        | Instruction::SourceName { .. }
+                )
+            })
+        {
+            return false;
+        }
+    }
+    let scalar = |ty: &Type| matches!(direct_type(ty, classes), Some(DirectType::Scalar(_)));
+    checks > 0
+        && scalar(&function.return_type)
+        && function.params.iter().all(|arg| scalar(&arg.ty))
+        && function.local_types.iter().all(|local| {
+            scalar(&local.ty)
+                || (local.name == "self"
+                    && matches!(
+                        direct_type(&local.ty, classes),
+                        Some(DirectType::PlainClass(_))
+                    ))
+        })
+        && !has_cycle(function)
 }
 
 /// Whether every `if` and jump of `function` goes to a block that comes

@@ -19759,6 +19759,62 @@ fn guarded_index_choices_keep_a_fallback_and_refuse_intervening_writes() {
 }
 
 #[test]
+fn small_contract_arithmetic_can_inline_without_weakening_recovery() {
+    let source = r#"class Tick:
+    seconds: int64
+    offset: int64
+
+    def local(self) -> int64:
+        requires -1000000 <= self.seconds and self.seconds <= 1000000
+        requires -60 <= self.offset and self.offset <= 60
+        ensures -1003600 <= result and result <= 1003600
+        return self.seconds + self.offset * 60
+
+    def advance(mut self) -> int64:
+        requires self.seconds < 1000000
+        self.seconds += 1
+        return self.seconds
+
+
+def total(n: int64) -> int64:
+    requires n > 0
+    mut x = n
+    while x > 1:
+        x -= 1
+    return x
+
+
+def observed(n: int64) -> int64:
+    requires n > 0
+    print(n)
+    return n
+
+
+def main():
+    mut x = Tick(seconds=36, offset=2)
+    print(x.local() + x.local())
+    print(observed(total(x.advance())))
+"#;
+    let mir = lower_source_to_mir(source).expect("the calendar arithmetic lowers");
+    let classes = mir
+        .classes
+        .iter()
+        .map(|class| (class.name.clone(), class.clone()))
+        .collect();
+    let function = |name: &str| mir.functions.iter().find(|f| f.name == name).unwrap();
+    let local = function("Tick.local");
+    assert!(super::inline_contract_leaf(local, &classes));
+    assert!(!super::checked_scalar_leaf(local, &classes));
+    for name in ["Tick.advance", "total", "observed", "main"] {
+        assert!(
+            !super::inline_contract_leaf(function(name), &classes),
+            "{name}"
+        );
+    }
+    emit_host_object(&mir).expect("the contract and calls emit");
+}
+
+#[test]
 fn contract_failures_defer_the_frame_until_the_failing_edge() {
     for (source, callee) in [
         (
