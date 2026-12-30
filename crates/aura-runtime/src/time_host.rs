@@ -40,17 +40,12 @@ const MONTHS: [&str; 12] = [
 
 /// Appends `value` in at least `width` characters, filled on the left with
 /// `fill`.
+#[inline(always)]
 fn push_number(out: &mut String, value: i64, width: usize, fill: u8) {
-    if value < 0 {
-        // No field of a `DateTime` in range is negative.
-        use std::fmt::Write;
-        let _ = write!(out, "{value:0width$}");
-        return;
-    }
     let pairs = crate::native_runtime::DECIMAL_PAIRS;
     // Most fields are two digits: they go in as one pair, with no copy of
     // a length unknown here.
-    if width == 2 && value < 100 {
+    if width == 2 && (0..100).contains(&value) {
         let pair = value as usize * 2;
         let mut two = [pairs[pair], pairs[pair + 1]];
         if value < 10 {
@@ -60,6 +55,25 @@ fn push_number(out: &mut String, value: i64, width: usize, fill: u8) {
         out.push_str(unsafe { std::str::from_utf8_unchecked(&two) });
         return;
     }
+    if width == 4 && fill == b'0' && (0..10_000).contains(&value) {
+        let hi = (value / 100) as usize * 2;
+        let lo = (value % 100) as usize * 2;
+        let year = [pairs[hi], pairs[hi + 1], pairs[lo], pairs[lo + 1]];
+        // SAFETY: both pairs contain only decimal digits.
+        out.push_str(unsafe { std::str::from_utf8_unchecked(&year) });
+        return;
+    }
+    push_variable_number(out, value, width, fill);
+}
+
+fn push_variable_number(out: &mut String, value: i64, width: usize, fill: u8) {
+    if value < 0 {
+        // No field of a `DateTime` in range is negative.
+        use std::fmt::Write;
+        let _ = write!(out, "{value:0width$}");
+        return;
+    }
+    let pairs = crate::native_runtime::DECIMAL_PAIRS;
     let mut digits = [fill; 20];
     let mut at = digits.len();
     let mut rest = value as u64;
@@ -156,7 +170,7 @@ struct Fields {
     offset_minutes: i64,
     /// 0 for Monday to 6 for Sunday.
     weekday: usize,
-    day_of_year: i64,
+    days: i64,
 }
 
 impl Fields {
@@ -175,7 +189,7 @@ impl Fields {
             nanos,
             offset_minutes,
             weekday: (days + 3).rem_euclid(7) as usize,
-            day_of_year: days - days_from_civil(year, 1, 1) + 1,
+            days,
         }
     }
 
@@ -253,7 +267,10 @@ impl Fields {
                 'M' => push_number(&mut out, self.minute, 2, b'0'),
                 'S' => push_number(&mut out, self.second, 2, b'0'),
                 'f' => push_number(&mut out, self.nanos / 1_000, 6, b'0'),
-                'j' => push_number(&mut out, self.day_of_year, 3, b'0'),
+                'j' => {
+                    let ordinal = self.days - days_from_civil(self.year, 1, 1) + 1;
+                    push_number(&mut out, ordinal, 3, b'0');
+                }
                 'a' => out.push_str(&WEEKDAYS[self.weekday][..3]),
                 'A' => out.push_str(WEEKDAYS[self.weekday]),
                 'b' => out.push_str(&MONTHS[self.month as usize - 1][..3]),
@@ -273,6 +290,13 @@ impl Fields {
     }
 }
 
+#[inline]
+fn decimal_pair([a, b]: [u8; 2]) -> Option<i64> {
+    let a = a.wrapping_sub(b'0');
+    let b = b.wrapping_sub(b'0');
+    (a < 10 && b < 10).then(|| i64::from(10 * a + b))
+}
+
 /// A cursor over the text being parsed.
 struct Reader<'a> {
     rest: &'a str,
@@ -280,8 +304,35 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     /// Reads from `min` to `max` ASCII digits as a number.
+    #[inline]
     fn digits(&mut self, min: usize, max: usize, what: &str) -> std::result::Result<i64, String> {
-        // One pass reads the digits and their number.
+        let bytes = self.rest.as_bytes();
+        // A successful pair also establishes a UTF-8 boundary. Only
+        // advance after checking the entire field. Variable-width dates
+        // still accept one digit if the second byte is a separator.
+        if max == 2 && min <= 2 {
+            if let Some(value) = bytes.first_chunk().copied().and_then(decimal_pair) {
+                self.rest = &self.rest[2..];
+                return Ok(value);
+            }
+        } else if min == 4 && max == 4 {
+            if let Some(&[a, b, c, d]) = bytes.first_chunk() {
+                if let (Some(hi), Some(lo)) = (decimal_pair([a, b]), decimal_pair([c, d])) {
+                    self.rest = &self.rest[4..];
+                    return Ok(hi * 100 + lo);
+                }
+            }
+            return Err(self.expected(what));
+        }
+        self.variable_digits(min, max, what)
+    }
+
+    fn variable_digits(
+        &mut self,
+        min: usize,
+        max: usize,
+        what: &str,
+    ) -> std::result::Result<i64, String> {
         let bytes = self.rest.as_bytes();
         let mut count = 0;
         let mut value = 0_i64;
@@ -333,17 +384,29 @@ impl<'a> Reader<'a> {
         short: bool,
         what: &str,
     ) -> std::result::Result<usize, String> {
-        for (index, name) in names.iter().enumerate() {
-            let name = if short { &name[..3] } else { name };
-            if self.rest.len() >= name.len()
-                && self.rest.is_char_boundary(name.len())
-                && self.rest[..name.len()].eq_ignore_ascii_case(name)
-            {
-                self.rest = &self.rest[name.len()..];
-                return Ok(index);
+        if short {
+            if let Some(prefix) = self.rest.as_bytes().first_chunk::<3>() {
+                // All short names start with three ASCII letters.
+                for (index, name) in names.iter().enumerate() {
+                    if prefix.eq_ignore_ascii_case(&name.as_bytes()[..3]) {
+                        self.rest = &self.rest[3..];
+                        return Ok(index);
+                    }
+                }
+            }
+        } else {
+            for (index, name) in names.iter().enumerate() {
+                if self
+                    .rest
+                    .get(..name.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(name))
+                {
+                    self.rest = &self.rest[name.len()..];
+                    return Ok(index);
+                }
             }
         }
-        Err(format!("expected {what} at `{}`", self.preview()))
+        Err(self.expected(what))
     }
 
     /// Reads a fraction of a second of one to nine digits as nanoseconds.
@@ -449,8 +512,33 @@ impl Parsed {
     }
 }
 
-fn parse_rfc3339(text: &str) -> std::result::Result<(i64, i64, i64), String> {
-    let mut reader = Reader { rest: text };
+/// The fixed-width part of an RFC 3339 time. A successful read also
+/// establishes the UTF-8 boundary after the seconds. On failure the
+/// field reader diagnoses the first error at the original position.
+fn rfc3339_prefix(text: &str) -> Option<Parsed> {
+    let b = text.as_bytes().first_chunk::<19>()?;
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let pair = |at: usize| decimal_pair([b[at], b[at + 1]]);
+    Some(Parsed {
+        year: Some(pair(0)? * 100 + pair(2)?),
+        month: Some(pair(5)?),
+        day: Some(pair(8)?),
+        hour: Some(pair(11)?),
+        minute: Some(pair(14)?),
+        second: Some(pair(17)?),
+        ..Parsed::default()
+    })
+}
+
+#[cold]
+fn read_rfc3339_fields(reader: &mut Reader<'_>) -> std::result::Result<Parsed, String> {
     let mut parsed = Parsed {
         year: Some(reader.digits(4, 4, "four year digits")?),
         ..Parsed::default()
@@ -468,6 +556,17 @@ fn parse_rfc3339(text: &str) -> std::result::Result<(i64, i64, i64), String> {
     parsed.minute = Some(reader.digits(2, 2, "two minute digits")?);
     reader.literal(':')?;
     parsed.second = Some(reader.digits(2, 2, "two second digits")?);
+    Ok(parsed)
+}
+
+fn parse_rfc3339(text: &str) -> std::result::Result<(i64, i64, i64), String> {
+    let mut reader = Reader { rest: text };
+    let mut parsed = if let Some(parsed) = rfc3339_prefix(text) {
+        reader.rest = &text[19..];
+        parsed
+    } else {
+        read_rfc3339_fields(&mut reader)?
+    };
     if let Some(rest) = reader.rest.strip_prefix('.') {
         reader.rest = rest;
         parsed.nanos = reader.fraction()?;

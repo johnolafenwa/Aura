@@ -255,3 +255,18 @@ distinct payloads do not have that structure.
 - The mixed-payload recovery fixture intentionally fails an assertion.
   Verification refused the assertion with AU5101 as expected. The
   fixture passed in both native modes and MIR with `--no-verify`.
+
+## Calendar Fields
+
+The time reader checks fixed decimal fields in pairs. A valid RFC 3339
+prefix reaches the same calendar, fraction and time zone checks as the
+field reader. A malformed prefix goes through that reader to keep its
+error and position. Formatting uses two digit pairs for years. Only
+patterns that ask for the day of year calculate it.
+
+All 12 time tests passed, including all byte pairs, 10,000 years,
+abbreviated names, malformed UTF-8 boundaries in valid strings, suffix
+errors and round trips over the supported dates. On one core the first
+date and time comparison gave 180.05 ms against 180.34 ms. This difference
+is too small to count as a win. Further measurements include the runtime
+header change below.

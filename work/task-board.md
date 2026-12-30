@@ -15,6 +15,7 @@ Last updated: 2026-12-30
   Repeated numeric steps check storage once and keep elements in registers.
   Square grid loops use runtime guards and symbolic bounds for each cell.
   Equal nodes built from frozen recursive variants can share storage.
+  Calendar parsing checks fixed fields in pairs.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example

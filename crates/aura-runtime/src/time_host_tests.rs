@@ -351,3 +351,87 @@ fn digits_are_read_up_to_their_most() {
     reader.rest = "";
     assert!(reader.digits(1, 2, "a digit").is_err());
 }
+
+#[test]
+fn decimal_pairs_match_all_byte_inputs_and_fixed_fields() {
+    for a in 0..=255u8 {
+        for b in 0..=255u8 {
+            let expect = (a.is_ascii_digit() && b.is_ascii_digit())
+                .then(|| i64::from((a - b'0') * 10 + b - b'0'));
+            assert_eq!(decimal_pair([a, b]), expect);
+        }
+    }
+    for n in 0..=9999 {
+        let mut text = String::new();
+        push_number(&mut text, n, 4, b'0');
+        assert_eq!(text, format!("{n:04}"));
+        let mut reader = Reader { rest: &text };
+        assert_eq!(reader.digits(4, 4, "year"), Ok(n));
+        assert_eq!(reader.rest, "");
+    }
+    for text in ["", "1", "1x", "１２", "éx", "1é", "012é"] {
+        let mut reader = Reader { rest: text };
+        assert!(reader.digits(4, 4, "year").is_err());
+        assert_eq!(reader.rest, text);
+    }
+}
+
+#[test]
+fn abbreviated_date_names_check_all_three_ascii_bytes() {
+    for names in [&MONTHS[..], &WEEKDAYS] {
+        for (i, name) in names.iter().enumerate() {
+            let text = format!("{}日", name[..3].to_ascii_uppercase());
+            let mut reader = Reader { rest: &text };
+            assert_eq!(reader.name(names, true, "name"), Ok(i));
+            assert_eq!(reader.rest, "日");
+        }
+        for text in ["", "A", "Ja", "Já", "日", "Ma.", "MAYBE"] {
+            let mut reader = Reader { rest: text };
+            if text == "MAYBE" && names.len() == 12 {
+                assert_eq!(reader.name(names, true, "name"), Ok(4));
+                assert_eq!(reader.rest, "BE");
+            } else {
+                assert!(reader.name(names, true, "name").is_err());
+                assert_eq!(reader.rest, text);
+            }
+        }
+    }
+}
+
+#[test]
+fn fixed_timestamp_prefix_is_equivalent_to_field_reads() {
+    for sep in ['T', 't', ' '] {
+        let text = format!("2000-02-29{sep}21:04:59.123+04:00");
+        let a = rfc3339_prefix(&text).unwrap();
+        assert_eq!(a.year, Some(2000));
+        assert_eq!(a.month, Some(2));
+        assert_eq!(a.day, Some(29));
+        assert_eq!(a.hour, Some(21));
+        assert_eq!(a.minute, Some(4));
+        assert_eq!(a.second, Some(59));
+        for i in 0..19 {
+            assert!(rfc3339_prefix(&text[..i]).is_none());
+            for bad in ["?", "日"] {
+                let mut input = text.clone();
+                input.replace_range(i..i + 1, bad);
+                assert!(rfc3339_prefix(&input).is_none(), "{input}");
+                assert_eq!(
+                    parse_rfc3339(&input),
+                    read_rfc3339_fields(&mut Reader { rest: &input }).map(|_| unreachable!()),
+                    "{input}"
+                );
+            }
+        }
+    }
+    // A valid prefix still needs the range, suffix and calendar checks.
+    for text in [
+        "1900-02-29T21:04:59Z",
+        "2000-02-29T21:04:60Z",
+        "2000-02-29T21:04:59é",
+        "2000-02-29T21:04:59+24:00",
+        "2000-02-29T21:04:59.Z",
+    ] {
+        assert!(rfc3339_prefix(text).is_some());
+        assert!(parse_rfc3339(text).is_err(), "{text}");
+    }
+}
