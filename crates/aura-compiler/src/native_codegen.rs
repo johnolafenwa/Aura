@@ -2886,6 +2886,7 @@ impl<'a> NativeCodegen<'a> {
         } else {
             str_slots::integer_formats(
                 function,
+                &self.result_slot_plan.decimal_helpers,
                 |place| explicit_locals.tracked.contains(place),
                 &self.result_slot_plan.views,
             )
@@ -3635,6 +3636,15 @@ impl<'a> NativeCodegen<'a> {
             Some(_) => HashSet::new(),
             None => str_slots::immediate_str_reads(function),
         };
+        // A formatted integer lives in a dedicated stack buffer. It
+        // can also supply the bytes of an intermediate interpolation.
+        let spliced_plan = if integer_formats.is_empty() {
+            str_slots::spliced_formats(function, &immediate_str_reads)
+        } else {
+            let mut parts = immediate_str_reads.clone();
+            parts.extend(integer_formats.values().map(|f| f.local.clone()));
+            str_slots::spliced_formats(function, &parts)
+        };
         // The list a loop drops, kept for the empty list it makes next.
         // A freestanding program's lists have no such boxes.
         let spare_lists = match self.freestanding {
@@ -3726,7 +3736,7 @@ impl<'a> NativeCodegen<'a> {
             extended_bytes: str_slots::extended_bytes(function),
             indexed_bytes: str_slots::indexed_bytes(function),
             deferred_byte_texts: HashMap::new(),
-            spliced_plan: str_slots::spliced_formats(function, &immediate_str_reads),
+            spliced_plan,
             immediate_str_reads,
             spliced_formats: HashMap::new(),
             deferred_reads: HashSet::new(),
@@ -7982,9 +7992,12 @@ impl<'a> FunctionCompiler<'a> {
         if self.store_fixed_element_in_place(instruction)? {
             return Ok(());
         }
-        if let Instruction::Assign { target, .. } = instruction {
+        if let Instruction::Assign { target, value } = instruction {
             if self.private_joins.contains_key(target) {
-                return self.begin_join(target);
+                let Rvalue::VecLiteral { elements, .. } = value else {
+                    return Err("unexpected assignment to private join".into());
+                };
+                return self.begin_join(target, elements);
             }
             // A stack literal can execute again on a loop backedge.
             if let Some(&stack) = self.scalar_stacks.get(target) {
@@ -27809,6 +27822,8 @@ fn collect_task_start_targets(
     targets
 }
 
+#[path = "native_codegen_decimal_views.rs"]
+mod decimal_views;
 #[path = "native_codegen_file_writes.rs"]
 mod file_writes;
 #[path = "native_codegen_fills.rs"]

@@ -1820,3 +1820,42 @@ a shared buffer or a linked box prevents reuse through this path.
   bootstrap interval of 0.942 to 0.993. The template and Markdown
   programs took 0.997 and 1.005 in 35 pairs. The browser took 1.014
   in 21 pairs. Timing includes process startup on the shared host.
+
+## String Helpers And Lists With Headers
+
+A pure helper that formats one int64, with up to twelve bytes of
+literal prefix, can write into the caller's 32-byte slot. A signed
+comparison with a constant can choose between two such prefixes.
+Calls, contracts, arithmetic and a computed prefix still take the
+normal path. A later f-string can consume the slot through a
+one-part interpolation, including after the source local's release.
+Its storage lasts through the enclosing function.
+
+A private list built for a literal join can start with literal
+strings. Send each initial part to the same builder used for
+appends. An initial empty string counts as a part. The code still
+uses a list for computed elements, a variable separator, or any
+observation of the original list.
+
+- The first helper test showed two calls and no format slots.
+  Producing the slots alone still copied them into boxes. The CSV
+  wall time ratio was 0.998 over 73 pairs. A separate test found
+  the copies before a mixed f-string. Passing those words on
+  removed both. Two rows with calculated fields used three boxes
+  instead of seven.
+- A header first caused a normal list and join in both a local
+  loop and a function receiving the list by mutable reference.
+  Both fixtures passed strict verification and ran in MIR and both
+  native modes. The decimal fixture proved two checks. The join
+  fixture has no proof obligations. All six signed comparisons,
+  seventeen inputs and a repeated field matched on 119 uses.
+- CSV uses 1,883 boxes for 1,000 rows, down from 3,884. At the
+  suite size, 43 interleaved pairs gave ratios of 0.799 for wall
+  time, 0.774 for CPU time and 0.537 for peak resident memory.
+  The wall time interval was 0.754 to 0.878. Markdown's 0.974
+  included parity. The runs shared the host with tests.
+- Discarded an extension of the guarded comparison pass to plain
+  records. It agreed on 2,880 selections and five bounds errors
+  but graph paths took 0.999 times the prior wall time in 73 pairs.
+  The A* control used identical binaries and took 1.024.
+- All 157 focused compiler tests passed.

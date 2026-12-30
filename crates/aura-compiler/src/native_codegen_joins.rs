@@ -183,7 +183,11 @@ pub(super) fn plan(module: &MirModule) -> Plan<'_> {
             else {
                 continue;
             };
-            if !elements.is_empty()
+            // Literal strings have no evaluation or release to move.
+            // A computed initializer still needs the ordinary list.
+            if !elements
+                .iter()
+                .all(|item| matches!(item, Operand::String(_)))
                 || *element_type != Type::named("str")
                 || target.contains(['.', '['])
                 || function.params.iter().any(|p| p.name == *target)
@@ -263,7 +267,7 @@ impl FunctionCompiler<'_> {
         }
     }
 
-    pub(super) fn begin_join(&mut self, name: &str) -> Result<(), String> {
+    pub(super) fn begin_join(&mut self, name: &str, elements: &[Operand]) -> Result<(), String> {
         let call = match self.private_joins[name].clone() {
             Join::Local { status, .. } => {
                 let (ptr, zero) = self.string_constant(b"")?;
@@ -283,7 +287,14 @@ impl FunctionCompiler<'_> {
             call.results,
             Type::Named("list".into(), vec![Type::named("str")]),
         );
-        self.store_root(name, value)
+        let builder = value.values[0];
+        self.store_root(name, value)?;
+        // Push even an empty initial part. It still counts when the
+        // next part decides whether to insert the separator.
+        for item in elements {
+            self.push_join_part(self.private_joins[name].clone(), builder, item)?;
+        }
+        Ok(())
     }
 
     pub(super) fn push_join_part(

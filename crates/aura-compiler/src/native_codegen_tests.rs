@@ -21810,6 +21810,58 @@ fn a_single_int64_payload_can_use_the_immutable_variant_cache() {
 }
 
 #[test]
+fn formatted_integer_views_reach_a_mixed_row_without_copying_the_text() {
+    let src = include_str!("../tests/fixtures/run-pass/decimal_helper_views.au").replace(
+        "{left}|{right}|{left}",
+        "row {left} {right} {n % 11} {n + 1}",
+    );
+    let mir = lower_source_to_mir(&src).expect("mixed row lowers");
+    let object = emit_unoptimized_object(&mir).expect("mixed row emits");
+    let calls = object_function_referenced_symbols(&object, "aura_fn_show");
+    for symbol in ["aura_direct_format_view_i64", "aura_direct_format_parts"] {
+        assert!(calls.iter().any(|s| s.ends_with(symbol)), "{calls:?}");
+    }
+    assert!(
+        !calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_format_begin") || s.contains("aura_fn_label")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn formatted_integer_views_can_cross_a_pure_decimal_helper() {
+    let source = include_str!("../tests/fixtures/run-pass/decimal_helper_views.au");
+    let uses_buffer = |src: &str| {
+        let mir = lower_source_to_mir(src).expect("the decimal helper lowers");
+        let object = emit_unoptimized_object(&mir).expect("the decimal helper emits");
+        let calls = object_function_referenced_symbols(&object, "aura_fn_show");
+        calls
+            .iter()
+            .any(|name| name.ends_with("aura_direct_format_view_i64"))
+    };
+    assert!(uses_buffer(source));
+    assert!(uses_buffer(&source.replace("n < 10", "n >= 4")));
+    let simple = source.replace("    if n < 10:\n        return f\"β0{n}\"\n", "");
+    assert!(uses_buffer(&simple));
+    for changed in [
+        source.replace("    if n", "    print(n)\n    if n"),
+        source.replace("    if n", "    requires n >= 0\n    if n"),
+        source.replace("β0{n}", "abcde12345678{n}"),
+        source.replace("β0{n}", "β0{n}x"),
+        source.replace("β0{n}", "β0{n + 1}"),
+        source.replace("n < 10", "n + 1 < 10"),
+        source.replace(
+            "    print(f",
+            "    print(left)\n    print(right)\n    print(f",
+        ),
+    ] {
+        assert!(!uses_buffer(&changed), "{changed}");
+    }
+    emit_host_object(&lower_source_to_mir(source).unwrap()).expect("the decimal helper optimizes");
+}
+
+#[test]
 fn formatted_integer_views_can_be_forwarded_through_result_calls() {
     let source = include_str!("../tests/fixtures/run-pass/formatted_views.au");
     let mir = lower_source_to_mir(source).unwrap();
@@ -22195,6 +22247,33 @@ fn private_string_joins_follow_only_append_only_arguments_through_recursion() {
         source.replace("        draw(out", "        out = []\n        draw(out"),
     ] {
         assert!(!buffered(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn private_string_joins_include_literal_items_before_local_and_forwarded_pushes() {
+    let src = include_str!("../tests/fixtures/run-pass/seeded_joins.au");
+    let mir = lower_source_to_mir(src).expect("seeded joins lower");
+    let object = emit_unoptimized_object(&mir).expect("seeded joins emit");
+    for (name, helper) in [
+        ("gather", "aura_direct_join_push"),
+        ("table", "aura_direct_join_buffer_push"),
+    ] {
+        let calls = object_function_referenced_symbols(&object, &format!("aura_fn_{name}"));
+        assert!(calls.iter().any(|s| s.ends_with(helper)), "{calls:?}");
+        assert!(!calls.iter().any(|s| s.ends_with("aura_direct_string_join")));
+    }
+    for changed in [
+        src.replace("\"β\"", "words[0].clone()"),
+        src.replace("    for word", "    print(parts.len())\n    for word"),
+    ] {
+        let mir = lower_source_to_mir(&changed).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_gather");
+        assert!(
+            calls.iter().any(|s| s.ends_with("aura_direct_string_join")),
+            "{calls:?}"
+        );
     }
 }
 

@@ -38,6 +38,8 @@ pub(super) struct ResultSlotPlan {
     /// The functions that get a view twin, each with the `str` parameters
     /// the twin takes as words (see `str_slots`).
     pub(super) views: HashMap<String, Vec<str_slots::ViewParam>>,
+    /// Direct formatters that can write their result into a caller's slot.
+    pub(super) decimal_helpers: HashMap<String, decimal_views::Prefix>,
 }
 
 /// One result slot: where its tag and its payloads are kept.
@@ -326,7 +328,8 @@ pub(super) fn plan(
     if module.ownership != MirOwnership::Explicit {
         return plan;
     }
-    plan.views = str_slots::plan_views(module);
+    plan.decimal_helpers = decimal_views::helpers(module);
+    plan.views = str_slots::plan_views_for_formats(module, &plan.decimal_helpers);
     let return_types = module
         .functions
         .iter()

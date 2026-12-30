@@ -370,8 +370,16 @@ fn read_str_loans(function: &MirFunction) -> HashSet<&str> {
 
 /// The functions of `module` that get a view twin, each with the
 /// parameters the twin takes as words, in order.
+#[cfg(test)]
 pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> {
-    let mut views = borrowed_views(module);
+    plan_views_for_formats(module, &decimal_views::helpers(module))
+}
+
+pub(super) fn plan_views_for_formats(
+    module: &MirModule,
+    formats: &HashMap<String, decimal_views::Prefix>,
+) -> HashMap<String, Vec<ViewParam>> {
+    let mut views = borrowed_views(module, formats);
     split_calls::add_views(module, &mut views);
     views
 }
@@ -379,7 +387,10 @@ pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> 
 #[path = "native_codegen_split_calls.rs"]
 mod split_calls;
 
-fn borrowed_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> {
+fn borrowed_views(
+    module: &MirModule,
+    helpers: &HashMap<String, decimal_views::Prefix>,
+) -> HashMap<String, Vec<ViewParam>> {
     let positions = module
         .functions
         .iter()
@@ -469,6 +480,7 @@ fn borrowed_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> {
         });
         let formats = integer_formats(
             caller,
+            helpers,
             |place| tracked.is_some_and(|tracked| tracked.contains(place)),
             &useful_views,
         );
@@ -1450,12 +1462,13 @@ pub(super) fn word_copies(
 /// can materialize one through the existing view parameter path.
 pub(super) struct IntegerFormat {
     pub(super) local: String,
-    prefix: String,
+    prefix: decimal_views::Prefix,
     number: Operand,
 }
 
 pub(super) fn integer_formats(
     function: &MirFunction,
+    helpers: &HashMap<String, decimal_views::Prefix>,
     tracked: impl Fn(&str) -> bool,
     views: &HashMap<String, Vec<ViewParam>>,
 ) -> HashMap<String, IntegerFormat> {
@@ -1464,7 +1477,7 @@ pub(super) fn integer_formats(
         for pair in block.instructions.windows(2) {
             let [Instruction::Assign {
                 target: temp,
-                value: Rvalue::FormatString { parts },
+                value,
             }, Instruction::Assign {
                 target: local,
                 value: Rvalue::Use(Operand::MovePlace(moved)),
@@ -1475,14 +1488,8 @@ pub(super) fn integer_formats(
             if temp != moved || !temp.starts_with("%t") || !tracked(local) || local.contains('.') {
                 continue;
             }
-            let (prefix, number) = match parts.as_slice() {
-                [MirFormatPart::Int64(number)] => ("", number),
-                [MirFormatPart::Literal(prefix), MirFormatPart::Int64(number)]
-                    if prefix.len() <= 12 =>
-                {
-                    (prefix.as_str(), number)
-                }
-                _ => continue,
+            let Some((prefix, number)) = decimal_views::format(value, helpers) else {
+                continue;
             };
             let typed = |name: &str, ty: &str| {
                 function
@@ -1530,9 +1537,10 @@ pub(super) fn integer_formats(
                     if place != local || !reads_words(instruction, local, views) {
                         return false;
                     }
-                    // A method may mention its receiver twice, once for
-                    // the value and once for its place. Reject any other
-                    // mixed use, such as also moving a second argument.
+                    // A method may mention its receiver twice. An
+                    // interpolation may read the same local several times.
+                    // Do not allow a mixed use such as a second argument
+                    // that moves the value.
                     if uses.next().is_some()
                         && !matches!(instruction, Instruction::Assign {
                         value: Rvalue::Call {
@@ -1541,6 +1549,11 @@ pub(super) fn integer_formats(
                             }, args, ..
                         }, ..
                     } if name == local && base == local && args.is_empty())
+                        && !matches!(instruction, Instruction::Assign {
+                            value: Rvalue::FormatString { parts }, ..
+                        } if parts.iter().all(|part| matches!(part,
+                            MirFormatPart::Literal(_) | MirFormatPart::Value(Operand::Place(_))
+                        )))
                     {
                         return false;
                     }
@@ -1553,7 +1566,7 @@ pub(super) fn integer_formats(
                     temp.clone(),
                     IntegerFormat {
                         local: local.clone(),
-                        prefix: prefix.to_owned(),
+                        prefix,
                         number: number.clone(),
                     },
                 );
@@ -2821,10 +2834,26 @@ impl FunctionCompiler<'_> {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        if !self.spliced_plan.contains(target)
-            || !reads
-                .iter()
-                .all(|read| self.deferred_str_copies.contains_key(*read))
+        if !self.spliced_plan.contains(target) {
+            return Ok(false);
+        }
+        // The only non-loan names in the plan are integer formats. The
+        // source owns no box and its at most 32 bytes stay live across
+        // a release. The planner excludes a new assignment before the
+        // outer f-string takes this one.
+        if let [name] = reads.as_slice() {
+            if !self.immediate_str_reads.contains(*name) {
+                let Some(words) = self.load_place_words(&Operand::Place(name.to_string()))? else {
+                    return Ok(false);
+                };
+                self.spliced_formats.insert(target.to_owned(), vec![words]);
+                self.deferred_reads.insert(target.to_owned());
+                return Ok(true);
+            }
+        }
+        if !reads
+            .iter()
+            .all(|read| self.deferred_str_copies.contains_key(*read))
         {
             return Ok(false);
         }
@@ -3347,7 +3376,7 @@ impl FunctionCompiler<'_> {
             self.release_root_words(target)?;
         }
         let word = self.load_operand(&format.number)?.values[0];
-        let (prefix, len) = self.string_constant(format.prefix.as_bytes())?;
+        let (prefix, len) = self.decimal_prefix(format.prefix, word)?;
         let slot = self.builder.create_sized_stack_slot(32, 3);
         let out = self.builder.stack_addr(types::I64, slot, 0);
         let written = self

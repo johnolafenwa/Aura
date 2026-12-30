@@ -1,0 +1,21 @@
+def gather(words: list[str]) -> str:
+    mut parts: list[str] = ["", "β", ""]
+    for word in words:
+        parts.append(word.clone())
+    return "•".join(parts)
+
+
+def add_line(parts: mut list[str], n: int64):
+    parts.append(f"row {n}")
+
+
+def table(n: int64) -> str:
+    mut lines: list[str] = ["heading"]
+    add_line(lines, n)
+    return "\n".join(lines)
+
+
+def main():
+    print(gather([]))
+    print(gather(["", "🍀", "end"]))
+    print(table(42))
