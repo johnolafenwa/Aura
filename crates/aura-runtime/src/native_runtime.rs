@@ -8618,6 +8618,11 @@ pub unsafe extern "C-unwind" fn aura_direct_retain_value(
 /// runtime. Each successful retain/release pair must be balanced according to the direct-runtime
 /// ownership contract.
 pub unsafe extern "C-unwind" fn aura_direct_release_value(value: *mut OpaqueValue) {
+    // A frozen box has no ledger entry or destructor to run.
+    if direct_value_is_frozen(value) {
+        crate::runtime_value::representation_stats::note_release();
+        return;
+    }
     // SAFETY: the caller's contract.
     task_runtime_boundary(|| unsafe { release_direct_value(value) })
 }
@@ -13239,11 +13244,55 @@ pub extern "C-unwind" fn aura_direct_vec_span(
     })
 }
 
+/// Search the initialized values of a confined list without taking
+/// either box. The ordinary path handles other storage, locks and types.
+///
+/// # Safety
+///
+/// Both boxes are live and the caller excludes a conflicting access.
+#[inline(always)]
+unsafe fn confined_text_membership(
+    list: *mut OpaqueValue,
+    needle: *mut OpaqueValue,
+) -> Option<bool> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { list.as_ref() }?;
+    if header.shared_lock().is_some()
+        || header.list_access.load(Ordering::Relaxed) != DirectListAccess::Values as u32
+    {
+        return None;
+    }
+    // SAFETY: a read of a confined or frozen string never takes its box.
+    let Value::String(text) = (unsafe { unlocked_str_box(needle) })? else {
+        return None;
+    };
+    if header.list_len.get() == 0 {
+        return Some(false);
+    }
+    // SAFETY: the values belong to a confined list and the caller holds
+    // the list for reading. No write occurs during the search.
+    let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    let ListElements::Values(values) = &vector.elements else {
+        return None;
+    };
+    Some(
+        values
+            .iter()
+            .any(|v| matches!(v, Value::String(other) if other == text)),
+    )
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_vec_contains(
     vec: *mut OpaqueValue,
     value: *mut OpaqueValue,
 ) -> i64 {
+    // SAFETY: generated code lends both boxes to this operation.
+    if let Some(found) = unsafe { confined_text_membership(vec, value) } {
+        return i64::from(found);
+    }
     task_runtime_boundary(|| {
         // A `str` needle that needs no lock is compared where its box
         // holds it. The list is another box, and a search writes neither.
@@ -14267,16 +14316,17 @@ fn string_words_locked(value: *mut OpaqueValue, len: *mut i64) -> *const u8 {
 /// without the walk that looks for what else a value holds.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_string_clone(value: *mut OpaqueValue) -> *mut OpaqueValue {
+    // A frozen string carries no mutable storage or counted reference.
+    // Appending to it already makes a private copy.
+    // SAFETY: the caller supplies a live box. A frozen view never changes.
+    if direct_value_is_frozen(value)
+        && unsafe { &*value }.list_access.load(Ordering::Acquire) == TEXT_VIEW_ACCESS
+    {
+        crate::runtime_value::representation_stats::note_clone();
+        return value;
+    }
     task_runtime_boundary(|| {
         crate::runtime_value::representation_stats::note_clone();
-        // A frozen string carries no mutable storage or counted
-        // reference. Appending to it already makes a private copy.
-        // SAFETY: the caller supplies a live box. A frozen view never changes.
-        if direct_value_is_frozen(value)
-            && unsafe { &*value }.list_access.load(Ordering::Acquire) == TEXT_VIEW_ACCESS
-        {
-            return value;
-        }
         let runtime_type_name = unsafe { explicit_runtime_type_tag(value) };
         let text = unsafe {
             with_value(value, |value| match value {
@@ -17191,6 +17241,12 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_word(
     key: *mut OpaqueValue,
     out: *mut i64,
 ) -> i64 {
+    // SAFETY: generated code holds both boxes live for this read.
+    if let Some(word) = unsafe { confined_inline_word(map, key) } {
+        // SAFETY: the caller supplied storage for one word.
+        unsafe { out.write(word) };
+        return 1;
+    }
     task_runtime_boundary(|| {
         with_map(map, |map| match tape_lookup_key(map, key) {
             // SAFETY: the caller's contract.
@@ -17947,6 +18003,24 @@ unsafe fn confined_inline_slot(
     }
 }
 
+/// Read a short string key's exact integer hit without entering the
+/// runtime. A miss, an out-of-range value and other representations
+/// still need the caller's ordinary lookup or subscript semantics.
+///
+/// # Safety
+///
+/// The caller keeps both boxes live for this read.
+#[inline(always)]
+unsafe fn confined_inline_word(map: *mut OpaqueValue, key: *mut OpaqueValue) -> Option<i64> {
+    // SAFETY: both operands are borrowed for the duration of this read.
+    let slot = unsafe { confined_inline_slot(map, key, false) }?;
+    // SAFETY: the read ends before any other access to the map.
+    let Value::Int(integer) = (unsafe { &*slot }) else {
+        return None;
+    };
+    i64::try_from(integer.as_i128()?).ok()
+}
+
 /// `map[key]` for a dict of `int64` values.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_index_int64(
@@ -17956,13 +18030,8 @@ pub extern "C-unwind" fn aura_direct_map_index_int64(
     column: i64,
 ) -> i64 {
     // SAFETY: generated code holds both boxes live for this read.
-    if let Some(slot) = unsafe { confined_inline_slot(map, key, false) } {
-        // SAFETY: the read is complete before another access to the map.
-        if let Value::Int(integer) = unsafe { &*slot } {
-            if let Some(word) = integer.as_i128().and_then(|wide| i64::try_from(wide).ok()) {
-                return word;
-            }
-        }
+    if let Some(word) = unsafe { confined_inline_word(map, key) } {
+        return word;
     }
     map_index_int64_general(map, key, line, column)
 }

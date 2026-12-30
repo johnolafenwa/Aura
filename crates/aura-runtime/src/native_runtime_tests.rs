@@ -38242,3 +38242,68 @@ fn private_fixed_lists_report_the_original_signed_index() {
         );
     }
 }
+
+#[test]
+fn word_lookups_hit_only_exact_confined_small_integer_slots() {
+    let map = super::aura_direct_map_empty();
+    for (key, word) in [("a", i64::MIN), ("a\0", i64::MAX), ("other", 0)] {
+        expect_lookup_missing(super::aura_direct_map_set_in_place(
+            map,
+            string_value(key),
+            int_value(word),
+        ));
+    }
+    let key = string_value("a\0");
+    let miss = string_value("a\0\0");
+    let mut out = 17;
+    // Each key remains live until after its last lookup. Free the one
+    // frozen value only after every reference has been released.
+    unsafe {
+        super::freeze_direct_value(key);
+        let cloned = super::aura_direct_string_clone(key);
+        assert_eq!(key, cloned);
+        assert_eq!(super::confined_inline_word(map, cloned), Some(i64::MAX));
+        assert_eq!(super::confined_inline_word(map, miss), None);
+        assert_eq!(super::aura_direct_map_get_word(map, cloned, &mut out), 1);
+        assert_eq!(out, i64::MAX);
+        assert_eq!(super::aura_direct_map_get_word(map, miss, &mut out), 0);
+        assert_eq!(out, 0);
+        super::aura_direct_release_value(cloned);
+        super::share_direct_value(map);
+        assert_eq!(super::confined_inline_word(map, key), None);
+        assert_eq!(super::aura_direct_map_get_word(map, key, &mut out), 1);
+        assert_eq!(out, i64::MAX);
+        release_value(map);
+        release_value(miss);
+        super::free_frozen_direct_value(key);
+    }
+}
+
+#[test]
+fn confined_text_membership_follows_the_live_list_and_respects_sharing() {
+    for (elements, present) in [
+        (vec![], false),
+        (vec![Value::string("a"), Value::string("a\0")], true),
+    ] {
+        let list = super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("str")),
+            elements: crate::runtime_value::ListElements::from(elements),
+            str_view: Default::default(),
+        }));
+        let needle = string_value("a\0");
+        let absent = string_value("a\0\0");
+        unsafe {
+            assert_eq!(super::confined_text_membership(list, needle), Some(present));
+            assert_eq!(super::confined_text_membership(list, absent), Some(false));
+            super::share_direct_value(list);
+            assert_eq!(super::confined_text_membership(list, needle), None);
+            assert_eq!(
+                super::aura_direct_vec_contains(list, needle),
+                i64::from(present)
+            );
+            release_value(needle);
+            release_value(absent);
+            release_value(list);
+        }
+    }
+}

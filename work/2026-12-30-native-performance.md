@@ -920,3 +920,23 @@ payload could own a resource, so that case still takes the field out.
   still copies seven elements. Reading the count instead used 18 boxes
   and cloned no elements. At the SQL benchmark size the native program
   avoided 11,941 pairs of field takes and puts.
+
+## Short Key And Text Reads
+
+A successful short string lookup in an unshared small dictionary can
+return its integer directly if it fits in one signed word. The lookup
+compares every key byte, including zero bytes. A miss, sharing or a
+different representation uses the general operation. A membership
+test can read a confined list of text values in place. A frozen string
+clone and a frozen release can update their counters directly.
+
+- The initial tests lacked the two confined reads. They check the int64
+  endpoints, empty and shared lists, frozen keys, missing keys and
+  embedded zeros. All 1,991 runtime tests passed.
+- A 31-run comparison linked the same compiled objects with each runtime.
+  SQL took 76.10 ms of median CPU time against 78.41 ms and the browser
+  took 217.54 ms against 221.41 ms. The rest of the results varied.
+  The first word count run regressed by 12 percent. The 21-run repeat
+  differed by 0.5 percent. The least recently used cache went from
+  8 percent slower to 2.5 percent faster on the repeat. These small
+  changes do not establish a general runtime speedup.
