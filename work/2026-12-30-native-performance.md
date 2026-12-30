@@ -2860,3 +2860,32 @@ dictionary when there are too many gaps.
   The wall time ratio was 0.972 with an interval from 0.937 to 1.004.
   SQL, ledger, cache and interpreter intervals included one as well.
   The whole-program evidence supports a memory saving at this size.
+
+## Full Comparison After Class Storage
+
+At `4666be60`, all four builds matched the check and timed outputs of
+all 34 programs. The run rotated the four builds eleven times per
+program. It pinned 28 programs to one CPU and let the scheduler choose
+cores for the other six. Each row compares the median wall time per
+program before taking the median across programs.
+
+| Aura build | Rust profile | Median | Wins | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Cutoff | Checked | 1.085 | 12 | 3.304 |
+| Branch | Checked | 0.832 | 23 | 1.761 |
+| Cutoff | Release | 1.243 | 10 | 3.345 |
+| Branch | Release | 0.849 | 24 | 1.783 |
+
+The branch took a median 0.726 times the cutoff. Excluding the five
+loopback programs gave 0.832 times checked Rust and 0.837 times release
+Rust. Keep the scheduler caveat on individual networking results.
+Resampling runs within each program gave median intervals of 0.803
+to 0.902 and 0.811 to 0.895. SQL had the largest observed ratios.
+The intervals for the largest ratio reached 2.215 and 2.263.
+
+A follow-up compared the apparent slowdowns against the cutoff in
+alternating pairs. The order book and bytecode interpreter took 0.994
+and 0.993 times the cutoff across 77 pairs. Both intervals included
+one. The document database took 1.052 times the cutoff over 43 pairs
+with a wall time interval of 1.023 to 1.152. Its CPU time interval
+included one.

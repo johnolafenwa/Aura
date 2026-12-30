@@ -23,11 +23,11 @@ Last updated: 2026-12-30
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
   generator ran within 1.1 times the direct loop without per-item boxes.
-  At `34d1e21b` all 34 programs matched in four builds. Eleven runs gave
-  medians of 0.824 times checked Rust and 0.831 times release Rust, with
-  25 and 24 wins. The largest ratios were 1.928 and 1.899. Excluding the
-  five loopback programs gave medians of 0.816 and 0.817. These figures
-  predate the latest string work. All 2,061 runtime tests and ten
+  At `4666be60` all 34 programs matched in four builds. Eleven runs gave
+  medians of 0.832 times checked Rust and 0.849 times release Rust, with
+  23 and 24 wins. The largest ratios were 1.761 and 1.783. Excluding the
+  five loopback programs gave medians of 0.832 and 0.837. These figures
+  predate the counter change. All 2,061 runtime tests and ten
   backtrace tests passed. Clippy passed on both libraries. Both native
   modes matched MIR on 1,350 lists, 3,264 regex replacement lengths
   and 3,200 escaping cases. Template rendering used 830,000 fewer boxes
