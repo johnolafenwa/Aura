@@ -2,13 +2,12 @@
 
 Last updated: 2026-12-30
 
-## Release 0.19.0-preview (in progress)
+## Release 0.19.0-preview (complete)
 
-- Target: publish everything merged since 0.18.0, up to `d99a2145`.
-- Done: versions, changelog, trusted publishing to the Marketplace, install
-  guides for Homebrew, apt and Chocolatey.
+- Published on 2026-12-30 from `8bdc176a`: GitHub, the Visual Studio
+  Marketplace, Open VSX, Homebrew and apt. Chocolatey is in review by its
+  moderators.
   [Work note](2026-12-30-v0.19.0-preview-release.md)
-- Remaining: CI, benchmark results, the tag, and the Release run.
 
 ## Trust page (in review)
 
