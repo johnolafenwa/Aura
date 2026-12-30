@@ -2832,3 +2832,8 @@ address after the final move. On this 64-bit host a value still takes
   The 18 affected bounds checks stayed in the first program. With
   explicit index guards, all 54 checks proved. The verifier also
   reported six unused preconditions limiting the test sizes.
+
+The guarded version also produced the same 11,248,563 bytes in MIR
+and both native modes. The field union uses the C layout so its inline
+array starts at the address that generated code reads. The 3,447
+compiler library tests through the regex length change passed.

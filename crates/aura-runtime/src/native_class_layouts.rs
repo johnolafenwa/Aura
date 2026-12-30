@@ -486,6 +486,8 @@ type InlineFields = [std::mem::MaybeUninit<u64>; 5];
 
 /// The registered layout selects the active field for its lifetime.
 /// Keep heap pointers as pointers, including when the instance moves.
+/// `data` uses the union address as the start of the inline array.
+#[repr(C)]
 union FieldStorage {
     inline: InlineFields,
     heap: NonNull<u8>,
