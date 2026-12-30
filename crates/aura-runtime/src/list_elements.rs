@@ -81,6 +81,8 @@ pub enum ListElements {
     Bool(SharedVec<BoolByte>),
     Int8(SharedVec<i8>),
     Int16(SharedVec<i16>),
+    /// An int64 snapshot whose values all fit a signed 16-bit word.
+    PackedInt64(SharedVec<PackedInt64>),
     Int32(SharedVec<i32>),
     Uint8(SharedVec<u8>),
     Uint16(SharedVec<u16>),
@@ -129,6 +131,8 @@ pub enum ListForm {
     /// Instances of the class layout whose instance list access code this
     /// is.
     Instances(u32),
+    /// Not a native scalar layout. Expose only the length to native code.
+    PackedInt64,
 }
 
 impl ListForm {
@@ -137,6 +141,7 @@ impl ListForm {
     pub fn access(self) -> u32 {
         match self {
             Self::Typed(access) | Self::Instances(access) => access,
+            Self::PackedInt64 => Self::Values.access(),
             // SAFETY: a `repr(u32)` enum starts every variant with its
             // `u32` discriminant, which is the access code.
             form => unsafe { *std::ptr::from_ref(&form).cast::<u32>() },
@@ -587,6 +592,24 @@ trait Element: Copy + PartialEq {
     }
 }
 
+/// A space-saving representation of an int64, never a source-level
+/// int16. Comparisons, type checks and iteration use int64 semantics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[repr(transparent)]
+pub struct PackedInt64(pub(crate) i16);
+
+impl Element for PackedInt64 {
+    fn value(self) -> Value {
+        i64::from(self.0).value()
+    }
+    fn of(value: &Value) -> Option<Self> {
+        i16::try_from(i64::of(value)?).ok().map(Self)
+    }
+    fn equal_to(value: &Value) -> Option<Self> {
+        i16::try_from(i64::equal_to(value)?).ok().map(Self)
+    }
+}
+
 impl Element for f64 {
     fn value(self) -> Value {
         Value::Float(self)
@@ -713,6 +736,7 @@ macro_rules! each_form {
             ListElements::Bool($values) => $body,
             ListElements::Int8($values) => $body,
             ListElements::Int16($values) => $body,
+            ListElements::PackedInt64($values) => $body,
             ListElements::Int32($values) => $body,
             ListElements::Uint8($values) => $body,
             ListElements::Uint16($values) => $body,
@@ -737,6 +761,7 @@ macro_rules! each_scalar_form {
             ListElements::Bool($values) => $body,
             ListElements::Int8($values) => $body,
             ListElements::Int16($values) => $body,
+            ListElements::PackedInt64($values) => $body,
             ListElements::Int32($values) => $body,
             ListElements::Uint8($values) => $body,
             ListElements::Uint16($values) => $body,
@@ -763,6 +788,7 @@ macro_rules! same_scalar_forms {
             (ListElements::Bool($left), ListElements::Bool($right)) => $body,
             (ListElements::Int8($left), ListElements::Int8($right)) => $body,
             (ListElements::Int16($left), ListElements::Int16($right)) => $body,
+            (ListElements::PackedInt64($left), ListElements::PackedInt64($right)) => $body,
             (ListElements::Int32($left), ListElements::Int32($right)) => $body,
             (ListElements::Uint8($left), ListElements::Uint8($right)) => $body,
             (ListElements::Uint16($left), ListElements::Uint16($right)) => $body,
@@ -854,6 +880,7 @@ fn keeps(form: ListForm, value: &Value) -> bool {
         ListForm::Bool => BoolByte::of(value).is_some(),
         ListForm::Int8 => i8::of(value).is_some(),
         ListForm::Int16 => i16::of(value).is_some(),
+        ListForm::PackedInt64 => PackedInt64::of(value).is_some(),
         ListForm::Int32 => i32::of(value).is_some(),
         ListForm::Uint8 => u8::of(value).is_some(),
         ListForm::Uint16 => u16::of(value).is_some(),
@@ -903,6 +930,7 @@ impl ListElements {
             ListForm::Bool => empty(Self::Bool),
             ListForm::Int8 => empty(Self::Int8),
             ListForm::Int16 => empty(Self::Int16),
+            ListForm::PackedInt64 => empty(Self::PackedInt64),
             ListForm::Int32 => empty(Self::Int32),
             ListForm::Uint8 => empty(Self::Uint8),
             ListForm::Uint16 => empty(Self::Uint16),
@@ -1028,6 +1056,9 @@ impl ListElements {
         if form == ListForm::Float32 {
             copy.narrow_to_float32();
         }
+        if let (Self::PackedInt64(values), ListForm::Int64) = (&copy, form) {
+            return Some(Self::Int64(values.iter().map(|v| i64::from(v.0)).collect()));
+        }
         if copy.form() != form {
             let values: Vec<Value> = self.iter().map(Cow::into_owned).collect();
             copy = Self::collect(form, &values)?;
@@ -1077,6 +1108,7 @@ impl ListElements {
             ListForm::Bool => Self::Bool(collect_form(values)?),
             ListForm::Int8 => Self::Int8(collect_form(values)?),
             ListForm::Int16 => Self::Int16(collect_form(values)?),
+            ListForm::PackedInt64 => Self::PackedInt64(collect_form(values)?),
             ListForm::Int32 => Self::Int32(collect_form(values)?),
             ListForm::Uint8 => Self::Uint8(collect_form(values)?),
             ListForm::Uint16 => Self::Uint16(collect_form(values)?),
@@ -1121,6 +1153,7 @@ impl ListElements {
             Self::Bool(_) => ListForm::Bool,
             Self::Int8(_) => ListForm::Int8,
             Self::Int16(_) => ListForm::Int16,
+            Self::PackedInt64(_) => ListForm::PackedInt64,
             Self::Int32(_) => ListForm::Int32,
             Self::Uint8(_) => ListForm::Uint8,
             Self::Uint16(_) => ListForm::Uint16,
@@ -1187,6 +1220,7 @@ impl ListElements {
             Self::Bool(values) => scalar(ListForm::Bool, values),
             Self::Int8(values) => scalar(ListForm::Int8, values),
             Self::Int16(values) => scalar(ListForm::Int16, values),
+            Self::PackedInt64(values) => (ListForm::Values, 0, values.len(), 0),
             Self::Int32(values) => scalar(ListForm::Int32, values),
             Self::Uint8(values) => scalar(ListForm::Uint8, values),
             Self::Uint16(values) => scalar(ListForm::Uint16, values),
@@ -1305,6 +1339,7 @@ impl ListElements {
             Self::Bool(values) => Iter::Bool(values.iter()),
             Self::Int8(values) => Iter::Int8(values.iter()),
             Self::Int16(values) => Iter::Int16(values.iter()),
+            Self::PackedInt64(values) => Iter::PackedInt64(values.iter()),
             Self::Int32(values) => Iter::Int32(values.iter()),
             Self::Uint8(values) => Iter::Uint8(values.iter()),
             Self::Uint16(values) => Iter::Uint16(values.iter()),
@@ -1910,6 +1945,7 @@ impl ListElements {
             Self::Bool(values) => Self::Bool(values.drain(start..end).collect()),
             Self::Int8(values) => Self::Int8(values.drain(start..end).collect()),
             Self::Int16(values) => Self::Int16(values.drain(start..end).collect()),
+            Self::PackedInt64(values) => Self::PackedInt64(values.drain(start..end).collect()),
             Self::Int32(values) => Self::Int32(values.drain(start..end).collect()),
             Self::Uint8(values) => Self::Uint8(values.drain(start..end).collect()),
             Self::Uint16(values) => Self::Uint16(values.drain(start..end).collect()),
@@ -2139,6 +2175,7 @@ pub enum Iter<'a> {
     Bool(std::slice::Iter<'a, BoolByte>),
     Int8(std::slice::Iter<'a, i8>),
     Int16(std::slice::Iter<'a, i16>),
+    PackedInt64(std::slice::Iter<'a, PackedInt64>),
     Int32(std::slice::Iter<'a, i32>),
     Uint8(std::slice::Iter<'a, u8>),
     Uint16(std::slice::Iter<'a, u16>),
@@ -2187,6 +2224,7 @@ macro_rules! each_scalar_iter {
             Iter::Bool($values) => $body,
             Iter::Int8($values) => $body,
             Iter::Int16($values) => $body,
+            Iter::PackedInt64($values) => $body,
             Iter::Int32($values) => $body,
             Iter::Uint8($values) => $body,
             Iter::Uint16($values) => $body,

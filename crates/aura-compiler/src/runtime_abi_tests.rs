@@ -252,6 +252,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
     // where the list keeps it. A constructed instance is appended from its
     // words where the list keeps instances in place. A counted loop can
     // extend a local scalar list with one value in a single call.
+    // An int64 slice retained by an append can use compact storage.
     let uncovered = RuntimeFn::ALL
         .iter()
         .copied()
@@ -286,6 +287,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::VecExtendUtf8,
             RuntimeFn::VecPushInstance,
             RuntimeFn::VecLend,
+            RuntimeFn::VecSnapshot,
             RuntimeFn::VecPopScalar,
             RuntimeFn::VecCheckIndex,
             RuntimeFn::VecReadPlain,

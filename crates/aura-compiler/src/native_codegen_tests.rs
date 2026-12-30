@@ -21729,3 +21729,22 @@ fn cloned_words_cross_branches_only_from_stable_list_parameters() {
         assert!(!borrowed(&other), "{other}");
     }
 }
+
+#[test]
+fn only_int64_slices_immediately_saved_in_lists_use_snapshot_storage() {
+    let has_snapshot = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_snapshot")
+    };
+    assert!(has_snapshot(include_str!(
+        "../tests/fixtures/run-pass/integer_snapshots.au"
+    )));
+    for source in [
+        "def main():\n    a = [1, 2, 3]\n    print(a[:])\n",
+        "def main():\n    a = [true, false]\n    mut b: list[list[bool]] = []\n    b.append(a[:])\n    print(b)\n",
+        "def main():\n    a = [1, 2, 3]\n    mut b: list[list[int64]] = []\n    b.append(a[::2])\n    print(b)\n",
+    ] {
+        assert!(!has_snapshot(source), "{source}");
+    }
+}

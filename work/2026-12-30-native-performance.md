@@ -382,3 +382,24 @@ in MIR and both native modes. It exercises negative indexing, Unicode,
 an empty string and a repeated format part. Dynamic indices remain
 runtime-checked. All 42 focused compiler tests passed, including
 postconditions that pass and fail.
+
+## Integer Snapshots
+
+An int64 slice moved straight into another list can use two bytes per
+element for at least 256 elements. The runtime checks the entire slice
+for an exact signed 16-bit representation. A value outside that range
+keeps the ordinary int64 buffer. The compact form still compares and
+iterates as int64, and materializes an int64 buffer for foreign code.
+It exposes no address for native scalar reads or writes. The allocation
+limit is still charged at eight bytes per item.
+
+- The unchanged diff program took 51.84 ms across 23 interleaved runs,
+  against 80.88 ms for the ordinary slice with the same runtime,
+  72.63 ms for checked Rust and 67.33 ms for release Rust. Peak resident
+  memory fell from 88,104 to 28,448 KiB. Against the earlier branch the
+  speedup held for sizes 8,000 to 26,000. At 8,000 the program still
+  took 5% longer than release Rust.
+- All 1,968 runtime tests and 44 focused compiler tests passed. Tests
+  cover both signed boundaries, int64 extremes, late outliers, refused
+  allocations, copies and widening writes. The fixture passed in MIR
+  and both native modes with all 32 checks proved.

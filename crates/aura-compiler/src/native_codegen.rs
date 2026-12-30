@@ -3768,6 +3768,7 @@ impl<'a> NativeCodegen<'a> {
             lookup_word_found: None,
             emptied_store_root: None,
             str_append_root: None,
+            appended_slice: false,
             owned_replace_receiver: None,
             owned_clone_receiver: None,
             str_view_wanted: false,
@@ -5560,6 +5561,8 @@ struct FunctionCompiler<'a> {
     /// The `str` root that the current instruction appends to, as
     /// [`str_append_root`] finds it.
     str_append_root: Option<String>,
+    /// The next instruction moves the current slice into a collection.
+    appended_slice: bool,
     /// The `str` temporary whose box the current instruction's literal
     /// `replace` takes over, as [`owned_replace_receiver`] finds it.
     owned_replace_receiver: Option<String>,
@@ -7084,7 +7087,14 @@ impl<'a> FunctionCompiler<'a> {
                         })
                 })
                 .map(str::to_string);
+            self.appended_slice = self.freestanding.is_none()
+                && matches!(instruction,
+                Instruction::Assign {target, value: Rvalue::Call {callee: CallTarget::Runtime {
+                    op: RuntimeOp::List(ListOp::Slice), ..
+                },..}} if block.instructions.get(instruction_index + 1)
+                    .and_then(str_slots::appended_local) == Some(target.as_str()));
             let compiled = self.compile_instruction(&block.label, instruction_index, instruction);
+            self.appended_slice = false;
             self.str_append_root = None;
             compiled?;
             self.after_owner_instruction(instruction)?;
@@ -21191,7 +21201,15 @@ impl<'a> FunctionCompiler<'a> {
                 ty: object.ty,
             });
         }
-        let results = self.runtime_call_results(self.runtime[call.function], &words);
+        let helper = if self.appended_slice
+            && matches!(op, RuntimeOp::List(ListOp::Slice))
+            && receiver_ty == Type::Named("list".into(), vec![Type::named("int64")])
+        {
+            RuntimeFn::VecSnapshot
+        } else {
+            call.function
+        };
+        let results = self.runtime_call_results(self.runtime[helper], &words);
         let result_ty = op
             .result_type(Some(&receiver_ty), &[])
             .unwrap_or(receiver_ty);

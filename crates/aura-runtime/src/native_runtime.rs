@@ -11656,9 +11656,42 @@ pub extern "C-unwind" fn aura_direct_vec_slice(
     line: i64,
     column: i64,
 ) -> *mut OpaqueValue {
+    direct_vec_slice(vec, start, has_start, end, has_end, line, column, false)
+}
+
+/// A slice that escapes straight into a list of snapshots.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_snapshot(
+    vec: *mut OpaqueValue,
+    start: i64,
+    has_start: i64,
+    end: i64,
+    has_end: i64,
+    line: i64,
+    column: i64,
+) -> *mut OpaqueValue {
+    direct_vec_slice(vec, start, has_start, end, has_end, line, column, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn direct_vec_slice(
+    vec: *mut OpaqueValue,
+    start: i64,
+    has_start: i64,
+    end: i64,
+    has_end: i64,
+    line: i64,
+    column: i64,
+    snapshot: bool,
+) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let result = with_vector(vec, |vector| {
-            slice_vec_owned(
+            let slice = if snapshot {
+                crate::runtime_value::snapshot_vec_owned
+            } else {
+                slice_vec_owned
+            };
+            slice(
                 vector,
                 (has_start != 0).then_some(i128::from(start)),
                 (has_end != 0).then_some(i128::from(end)),

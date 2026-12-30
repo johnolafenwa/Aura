@@ -4431,6 +4431,45 @@ fn adjusted_slice_bounds(
     Ok((start, end))
 }
 
+/// Store a retained slice compactly if every element round-trips through
+/// a signed 16-bit word. Ordinary slices keep the source's native layout.
+pub(crate) fn snapshot_vec_owned(
+    vector: &VecValue,
+    start: Option<i128>,
+    end: Option<i128>,
+) -> Result<VecValue> {
+    if let ListElements::Int64(values) = &vector.elements {
+        let (lo, hi) = normalize_slice_bounds(start, end, values.len())?;
+        let source = &values[lo..hi];
+        // The offset maps the full allowed interval to 0..=65535. OR
+        // preserves any high bit, including for wrapped i64 extremes.
+        if source.len() >= 256
+            && source
+                .iter()
+                .fold(0_u64, |mask, &v| mask | (v as u64).wrapping_add(32768))
+                <= u16::MAX as u64
+        {
+            check_int64_slice_limit(source.len())?;
+            let mut copy = try_array_buffer(source.len(), "Array-containing Vec slice")?;
+            copy.extend(
+                source
+                    .iter()
+                    .map(|&v| crate::list_elements::PackedInt64(v as i16)),
+            );
+            return Ok(VecValue {
+                element_type: vector.element_type.clone(),
+                elements: ListElements::PackedInt64(copy.into()),
+                str_view: Default::default(),
+            });
+        }
+    }
+    slice_vec_owned(vector, start, end)
+}
+
+fn check_int64_slice_limit(len: usize) -> Result<()> {
+    crate::builtin_limit::check((len as u64).saturating_mul(size_of::<i64>() as u64))
+}
+
 pub fn slice_vec_owned(
     vector: &VecValue,
     start: Option<i128>,
@@ -4460,6 +4499,10 @@ pub fn slice_vec_owned(
             ListElements::from(elements)
         }
         ListElements::Int64(values) => ListElements::Int64(copy_scalars(&values[start..end])?),
+        ListElements::PackedInt64(values) => {
+            check_int64_slice_limit(end - start)?;
+            ListElements::PackedInt64(copy_scalars(&values[start..end])?)
+        }
         ListElements::Float64(values) => ListElements::Float64(copy_scalars(&values[start..end])?),
         ListElements::Float32(values) => ListElements::Float32(copy_scalars(&values[start..end])?),
         ListElements::Bool(values) => ListElements::Bool(copy_scalars(&values[start..end])?),

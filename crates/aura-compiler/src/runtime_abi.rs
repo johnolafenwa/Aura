@@ -259,6 +259,7 @@ runtime_functions! {
     VecIndex => ("aura_direct_vec_index", [I64, I64, I64, I64], Some(I64)),
     VecLend => ("aura_direct_vec_lend", [I64, I64, I64, I64], Some(I64)),
     VecSlice => ("aura_direct_vec_slice", [I64, I64, I64, I64, I64, I64, I64], Some(I64)),
+    VecSnapshot => ("aura_direct_vec_snapshot", [I64, I64, I64, I64, I64, I64, I64], Some(I64)),
     VecSliceStep => ("aura_direct_vec_slice_step", [I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
     ByteTextView => ("aura_direct_byte_text_view", [I64, I64, I64], Some(I64)),
     StrFromByteSlice => ("aura_direct_str_from_byte_slice", [I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
