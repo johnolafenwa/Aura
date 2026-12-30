@@ -43,7 +43,10 @@ fn limits_are_read_from_their_class() {
         (read.memory, read.cpu, read.wall),
         (Some(2_000_000), Some(5), None)
     );
-    assert_eq!((read.read, read.write), (vec!["/".to_string()], vec![]));
+    // The root has a longer name on Windows.
+    let root = std::fs::canonicalize("/").unwrap();
+    assert_eq!(read.read, [root.to_str().unwrap()]);
+    assert!(read.write.is_empty());
     assert!(read.net[0].allows("a:80") && read.allow_partial);
     assert_eq!(read.env, ["HOME"]);
 
