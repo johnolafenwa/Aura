@@ -179,19 +179,26 @@ impl Small<(Text, i64)> {
     #[inline(always)]
     fn short_slot(&self, key: ShortBytes) -> Option<usize> {
         let index = self.first_name(key)?;
-        self.entries
-            .get(index)?
-            .0
-            .inline_has_short_bytes(key)?
-            .then_some(index)
+        if self.entries.get(index)?.0.inline_has_short_bytes(key) == Some(true) {
+            return Some(index);
+        }
+        self.check_candidates(index, key)
+    }
+
+    // The first matching hint can be a collision or a heap-backed key.
+    // Nothing before it can match. Check the remaining names in order.
+    #[inline(never)]
+    fn check_candidates(&self, first: usize, key: ShortBytes) -> Option<usize> {
+        self.entries[first..]
+            .iter()
+            .position(|(text, _)| text.has_short_bytes(key))
+            .map(|offset| first + offset)
     }
 
     #[inline]
     fn counter_slot(&self, key: &str) -> Option<usize> {
         if let Some(short) = ShortBytes::of(key.as_bytes()) {
-            if let Some(index) = self.short_slot(short) {
-                return Some(index);
-            }
+            return self.short_slot(short);
         }
         self.entries
             .iter()
@@ -364,8 +371,8 @@ fn materialize(buckets: &Buckets) -> Eager<(Value, Value)> {
 }
 
 impl DictEntries {
-    /// A leaf read cannot allocate or invoke user code. A hint collision
-    /// or another representation takes the full lookup.
+    /// A leaf read cannot allocate or invoke user code. Another
+    /// representation takes the full lookup.
     #[inline(always)]
     pub(crate) fn inline_text_word(&self, key: &Text) -> Option<i64> {
         let Storage::TextWords(words) = &self.storage else {
@@ -452,6 +459,43 @@ impl DictEntries {
         };
         Some(TextWords::unobserved_mut(words)?.remove(key))
     }
+}
+
+#[test]
+fn inline_counters_find_all_colliding_names_after_removal_and_a_snapshot() {
+    // These two-byte names collide even in the full one-byte hint.
+    let keys = ["ac", "bn", "cy", "ym", "zx", "", "a\0", "🍀"];
+    let first = Text::from(keys[0]).short_bytes().unwrap().hint_byte();
+    for key in &keys[1..5] {
+        assert_eq!(Text::from(*key).short_bytes().unwrap().hint_byte(), first);
+    }
+    let mut dict = DictEntries::default();
+    for (i, key) in keys.iter().enumerate() {
+        dict.set_text_word(*key, i as i64);
+    }
+    let snapshot = dict.clone();
+    for (i, key) in keys.iter().enumerate() {
+        assert_eq!(dict.inline_text_word(&Text::from(*key)), Some(i as i64));
+        assert_eq!(dict.take_text_word(key), Some(Some(i as i64)));
+        assert_eq!(dict.inline_text_word(&Text::from(*key)), None);
+        dict.set_text_word(key.to_string(), -1 - i as i64);
+        for (j, name) in keys.iter().enumerate() {
+            assert_eq!(
+                dict.inline_text_word(&Text::from(*name)),
+                Some(if j <= i { -1 - j as i64 } else { j as i64 })
+            );
+            assert_eq!(
+                snapshot.inline_text_word(&Text::from(*name)),
+                Some(j as i64)
+            );
+        }
+        for miss in ["a", "a\0\0", "abcdefgh", "abcdefghx"] {
+            assert_eq!(dict.inline_text_word(&Text::from(miss)), None);
+        }
+    }
+    dict.set_text_word("a ninth entry", 9);
+    assert_eq!(dict.inline_text_word(&Text::from("ac")), None);
+    assert_eq!(dict.get_text_word("ac"), Some(Some(-1)));
 }
 
 #[test]

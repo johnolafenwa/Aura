@@ -1733,3 +1733,20 @@ own entry and error path.
   In 41 pairs against the formatter-only build on CPU 4, dates won
   28 on wall time and 36 on CPU time. The median paired ratios were
   0.969 and 0.953 respectively. Tests ran on the other cores.
+
+## Short Key Collisions
+
+A hit on a short text counter compares the full key. On a hint
+collision the inline lookup can check the remaining names, including
+heap-backed keys. A miss on all eight hints can finish immediately.
+The first test found a second colliding name that fell back to the
+general lookup. The stored value was already correct.
+
+- The test covers five colliding names, the empty string, a zero byte
+  and a Unicode character. It removes and reinserts each name, checks
+  the snapshot, tests misses and grows past eight entries. All five
+  focused dictionary tests passed.
+- A prototype replaced the eight hints with sixteen four-bit slots.
+  The interpreter's wall time ratio to the previous build was 1.015
+  for 21 pairs and 0.999 for 51 more. The simpler fix keeps the
+  existing hints. These timings do not measure the surviving change.
