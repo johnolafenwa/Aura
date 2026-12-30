@@ -294,7 +294,10 @@ fn hash_numbers(pairs: impl Iterator<Item = (String, i64)>, next: usize) -> Buck
     for (order, (key, value)) in pairs.enumerate() {
         table.insert_unique(hash_str(&key), Entry::new(key, value, order), Entry::hash);
     }
-    Buckets::Large { table, next }
+    Buckets::Large {
+        table: CounterTable::One(table),
+        next,
+    }
 }
 
 /// Each key holds up to seven UTF-8 bytes and one length byte. Equal
@@ -390,16 +393,100 @@ impl Packed {
     }
 }
 
+/// A large counter grows one part at a time. Each growth rehashes
+/// only that part and needs room for one replacement table.
+/// The global position on each entry still determines insertion order.
+#[derive(Clone, Debug)]
+enum CounterTable {
+    One(HashTable<Entry>),
+    Split(Box<Parts>),
+}
+
+const COUNTER_PARTS: usize = 32;
+
+#[derive(Clone, Debug)]
+struct Parts {
+    tables: [HashTable<Entry>; COUNTER_PARTS],
+    len: usize,
+}
+
+impl Parts {
+    // Use neither the low bits that select the bucket nor the high
+    // bits that hashbrown uses to filter candidates.
+    fn index(hash: u64) -> usize {
+        (hash >> 32) as usize % COUNTER_PARTS
+    }
+}
+
+impl CounterTable {
+    fn len(&self) -> usize {
+        match self {
+            Self::One(table) => table.len(),
+            Self::Split(parts) => parts.len,
+        }
+    }
+
+    fn parts(&self) -> &[HashTable<Entry>] {
+        match self {
+            Self::One(table) => std::slice::from_ref(table),
+            Self::Split(parts) => &parts.tables,
+        }
+    }
+
+    fn parts_mut(&mut self) -> &mut [HashTable<Entry>] {
+        match self {
+            Self::One(table) => std::slice::from_mut(table),
+            Self::Split(parts) => &mut parts.tables,
+        }
+    }
+
+    #[cold]
+    fn split(&mut self) {
+        let Self::One(table) = self else { return };
+        let len = table.len();
+        let mut parts = Box::new(Parts {
+            tables: std::array::from_fn(|_| HashTable::with_capacity(len / COUNTER_PARTS + 1)),
+            len,
+        });
+        for entry in table.drain() {
+            let hash = entry.hash();
+            parts.tables[Parts::index(hash)].insert_unique(hash, entry, Entry::hash);
+        }
+        *self = Self::Split(parts);
+    }
+
+    #[inline]
+    fn read(&self, hash: u64) -> &HashTable<Entry> {
+        match self {
+            Self::One(table) => table,
+            Self::Split(parts) => &parts.tables[Parts::index(hash)],
+        }
+    }
+
+    /// Only the split form needs a separate total. Update it on each
+    /// insertion and successful removal.
+    #[inline]
+    fn write(&mut self, hash: u64, grow: bool) -> (&mut HashTable<Entry>, Option<&mut usize>) {
+        if grow
+            && matches!(self, Self::One(table)
+            if table.len() >= IndexedNumbers::SAMPLE && table.len() == table.capacity())
+        {
+            self.split();
+        }
+        match self {
+            Self::One(table) => (table, None),
+            Self::Split(parts) => (&mut parts.tables[Parts::index(hash)], Some(&mut parts.len)),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Buckets {
     Packed(Box<Packed>),
     Small(Small<(Text, i64)>),
     Numbered(Numbered),
     Indexed(Box<IndexedNumbers>),
-    Large {
-        table: HashTable<Entry>,
-        next: usize,
-    },
+    Large { table: CounterTable, next: usize },
 }
 
 impl Small<(Text, i64)> {
@@ -513,7 +600,10 @@ impl<T> TextWords<T> {
                     Entry::hash,
                 );
             }
-            self.buckets = Buckets::Large { table, next };
+            self.buckets = Buckets::Large {
+                table: CounterTable::One(table),
+                next,
+            };
         }
         if let Buckets::Numbered(keys) = &mut self.buckets {
             if keys.put(text, value) {
@@ -530,14 +620,18 @@ impl<T> TextWords<T> {
         let Buckets::Large { table, next } = &mut self.buckets else {
             unreachable!()
         };
-        let entry = table.entry(hash_str(text), |e| e.matches(text), Entry::hash);
+        let hash = hash_str(text);
+        let (part, count) = table.write(hash, true);
+        let entry = part.entry(hash, |e| e.matches(text), Entry::hash);
         match entry {
             hashbrown::hash_table::Entry::Occupied(mut slot) => slot.get_mut().value = value,
             hashbrown::hash_table::Entry::Vacant(slot) => {
                 slot.insert(Entry::new(key, value, *next));
                 *next += 1;
-                if *next == IndexedNumbers::SAMPLE && table.len() == *next {
-                    if let Some(keys) = IndexedNumbers::from_table(table) {
+                if let Some(count) = count {
+                    *count += 1;
+                } else if *next == IndexedNumbers::SAMPLE && part.len() == *next {
+                    if let Some(keys) = IndexedNumbers::from_table(part) {
                         self.buckets = Buckets::Indexed(Box::new(keys));
                     }
                 }
@@ -561,13 +655,18 @@ impl<T> TextWords<T> {
             }
             Buckets::Large { table, next } => (table, next),
         };
-        let slot = table.find_entry(hash_str(key), |e| e.matches(key)).ok()?;
+        let hash = hash_str(key);
+        let (part, count) = table.write(hash, false);
+        let slot = part.find_entry(hash, |e| e.matches(key)).ok()?;
         let (entry, _) = slot.remove();
+        if let Some(count) = count {
+            *count -= 1;
+        }
         // Bound the space needed to recover insertion order after churn.
         if *next > 2 * table.len() + 64 {
             let mut order = Vec::with_capacity(*next);
             order.resize_with(*next, || None);
-            for e in table.iter_mut() {
+            for e in table.parts_mut().iter_mut().flat_map(HashTable::iter_mut) {
                 let index = e.order();
                 order[index] = Some(e);
             }
@@ -619,7 +718,7 @@ fn materialize(buckets: &Buckets) -> Eager<(Value, Value)> {
         Buckets::Large { table, next } => (table, *next),
     };
     let mut order = vec![None; next];
-    for e in table.iter() {
+    for e in table.parts().iter().flat_map(HashTable::iter) {
         order[e.order()] = Some(e);
     }
     order
@@ -669,9 +768,13 @@ impl DictEntries {
                 .slot(key)
                 .and_then(|i| keys.entries[i].as_ref().map(|e| &e.1)),
             Buckets::Numbered(keys) => keys.slot(key).and_then(|index| keys.values.get(index)),
-            Buckets::Large { table, .. } => table
-                .find(hash_str(key), |e| e.matches(key))
-                .map(|e| &e.value),
+            Buckets::Large { table, .. } => {
+                let hash = hash_str(key);
+                table
+                    .read(hash)
+                    .find(hash, |e| e.matches(key))
+                    .map(|e| &e.value)
+            }
         })
     }
 
@@ -697,18 +800,22 @@ impl DictEntries {
                 .and_then(|i| keys.entries[i].as_mut().map(|e| &mut e.1)),
             Buckets::Numbered(keys) => keys.slot(key).and_then(|index| keys.values.get_mut(index)),
             Buckets::Large { table, next } => {
+                let hash = hash_str(key);
+                let (part, count) = table.write(hash, SEED);
                 if SEED {
-                    let slot = table
-                        .entry(hash_str(key), |e| e.matches(key), Entry::hash)
+                    let slot = part
+                        .entry(hash, |e| e.matches(key), Entry::hash)
                         .or_insert_with(|| {
                             let order = *next;
                             *next += 1;
+                            if let Some(count) = count {
+                                *count += 1;
+                            }
                             Entry::new(key, 0, order)
                         });
                     Some(&mut slot.into_mut().value)
                 } else {
-                    table
-                        .find_mut(hash_str(key), |e| e.matches(key))
+                    part.find_mut(hash, |e| e.matches(key))
                         .map(|e| &mut e.value)
                 }
             }
@@ -1204,5 +1311,65 @@ fn compact_decimal_keys_accept_exactly_one_spelling_of_each_suffix() {
             None
         );
         assert_eq!(IndexedNumbers::suffix(prefix, prefix), None);
+    }
+}
+
+#[test]
+fn large_counters_split_growth_without_changing_order_or_borrowed_values() {
+    fn key(n: i64) -> String {
+        match n % 3 {
+            0 => format!("x{n}!"),
+            1 => format!("{n}\0🐈"),
+            _ => format!("a long string with a private suffix {n}"),
+        }
+    }
+    for seed in [false, true] {
+        let mut entries = DictEntries::default();
+        for n in 0..12_000 {
+            let k = key(n);
+            if seed && n >= 10 {
+                let value = entries.text_word_mut::<true>(&k).unwrap().unwrap();
+                assert_eq!(*value, 0);
+                *value = n;
+            } else {
+                entries.set_text_word(&k, n);
+            }
+        }
+        let Storage::TextWords(words) = &entries.storage else {
+            panic!()
+        };
+        let Buckets::Large { table, .. } = &words.buckets else {
+            panic!()
+        };
+        assert!(table.parts().len() > 1);
+        assert_eq!(entries.len(), 12_000);
+        let snapshot = entries.clone();
+        for n in 0..10_000 {
+            let k = key(n);
+            assert_eq!(entries.take_text_word(&k), Some(Some(n)));
+            assert_eq!(entries.take_text_word(&k), Some(None));
+            assert_eq!(entries.text_word_mut::<false>(&k), Some(None));
+        }
+        for n in (0..12_000).rev() {
+            let k = key(n);
+            assert_eq!(snapshot.get_text_word(&k), Some(Some(n)));
+            if n % 2 == 0 {
+                entries.set_text_word(&k, -n);
+            } else if n >= 10_000 {
+                *entries.text_word_mut::<true>(&k).unwrap().unwrap() += 1;
+            }
+        }
+        assert_eq!(entries.len(), 7_000);
+        let ordered = (10_000..12_000).chain((0..10_000).rev().filter(|n| n % 2 == 0));
+        for (index, n) in ordered.enumerate() {
+            let k = key(n);
+            let value = if n % 2 == 0 { -n } else { n + 1 };
+            assert_eq!(entries.get_text_word(&k), Some(Some(value)));
+            assert_eq!(entries.position_str(&k), Some(index));
+        }
+        assert_eq!(snapshot.len(), 12_000);
+        for (n, (k, _)) in snapshot.iter().enumerate() {
+            assert_eq!(k, &Value::String(key(n as i64).into()));
+        }
     }
 }

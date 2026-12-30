@@ -17,7 +17,8 @@ Last updated: 2026-12-30
   directly into private joins. Compare short literal prefixes and
   suffixes in place after checking the length. Replace text in a
   private list without rebuilding its string view. Keep up to five
-  words of class fields inside each value.
+  words of class fields inside each value. Grow large string counter
+  tables in parts.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -35,7 +36,9 @@ Last updated: 2026-12-30
   23,976 prefix and suffix results. The private replacement probe
   took 0.621 times the previous wall time across 65 pairs.
   Both native modes matched MIR on 918 class and list cases.
-- Remaining: measure large counter tables and the slower programs.
+  Word frequency used 33% less peak memory in 69 pairs. All 3,447
+  compiler tests through the regex length change passed.
+- Remaining: test byte search loops and measure the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

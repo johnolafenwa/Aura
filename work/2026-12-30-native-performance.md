@@ -2837,3 +2837,26 @@ The guarded version also produced the same 11,248,563 bytes in MIR
 and both native modes. The field union uses the C layout so its inline
 array starts at the address that generated code reads. The 3,447
 compiler library tests through the regex length change passed.
+
+## Growing Large Text Counters
+
+The hashed form of a string counter dictionary starts with one table.
+After the sample for numbered keys it can split a full table into 32
+parts. A later resize only holds the old and new storage for one part
+at once. Each part uses the same hash, exact key comparisons and global
+insertion positions. Removal still compacts positions across the whole
+dictionary when there are too many gaps.
+
+- The first test could not find the parts. All 15 focused tests passed.
+  The new cases build 12,000 counters both by insertion and through
+  mutable loans. They remove 10,000 entries, check a snapshot and
+  verify the order and values of 7,000 remaining and reinserted keys.
+- A replay of all 958,333 updates in word frequency used the same
+  counts and positions with nine storage policies. The 32-part replay
+  took 0.822 times the baseline in 33 rotations. This isolates the
+  table and excludes the rest of the program.
+- The full program at 500,000 words used less peak memory in all 69
+  pairs. Median peak resident memory went from 22,724 to 15,252 KiB.
+  The wall time ratio was 0.972 with an interval from 0.937 to 1.004.
+  SQL, ledger, cache and interpreter intervals included one as well.
+  The whole-program evidence supports a memory saving at this size.
