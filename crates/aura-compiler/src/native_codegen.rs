@@ -2824,6 +2824,21 @@ impl<'a> NativeCodegen<'a> {
                 &self.result_slot_plan.views,
             ),
         };
+        let word_copies = if self.debug_info
+            || self.freestanding.is_some()
+            || self.module.ownership != crate::mir::MirOwnership::Explicit
+            || !self.module.borrowing.contains(&function.name)
+        {
+            HashMap::new()
+        } else {
+            str_slots::word_copies(function, |name| explicit_locals.tracked.contains(name))
+        };
+        let mut appended_copies = str_slots::appended_copies(function);
+        appended_copies.extend(
+            word_copies
+                .values()
+                .map(|copy| (copy.temp.clone(), copy.loan.clone())),
+        );
         let integer_formats = if self.debug_info
             || self.freestanding.is_some()
             || self.module.ownership != crate::mir::MirOwnership::Explicit
@@ -2842,7 +2857,8 @@ impl<'a> NativeCodegen<'a> {
             str_elements
                 .lists
                 .keys()
-                .chain(integer_formats.values().map(|format| &format.local)),
+                .chain(integer_formats.values().map(|format| &format.local))
+                .chain(word_copies.keys()),
             &mut variable_index,
         ));
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
@@ -3656,7 +3672,8 @@ impl<'a> NativeCodegen<'a> {
                 Some(_) => HashMap::new(),
                 None => str_slots::clone_moves(function),
             },
-            appended_copies: str_slots::appended_copies(function),
+            appended_copies,
+            word_copies,
             decoded_appends: if !self.safepoints_enabled
                 && !self.debug_info
                 && self.freestanding.is_none()
@@ -5305,6 +5322,8 @@ struct FunctionCompiler<'a> {
     /// The temporaries that hold a copy of a `str` only for the next
     /// operation to append it to a list.
     appended_copies: HashMap<String, String>,
+    /// Local word slots for clones of elements in read-only list parameters.
+    word_copies: HashMap<String, str_slots::WordCopy>,
     decoded_appends: HashSet<String>,
     /// The temporaries that hold the bytes of a `str` only to extend a
     /// list with them (see [`str_slots::extended_bytes`]).
@@ -8324,7 +8343,8 @@ impl<'a> FunctionCompiler<'a> {
                     self.compile_text_byte_slice(target, value)?;
                 } else if self.lent_elements.contains_key(target.as_str()) {
                     self.compile_lent_element_assign(target, value)?;
-                } else if self.compile_integer_format(target, value)?
+                } else if self.compile_word_copy(target, value)?
+                    || self.compile_integer_format(target, value)?
                     || self.compile_str_element_assign(target, value)?
                     || self.compile_clone_move(target)?
                 {

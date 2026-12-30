@@ -21706,3 +21706,26 @@ fn appending_decoded_bytes_borrows_only_a_pure_success_path() {
         assert!(!borrows(&changed), "{changed}");
     }
 }
+
+#[test]
+fn cloned_words_cross_branches_only_from_stable_list_parameters() {
+    let source = include_str!("../tests/fixtures/run-pass/word_branches.au");
+    let borrowed = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_select_words");
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_vec_push_str_view"))
+    };
+    assert!(borrowed(source));
+    for other in [
+        source.replace("if i == 0:", "print(word)\n        if i == 0:"),
+        source
+            .replace("pool: list[str]", "pool: mut list[str]")
+            .replace("    pool =", "    mut pool =")
+            .replace("if i == 0:", "pool[i] = \"changed\"\n        if i == 0:"),
+    ] {
+        assert!(!borrowed(&other), "{other}");
+    }
+}

@@ -365,3 +365,20 @@ A value still takes 64 bytes on the 64-bit target.
   resident memory from 17,468 to 15,288 KiB. Over 11 runs on another
   core, CPU time rose 4% at 4,000 rows and fell 5% at 10,000 and 8% at
   18,000. Small results depend on the allocation and cache costs.
+
+## Words Across Branches
+
+A named clone of a string in a borrowed list can keep its bytes across
+branches. Every use of the list must be an immutable selection. The
+named clone has one assignment, the temporary has no other user, and
+the local can only feed formatting and appends. Storage without a
+stable view supplies an owned string. A move into another list copies
+the bytes and releases that owner.
+
+The browser allocated and freed 2,207,505 boxes against 2,342,605 in
+the previous build. A run under CPU load showed little change in time.
+Tests reject mutation and uses that need the box. The fixture passed
+in MIR and both native modes. It exercises negative indexing, Unicode,
+an empty string and a repeated format part. Dynamic indices remain
+runtime-checked. All 42 focused compiler tests passed, including
+postconditions that pass and fail.

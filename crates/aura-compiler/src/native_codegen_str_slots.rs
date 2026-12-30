@@ -1131,6 +1131,108 @@ fn concat_side(operand: &Operand) -> bool {
     }
 }
 
+/// A named clone of a string from an immutable list parameter can keep
+/// the element's bytes after its loan ends. Only immutable selections
+/// may name the source. A format reads the bytes, and an append makes
+/// its own copy before giving up any owner the slow path returned.
+pub(super) struct WordCopy {
+    pub(super) temp: String,
+    pub(super) loan: String,
+}
+
+pub(super) fn word_copies(
+    function: &MirFunction,
+    tracked: impl Fn(&str) -> bool,
+) -> HashMap<String, WordCopy> {
+    use super::list_snapshots::root;
+    let mut copies = HashMap::new();
+    let strings = Type::Named("list".into(), vec![Type::named("str")]);
+    let source_list = |list: &str| {
+        function
+            .params
+            .iter()
+            .any(|p| p.name == list && p.passing == MirReceiverKind::Borrow && p.ty == strings)
+    };
+    for block in &function.blocks {
+        for chunk in block.instructions.windows(4) {
+            let [Instruction::BeginElementLoan {
+                loan,
+                source,
+                projection,
+                mutable: false,
+                ..
+            }, copy, Instruction::Assign {
+                target: local,
+                value: Rvalue::Use(Operand::MovePlace(temp)),
+            }, Instruction::EndLoan { loan: end }] = chunk
+            else {
+                continue;
+            };
+            if end != loan
+                || !projection.is_empty()
+                || !source_list(source)
+                || !temp.starts_with("%t")
+                || !tracked(local)
+                || local.contains('.')
+                || copied_str(copy) != Some((temp.as_str(), loan.as_str()))
+                || ![local, temp, loan].iter().all(|name| {
+                    function
+                        .local_types
+                        .iter()
+                        .any(|l| l.name == **name && is_str(&l.ty))
+                })
+                || function.params.iter().any(|p| p.name == *local)
+            {
+                continue;
+            }
+            let selected = |name: &str| [source, local, temp].iter().any(|v| root(name) == **v);
+            let mut mentions = Vec::new();
+            let mut read = false;
+            let safe = function.blocks.iter().all(|b| {
+                if terminator_place_mentions(&b.terminator).into_iter().any(selected) {
+                    return false;
+                }
+                b.instructions.iter().all(|inst| {
+                    if std::ptr::eq(inst,copy) || std::ptr::eq(inst,&chunk[2])
+                        || matches!(inst, Instruction::Release {place} if place == local) {
+                        return true;
+                    }
+                    if matches!(inst, Instruction::Assign {target,..} if selected(target)) {
+                        return false;
+                    }
+                    mentions.clear();
+                    instruction_place_mentions(inst, &mut mentions);
+                    let mut uses = mentions.iter().copied().filter(|v| selected(v));
+                    let Some(place) = uses.next() else { return true };
+                    if uses.next().is_some() {
+                        return false;
+                    }
+                    if place == source {
+                        return matches!(inst, Instruction::BeginElementLoan {source: list, mutable: false, ..} if list == source);
+                    }
+                    if place == local && (appended_local(inst) == Some(local)
+                        || matches!(inst, Instruction::Assign {value:Rvalue::FormatString {parts},..}
+                            if parts.iter().any(|part| matches!(part, MirFormatPart::Value(Operand::Place(name)) if name == local)))) {
+                        read = true;
+                        return true;
+                    }
+                    false
+                })
+            });
+            if read && safe {
+                copies.insert(
+                    local.clone(),
+                    WordCopy {
+                        temp: temp.clone(),
+                        loan: loan.clone(),
+                    },
+                );
+            }
+        }
+    }
+    copies
+}
+
 /// A short decimal f-string followed by a move to a local. Its bytes
 /// live in this invocation's frame. A callee that wants to keep a copy
 /// can materialize one through the existing view parameter path.
@@ -2526,7 +2628,21 @@ impl FunctionCompiler<'_> {
         let Operand::MovePlace(place) = operand else {
             return false;
         };
-        let Some(words) = self.deferred_str_copies.remove(place.as_str()) else {
+        let words = if self.word_copies.contains_key(place) {
+            let slot = self.str_slots[place];
+            let variable = self.variables[place][0];
+            let owner = self.builder.use_var(variable);
+            let zero = self.builder.iconst(types::I64, 0);
+            self.builder.def_var(variable, zero);
+            ViewArgument {
+                owner,
+                ptr: self.builder.use_var(slot.ptr),
+                len: self.builder.use_var(slot.len),
+                released: Some(owner),
+            }
+        } else if let Some(words) = self.deferred_str_copies.remove(place.as_str()) {
+            words
+        } else {
             return false;
         };
         self.builder.call(
@@ -2855,6 +2971,42 @@ impl FunctionCompiler<'_> {
         self.str_element_lists
             .retain(|local, _| !dropped.contains(local));
         self.str_slots.retain(|local, _| !dropped.contains(local));
+    }
+
+    /// A clone of a loaned element may be a view or an owned box.
+    /// Keep its owner until the local is released or moved.
+    pub(super) fn compile_word_copy(
+        &mut self,
+        target: &str,
+        value: &Rvalue,
+    ) -> Result<bool, String> {
+        let Rvalue::Use(Operand::MovePlace(temp)) = value else {
+            return Ok(false);
+        };
+        if !self
+            .word_copies
+            .get(target)
+            .is_some_and(|copy| &copy.temp == temp)
+        {
+            return Ok(false);
+        }
+        let (ptr, len, owner) = if let Some(words) = self.deferred_str_copies.remove(temp) {
+            (words.ptr, words.len, words.owner)
+        } else {
+            let value = self.load_operand(&Operand::MovePlace(temp.clone()))?;
+            let owner = self.transfer_owned_opaque_value(&value);
+            let (ptr, len) = self.str_box_words(owner);
+            (ptr, len, owner)
+        };
+        if self.emptied_store_root.take().as_deref() != Some(target) {
+            self.release_root_words(target)?;
+        }
+        let slot = self.str_slots[target];
+        self.builder.def_var(slot.ptr, ptr);
+        self.builder.def_var(slot.len, len);
+        let variable = self.local_vars(target)?[0];
+        self.builder.def_var(variable, owner);
+        Ok(true)
     }
 
     /// Fuse the two adjacent assignments selected by `integer_formats`.
