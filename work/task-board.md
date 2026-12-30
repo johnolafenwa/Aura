@@ -172,6 +172,11 @@ Last updated: 2026-12-30
   Immediate copies with borrowed string indices passed 176 focused
   tests, 234 lookups and five misses. Rendering 100 pages saved
   2,400 boxes and clones. Timing was inconclusive.
+  Packed integer pairs passed 101 focused runtime tests and
+  agreed on 3,910,960 lookups per native mode. Compression took
+  0.885 times its previous wall time over 93 pairs. The full
+  comparison gave 23 wins per Rust profile and medians of 0.895
+  checked and 0.883 release. SQL exceeded the ceiling at 2.132.
 - Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

@@ -2409,3 +2409,46 @@ same key and span after dropping that borrow.
   programs freed all of them. Clones fell from 12,709 to 10,309.
   The wall time ratio over 59 pairs was 0.986. Its interval of
   0.955 to 1.005 includes parity.
+
+## Bounded Sparse Integer Pairs
+
+A sparse dictionary of two int64s tries a compact index after
+256 insertions. One 64-bit word holds the key plus one, its insertion
+position and the value. Each lookup examines at most 16 consecutive
+buckets. A deletion, a key outside 0 through 2,147,483,646, a value
+outside the signed 16-bit range, a full probe or an insertion past
+8,192 entries rebuilds the keyed index from the ordered slots.
+Consecutive keys still need no index. Snapshots retain their own slots.
+
+- The first two tests lacked the packed representation. They check
+  copies, overwrites, clears, cluster exhaustion, wide writes, growth
+  and reinsertion. Existing hint tests exercise the keyed fallback.
+- The two native modes agreed with a separate dictionary model on
+  3,910,960 lookups each over 70 input shapes. MIR matched three
+  smaller cases. In this probe 24 of 33 checks were proved. The
+  command line indices and unbounded arithmetic stayed runtime-checked.
+- LZW compression took 0.885 times its previous wall time and 0.892
+  times its CPU time over 93 pairs. The wall time interval ran from
+  0.860 to 0.933. Median peak memory was unchanged.
+- All 101 focused tests passed after tightening the limits and
+  keeping the wide-pair hint tests on the general representation.
+  This run also included replacement and JSON layout tests.
+
+## Full Comparison With Packed Pairs
+
+The compiler at `eedca7a2` used the new index before the last
+store refactor. The pilot rotated this build, the 0.19 cutoff and
+both Rust executables over 11 repetitions. It pinned 28 programs
+to CPU 4. All 34 results matched on the check and timed inputs.
+
+| Programs | Checked Rust | Release Rust | 0.19 cutoff |
+| --- | ---: | ---: | ---: |
+| All 34 | 0.895 | 0.883 | 0.740 |
+| Without five loopback programs | 0.837 | 0.857 | 0.692 |
+
+The branch was faster on 23 programs against each Rust profile
+and 31 against the cutoff. Within-program resampling gave intervals
+of 0.834 to 0.947 and 0.848 to 0.961 for the two Rust ratios.
+These intervals describe one run on a shared machine. They exclude
+differences between runs. SQL exceeded the target with ratios of
+2.051 and 2.132. The scheduler-sensitive results varied again.

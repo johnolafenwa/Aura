@@ -2061,6 +2061,8 @@ fn word_dictionaries_treat_a_sparse_hint_as_a_candidate_only() {
     for key in 0..450 {
         entries.set_word_pair(key * 3, !key);
     }
+    // Exercise the keyed index and its hints even when the other pairs fit.
+    entries.set_word_pair(0, i64::MAX);
     let Storage::Words(words) = &entries.storage else {
         panic!("expected compact storage")
     };
@@ -2117,6 +2119,7 @@ fn word_dictionaries_cache_exact_small_pairs_and_disambiguate_misses() {
     for i in 0..512 {
         entries.set_word_pair(i * 37, i - 50);
     }
+    entries.set_word_pair(0, i64::MIN);
     let cached = |entries: &DictEntries, key| {
         let Storage::Words(words) = &entries.storage else {
             panic!("expected word storage")
@@ -2293,5 +2296,94 @@ fn numbered_text_words_keep_the_exact_key_spelling_and_order_on_materialization(
         entries.set_text_word(&key, 999);
         values[9].1 = int(999);
         assert_eq!(entries.into_vec(), values);
+    }
+}
+
+#[test]
+fn packed_sparse_word_pairs_preserve_order_and_leave_on_the_first_wide_write() {
+    let packed = |entries: &DictEntries| matches!(&entries.storage, Storage::Words(words) if words.packed_pairs());
+    let mut entries = DictEntries::new();
+    for i in 0..4096 {
+        entries.set_word_pair(i * 131, i - 3072);
+    }
+    assert!(packed(&entries));
+    let snapshot = entries.clone();
+    for i in (0..4096).rev() {
+        let value = if i % 2 == 0 { i16::MAX } else { i16::MIN };
+        entries.set_word_pair(i * 131, i64::from(value));
+        assert_eq!(entries.get_word_pair(i * 131), Some(Some(i64::from(value))));
+        assert_eq!(entries.get_word_pair(i * 131 + 1), Some(None));
+        assert_eq!(snapshot.get_word_pair(i * 131), Some(Some(i - 3072)));
+    }
+    assert!(packed(&entries));
+    for (key, value) in [
+        (0, 32768),
+        (131, -32769),
+        (-1, 0),
+        (i64::from(i32::MAX), 0),
+        (i64::MAX, i64::MIN),
+    ] {
+        let mut copy = entries.clone();
+        copy.set_word_pair(key, value);
+        assert!(!packed(&copy));
+        assert_eq!(copy.get_word_pair(key), Some(Some(value)));
+        assert_eq!(copy.get_word_pair(262), Some(Some(32767)));
+    }
+    let mut removed = entries.clone();
+    removed.discard_word(131);
+    assert_eq!(removed.get_word_pair(131), Some(None));
+    removed.set_word_pair(131, 23);
+    assert_eq!(removed.len(), 4096);
+    assert_eq!(keys(&removed).last(), Some(&int(131)));
+    entries.clear();
+    assert_eq!(entries.get_word_pair(262), Some(None));
+    entries.set_word_pair(0, 0);
+    let largest = i64::from(i32::MAX) - 1;
+    entries.set_word_pair(largest, -1);
+    assert_eq!(entries.get_word_pair(0), Some(Some(0)));
+    assert_eq!(entries.get_word_pair(largest), Some(Some(-1)));
+    assert!(packed(&entries));
+    assert_eq!(
+        keys(&snapshot),
+        (0..4096).map(|k| int(k * 131)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn packed_sparse_word_pairs_bound_probes_and_survive_growth() {
+    let mut map = DictEntries::new();
+    for i in 0..300 {
+        map.set_word_pair(i * 7, i);
+    }
+    let packed = |e: &DictEntries| matches!(&e.storage, Storage::Words(w) if w.packed_pairs());
+    assert!(packed(&map));
+    let mut keys = (20_000_i64..)
+        .filter(|&k| (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 50 == 0)
+        .take(24)
+        .collect::<Vec<_>>();
+    for (i, &key) in keys.iter().enumerate() {
+        map.set_word_pair(key, -(i as i64));
+    }
+    assert!(!packed(&map));
+    for (i, key) in keys.drain(..).enumerate() {
+        assert_eq!(map.get_word_pair(key), Some(Some(-(i as i64))));
+    }
+    for i in 0..300 {
+        assert_eq!(map.get_word_pair(i * 7), Some(Some(i)));
+    }
+    let mut grown = DictEntries::new();
+    for i in 0..8192 {
+        grown.set_word_pair(i * 131, i);
+    }
+    assert!(packed(&grown));
+    grown.set_word_pair(0, -1);
+    assert!(packed(&grown));
+    for i in 8192..9000 {
+        grown.set_word_pair(i * 131, i);
+    }
+    assert!(!packed(&grown));
+    assert_eq!(grown.get_word_pair(0), Some(Some(-1)));
+    for i in 1..9000 {
+        assert_eq!(grown.get_word_pair(i * 131), Some(Some(i)));
     }
 }
