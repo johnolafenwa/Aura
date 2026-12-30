@@ -239,8 +239,9 @@ returns `Unsupported`. [Freestanding](/manual/freestanding) and
 
 Each call starts a process, which takes about 3 ms on Linux and 20 ms on
 macOS. We measured 200 calls of an empty function: on Linux 6.18 with a
-2.1 GHz Xeon, and on GitHub's virtual machines with macOS 15 and macOS 26. A
-real Mac may be faster. Copying large arguments and results adds to that.
+2.1 GHz Xeon, and on GitHub's virtual machines with macOS 15 and macOS 26. On a
+Mac with an M2 Pro a call in our tests took about 10 ms, and the first call of
+a program about 80 ms. Copying large arguments and results adds to that.
 
 Use a sandbox for work that is worth a process: a plugin, one request, one
 file from a stranger. For small steps, call the function directly or use
