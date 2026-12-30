@@ -156,13 +156,115 @@ impl Numbered {
     }
 
     fn hashed(&self) -> Buckets {
-        let next = self.values.len();
-        let mut table = HashTable::with_capacity(next + 1);
-        for (order, (key, value)) in self.pairs().enumerate() {
-            table.insert_unique(hash_str(&key), Entry::new(key, value, order), Entry::hash);
-        }
-        Buckets::Large { table, next }
+        hash_numbers(self.pairs(), self.values.len())
     }
+}
+
+/// A sufficiently dense set of numeric suffixes can index a table of
+/// positions even when inserts are out of order. Position zero means
+/// absent. Positive positions are one-based indices in insertion order.
+/// Both suffix and position must fit in 16 bits.
+#[derive(Clone, Debug)]
+struct IndexedNumbers {
+    prefix: Box<str>,
+    positions: Vec<u16>,
+    entries: Vec<Option<(u16, i64)>>,
+    len: usize,
+}
+
+impl IndexedNumbers {
+    const SAMPLE: usize = 1024;
+
+    fn suffix(prefix: &str, key: &str) -> Option<u16> {
+        u16::try_from(Numbered::number(key.strip_prefix(prefix)?)?).ok()
+    }
+
+    /// Called with a full sequence of insertion positions and no holes.
+    /// Limit the starting index to 32 positions per live counter.
+    fn from_table(table: &HashTable<Entry>) -> Option<Self> {
+        let text = std::str::from_utf8(table.iter().next()?.bytes()).ok()?;
+        let prefix = text.trim_end_matches(|ch: char| ch.is_ascii_digit());
+        Self::suffix(prefix, text)?;
+        let mut max = 0;
+        let mut entries = vec![None; table.len()];
+        for entry in table.iter() {
+            let key = std::str::from_utf8(entry.bytes()).ok()?;
+            let number = Self::suffix(prefix, key)?;
+            max = max.max(usize::from(number));
+            if max >= 32 * table.len() {
+                return None;
+            }
+            entries[entry.order()] = Some((number, entry.value));
+        }
+        let mut positions = vec![0; max + 1];
+        for (i, &(number, _)) in entries.iter().flatten().enumerate() {
+            positions[usize::from(number)] = u16::try_from(i + 1).ok()?;
+        }
+        Some(Self {
+            prefix: prefix.into(),
+            positions,
+            entries,
+            len: table.len(),
+        })
+    }
+
+    #[inline]
+    fn slot(&self, key: &str) -> Option<usize> {
+        let n = Self::suffix(&self.prefix, key)?;
+        usize::from(*self.positions.get(usize::from(n))?).checked_sub(1)
+    }
+
+    fn put(&mut self, key: &str, value: i64) -> bool {
+        let Some(n) = Self::suffix(&self.prefix, key) else {
+            return false;
+        };
+        let index = usize::from(n);
+        if index >= self.positions.len() {
+            self.positions.resize(index + 1, 0);
+        }
+        let pos = &mut self.positions[index];
+        if *pos != 0 {
+            self.entries[usize::from(*pos) - 1] = Some((n, value));
+            return true;
+        }
+        let Ok(next) = u16::try_from(self.entries.len() + 1) else {
+            return false;
+        };
+        *pos = next;
+        self.entries.push(Some((n, value)));
+        self.len += 1;
+        true
+    }
+
+    fn remove(&mut self, key: &str) -> Option<i64> {
+        let i = self.slot(key)?;
+        let (n, value) = self.entries[i].take()?;
+        self.positions[usize::from(n)] = 0;
+        self.len -= 1;
+        if self.entries.len() > 2 * self.len + 64 {
+            self.entries.retain(Option::is_some);
+            for (i, &(n, _)) in self.entries.iter().flatten().enumerate() {
+                // Compaction only decreases positions.
+                self.positions[usize::from(n)] = (i + 1) as u16;
+            }
+        }
+        Some(value)
+    }
+
+    fn pairs(&self) -> impl Iterator<Item = (String, i64)> + '_ {
+        self.entries
+            .iter()
+            .flatten()
+            .map(|&(n, v)| (format!("{}{n}", self.prefix), v))
+    }
+}
+
+fn hash_numbers(pairs: impl Iterator<Item = (String, i64)>, next: usize) -> Buckets {
+    let mut table = HashTable::with_capacity(next + 1);
+    for (order, (key, value)) in pairs.enumerate() {
+        table.insert_unique(hash_str(&key), Entry::new(key, value, order), Entry::hash);
+    }
+    Buckets::Large { table, next }
 }
 
 /// Each key holds up to seven UTF-8 bytes and one length byte. Equal
@@ -258,6 +360,7 @@ enum Buckets {
     Packed(Box<Packed>),
     Small(Small<(Text, i64)>),
     Numbered(Numbered),
+    Indexed(Box<IndexedNumbers>),
     Large {
         table: HashTable<Entry>,
         next: usize,
@@ -318,6 +421,7 @@ impl<T> TextWords<T> {
             Buckets::Packed(keys) => keys.len,
             Buckets::Small(small) => small.len(),
             Buckets::Numbered(keys) => keys.values.len(),
+            Buckets::Indexed(keys) => keys.len,
             Buckets::Large { table, .. } => table.len(),
         }
     }
@@ -382,6 +486,12 @@ impl<T> TextWords<T> {
             }
             self.buckets = keys.hashed();
         }
+        if let Buckets::Indexed(keys) = &mut self.buckets {
+            if keys.put(text, value) {
+                return;
+            }
+            self.buckets = hash_numbers(keys.pairs(), keys.len);
+        }
         let Buckets::Large { table, next } = &mut self.buckets else {
             unreachable!()
         };
@@ -391,6 +501,11 @@ impl<T> TextWords<T> {
             hashbrown::hash_table::Entry::Vacant(slot) => {
                 slot.insert(Entry::new(key, value, *next));
                 *next += 1;
+                if *next == IndexedNumbers::SAMPLE && table.len() == *next {
+                    if let Some(keys) = IndexedNumbers::from_table(table) {
+                        self.buckets = Buckets::Indexed(Box::new(keys));
+                    }
+                }
             }
         }
     }
@@ -403,6 +518,7 @@ impl<T> TextWords<T> {
         let (table, next) = match &mut self.buckets {
             Buckets::Numbered(_) => unreachable!(),
             Buckets::Packed(keys) => return keys.remove(key),
+            Buckets::Indexed(keys) => return keys.remove(key),
             Buckets::Small(small) => {
                 let slot = small.counter_slot(key)?;
                 small.names.copy_within(slot + 1.., slot);
@@ -458,6 +574,13 @@ fn materialize(buckets: &Buckets) -> Eager<(Value, Value)> {
                 .collect::<DictEntries>()
                 .into_eager();
         }
+        Buckets::Indexed(keys) => {
+            return keys
+                .pairs()
+                .map(|(key, value)| pair(key.into(), value))
+                .collect::<DictEntries>()
+                .into_eager();
+        }
         Buckets::Large { table, next } => (table, *next),
     };
     let mut order = vec![None; next];
@@ -507,6 +630,9 @@ impl DictEntries {
         Some(match &words.buckets {
             Buckets::Packed(keys) => keys.find(key).map(|i| &keys.values[i]),
             Buckets::Small(small) => small.counter_slot(key).map(|i| &small.entries[i].1),
+            Buckets::Indexed(keys) => keys
+                .slot(key)
+                .and_then(|i| keys.entries[i].as_ref().map(|e| &e.1)),
             Buckets::Numbered(keys) => keys.slot(key).and_then(|index| keys.values.get(index)),
             Buckets::Large { table, .. } => table
                 .find(hash_str(key), |e| e.matches(key))
@@ -531,6 +657,9 @@ impl DictEntries {
         Some(match &mut words.buckets {
             Buckets::Packed(keys) => keys.find(key).map(|i| &mut keys.values[i]),
             Buckets::Small(small) => small.counter_slot(key).map(|i| &mut small.entries[i].1),
+            Buckets::Indexed(keys) => keys
+                .slot(key)
+                .and_then(|i| keys.entries[i].as_mut().map(|e| &mut e.1)),
             Buckets::Numbered(keys) => keys.slot(key).and_then(|index| keys.values.get_mut(index)),
             Buckets::Large { table, next } => {
                 if SEED {
@@ -800,5 +929,170 @@ fn short_counter_words_match_an_ordered_map_during_churn() {
                 .all(|((k, v), &(key, val))| k == &Value::String(key.into())
                     && v == &Value::Int(IntegerValue::from_i64(val))));
         }
+    }
+}
+
+#[test]
+fn indexed_numbered_counters_match_sparse_order_and_do_not_alias_spellings() {
+    fn indexed(dict: &DictEntries) -> bool {
+        matches!(&dict.storage, Storage::TextWords(entries) if matches!(entries.buckets, Buckets::Indexed(_)))
+    }
+    fn entries(dict: &DictEntries) -> Vec<(Value, Value)> {
+        dict.iter().cloned().collect()
+    }
+    fn pair(key: String, value: i64) -> (Value, Value) {
+        (
+            Value::String(key.into()),
+            Value::Int(IntegerValue::from_i64(value)),
+        )
+    }
+    for prefix in ["", "agent:", "🎸\0"] {
+        let mut dict = DictEntries::default();
+        let mut expected = Vec::new();
+        for i in 0..1024 {
+            let key = format!("{prefix}{}", i * 17);
+            dict.set_text_word(&key, i as i64);
+            expected.push(pair(key, i as i64));
+        }
+        assert!(indexed(&dict));
+        assert_eq!(dict.len(), 1024);
+        let unchanged = dict.clone();
+        let zero = format!("{prefix}0");
+        dict.set_text_word(&zero, i64::MIN);
+        assert_eq!(dict.get_text_word(&zero), Some(Some(i64::MIN)));
+        assert_eq!(unchanged.get_text_word(&zero), Some(Some(0)));
+        for bad in [
+            "",
+            "+0",
+            "-0",
+            "00",
+            "017",
+            " 17",
+            "１",
+            "1\0",
+            "1p",
+            "18446744073709551616",
+        ] {
+            let other = format!("{prefix}{bad}");
+            assert_eq!(dict.get_text_word(&other), Some(None));
+            assert_eq!(dict.take_text_word(&other), Some(None));
+        }
+        assert!(indexed(&dict));
+        assert_eq!(dict.take_text_word(&zero), Some(Some(i64::MIN)));
+        assert_eq!(dict.take_text_word(&zero), Some(None));
+        assert_eq!(dict.get_text_word(&zero), Some(None));
+        dict.set_text_word(&zero, 42);
+        *dict.text_word_mut::<false>(&zero).unwrap().unwrap() = i64::MAX;
+        assert_eq!(entries(&unchanged), expected);
+        expected.remove(0);
+        expected.push(pair(zero.clone(), i64::MAX));
+        for suffix in ["later", "017", "-1", "65536", "18446744073709551615"] {
+            let mut expanded = dict.clone();
+            let new = format!("{prefix}{suffix}");
+            expanded.set_text_word(&new, -12);
+            assert!(!indexed(&expanded));
+            assert_eq!(expanded.get_text_word(&zero), Some(Some(i64::MAX)));
+            assert_eq!(expanded.get_text_word(&new), Some(Some(-12)));
+            let mut after = expected.clone();
+            after.push(pair(new, -12));
+            assert_eq!(entries(&expanded), after);
+        }
+        assert!(indexed(&dict));
+        assert_eq!(entries(&dict), expected);
+    }
+}
+
+#[test]
+fn indexed_numbered_counters_compact_deleted_slots_and_keep_snapshot_order() {
+    let mut dict = DictEntries::default();
+    let mut order = std::collections::VecDeque::new();
+    let mut values = std::collections::HashMap::new();
+    for i in 0..19000 {
+        let target = i * 137 % 24001;
+        let name = format!("row/{target}");
+        let value = i64::from(i) - 4096;
+        // Empty dictionaries start in the generic representation.
+        assert_eq!(
+            dict.get_text_word(&name),
+            (i > 0).then(|| values.get(&name).copied())
+        );
+        dict.set_text_word(&name, value);
+        order.push_back(name.clone());
+        values.insert(name.clone(), value);
+        if order.len() > 1365 {
+            let first = order.pop_front().unwrap();
+            assert_eq!(dict.take_text_word(&first), Some(values.remove(&first)));
+            assert_eq!(dict.get_text_word(&first), Some(None));
+        }
+        if i == 1023 || i % 1071 == 0 && i > 1023 {
+            assert!(
+                matches!(&dict.storage, Storage::TextWords(entries) if matches!(entries.buckets, Buckets::Indexed(_)))
+            );
+            let mut copy = dict.clone();
+            copy.set_text_word(&name, i64::MAX);
+            assert_eq!(dict.get_text_word(&name), Some(Some(value)));
+            assert_eq!(copy.get_text_word(&name), Some(Some(i64::MAX)));
+            assert_eq!(copy.len(), order.len());
+            assert!(copy
+                .iter()
+                .zip(&order)
+                .all(|((k, _), key)| k == &Value::String(key.as_str().into())));
+        }
+    }
+    assert_eq!(dict.len(), order.len());
+    for ((key, value), name) in dict.iter().zip(order) {
+        assert_eq!(key, &Value::String(name.as_str().into()));
+        assert_eq!(value, &Value::Int(IntegerValue::from_i64(values[&name])));
+    }
+}
+
+#[test]
+fn indexed_numbered_counters_keep_maximum_suffix_and_expand_before_position_wraps() {
+    let mut dict = DictEntries::default();
+    for i in (0..1024).rev().chain(1024..65534).chain([65535]) {
+        dict.set_text_word(&format!("n/{i}"), i as i64);
+    }
+    assert!(matches!(&dict.storage, Storage::TextWords(entries)
+        if matches!(entries.buckets, Buckets::Indexed(_))));
+    assert_eq!(dict.len(), 65535);
+    assert_eq!(dict.get_text_word("n/65535"), Some(Some(65535)));
+    dict.set_text_word("n/65535", i64::MIN);
+    assert_eq!(dict.get_text_word("n/65535"), Some(Some(i64::MIN)));
+    assert_eq!(dict.get_text_word("n/65534"), Some(None));
+    dict.set_text_word("n/65534", i64::MAX);
+    assert!(matches!(&dict.storage, Storage::TextWords(entries)
+        if matches!(entries.buckets, Buckets::Large { .. })));
+    assert_eq!(dict.len(), 65536);
+    assert_eq!(dict.get_text_word("n/65535"), Some(Some(i64::MIN)));
+    assert_eq!(dict.get_text_word("n/65534"), Some(Some(i64::MAX)));
+    for ((key, _), n) in dict
+        .iter()
+        .zip((0..1024).rev().chain(1024..65534).chain([65535, 65534]))
+    {
+        assert_eq!(key, &Value::String(format!("n/{n}").into()));
+    }
+}
+
+#[test]
+fn indexed_numbered_counters_refuse_mixed_or_sparse_samples() {
+    for bad in [
+        "別/19", "k/0019", "k/-19", "k/+19", "k/32768", "k/65536", "k/７", "k/",
+    ] {
+        let mut dict = DictEntries::default();
+        for i in (0..1024).rev() {
+            let key = if i == 19 {
+                bad.to_string()
+            } else {
+                format!("k/{i}")
+            };
+            dict.set_text_word(&key, i as i64);
+        }
+        assert!(
+            matches!(&dict.storage, Storage::TextWords(entries)
+            if matches!(entries.buckets, Buckets::Large { .. })),
+            "{bad}"
+        );
+        assert_eq!(dict.get_text_word("k/19"), Some(None));
+        assert_eq!(dict.get_text_word(bad), Some(Some(19)));
     }
 }

@@ -2054,3 +2054,29 @@ attempts to inline the regex state transition and a word-sized ASCII
 decoder. Inlining the full transition grew the caller from 26,723 to
 207,336 bytes. The smaller version gave inconclusive times. The decoder
 passed 14 tests but took 1.034 times the previous SQL time over 67 pairs.
+
+## Out-Of-Order Numbered Keys
+
+After 1,024 inserts with no gaps in insertion positions, a text counter
+table checks for a common prefix followed by canonical decimal digits.
+If all suffixes are below 32 times the entry count, they can index a
+table of positions. Zero marks a missing key. A second array records
+insertion order and values. Deletions leave holes, which the runtime
+compacts when they take more space than the live entries plus 64 slots.
+A key or position outside the 16-bit range restores the hash table.
+The dense consecutive representation still gets the first opportunity
+to store an ordered sequence.
+
+- The new tests first failed on the missing representation. The churn
+  test originally expected an empty dictionary to have selected its
+  representation before the first insert. The test checks that transition
+  explicitly. All 73 collection tests and 2,036 runtime tests passed.
+- Coverage includes a 19,000-operation ordered reference, snapshots,
+  multibyte and empty prefixes, suffix 65,535, insertion 65,536,
+  spelling changes, leading zeros and both integer limits.
+- In 103 alternating pairs with identical compiled objects, the cache
+  took 0.822 times the previous wall time and 0.782 times the CPU time.
+  The bootstrap intervals were 0.693 to 0.940 and 0.749 to 0.804.
+  Both intervals included one for word frequency, the ledger, SQL and
+  the document database over 19 pairs each. Compiler tests shared the
+  machine. The final comparison uses a separate run.

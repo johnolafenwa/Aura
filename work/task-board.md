@@ -132,7 +132,11 @@ Last updated: 2026-12-30
   Date and time took 0.850 times its previous wall time over 53 pairs.
   All 163 focused compiler tests and 2,032 runtime tests passed.
   The interpreter took 0.923 times its previous time over 55 pairs.
-- Remaining: reduce the cost of string keys, SQL and browser workloads.
+  Out-of-order numbered counter keys cut cache CPU time to 0.782
+  over 103 pairs. All 2,036 runtime tests passed. Kept signed-limit
+  lookup tests and dropped the inconclusive change to return values.
+- Remaining: check direct field appends, adjacent text formatting and
+  generator reductions that call scalar helpers. Profile SQL and the browser.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
   experiments after mixed results. Dropped a change to arithmetic after
