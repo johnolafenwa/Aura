@@ -29,6 +29,7 @@ pub mod mir;
 mod mir_copies;
 pub mod mir_coverage;
 pub mod mir_runtime;
+mod mir_sandbox;
 mod native_backend;
 mod native_codegen;
 mod runtime_abi;

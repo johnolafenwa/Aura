@@ -57,6 +57,8 @@ enum DiagnosticFormat {
 }
 
 fn main() {
+    // A process `sandbox.run` started runs one function and ends here.
+    aura_compiler::mir_runtime::enter_sandbox();
     let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
     let delimiter = raw_args.iter().position(|argument| argument == "--");
     let head_end = delimiter.unwrap_or(raw_args.len());

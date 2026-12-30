@@ -53,6 +53,7 @@ use places::{PlacePath, PlaceProjection, ProjectionPath};
 mod loans;
 pub(crate) mod lookup;
 pub(crate) mod recover;
+pub(crate) mod sandbox;
 #[cfg(test)]
 use loans::block_end_span;
 use loans::{
@@ -14411,6 +14412,24 @@ impl<'a> FunctionChecker<'a> {
                         }
                         let child_return = self.type_check_task_target(args, 0, span, locals)?;
                         return Ok(recover::raw_result_type(child_return));
+                    }
+                    if namespace.path == sandbox::MODULE && field == sandbox::RUN {
+                        if explicit_type_args.is_some() {
+                            return Err(Diagnostic::coded_at(
+                                "AU2004",
+                                span,
+                                "`sandbox.run` takes no type arguments; its result type comes from the function it runs",
+                            ));
+                        }
+                        self.check_sandbox_call(args, span)?;
+                        // The call is two calls the checker already knows
+                        // (see `sema::sandbox`).
+                        let desugared = sandbox::desugar_run_call(object, args, span);
+                        return self.type_of_expr_hint(&desugared, locals, expected);
+                    }
+                    if namespace.path == sandbox::MODULE && field == sandbox::RUN_RAW {
+                        let child_return = self.type_check_sandbox_target(args, span, locals)?;
+                        return Ok(sandbox::raw_result_type(child_return));
                     }
                     if let Some(function) = namespace.functions.get(field) {
                         crate::machine_attributes::check_callable(function, span)?;

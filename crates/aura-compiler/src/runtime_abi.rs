@@ -60,6 +60,8 @@ runtime_functions! {
     RegisterClassLayouts => ("aura_direct_register_class_layouts", [I64, I64], None),
     RegisterEnumLayouts => ("aura_direct_register_enum_layouts", [I64, I64], None),
     RunRoot => ("aura_direct_run_root", [I64], Some(I32)),
+    SandboxEnter => ("aura_direct_sandbox_enter", [], None),
+    SandboxRunRoot => ("aura_direct_sandbox_run_root", [I64], Some(I32)),
     LibraryCall => ("aura_direct_library_call", [I64, I64, I64], Some(I32)),
     LibraryInit => ("aura_direct_library_init", [I64], Some(I32)),
     LibraryShutdown => ("aura_direct_library_shutdown", [], None),

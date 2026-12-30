@@ -4602,6 +4602,7 @@ fn builtin_root_namespace(name: &str) -> Option<ModuleNamespace> {
         "process" => Some(process_namespace()),
         "random" => Some(random_namespace()),
         "control" => Some(control_namespace()),
+        "sandbox" => Some(function_only_namespace("sandbox", Vec::new())),
         "sys" => Some(sys_namespace()),
         "path" => Some(path_namespace()),
         "math" => Some(math_namespace()),
@@ -4710,6 +4711,31 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
         metadata.insert(associated.qualified_name.clone(), associated);
     }
     for internal in [
+        // Called with values of any type, which the operation's types name
+        // (see `sema::sandbox`).
+        HostBuiltinMetadata {
+            qualified_name: aura_runtime::sandbox::host::NAME.to_string(),
+            params: [
+                ("limits", Type::named("sandbox.Limits")),
+                ("function", Type::TypeParam("F".to_string())),
+                ("arguments", Type::TypeParam("A".to_string())),
+                ("types", Type::named("str")),
+            ]
+            .map(|(name, ty)| HostBuiltinParamMetadata {
+                name: name.to_string(),
+                ty,
+                passing: ReceiverKind::Borrow,
+                required: true,
+            })
+            .into(),
+            return_type: Type::Named(
+                "Result".to_string(),
+                vec![
+                    Type::TypeParam("T".to_string()),
+                    Type::named("sandbox.Error"),
+                ],
+            ),
+        },
         HostBuiltinMetadata {
             qualified_name: "control::__retry_validate".to_string(),
             params: vec![
@@ -4797,6 +4823,7 @@ pub(crate) fn is_builtin_root_module(name: &str) -> bool {
             | "process"
             | "random"
             | "control"
+            | "sandbox"
             | "sys"
             | "path"
             | "math"
@@ -4852,6 +4879,7 @@ pub(crate) fn builtin_registry_for_imports(
         "process",
         "random",
         "control",
+        "sandbox",
         "sys",
         "path",
         "math",

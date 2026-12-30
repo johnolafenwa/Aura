@@ -25,6 +25,7 @@ const NUMBERS_SOURCE: &str = include_str!("../std/numbers.au");
 const TENSOR_SOURCE: &str = include_str!("../std/tensor.au");
 const SYNC_SOURCE: &str = include_str!("../std/sync.au");
 const CONTROL_SOURCE: &str = include_str!("../std/control.au");
+const SANDBOX_SOURCE: &str = include_str!("../std/sandbox.au");
 const IMAGE_SOURCE: &str = include_str!("../std/image.au");
 const TZ_SOURCE: &str = include_str!("../std/tz.au");
 const FS_SOURCE: &str = include_str!("../std/fs.au");
@@ -47,6 +48,7 @@ pub(crate) fn module_source(name: &str) -> Option<&'static str> {
         "tensor" => Some(TENSOR_SOURCE),
         "sync" => Some(SYNC_SOURCE),
         "control" => Some(CONTROL_SOURCE),
+        "sandbox" => Some(SANDBOX_SOURCE),
         "crypto" => Some(include_str!("../std/crypto.au")),
         "image" => Some(IMAGE_SOURCE),
         "numbers" => Some(NUMBERS_SOURCE),
@@ -141,7 +143,7 @@ pub(crate) fn source_module_names() -> Vec<&'static str> {
         .collect()
 }
 
-const SOURCE_MODULES: [&str; 22] = [
+const SOURCE_MODULES: [&str; 23] = [
     "collections",
     "control",
     "csv",
@@ -152,6 +154,7 @@ const SOURCE_MODULES: [&str; 22] = [
     "numbers",
     "prelude",
     "regex",
+    "sandbox",
     "simd",
     "sync",
     "tensor",
@@ -320,9 +323,12 @@ pub(crate) fn builtin_registry(parts: &BTreeSet<String>) -> BTreeMap<String, Mod
             }
         }
     }
-    if parts.contains("tz") && !parts.contains("time") {
-        if let (Some(namespace), Some(part)) = (registry.get_mut("time"), source_part("time")) {
-            merge(namespace, part);
+    // Modules whose public types name another module's.
+    for (module, needed) in [("tz", "time"), ("sandbox", "control")] {
+        if parts.contains(module) && !parts.contains(needed) {
+            if let (Some(namespace), Some(part)) = (registry.get_mut(needed), source_part(needed)) {
+                merge(namespace, part);
+            }
         }
     }
     for namespace in registry.values_mut() {

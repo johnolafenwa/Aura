@@ -94,6 +94,8 @@ macro_rules! io_timeout_or_return {
 }
 
 mod const_eval;
+mod sandboxed;
+pub use sandboxed::enter_sandbox;
 mod const_memory;
 pub(crate) use const_eval::evaluate_constants;
 
@@ -184,6 +186,7 @@ pub(crate) fn run_lowered_entry(
     stdout_sink: Option<StdoutSink>,
     program_args: Vec<String>,
 ) -> Result<RunOutput> {
+    let entry = Entry::Program(entry.map(str::to_string));
     run_validated_entry(module.clone(), entry, stdout_sink, program_args, true)
 }
 
@@ -195,7 +198,28 @@ fn run_resolved_entry(
     trusted_ffi: bool,
 ) -> Result<RunOutput> {
     validate_interpreter_module(&module)?;
+    let entry = Entry::Program(entry.map(str::to_string));
     run_validated_entry(module, entry, stdout_sink, program_args, trusted_ffi)
+}
+
+/// Where a run of a module begins.
+enum Entry {
+    /// The program's `main`, or the function named.
+    Program(Option<String>),
+    /// Work of the caller's own, once the module's constants are set.
+    Call(Box<dyn FnOnce(&mut MirRuntime) -> Result<Value> + Send>),
+}
+
+impl Entry {
+    fn run(self, runtime: &mut MirRuntime) -> Result<Value> {
+        match self {
+            Entry::Program(name) => runtime.run_entry(name.as_deref()),
+            Entry::Call(work) => {
+                runtime.initialize_module_constants()?;
+                work(runtime)
+            }
+        }
+    }
 }
 
 /// Checks that `module` keeps the loan, ownership and check rules the
@@ -216,14 +240,13 @@ pub(crate) fn validate_interpreter_module(module: &MirModule) -> Result<()> {
 
 fn run_validated_entry(
     module: MirModule,
-    entry: Option<&str>,
+    entry: Entry,
     stdout_sink: Option<StdoutSink>,
     program_args: Vec<String>,
     trusted_ffi: bool,
 ) -> Result<RunOutput> {
     crate::runtime_config::validate_runtime_configuration()?;
     load_foreign_libraries(&module.foreign_link)?;
-    let entry = entry.map(|name| name.to_string());
     let program_args = Arc::new(program_args);
     let handle = match thread::Builder::new()
         .stack_size(MIR_RUNTIME_STACK_SIZE)
@@ -235,7 +258,6 @@ fn run_validated_entry(
                 let stdout = Arc::new(Mutex::new(String::new()));
                 let task_stdout = stdout.clone();
                 let task_stdout_sink = stdout_sink.clone();
-                let task_entry = entry.clone();
                 let value_result = if module_uses_lightweight_tasks(&module) {
                     crate::runtime_value::set_root_task_stack_size(MIR_RUNTIME_STACK_SIZE);
                     run_lightweight_root_task(move || {
@@ -248,7 +270,7 @@ fn run_validated_entry(
                             trusted_ffi,
                         );
                         runtime.raw_memory_allowed = trusted_ffi;
-                        runtime.run_entry(task_entry.as_deref())
+                        entry.run(&mut runtime)
                     })
                 } else {
                     let mut runtime = MirRuntime::new_with_stdout_sink_and_program_args(
@@ -260,7 +282,7 @@ fn run_validated_entry(
                         trusted_ffi,
                     );
                     runtime.raw_memory_allowed = trusted_ffi;
-                    catch_lightweight_task_failure(|| runtime.run_entry(entry.as_deref()))
+                    catch_lightweight_task_failure(|| entry.run(&mut runtime))
                 };
                 let rendered_stdout = lock_stdout(&stdout).clone();
                 match value_result {
@@ -6429,6 +6451,10 @@ impl MirRuntime {
 
         if is_mem_symbol(name) && !self.trusted_ffi {
             return Err(untrusted_ffi_diagnostic(name));
+        }
+
+        if name == aura_runtime::sandbox::host::NAME {
+            return self.call_sandbox(args, env);
         }
 
         if let Some(metadata) = host_builtin_metadata(name) {

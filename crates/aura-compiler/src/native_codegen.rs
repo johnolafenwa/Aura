@@ -4310,8 +4310,17 @@ impl<'a> NativeCodegen<'a> {
         let entry_block = builder.create_block();
         builder.switch_to_block(entry_block);
         builder.seal_block(entry_block);
+        // A program that can be its own sandbox gives up its rights before
+        // anything else runs. Any other program links none of it.
+        let run_root = if self.module.sandboxed || crate::mir_sandbox::is_used(self.module) {
+            let enter = builder.import_function(self.runtime[RuntimeFn::SandboxEnter]);
+            builder.call(enter, &[]);
+            RuntimeFn::SandboxRunRoot
+        } else {
+            RuntimeFn::RunRoot
+        };
         self.emit_runtime_setup(builder)?;
-        let run_root = builder.import_function(self.runtime[RuntimeFn::RunRoot]);
+        let run_root = builder.import_function(self.runtime[run_root]);
         let entry_thunk_ref = builder.import_function(entry_thunk_id);
         let thunk_ptr = builder.func_addr(types::I64, entry_thunk_ref);
         let result = builder.call(run_root, &[thunk_ptr]);
@@ -13197,6 +13206,12 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             self.call_host_arg_buffer(builtin, args)?
         };
+        if name == aura_runtime::sandbox::host::NAME {
+            // The result holds what the function returns, which only the
+            // call's own type says.
+            let result = self.owned_opaque_result(results, direct_type_to_type(target));
+            return self.coerce_value(result, target);
+        }
         let semantic_type = RuntimeOp::Host(builtin)
             .result_type(None, &[])
             .expect("a host builtin names its result type");

@@ -1,0 +1,83 @@
+# The Aura-source part of the builtin `sandbox` module. The compiler checks
+# this file as module `sandbox`. `sandbox.run` itself is an operation the
+# compiler knows, and the runtime builds the `Result` it returns.
+# `__aura_sandboxed` is never called: the compiler uses its signature to give
+# `sandbox.run` its type.
+from control import Trap
+
+
+public class Limits:
+    """What a sandboxed function may use. Whatever is not named here is
+    refused: with no arguments, a function can compute and print, and
+    nothing else."""
+    # The most memory, such as "256MB" or "1GiB". macOS needs
+    # `allow_partial=true` with it.
+    public memory: str | None = None
+    # The most CPU time, over every thread.
+    public cpu: Duration | None = None
+    # The most time from start to end.
+    public wall: Duration | None = None
+    # The files and directories the function can read, with all that the
+    # directories hold. Each must exist.
+    public read: list[str] = []
+    # The files and directories it can read and change.
+    public write: list[str] = []
+    # Where it can connect to, as "host:port". `*` stands for any host or
+    # any port.
+    public net: list[str] = []
+    # The environment variables it can see.
+    public env: list[str] = []
+    # Accepts a limit that this system enforces only in part, instead of
+    # `Error.Unsupported`.
+    public allow_partial: bool = false
+
+
+public enum Error:
+    """Why a sandboxed call gave no value."""
+    # The function trapped.
+    Trapped(trap: Trap)
+    OutOfMemory(limit: str)
+    OutOfCpu(limit: Duration)
+    TimedOut(limit: Duration)
+    # The process ended itself with this status before the function returned.
+    Exited(status: int64)
+    # A signal ended the process, as when C code reads memory it does not
+    # have.
+    Crashed(signal: int64)
+    # This system cannot enforce the limit, so nothing ran.
+    Unsupported(limit: str, reason: str)
+    # A limit is not written as it should be, so nothing ran.
+    Invalid(message: str)
+    # The process could not start, or sent no usable result.
+    Failed(message: str)
+
+
+impl Display for Error:
+    def display(self) -> str:
+        match self:
+            case Error.Trapped(trap):
+                return f"the function trapped: {trap.describe()}"
+            case Error.OutOfMemory(limit):
+                return f"the function used more memory than {limit}"
+            case Error.OutOfCpu(limit):
+                return f"the function used more CPU time than {limit}"
+            case Error.TimedOut(limit):
+                return f"the function took longer than {limit}"
+            case Error.Exited(status):
+                return f"the function ended its process with status {status}"
+            case Error.Crashed(signal):
+                return f"signal {signal} ended the function's process"
+            case Error.Unsupported(limit, reason):
+                return f"cannot enforce `{limit}`: {reason}"
+            case Error.Invalid(message):
+                return message.clone()
+            case Error.Failed(message):
+                return message.clone()
+
+
+public def __aura_sandboxed[T](limits: Limits, raw: own Result[T, str]) -> Result[T, Error]:
+    match own raw:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(message):
+            return Result.Err(Error.Failed(message))
