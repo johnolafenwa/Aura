@@ -61,6 +61,7 @@ Last updated: 2026-12-30
   A dictionary can keep a string key and an int64 counter in one
   32-byte bucket on x86-64 and lend the counter to the update. A chain of
   literal replacements can compose a byte table and allocate once.
+  Private joins can append through recursive helper calls.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -78,8 +79,11 @@ Last updated: 2026-12-30
   to 292 ms against 307 ms for release Rust in a focused run. All
   2,008 runtime tests passed. Literal replacements brought template
   rendering from 356 to 273 ms and passed 220 generated comparisons.
-- Remaining: reduce the cost of template rendering, SQL and browser
-  workloads, and verify the final build with the full test suite and both
+  A recursive join took 254 ms against 267 ms in 19 rotations. All
+  2,016 runtime, 121 focused compiler and 32 representation tests passed.
+  Clippy passed with warnings denied on both libraries.
+- Remaining: reduce the cost of string keys, SQL and browser workloads.
+  Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
   experiments after mixed results. Dropped a change to arithmetic after
   indexing when four of six programs slowed down.

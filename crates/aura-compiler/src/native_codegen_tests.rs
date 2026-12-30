@@ -21889,6 +21889,52 @@ fn shifted_remainders_preserve_negative_inputs_and_checked_adds() {
 }
 
 #[test]
+fn private_string_joins_follow_only_append_only_arguments_through_recursion() {
+    let source = include_str!("../tests/fixtures/run-pass/forwarded_joins.au");
+    let buffered = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_render");
+        let buffers = calls
+            .iter()
+            .any(|n| n.ends_with("aura_direct_join_buffer_begin"));
+        if buffers {
+            assert!(calls
+                .iter()
+                .any(|n| n.ends_with("aura_direct_join_buffer_finish")));
+            assert!(!calls.iter().any(|n| n.ends_with("aura_direct_string_join")));
+            for name in ["aura_fn_draw", "aura_fn_write_piece"] {
+                let nested = object_function_referenced_symbols(&object, name);
+                assert!(
+                    nested
+                        .iter()
+                        .any(|n| n.ends_with("aura_direct_join_buffer_push")),
+                    "{name}"
+                );
+            }
+        }
+        buffers
+    };
+    assert!(buffered(source));
+    for changed in [
+        source.replace("\"•\".join", "sep.join"),
+        source.replace("    return", "    print(pieces.len())\n    return"),
+        source.replace(
+            "    out.append(\"\")",
+            "    print(out.len())\n    out.append(\"\")",
+        ),
+        source.replace(
+            "    out.append(\"\")",
+            "    out.reverse()\n    out.append(\"\")",
+        ),
+        source.replace("        draw(out", "        print(out)\n        draw(out"),
+        source.replace("        draw(out", "        out = []\n        draw(out"),
+    ] {
+        assert!(!buffered(&changed), "{changed}");
+    }
+}
+
+#[test]
 fn private_string_joins_accept_only_an_unobserved_list_and_constant_separator() {
     let source = "def gather(words: list[str], sep: str) -> str:\n    mut parts: list[str] = []\n    for word in words:\n        parts.append(word.clone())\n    return \"|\".join(parts)\n\ndef main():\n    print(gather([\"ab\", \"cd\"], \"*\"))\n";
     let streams = |source: &str| {

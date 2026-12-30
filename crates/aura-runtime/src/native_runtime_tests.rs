@@ -37913,6 +37913,78 @@ fn inline_slots_accept_frozen_text_keys_but_require_a_confined_map() {
 }
 
 #[test]
+fn forwarded_joins_store_the_separator_and_keep_normal_list_calls_working() {
+    let builder = super::aura_direct_join_buffer_begin("•".as_ptr(), 3);
+    let view = |target, part: &str| {
+        super::aura_direct_join_buffer_push(
+            target,
+            std::ptr::null_mut(),
+            part.as_ptr(),
+            part.len(),
+        );
+    };
+    let moved = |target, part: &str| {
+        super::aura_direct_join_buffer_push(target, string_value(part), std::ptr::null(), 0);
+    };
+    view(builder, "");
+    moved(builder, "α");
+    view(builder, "");
+    moved(builder, "tail");
+    assert_eq!(
+        expect_string(super::aura_direct_join_buffer_finish(builder)),
+        "•α••tail"
+    );
+    let empty = super::aura_direct_join_buffer_begin("---".as_ptr(), 3);
+    assert_eq!(
+        expect_string(super::aura_direct_join_buffer_finish(empty)),
+        ""
+    );
+
+    // A helper can be reached with a real list from a different call.
+    for shared in [false, true] {
+        let list = string_vec(&["head"]);
+        if shared {
+            unsafe { super::share_direct_value(list) };
+        }
+        moved(list, "β");
+        view(list, "♥");
+        assert_eq!(
+            direct_text_list(unsafe { super::consume_value(list) }),
+            ["head", "β", "♥"]
+        );
+    }
+}
+
+#[test]
+fn forwarded_joins_report_an_overflow_only_when_finished() {
+    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reached = ready.clone();
+    let diagnostic = capture_direct_boundary_diagnostic(move || {
+        let large = "z".repeat(crate::runtime_value::MAX_STRING_BYTES / 2);
+        for discard in [true, false] {
+            let builder = super::aura_direct_join_buffer_begin(",".as_ptr(), 1);
+            for part in [large.as_str(), large.as_str(), "still evaluated"] {
+                super::aura_direct_join_buffer_push(
+                    builder,
+                    std::ptr::null_mut(),
+                    part.as_ptr(),
+                    part.len(),
+                );
+            }
+            if discard {
+                unsafe { release_value(builder) };
+            } else {
+                reached.store(true, std::sync::atomic::Ordering::Relaxed);
+                super::aura_direct_join_buffer_finish(builder);
+            }
+        }
+    });
+    assert!(ready.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(diagnostic.code, "AU4005");
+    assert!(diagnostic.message.contains("allocation limit"));
+}
+
+#[test]
 fn private_joins_remember_empty_parts_and_delay_a_limit_error_until_the_join() {
     let builder = super::aura_direct_format_begin("".as_ptr(), 0);
     let mut state = 0;

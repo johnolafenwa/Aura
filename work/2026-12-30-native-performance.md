@@ -1371,3 +1371,44 @@ version improved graph paths from 274 to 216 ms and bank ledger from
 31 to 26 ms. It slowed the browser from 286 to 326 ms and the spreadsheet
 from 56 to 62 ms. The extra local passes slowed SQL from 81 to 89 ms.
 Keep the existing compilation units and pass schedule.
+
+## Joining Through Helper Calls
+
+An append-only list can pass through a named function and its recursive
+calls. The compiler checks each mutable parameter and every place the
+function forwards it. A read, a second reference, an escape or an
+assignment disqualifies that slot and every caller which forwards to it.
+The analysis also requires the caller's single join to have a literal
+separator and immediately release the list.
+
+An eligible caller gives the helper one private box containing the output,
+separator and pending error. Ordinary calls to the same helper still
+append to lists. Early returns use existing frame cleanup and only a
+completed join reports a size error. A caller with local appends alone
+keeps its existing string box and local status word.
+
+- The unoptimized object and native image first lacked the builder call.
+  The compiler test checks that the nested calls use the builder and
+  rejects observations and replacement through the call chain. All
+  121 focused compiler tests passed.
+- The fixture proved all three checks. Another pair of mutually recursive
+  helpers proved three checks. A size-limit probe had no proof obligations.
+  Both native check modes matched the interpreter for empty parts, Unicode
+  separators, shared helpers, early return and AU4005 at the final join.
+- Template rendering matched the prior native build and both Rust profiles
+  at six extra sizes. For 1,000 pages the runtime counted 127,009 clones
+  against 233,009. Both runs allocated and freed 299,050 boxes.
+- All 2,016 runtime tests and 32 representation tests passed. Clippy
+  passed with warnings denied on the runtime and compiler libraries.
+  In 19 interleaved runs on CPU 4 the renderer took 253.97 ms against
+  266.54 ms. Checked and release Rust took 252.10 and 252.77 ms.
+
+## Testing Row Locality
+
+The spreadsheet's dependency table had only four consecutive pairs
+among 6,249 nonempty rows at 900 input rows. A link-time experiment
+copied short rows into one region, with the same descriptor table,
+bounds checks and fallback. With the suite input, a heap buffer and
+19 rotations, the original took 57.53 ms. Packing up to six entries
+took 58.49 ms. Packing up to 64 took 61.12 ms. Other compilation was
+running during the experiment. Kept the original representation.

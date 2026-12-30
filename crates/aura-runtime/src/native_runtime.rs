@@ -10821,7 +10821,10 @@ pub extern "C-unwind" fn aura_direct_string_text_method(
 
 #[path = "native_string_joins.rs"]
 mod string_joins;
-pub use string_joins::{aura_direct_join_finish, aura_direct_join_push};
+pub use string_joins::{
+    aura_direct_join_buffer_begin, aura_direct_join_buffer_finish, aura_direct_join_buffer_push,
+    aura_direct_join_finish, aura_direct_join_push,
+};
 
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_string_join(

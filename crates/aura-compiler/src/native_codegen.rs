@@ -841,6 +841,7 @@ struct NativeCodegen<'a> {
     /// The `mut` call slots of each function that it never changes, which
     /// a call hands no write-through sink (see `quiet_sinks`).
     quiet_sinks: HashMap<String, HashSet<usize>>,
+    join_plan: joins::Plan<'a>,
     /// Scalar bodies whose only failure is an explicit check. Their
     /// recovered entry returns the scalar and an optional error.
     recovery_functions: HashMap<String, FuncHandle>,
@@ -1571,6 +1572,7 @@ impl<'a> NativeCodegen<'a> {
             functions,
             sinkless_functions,
             quiet_sinks: quiet_sinks::quiet_sink_slots(module),
+            join_plan: joins::plan(module),
             recovery_functions,
             result_twins,
             result_slot_plan,
@@ -3940,7 +3942,7 @@ impl<'a> NativeCodegen<'a> {
             // Local frame slots cannot cross tasks. No loop, safepoint
             // or value shared with another task is changed.
             compiler.plan_private_lists(function);
-            compiler.plan_joins(function);
+            compiler.plan_joins(function, &self.join_plan);
             compiler.plan_sorted_walks(function);
             compiler.plan_split_pairs(function);
         }
@@ -21549,7 +21551,11 @@ impl<'a> FunctionCompiler<'a> {
                 .and_then(|name| self.private_joins.get(name))
                 .cloned()
             {
+                let parameter = matches!(join, joins::Join::Parameter);
                 self.push_join_part(join, list, &args[0].value)?;
+                if parameter {
+                    self.store_receiver_back(receiver_place, &object)?;
+                }
                 return Ok(unit_value(&mut *self.builder));
             }
         }

@@ -4,9 +4,44 @@
 //! before that point discards the builder and the pending failure.
 
 use super::*;
+use crate::text::Text;
 
 const TOO_LONG: i64 = -1;
 const ALLOCATION_FAILED: i64 = -2;
+
+fn append(output: &mut Text, status: i64, separator: &[u8], part: &[u8]) -> i64 {
+    if status < 0 {
+        return status;
+    }
+    let separator = if status == 0 { &[] } else { separator };
+    let Some(extra) = separator
+        .len()
+        .checked_add(part.len())
+        .filter(|&n| n <= crate::runtime_value::MAX_STRING_BYTES.saturating_sub(output.len()))
+    else {
+        return TOO_LONG;
+    };
+    if output.try_reserve(extra).is_err() {
+        return ALLOCATION_FAILED;
+    }
+    for bytes in [separator, part] {
+        if !bytes.is_empty() {
+            let (word, ascii) = literal_part(bytes);
+            let fits = output.push_within_capacity(word, ascii);
+            debug_assert!(fits, "reserved both parts");
+        }
+    }
+    1
+}
+
+fn fail(status: i64) -> ! {
+    let error = if status == TOO_LONG {
+        crate::text_methods::reserved_string(None).unwrap_err()
+    } else {
+        Diagnostic::coded("AU4005", "string allocation failed")
+    };
+    runtime_diagnostic_error(error)
+}
 
 /// Append the next part to a private string builder. The two inputs are
 /// already evaluated UTF-8 views, disjoint from the builder.
@@ -23,7 +58,6 @@ pub extern "C-unwind" fn aura_direct_join_push(
         return status;
     }
     task_runtime_boundary(|| {
-        let separator_len = if status == 0 { 0 } else { separator_len };
         // SAFETY: as for the format helpers, the caller holds the
         // private builder. Only this operation may access it.
         let header = unsafe { &*builder };
@@ -31,27 +65,13 @@ pub extern "C-unwind" fn aura_direct_join_push(
         let Value::String(output) = (unsafe { &mut *header.value.get() }) else {
             runtime_error("expected a private string builder")
         };
-        let Some(extra) = separator_len
-            .checked_add(part_len)
-            .filter(|&n| n <= crate::runtime_value::MAX_STRING_BYTES.saturating_sub(output.len()))
-        else {
-            return TOO_LONG;
-        };
-        if output.try_reserve(extra).is_err() {
-            return ALLOCATION_FAILED;
-        }
-        for (ptr, len) in [(separator, separator_len), (part, part_len)] {
-            if len != 0 {
-                // SAFETY: the caller keeps the literal and the part
-                // available until this call returns.
-                let (word, ascii) = literal_part(unsafe { slice::from_raw_parts(ptr, len) });
-                let fits = output.push_within_capacity(word, ascii);
-                debug_assert!(fits, "reserved both parts");
-            }
-        }
+        // SAFETY: the caller keeps both views available until this call returns.
+        let separator = unsafe { view(separator, separator_len) };
+        let part = unsafe { view(part, part_len) };
+        let status = append(output, status, separator, part);
         // SAFETY: the builder is private. Reserving may move its bytes.
         unsafe { refresh_text_view(header, output) };
-        1
+        status
     })
 }
 
@@ -67,11 +87,105 @@ pub extern "C-unwind" fn aura_direct_join_finish(
     task_runtime_boundary(|| {
         // SAFETY: the caller hands over the sole reference.
         unsafe { release_direct_value(builder) };
-        let error = if status == TOO_LONG {
-            crate::text_methods::reserved_string(None).unwrap_err()
+        fail(status)
+    })
+}
+
+/// A nonempty view must remain live and unchanged while borrowed.
+unsafe fn view<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(ptr, len) }
+    }
+}
+
+/// Across calls the result, separator and pending error travel together
+/// in one private box. Ordinary frame cleanup owns it on early exits.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_join_buffer_begin(
+    separator: *const u8,
+    len: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        boxed_value(Value::Tuple(TupleValue {
+            element_types: vec![Type::named("str"), Type::named("str"), Type::named("int64")],
+            elements: vec![
+                Value::String(Text::default()),
+                Value::String(literal_text(separator, len)),
+                Value::Int(IntegerValue::from_i64(0)),
+            ],
+        }))
+    })
+}
+
+/// An append-only helper can also receive a normal list from other
+/// callers. Preserve ownership of moved boxes and copy borrowed parts
+/// before changing such a list, since it can contain the original.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_join_buffer_push(
+    builder: *mut OpaqueValue,
+    owned: *mut OpaqueValue,
+    part: *const u8,
+    len: usize,
+) {
+    // SAFETY: the caller holds the list or private builder. Checking its
+    // kind does not borrow a potentially aliased list for writing.
+    if !matches!(
+        unsafe { confined_unlisted_value(builder) },
+        Some(Value::Tuple(_))
+    ) {
+        if owned.is_null() {
+            aura_direct_vec_push_str_view(builder, part, len);
         } else {
-            Diagnostic::coded("AU4005", "string allocation failed")
+            aura_direct_vec_push_in_place(builder, owned);
+        }
+        return;
+    }
+    task_runtime_boundary(|| {
+        let moved;
+        let bytes = if owned.is_null() {
+            // SAFETY: the part stays live and cannot refer to the builder.
+            unsafe { view(part, len) }
+        } else {
+            // SAFETY: the caller transfers one owned string reference.
+            let Value::String(text) = (unsafe { consume_owned_value(owned) }) else {
+                runtime_error("expected an owned string")
+            };
+            moved = text;
+            moved.as_bytes()
         };
-        runtime_diagnostic_error(error)
+        // SAFETY: only an append can reach this confined tuple. A part
+        // cannot alias it because no instruction may read from it.
+        let Value::Tuple(tuple) = (unsafe { &mut *(*builder).value.get() }) else {
+            unreachable!()
+        };
+        let [Value::String(output), Value::String(separator), Value::Int(state)] =
+            tuple.elements.as_mut_slice()
+        else {
+            runtime_error("expected a private join buffer")
+        };
+        let status = state.as_i128().expect("join status") as i64;
+        *state = IntegerValue::from_i64(append(output, status, separator.as_bytes(), bytes));
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_join_buffer_finish(
+    builder: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller transfers its reference at the final join.
+        let Value::Tuple(mut tuple) = (unsafe { consume_owned_value(builder) }) else {
+            runtime_error("expected a private join buffer")
+        };
+        let Some(Value::Int(state)) = tuple.elements.pop() else {
+            runtime_error("expected a private join status")
+        };
+        let status = state.as_i128().expect("join status") as i64;
+        if status < 0 {
+            fail(status);
+        }
+        boxed_str_value(tuple.elements.swap_remove(0))
     })
 }
