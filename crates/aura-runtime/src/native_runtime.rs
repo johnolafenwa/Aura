@@ -19329,13 +19329,34 @@ pub extern "C-unwind" fn aura_direct_map_probe_text_word(
     key_len: usize,
     mutable: i64,
 ) -> *mut i64 {
+    probe_text_word::<false>(map, key_ptr, key_len, mutable)
+}
+
+/// The compiler proved that a missing key stores the exact increment.
+/// A private table may lend the caller a fresh zero for that addition.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_map_probe_text_counter(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+) -> *mut i64 {
+    probe_text_word::<true>(map, key_ptr, key_len, 1)
+}
+
+#[inline(always)]
+fn probe_text_word<const SEED: bool>(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+    mutable: i64,
+) -> *mut i64 {
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
         // SAFETY: generated code keeps the map live through the probe.
         let confined = unsafe { map.as_ref() }.is_some_and(|h| h.shared_lock().is_none());
         let walk = |present: bool| std::ptr::without_provenance_mut(usize::from(present));
         if confined && mutable != 0 {
-            return with_map_entries_mut(map, |entries| match entries.text_word_mut(key) {
+            return with_map_entries_mut(map, |entries| match entries.text_word_mut::<SEED>(key) {
                 Some(slot) => slot.map_or(std::ptr::null_mut(), std::ptr::from_mut),
                 None => walk(entries.position_str(key).is_some()),
             });

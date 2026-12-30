@@ -38480,6 +38480,60 @@ fn replacing_a_string_from_a_view_copies_before_touching_shared_or_aliased_stora
 }
 
 #[test]
+fn text_counter_updates_seed_only_a_private_unobserved_bucket() {
+    for shared in [false, true] {
+        let map = super::aura_direct_map_empty();
+        let probe =
+            |key: &str| super::aura_direct_map_probe_text_counter(map, key.as_ptr(), key.len());
+        assert!(probe("not inserted").is_null());
+        for key in ["a", "b", "c", "d", "e", "f", "g", "h", "i"] {
+            super::aura_direct_map_set_index_int64_view(map, key.as_ptr(), key.len(), 6);
+        }
+        if shared {
+            unsafe { super::share_direct_value(map) };
+        }
+        let copy = super::with_map(map, |m| m.entries.clone());
+        let p = probe("a");
+        if shared {
+            assert_eq!(p.addr(), 1);
+            assert!(probe("λ").is_null());
+        } else {
+            assert!(p.addr() > 1);
+            unsafe {
+                assert_eq!(*p, 6);
+                *p += 3;
+            }
+            for key in [
+                "λ",
+                "",
+                "λ\0",
+                "a long word that cannot fit in a single bucket",
+            ] {
+                let inserted = probe(key);
+                assert!(inserted.addr() > 1);
+                unsafe {
+                    assert_eq!(*inserted, 0);
+                    *inserted += 3;
+                }
+                assert_eq!(
+                    super::with_map(map, |m| m.entries.get_text_word(key)),
+                    Some(Some(3))
+                );
+            }
+        }
+        assert_eq!(copy.len(), 9);
+        assert_eq!(copy.get_text_word("a"), Some(Some(6)));
+        assert_eq!(copy.get_text_word("λ"), Some(None));
+        super::with_map(map, |m| {
+            assert_eq!(m.entries.iter().count(), if shared { 9 } else { 13 });
+        });
+        assert!(probe("after iteration").is_null());
+        assert_eq!(probe("b").addr(), 1);
+        unsafe { release_value(map) };
+    }
+}
+
+#[test]
 fn a_text_word_probe_lends_only_a_private_scalar_and_detaches_a_snapshot() {
     for shared in [false, true] {
         let map = super::aura_direct_map_empty();

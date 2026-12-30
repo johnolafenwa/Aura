@@ -1456,3 +1456,31 @@ Iteration reconstructs exact keys in insertion order.
   ledger, 35.22 versus 35.48 for the cache and 86.24 versus 86.76
   for SQL. The ledger improved in both comparisons. The other two
   results vary with load.
+
+## Counter Updates
+
+A mutable dictionary lookup may add a literal to a counter on a hit
+and insert that same literal on a miss. When the arms release the same
+key, do nothing else and rejoin, the compiler requests a zero slot on
+a miss. Only an unobserved, private hash table can supply it. The
+original checked addition handles both cases. Small, observed and
+shared dictionaries keep their existing miss behavior.
+
+- The new test failed without the combined probe. The recognition
+  test rejects differing initial values or extra work. The runtime
+  test covers a live snapshot, resizing, empty and Unicode keys,
+  a long key, a shared map and observation of insertion order.
+- The fixture agreed in MIR and both native modes. Verification proved
+  one of two checks. The verifier does not follow the mutable borrow
+  through the increment. Both modes and MIR reported AU4002 at the
+  addition of 3 to the largest int64.
+- Word counting used 7% less CPU in 25 runs during compilation. A
+  quieter repeat with 35 rotations took 225.58 ms versus 227.75 ms.
+  The LRU cache moved from 33.81 to 36.87 ms even though its generated
+  code contains no calls to this probe. To isolate the change, we
+  compiled identical optimized word-counting IR with either probe,
+  using the same runtime for both. In 39 rotations on CPU 4, the
+  combined probe took 201.37 ms versus 212.23 ms.
+- All 70 targeted runtime tests passed. The compiler's runtime
+  interface test caught the new probe missing from its list of
+  codegen helpers. The updated test and 122 others passed.

@@ -22534,6 +22534,28 @@ fn string_list_replacement_copies_the_bytes_into_the_destination() {
 }
 
 #[test]
+fn text_counter_updates_insert_only_when_both_arms_agree_on_the_first_count() {
+    let source = include_str!("../tests/fixtures/run-pass/text_counter_updates.au");
+    let combines = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_map_probe_text_counter")
+    };
+    assert!(combines(source));
+    for changed in [
+        source.replace("counts[key] = 3", "counts[key] = 4"),
+        source.replace("count += 3", "count -= 3"),
+        source.replace("count += 3", "count = 3"),
+        source.replace("count += 3", "print(count)\n            count += 3"),
+        source.replace("counts[key] = 3", "print(key)\n            counts[key] = 3"),
+        source.replace("counts[key]", "counts[\"other\"]"),
+        source.replace("int64", "int32"),
+    ] {
+        assert!(!combines(&changed), "{changed}");
+    }
+}
+
+#[test]
 fn text_word_loans_use_scalar_slots_only_for_int64_values() {
     let source = include_str!("../tests/fixtures/run-pass/text_word_loans.au");
     let uses_slot = |source: &str| {

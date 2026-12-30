@@ -2255,7 +2255,7 @@ fn text_word_buckets_keep_short_long_and_zero_padded_keys_distinct_during_compac
     }
     for (key, value) in &mut expected {
         *value = -*value;
-        *entries.text_word_mut(key).unwrap().unwrap() = *value;
+        *entries.text_word_mut::<false>(key).unwrap().unwrap() = *value;
         assert_eq!(entries.get_text_word(key), Some(Some(*value)));
     }
     assert_eq!(

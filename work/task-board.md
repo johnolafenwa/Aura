@@ -63,6 +63,8 @@ Last updated: 2026-12-30
   literal replacements can compose a byte table and allocate once.
   Private joins can append through recursive helper calls. A run of
   string keys with consecutive decimal suffixes can share a prefix.
+  A literal counter increment and its matching insert can share one
+  hash table search.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example

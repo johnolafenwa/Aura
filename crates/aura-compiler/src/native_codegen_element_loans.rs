@@ -1416,6 +1416,7 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         };
         let (loan, mutable, lent) = (probe.loan.clone(), probe.mutable, probe.lent);
+        let zero_seeded = probe.zero_seeded;
         let Rvalue::Call {
             callee:
                 CallTarget::Runtime {
@@ -1461,12 +1462,20 @@ impl FunctionCompiler<'_> {
             && matches!(self.variable_types.get(map.as_str()),
                 Some(DirectType::Opaque(Type::Named(name, args)))
                     if name == "dict" && args.get(1) == Some(&Type::named("int64")));
-        let probe = self.runtime[if word {
+        let counter = word && zero_seeded;
+        let probe = self.runtime[if counter {
+            RuntimeFn::MapProbeTextCounter
+        } else if word {
             RuntimeFn::MapProbeTextWord
         } else {
             RuntimeFn::MapProbeSlotView
         }];
-        let held = self.call_with_held_str_key(&args[0].value, map_box, probe, &[mutable])?;
+        let extra = if counter {
+            &[][..]
+        } else {
+            std::slice::from_ref(&mutable)
+        };
+        let held = self.call_with_held_str_key(&args[0].value, map_box, probe, extra)?;
         let slot = match (held, key_ty) {
             (Some(slot), _) => slot,
             (None, None) => {
@@ -1481,8 +1490,9 @@ impl FunctionCompiler<'_> {
                 let key = self.load_operand_as_opaque_direct(&args[0].value, &key_ty)?;
                 if word {
                     let (ptr, len) = self.str_box_words(key.values[0]);
+                    let arguments = [map_box, ptr, len, mutable];
                     self.builder
-                        .call(probe, &[map_box, ptr, len, mutable])
+                        .call(probe, &arguments[..3 + extra.len()])
                         .results[0]
                 } else {
                     let probe = self.runtime[RuntimeFn::MapProbeSlot];
@@ -3272,9 +3282,116 @@ impl FunctionCompiler<'_> {
 pub(super) struct FusedEntryProbe {
     pub(super) loan: String,
     pub(super) mutable: bool,
+    zero_seeded: bool,
     /// Whether the test reads a field lent to its receiver temporary,
     /// which only an entry copy follows.
     pub(super) lent: bool,
+}
+
+/// The found arm adds a literal to the entry and the missing arm
+/// inserts that same literal. A confined table can then supply a zero
+/// slot on a miss and take the ordinary checked addition. The two arms
+/// must do nothing else, dispose of the same key and rejoin immediately.
+fn zero_seeded_counter(
+    found: &BasicBlock,
+    missing: &BasicBlock,
+    map: &str,
+    key: &str,
+    mentions: &HashMap<&str, usize>,
+) -> bool {
+    let (Terminator::Goto(a), Terminator::Goto(b)) = (&found.terminator, &missing.terminator)
+    else {
+        return false;
+    };
+    if a != b || key.contains(['.', '[']) || map.contains(['.', '[']) {
+        return false;
+    }
+    let [Instruction::BeginElementLoan {
+        loan,
+        source,
+        selector: Operand::Place(selected),
+        projection,
+        mutable: true,
+        ..
+    }, Instruction::ReadLoan {
+        target: current,
+        loan: read,
+    }, Instruction::Assign {
+        target: left,
+        value: Rvalue::Use(Operand::Place(from)),
+    }, Instruction::Assign {
+        target: right,
+        value: Rvalue::Use(Operand::Int(delta)),
+    }, Instruction::Assign {
+        target: sum,
+        value:
+            Rvalue::Binary {
+                op: BinaryOp::Add,
+                left: Operand::Place(x),
+                right: Operand::Place(y),
+                ..
+            },
+    }, Instruction::WriteLoan {
+        loan: written,
+        value: Rvalue::Use(Operand::Place(value)),
+    }, Instruction::EndLoan { loan: end }, Instruction::Release { place: released }] =
+        found.instructions.as_slice()
+    else {
+        return false;
+    };
+    if source != map
+        || selected != key
+        || !projection.is_empty()
+        || loan != read
+        || read != written
+        || written != end
+        || current != from
+        || x != left
+        || y != right
+        || sum != value
+        || released != key
+        || *delta > i64::MAX as u128
+    {
+        return false;
+    }
+    let [Instruction::Assign {
+        target: initial,
+        value: Rvalue::Use(Operand::Int(start)),
+    }, Instruction::Assign {
+        target: unit,
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        op: RuntimeOp::Dict(DictOp::SetIndex),
+                        receiver: Some(Operand::Place(dict)),
+                        receiver_place: Some(place),
+                    },
+                args,
+                ..
+            },
+    }] = missing.instructions.as_slice()
+    else {
+        return false;
+    };
+    // ReadLoan mentions its target once in addition to its single read.
+    // The bookkeeping temporaries cannot be live beyond either arm.
+    let local = |name: &str, count| {
+        name.starts_with("%t") && mentions.get(name).copied().unwrap_or(0) == count
+    };
+    delta == start
+        && dict == map
+        && place == map
+        && local(loan, 3)
+        && local(current, 2)
+        && local(unit, 0)
+        && [left, right, sum, initial].iter().all(|n| local(n, 1))
+        && matches!(args.as_slice(), [
+            MirArg { value: Operand::MovePlace(k), writeback_place: None, .. },
+            MirArg { value: Operand::Place(n), writeback_place: None, .. },
+            MirArg { value: Operand::Int(_), writeback_place: None, .. },
+            MirArg { value: Operand::Int(_), writeback_place: None, .. },
+        ] if k == key && n == initial)
 }
 
 /// The `contains_key` temporaries of `function` whose test and following
@@ -3308,7 +3425,7 @@ pub(super) fn fused_entry_probes(function: &MirFunction) -> HashMap<String, Fuse
         let Terminator::Branch {
             condition: Operand::Place(test),
             then_label,
-            ..
+            else_label,
         } = &block.terminator
         else {
             continue;
@@ -3396,6 +3513,17 @@ pub(super) fn fused_entry_probes(function: &MirFunction) -> HashMap<String, Fuse
                     loan: loan.clone(),
                     mutable: *mutable,
                     lent: lent_field.is_some(),
+                    zero_seeded: *mutable
+                        && lent_field.is_none()
+                        && blocks.get(else_label.as_str()).is_some_and(|missing| {
+                            zero_seeded_counter(
+                                blocks[then_label.as_str()],
+                                missing,
+                                map,
+                                key,
+                                &mentions,
+                            )
+                        }),
                 },
             );
         }

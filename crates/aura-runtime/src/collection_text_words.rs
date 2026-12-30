@@ -335,14 +335,14 @@ fn materialize(buckets: &Buckets) -> Eager<(Value, Value)> {
                 .iter()
                 .map(|(k, v)| pair(k.clone(), *v))
                 .collect::<DictEntries>()
-                .into_eager()
+                .into_eager();
         }
         Buckets::Numbered(keys) => {
             return keys
                 .pairs()
                 .map(|(key, value)| pair(key.into(), value))
                 .collect::<DictEntries>()
-                .into_eager()
+                .into_eager();
         }
         Buckets::Large { table, next } => (table, *next),
     };
@@ -399,7 +399,10 @@ impl DictEntries {
     }
 
     #[inline]
-    pub(crate) fn text_word_mut(&mut self, key: &str) -> Option<Option<&mut i64>> {
+    pub(crate) fn text_word_mut<const SEED: bool>(
+        &mut self,
+        key: &str,
+    ) -> Option<Option<&mut i64>> {
         let Storage::TextWords(words) = &mut self.storage else {
             return None;
         };
@@ -407,9 +410,22 @@ impl DictEntries {
         Some(match &mut words.buckets {
             Buckets::Small(small) => small.counter_slot(key).map(|i| &mut small.entries[i].1),
             Buckets::Numbered(keys) => keys.slot(key).and_then(|index| keys.values.get_mut(index)),
-            Buckets::Large { table, .. } => table
-                .find_mut(hash_str(key), |e| e.matches(key))
-                .map(|e| &mut e.value),
+            Buckets::Large { table, next } => {
+                if SEED {
+                    let slot = table
+                        .entry(hash_str(key), |e| e.matches(key), Entry::hash)
+                        .or_insert_with(|| {
+                            let order = *next;
+                            *next += 1;
+                            Entry::new(key, 0, order)
+                        });
+                    Some(&mut slot.into_mut().value)
+                } else {
+                    table
+                        .find_mut(hash_str(key), |e| e.matches(key))
+                        .map(|e| &mut e.value)
+                }
+            }
         })
     }
 
@@ -478,7 +494,7 @@ fn consecutive_numbered_keys_skip_the_hash_table_until_a_gap_or_deletion() {
         assert!(!hashed(&words));
         let mut copy = words.clone();
         let key = format!("{prefix}{}", first + 13);
-        *copy.text_word_mut(&key).unwrap().unwrap() = -42;
+        *copy.text_word_mut::<false>(&key).unwrap().unwrap() = -42;
         assert_eq!(words.get_text_word(&key), Some(Some(13)));
         assert_eq!(copy.get_text_word(&key), Some(Some(-42)));
         for part in [
