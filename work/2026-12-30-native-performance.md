@@ -2169,3 +2169,38 @@ the cube of the stride in the fixture exceeds 64 bits.
   programs outside the 34-program comparison.
 - All 30 focused compiler tests, ten book checks and library Clippy
   checks with warnings denied passed.
+
+## Sums Through Helpers
+
+A direct call on the range index can provide the filter or a term of
+the sum. The compiler follows the helper's scalar instructions. Every
+path it follows must return the same expression without an effect.
+For a comparison such as `x < 100` it can take the true arm if the
+range ends at or before 100. If any such bound fails, the formula
+covers zero terms and the original loop starts at zero. This matters
+when the last index lies outside a helper's precondition but the
+filter would skip that call.
+
+- The first regression test found no plan for a sum with two helpers.
+  Nine focused tests passed after the change. A missing proof or
+  a poll in either helper disqualifies that shortcut.
+- Three programs proved 21 checks each. Both native modes matched a
+  hand-written Rust formula at nine sizes for each program. One
+  requires the loop for an endpoint of one million because the
+  filter skips 999,999. Twelve more sums through helpers proved
+  160 checks and matched the same 1,002 independent answers.
+- Over 35 rotations with endpoints near one million, the generator
+  using helpers took 2.84 ms against 116.19 ms before the change.
+  The case that needs the loop for one endpoint took 4.38 ms.
+  A hand-written formula in release Rust took 2.10 ms. In a separate
+  67 rotations the generator took 2.75 ms against 2.72 ms for the
+  corresponding loop. These times include startup and the machine
+  was also building the compiler.
+
+## Moving A Text Into A Box
+
+A prototype passed a text directly to the box constructor instead
+of passing a full runtime value. It passed 28 focused tests.
+None of six programs had a conclusive change in 39 pairs. In 61 more
+pairs the CPU ratios were 0.992 for word frequency, 1.002 for sorting
+records and 0.998 for CSV aggregation. Dropped the change.

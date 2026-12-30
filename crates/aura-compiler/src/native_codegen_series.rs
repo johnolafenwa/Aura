@@ -52,7 +52,7 @@ impl Polynomial {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Filter {
     divisor: i64,
     residue: i64,
@@ -65,11 +65,13 @@ pub(super) struct Series {
     exit: String,
     polynomial: Polynomial,
     filter: Option<Filter>,
+    /// A helper can require a runtime upper bound on the input.
+    guard: Option<(String, i64)>,
 }
 
 type Blocks<'a> = HashMap<&'a str, &'a BasicBlock>;
 
-pub(super) fn plans(function: &MirFunction) -> HashMap<String, Series> {
+pub(super) fn plans(module: &MirModule, function: &MirFunction) -> HashMap<String, Series> {
     if !function.blocks.iter().any(|b| {
         b.instructions.iter().any(|i| {
             matches!(
@@ -95,17 +97,20 @@ pub(super) fn plans(function: &MirFunction) -> HashMap<String, Series> {
     function
         .blocks
         .iter()
-        .filter_map(|entry| Some((entry.label.clone(), plan(function, entry, &blocks)?)))
+        .filter_map(|entry| Some((entry.label.clone(), plan(module, function, entry, &blocks)?)))
         .collect()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Term {
     Poly(Polynomial),
     Total,
     Updated(Polynomial),
     Remainder(i64),
     Test(Filter),
+    /// The condition is true for every index below this endpoint.
+    WhenBelow(i64),
+    OtherBool,
 }
 
 /// Only a checked, single update of the form total + P(index) is allowed.
@@ -114,6 +119,7 @@ fn expression(value: &Rvalue, terms: &HashMap<&str, Term>) -> Option<Term> {
     use Term::*;
     let read = |operand: &Operand| match operand {
         Operand::Place(name) => terms.get(name.as_str()).copied(),
+        Operand::Bool(_) => Some(OtherBool),
         _ => Some(Poly(Polynomial::constant(range_loops::int_constant(
             operand,
         )?))),
@@ -151,8 +157,130 @@ fn expression(value: &Rvalue, terms: &HashMap<&str, Term>) -> Option<Term> {
             residue,
             exclude: *op == BinaryOp::NotEq,
         })),
+        (
+            BinaryOp::LessEq,
+            ArithmeticTrap::None,
+            Poly(Polynomial([0, 0, 0, 0])),
+            Poly(Polynomial::INDEX),
+        ) => Some(WhenBelow(i64::MAX)),
+        (
+            BinaryOp::Less,
+            ArithmeticTrap::None,
+            Poly(Polynomial::INDEX),
+            Poly(Polynomial([n, 0, 0, 0])),
+        ) if n > 0 => Some(WhenBelow(n)),
+        (
+            BinaryOp::LessEq,
+            ArithmeticTrap::None,
+            Poly(Polynomial::INDEX),
+            Poly(Polynomial([n, 0, 0, 0])),
+        ) if n >= 0 => Some(WhenBelow(n.saturating_add(1))),
+        (
+            BinaryOp::Less
+            | BinaryOp::LessEq
+            | BinaryOp::Greater
+            | BinaryOp::GreaterEq
+            | BinaryOp::Eq
+            | BinaryOp::NotEq,
+            ArithmeticTrap::None,
+            _,
+            _,
+        ) => Some(OtherBool),
         _ => None,
     }
+}
+
+/// A unary helper can contribute an expression of the loop index. Follow
+/// its actual scalar instructions, never a claimed result. A condition
+/// such as `x < 100` is true on the whole range when the endpoint is at
+/// most 100. Record that guard before following the true arm. For any
+/// other branch both paths must be effect-free and return the same term.
+/// This includes the short-circuit calculations left by proved assertions.
+fn helper(
+    module: &MirModule,
+    value: &Rvalue,
+    terms: &HashMap<&str, Term>,
+    bound: &mut i64,
+) -> Option<Term> {
+    let Rvalue::Call {
+        callee: CallTarget::Name(name),
+        args,
+        type_args,
+    } = value
+    else {
+        return expression(value, terms);
+    };
+    let [MirArg {
+        name: None,
+        value: Operand::Place(arg),
+        writeback_place: None,
+    }] = args.as_slice()
+    else {
+        return None;
+    };
+    if !type_args.is_empty() || terms.get(arg.as_str()) != Some(&Term::Poly(Polynomial::INDEX)) {
+        return None;
+    }
+    let f = module.functions.iter().find(|f| f.name == *name)?;
+    let [param] = f.params.as_slice() else {
+        return None;
+    };
+    let int = Type::named("int64");
+    let boolean = Type::named("bool");
+    if f.receiver.is_some()
+        || param.ty != int
+        || param.passing != MirReceiverKind::Borrow
+        || (f.return_type != int && f.return_type != boolean)
+    {
+        return None;
+    }
+    let initial = HashMap::from([(param.name.as_str(), Term::Poly(Polynomial::INDEX))]);
+    let mut paths = vec![(f.entry.as_str(), initial)];
+    let mut result = None;
+    // Limit the analysis even if a callee contains a cycle or many paths.
+    for _ in 0..64 {
+        let Some((label, mut locals)) = paths.pop() else {
+            return result;
+        };
+        let block = f.blocks.iter().find(|b| b.label == label)?;
+        for instruction in &block.instructions {
+            let (target, value) = assigned(instruction)?;
+            let ty = &f.local_types.iter().find(|l| l.name == target)?.ty;
+            if !target.starts_with("%t")
+                || target.contains(['.', '['])
+                || (*ty != int && *ty != boolean)
+            {
+                return None;
+            }
+            let term = expression(value, &locals)?;
+            locals.insert(target, term);
+        }
+        match &block.terminator {
+            Terminator::Goto(next) => paths.push((next, locals)),
+            Terminator::Branch {
+                condition: Operand::Place(flag),
+                then_label,
+                else_label,
+            } => {
+                if let Term::WhenBelow(n) = locals.get(flag.as_str())? {
+                    *bound = (*bound).min(*n);
+                } else {
+                    paths.push((else_label, locals.clone()));
+                }
+                paths.push((then_label, locals));
+            }
+            Terminator::Return(Operand::Place(name)) => {
+                let value = *locals.get(name.as_str())?;
+                if !matches!(value, Term::Poly(_) | Term::Test(_))
+                    || result.replace(value).is_some_and(|old| old != value)
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Only compare the accumulator and scalar temporaries. In particular,
@@ -257,7 +385,12 @@ fn returns_to<'a>(
     None
 }
 
-fn plan<'a>(f: &MirFunction, entry: &'a BasicBlock, blocks: &Blocks<'a>) -> Option<Series> {
+fn plan<'a>(
+    module: &MirModule,
+    f: &MirFunction,
+    entry: &'a BasicBlock,
+    blocks: &Blocks<'a>,
+) -> Option<Series> {
     let [.., start, stop] = entry.instructions.as_slice() else {
         return None;
     };
@@ -303,6 +436,7 @@ fn plan<'a>(f: &MirFunction, entry: &'a BasicBlock, blocks: &Blocks<'a>) -> Opti
     let body = next(step, blocks)?;
     region.push(body);
     let mut terms = HashMap::from([(index, Term::Poly(Polynomial::INDEX))]);
+    let mut bound = i64::MAX;
     let (update, filter) = match &body.terminator {
         Terminator::Goto(_) => (body, None),
         Terminator::Branch {
@@ -312,7 +446,7 @@ fn plan<'a>(f: &MirFunction, entry: &'a BasicBlock, blocks: &Blocks<'a>) -> Opti
         } => {
             for inst in &body.instructions {
                 let (target, value) = assigned(inst)?;
-                let term = expression(value, &terms)?;
+                let term = helper(module, value, &terms, &mut bound)?;
                 if terms.insert(target, term).is_some() {
                     return None;
                 }
@@ -348,7 +482,7 @@ fn plan<'a>(f: &MirFunction, entry: &'a BasicBlock, blocks: &Blocks<'a>) -> Opti
     }
     for inst in &update.instructions {
         let (target, value) = assigned(inst)?;
-        let term = expression(value, &terms)?;
+        let term = helper(module, value, &terms, &mut bound)?;
         if terms.insert(target, term).is_some() && !std::ptr::eq(inst, last) {
             return None;
         }
@@ -425,6 +559,7 @@ fn plan<'a>(f: &MirFunction, entry: &'a BasicBlock, blocks: &Blocks<'a>) -> Opti
         exit: exit.into(),
         polynomial,
         filter,
+        guard: (bound < i64::MAX).then(|| (cursor.into(), bound)),
     })
 }
 
@@ -466,7 +601,8 @@ impl FunctionCompiler<'_> {
     }
 
     pub(super) fn emit_series(&mut self, series: Series) -> Result<Option<Terminator>, String> {
-        for name in [&series.total, &series.limit] {
+        let cursor = series.guard.as_ref().map(|(cursor, _)| cursor);
+        for name in [&series.total, &series.limit].into_iter().chain(cursor) {
             if !self.variables.contains_key(name)
                 || self.view_places.contains_key(name)
                 || self.loan_locals.contains(name)
@@ -479,6 +615,25 @@ impl FunctionCompiler<'_> {
         let zero = self.builder.iconst(types::I64, 0);
         let positive = self.builder.icmp_imm(IntCC::SignedGreaterThan, limit, 0);
         let n = self.builder.select(positive, limit, zero);
+        // Outside a helper's safe interval sum zero terms. The ordinary
+        // loop starts from zero, with the filter and all checks intact.
+        // Inside the interval resume at the end of the range.
+        let n = if let Some((cursor, bound)) = &series.guard {
+            let safe = self
+                .builder
+                .icmp_imm(IntCC::SignedLessThanOrEqual, n, *bound);
+            let advance = self.builder.select(safe, n, zero);
+            self.store_place(
+                cursor,
+                ValueRef {
+                    values: vec![advance],
+                    ty: DirectType::Scalar(ScalarKind::Int64),
+                },
+            )?;
+            advance
+        } else {
+            n
+        };
         let p = series.polynomial;
         let sum = if let Some(Filter {
             divisor,
@@ -512,6 +667,13 @@ impl FunctionCompiler<'_> {
                 ty: DirectType::Scalar(ScalarKind::Int64),
             },
         )?;
-        Ok(Some(Terminator::Goto(series.exit)))
+        Ok(series
+            .guard
+            .is_none()
+            .then_some(Terminator::Goto(series.exit)))
     }
 }
+
+#[cfg(test)]
+#[path = "native_codegen_series_tests.rs"]
+mod tests;

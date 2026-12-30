@@ -3388,7 +3388,7 @@ impl<'a> NativeCodegen<'a> {
                     float_steps::plans(self.module, function),
                     grids::plan(function),
                     modular::plans(function),
-                    series::plans(function),
+                    series::plans(self.module, function),
                 )
             } else {
                 (
