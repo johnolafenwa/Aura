@@ -3293,3 +3293,49 @@ fn repeated_text_variants_publish_complete_strings_across_tasks() {
         }
     });
 }
+
+#[test]
+fn row_blocks_group_only_the_observed_element_type_without_owning_extra_values() {
+    use crate::native_runtime::{
+        aura_direct_vec_empty_tagged, canonical_runtime_type_name, row_blocks,
+        with_direct_task_runtime_state,
+    };
+    in_task(|| {
+        let prefix = "RowBlocks";
+        let layout = layout(prefix, FIRST_TEST_ACCESS + 99);
+        let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+        unsafe { celled_enum_layout(cell, descriptor(prefix).as_bytes(), layout.access()) }
+            .expect("registered");
+        let shape = Type::named(format!("{prefix}Shape"));
+        let row_type = Type::Named("list".into(), vec![shape]);
+        let empty = |ty: Type| {
+            let name = canonical_runtime_type_name(&ty);
+            let tag = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            aura_direct_vec_empty_tagged(&tag, name.as_ptr(), name.len())
+        };
+        let entries =
+            || with_direct_task_runtime_state(|state| state.owned_values().entries().len());
+        let before = entries();
+        let rows = empty(Type::Named("list".into(), vec![row_type.clone()]));
+        for step in 0..160 {
+            let row = empty(row_type.clone());
+            assert_eq!(entries(), before + 2);
+            if step == 1 {
+                let spares = row_blocks::remaining();
+                assert!(spares > 0);
+                let other = empty(Type::Named("list".into(), vec![Type::named("str")]));
+                assert_eq!(row_blocks::remaining(), spares);
+                unsafe { aura_direct_release_value(other) };
+            }
+            aura_direct_vec_push_in_place(row, unsafe { aura_direct_enum_new_typed(cell, 1) });
+            aura_direct_vec_push_in_place(rows, row);
+            assert_eq!(entries(), before + 1);
+        }
+        assert_eq!(
+            unsafe { crate::native_runtime::with_value(rows, list_view_of) }.2,
+            160
+        );
+        unsafe { aura_direct_release_value(rows) };
+        assert_eq!(entries(), before);
+    });
+}

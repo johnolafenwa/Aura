@@ -11585,6 +11585,9 @@ unsafe fn empty_tagged_list<const ROOM: bool>(
     boxed
 }
 
+#[path = "native_row_blocks.rs"]
+mod row_blocks;
+
 /// A new box of an empty list of the list type `tag` names, with storage
 /// for `room` elements when `ROOM`, written as [`empty_tagged_list`]
 /// describes, which no ledger links yet.
@@ -11608,7 +11611,11 @@ fn new_empty_list_box<const ROOM: bool>(tag: &RuntimeTypeTag, room: usize) -> *m
     } else {
         (tag.empty_list_form.access(), address, 0, 0, 0)
     };
-    let boxed = new_box_block();
+    let boxed = if tag.empty_list_form == crate::list_elements::ListForm::Values {
+        row_blocks::allocate(&element_type)
+    } else {
+        new_box_block()
+    };
     // SAFETY: the block is new, sized and aligned for a box, and nothing
     // else reads it yet. A list keeps its elements outside the value, so
     // the view taken before the move holds where the box lies.
@@ -21812,6 +21819,7 @@ unsafe fn adopt_only_box(boxed: *mut OpaqueValue) -> Option<ElementBox> {
             let variants = matches!(&row.elements, ListElements::Boxes(boxes)
                 if boxes.iter().all(|b| matches!(b.value(), Value::EnumVariant(_))));
             if variants && row.elements.pack_box_row() {
+                row_blocks::observe(&row.element_type);
                 header.list_elements.set(row.elements.as_ptr());
                 header
                     .list_capacity

@@ -585,3 +585,23 @@ on 4,096 short inputs each, the full ASCII range and Unicode fallback.
 All 1,974 runtime tests passed. In 17 paired runs on CPU 4, regex scanning
 took 478.62 ms against 614.17. Checked Rust took 306.03 ms and release
 Rust took 304.20. Both input sizes matched the Rust output.
+
+## Grouped Row Storage
+
+After a short row of variants moves into a collection, the thread
+remembers its element type. It takes up to 64 empty blocks together
+for subsequent lists of the same type. A group contains storage only.
+Each list enters the task's ownership ledger when the runtime makes it.
+A different element type uses the ordinary allocation path. A thread
+drops its unused blocks on exit.
+
+The new test first failed for lack of the reserve. It builds 160 rows,
+checks the ledger after each insertion, and checks that string lists leave
+the reserve alone. All 1,975 runtime tests passed. On 5,000, 10,000 and
+20,000 rows, each process freed every box it allocated. Counts fluctuate
+slightly even across runs of the same executable.
+
+In 29 paired runs on CPU 4, SQL took 85.18 ms against 87.15. Checked
+Rust took 41.60 ms and release Rust took 41.30. On CPU 0, 15 paired runs
+took 100.74 ms against 113.61, with 48.39 for both Rust profiles.
+The browser took 268.54 ms against 264.21 on CPU 4 in 11 runs.
