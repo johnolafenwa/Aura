@@ -2225,3 +2225,24 @@ were close to parity. In a second comparison the interpreter won 67 of
 for CPU time. The wall time interval was 0.956 to 0.988. Peak resident
 memory stayed at 12,416 KiB. Sampling attributed 25% to the inline
 lookup and 0.5% to collision scans.
+
+## Short Concatenation Chains
+
+The runtime validates each input string and sums its length.
+If the full chain fits in the 29 bytes of inline text storage,
+it copies each part directly into that storage. This saves a
+separate string buffer. Larger chains retain their size checks
+and report the first concatenation beyond the limit.
+
+The initial test found separate storage even at length zero.
+All 33 focused tests passed with the inline path, including every
+length from zero through 30, a four-byte character, empty parts,
+an invalid UTF-8 boundary and the existing size error.
+
+A separate instrumented run counted 458,333 concatenations and
+5,075,071 bytes in word frequency. All of those results fit inline.
+The change saves one backing allocation per result. The caller
+still allocates a box. In 69 pairs wall time was 0.978 times the
+previous implementation. The interval ran from 0.950 to 1.005,
+so this run does not establish a speedup. Record sorting used no
+such calls and measured 0.994. All 171 focused compiler tests passed.

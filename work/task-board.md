@@ -94,6 +94,7 @@ Last updated: 2026-12-30
   Proved polynomial sums over a range can use a formula, including
   sums that select or skip a remainder. A helper's precondition
   can guard the full range before a sum uses that helper's body.
+  Concatenating several strings keeps short results in the box.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -150,7 +151,9 @@ Last updated: 2026-12-30
   They took 1.012 times their corresponding loop over 67 rotations.
   The smaller table passed 94 focused tests. The interpreter won 67
   of 99 pairs at 0.968 times the prior wall time.
-- Remaining: measure the common lookup path and text allocations, then
+  All 171 focused compiler tests passed. Word frequency avoided
+  458,333 backing buffers with inconclusive timing in 69 pairs.
+- Remaining: measure common lookups and temporary key objects, then
   rerun the suite and profile the slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

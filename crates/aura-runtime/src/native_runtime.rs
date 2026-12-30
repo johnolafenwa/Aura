@@ -12894,6 +12894,22 @@ pub extern "C-unwind" fn aura_direct_concat_str_parts(
         let len = texts
             .clone()
             .fold(0_usize, |len, text| len.saturating_add(text.len()));
+        if len <= crate::text::INLINE_CAPACITY {
+            let mut bytes = [0; crate::text::INLINE_CAPACITY];
+            let mut at = 0;
+            for pair in words.chunks_exact(2) {
+                // SAFETY: the fold validated each live part as UTF-8.
+                // Their total fits the array and no part aliases it.
+                unsafe {
+                    let src = slice::from_raw_parts(pair[0] as *const u8, pair[1]);
+                    copy_join_bytes(src, bytes.as_mut_ptr().add(at));
+                }
+                at += pair[1];
+            }
+            // SAFETY: concatenation preserves UTF-8 and the suffix is zero.
+            let text = unsafe { crate::text::Text::from_inline_bytes(bytes, len) };
+            return boxed_value(Value::String(text));
+        }
         let mut joined = String::with_capacity(len.min(crate::runtime_value::MAX_STRING_BYTES));
         for text in texts {
             if joined.len() + text.len() > crate::runtime_value::MAX_STRING_BYTES {

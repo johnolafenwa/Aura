@@ -33026,6 +33026,34 @@ fn literal_affix_tests_agree_whether_the_text_is_confined_shared_or_frozen() {
 }
 
 #[test]
+fn a_chain_of_short_strings_keeps_its_bytes_in_the_result_box() {
+    use crate::text::INLINE_CAPACITY;
+    for size in 0..=INLINE_CAPACITY + 1 {
+        let prefix = if size >= 4 { "🦋" } else { "" };
+        let tail = "x".repeat(size - prefix.len());
+        let (left, right) = tail.split_at(tail.len() / 2);
+        let parts = [prefix, left, "", right];
+        let words = parts.map(|part| [part.as_ptr() as usize, part.len()]);
+        let boxed = super::aura_direct_concat_str_parts(words.as_ptr().cast(), parts.len(), 2, 6);
+        assert_placed_text_view(boxed, &parts.concat());
+        // SAFETY: our reference keeps the result and its bytes live.
+        let ptr = unsafe { (*boxed).list_elements.get() };
+        let start = boxed as usize;
+        let inline = (start..start + std::mem::size_of::<OpaqueValue>()).contains(&ptr);
+        unsafe { release_value(boxed) };
+        assert_eq!(inline, size <= INLINE_CAPACITY, "length {size}");
+    }
+    // Joining the bytes would give a valid character. Each input
+    // must still be valid UTF-8 on its own.
+    let error = capture_direct_boundary_error_message(|| {
+        let raw = "é".as_bytes();
+        let parts = [[raw.as_ptr() as usize, 1], [raw[1..].as_ptr() as usize, 1]];
+        super::aura_direct_concat_str_parts(parts.as_ptr().cast(), parts.len(), 2, 6);
+    });
+    assert!(error.contains("invalid UTF-8"), "{error}");
+}
+
+#[test]
 fn literal_affix_tests_and_str_element_copies_read_text_in_place() {
     let word = string_value("hello,");
     for (part, kind, expected) in [
