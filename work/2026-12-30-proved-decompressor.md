@@ -28,7 +28,7 @@ out of bounds, and fast enough to stand beside zlib.
 - 11 files of the Snappy test set at levels 0 to 9 and four other strategies:
   all 154 decode to the original bytes.
 - `gunzip`: 311 ms Python, 209 ms Rust, 259 ms Aura.
-- Seven other cross-language programs run as many instructions as on main.
+- Six other cross-language programs run as many instructions as on main.
 
 ## Findings Not Fixed
 
