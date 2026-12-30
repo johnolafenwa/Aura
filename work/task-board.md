@@ -18,7 +18,8 @@ Last updated: 2026-12-30
   suffixes in place after checking the length. Replace text in a
   private list without rebuilding its string view. Keep up to five
   words of class fields inside each value. Grow large string counter
-  tables in parts. Compare 16 bytes at a time in simple search loops.
+  tables in parts. Compare 16 bytes at a time in bounded, counted
+  and sentinel search loops.
   Find consecutive integer keys by offset.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
@@ -42,7 +43,9 @@ Last updated: 2026-12-30
   modes matched MIR on 1,100 byte searches. The task probe yielded
   170 times with both builds and the scalar control. The integer-key
   probe took 0.893 times the previous wall time over 39 pairs.
-- Remaining: test counted and sentinel searches and measure the slower programs.
+  The counted and sentinel variants matched on 1,801 cases. The task
+  probe counted 253 yields in all three builds.
+- Remaining: measure list, dictionary and sorting changes and the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

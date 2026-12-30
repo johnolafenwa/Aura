@@ -23472,25 +23472,27 @@ fn concatenating_a_formatted_suffix_skips_only_its_private_result() {
     );
 }
 
+#[cfg(target_endian = "little")]
+fn uses_byte_search(source: &str) -> bool {
+    let mir = lower_source_to_mir(source).expect("search lowers");
+    let validated = super::validated_for_emission(&mir).expect("search validates");
+    let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+        .expect("codegen initializes")
+        .emit_ir()
+        .expect("search emits");
+    ir.contains("icmp eq <16 x i8>") && ir.contains("llvm.cttz.i32")
+}
+
 #[test]
 #[cfg(target_endian = "little")]
 fn byte_search_loops_only_skip_pure_nonmatching_steps() {
     let source = include_str!("../tests/fixtures/run-pass/byte_search_loop.au");
-    let uses_skip = |source: &str| {
-        let mir = lower_source_to_mir(source).expect("search lowers");
-        let validated = super::validated_for_emission(&mir).expect("search validates");
-        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
-            .expect("codegen initializes")
-            .emit_ir()
-            .expect("search emits");
-        ir.contains("icmp eq <16 x i8>") && ir.contains("llvm.cttz.i32")
-    };
-    assert!(uses_skip(source));
-    assert!(uses_skip(
+    assert!(uses_byte_search(source));
+    assert!(uses_byte_search(
         &source.replace("data[i] == needle", "needle == data[i]")
     ));
     // An extra test on the hit path does not change what a miss does.
-    assert!(uses_skip(
+    assert!(uses_byte_search(
         &source.replace("data[i] == needle", "data[i] == needle and i > 0")
     ));
     for changed in [
@@ -23502,6 +23504,52 @@ fn byte_search_loops_only_skip_pure_nonmatching_steps() {
         source.replace("i < data.len()", "i < data.len() - 1"),
         source.replace("data[i] == needle", "data[i] == needle or i > 0"),
     ] {
-        assert!(!uses_skip(&changed), "{changed}");
+        assert!(!uses_byte_search(&changed), "{changed}");
+    }
+}
+
+#[test]
+#[cfg(target_endian = "little")]
+fn byte_search_stops_at_range_limits_and_checked_sentinels() {
+    let counted = r#"def find(data: list[uint8], start: int64, end: int64, byte: uint8) -> int64:
+    requires 0 <= start
+    requires end <= data.len()
+    ensures result >= -1
+    for i in range(start, end):
+        if data[i] == byte:
+            return i
+    return -1
+
+def main():
+    data = ("x".repeat(40) + "/").to_bytes()
+    print(find(data, 0, data.len(), 47))
+"#;
+    let sentinel = r#"def find(data: list[uint8], start: int64) -> int64:
+    requires start >= 0
+    ensures result >= start
+    mut i = start
+    while data[i] != 47:
+        i += 1
+    return i
+
+def main():
+    data = ("x".repeat(40) + "/").to_bytes()
+    print(find(data, 0))
+"#;
+    assert!(uses_byte_search(counted));
+    assert!(uses_byte_search(
+        &counted.replace("data[i] == byte", "data[i] == 47")
+    ));
+    assert!(uses_byte_search(sentinel));
+    for changed in [
+        counted.replace("range(start, end)", "range(start, end, 2)"),
+        counted.replace("data[i] == byte", "data[i + 1] == byte"),
+        counted.replace("return i", "return i\n        print(i)"),
+        sentinel.replace("i += 1", "i += 2"),
+        sentinel.replace("data[i] != 47", "data[i] == 47"),
+        sentinel.replace("data[i] != 47", "data[i] != 47 and i < 32"),
+        sentinel.replace("data[i] != 47", "data[i] != data[start]"),
+    ] {
+        assert!(!uses_byte_search(&changed), "{changed}");
     }
 }

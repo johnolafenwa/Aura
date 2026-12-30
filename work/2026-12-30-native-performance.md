@@ -2959,3 +2959,25 @@ hash table returns to ordinary indexed storage.
   time over 41 pairs with an interval of 0.883 to 1.106. The intervals
   also included one for the ledger, interpreter, cache, SQL engine,
   spreadsheet and graph traversal, each over 29 pairs.
+
+## Counted And Sentinel Searches
+
+The byte search also handles a unit-step range and a loop that advances
+until it sees a delimiter. A range leaves its last binding to the scalar
+loop. The vector reads stop before the end of the list even if the caller
+passes a larger limit. For a missing delimiter the scalar loop still
+makes the invalid read and reports the failing index.
+
+- The code generation test first missed the counted loop. All eight
+  focused compiler and ABI tests passed. They include variants that
+  write to the list, change the step or depend on an earlier iteration.
+- The range example proved all seven checks. In a matrix of 1,801 calls
+  the verifier proved 3,809 of 3,813 checks. It reported AU5101 for the
+  index and addition in both sentinel loops. Neither contract guarantees
+  a delimiter. The two native modes and MIR matched an independent
+  reference on every result. With a missing delimiter or an oversized
+  range both native modes still reported AU4003 at index 8,193 for
+  a list of length 8,193.
+- With tasks active both native modes and the scalar control yielded
+  253 times across 144 searches. This probe proved 248 of 250 checks.
+  The same two sentinel checks stayed in the program.
