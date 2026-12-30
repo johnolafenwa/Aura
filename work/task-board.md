@@ -82,7 +82,8 @@ Last updated: 2026-12-30
   Short decimal views write digits into the caller’s buffer.
   Unlinked fields can reuse short text and scalar list storage.
   Small decimal helpers can write directly to their caller. A private
-  list built for a join can start with literal strings.
+  list built for a join can start with literal strings. Formatted
+  rows can supply the builder without a separate box.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
@@ -114,8 +115,9 @@ Last updated: 2026-12-30
   All 20,006 decimal spellings and guard bytes matched.
   All 2,029 runtime tests passed. SQL reused 20,021 of 20,022
   short text buffers and won 63 of 101 pairs in a repeat run.
-  The focused compiler suite passed 157 tests. CSV used 46% less
-  peak memory and took 20% less time over 43 pairs.
+  The focused compiler suite passed 158 tests and the runtime
+  passed 2,030. CSV used 46% less peak memory and took 33% less
+  time over 51 pairs against the build before the formatting work.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

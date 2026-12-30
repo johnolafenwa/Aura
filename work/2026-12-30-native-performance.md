@@ -1859,3 +1859,30 @@ observation of the original list.
   but graph paths took 0.999 times the prior wall time in 73 pairs.
   The A* control used identical binaries and took 1.024.
 - All 157 focused compiler tests passed.
+
+## Joining Formatted Rows
+
+When the only consumer of a formatted row is an append to a
+private list for a literal join, the runtime can copy the formatted
+bytes straight to the builder. It still formats a row after a
+pending join error. An error while computing the next row must be
+reported even if the function returns before joining. A short
+decimal can write into the remaining scratch space when every
+signed value would fit. Near the boundary the runtime checks the
+actual byte count.
+
+- The initial fixture showed three separate format calls and four
+  pushes. The integrated version uses three direct formatted
+  pushes. The output matches in MIR and both native modes, with
+  11 boxes instead of 16. Both checks in the fixture proved.
+- All 2,030 runtime tests passed. Cases include delayed errors,
+  a later format failure, signed limits, empty fields, Unicode
+  separators and both sides of the 192-byte scratch limit. Another
+  528 results with repeated and long inputs matched MIR.
+- CSV uses 883 boxes on 1,000 rows. Against the header change,
+  it took 0.834 times the wall time over 53 pairs. Comparing the
+  combined changes with the same compiler before the string work
+  gave 0.668 over 51 pairs, with a bootstrap interval of 0.658
+  to 0.715, 50 wins, a CPU ratio of 0.671 and peak memory ratio
+  of 0.536. The runs shared the machine with tests and builds.
+- All 158 focused compiler tests passed.

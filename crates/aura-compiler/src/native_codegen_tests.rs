@@ -22251,6 +22251,33 @@ fn private_string_joins_follow_only_append_only_arguments_through_recursion() {
 }
 
 #[test]
+fn private_string_joins_can_take_an_unobserved_mixed_row_directly() {
+    let source = include_str!("../tests/fixtures/run-pass/formatted_join.au");
+    let direct = |src: &str, name: &str| {
+        let mir = lower_source_to_mir(src).expect("formatted join lowers");
+        let object = emit_unoptimized_object(&mir).expect("formatted join emits");
+        let calls = object_function_referenced_symbols(&object, name);
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_join_push_parts"))
+            && !calls
+                .iter()
+                .any(|s| s.ends_with("aura_direct_format_parts"))
+    };
+    assert!(direct(source, "aura_fn_pair"));
+    assert!(direct(source, "aura_fn_table"));
+    for changed in [
+        source.replace("    return \"\\n\"", "    print(lines.len())\n    return \"\\n\""),
+        source.replace("        lines.append(f\"key {word},{left},{right}\")",
+            "        row = f\"key {word},{left},{right}\"\n        print(row)\n        lines.append(row)"),
+        source.replace(",{right}", ""),
+    ] {
+        assert_ne!(source, changed);
+        assert!(!direct(&changed, "aura_fn_table"), "{changed}");
+    }
+}
+
+#[test]
 fn private_string_joins_include_literal_items_before_local_and_forwarded_pushes() {
     let src = include_str!("../tests/fixtures/run-pass/seeded_joins.au");
     let mir = lower_source_to_mir(src).expect("seeded joins lower");

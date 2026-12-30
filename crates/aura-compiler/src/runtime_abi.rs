@@ -177,6 +177,7 @@ runtime_functions! {
     StringStripSuffix => ("aura_direct_string_strip_suffix", [I64, I64], Some(I64)),
     StringTrim => ("aura_direct_string_trim", [I64], Some(I64)),
     JoinPush => ("aura_direct_join_push", [I64, I64, I64, I64, I64, I64], Some(I64)),
+    JoinPushParts => ("aura_direct_join_push_parts", [I64, I64, I64, I64, I64, I64], Some(I64)),
     JoinBufferBegin => ("aura_direct_join_buffer_begin", [I64, I64], Some(I64)),
     JoinBufferPush => ("aura_direct_join_buffer_push", [I64, I64, I64, I64], None),
     JoinBufferFinish => ("aura_direct_join_buffer_finish", [I64], Some(I64)),

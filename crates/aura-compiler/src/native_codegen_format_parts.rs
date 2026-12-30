@@ -4,6 +4,17 @@
 
 use super::*;
 
+enum Destination {
+    String,
+    File(Val),
+    Join {
+        builder: Val,
+        state: Val,
+        separator: Val,
+        size: Val,
+    },
+}
+
 impl FunctionCompiler<'_> {
     /// Limit the table to 256 bytes. A single short number already
     /// has its own fast path. Keep dynamic formatting on the usual path.
@@ -52,7 +63,7 @@ impl FunctionCompiler<'_> {
     fn call_format_parts(
         &mut self,
         parts: &[MirFormatPart],
-        file: Option<Val>,
+        destination: Destination,
     ) -> Result<Vec<Val>, String> {
         let slot = self
             .builder
@@ -88,12 +99,21 @@ impl FunctionCompiler<'_> {
                 .store(MemFlags::trusted(), size, base, offset + 8);
         }
         let count = self.builder.iconst(types::I64, parts.len() as i64);
-        let call = match file {
-            Some(file) => self.builder.call(
+        let call = match destination {
+            Destination::Join {
+                builder,
+                state,
+                separator,
+                size,
+            } => self.builder.call(
+                self.runtime[RuntimeFn::JoinPushParts],
+                &[builder, state, separator, size, base, count],
+            ),
+            Destination::File(file) => self.builder.call(
                 self.runtime[RuntimeFn::FileWritePartsTry],
                 &[file, base, count],
             ),
-            None => self
+            Destination::String => self
                 .builder
                 .call(self.runtime[RuntimeFn::FormatParts], &[base, count]),
         };
@@ -108,8 +128,85 @@ impl FunctionCompiler<'_> {
         if self.debugged || self.freestanding.is_some() || !self.simple_parts(parts) {
             return Ok(None);
         }
-        let result = self.call_format_parts(parts, None)?;
+        let result = self.call_format_parts(parts, Destination::String)?;
         Ok(Some(self.owned_opaque_result(result, Type::named("str"))))
+    }
+
+    /// An unobserved format moved into a private list can supply its
+    /// bytes directly to the join. Match only releases of its own string
+    /// inputs. In particular, no call or cleanup can see the builder.
+    pub(super) fn join_mixed_format(
+        &mut self,
+        block: &BasicBlock,
+        index: usize,
+    ) -> Result<Option<usize>, String> {
+        let [Instruction::Assign {
+            target: text,
+            value: Rvalue::FormatString { parts },
+        }, rest @ ..] = &block.instructions[index..]
+        else {
+            return Ok(None);
+        };
+        if !text.starts_with("%t") || !self.owns_str_temporary(text) || !self.simple_parts(parts) {
+            return Ok(None);
+        }
+        let mut releases = 0;
+        for part in parts {
+            if let MirFormatPart::Value(Operand::Place(name)) = part {
+                if !matches!(rest.get(releases), Some(Instruction::Release { place }) if place == name)
+                {
+                    return Ok(None);
+                }
+                releases += 1;
+            }
+        }
+        let Some(Instruction::Assign {
+            target: result,
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Runtime {
+                            op: RuntimeOp::List(ListOp::Push),
+                            receiver: Some(Operand::Place(list)),
+                            receiver_place: Some(place),
+                        },
+                    args,
+                    ..
+                },
+        }) = rest.get(releases)
+        else {
+            return Ok(None);
+        };
+        if list != place
+            || !result.starts_with("%t")
+            || !matches!(args.as_slice(), [MirArg { value: Operand::MovePlace(moved), writeback_place: None, .. }] if moved == text)
+        {
+            return Ok(None);
+        }
+        let Some(joins::Join::Local { separator, status }) = self.private_joins.get(list).cloned()
+        else {
+            return Ok(None);
+        };
+        let builder = self.load_root(list)?.values[0];
+        let state = self.builder.use_var(status);
+        let (separator, size) = self.string_constant(separator.as_bytes())?;
+        let next = self.call_format_parts(
+            parts,
+            Destination::Join {
+                builder,
+                state,
+                separator,
+                size,
+            },
+        )?[0];
+        self.builder.def_var(status, next);
+        self.release_all_temporary_owned();
+        for (i, release) in rest[..releases].iter().enumerate() {
+            self.compile_instruction(&block.label, index + i + 1, release)?;
+        }
+        let unit = unit_value(&mut *self.builder);
+        self.store_root(result, unit)?;
+        Ok(Some(releases + 1))
     }
 
     /// The only instruction between formatting and the write is the
@@ -158,7 +255,7 @@ impl FunctionCompiler<'_> {
         }
         let receiver = self.load_operand(receiver)?;
         let file = self.ensure_opaque(receiver)?.values[0];
-        let failure = self.call_format_parts(parts, Some(file))?[0];
+        let failure = self.call_format_parts(parts, Destination::File(file))?[0];
         self.release_all_temporary_owned();
         self.compile_instruction(&block.label, index + 1, release)?;
         self.pending_try_write = Some((result.clone(), failure));

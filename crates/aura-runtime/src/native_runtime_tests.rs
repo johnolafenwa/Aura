@@ -38160,6 +38160,59 @@ fn forwarded_joins_report_an_overflow_only_when_finished() {
 }
 
 #[test]
+fn formatted_join_parts_keep_the_first_error_and_the_stack_boundary() {
+    for size in (super::FORMAT_STACK - 21)..=(super::FORMAT_STACK + 1) {
+        let text = "x".repeat(size);
+        let parts = [
+            [text.as_ptr() as usize, text.len()],
+            [i64::MIN as usize, usize::MAX],
+            [0, 0],
+        ];
+        let builder = super::aura_direct_format_begin("".as_ptr(), 0);
+        let sep = "•";
+        let mut state = 0;
+        for _ in 0..2 {
+            // SAFETY: each input outlives the call and the builder is private.
+            state = unsafe {
+                super::aura_direct_join_push_parts(
+                    builder,
+                    state,
+                    sep.as_ptr(),
+                    sep.len(),
+                    parts.as_ptr(),
+                    parts.len(),
+                )
+            };
+        }
+        let item = format!("{text}{}", i64::MIN);
+        let result = super::aura_direct_join_finish(builder, state);
+        assert_eq!(expect_string(result), format!("{item}{sep}{item}"));
+    }
+
+    // A previous deferred join error must not hide a later failure
+    // to evaluate an input, even on an early return before the join.
+    let diagnostic = capture_direct_boundary_diagnostic(|| {
+        let builder = super::aura_direct_format_begin("".as_ptr(), 0);
+        let text = "z".repeat(crate::runtime_value::MAX_STRING_BYTES);
+        let parts = [[text.as_ptr() as usize, text.len()], [0, usize::MAX]];
+        // SAFETY: the builder is private. All text remains live.
+        unsafe {
+            super::aura_direct_join_push_parts(
+                builder,
+                -1,
+                "".as_ptr(),
+                0,
+                parts.as_ptr(),
+                parts.len(),
+            )
+        };
+        unsafe { release_value(builder) };
+    });
+    assert_eq!(diagnostic.code, "AU4005");
+    assert!(diagnostic.message.contains("allocation limit"));
+}
+
+#[test]
 fn private_joins_remember_empty_parts_and_delay_a_limit_error_until_the_join() {
     let builder = super::aura_direct_format_begin("".as_ptr(), 0);
     let mut state = 0;

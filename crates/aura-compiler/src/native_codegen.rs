@@ -7146,12 +7146,17 @@ impl<'a> FunctionCompiler<'a> {
                     continue;
                 }
             }
-            if !self.debugged
-                && self.freestanding.is_none()
-                && self.write_mixed_format(block, instruction_index)?
-            {
-                skipped = 3;
-                continue;
+            if !self.debugged && self.freestanding.is_none() {
+                if self.write_mixed_format(block, instruction_index)? {
+                    skipped = 3;
+                    continue;
+                }
+                if !self.private_joins.is_empty() {
+                    if let Some(count) = self.join_mixed_format(block, instruction_index)? {
+                        skipped = count;
+                        continue;
+                    }
+                }
             }
             if !self.debugged
                 && self.freestanding.is_none()

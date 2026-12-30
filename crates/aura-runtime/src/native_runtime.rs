@@ -9366,6 +9366,12 @@ unsafe fn format_parts<'a>(
     let mut used = 0;
     let mut long = None;
     for &[word, len] in parts {
+        if len == usize::MAX && long.is_none() && used <= FORMAT_STACK - I64_DECIMAL_BYTES {
+            // SAFETY: the remaining scratch space can hold every signed
+            // decimal. Near the end, try the exact length before spilling.
+            used += unsafe { write_decimal_view(scratch[used..].as_mut_ptr(), word as i64) };
+            continue;
+        }
         let mut digits = [0; I64_DECIMAL_BYTES];
         let text = if len == usize::MAX {
             i64_decimal(word as i64, &mut digits)
@@ -9413,6 +9419,39 @@ pub unsafe extern "C-unwind" fn aura_direct_format_parts(
             std::borrow::Cow::Owned(s) => s.into(),
         }))
     })
+}
+
+/// Format a whole part before adding it to a private join. Even
+/// when the join has a pending size error, the formatting itself may
+/// fail first. Only the join's own error waits for the final join.
+///
+/// # Safety
+///
+/// The private builder and live UTF-8 separator meet the requirements
+/// of [`aura_direct_join_push`]. The table meets those of [`format_parts`]
+/// and none of its bytes belong to the builder.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_join_push_parts(
+    builder: *mut OpaqueValue,
+    status: i64,
+    separator: *const u8,
+    separator_len: usize,
+    parts: *const [usize; 2],
+    count: usize,
+) -> i64 {
+    let mut scratch = [0; FORMAT_STACK];
+    // SAFETY: the caller keeps the parts live throughout formatting.
+    let text = task_runtime_boundary(|| unsafe {
+        format_parts(slice::from_raw_parts(parts, count), &mut scratch)
+    });
+    aura_direct_join_push(
+        builder,
+        status,
+        separator,
+        separator_len,
+        text.as_ptr(),
+        text.len(),
+    )
 }
 
 /// # Safety
