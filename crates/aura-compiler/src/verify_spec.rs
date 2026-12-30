@@ -2283,6 +2283,13 @@ pub(super) fn scalar_constants<'d>(
         .flat_map(|decl| &decl.params)
         .map(|param| param.name.as_str())
         .chain(["self", "result"])
+        .chain(
+            module
+                .functions
+                .iter()
+                .flat_map(|function| &function.params)
+                .map(|param| param.name.as_str()),
+        )
         .chain(module.functions.iter().flat_map(|function| {
             // A rebound local carries a suffix no source name can hold.
             let other = |c: char| c != '_' && !c.is_alphanumeric();

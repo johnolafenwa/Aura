@@ -3576,6 +3576,9 @@ mod tests;
 #[path = "verify_closures_tests.rs"]
 mod tests_closures;
 #[cfg(test)]
+#[path = "verify_imported_sites_tests.rs"]
+mod tests_imported_sites;
+#[cfg(test)]
 #[path = "verify_engine_tests.rs"]
 mod tests_engine;
 #[cfg(test)]

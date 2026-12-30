@@ -16918,3 +16918,34 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
     .expect("the program lowers");
     assert!(clauses_in(&with, "image::__aura_encode") > 0);
 }
+
+#[test]
+fn constant_operands_take_the_type_beside_them() {
+    let output = crate::run_source(
+        r#"
+class Tally:
+    counts: list[int64]
+
+def flip(on: bool, x: uint32) -> uint32:
+    return x ^ (0xEDB88320 if on else 0)
+
+def main():
+    print(flip(true, 1))
+    byte = 5 as uint8
+    print((byte as uint64) * (1 << 8) + (2 ** 3 - 1))
+    print((7 as int32) % (1 + 1))
+    print((300 as uint16) >> (2 * 2))
+    mut counts = [0] * 4
+    counts[1] += 1
+    print(counts)
+    mut tally = Tally(counts=2 * [0])
+    tally.counts[1] += 5
+    print(tally.counts)
+"#,
+    )
+    .expect("runs");
+    assert_eq!(
+        output.stdout,
+        "3988292385\n1287\n1\n18\n[0, 1, 0, 0]\n[0, 5]\n"
+    );
+}

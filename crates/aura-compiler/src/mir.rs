@@ -256,6 +256,36 @@ fn is_integer_literal_expr(expr: &Expr) -> bool {
     }
 }
 
+/// An expression of integer literals alone, such as `(1 << 8)`. On the right
+/// of an integer the checker gives it that integer's type.
+fn is_integer_constant_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Group(inner) => is_integer_constant_expr(inner),
+        ExprKind::Unary {
+            op: UnaryOp::Neg | UnaryOp::BitNot,
+            expr: inner,
+        } => is_integer_constant_expr(inner),
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::FloorDiv
+                    | BinaryOp::Mod
+                    | BinaryOp::Pow
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+            ) && is_integer_constant_expr(left)
+                && is_integer_constant_expr(right)
+        }
+        _ => is_integer_literal_expr(expr),
+    }
+}
+
 fn is_float_literal_expr(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Float(_) => true,
@@ -459,6 +489,10 @@ fn adjusted_binary_operand_types(
         // `//` through trait dispatch.
         return (left_ty, right_ty);
     }
+    if crate::call::list_binary_result_type(BinaryOp::Mul, &left_ty, &right_ty).is_some() {
+        // `[0] * 16`: the count is a number of its own, not a list.
+        return (left_ty, right_ty);
+    }
     if left_ty != right_ty {
         if is_integer_literal_expr(left_expr) && is_float_type(&right_ty) {
             left_ty = right_ty.clone();
@@ -467,6 +501,10 @@ fn adjusted_binary_operand_types(
         } else if is_integer_literal_expr(left_expr) || is_float_literal_expr(left_expr) {
             left_ty = right_ty.clone();
         } else if is_integer_literal_expr(right_expr) || is_float_literal_expr(right_expr) {
+            right_ty = left_ty.clone();
+        } else if is_integer_constant_expr(right_expr)
+            && crate::sema::integer_type_bounds(&left_ty).is_some()
+        {
             right_ty = left_ty.clone();
         }
     }
@@ -22987,7 +23025,25 @@ impl<'a> Lowerer<'a> {
                         .and_then(|ty| sibling_literal_expected(right, ty))
                 });
                 let left = self.lower_expr_at_sequence_point(left, left_expected);
-                let right = self.lower_expr_with_expected(right, right_expected);
+                let mut lowered_right = self.lower_expr_with_expected(right, right_expected);
+                if let Some(ty) = left_ty.as_ref().filter(|ty| {
+                    is_integer_constant_expr(right)
+                        && !is_integer_literal_expr(right)
+                        && crate::sema::integer_type_bounds(ty).is_some()
+                }) {
+                    // `x >> (2 * 2)`: the constant takes the type of `x`.
+                    let typed = self.new_typed_temp(ty.clone());
+                    self.emit(Instruction::Assign {
+                        target: typed.clone(),
+                        value: Rvalue::Cast {
+                            value: lowered_right,
+                            ty: ty.clone(),
+                            span: right.span,
+                        },
+                    });
+                    lowered_right = Operand::Place(typed);
+                }
+                let right = lowered_right;
                 let temp = self.new_temp_for_expr(expr);
                 self.emit(Instruction::Assign {
                     target: temp.clone(),
