@@ -1134,8 +1134,8 @@ level of nesting can still need a list.
 At `aecffadf`, all 34 programs agreed with the expected check output.
 All four implementations produced the same output on each timed input.
 The run rotated their order for 11 repetitions. It used CPU 4 for the
-28 single-core workloads. The four network programs, task pool and
-stream I/O could use the available cores. The times include process
+28 workloads including the browser. The other four loopback programs,
+task pool and stream I/O could use the available cores. The times include process
 startup. A ratio below 1 means Aura finished sooner.
 
 | Rust profile | Cutoff median | Cutoff wins | Branch median | Branch wins | Largest branch ratio |
@@ -1143,10 +1143,11 @@ startup. A ratio below 1 means Aura finished sooner.
 | Checked | 1.154 | 10/34 | 0.928 | 21/34 | 1.772, SQL |
 | Release | 1.284 | 10/34 | 0.934 | 21/34 | 1.757, browser |
 
-Excluding the four network workloads gives 19 wins in 30 programs
-against both Rust profiles. Their geometric mean ratios are 0.986
-and 1.018 respectively. Scheduler choices matter for network results.
-The 28 single-core workloads alone give 17 wins in each comparison.
+Excluding all five loopback programs, including the browser, gives
+19 wins in 29 against both Rust profiles. The median ratios are 0.904
+and 0.926. The geometric means are 0.968 and 0.999. Scheduler choices
+matter for network results. The 28 programs pinned to one core give
+17 wins in each comparison.
 Their median branch time divided by the cutoff time is 0.778.
 The branch was faster on 25 of those 28. JSON, regex matching and
 ray tracing need a second look. Several wins also lie close to parity.

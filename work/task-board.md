@@ -66,7 +66,7 @@ Last updated: 2026-12-30
   the cutoff and both Rust profiles. In an 11-run comparison, Aura
   won 21 of 34 against each. The medians were 0.928 times checked
   Rust and 0.934 times release Rust. No ratio exceeded 1.78. Excluding
-  all four network programs gave 19 wins out of 30 against each.
+  all five loopback programs gave 19 wins out of 29 against each.
 - Remaining: reduce dictionary and capture
   costs, and verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
