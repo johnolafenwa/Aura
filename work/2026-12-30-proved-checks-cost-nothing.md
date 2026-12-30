@@ -39,6 +39,12 @@ an unproved one.
   its imported module now loses checks too. Those programs state almost no
   contracts.
 
+## Verification
+
+Builds with and without the checks behaved the same in the full comparison on
+Linux (880 programs), macOS (877) and Windows (875). Each run removed about
+5,500 checks.
+
 ## Follow-up
 
 - An invariant check that the verifier adds where a value enters a queue or
