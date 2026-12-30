@@ -851,6 +851,7 @@ struct NativeCodegen<'a> {
     /// The view twin of each function that has one, and its body without
     /// sinks when the function has such a body (see `str_slots`).
     view_twins: HashMap<String, str_slots::ViewTwin<FuncHandle>>,
+    byte_decoders: HashSet<String>,
     function_thunks: HashMap<String, FuncHandle>,
     function_default_binders: HashMap<String, FuncHandle>,
     callable_shapes: HashMap<CallableShapeKey, CallableShape>,
@@ -1563,6 +1564,7 @@ impl<'a> NativeCodegen<'a> {
             result_twins,
             result_slot_plan,
             view_twins,
+            byte_decoders: decoded::decoders(module),
             function_thunks,
             function_default_binders,
             callable_shapes,
@@ -3655,6 +3657,14 @@ impl<'a> NativeCodegen<'a> {
                 None => str_slots::clone_moves(function),
             },
             appended_copies: str_slots::appended_copies(function),
+            decoded_appends: if !self.safepoints_enabled
+                && !self.debug_info
+                && self.freestanding.is_none()
+            {
+                decoded::appends(function, &self.byte_decoders)
+            } else {
+                HashSet::new()
+            },
             extended_bytes: str_slots::extended_bytes(function),
             indexed_bytes: str_slots::indexed_bytes(function),
             deferred_byte_texts: HashMap::new(),
@@ -5295,6 +5305,7 @@ struct FunctionCompiler<'a> {
     /// The temporaries that hold a copy of a `str` only for the next
     /// operation to append it to a list.
     appended_copies: HashMap<String, String>,
+    decoded_appends: HashSet<String>,
     /// The temporaries that hold the bytes of a `str` only to extend a
     /// list with them (see [`str_slots::extended_bytes`]).
     extended_bytes: HashSet<String>,
@@ -8182,6 +8193,8 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Instruction::Assign { target, .. } if self.defer_str_copy(target)? => {}
+            Instruction::Assign { target, value }
+                if self.defer_decoded_append(target, value)? => {}
             Instruction::Assign { target, value }
                 if self.defer_extended_bytes(target, value)? => {}
             Instruction::Assign { target, value } if self.defer_indexed_bytes(target, value)? => {}
@@ -27221,6 +27234,8 @@ mod classes;
 mod bounded_indexes;
 #[path = "native_codegen_bounded_safepoints.rs"]
 mod bounded_safepoints;
+#[path = "native_codegen_decoded.rs"]
+mod decoded;
 #[path = "native_codegen_element_loans.rs"]
 mod element_loans;
 #[path = "native_codegen_elements.rs"]

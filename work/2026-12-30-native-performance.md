@@ -315,3 +315,24 @@ CPU time against 284.58 ms before this change. Checked Rust took
 and SQL timings stayed within 2% of their earlier times. All 1,966
 runtime tests passed, including collisions, snapshots, writes, and
 lookups of frozen and shared values.
+
+## Decoded Byte Slices
+
+A direct decoder can pass the bytes of a successful UTF-8 conversion to
+the next string append. The compiler checks the entire success path,
+including how it returns the decoded string. The runtime checks storage,
+both bounds and UTF-8 before lending the bytes. The original call handles
+negative bounds, invalid input, shared storage and every other miss.
+The append still makes the destination's independent copy.
+
+- The decoded slice fixture matched in MIR and both native modes. It
+  covers UTF-8 boundaries, an empty slice, negative indexing and a write
+  to the original list. Its dynamic slice bounds are runtime-checked.
+  All 40 focused compiler tests and 1,966 runtime tests passed.
+- SQL allocated and freed 620,048 boxes against 833,446. With 21 runs
+  on one core, CPU time fell from 121.75 to 108.48 ms.
+- A rotating 11-run comparison of all 34 programs gave a median time
+  ratio of 1.043 against release Rust and 1.049 against checked Rust.
+  The cutoff measured 1.259 and 1.166 respectively. SQL and the browser
+  still exceeded twice Rust's time. Concurrent results vary with worker
+  scheduling, particularly the publish and subscribe workload.

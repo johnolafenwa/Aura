@@ -698,7 +698,7 @@ impl FunctionCompiler<'_> {
             } else if function.params.iter().any(|param| param.name == receiver) {
                 true
             } else {
-                !self.str_slots.contains_key(receiver) && self.owns_counted_str(receiver)
+                !self.str_slots.contains_key(receiver) && self.owns_counted_handle(receiver)
             };
             // A local an element read of the list assigns may be an element
             // slot of the list; it reads the text instead.

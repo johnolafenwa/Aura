@@ -516,7 +516,7 @@ fn copied_str(instruction: &Instruction) -> Option<(&str, &str)> {
 
 /// The local `instruction` appends to a list by moving it, when it is an
 /// `append` of a moved local.
-fn appended_local(instruction: &Instruction) -> Option<&str> {
+pub(super) fn appended_local(instruction: &Instruction) -> Option<&str> {
     let Instruction::Assign {
         value:
             Rvalue::Call {
@@ -2467,7 +2467,7 @@ impl FunctionCompiler<'_> {
             Some(words) => words,
             // A local that owns its box keeps it, and its bytes, until the
             // append right after.
-            None if self.owns_counted_str(&copied) => {
+            None if self.owns_counted_handle(&copied) => {
                 let held = self.load_root(&copied)?.values[0];
                 let (ptr, len) = self.str_box_words(held);
                 let owner = self.builder.iconst(types::I64, 0);
@@ -2563,7 +2563,7 @@ impl FunctionCompiler<'_> {
                     released: None,
                 }
             }
-            Operand::Place(place) if self.owns_counted_str(place) => {
+            Operand::Place(place) if self.owns_counted_handle(place) => {
                 let held = self.load_root(place)?.values[0];
                 let (ptr, len) = self.str_box_words(held);
                 ViewArgument {
@@ -2646,7 +2646,7 @@ impl FunctionCompiler<'_> {
                     released: None,
                 }
             }
-            Operand::Place(place) if self.owns_counted_str(place) => {
+            Operand::Place(place) if self.owns_counted_handle(place) => {
                 let held = self.load_root(place)?.values[0];
                 let (ptr, len) = self.str_box_words(held);
                 ViewArgument {
@@ -2974,7 +2974,7 @@ impl FunctionCompiler<'_> {
             }
         };
         if self.lent_elements.contains_key(&copied)
-            || !self.owns_counted_str(&copied)
+            || !self.owns_counted_handle(&copied)
             || !scrutinee.is_none_or(|scrutinee| counted_payload(self, scrutinee))
         {
             return Ok(false);
@@ -2992,10 +2992,10 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Whether the `str` local `name` holds a counted reference of its own
+    /// Whether the local `name` holds a counted reference of its own
     /// that its release gives up, rather than words, a loan, a lent box, or
     /// a box a lookup or a list lends it.
-    pub(super) fn owns_counted_str(&self, name: &str) -> bool {
+    pub(super) fn owns_counted_handle(&self, name: &str) -> bool {
         self.tracked_roots.contains(name)
             && matches!(self.variable_types.get(name), Some(DirectType::Opaque(_)))
             && !self.loan_locals.contains(name)

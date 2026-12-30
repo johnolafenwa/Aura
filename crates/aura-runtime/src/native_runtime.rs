@@ -11750,6 +11750,47 @@ pub extern "C-unwind" fn aura_direct_vec_slice_step(
     })
 }
 
+/// Borrow the successful text of `str.from_bytes(bytes[start:end])`.
+/// A miss runs the original call, including endpoint normalization, the
+/// bounds diagnostic at the slice and the caller's handling of invalid UTF-8.
+///
+/// # Safety
+///
+/// `bytes` is null or a live list. No write or sharing of the list may
+/// intervene before the generated code copies the returned bytes.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_byte_text_view(
+    bytes: *mut OpaqueValue,
+    start: i64,
+    end: i64,
+) -> *const u8 {
+    let miss = std::ptr::null();
+    // SAFETY: the caller supplies a live box or null.
+    let Some(list) = (unsafe { bytes.as_ref() }) else {
+        return miss;
+    };
+    if !list.shared_lock.load(Ordering::Acquire).is_null()
+        || list.list_access.load(Ordering::Relaxed) != DirectListAccess::Uint8 as u32
+        || start < 0
+        || end < start
+        || end as u64 > list.list_len.get() as u64
+    {
+        return miss;
+    }
+    let base = list.list_elements.get() as *const u8;
+    if base.is_null() {
+        return miss;
+    }
+    // SAFETY: the confined byte view covers every initialized byte,
+    // including direct appends. Both endpoints lie in that view.
+    let text = unsafe { slice::from_raw_parts(base.add(start as usize), (end - start) as usize) };
+    if text.is_ascii() || str::from_utf8(text).is_ok() {
+        text.as_ptr()
+    } else {
+        miss
+    }
+}
+
 /// `str.from_bytes(bytes[start:end])` without the slice: the bounds and
 /// the trap are the slice's, and the text is read where the list keeps its
 /// bytes. With `slot` set the result is the text's own box, or null when

@@ -37848,3 +37848,23 @@ fn nested_scalar_reads_rebuild_row_views_and_decline_shared_or_small_lists() {
     assert!(project(outer).is_null());
     unsafe { release_value(outer) };
 }
+
+#[test]
+fn byte_text_view_requires_confined_valid_utf8_in_range() {
+    let bytes = byte_list("héllo");
+    let view = |start, end| unsafe { super::aura_direct_byte_text_view(bytes, start, end) };
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(view(1, 3), 2) },
+        "é".as_bytes()
+    );
+    assert!(!view(6, 6).is_null());
+    for (start, end) in [(1, 2), (2, 3), (-1, 6), (1, 7), (2, 1), (0, i64::MAX)] {
+        assert!(view(start, end).is_null());
+    }
+    unsafe {
+        super::share_direct_value(bytes);
+        assert!(view(0, 6).is_null());
+        release_value(bytes);
+        assert!(super::aura_direct_byte_text_view(std::ptr::null_mut(), 0, 0).is_null());
+    }
+}

@@ -21684,3 +21684,25 @@ fn nested_scalar_reads_require_an_unchanged_outer_list_and_unchanged_rows() {
         "    for i in visits:\n        for value in rows[i]:\n            total += value * count"
     )));
 }
+
+#[test]
+fn appending_decoded_bytes_borrows_only_a_pure_success_path() {
+    let source = include_str!("../tests/fixtures/run-pass/decoded_byte_appends.au");
+    let borrows = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&mir).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_byte_text_view")
+    };
+    assert!(borrows(source));
+    let mut module = lower_source_to_mir(source).unwrap();
+    assert!(module.borrowing.remove("read_token"));
+    assert!(!super::decoded::decoders(&module).contains("read_token"));
+    for changed in [
+        source.replace("return text", "return text.to_upper()"),
+        source.replace("return text", "print(text)\n            return text"),
+        source.replace("data[start:end]", "data[end:start]"),
+        source.replace("match own", "assert end > 0\n    match own"),
+    ] {
+        assert!(!borrows(&changed), "{changed}");
+    }
+}
