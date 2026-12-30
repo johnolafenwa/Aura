@@ -1935,3 +1935,43 @@ of four A* loops, including the fallback. In 77 pairs A* won 67.
 Its median paired ratio was 0.898 for wall time and 0.900 for CPU
 time. The bootstrap interval for wall time was 0.850 to 0.921.
 Peak memory stayed at 12,416 KiB.
+
+## Read-Only Predicate Experiments
+
+A probe on 10,000 rows saw 979,311 visits to SQL rows. All rows
+kept their four handles inline and 897,303 visits read an already
+shared age value. One experiment guarded the scalar comparison
+directly. Another followed the read-only branches in optimized
+code, falling back to the original function before a call or
+write. The second experiment reduced the hot function from 21,152
+bytes to 1,255, with the original still available for fallback.
+
+The first timing favored the direct comparison by 22% CPU time.
+That result did not repeat. Over 97 pairs each, the wall time ratios
+were 1.001 for the direct comparison and 0.965 for the general case.
+Both bootstrap intervals included 1. Neither experiment ships.
+
+## Modular Prefix Totals
+
+A loop can update a score modulo a positive constant and add
+each new score to a running total with the same modulus. For a
+group of eight items, sum the score coefficients of all eight
+prefixes. That gives the second weighted sum. Both original
+updates and both weighted sums must fit a signed 64-bit integer.
+The original loop starts at the first unprocessed group on any
+failed guard. A partial final group runs there too.
+
+- The first plan test found no group. It covers both operand orders,
+  a multiplier, mixed moduli, extra effects, writes and incompatible
+  expressions. The arithmetic test checks the largest admitted
+  inputs and each coefficient separately over seven parameter pairs.
+- All 21 fixture checks proved. MIR and both native modes agreed.
+  Another 4,128 results matched a separate calculation and MIR.
+  These covered all four widths, lengths 0 through 42, negative
+  and oversized initial states and inputs outside the bound.
+  All five out-of-range additions reported the expected AU4002,
+  including failure after a successful group and in the tail.
+- The 161 focused compiler tests passed. Over 103 pairs, hashing
+  used 0.874 times the CPU time. A repeat over 89 pairs gave
+  0.898 wall time with a bootstrap interval of 0.852 to 0.911
+  and 0.889 CPU time. Peak memory stayed at 12,416 KiB.
