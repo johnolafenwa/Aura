@@ -37743,3 +37743,45 @@ fn repeated_float_steps_only_borrow_writable_disjoint_storage_for_updates() {
         release_value(wrong);
     }
 }
+
+#[test]
+fn int64_grid_requires_checked_dimensions_values_and_separate_writable_storage() {
+    let tag =
+        super::canonical_runtime_type_name(&Type::Named("list".into(), vec![Type::named("int64")]));
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let numbers = |bits, n| {
+        let list = super::aura_direct_vec_empty_tagged(&cell, tag.as_ptr(), tag.len());
+        assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, 0, n), n);
+        list
+    };
+    let check = |src, dst, n| {
+        // SAFETY: these are live boxes under the test's control or null.
+        unsafe { super::aura_direct_vec_int64_grid(src, dst, n) }
+    };
+    let src = numbers(65535, 9);
+    let dst = numbers(-1, 9);
+    let short = numbers(0, 8);
+    let wrong = boxed_value(Value::Bool(true));
+    assert_eq!(check(src, dst, 3), 1);
+    assert_eq!(check(src, src, 3), 0);
+    assert_eq!(check(dst, src, 3), 0);
+    for n in [i64::MIN, -3, 0, 1, 2, 4, i64::MAX] {
+        assert_eq!(check(src, dst, n), 0);
+    }
+    for bad in [std::ptr::null_mut(), wrong, short] {
+        assert_eq!(check(bad, dst, 3), 0);
+        assert_eq!(check(src, bad, 3), 0);
+    }
+    let high = numbers(0, 8);
+    super::aura_direct_vec_push_scalar(high, 65536, 0);
+    assert_eq!(check(high, dst, 3), 0);
+    let saved = unsafe { super::with_value(dst, Clone::clone) };
+    assert_eq!(check(src, dst, 3), 0);
+    drop(saved);
+    assert_eq!(super::aura_direct_vec_index_scalar(dst, 8, 0), -1);
+    unsafe { super::share_direct_value(src) };
+    assert_eq!(check(src, high, 3), 0);
+    for list in [src, dst, short, wrong, high] {
+        unsafe { release_value(list) };
+    }
+}

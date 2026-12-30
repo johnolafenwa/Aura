@@ -21598,3 +21598,40 @@ fn repeated_float_steps_require_constant_subscripts_and_no_other_effects() {
         assert!(!emits_guard(&bad), "{bad}");
     }
 }
+
+#[test]
+fn int64_grid_requires_bounded_indices_arithmetic_and_no_extra_effects() {
+    let emits_guard = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_int64_grid")
+    };
+    let fixture = include_str!("../tests/fixtures/run-pass/int64_grid.au");
+    let parts = |a: &str, b: &str| &fixture[fixture.find(a).unwrap()..fixture.find(b).unwrap()];
+    let buffer = parts("def buffer", "def contrast");
+    let contrast = format!(
+        "{}{}def main():\n    print(contrast([1, 2, 3, 4, 5, 6, 7, 8, 9], 3))\n",
+        buffer,
+        parts("def contrast", "def average")
+    );
+    let average = format!(
+        "{}{}def main():\n    print(average([1, 2, 3, 4, 5, 6, 7, 8, 9], 3))\n",
+        buffer,
+        parts("def average", "def main")
+    );
+    assert!(emits_guard(&contrast));
+    assert!(emits_guard(&average));
+    for bad in [
+        contrast.replace("i - n]", "i - n - 10]"),
+        contrast.replace("i + n]", "i + n + 2]"),
+        contrast.replace("out[i]", "out[i + n + 1 + 1]"),
+        contrast.replace("2 * values[i]", "4611686018427387904 * values[i]"),
+        contrast.replace("out[i] =", "print(i)\n            out[i] ="),
+        contrast.replace("values[i - n]", "out[i - n]"),
+        average.replace("min(n - 1, max(0, col + dx))", "col + dx"),
+        average.replace("total // 9", "total // 0"),
+        average.replace("range(-1, 2)", "range(-1, 1000000)"),
+    ] {
+        assert!(!emits_guard(&bad), "{bad}");
+    }
+}

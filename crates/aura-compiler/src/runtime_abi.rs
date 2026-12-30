@@ -300,6 +300,7 @@ runtime_functions! {
     VecElementMapGetLent => ("aura_direct_vec_element_map_get_lent", [I64, I64, I64, I64, I64], Some(I64)),
     VecElementMapGetStrLent => ("aura_direct_vec_element_map_get_str_lent", [I64, I64, I64, I64, I64, I64], Some(I64)),
     VecPushScalar => ("aura_direct_vec_push_scalar", [I64, I64, I64], None),
+    VecInt64Grid => ("aura_direct_vec_int64_grid", [I64, I64, I64], Some(I64)),
     VecFloat64Window => ("aura_direct_vec_float64_window", [I64, I64, I64], Some(I64)),
     VecFillScalar => ("aura_direct_vec_fill_scalar", [I64, I64, I64, I64], Some(I64)),
     VecSpan => ("aura_direct_vec_span", [I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),

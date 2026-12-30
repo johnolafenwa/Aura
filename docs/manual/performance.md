@@ -825,6 +825,14 @@ the lengths and storage before starting. Overlapping writes, shared
 storage for an update, or a short list take the ordinary loop. A step
 that resizes a list or performs input or output also uses ordinary calls.
 
+For a square grid stored in a flat `list[int64]`, the compiler can
+check a pair of row and column loops once. The loop reads one grid and
+writes one cell of a separate grid at each step. The compiler bounds
+each index and arithmetic result in terms of the width. The runtime
+checks the width, storage, lengths and input values before the loop.
+This path accepts input cells from 0 through 65,535. If any condition
+fails, the ordinary loop runs with its original checks.
+
 On the shared Linux container, 11 alternating whole-process runs give these
 medians. Before reads lists as the List Reads section describes, with boxed
 elements.

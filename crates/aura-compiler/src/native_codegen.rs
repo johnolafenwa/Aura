@@ -3316,14 +3316,15 @@ impl<'a> NativeCodegen<'a> {
                     && !lookup_slots.contains(list)
                     && !lent_places.contains(list)
             });
-        let (fills, steps) =
+        let (fills, steps, grid) =
             if !self.safepoints_enabled && !self.debug_info && self.freestanding.is_none() {
                 (
                     fills::plans(function),
                     float_steps::plans(self.module, function),
+                    grids::plan(function),
                 )
             } else {
-                (HashMap::new(), HashMap::new())
+                (HashMap::new(), HashMap::new(), None)
             };
         let list_snapshots = list_snapshots::list_snapshot_regions(
             function,
@@ -3877,7 +3878,7 @@ impl<'a> NativeCodegen<'a> {
             compiler.blocks.insert(function.entry.clone(), body);
         }
         compiler.prepare_union_read_buffers(function);
-        compiler.compile_reachable_blocks(function, &return_ty, fills, steps)?;
+        compiler.compile_reachable_blocks(function, &return_ty, fills, steps, grid)?;
         // A function on a call cycle pushes its record where a way first
         // calls out, warm or not.
         // A function on a call cycle defers its record past the calls of
@@ -6613,6 +6614,7 @@ impl<'a> FunctionCompiler<'a> {
         return_ty: &DirectType,
         mut fills: HashMap<&str, fills::Fill<'_>>,
         mut steps: HashMap<&str, float_steps::Steps<'_>>,
+        mut grid: Option<grids::Grid<'_>>,
     ) -> std::result::Result<(), String> {
         let reachable = self.blocks.keys().cloned().collect::<HashSet<_>>();
         let order = direct_reverse_postorder(function, &reachable)?;
@@ -6675,7 +6677,18 @@ impl<'a> FunctionCompiler<'a> {
             };
             let first_block = self.builder.block_count();
             let fill = fills.remove(label.as_str());
-            self.compile_block(block, return_ty, fill, steps.remove(label.as_str()))?;
+            let at_entry = if label == function.entry {
+                grid.take()
+            } else {
+                None
+            };
+            self.compile_block(
+                block,
+                return_ty,
+                fill,
+                steps.remove(label.as_str()),
+                at_entry,
+            )?;
             if let (Some(checked), Terminator::Goto(_) | Terminator::Match { .. }) =
                 (self.checked_variant.take(), &block.terminator)
             {
@@ -6746,6 +6759,7 @@ impl<'a> FunctionCompiler<'a> {
         return_ty: &DirectType,
         fill: Option<fills::Fill<'_>>,
         steps: Option<float_steps::Steps<'_>>,
+        grid: Option<grids::Grid<'_>>,
     ) -> std::result::Result<(), String> {
         let block_id = *self.blocks.get(&block.label).ok_or_else(|| {
             format!(
@@ -7019,6 +7033,9 @@ impl<'a> FunctionCompiler<'a> {
         }
         if let Some(steps) = steps {
             self.emit_float_steps(steps)?;
+        }
+        if let Some(grid) = grid {
+            self.emit_int64_grid(grid)?;
         }
         let compiled = self
             .compile_terminator(&block.label, &block.terminator, return_ty)
@@ -27132,6 +27149,8 @@ fn collect_task_start_targets(
 mod fills;
 #[path = "native_codegen_float_steps.rs"]
 mod float_steps;
+#[path = "native_codegen_grids.rs"]
+mod grids;
 #[path = "native_codegen_reachability.rs"]
 mod reachability;
 #[path = "native_codegen_result_slots.rs"]

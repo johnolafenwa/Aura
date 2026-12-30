@@ -1,0 +1,6 @@
+error[AU4003]: list index `7` is out of bounds for length `4`
+ --> crates/aura-compiler/tests/fixtures/run-fail/int64_grid_bounds.au:13:40
+   |
+13 |             v = values[i - n] + values[i + n] - 2 * values[i]
+   |                                        ^
+  = note: Aura call chain (innermost first): contrast at 8:1 -> main at 18:1

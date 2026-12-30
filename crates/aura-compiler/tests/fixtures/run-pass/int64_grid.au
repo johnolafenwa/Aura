@@ -1,0 +1,41 @@
+def buffer(count: int64) -> list[int64]:
+    mut result: list[int64] = []
+    for _ in range(count):
+        result.append(0)
+    return result
+
+
+def contrast(values: list[int64], n: int64) -> list[int64]:
+    mut out = buffer(n * n)
+    for row in range(1, n - 1):
+        for col in range(1, n - 1):
+            i = row * n + col
+            v = values[i - n] + values[i + n] - 2 * values[i]
+            out[i] = min(255, abs(v))
+    return out
+
+
+def average(values: list[int64], n: int64) -> list[int64]:
+    mut out = buffer(n * n)
+    for row in range(n):
+        for col in range(n):
+            mut total = 0
+            for dy in range(-1, 2):
+                y = min(n - 1, max(0, row + dy))
+                for dx in range(-1, 2):
+                    x = min(n - 1, max(0, col + dx))
+                    total += values[y * n + x]
+            out[row * n + col] = total // 9
+    return out
+
+
+def main():
+    a = [0, 10, 21, 9, 11, 22, 2, 9, 1000, 5, 21, 7, 300, 500, 77, 6]
+    print(contrast(a, 4))
+    print(average(a, 4))
+    print(contrast([], 0))
+    print(contrast([], 2))
+    print(average([12], 1))
+    print(average([1, 2, 3, 4, -9, 6, 7, 8, 9], 3))
+    print(contrast([1, 2, 3, 4, 65536, 6, 7, 8, 9], 3))
+    print(a)

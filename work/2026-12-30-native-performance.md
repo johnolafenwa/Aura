@@ -143,8 +143,9 @@ saves 100,000 boxes in the ledger and 50,000 in the LRU cache.
 
 An integer key or a string of up to eight bytes can use a 16 KiB
 shortcut table once a dictionary reaches 256 entries. Each candidate
-holds a short tag and a 16-bit slot number. Packing discards the table. It checks the key before accepting a candidate. A miss
-still goes through the keyed index. Both the sequential search and the
+holds a short tag and a 16-bit slot number. Packing
+discards the table. A hit requires key equality. A miss still goes through
+the keyed index. Both the sequential search and the
 candidate table require unique keys. The collection and formatting tests
 pass, including duplicate keys and stale slots after deletion. A borrowed
 short key in an eight-key dictionary reads one candidate in the
@@ -166,6 +167,12 @@ Keeping four integers inside a nested list saved its first allocation.
 A 19-run comparison at the suite size found a 2% slowdown in the
 spreadsheet. Repeats on another core and other sizes varied from a
 12% gain to an 11% slowdown. Discarded the extra list form.
+
+Prefetching nearby list boxes in optimized IR looked promising. Emitting
+the hint during lowering gained 2 to 3% on SQL and lost 4 to 8% on the
+spreadsheet in two comparisons. Discarded it. Asking the allocator for
+zeroed pages for fresh scalar fills gained 3% on the 1,000-wide image,
+but cost 3% at 1,800 and 1% at 512. Discarded that change too.
 
 A separate experiment gave LLVM the disjointness facts for the numeric
 lists in the five-body program. On one core, 21 runs took a median
@@ -196,3 +203,27 @@ over 51 alternating runs on one core.
 - The runnable fixture proves 7 of 11 checks. Its step accepts lists
   of any length, so its four index checks are runtime-checked. The
   failing fixture intentionally passes a short list.
+
+## Integer Grids
+
+The compiler traces one cell of a square grid in two counted loops.
+Every intermediate and index has to fit for every accepted width. A
+quadratic bound keeps the relation between an interior row and the last
+index of the grid. A runtime guard checks both regions, their lengths
+and separation, the width and the high bits of all input values. The
+original loop remains on a miss. LLVM vectorizes the interior filter.
+
+- The 37 focused compiler tests passed. The two native check modes
+  matched the MIR fixture and a separate reference on 102 outputs,
+  including widths from -2 to 14, signed and oversized cells.
+- Both modes retained the exact AU4003 and AU4002 diagnostics for an
+  intentionally short list and an overflowing expression.
+- The verifier proves 17 of 35 checks in the unrestricted fixture.
+  Arbitrary lists, widths, indices and values leave 17 checks
+  runtime-checked. The nested loop on line 25 has an unmodeled check
+  (AU5104). The guard changes none of these verification results.
+- Over 21 alternating runs on one core, the 1,000-wide image took
+  30.40 ms of CPU time against 40.61 ms before this change, 42.62 ms
+  for checked Rust and 31.15 ms for release Rust. The CPU time fell
+  by 21% at width 512 and 23% at 1,800. Release Rust was 7% faster at
+  width 512.

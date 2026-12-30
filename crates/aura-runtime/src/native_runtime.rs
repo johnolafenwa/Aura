@@ -12478,6 +12478,65 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_float64_window(
     header.list_elements.get()
 }
 
+/// Limits used by both the native grid range analysis and its entry guard.
+pub const GRID_MIN_WIDTH: i64 = 3;
+pub const GRID_MAX_WIDTH: i64 = 1 << 24;
+pub const GRID_MAX_VALUE: i64 = u16::MAX as i64;
+
+/// Check two square regions of int64 lists for an uninterrupted native
+/// loop. The source is read-only and contains small nonnegative values.
+/// The destination must have a separate, writable region. A miss leaves
+/// the original program to perform its checks in source order.
+///
+/// # Safety
+///
+/// Both arguments are null or live boxes with no access in progress.
+/// Generated code makes no calls or changes of representation between
+/// the guard and the last use of the two regions.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_int64_grid(
+    src: *mut OpaqueValue,
+    dst: *mut OpaqueValue,
+    width: i64,
+) -> i64 {
+    if !(GRID_MIN_WIDTH..=GRID_MAX_WIDTH).contains(&width) {
+        return 0;
+    }
+    let Ok(len) = usize::try_from(width * width) else {
+        return 0;
+    };
+    let Ok(layout) = std::alloc::Layout::array::<i64>(len) else {
+        return 0;
+    };
+    // SAFETY: the caller supplies live boxes or null.
+    let (Some(input), Some(output)) = (unsafe { src.as_ref() }, unsafe { dst.as_ref() }) else {
+        return 0;
+    };
+    let valid = |header: &OpaqueValue| {
+        header.shared_lock.load(Ordering::Acquire).is_null()
+            && header.list_access.load(Ordering::Relaxed) == DirectListAccess::Int64 as u32
+            && header.list_len.get() >= len
+    };
+    if !valid(input)
+        || !valid(output)
+        || output.list_capacity.load(Ordering::Relaxed) == 0
+        || input
+            .list_elements
+            .get()
+            .abs_diff(output.list_elements.get())
+            < layout.size()
+    {
+        return 0;
+    }
+    // SAFETY: a confined int64 view exposes its initialized prefix, even
+    // when generated code appended the last few elements in place.
+    let values = unsafe { slice::from_raw_parts(input.list_elements.get() as *const i64, len) };
+    // An OR reduction checks all the high bits, including the sign bit.
+    // The accepted range ends at an all-ones mask.
+    let bits = values.iter().fold(0u64, |mask, &v| mask | v as u64);
+    i64::from(bits <= GRID_MAX_VALUE as u64)
+}
+
 /// Appends copies of a scalar in one reservation. The return value
 /// is the number of loop iterations completed. Zero leaves the generated
 /// loop to take its usual path, including on a failed reservation.

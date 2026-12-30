@@ -19,7 +19,10 @@ pub(super) struct Fill<'a> {
     kind: ScalarElement,
 }
 
-fn next<'a>(block: &BasicBlock, blocks: &HashMap<&str, &'a BasicBlock>) -> Option<&'a BasicBlock> {
+pub(super) fn next<'a>(
+    block: &BasicBlock,
+    blocks: &HashMap<&str, &'a BasicBlock>,
+) -> Option<&'a BasicBlock> {
     let Terminator::Goto(label) = &block.terminator else {
         return None;
     };
@@ -62,11 +65,32 @@ pub(super) fn counted_loop<'a>(
     entry: &'a BasicBlock,
     blocks: &HashMap<&str, &'a BasicBlock>,
 ) -> Option<CountedLoop<'a>> {
-    // Lowering freezes the range endpoint before entering the loop.
-    let [.., zero, end] = entry.instructions.as_slice() else {
+    let range = range_head(entry, blocks)?;
+    let [.., start, _] = entry.instructions.as_slice() else {
         return None;
     };
-    let (cursor, Rvalue::Use(Operand::Int(0))) = assignment(zero)? else {
+    let (_, Rvalue::Use(Operand::Int(0))) = assignment(start)? else {
+        return None;
+    };
+    let back = next(range.body, blocks)?;
+    if !matches!(&back.instructions[..], [Instruction::Safepoint])
+        || next(back, blocks)?.label != range.header.label
+    {
+        return None;
+    }
+    Some(range)
+}
+
+/// The head and induction step of a unit-step range. The caller
+/// validates the initialization, body and back edge.
+pub(super) fn range_head<'a>(
+    entry: &'a BasicBlock,
+    blocks: &HashMap<&str, &'a BasicBlock>,
+) -> Option<CountedLoop<'a>> {
+    let [.., start, end] = entry.instructions.as_slice() else {
+        return None;
+    };
+    let (cursor, Rvalue::Use(_)) = assignment(start)? else {
         return None;
     };
     let (limit, Rvalue::Use(_)) = assignment(end)? else {
@@ -123,12 +147,6 @@ pub(super) fn counted_loop<'a>(
         return None;
     }
     let body = next(step, blocks)?;
-    let back = next(body, blocks)?;
-    if !matches!(&back.instructions[..], [Instruction::Safepoint])
-        || next(back, blocks)?.label != header.label
-    {
-        return None;
-    }
     Some(CountedLoop {
         header,
         step,
