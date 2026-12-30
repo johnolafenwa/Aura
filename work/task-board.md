@@ -2,6 +2,15 @@
 
 Last updated: 2026-12-30
 
+## Proved checks cost nothing (in review)
+
+- Target: a release build leaves out the whole condition of a proved check,
+  and the `requires` that every caller proves.
+- Done: ADR-0350, ADR-0351, checkpoint 108, two differential programs,
+  manual, book and changelog.
+  [Work note](2026-12-30-proved-checks-cost-nothing.md)
+- Remaining: CI on the PR.
+
 ## Release 0.19.0-preview (in progress)
 
 - Target: publish everything merged since 0.18.0, up to `d99a2145`.

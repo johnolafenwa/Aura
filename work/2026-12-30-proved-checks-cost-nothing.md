@@ -24,3 +24,23 @@ an unproved one.
 - Manual, book and changelog. The removal counts in the book are those of
   the new build.
 
+## Results
+
+| Program | Before | After |
+| --- | ---: | ---: |
+| Payments ledger, 50,000 payments | 2,430 ms | 14 ms |
+| Gzip decompressor, instructions | 1,577.3M | 1,475.2M |
+
+- The ledger states a `forall` invariant, `old(...)` copies and a recursive
+  `spec def`, all proved. A million payments take 45 ms. Each time is one run.
+- Of the 34 older cross-language programs, 33 give the same machine code as
+  0.19.0. The other, `sort_records`, runs 0.2% fewer instructions, because
+  its imported module now loses checks too. Those programs state almost no
+  contracts.
+
+## Follow-up
+
+- An invariant check that the verifier adds where a value enters a queue or
+  a shared cell stays in the program.
+- One unproved use of a function keeps its entry checks for every caller. A
+  second copy of the function without them would help such programs.
