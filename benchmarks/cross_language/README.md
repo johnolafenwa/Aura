@@ -80,6 +80,7 @@ every sample.
 | `mini_browser` | A text-mode web browser: fetches pages over HTTP, parses HTML and CSS, lays out text, follows links |
 | `nbody` | The n-body simulation of the Jovian planets (Benchmarks Game) |
 | `order_book` | A limit order book with price-time priority matching |
+| `payments_ledger` | Payments between accounts with overdraft limits. The Aura version proves that no payment creates or loses money or takes an account below its limit |
 | `pubsub_broker` | A publish/subscribe broker with topic fan-out and mailboxes, over loopback TCP |
 | `raytracer` | A ray tracer with shadows and reflections |
 | `regex_match` | A regular-expression compiler and Pike VM run over generated log lines |
@@ -168,6 +169,12 @@ each since 0.18.0. `file_io` syncs a file to disk in all three versions.
 All 34 Aura programs take 4.4 seconds, against 40.0 seconds for Python and
 6.7 seconds for Rust. The median program takes 0.13 times Python's time and
 1.19 times Rust's. Every program is faster than Python, `file_io` included.
+
+`payments_ledger` came after this run and is not in the table or the totals. On
+another machine its 50,000 payments took 76 ms in Python, 3 ms in Rust and
+3,495 ms in Aura. `aura build` proves every contract of the ledger and drops
+the stop for a failed check, but the program still computes the conditions,
+and several of them read all 1,000 balances on each payment.
 Twelve take less time than Rust. The highest ratio is `sql_engine` at 3.2x.
 
 With 0.18.0 the same programs take 4.9 seconds in the same passes, and
