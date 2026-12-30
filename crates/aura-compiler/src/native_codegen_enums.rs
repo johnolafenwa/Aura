@@ -385,6 +385,28 @@ impl FunctionCompiler<'_> {
                 .construct_variant_with_boxes(ty, cell, index, slots, handles, payload)
                 .map(Some);
         }
+        // The runtime owns initialization when the new box may be shared.
+        // In particular, never store the word through a cached pointer.
+        if !self.debugged
+            && self.freestanding.is_none()
+            && payload_count == 1
+            && slots[0].0 == DirectType::Scalar(ScalarKind::Int64)
+            && record.payload_type(variant, 0) == &Type::named("int64")
+        {
+            let direct = &slots[0].0;
+            let loaded = payload(self, 0, direct)?;
+            let word = self.coerce_value(loaded, direct)?.values[0];
+            let init = self
+                .builder
+                .call(self.runtime[RuntimeFn::EnumNewInt64], &[cell, index, word]);
+            let built = self.owned_opaque_result(init.results, ty.clone());
+            self.last_runtime_type_tag = Some((
+                init.inst,
+                built.values[0],
+                crate::native_runtime::canonical_runtime_type_name(ty),
+            ));
+            return Ok(Some(built));
+        }
         let init = self
             .builder
             .call(self.runtime[RuntimeFn::EnumNewTyped], &[cell, index]);

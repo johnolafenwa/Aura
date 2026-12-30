@@ -812,7 +812,7 @@ returns the last element without a box. A list that another task can reach
 goes through the runtime.
 
 In native builds without task starts, a loop that appends the same scalar
-to a fresh list can fill it in one allocation. This includes a comprehension
+to a local list can reserve space and append in one call. This includes a comprehension
 such as `[0 for _ in range(n)]`. The loop must have no other work, and the
 value must be a literal or a local independent of the loop. The runtime
 keeps the ordinary loop for shared storage or a large reservation.

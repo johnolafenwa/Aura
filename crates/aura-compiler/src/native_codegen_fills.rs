@@ -1,4 +1,4 @@
-//! Fill a fresh list in one allocation before a counted loop. Leave the
+//! Append copies of a scalar in one reservation before a counted loop. Leave the
 //! loop intact. Its cursor starts at the number of elements the runtime
 //! filled, or zero when it declines. A negative limit already skips it.
 //!
@@ -11,7 +11,7 @@ use super::*;
 use crate::mir::{instruction_place_mentions, terminator_place_mentions};
 
 pub(super) struct Fill<'a> {
-    list: &'a str,
+    pub(super) list: &'a str,
     cursor: &'a str,
     limit: &'a str,
     item: &'a Operand,
@@ -33,13 +33,26 @@ fn assignment(instruction: &Instruction) -> Option<(&str, &Rvalue)> {
     }
 }
 
-pub(super) fn plan<'a>(
-    function: &MirFunction,
+pub(super) fn plans(function: &MirFunction) -> HashMap<&str, Fill<'_>> {
+    let blocks = function
+        .blocks
+        .iter()
+        .map(|block| (block.label.as_str(), block))
+        .collect();
+    function
+        .blocks
+        .iter()
+        .filter_map(|block| Some((block.label.as_str(), plan(function, block, &blocks)?)))
+        .collect()
+}
+
+fn plan<'a>(
+    function: &'a MirFunction,
     entry: &'a BasicBlock,
     blocks: &HashMap<&str, &'a BasicBlock>,
 ) -> Option<Fill<'a>> {
     // Lowering freezes the range endpoint before entering the loop.
-    let [before @ .., zero, end] = entry.instructions.as_slice() else {
+    let [.., zero, end] = entry.instructions.as_slice() else {
         return None;
     };
     let (cursor, Rvalue::Use(Operand::Int(0))) = assignment(zero)? else {
@@ -136,27 +149,6 @@ pub(super) fn plan<'a>(
     {
         return None;
     }
-    // Only scalar copies may separate the empty literal and the range.
-    let mut setup = before.iter().rev();
-    let (target, literal) = setup.find_map(|instruction| match assignment(instruction) {
-        Some((temp, Rvalue::Use(_))) if temp.starts_with("%t") => None,
-        other => Some(other),
-    })??;
-    let Rvalue::VecLiteral {
-        elements,
-        element_type: element,
-    } = literal
-    else {
-        return None;
-    };
-    if target != list
-        || !elements.is_empty()
-        || ScalarElement::of(element)? != *kind
-        || function.params.iter().any(|param| param.name == *list)
-    {
-        return None;
-    }
-
     let temps = [cursor, limit, flag, binding, saved, result];
     for (i, name) in temps.iter().enumerate() {
         if !name.starts_with("%t") || temps[..i].contains(name) || *name == list {
@@ -170,6 +162,20 @@ pub(super) fn plan<'a>(
             .find(|local| local.name == name)
             .map(|local| &local.ty)
     };
+    // Only local lists with a fixed scalar element type. The runtime
+    // rejects shared storage and takes in any pending inline pushes.
+    let Type::Named(name, args) = ty(list)? else {
+        return None;
+    };
+    let [element] = args.as_slice() else {
+        return None;
+    };
+    if name != "list"
+        || ScalarElement::of(element)? != *kind
+        || function.params.iter().any(|param| param.name == *list)
+    {
+        return None;
+    }
     let int = Type::named("int64");
     if ty(cursor)? != &int || ty(limit)? != &int || ty(binding)? != &int || ty(saved)? != element {
         return None;
@@ -211,6 +217,12 @@ pub(super) fn plan<'a>(
 
 impl FunctionCompiler<'_> {
     pub(super) fn emit_scalar_fill(&mut self, fill: Fill<'_>) -> Result<(), String> {
+        if self.view_places.contains_key(fill.list)
+            || !self.variables.contains_key(fill.list)
+            || self.snapshot_of_root(fill.list).is_some()
+        {
+            return Ok(());
+        }
         if let Operand::Place(name) = fill.item {
             if self.view_places.contains_key(name) || !self.variables.contains_key(name) {
                 return Ok(());

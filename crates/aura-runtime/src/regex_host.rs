@@ -249,6 +249,19 @@ impl<'a> ScalarOffsets<'a> {
     }
 }
 
+// Loops reading only Match.start and Match.end can consume these pairs
+// directly. Enforce the public Regex.matches postcondition here, before
+// any iteration, even when the list of Match records is elided.
+fn check_match_offsets(start: i64, end: i64, length: i64) -> Result<()> {
+    if start < 0 || start > end || end > length {
+        return Err(Diagnostic::coded(
+            "AU4009",
+            "postcondition failed for `regex.Regex.matches`",
+        ));
+    }
+    Ok(())
+}
+
 /// The third argument of a `regex` host call, when it has one.
 pub enum RegexArgument<'a> {
     None,
@@ -311,10 +324,20 @@ pub fn evaluate_regex_builtin(
         // The start and end of each match. `std/regex.au` slices the text.
         "regex::__aura_matches" => {
             let mut offsets = ScalarOffsets::new(text);
+            let ascii = offsets.ascii;
+            let length = std::cell::LazyCell::new(|| {
+                if ascii {
+                    text.len() as i64
+                } else {
+                    text.chars().count() as i64
+                }
+            });
             let mut spans = Vec::new();
             for found in regex.find_iter(text) {
-                spans.push(offsets.at(found.start()));
-                spans.push(offsets.at(found.end()));
+                let start = offsets.at(found.start());
+                let end = offsets.at(found.end());
+                check_match_offsets(start, end, *length)?;
+                spans.extend([start, end]);
             }
             int64_list(spans)
         }

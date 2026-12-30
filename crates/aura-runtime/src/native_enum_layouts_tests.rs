@@ -2781,8 +2781,7 @@ fn class_drop_explicit_copy_preserves_typed_variant_and_forks_payload_owner() {
     }
 }
 
-/// `Tree`: a leaf, a node of two trees, and a node of three, whose block
-/// is wider than two words.
+/// Recursion, mixed scalar and boxed fields, and the inline size boundary.
 fn tree_descriptor() -> &'static str {
     let env = LayoutEnv {
         classes: Default::default(),
@@ -2804,6 +2803,18 @@ fn tree_descriptor() -> &'static str {
                             Type::named("WordsTree"),
                         ],
                     ),
+                    (
+                        "Binary".to_string(),
+                        vec![
+                            Type::named("int64"),
+                            Type::named("WordsTree"),
+                            Type::named("WordsTree"),
+                        ],
+                    ),
+                    ("Triple".to_string(), vec![Type::named("int64"); 3]),
+                    ("Heap".to_string(), vec![Type::named("WordsTree"); 4]),
+                    ("Count".to_string(), vec![Type::named("int64")]),
+                    ("Distance".to_string(), vec![Type::named("int64")]),
                 ],
             },
         )]
@@ -2854,7 +2865,27 @@ fn a_variant_of_two_payload_boxes_keeps_its_block_in_itself() {
                     .expect("the payloads fit"),
             ),
         });
-        assert!(!typed_payloads(&wide).is_inline());
+        assert!(typed_payloads(&wide).is_inline());
+        let mut binary =
+            TypedPayloads::from_values(layout, "Binary", vec![int64(0), leaf(), wide.clone()])
+                .unwrap();
+        assert!(binary.is_inline());
+        assert_eq!(
+            binary.clone().into_vec(),
+            vec![int64(0), leaf(), wide.clone()]
+        );
+        assert_eq!(binary.take(1), Some(leaf()));
+        assert!(!binary.holds_no_box(), "only the third word owns a child");
+        assert_eq!(binary.take(2), Some(wide));
+        assert!(binary.holds_no_box());
+        let triple =
+            TypedPayloads::from_values(layout, "Triple", vec![int64(0), int64(3), int64(42)])
+                .unwrap();
+        assert!(triple.is_inline());
+        assert_eq!(triple.clone().take(2), Some(int64(42)));
+        let heap = TypedPayloads::from_values(layout, "Heap", vec![leaf(); 4]).unwrap();
+        assert!(!heap.is_inline());
+        assert_eq!(heap.into_vec(), vec![leaf(); 4]);
 
         // A box that takes the variant points its view inside itself, where
         // the payload boxes lie.
@@ -2963,4 +2994,64 @@ fn a_registered_enum_layout_read_tells_a_null_cell_from_an_empty_one() {
             .expect("registered");
     let read = unsafe { registered_enum_layout(cell) }.expect("registered");
     assert!(std::ptr::eq(read, stored));
+}
+
+#[test]
+fn small_integer_variants_share_only_immutable_equal_values() {
+    use crate::native_runtime::aura_direct_enum_new_int64;
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+        .expect("registered");
+    in_task(move || {
+        let build = |index, value| unsafe { aura_direct_enum_new_int64(cell, index, value) };
+        for value in [0, 1, 42, 255] {
+            let a = build(6, value);
+            assert!(unsafe { &*a }.is_frozen());
+            assert_eq!(a, build(6, value));
+            assert_ne!(a, build(7, value));
+            assert_eq!(aura_direct_variant_payload_int64(a, 0), value);
+            assert_eq!(
+                unsafe { &*a }.list_access.load(Ordering::Acquire),
+                layout.access()
+            );
+            let taken = aura_direct_variant_take_payload(a, 0);
+            assert_eq!(unsafe { value_ref(taken) }, int64(value));
+            unsafe { aura_direct_release_value(taken) };
+            assert_eq!(aura_direct_variant_payload_int64(a, 0), value);
+        }
+        for value in [i64::MIN, -1, 256, i64::MAX] {
+            let boxed = build(6, value);
+            assert!(!unsafe { &*boxed }.is_frozen());
+            assert_eq!(aura_direct_variant_payload_int64(boxed, 0), value);
+            unsafe { aura_direct_release_value(boxed) };
+        }
+        assert!(!layout.has_single_int64(0));
+        assert!(!layout.has_single_int64(1));
+        assert!(!layout.has_single_int64(3));
+        assert!(!layout.has_single_int64(4));
+        assert!(!layout.has_single_int64(usize::MAX));
+        // A list can retain a frozen box directly. Writing the element
+        // first detaches it, leaving both the cache and other slots intact.
+        let list = boxed_value(Value::Vec(crate::runtime_value::VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("WordsTree")),
+            elements: crate::list_elements::ListElements::new(),
+            str_view: Default::default(),
+        }));
+        let item = build(6, 7);
+        aura_direct_vec_push_in_place(list, item);
+        aura_direct_vec_push_in_place(list, item);
+        let Value::Vec(vector) = (unsafe { &mut *(*list).value.get() }) else {
+            panic!()
+        };
+        let crate::list_elements::ListElements::Boxes(boxes) = &mut vector.elements else {
+            panic!()
+        };
+        assert_eq!(boxes[0].as_ptr(), item);
+        assert_eq!(boxes[1].as_ptr(), item);
+        *boxes[0].value_mut() = int64(100);
+        assert_ne!(boxes[0].as_ptr(), item);
+        assert_eq!(aura_direct_variant_payload_int64(boxes[1].as_ptr(), 0), 7);
+        unsafe { aura_direct_release_value(list) };
+    });
 }

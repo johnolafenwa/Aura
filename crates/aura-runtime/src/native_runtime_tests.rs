@@ -37661,9 +37661,9 @@ fn native_scalar_fill_checks_shape_length_and_unshared_storage() {
         );
         assert_eq!(list_view_len(list), 0);
         assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, kind, 65), 65);
-        assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, kind, 65), 0);
-        assert_eq!(list_view_len(list), 65);
-        for index in [0, 3, 64] {
+        assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, kind, 35), 35);
+        assert_eq!(list_view_len(list), 100);
+        for index in [0, 3, 64, 65, 99] {
             assert_eq!(
                 super::aura_direct_vec_index_scalar(list, index, kind),
                 bits,
@@ -37671,7 +37671,7 @@ fn native_scalar_fill_checks_shape_length_and_unshared_storage() {
             );
         }
         super::aura_direct_vec_push_scalar(list, bits, kind);
-        assert_eq!(list_view_len(list), 66);
+        assert_eq!(list_view_len(list), 101);
         lists.push(list);
     }
     assert_eq!(
@@ -37684,5 +37684,27 @@ fn native_scalar_fill_checks_shape_length_and_unshared_storage() {
     lists.push(locked);
     for list in lists {
         unsafe { release_value(list) };
+    }
+}
+
+#[test]
+fn formatted_integer_views_fit_the_callers_buffer() {
+    for prefix in ["", "clé:", "0123456789ab", "x\0β"] {
+        for value in [0, -1, 9, 10, -100, i64::MIN, i64::MAX] {
+            let mut bytes = [0xff; 34];
+            // SAFETY: a live prefix of at most twelve bytes and 32 writable bytes.
+            let len = unsafe {
+                super::aura_direct_format_view_i64(
+                    bytes[1..].as_mut_ptr(),
+                    prefix.as_ptr(),
+                    prefix.len(),
+                    value,
+                )
+            };
+            let expected = format!("{prefix}{value}");
+            assert_eq!(&bytes[1..1 + len], expected.as_bytes());
+            assert_eq!(bytes[0], 0xff);
+            assert!(bytes[1 + len..].iter().all(|&b| b == 0xff));
+        }
     }
 }

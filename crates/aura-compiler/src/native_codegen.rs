@@ -850,7 +850,7 @@ struct NativeCodegen<'a> {
     result_slot_plan: result_slots::ResultSlotPlan,
     /// The view twin of each function that has one, and its body without
     /// sinks when the function has such a body (see `str_slots`).
-    view_twins: HashMap<String, (FuncHandle, Option<FuncHandle>)>,
+    view_twins: HashMap<String, str_slots::ViewTwin<FuncHandle>>,
     function_thunks: HashMap<String, FuncHandle>,
     function_default_binders: HashMap<String, FuncHandle>,
     callable_shapes: HashMap<CallableShapeKey, CallableShape>,
@@ -1384,7 +1384,34 @@ impl<'a> NativeCodegen<'a> {
                 {
                     object.mark_inline(sinkless.unwrap_or(framed));
                 }
-                view_twins.insert(function.name.clone(), (framed, sinkless));
+                let result = if result_twins.contains_key(&function.name) {
+                    let signature = str_slots::view_twin_signature(
+                        result_twin_signature(function, &classes)?,
+                        params.len(),
+                    );
+                    Some(
+                        object
+                            .declare_function(
+                                &format!("aura_view_result_{mangled}"),
+                                Linkage::Local,
+                                &signature,
+                            )
+                            .map_err(|error| {
+                                format!("failed to declare view result function: {error}")
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                view_twins.insert(
+                    function.name.clone(),
+                    str_slots::ViewTwin {
+                        framed,
+                        sinkless,
+                        result,
+                        params: params.clone(),
+                    },
+                );
             }
             let thunk_signature = thunk_signature();
             if freestanding.is_none() {
@@ -1840,10 +1867,22 @@ impl<'a> NativeCodegen<'a> {
                 |codegen, builder| codegen.emit_function(builder, function, id, false, None),
             )?;
         }
-        if let Some((framed, sinkless)) = self.view_twins.get(&function.name).copied() {
-            let count = self.result_slot_plan.views[&function.name].len();
+        if let Some(twin) = self.view_twins.get(&function.name).cloned() {
+            let count = twin.params.len();
+            if let Some(id) = twin.result {
+                let signature = str_slots::view_twin_signature(
+                    result_twin_signature(function, &self.classes)?,
+                    count,
+                );
+                self.define_body(
+                    id,
+                    &signature,
+                    &format!("the view result body of `{}`", function.name),
+                    |codegen, builder| codegen.emit_function(builder, function, id, false, None),
+                )?;
+            }
             let signature = str_slots::view_twin_signature(signature.clone(), count);
-            for (id, without_sinks) in [(Some(framed), false), (sinkless, true)] {
+            for (id, without_sinks) in [(Some(twin.framed), false), (twin.sinkless, true)] {
                 let Some(id) = id else { continue };
                 self.define_body(
                     id,
@@ -2197,10 +2236,9 @@ impl<'a> NativeCodegen<'a> {
             }
             entry_index = end;
         }
-        let view_body = self
-            .view_twins
-            .get(&function.name)
-            .is_some_and(|(framed, sinkless)| *framed == func_id || *sinkless == Some(func_id));
+        let view_body = self.view_twins.get(&function.name).is_some_and(|twin| {
+            twin.framed == func_id || twin.sinkless == Some(func_id) || twin.result == Some(func_id)
+        });
         let str_slots = match self.result_slot_plan.views.get(&function.name) {
             Some(params) if view_body => str_slots::bind_view_params(
                 builder,
@@ -2561,17 +2599,22 @@ impl<'a> NativeCodegen<'a> {
         let mut view_twin_refs = HashMap::new();
         let mut twins = self.view_twins.iter().collect::<Vec<_>>();
         twins.sort_by(|left, right| left.0.cmp(right.0));
-        for (name, (framed, sinkless)) in twins {
+        for (name, bodies) in twins {
             let twin = str_slots::ViewTwin {
-                framed: builder.import_function(*framed),
-                sinkless: sinkless.map(|sinkless| builder.import_function(sinkless)),
-                params: self.result_slot_plan.views[name].clone(),
+                framed: builder.import_function(bodies.framed),
+                sinkless: bodies.sinkless.map(|id| builder.import_function(id)),
+                result: bodies.result.map(|id| builder.import_function(id)),
+                params: bodies.params.clone(),
             };
             view_twin_refs.insert(name.clone(), twin);
         }
-        let result_twin_body = (self.result_twins.get(&function.name) == Some(&func_id))
-            .then(|| result_slots::slot_parts(&function.return_type, &self.classes))
-            .flatten();
+        let result_twin_body = (self.result_twins.get(&function.name) == Some(&func_id)
+            || self
+                .view_twins
+                .get(&function.name)
+                .is_some_and(|twin| twin.result == Some(func_id)))
+        .then(|| result_slots::slot_parts(&function.return_type, &self.classes))
+        .flatten();
         let mut sinkless_refs = HashMap::new();
         let mut sinkless_functions = self.sinkless_functions.iter().collect::<Vec<_>>();
         sinkless_functions.sort_by(|left, right| left.0.cmp(right.0));
@@ -2779,10 +2822,25 @@ impl<'a> NativeCodegen<'a> {
                 &self.result_slot_plan.views,
             ),
         };
+        let integer_formats = if self.debug_info
+            || self.freestanding.is_some()
+            || self.module.ownership != crate::mir::MirOwnership::Explicit
+        {
+            HashMap::new()
+        } else {
+            str_slots::integer_formats(
+                function,
+                |place| explicit_locals.tracked.contains(place),
+                &self.result_slot_plan.views,
+            )
+        };
         let mut str_slots = str_slots;
-        str_slots.extend(str_slots::declare_element_slots(
+        str_slots.extend(str_slots::declare_local_slots(
             builder,
-            &str_elements,
+            str_elements
+                .lists
+                .keys()
+                .chain(integer_formats.values().map(|format| &format.local)),
             &mut variable_index,
         ));
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
@@ -3258,6 +3316,11 @@ impl<'a> NativeCodegen<'a> {
                     && !lookup_slots.contains(list)
                     && !lent_places.contains(list)
             });
+        let fills = if !self.safepoints_enabled && !self.debug_info && self.freestanding.is_none() {
+            fills::plans(function)
+        } else {
+            HashMap::new()
+        };
         let list_snapshots = list_snapshots::list_snapshot_regions(
             function,
             |list| {
@@ -3275,6 +3338,15 @@ impl<'a> NativeCodegen<'a> {
         )
         .into_iter()
         .filter_map(|region| {
+            // The zero-trip edge of a nested range can belong to an outer
+            // loop that bypasses the original append. Filling at entry
+            // writes the list even on that edge. Reload its view there.
+            if fills.iter().any(|(label, fill)| {
+                (region.list == fill.list || region.temps.contains(fill.list))
+                    && region.blocks.contains(*label)
+            }) {
+                return None;
+            }
             // An Array's loop reads its layout once when every element
             // access in it names the same number of coordinates.
             let array = match array_view_code(variable_types.get(&region.list)) {
@@ -3505,6 +3577,7 @@ impl<'a> NativeCodegen<'a> {
             (plan, variable)
         });
         let mut compiler = FunctionCompiler {
+            debugged,
             raw_cells: HashMap::new(),
             addressed_members: HashMap::new(),
             class_owners: class_drop::Owners::prepare(
@@ -3533,6 +3606,7 @@ impl<'a> NativeCodegen<'a> {
             view_twin_refs,
             str_slots,
             str_element_lists: str_elements.lists,
+            integer_formats,
             str_literal_lists: match self.freestanding {
                 Some(_) => HashSet::new(),
                 None => str_slots::str_literal_lists(function),
@@ -3799,9 +3873,7 @@ impl<'a> NativeCodegen<'a> {
             compiler.blocks.insert(function.entry.clone(), body);
         }
         compiler.prepare_union_read_buffers(function);
-        let allow_fills =
-            !self.safepoints_enabled && !self.debug_info && self.freestanding.is_none();
-        compiler.compile_reachable_blocks(function, &return_ty, allow_fills)?;
+        compiler.compile_reachable_blocks(function, &return_ty, fills)?;
         // A function on a call cycle pushes its record where a way first
         // calls out, warm or not.
         // A function on a call cycle defers its record past the calls of
@@ -5126,6 +5198,7 @@ fn direct_reverse_postorder(
 mod class_drop;
 
 struct FunctionCompiler<'a> {
+    debugged: bool,
     raw_cells: HashMap<String, (crate::c_layout::CStruct, Val)>,
     addressed_members: HashMap<String, Vec<String>>,
     class_owners: class_drop::Owners,
@@ -5171,6 +5244,7 @@ struct FunctionCompiler<'a> {
     str_slots: HashMap<String, str_slots::StrSlot>,
     /// Each `str` local that holds a list element as words, with the list.
     str_element_lists: HashMap<String, String>,
+    integer_formats: HashMap<String, str_slots::IntegerFormat>,
     /// The locals that hold the frozen copy of a literal of `str` literals
     /// (see `str_slots::str_literal_lists`).
     str_literal_lists: HashSet<String>,
@@ -6533,7 +6607,7 @@ impl<'a> FunctionCompiler<'a> {
         &mut self,
         function: &MirFunction,
         return_ty: &DirectType,
-        allow_fills: bool,
+        mut fills: HashMap<&str, fills::Fill<'_>>,
     ) -> std::result::Result<(), String> {
         let reachable = self.blocks.keys().cloned().collect::<HashSet<_>>();
         let order = direct_reverse_postorder(function, &reachable)?;
@@ -6595,11 +6669,7 @@ impl<'a> FunctionCompiler<'a> {
                 _ => None,
             };
             let first_block = self.builder.block_count();
-            let fill = if allow_fills {
-                fills::plan(function, block, &block_by_label)
-            } else {
-                None
-            };
+            let fill = fills.remove(label.as_str());
             self.compile_block(block, return_ty, fill)?;
             if let (Some(checked), Terminator::Goto(_) | Terminator::Match { .. }) =
                 (self.checked_variant.take(), &block.terminator)
@@ -8175,7 +8245,8 @@ impl<'a> FunctionCompiler<'a> {
                     self.compile_text_byte_slice(target, value)?;
                 } else if self.lent_elements.contains_key(target.as_str()) {
                     self.compile_lent_element_assign(target, value)?;
-                } else if self.compile_str_element_assign(target, value)?
+                } else if self.compile_integer_format(target, value)?
+                    || self.compile_str_element_assign(target, value)?
                     || self.compile_clone_move(target)?
                 {
                 } else if let Some(scalar) = self.compile_scalar_variant_payload(target, value)? {
@@ -12624,7 +12695,7 @@ impl<'a> FunctionCompiler<'a> {
         let quiet_places = self.drop_quiet_sinks(name, &mut mutable_sink_places);
         let mutable_sinks = self.install_sinks_for_places(&mutable_sink_places)?;
         let func_ref = match &view_twin {
-            Some((twin, _)) => twin.callee(mutable_sinks.0.is_some()),
+            Some((twin, _)) => self.view_callee(name, twin, mutable_sinks.0.is_some()),
             None => {
                 let func_ref = self.sinkless_callee(name, func_ref, &mutable_sinks);
                 let func_ref = self.result_twin_callee(name, func_ref);
@@ -20210,7 +20281,9 @@ impl<'a> FunctionCompiler<'a> {
         let quiet_places = self.drop_quiet_sinks(&method_function_name, &mut mutable_sink_places);
         let mutable_sinks = self.install_sinks_for_places(&mutable_sink_places)?;
         let func_ref = match &view_twin {
-            Some((twin, _)) => twin.callee(mutable_sinks.0.is_some()),
+            Some((twin, _)) => {
+                self.view_callee(&method_function_name, twin, mutable_sinks.0.is_some())
+            }
             None => {
                 let func_ref =
                     self.sinkless_callee(&method_function_name, func_ref, &mutable_sinks);

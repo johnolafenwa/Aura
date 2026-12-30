@@ -647,6 +647,16 @@ impl LlvmModule {
                 return Err(format!("LLVM failed to optimize the module: {error}"));
             }
         }
+        if optimize
+            && self.freestanding.is_none()
+            && machine
+                .get_triple()
+                .as_str()
+                .to_bytes()
+                .starts_with(b"x86_64-")
+        {
+            selections::mark(&module);
+        }
         if self.freestanding == Some(super::FreestandingTarget::X86_64Kernel) {
             x86_kernel::disable_red_zone(&context, &module);
         }
@@ -4614,6 +4624,9 @@ mod inline_asm;
 
 #[path = "native_backend_x86_kernel.rs"]
 mod x86_kernel;
+
+#[path = "native_backend_llvm_selections.rs"]
+mod selections;
 
 #[path = "native_backend_llvm_units.rs"]
 mod units;

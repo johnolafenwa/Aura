@@ -1727,3 +1727,140 @@ fn writes_to_external_bytes_copy_them_first() {
     );
     assert_eq!(released.load(SeqCst), 1);
 }
+
+#[test]
+fn short_name_lookups_touch_only_matching_candidates_and_follow_slot_changes() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[derive(Clone)]
+    struct Counted(Value, Rc<Cell<usize>>);
+    impl Keyed for Counted {
+        fn key(&self) -> &Value {
+            self.1.set(self.1.get() + 1);
+            &self.0
+        }
+
+        fn holds_nothing_to_free(&self) -> bool {
+            false
+        }
+    }
+
+    let reads = Rc::new(Cell::new(0));
+    let names = ["alpha", "beta", "gamma", "delta", "e", "z", "ø", "omega"];
+    let entries =
+        IndexedEntries::from_iter(names.iter().map(|name| Counted(text(name), reads.clone())));
+    reads.set(0);
+    assert_eq!(entries.position_scanning_small(&text("omega")), Some(7));
+    assert_eq!(reads.get(), 1, "a hit should read a single candidate");
+
+    let inline = |name: &str| Value::String(name.into());
+    let entries = IndexedEntries::from_iter(
+        names
+            .iter()
+            .map(|name| Counted(inline(name), reads.clone())),
+    );
+    reads.set(0);
+    assert_eq!(entries.position_scanning_small(&inline("omega")), Some(7));
+    assert_eq!(reads.get(), 1);
+
+    // Exercise collisions and NUL bytes with mixed string representations.
+    for i in 0..512 {
+        let mut packed = DictEntries::new();
+        let mut lookups = Vec::new();
+        for k in 0..8 {
+            let name = format!("{}\0{}", i, k);
+            let key = if k % 2 == 0 {
+                inline(&name)
+            } else {
+                text(&name)
+            };
+            packed.insert(key, int(k));
+            lookups.push(inline(&name));
+        }
+        for (k, key) in lookups.iter().enumerate() {
+            assert_eq!(packed.position_scanning_small(key), Some(k));
+            assert_eq!(packed.position(key), Some(k));
+        }
+        assert_eq!(
+            packed.position_scanning_small(&inline(&format!("{i}\0X"))),
+            None
+        );
+    }
+
+    // A stale hint after removal, detach, promotion, demotion or clear
+    // must never change the first entry returned for an equal key.
+    let mut dict = DictEntries::from_iter(
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (text(name), int(i as i64))),
+    );
+    let snapshot = dict.clone();
+    assert_eq!(dict.remove(&text("alpha")), Some((text("alpha"), int(0))));
+    assert_eq!(dict.position_scanning_small(&text("omega")), Some(6));
+    assert_eq!(snapshot.position_scanning_small(&text("omega")), Some(7));
+    dict.insert(text("alpha"), int(0));
+    dict.insert(text("another"), int(9));
+    assert_eq!(dict.position_scanning_small(&text("another")), Some(8));
+    dict.remove(&text("omega"));
+    assert_eq!(dict.position_scanning_small(&text("another")), Some(7));
+    dict.clear();
+    assert_eq!(dict.position_scanning_small(&text("another")), None);
+    dict.insert_str("another", int(13));
+    assert_eq!(dict.position_scanning_small(&text("another")), Some(0));
+    let duplicate = DictEntries::from(vec![(text("same"), int(1)), (text("same"), int(2))]);
+    assert_eq!(duplicate.position_scanning_small(&text("same")), Some(0));
+}
+
+#[test]
+fn a_large_integer_dict_checks_its_shortcut_against_the_live_entry() {
+    let hint = |dict: &DictEntries, key| match &dict.storage {
+        Storage::Large(large) => large.integer_slot(key),
+        _ => None,
+    };
+    let mut entries = DictEntries::new();
+    for key in 0..512 {
+        entries.insert_i64(key, int(1000 - key));
+    }
+    let mut original = entries.clone();
+    assert_eq!(hint(&entries, 511), Some(511));
+    assert_eq!(entries.insert_i64(511, int(-1)), Some(int(489)));
+    assert_eq!(entries.value_of_i64(511), Some(&int(-1)));
+    assert_eq!(original.value_of_i64(511), Some(&int(489)));
+    assert_eq!(entries.remove_i64(511), Some((int(511), int(-1))));
+    // Replace the same slot with another key. No stale index may
+    // identify the replacement as the removed key.
+    entries.insert_i64(-1, int(1));
+    assert_eq!(entries.value_of_i64(511), None);
+    for key in 0..300 {
+        entries.remove_i64(key);
+    }
+    for key in 0..511 {
+        let expected = (key >= 300).then(|| int(1000 - key));
+        assert_eq!(entries.value_of_i64(key), expected.as_ref());
+    }
+    for key in [i64::MIN, i64::MAX, 0, -1, 511] {
+        entries.insert_i64(key, int(key));
+        assert_eq!(entries.value_of_i64(key), Some(&int(key)));
+    }
+    entries.clear();
+    assert_eq!(entries.value_of_i64(-1), None);
+    original.clear();
+    for n in 0..128 {
+        original.insert_i64(n, int(n));
+    }
+    assert_eq!(hint(&original, 127), None);
+}
+
+#[test]
+fn a_dictionary_with_repeated_keys_keeps_its_first_integer() {
+    let mut pairs = (0..256).map(|key| (int(key), int(key))).collect::<Vec<_>>();
+    pairs.push((int(0), int(-1)));
+    let mut entries = DictEntries::from(pairs);
+    entries.insert_i64(400, int(3));
+    for key in [254, 255] {
+        assert_eq!(entries.value_of_i64(key), Some(&int(key)));
+    }
+    assert_eq!(entries.value_of_i64(0), Some(&int(0)));
+}

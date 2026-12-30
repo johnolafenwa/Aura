@@ -346,3 +346,14 @@ fn escape_refuses_a_result_over_the_string_limit() {
         host("regex::__aura_escape", vec![Value::string(dots)]).expect_err("over the string limit");
     assert_eq!(error.code.as_str(), "AU4005");
 }
+
+#[test]
+fn projected_matches_reject_invalid_scalar_offsets_before_iteration() {
+    for (start, end) in [(-1, 2), (2, 1), (0, 4)] {
+        let error = super::check_match_offsets(start, end, 3).unwrap_err();
+        assert_eq!(error.code, "AU4009");
+    }
+    super::check_match_offsets(3, 3, 3).unwrap();
+    let positions = call("regex::__aura_matches", &["", "é🚀"]).unwrap();
+    assert_eq!(items(&positions), int_values(&[0, 0, 1, 1, 2, 2]));
+}

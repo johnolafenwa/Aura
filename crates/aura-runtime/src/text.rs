@@ -477,6 +477,14 @@ pub(crate) struct ShortBytes {
 }
 
 impl ShortBytes {
+    /// A one-byte hint for a small dict scan. The lookup still compares
+    /// every byte of the candidate. Different lengths can have the same
+    /// word if the last bytes are zero.
+    #[inline(always)]
+    pub(crate) fn hint_byte(self) -> u8 {
+        (self.word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as u8 ^ self.len
+    }
+
     fn of(bytes: &[u8]) -> Option<Self> {
         let len = u8::try_from(bytes.len()).ok().filter(|len| *len <= 8)?;
         let word = bytes

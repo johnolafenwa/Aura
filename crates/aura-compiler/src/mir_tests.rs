@@ -16995,3 +16995,54 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
     .expect("the program lowers");
     assert!(clauses_in(&with, "image::__aura_encode") > 0);
 }
+
+#[test]
+fn regex_offset_loops_keep_checks_and_materialize_observable_matches() {
+    let program = checked_program(include_str!(
+        "../tests/fixtures/run-pass/regex_match_offsets.au"
+    ));
+    let module = lower(&program);
+    let uses = |module: &MirModule, caller: &str, callee_name: &str| {
+        module
+            .functions
+            .iter()
+            .filter(|f| f.name == caller)
+            .flat_map(|f| &f.blocks)
+            .flat_map(|b| &b.instructions)
+            .any(|instruction| {
+                let Instruction::Assign {
+                    value: Rvalue::Call { callee, .. },
+                    ..
+                } = instruction
+                else {
+                    return false;
+                };
+                match callee {
+                    CallTarget::Name(name) => name == callee_name,
+                    CallTarget::Member {
+                        dispatch: Some(MethodDispatch::Static { function }),
+                        ..
+                    } => function == callee_name,
+                    _ => false,
+                }
+            })
+    };
+    assert!(uses(&module, "offsets", "regex::__aura_matches"));
+    assert!(!uses(&module, "offsets", "regex::Regex.matches"));
+    assert!(uses(&module, "main", "regex::Regex.matches"));
+    assert!(uses(
+        &lower_with_source_locations(&program),
+        "offsets",
+        "regex::Regex.matches"
+    ));
+    let kept = lower_with_proved_checks(&program, false, |_| Ok::<_, ()>(BTreeSet::new()))
+        .unwrap()
+        .0;
+    assert!(uses(&kept, "offsets", "regex::__aura_matches"));
+    crate::native_codegen::emit_host_object(&module).expect("optimized loop emits");
+    let output = crate::run_mir(&module).expect("optimized loop runs");
+    assert_eq!(
+        output.stdout,
+        include_str!("../tests/fixtures/run-pass/regex_match_offsets.stdout")
+    );
+}

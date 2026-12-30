@@ -429,6 +429,11 @@ pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> 
         let loans = read_str_loans(caller);
         let own = positions.get(caller.name.as_str());
         let tracked = explicit.get(&caller.name).map(|locals| &locals.tracked);
+        let formats = integer_formats(
+            caller,
+            |place| tracked.is_some_and(|tracked| tracked.contains(place)),
+            &useful_views,
+        );
         let elements = element_slots(
             caller,
             |place| tracked.is_some_and(|tracked| tracked.contains(place)),
@@ -460,6 +465,7 @@ pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> 
                         || matches!(operand, Operand::Place(place)
                         if loans.contains(place.as_str())
                             || elements.lists.contains_key(place.as_str())
+                            || formats.values().any(|format| format.local == *place)
                             || own.is_some_and(|own| {
                                 own.get(place.as_str()).is_some_and(|position| {
                                     useful.contains(&(caller.name.as_str(), *position))
@@ -1125,6 +1131,124 @@ fn concat_side(operand: &Operand) -> bool {
     }
 }
 
+/// A short decimal f-string followed by a move to a local. Its bytes
+/// live in this invocation's frame. A callee that wants to keep a copy
+/// can materialize one through the existing view parameter path.
+pub(super) struct IntegerFormat {
+    pub(super) local: String,
+    prefix: String,
+    number: Operand,
+}
+
+pub(super) fn integer_formats(
+    function: &MirFunction,
+    tracked: impl Fn(&str) -> bool,
+    views: &HashMap<String, Vec<ViewParam>>,
+) -> HashMap<String, IntegerFormat> {
+    let mut formats = HashMap::new();
+    for block in &function.blocks {
+        for pair in block.instructions.windows(2) {
+            let [Instruction::Assign {
+                target: temp,
+                value: Rvalue::FormatString { parts },
+            }, Instruction::Assign {
+                target: local,
+                value: Rvalue::Use(Operand::MovePlace(moved)),
+            }] = pair
+            else {
+                continue;
+            };
+            if temp != moved || !temp.starts_with("%t") || !tracked(local) || local.contains('.') {
+                continue;
+            }
+            let (prefix, number) = match parts.as_slice() {
+                [MirFormatPart::Int64(number)] => ("", number),
+                [MirFormatPart::Literal(prefix), MirFormatPart::Int64(number)]
+                    if prefix.len() <= 12 =>
+                {
+                    (prefix.as_str(), number)
+                }
+                _ => continue,
+            };
+            let typed = |name: &str, ty: &str| {
+                function
+                    .local_types
+                    .iter()
+                    .any(|l| l.name == name && l.ty == Type::named(ty))
+            };
+            if !typed(local, "str")
+                || !typed(temp, "str")
+                || !matches!(number, Operand::Place(name) if typed(name, "int64"))
+            {
+                continue;
+            }
+            // Both assignments must be unique. The temporary has no other
+            // reader, and all uses of the local are reads of its bytes.
+            let mut read = false;
+            let mut mentions = Vec::new();
+            let safe = function.blocks.iter().all(|block| {
+                let names = |place: &str| {
+                    let root = place.split('.').next().unwrap_or(place);
+                    root == temp || root == local
+                };
+                if terminator_place_mentions(&block.terminator)
+                    .into_iter()
+                    .any(names)
+                {
+                    return false;
+                }
+                block.instructions.iter().all(|instruction| {
+                    if std::ptr::eq(instruction, &pair[0])
+                        || std::ptr::eq(instruction, &pair[1])
+                        || matches!(instruction, Instruction::Release {place} if place == local)
+                    {
+                        return true;
+                    }
+                    if matches!(instruction, Instruction::Assign {target, ..} if names(target)) {
+                        return false;
+                    }
+                    mentions.clear();
+                    instruction_place_mentions(instruction, &mut mentions);
+                    let mut uses = mentions.iter().copied().filter(|name| names(name));
+                    let Some(place) = uses.next() else {
+                        return true;
+                    };
+                    if place != local || !reads_words(instruction, local, views) {
+                        return false;
+                    }
+                    // A method may mention its receiver twice, once for
+                    // the value and once for its place. Reject any other
+                    // mixed use, such as also moving a second argument.
+                    if uses.next().is_some()
+                        && !matches!(instruction, Instruction::Assign {
+                        value: Rvalue::Call {
+                            callee: CallTarget::Runtime {
+                                receiver: Some(Operand::Place(name)), receiver_place: Some(base), ..
+                            }, args, ..
+                        }, ..
+                    } if name == local && base == local && args.is_empty())
+                    {
+                        return false;
+                    }
+                    read = true;
+                    true
+                })
+            });
+            if safe && read {
+                formats.insert(
+                    temp.clone(),
+                    IntegerFormat {
+                        local: local.clone(),
+                        prefix: prefix.to_owned(),
+                        number: number.clone(),
+                    },
+                );
+            }
+        }
+    }
+    formats
+}
+
 /// The element slots of `function`: the locals `lendable` allows that one
 /// element read of a local `list[str]` assigns, that only instructions
 /// that read them name, that no terminator names, and that some
@@ -1315,10 +1439,12 @@ pub(super) fn view_twin_signature(mut signature: Signature, count: usize) -> Sig
 
 /// The bodies of a view twin as a body under construction calls them.
 #[derive(Clone, Debug)]
-pub(super) struct ViewTwin {
-    pub(super) framed: FuncRef,
+pub(super) struct ViewTwin<T = FuncRef> {
+    pub(super) framed: T,
     /// The body without write-through sinks, when the function has one.
-    pub(super) sinkless: Option<FuncRef>,
+    pub(super) sinkless: Option<T>,
+    /// The body returning its Result as words, when the function has one.
+    pub(super) result: Option<T>,
     pub(super) params: Vec<ViewParam>,
 }
 
@@ -1349,13 +1475,13 @@ impl StrSlot {
     }
 }
 
-/// Declares the `ptr` and `len` of each local `elements` holds as words.
-pub(super) fn declare_element_slots(
+/// Declares the `ptr` and `len` of each local held as words.
+pub(super) fn declare_local_slots<'a>(
     builder: &mut dyn FunctionBackend,
-    elements: &ElementSlots,
+    locals: impl Iterator<Item = &'a String>,
     variable_index: &mut usize,
 ) -> HashMap<String, StrSlot> {
-    let mut locals = elements.lists.keys().collect::<Vec<_>>();
+    let mut locals = locals.collect::<Vec<_>>();
     locals.sort();
     let mut slots = HashMap::new();
     for local in locals {
@@ -2120,7 +2246,7 @@ impl FunctionCompiler<'_> {
 
     /// The view twin a call of `name` with `args` enters, and the words
     /// the call has for each parameter the twin takes as words: the
-    /// function has a twin, the call asks for no other body of it, and it
+    /// function has a twin with the requested return convention, and it
     /// has each such argument as words.
     pub(super) fn view_twin_call(
         &self,
@@ -2129,7 +2255,7 @@ impl FunctionCompiler<'_> {
         generic: bool,
     ) -> Option<(ViewTwin, HashMap<usize, HeldWords>)> {
         let twin = self.view_twin_refs.get(name)?;
-        if generic || self.result_twin_request.as_deref() == Some(name) {
+        if generic || (self.result_twin_request.as_deref() == Some(name) && twin.result.is_none()) {
             return None;
         }
         let mut held = HashMap::new();
@@ -2140,6 +2266,18 @@ impl FunctionCompiler<'_> {
             held.insert(param.position, self.words_of(&argument.value)?);
         }
         Some((twin.clone(), held))
+    }
+
+    /// Pass string views even when the call also returns a Result in
+    /// registers. The combined body uses the same sinks as a result twin.
+    pub(super) fn view_callee(&mut self, name: &str, twin: &ViewTwin, sinks: bool) -> FuncRef {
+        if self.result_twin_request.as_deref() == Some(name) {
+            self.result_twin_called = true;
+            return twin
+                .result
+                .expect("view_twin_call checked the return convention");
+        }
+        twin.callee(sinks)
     }
 
     /// Loads the words `held` names. `boxed` says whether the reader may
@@ -2717,6 +2855,42 @@ impl FunctionCompiler<'_> {
         self.str_element_lists
             .retain(|local, _| !dropped.contains(local));
         self.str_slots.retain(|local, _| !dropped.contains(local));
+    }
+
+    /// Fuse the two adjacent assignments selected by `integer_formats`.
+    /// A signed decimal int64 occupies at most 20 bytes, leaving 12
+    /// bytes in the slot for the literal.
+    pub(super) fn compile_integer_format(
+        &mut self,
+        target: &str,
+        value: &Rvalue,
+    ) -> Result<bool, String> {
+        if self.integer_formats.contains_key(target) {
+            return Ok(true);
+        }
+        let Rvalue::Use(Operand::MovePlace(temp)) = value else {
+            return Ok(false);
+        };
+        let Some(format) = self.integer_formats.remove(temp) else {
+            return Ok(false);
+        };
+        debug_assert_eq!(format.local, target);
+        if self.emptied_store_root.take().as_deref() != Some(target) {
+            self.release_root_words(target)?;
+        }
+        let word = self.load_operand(&format.number)?.values[0];
+        let (prefix, len) = self.string_constant(format.prefix.as_bytes())?;
+        let slot = self.builder.create_sized_stack_slot(32, 3);
+        let out = self.builder.stack_addr(types::I64, slot, 0);
+        let written = self
+            .builder
+            .call(
+                self.runtime[RuntimeFn::FormatViewI64],
+                &[out, prefix, len, word],
+            )
+            .results[0];
+        self.define_str_slot(target, out, written)?;
+        Ok(true)
     }
 
     /// Assigns the element read `value` to `target` as words, when

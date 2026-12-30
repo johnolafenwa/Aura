@@ -21475,7 +21475,7 @@ def main() -> int32:
 
 #[test]
 fn native_scalar_fill_and_serial_root_only_for_independent_loops() {
-    let references = |source| {
+    let references = |source: &str| {
         let module = lower_source_to_mir(source).unwrap();
         let object = emit_host_object(&module).unwrap();
         object_referenced_symbols(&object)
@@ -21484,6 +21484,12 @@ fn native_scalar_fill_and_serial_root_only_for_independent_loops() {
     let simple = references(include_str!("../tests/fixtures/run-pass/scalar_fill.au"));
     assert!(has(&simple, "aura_direct_run_serial_root"), "{simple:?}");
     assert!(has(&simple, "aura_direct_vec_fill_scalar"), "{simple:?}");
+    let extend = references(include_str!("../tests/fixtures/run-pass/scalar_extend.au"));
+    assert!(has(&extend, "aura_direct_vec_fill_scalar"), "{extend:?}");
+    let nested = references(include_str!(
+        "../tests/fixtures/run-pass/scalar_fill_nested.au"
+    ));
+    assert!(has(&nested, "aura_direct_vec_fill_scalar"), "{nested:?}");
     let comprehension = references("def main():\n    print([1 for _ in range(50)])\n");
     assert!(
         has(&comprehension, "aura_direct_vec_fill_scalar"),
@@ -21514,5 +21520,57 @@ def main():
         let source = format!("def main():\n    mut v = 0\n    mut xs: list[int64] = []\n    for i in range(10):\n        {push}\n    print(xs)\n");
         let calls = references(&source);
         assert!(!has(&calls, "aura_direct_vec_fill_scalar"), "{source}");
+    }
+}
+
+#[test]
+fn a_single_int64_payload_can_use_the_immutable_variant_cache() {
+    let program = include_str!("../tests/fixtures/run-pass/enum_small_integer.au");
+    let module = lower_source_to_mir(program).unwrap();
+    let object = emit_host_object(&module).unwrap();
+    let names = exact_referenced_symbols(&object);
+    assert!(names.contains("aura_direct_enum_new_int64"), "{names:?}");
+    // A pair still uses the ordinary constructor.
+    assert!(names.contains("aura_direct_enum_new_typed"), "{names:?}");
+}
+
+#[test]
+fn formatted_integer_views_can_be_forwarded_through_result_calls() {
+    let source = include_str!("../tests/fixtures/run-pass/formatted_views.au");
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let symbols = exact_referenced_symbols(&object);
+    assert!(
+        symbols.contains("aura_direct_format_view_i64"),
+        "{symbols:?}"
+    );
+    assert!(
+        !symbols.contains("aura_direct_format_begin_i64"),
+        "{symbols:?}"
+    );
+    assert!(
+        symbols.contains("aura_direct_map_get_str_word"),
+        "{symbols:?}"
+    );
+    let calls = object_function_referenced_symbols(&object, "aura_fn_main");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.contains("aura_view_result_aura_fn_lookup")),
+        "{calls:?}"
+    );
+    for body in [
+        "key = f\"abcdefghijklX{n}\"\n    print(key.byte_len())",
+        "key = f\"x{n}y\"\n    print(key.byte_len())",
+        "mut key = f\"x{n}\"\n    key = \"word\"\n    print(key.byte_len())",
+        "key = f\"x{n}\"\n    print(key)",
+    ] {
+        let source = format!("def main():\n    n = 9\n    {body}\n");
+        let mir = lower_source_to_mir(&source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        assert!(
+            !exact_referenced_symbols(&object).contains("aura_direct_format_view_i64"),
+            "{body}"
+        );
     }
 }

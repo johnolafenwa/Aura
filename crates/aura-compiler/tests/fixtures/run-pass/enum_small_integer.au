@@ -1,0 +1,30 @@
+enum Cell:
+    Count(n: int64)
+    Price(n: int64)
+    Pair(a: int64, b: int64)
+
+
+def read(cell: Cell) -> int64:
+    match cell:
+        case Cell.Count(n):
+            return n
+        case Cell.Price(n):
+            return -n
+        case Cell.Pair(a, b):
+            return a + b
+
+
+def main():
+    mut cells: list[Cell] = []
+    for _ in range(4):
+        cells.append(Cell.Count(n=42))
+    cells[0] = Cell.Price(n=42)
+    cells[2] = Cell.Count(n=123456)
+    cells[3] = Cell.Pair(a=4, b=6)
+    for cell in cells:
+        print(read(cell))
+    print(read(Cell.Count(n=-1)))
+    print(read(Cell.Count(n=0)))
+    print(read(Cell.Count(n=255)))
+    print(read(Cell.Count(n=256)))
+    print(read(Cell.Count(n=9223372036854775807)))

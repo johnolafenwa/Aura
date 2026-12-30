@@ -73,6 +73,11 @@ pub struct EnumLayout {
 
 /// Where one variant keeps its payloads.
 struct VariantPlan {
+    /// Shared by every value of this variant. The back reference to the
+    /// registered layout is available once registration has finished.
+    key: OnceLock<VariantKey>,
+    /// Initialized only for variants built with a small int64 payload.
+    small_integers: OnceLock<Box<[AtomicUsize; 256]>>,
     name: RuntimeName,
     payloads: Vec<Place>,
     /// The offset of each payload kept in a box of its own, in order.
@@ -85,7 +90,7 @@ struct VariantPlan {
     /// Whether every payload is held in place and needs no drop, so the
     /// block copies as bytes and drops by freeing it.
     bytes_only: bool,
-    /// Whether the block is two words or less of bytes only, or of boxes
+    /// Whether the block is three words or less of bytes only, or of boxes
     /// and bytes only, which the variant keeps in its own
     /// [`TypedPayloads::words`] instead of on the heap: a JSON number or
     /// bool, or a tree node with two boxed children, costs no allocation
@@ -131,26 +136,40 @@ impl EnumLayout {
         self.variants.get(index).map(|variant| &variant.name)
     }
 
-    /// The frozen box every build of variant `index` shares, when the
-    /// variant has no payloads: `make` builds it the first time. A variant
-    /// with no payloads holds nothing that could change, so one box serves
-    /// every thread, and retains and releases skip it.
+    pub(crate) fn has_single_int64(&self, index: usize) -> bool {
+        self.variants.get(index).is_some_and(|plan| {
+            matches!(plan.payloads.as_slice(), [Place { offset: 0, layout }]
+                if matches!(self.table().get(*layout).kind, LayoutKind::Scalar(ScalarLayout::Int64)))
+        })
+    }
+
+    /// A frozen box for a unit variant or one small int64. These values
+    /// contain no references. Each layout, variant and payload has a
+    /// separate slot, so all threads can read the box without retaining it.
     ///
     /// When another thread stores its box first, `discard` gets this
     /// thread's. `keep` gets the slot of a box this call stored, for
     /// freeing it when the program ends.
-    pub(crate) fn unit_box(
+    pub(crate) fn shared_box(
         &'static self,
         index: usize,
+        integer: Option<i64>,
         make: impl FnOnce() -> usize,
         discard: impl FnOnce(usize),
         keep: impl FnOnce(&'static AtomicUsize),
     ) -> Option<usize> {
         let plan = self.variants.get(index)?;
-        if !plan.payloads.is_empty() {
-            return None;
-        }
-        let slot = &self.unit_boxes[index];
+        let slot = match integer {
+            None if plan.payloads.is_empty() => &self.unit_boxes[index],
+            Some(word) if self.has_single_int64(index) => {
+                let byte = u8::try_from(word).ok()?;
+                let slots = plan
+                    .small_integers
+                    .get_or_init(|| Box::new([const { AtomicUsize::new(0) }; 256]));
+                &slots[usize::from(byte)]
+            }
+            _ => return None,
+        };
         let stored = slot.load(Ordering::Acquire);
         if stored != 0 {
             return Some(stored);
@@ -258,6 +277,8 @@ impl EnumLayout {
                             && block.align() <= std::mem::align_of::<InlineWords>()
                     });
                 VariantPlan {
+                    key: OnceLock::new(),
+                    small_integers: OnceLock::new(),
                     name: layout_name(variant.name.as_str()),
                     payloads,
                     box_offsets,
@@ -448,25 +469,30 @@ fn missing_enum_layout(null_cell: bool) -> String {
 }
 
 /// The words a variant whose plan is `inline` keeps its block in.
-type InlineWords = [u64; 2];
+type InlineWords = [u64; 3];
 
-/// [`TypedPayloads::inline`] of a variant with a heap block or none.
+/// [`VariantKey::inline`] of a variant with a heap block or none.
 const HEAP_BLOCK: u8 = 0;
-/// [`TypedPayloads::inline`] of a variant whose block in its words holds
+/// [`VariantKey::inline`] of a variant whose block in its words holds
 /// bytes only.
 const INLINE_BYTES: u8 = 1;
-/// [`TypedPayloads::inline`] of a variant whose block in its words holds
+/// [`VariantKey::inline`] of a variant whose block in its words holds
 /// payload boxes, which its drop releases.
 const INLINE_BOXES: u8 = 2;
 
+/// One word per value identifies both the layout and the variant. This
+/// leaves three words for payloads without growing `Value` or its box.
+struct VariantKey {
+    layout: &'static EnumLayout,
+    plan: &'static VariantPlan,
+    variant: usize,
+    /// `HEAP_BLOCK`, `INLINE_BYTES` or `INLINE_BOXES`.
+    inline: u8,
+}
+
 /// The payloads of one variant, in its enum's layout.
 pub struct TypedPayloads {
-    layout: &'static EnumLayout,
-    variant: u32,
-    /// Where the block lies: `HEAP_BLOCK`, `INLINE_BYTES` or
-    /// `INLINE_BOXES`, as the variant's plan says, kept here so a drop
-    /// reads no plan.
-    inline: u8,
+    key: &'static VariantKey,
     /// For a variant whose plan is `inline`, its block. Its address is
     /// where the variant lies, so a box that holds the variant points its
     /// view here once the variant is in the box (see `allocate_box`), and
@@ -509,24 +535,27 @@ impl TypedPayloads {
     /// Variant `variant` with its block, `data` when it lies on the heap.
     fn with_block(layout: &'static EnumLayout, variant: usize, data: Option<NonNull<u8>>) -> Self {
         let plan = &layout.variants[variant];
-        let inline = match (plan.inline, plan.bytes_only) {
-            (false, _) => HEAP_BLOCK,
-            (true, true) => INLINE_BYTES,
-            (true, false) => INLINE_BOXES,
-        };
+        let key = plan.key.get_or_init(|| VariantKey {
+            layout,
+            plan,
+            variant,
+            inline: match (plan.inline, plan.bytes_only) {
+                (false, _) => HEAP_BLOCK,
+                (true, true) => INLINE_BYTES,
+                (true, false) => INLINE_BOXES,
+            },
+        });
         let first = data.map_or(0, |data| data.as_ptr() as usize as u64);
         Self {
-            layout,
-            variant: variant as u32,
-            inline,
-            words: std::cell::UnsafeCell::new([first, 0]),
+            key,
+            words: std::cell::UnsafeCell::new([first, 0, 0]),
         }
     }
 
     /// The heap block, for a variant that keeps one.
     #[inline]
     fn heap(&self) -> Option<NonNull<u8>> {
-        if self.inline != HEAP_BLOCK {
+        if self.key.inline != HEAP_BLOCK {
             return None;
         }
         // SAFETY: nothing writes the words while `&self` lives.
@@ -535,7 +564,7 @@ impl TypedPayloads {
 
     /// Forgets the heap block, which the caller frees.
     fn forget_heap(&mut self) {
-        if self.inline == HEAP_BLOCK {
+        if self.key.inline == HEAP_BLOCK {
             self.words.get_mut()[0] = 0;
         }
     }
@@ -642,16 +671,16 @@ impl TypedPayloads {
     }
 
     pub fn layout(&self) -> &'static EnumLayout {
-        self.layout
+        self.key.layout
     }
 
     /// The variant's index in its enum.
     pub fn variant(&self) -> usize {
-        self.variant as usize
+        self.key.variant
     }
 
     pub fn variant_name(&self) -> &'static RuntimeName {
-        &self.layout.variants[self.variant()].name
+        &self.key.plan.name
     }
 
     /// The block's address, which generated code reads payloads at, or 0
@@ -663,7 +692,7 @@ impl TypedPayloads {
     /// Whether the variant keeps its block in itself, so the block's
     /// address changes when the variant moves.
     pub fn is_inline(&self) -> bool {
-        self.inline != HEAP_BLOCK
+        self.key.inline != HEAP_BLOCK
     }
 
     fn block(&self) -> Option<*const u8> {
@@ -681,7 +710,7 @@ impl TypedPayloads {
     }
 
     fn places(&self) -> &'static [Place] {
-        &self.layout.variants[self.variant()].payloads
+        &self.key.plan.payloads
     }
 
     fn place(&self, index: usize) -> Option<Place> {
@@ -710,13 +739,15 @@ impl TypedPayloads {
     unsafe fn write_dead(&mut self, index: usize, value: Value) {
         let place = self.places()[index];
         let address = self.address_mut(place);
-        if self.layout.is_box(place) {
-            let boxed = (self.layout.ops.tagged_box)(value, self.layout.handle_tag(place));
+        if self.key.layout.is_box(place) {
+            let boxed = (self.key.layout.ops.tagged_box)(value, self.key.layout.handle_tag(place));
             // SAFETY: the slot's pointer is dead.
             unsafe { std::ptr::write(address.cast::<Option<ElementBox>>(), Some(boxed)) };
         } else {
             // SAFETY: the caller's contract.
-            unsafe { (self.layout.ops.write)(self.layout.table(), place.layout, value, address) };
+            unsafe {
+                (self.key.layout.ops.write)(self.key.layout.table(), place.layout, value, address)
+            };
         }
     }
 
@@ -734,7 +765,7 @@ impl TypedPayloads {
     /// block (see [`Self::release_boxes`]) holds none.
     pub fn payload_box(&self, index: usize) -> Option<&ElementBox> {
         let place = self.place(index)?;
-        if !self.layout.is_box(place) || self.block().is_none() {
+        if !self.key.layout.is_box(place) || self.block().is_none() {
             return None;
         }
         // SAFETY: the slot holds a box pointer, and `&self` keeps the block.
@@ -747,22 +778,22 @@ impl TypedPayloads {
     /// its block, so its drop looks for no nested variant.
     #[inline]
     pub fn holds_no_box(&self) -> bool {
-        match self.inline {
+        match self.key.inline {
             // No heap block is no block, so the plan is read only for a
             // heap block.
-            HEAP_BLOCK => self.heap().is_none() || self.layout.variants[self.variant()].bytes_only,
+            HEAP_BLOCK => self.heap().is_none() || self.key.plan.bytes_only,
             INLINE_BYTES => true,
             // Released boxes leave the words clear (see `release_boxes`),
             // which is tested first.
             // SAFETY: nothing writes the words while `&self` lives.
-            _ => (unsafe { *self.words.get() }) == [0; 2] || self.inline_boxes_released(),
+            _ => (unsafe { *self.words.get() }) == [0; 3] || self.inline_boxes_released(),
         }
     }
 
     /// Whether every box slot of a block kept in the words is null.
     #[inline(never)]
     fn inline_boxes_released(&self) -> bool {
-        let plan = &self.layout.variants[self.variant()];
+        let plan = self.key.plan;
         let block = self.words.get().cast_const().cast::<u8>();
         plan.box_offsets.iter().all(|offset| {
             // SAFETY: the offset is a box slot of the block in the words,
@@ -776,7 +807,7 @@ impl TypedPayloads {
     /// which copies as bytes.
     pub fn boxed_payloads_all(&self, leaf: impl Fn(&Value) -> bool) -> bool {
         // A variant whose payloads need no drop holds no box.
-        self.layout.variants[self.variant()].bytes_only
+        self.key.plan.bytes_only
             || (0..self.len()).all(|index| {
                 self.payload_box(index)
                     .is_none_or(|boxed| leaf(boxed.value()))
@@ -793,14 +824,14 @@ impl TypedPayloads {
     ///
     /// When `values` runs out before the boxes do.
     pub fn copy_with_boxes(&self, mut values: impl Iterator<Item = Value>) -> Self {
-        let mut copy = Self::new(self.layout, self.variant());
-        let table = self.layout.table();
+        let mut copy = Self::new(self.key.layout, self.variant());
+        let table = self.key.layout.table();
         for place in self.places() {
             let (source, target) = (self.address(*place), copy.address_mut(*place));
-            if !self.layout.is_box(*place) {
+            if !self.key.layout.is_box(*place) {
                 // SAFETY: the place holds a value of its layout, the copy's
                 // bytes are dead, and the two blocks are distinct.
-                unsafe { (self.layout.ops.clone)(table, place.layout, source, target) };
+                unsafe { (self.key.layout.ops.clone)(table, place.layout, source, target) };
                 continue;
             }
             // SAFETY: both slots hold box pointers, and the copy's is null.
@@ -818,7 +849,7 @@ impl TypedPayloads {
     pub fn get(&self, index: usize) -> Option<Cow<'_, Value>> {
         let place = self.place(index)?;
         let address = self.address(place);
-        if self.layout.is_box(place) {
+        if self.key.layout.is_box(place) {
             // SAFETY: the slot holds a box pointer.
             return Some(match unsafe { payload_box_ref(address) }.as_ref() {
                 Some(boxed) => Cow::Borrowed(boxed.value()),
@@ -827,7 +858,7 @@ impl TypedPayloads {
         }
         // SAFETY: the place holds a value of its layout.
         Some(Cow::Owned(unsafe {
-            (self.layout.ops.read)(self.layout.table(), place.layout, address)
+            (self.key.layout.ops.read)(self.key.layout.table(), place.layout, address)
         }))
     }
 
@@ -836,7 +867,7 @@ impl TypedPayloads {
     /// 0 or 1. `None` for any other payload.
     pub fn scalar_bits(&self, index: usize) -> Option<(ScalarLayout, i64)> {
         let place = self.place(index)?;
-        let LayoutKind::Scalar(scalar) = self.layout.table().get(place.layout).kind else {
+        let LayoutKind::Scalar(scalar) = self.key.layout.table().get(place.layout).kind else {
             return None;
         };
         let address = self.address(place);
@@ -861,7 +892,7 @@ impl TypedPayloads {
     pub fn take(&mut self, index: usize) -> Option<Value> {
         let place = self.place(index)?;
         let address = self.address_mut(place);
-        if self.layout.is_box(place) {
+        if self.key.layout.is_box(place) {
             // SAFETY: the slot holds a box pointer.
             return Some(
                 unsafe { payload_box_mut(address) }
@@ -869,11 +900,11 @@ impl TypedPayloads {
                     .map_or(Value::Unit, ElementBox::into_value),
             );
         }
-        let table = self.layout.table();
+        let table = self.key.layout.table();
         // SAFETY: the place holds a value of its layout, and its bytes are
         // zeroed once it is taken.
         unsafe {
-            let value = (self.layout.ops.take)(table, place.layout, address);
+            let value = (self.key.layout.ops.take)(table, place.layout, address);
             std::ptr::write_bytes(address, 0, table.get(place.layout).size as usize);
             Some(value)
         }
@@ -884,7 +915,7 @@ impl TypedPayloads {
     /// moved out.
     pub fn take_box(&mut self, index: usize) -> Option<ElementBox> {
         let place = self.place(index)?;
-        if !self.layout.is_box(place) {
+        if !self.key.layout.is_box(place) {
             return None;
         }
         // SAFETY: the slot holds a box pointer, and `&mut self` keeps the
@@ -898,8 +929,7 @@ impl TypedPayloads {
         let payloads = (0..this.len())
             .map(|index| this.take(index).expect("index in range"))
             .collect();
-        if let (Some(data), Some(block)) = (this.heap(), this.layout.variants[this.variant()].block)
-        {
+        if let (Some(data), Some(block)) = (this.heap(), this.key.plan.block) {
             // SAFETY: every payload is moved out, so the block holds nothing
             // to drop, and it came from the pool with this layout.
             unsafe { super::free_layout_block(data, block) };
@@ -912,7 +942,7 @@ impl TypedPayloads {
     /// is kept in a box, so the variant drops nothing more. Otherwise does
     /// nothing and gives false.
     pub(crate) fn release_boxes(&mut self, mut release: impl FnMut(*mut OpaqueValue)) -> bool {
-        let plan = &self.layout.variants[self.variant()];
+        let plan = self.key.plan;
         if !plan.drops_boxes_only {
             return false;
         }
@@ -929,7 +959,7 @@ impl TypedPayloads {
         // A block kept in the words holds nothing to drop now, and is
         // cleared so its drop finds that at once; a heap block is freed.
         if self.is_inline() {
-            *self.words.get_mut() = [0; 2];
+            *self.words.get_mut() = [0; 3];
         }
         if let Some(heap) = self.heap() {
             self.forget_heap();
@@ -953,13 +983,11 @@ impl TypedPayloads {
 
 impl Clone for TypedPayloads {
     fn clone(&self) -> Self {
-        let plan = &self.layout.variants[self.variant()];
+        let plan = self.key.plan;
         if plan.bytes_only {
             if self.is_inline() {
                 return Self {
-                    layout: self.layout,
-                    variant: self.variant,
-                    inline: self.inline,
+                    key: self.key,
                     // SAFETY: nothing writes the words while `&self` lives.
                     words: std::cell::UnsafeCell::new(unsafe { *self.words.get() }),
                 };
@@ -973,15 +1001,15 @@ impl Clone for TypedPayloads {
                 };
                 copy
             });
-            return Self::with_block(self.layout, self.variant(), data);
+            return Self::with_block(self.key.layout, self.variant(), data);
         }
-        let mut copy = Self::new(self.layout, self.variant());
-        let table = self.layout.table();
+        let mut copy = Self::new(self.key.layout, self.variant());
+        let table = self.key.layout.table();
         for place in self.places() {
             // SAFETY: each place of the block holds a value of its layout,
             // the copy's bytes are dead, and the two blocks are distinct.
             unsafe {
-                (self.layout.ops.clone)(
+                (self.key.layout.ops.clone)(
                     table,
                     place.layout,
                     self.address(*place),
@@ -1033,17 +1061,17 @@ impl PartialTypedPayloads {
 
 impl Drop for PartialTypedPayloads {
     fn drop(&mut self) {
-        let plan = &self.typed.layout.variants[self.typed.variant()];
+        let plan = self.typed.key.plan;
         let Some(block) = plan.block else {
             return;
         };
         if !plan.bytes_only {
-            let table = self.typed.layout.table();
+            let table = self.typed.key.layout.table();
             for index in 0..self.initialized {
                 let place = self.typed.places()[index];
                 // SAFETY: slots `0..self.initialized` were written and are live.
                 unsafe {
-                    (self.typed.layout.ops.drop)(
+                    (self.typed.key.layout.ops.drop)(
                         table,
                         place.layout,
                         self.typed.address_mut(place),
@@ -1065,14 +1093,14 @@ impl Drop for TypedPayloads {
     // that test inlines and the rest stays out of line.
     #[inline]
     fn drop(&mut self) {
-        match self.inline {
+        match self.key.inline {
             HEAP_BLOCK => {
                 if let Some(data) = self.heap() {
                     self.drop_block(Some(data));
                 }
             }
             // Cleared words hold no box, as a released variant's do.
-            INLINE_BOXES if *self.words.get_mut() != [0; 2] => self.drop_block(None),
+            INLINE_BOXES if *self.words.get_mut() != [0; 3] => self.drop_block(None),
             _ => {}
         }
     }
@@ -1084,18 +1112,18 @@ impl TypedPayloads {
     /// frees a heap block.
     #[inline(never)]
     fn drop_block(&mut self, data: Option<NonNull<u8>>) {
-        let plan = &self.layout.variants[self.variant()];
+        let plan = self.key.plan;
         let Some(block) = plan.block else {
             return;
         };
         let Some(data) = data else {
-            let table = self.layout.table();
+            let table = self.key.layout.table();
             // SAFETY: each place holds a value of its layout, with null
             // boxes where payloads are moved out, and nothing reads the
             // block again.
             unsafe {
                 for place in self.places() {
-                    (self.layout.ops.drop)(table, place.layout, self.address_mut(*place));
+                    (self.key.layout.ops.drop)(table, place.layout, self.address_mut(*place));
                 }
             }
             return;
@@ -1106,12 +1134,12 @@ impl TypedPayloads {
             unsafe { super::free_layout_block(data, block) };
             return;
         }
-        let table = self.layout.table();
+        let table = self.key.layout.table();
         // SAFETY: each place holds a value of its layout, with null boxes
         // where payloads are moved out, and nothing reads the block again.
         unsafe {
             for place in self.places() {
-                (self.layout.ops.drop)(table, place.layout, self.address_mut(*place));
+                (self.key.layout.ops.drop)(table, place.layout, self.address_mut(*place));
             }
             super::free_layout_block(data, block);
         }

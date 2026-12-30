@@ -9,12 +9,14 @@ Last updated: 2026-12-30
 - Done: branched from `d99a2145`, fused scalar generator reductions,
   derived checked prefix bounds and profiled the slow programs. Added a
   single-worker entry for native programs with no task starts and a bulk
-  fill for counted scalar lists.
+  fill for counted scalar lists. Added compact enum payloads, short
+  key lookups, match offsets, branchless index hints and borrowed
+  formatted integers. Corrected nested fills and checked LZW output.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust.
-- Remaining: optimize the slow programs, test each change and repeat
-  both comparisons.
+- Remaining: test short nested lists, repeat the example walk, measure
+  the full suite and address the remaining slow programs.
 
 ## Remove proved checks by default (in review)
 

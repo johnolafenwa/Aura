@@ -9310,6 +9310,34 @@ fn i64_decimal(value: i64, digits: &mut [u8; I64_DECIMAL_BYTES]) -> &str {
     unsafe { str::from_utf8_unchecked(&digits[start..]) }
 }
 
+/// Write a short f-string into the caller's frame and return its byte
+/// length. The decimal part uses at most 20 bytes, including the sign.
+///
+/// # Safety
+///
+/// `out` has 32 writable bytes and does not overlap the `len` bytes of
+/// the UTF-8 literal at `ptr`. Its length is at most 12.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_format_view_i64(
+    out: *mut u8,
+    ptr: *const u8,
+    len: usize,
+    value: i64,
+) -> usize {
+    debug_assert!(len <= 12);
+    let mut scratch = [0; I64_DECIMAL_BYTES];
+    let digits = i64_decimal(value, &mut scratch);
+    // SAFETY: both sources are live and disjoint from the output.
+    // The two copies together fit by the bounds above.
+    unsafe {
+        if len != 0 {
+            std::ptr::copy_nonoverlapping(ptr, out, len);
+        }
+        std::ptr::copy_nonoverlapping(digits.as_ptr(), out.add(len), digits.len());
+    }
+    len + digits.len()
+}
+
 /// Starts an f-string whose leading literal is followed by an `int64`. It
 /// does the work of `aura_direct_format_begin` and
 /// `aura_direct_format_push_i64` in one call, and sizes the buffer for the
@@ -11769,7 +11797,16 @@ pub extern "C-unwind" fn aura_direct_vec_push_in_place(
         // it in place (see `aura_direct_element_path_probe`).
         // SAFETY: generated code passes a live box it owns.
         if unsafe { holds_element_box_value(value) } {
-            if let Some(element) = unsafe { adopt_only_box(value) } {
+            // A frozen variant, like a frozen field, detaches on mutation.
+            // SAFETY: the caller transfers a live reference. Frozen
+            // variants contain no boxes and need no reference count.
+            let element = unsafe {
+                adopt_only_box(value).or_else(|| {
+                    (direct_value_is_frozen(value) && holds_typed_variant(value))
+                        .then(|| ElementBox::from_raw(value))
+                })
+            };
+            if let Some(element) = element {
                 // SAFETY: generated code passes null or a live list.
                 let Some(element) = (unsafe { grow_box_list(vec, element) }) else {
                     return;
@@ -12410,7 +12447,7 @@ pub extern "C-unwind" fn aura_direct_vec_push_scalar(vec: *mut OpaqueValue, bits
     })
 }
 
-/// Initializes a fresh scalar list in one allocation. The return value
+/// Appends copies of a scalar in one reservation. The return value
 /// is the number of loop iterations completed. Zero leaves the generated
 /// loop to take its usual path, including on a failed reservation.
 #[cfg_attr(not(coverage), no_mangle)]
@@ -12450,8 +12487,8 @@ unsafe fn grow_scalar_list(vec: *mut OpaqueValue, bits: i64, kind: i64) -> bool 
     unsafe { grow_scalar_list_by::<false>(vec, bits, kind, 1) }
 }
 
-/// Same safety requirements as `grow_scalar_list`. A fill only accepts
-/// an empty list. Single appends keep the usual geometric growth.
+/// Same safety requirements as `grow_scalar_list`. Fills use geometric
+/// growth for repeated calls, as single appends do.
 #[inline]
 unsafe fn grow_scalar_list_by<const FILL: bool>(
     vec: *mut OpaqueValue,
@@ -12466,9 +12503,6 @@ unsafe fn grow_scalar_list_by<const FILL: bool>(
     };
     // A shared or frozen value has a lock, and takes it on the general path.
     if !header.shared_lock.load(Ordering::Acquire).is_null() {
-        return false;
-    }
-    if FILL && header.list_len.get() != 0 {
         return false;
     }
     let Some(kind) = K::from_code(kind) else {
@@ -12497,10 +12531,10 @@ unsafe fn grow_scalar_list_by<const FILL: bool>(
             }
             let value = $value;
             if FILL {
-                if !values.is_empty() || values.try_reserve_exact(count).is_err() {
+                if values.try_reserve(count).is_err() {
                     return false;
                 }
-                values.resize(count, value);
+                values.resize(values.len() + count, value);
             } else {
                 if values.capacity() == 0 {
                     // A list's first storage is one small block, made with no
@@ -20817,6 +20851,35 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed(
     cell: *const EnumLayoutCell,
     variant: i64,
 ) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe { new_typed_variant(cell, variant, None) }
+}
+
+/// Build a complete variant with one int64. Generated code must treat
+/// this as an initialized value, since the box may be shared.
+///
+/// # Safety
+///
+/// As for [`aura_direct_enum_new_typed`], with one int64 payload.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_enum_new_int64(
+    cell: *const EnumLayoutCell,
+    variant: i64,
+    word: i64,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe { new_typed_variant(cell, variant, Some(word)) }
+}
+
+/// # Safety
+///
+/// As for [`aura_direct_enum_new_typed`].
+#[inline(always)]
+unsafe fn new_typed_variant(
+    cell: *const EnumLayoutCell,
+    variant: i64,
+    integer: Option<i64>,
+) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         // SAFETY: the caller's contract.
         let layout =
@@ -20828,16 +20891,28 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed(
             runtime_error("direct runtime received an invalid enum variant index");
         };
         let index = variant as usize;
-        let build = || boxed_typed_variant(layout, index, variant_name);
-        let shared = layout.unit_box(
+        if integer.is_some() && !layout.has_single_int64(index) {
+            runtime_error("direct runtime received an invalid integer variant layout");
+        }
+        let build = || {
+            let boxed = boxed_typed_variant(layout, index, variant_name);
+            if let Some(word) = integer {
+                // SAFETY: the layout above gives the new, unpublished
+                // block one aligned int64 at offset zero.
+                unsafe { ((*boxed).list_elements.get() as *mut i64).write(word) };
+            }
+            boxed
+        };
+        let shared = layout.shared_box(
             index,
+            integer,
             || {
                 let boxed = build();
                 // SAFETY: the box is new and confined to this thread, and
                 // the layout publishes it with a release store.
                 unsafe { freeze_direct_value(boxed) };
-                // Freezing drops a typed view, but a variant with no
-                // payloads has no box generated code could reach through it.
+                // Freezing drops a typed view. Neither kind of shared
+                // variant has a box generated code could reach through it.
                 // SAFETY: as above.
                 unsafe { &*boxed }
                     .list_access
