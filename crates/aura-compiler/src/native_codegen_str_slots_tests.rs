@@ -589,3 +589,32 @@ fn a_literal_of_str_literals_that_is_only_read_is_kept_frozen() {
         assert!(frozen(name).is_empty(), "{name}");
     }
 }
+
+#[test]
+fn view_interpolation_crosses_only_independent_integer_calculations() {
+    let source = r#"
+def mark(i: int64) -> int64:
+    print(i)
+    return i
+
+def pure(words: list[str], i: int64) -> str:
+    view first = words[0]
+    return f"{first}:{(i // 7) % 8 + 5}"
+
+def effect(words: list[str], i: int64) -> str:
+    view first = words[0]
+    return f"{first}:{mark(i)}"
+
+def main():
+    print(pure(["abc"], 4))
+    print(effect(["abc"], 4))
+"#;
+    let mir = lower_source_to_mir(source).unwrap();
+    let module = validated_for_emission(&mir).unwrap();
+    let spliced = |name: &str| {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        spliced_formats(f, &formatted_reads(f)).len()
+    };
+    assert_eq!(spliced("effect"), 0);
+    assert_eq!(spliced("pure"), 1);
+}

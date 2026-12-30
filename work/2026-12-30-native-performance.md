@@ -960,3 +960,26 @@ with another object, a loan or an uncertain owner keeps the normal read.
   took 40.63 ms and checked Rust 41.90 ms. The browser took 217.54 ms
   against 124.57 and 124.39 ms. These are local measurements for two
   programs ahead of the final suite.
+
+## String Interpolation
+
+Plain local strings at the end of an f-string can render directly.
+An earlier string keeps its snapshot before another expression can
+change it. A borrowed string can also cross a calculation on int64
+temporaries. Its size check stays at the original interpolation, so
+it still precedes any arithmetic failure. Repeated plain uses of the
+same word from a stable list can share the view.
+
+- The first MIR test found three builders for two uses of the same
+  local. It expects one. A second test showed the native compiler
+  materializing a view across an independent integer calculation.
+  A call remains a barrier. A previous test caught repeated uses of
+  one word losing the view. All 102 focused compiler tests then passed.
+- The new fixture proves 8 of 8 checks. Its output agrees across MIR
+  and native code with proved checks kept and removed. It covers
+  Unicode, long and empty words, a repeated read, appending to a
+  string and changing it during interpolation. The word, append and
+  join fixtures also agree.
+- Instrumented builds removed 35,823 temporary format builders from
+  SQL insertion and 67,368 from the browser's inline text function.
+  These counts measure calls avoided, not elapsed time.

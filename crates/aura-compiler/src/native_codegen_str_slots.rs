@@ -1015,13 +1015,34 @@ pub(super) fn formatted_reads(function: &MirFunction) -> HashSet<String> {
 
 /// The f-strings of `function` that only a later f-string in their block
 /// takes, as a part: each part of one is one of `formatted`,
-/// and only loan reads of `formatted`, releases, source markers and other
-/// f-strings lie between the two, none of which can fail. The later one
-/// pushes the parts in its place.
+/// and the later f-string pushes the parts in its place. Loan reads,
+/// releases, source markers and other f-strings can intervene. A single
+/// borrowed part can also cross integer calculations. Its original size
+/// check stays before any arithmetic that can fail.
 pub(super) fn spliced_formats(
     function: &MirFunction,
     formatted: &HashSet<String>,
 ) -> HashSet<String> {
+    if formatted.is_empty() {
+        return HashSet::new();
+    }
+    // A calculation into an integer temporary cannot release, edit
+    // or share the list behind a view. Keep calls and indirect reads
+    // as barriers even when the result is an integer.
+    let integers = function
+        .local_types
+        .iter()
+        .map(|l| (&l.name, &l.ty))
+        .chain(function.params.iter().map(|p| (&p.name, &p.ty)))
+        .filter_map(|(name, ty)| {
+            matches!(ty, Type::Named(n, a) if n == "int64" && a.is_empty()).then_some(name.as_str())
+        })
+        .collect::<HashSet<_>>();
+    let scalar = |value: &Operand| match value {
+        Operand::Int(_) => true,
+        Operand::Place(p) => integers.contains(p.as_str()),
+        _ => false,
+    };
     let mut uses = HashMap::<&str, usize>::new();
     for block in &function.blocks {
         for instruction in &block.instructions {
@@ -1075,6 +1096,29 @@ pub(super) fn spliced_formats(
                         value: Rvalue::FormatString { parts },
                         ..
                     } => pushes(parts, target),
+                    Instruction::Assign { target, value }
+                        if parts.len() == 1
+                            && target.starts_with("%t")
+                            && integers.contains(target.as_str()) =>
+                    {
+                        match value {
+                            Rvalue::Use(value) => !scalar(value),
+                            Rvalue::Binary {
+                                left, right, op, ..
+                            } if matches!(
+                                op,
+                                BinaryOp::Add
+                                    | BinaryOp::Sub
+                                    | BinaryOp::Mul
+                                    | BinaryOp::FloorDiv
+                                    | BinaryOp::Mod
+                            ) =>
+                            {
+                                !scalar(left) || !scalar(right)
+                            }
+                            _ => true,
+                        }
+                    }
                     _ => true,
                 });
             if let Some(Instruction::Assign {
@@ -1247,15 +1291,26 @@ pub(super) fn word_copies(
                     instruction_place_mentions(inst, &mut mentions);
                     let mut uses = mentions.iter().copied().filter(|v| selected(v));
                     let Some(place) = uses.next() else { return true };
+                    if let Instruction::Assign {value:Rvalue::FormatString {parts},..} = inst {
+                        // Repeated plain interpolations can read the same
+                        // immutable view. Account for every mention so a
+                        // format specifier or a different role still blocks it.
+                        let plain = parts.iter().filter(|part|
+                            matches!(part, MirFormatPart::Value(Operand::Place(name)) if name == local)
+                        ).count();
+                        if place != local || plain != 1 + uses.count() {
+                            return false;
+                        }
+                        read = true;
+                        return true;
+                    }
                     if uses.next().is_some() {
                         return false;
                     }
                     if place == source {
                         return matches!(inst, Instruction::BeginElementLoan {source: list, mutable: false, ..} if list == source);
                     }
-                    if place == local && (appended_local(inst) == Some(local)
-                        || matches!(inst, Instruction::Assign {value:Rvalue::FormatString {parts},..}
-                            if parts.iter().any(|part| matches!(part, MirFormatPart::Value(Operand::Place(name)) if name == local)))) {
+                    if place == local && appended_local(inst) == Some(local) {
                         read = true;
                         return true;
                     }
@@ -2632,6 +2687,36 @@ impl FunctionCompiler<'_> {
                 .all(|read| self.deferred_str_copies.contains_key(*read))
         {
             return Ok(false);
+        }
+        // A later integer calculation can trap. Keep the size check
+        // of an interpolated string here, at its original evaluation
+        // point. On an oversized input the ordinary push diagnoses it.
+        if let [read] = reads.as_slice() {
+            let words = &self.deferred_str_copies[*read];
+            let (ptr, len) = (words.ptr, words.len);
+            let too_long = self.builder.icmp_imm(
+                IntCC::UnsignedGreaterThan,
+                len,
+                aura_runtime::runtime_value::MAX_STRING_BYTES as i64,
+            );
+            let report = self.builder.create_block();
+            let ready = self.builder.create_block();
+            self.builder.brif(too_long, report, &[], ready, &[]);
+            self.builder.switch_to_block(report);
+            self.builder.seal_block(report);
+            self.builder.set_cold_block(report);
+            let zero = self.builder.iconst(types::I64, 0);
+            let builder = self
+                .builder
+                .call(self.runtime[RuntimeFn::FormatBegin], &[ptr, zero])
+                .results[0];
+            self.builder
+                .call(self.runtime[RuntimeFn::FormatPushStr], &[builder, ptr, len]);
+            self.builder
+                .call(self.runtime[RuntimeFn::ReleaseValue], &[builder]);
+            self.builder.jump(ready, &[]);
+            self.builder.switch_to_block(ready);
+            self.builder.seal_block(ready);
         }
         let parts = reads
             .into_iter()

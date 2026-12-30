@@ -44,15 +44,19 @@ Last updated: 2026-12-30
   Immediate writes of short integer f-strings use the caller’s frame.
   Private fixed-length int64 lists can use the caller's frame.
   An append can keep its field in place across an empty variant release.
+  Independent method receivers can borrow collection fields. Short
+  key lookups, membership tests and frozen text can skip runtime calls
+  for locking. F-strings can use stable local text and borrowed bytes.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,991 runtime tests, 69 focused
-  compiler tests and 31 representation tests passed. A further
+  walk passed with the hosted budget. All 1,991 runtime tests, 102 focused
+  compiler tests and 32 representation tests passed. A further
   dictionary test crossed the slot limit. Unicode output agreed across
   three execution modes. All 34 programs agreed with
   the cutoff and both Rust profiles. Aura won 19 against each in
-  the last pilot. SQL still exceeded twice each Rust time.
+  the last full pilot. A later 31-run test put SQL and the browser
+  below twice each Rust time. The full suite needs a fresh comparison.
 - Remaining: reduce the cost of temporary strings, dictionary probes
   and boxed rows in the slowest programs. Remeasure the full
   suite on both Rust profiles. Discarded prefetch and zero-fill

@@ -23480,7 +23480,29 @@ impl<'a> Lowerer<'a> {
     /// to the operand the string renders.
     fn lower_format_parts(&mut self, parts: &[crate::ast::FormatPart]) -> Vec<MirFormatPart> {
         let mut lowered_parts = Vec::with_capacity(parts.len());
-        for part in parts {
+        // Plain local strings at the end are already the text to push.
+        // Before a call or another expression, keep the snapshot taken
+        // at the sequence point. A later part may edit the same local.
+        // Reads through a view keep their original loan and lifetime.
+        let text = Type::named("str");
+        let tail = parts
+            .iter()
+            .rev()
+            .take_while(|part| match part {
+                crate::ast::FormatPart::Literal(_) => true,
+                crate::ast::FormatPart::Expr(Expr {
+                    kind: ExprKind::Name(name),
+                    ..
+                }) => {
+                    let local = self.render_local_name(name);
+                    self.local_types.get(&local) == Some(&text)
+                        && !self.view_sources.contains_key(&local)
+                        && !self.has_custom_display(&text)
+                }
+                _ => false,
+            })
+            .count();
+        for (index, part) in parts.iter().enumerate() {
             let lowered = match part {
                 crate::ast::FormatPart::Literal(text) => MirFormatPart::Literal(text.clone()),
                 crate::ast::FormatPart::Expr(expr)
@@ -23502,13 +23524,13 @@ impl<'a> Lowerer<'a> {
                 crate::ast::FormatPart::Expr(expr) => {
                     let value_type = self.infer_expr_type(expr);
                     let value = self.lower_expr_at_sequence_point(expr, None);
-                    if value_type
-                        .as_ref()
-                        .is_some_and(|ty| self.renders_without_effects(ty))
+                    if index >= parts.len() - tail && value_type.as_ref() == Some(&text)
+                        || value_type
+                            .as_ref()
+                            .is_some_and(|ty| self.renders_without_effects(ty))
                     {
-                        // The sequence point copied the scalar, and
-                        // rendering it runs no user code, so the
-                        // string renders it in place.
+                        // A copied scalar or a stable string needs no
+                        // separate rendering step.
                         lowered_parts.push(MirFormatPart::Value(value));
                         continue;
                     }

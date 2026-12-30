@@ -17077,3 +17077,45 @@ def main():
     let error = crate::run_mir(&failed).unwrap_err();
     assert!(error.message.contains("ensures"), "{}", error.message);
 }
+
+#[test]
+fn string_interpolation_keeps_snapshots_across_effects_only() {
+    let source = r#"
+def label(word: str) -> str:
+    return f"<{word}>{word}</>"
+
+def update(value: mut str) -> int64:
+    value += "!"
+    return 7
+
+def around() -> str:
+    mut word = "A"
+    return f"{word}:{update(word)}:{word}"
+
+def main():
+    print(label("b"))
+    print(around())
+"#;
+    let mir = crate::lower_source_to_mir(source).unwrap();
+    let formats = |name: &str| {
+        mir.functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Assign {
+                        value: Rvalue::FormatString { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(formats("label"), 1);
+    assert_eq!(formats("around"), 2);
+}
