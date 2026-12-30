@@ -48,6 +48,19 @@ tracing = true
 
 A string keeps its contents. A boolean becomes `"true"` or `"false"`. An explicit `--cfg` overrides the corresponding manifest entry. Repeated command-line names take their last value. [Reading features in Aura](/manual/compile-time#target-properties)
 
+### Sandbox Limits
+
+An optional `[sandbox]` section gives the limits for `aura run --sandbox`:
+
+```toml
+[sandbox]
+memory = "512MB"
+wall = "30s"
+read = ["data"]
+```
+
+The section has no effect without `--sandbox`, and only the entry package's section counts. [A Whole Program](/manual/sandbox#a-whole-program) lists the keys.
+
 ### FFI Opt-In
 
 `allow_ffi = true` is an optional `[package]` field. Its default is `false`.

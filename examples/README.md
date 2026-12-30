@@ -335,6 +335,16 @@ compiler, CLI, and language-server regression tests cover them instead.
 | --- | --- | --- |
 | `try_result.au` | `try expr` over `Result[T, E]` with propagated errors | `6`, `division by zero` |
 
+### `sandbox/`
+
+Sandboxes work on Linux and macOS. `time_budget.au` works everywhere.
+
+| File | Shows | Prints |
+| --- | --- | --- |
+| `run_function.au` | `sandbox.run` with a CPU limit and no access to files, and the caller that goes on after a limit | `3 words`, `true`, `the search used all its CPU time`, `still running` |
+| `time_budget.au` | `control.budget`, a time limit on a call in the same task | `111 steps`, `AU4012: the call used more time than its budget of 100ms` |
+| `plugin/` | Limits for a whole program in `Aura.toml`. Run it with `aura run --sandbox examples/sandbox/plugin/src/main.au`. | `3`, `false`, `false` |
+
 ### `resources/`
 
 | File | Shows | Prints |

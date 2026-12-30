@@ -143,6 +143,8 @@ Every `aura verify` report in the book is pasted from a real run.
 - 16.5 HTTP clients (the `http` module, posting, server-sent events,
   `control.retry`)
 - 16.6 Other protocols (UDP, WebSockets, Unix sockets, TLS)
+- 16.7 Running code in a sandbox (`sandbox.run`, `aura run --sandbox`,
+  `control.budget`)
 
 ## 17. Building, debugging, and shipping
 

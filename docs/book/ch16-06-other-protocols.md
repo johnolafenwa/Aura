@@ -348,30 +348,6 @@ server's. Aura reads certificates and keys from PEM files and has no API
 for making them. A TLS handshake is also capped at ten seconds whatever
 timeout you pass.
 
-## Summary
-
-`checkup` started as a program that echoed a text file and ends as a tool you
-could run from cron or CI. Along the way you have used each of Aura's modules
-for the outside world. `fs` reads and writes files, with `with` closing
-handles and the temporary-file-and-rename recipe keeping readers from ever
-seeing half a report. `process` runs commands from an explicit argv with no
-shell in between, captures their output, talks to live children through pipes,
-and supervises children with restart policies. `net` serves HTTP and TCP,
-keeping each socket on the task that opened it, and adds datagrams,
-WebSockets, local sockets, and TLS for the conversations that HTTP does not
-fit. `http` calls other services, reads their answers whole or as a stream,
-and `control.retry` tries again when they stumble. And `json` turns
-documents into your own types and back, with errors that point at a field.
-
-The same three rules held throughout: failures are `Result` values with
-specific error types, resources live in `with` blocks, and every wait has a
-timeout. They are the reason `checkup` can tell "the command failed" from
-"the command never started" from "the command is stuck", and why it leaves no
-processes or open files behind on any path out. The full contracts are in the
-Manual pages for [I/O](/manual/io), [the filesystem](/manual/filesystem),
-[processes](/manual/process), [networking](/manual/network),
-[HTTP](/manual/http), and [JSON](/manual/json).
-
-So far we have run everything with `aura run`. In the next chapter we will
-build `checkup` into a native binary you can copy to another machine, step
-through it in a debugger, and look at what Aura code costs when it runs.
+That is every way `checkup` talks to other programs. In the last section of
+this chapter we look at the opposite problem: code that should not be allowed
+to talk to anything.

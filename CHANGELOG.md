@@ -7,6 +7,18 @@ in this file.
 
 ## Unreleased
 
+- `sandbox.run(limits, function, arguments...)` runs one call in a process of
+  its own, with limits on memory, CPU time, elapsed time, files, network and
+  environment variables. The caller gets a `sandbox.Error` when a limit stops
+  the call, and keeps running. It works on Linux and macOS. On macOS the
+  memory limit holds only in part and needs `allow_partial=true`. See
+  [Sandbox Module](docs/manual/sandbox.md).
+- `aura run --sandbox` runs a whole program under the same limits, from flags
+  or from `[sandbox]` in `Aura.toml`.
+- `control.budget(time, function, arguments...)` ends a call that takes too
+  long, without a new process and on every system. See
+  [`control.budget`](docs/manual/failure-recovery.md#control-budget).
+
 ## VS Code extension 0.19.0 — 2026-12-30
 
 - Bundles language server 0.19.0. The semantic interface version stays 20.

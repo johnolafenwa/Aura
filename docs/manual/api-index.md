@@ -744,6 +744,7 @@ The [Sync Module](/manual/sync) lists signatures and locking rules.
 | `metrics.reset` | `() -> None` |
 | `control.recover` | `recover(function, arguments...) -> Result[T, control.Trap]` |
 | `control.Trap` | `code`, `message`, `path`, `line`, `column`, `frames` and `describe()`. See [Recovering From Traps](/manual/failure-recovery). |
+| `control.budget` | `budget(time: Duration, function, arguments...) -> Result[T, control.Trap]` |
 | `control.retry` | `retry[T, E](worker: def() -> Result[T, E], max_attempts: int32 = 3, initial_backoff: Duration = 0ms) -> Result[T, E]` |
 
 Metrics are process-global `int64` counters. A missing name reads as zero.
@@ -909,6 +910,17 @@ at 64 MiB.
 
 `process.Completed.stdout()` and `.stderr()` raise a runtime diagnostic on
 invalid UTF-8. Use the byte accessors to read untrusted output safely.
+
+## Sandbox
+
+[Sandbox Module](/manual/sandbox) covers behavior, limits and what each system
+enforces.
+
+| API | Signature |
+| --- | --- |
+| `sandbox.run` | `run(limits: sandbox.Limits, function, arguments...) -> Result[T, sandbox.Error]` |
+| `sandbox.Limits` | `Limits(memory: str \| None = None, cpu: Duration \| None = None, wall: Duration \| None = None, read: list[str] = [], write: list[str] = [], net: list[str] = [], env: list[str] = [], allow_partial: bool = false)` |
+| `sandbox.Error` | `Trapped(trap: control.Trap)`, `OutOfMemory(limit: str)`, `OutOfCpu(limit: Duration)`, `TimedOut(limit: Duration)`, `Exited(status: int64)`, `Crashed(signal: int64)`, `Unsupported(limit: str, reason: str)`, `Invalid(message: str)`, `Failed(message: str)` |
 
 ## Builtin Enum Variants
 

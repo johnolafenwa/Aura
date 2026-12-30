@@ -135,6 +135,7 @@ export default defineConfig({
             { text: 'Filesystem Module', link: '/manual/filesystem' },
             { text: 'Network Module', link: '/manual/network' },
             { text: 'Process Module', link: '/manual/process' },
+            { text: 'Sandbox Module', link: '/manual/sandbox' },
             { text: 'Control-Plane Modules', link: '/manual/control-plane' },
             { text: 'SQLite Module', link: '/manual/sqlite' },
             { text: 'Packages', link: '/manual/packages' },

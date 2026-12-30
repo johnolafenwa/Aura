@@ -365,6 +365,14 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Attempt budgets below one and negative or host-unrepresentable backoffs trap before the worker runs.
 - Backoff overflow traps, and worker traps propagate. Task cancellation is not converted to the worker's `E`.
 
+### Sandboxes And Budgets
+
+- `sandbox.run` and `aura run --sandbox` work on Linux and macOS. Windows returns `Unsupported`.
+- macOS holds the memory limit only in part, so it needs `allow_partial=true`. See [What Each System Enforces](/manual/sandbox#what-each-system-enforces).
+- A sandboxed function is a named function with plain data in and out. It cannot listen on the network, start a program or start another sandbox.
+- Sandboxes have not had a security review. Do not rely on one alone against hostile code.
+- `control.budget` limits the time of a call and nothing else. There is no memory budget for a task, because tasks share one allocator that does not record who allocated what.
+
 ### Other Runtime Limits
 
 - Floating-point `/`, `//`, and `%` by zero follow IEEE 754: they give infinity, negative infinity, or NaN. Elementwise `Array` division by zero still stops the program.

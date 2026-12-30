@@ -85,11 +85,11 @@ fn the_filter_reads_the_arguments_that_matter() {
         DENIED
     );
     assert_eq!(
-        answer(libc::SYS_ioctl, [0, libc::TIOCSTI as u64, 0, 0, 0, 0]),
+        answer(libc::SYS_ioctl, [0, libc::TIOCSTI, 0, 0, 0, 0]),
         DENIED
     );
     assert_eq!(
-        answer(libc::SYS_ioctl, [0, libc::TIOCGWINSZ as u64, 0, 0, 0, 0]),
+        answer(libc::SYS_ioctl, [0, libc::TIOCGWINSZ, 0, 0, 0, 0]),
         ALLOWED
     );
 }

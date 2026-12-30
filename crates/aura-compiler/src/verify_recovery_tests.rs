@@ -1146,3 +1146,59 @@ fn shared_contract_requires_read_only_guard_candidates() {
     crate::mir::validate_loan_flow(&module)
         .expect_err("an erased invariant must only read its payload");
 }
+
+#[test]
+fn a_sandboxed_call_proves_its_requires_and_learns_nothing_else() {
+    let program = |argument: &str| {
+        format!(
+            r#"import sandbox
+
+def half(n: int64) -> int64:
+    requires n >= 0
+    ensures result >= 0
+    if n < 0:
+        assert false
+    return n // 2
+
+def main() -> None:
+    match sandbox.run(sandbox.Limits(), half, {argument}):
+        case Result.Ok(value):
+            assert value >= 0
+        case Result.Err(error):
+            print(error)
+"#
+        )
+    };
+    let Some(good) = verify(&program("4")) else {
+        return;
+    };
+    assert_eq!(open_checks(&good), ["13 assert in main"], "{good:#?}");
+    let bad = verify(&program("-4")).expect("the solver is there");
+    assert_eq!(
+        open_checks(&bad),
+        ["11 requires in main", "13 assert in main"],
+        "{bad:#?}"
+    );
+    assert_eq!(open_failed(&bad), [true, false]);
+}
+
+#[test]
+fn a_budgeted_call_is_verified_as_a_recovered_one() {
+    let program = |argument: &str| {
+        format!(
+            r#"{HALF}
+def main() -> None:
+    match control.budget(60s, half, {argument}):
+        case Result.Ok(value):
+            assert value >= 0
+        case Result.Err(_):
+            pass
+"#
+        )
+    };
+    assert_proved(&program("4"));
+    let Some(bad) = verify(&program("-4")) else {
+        return;
+    };
+    assert_eq!(open_failed(&bad), [true]);
+}

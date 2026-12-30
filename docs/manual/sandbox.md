@@ -1,0 +1,214 @@
+# Sandbox Module
+
+A sandbox runs Aura code in a process of its own, with a limit on what it can
+use. The code gets the memory, the time, the files and the network that you
+name, and nothing else. When it breaks a limit, the system stops that process.
+The caller gets an error value and keeps running.
+
+```aura
+import sandbox
+```
+
+There are three ways to limit work:
+
+| Use | What it limits | Runs in |
+| --- | --- | --- |
+| [`sandbox.run`](#sandbox-run) | One call of a function | A process of its own |
+| [`aura run --sandbox`](#a-whole-program) | A whole program | A process of its own |
+| [`control.budget`](/manual/failure-recovery#control-budget) | The time of one call | The calling task |
+
+Sandboxes work on Linux and macOS. See [What Each System Enforces](#what-each-system-enforces).
+
+::: warning
+A sandbox contains mistakes: a runaway loop, a memory leak, a wrong path. It
+has not had a security review, so do not use it yet as the only thing between
+hostile code and your machine.
+:::
+
+## sandbox.run
+
+Signature: `sandbox.run(limits: sandbox.Limits, function, arguments...) -> Result[T, sandbox.Error]`
+
+The call starts a process, runs `function(arguments...)` in it, and waits for
+the end. `T` is the function's return type.
+
+This program runs three functions. The first returns a value. The second tries
+to read a file that it was not given. The third never ends.
+
+<<< ../../examples/sandbox/run_function.au{aura}
+
+```text
+3 words
+true
+the search used all its CPU time
+still running
+```
+
+### Limits
+
+`sandbox.Limits` names what the function may use. Every field has a default,
+so `sandbox.Limits()` lets a function compute and print. It can use any amount
+of memory and time, and no files, network or environment variables.
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `memory` | `str \| None` | `None` | The most memory, such as `"256MB"`. |
+| `cpu` | `Duration \| None` | `None` | The most CPU time, added over all threads. |
+| `wall` | `Duration \| None` | `None` | The most time from start to end. |
+| `read` | `list[str]` | `[]` | Files and directories the function can read. |
+| `write` | `list[str]` | `[]` | Files and directories it can read, change, create and remove. |
+| `net` | `list[str]` | `[]` | Addresses it can connect to, as `"host:port"`. |
+| `env` | `list[str]` | `[]` | Environment variables it can see. |
+| `allow_partial` | `bool` | `false` | Accepts a limit that this system holds only in part. |
+
+- **Memory.** Write a whole number and a unit. `KB`, `MB` and `GB` are powers
+  of 1000. `KiB`, `MiB` and `GiB` are powers of 1024. The least is `1MiB`.
+- **Files.** A directory covers everything inside it. Each path must exist
+  when the call starts. A relative path starts from the current directory.
+  Links are followed first, so the limit applies to the real file.
+- **Network.** `*` stands for any host or any port, as in
+  `"api.example.com:443"`, `"*:443"` or `"localhost:*"`. The name must match
+  what the function writes. A rule for `localhost` does not cover `127.0.0.1`.
+  The function can open TCP connections, also through `http`. It cannot listen
+  or send UDP packets.
+- **Environment.** A name that is not set in the caller stays unset.
+
+The function can always read the system's time zone files. It can never start
+another program or another sandbox.
+
+### Errors
+
+| `sandbox.Error` variant | What happened |
+| --- | --- |
+| `Trapped(trap: control.Trap)` | The function trapped. The trap has the code, message and call chain, as in [`control.recover`](/manual/failure-recovery#the-trap-value). |
+| `OutOfMemory(limit: str)` | It needed more memory than `memory`. |
+| `OutOfCpu(limit: Duration)` | It used more CPU time than `cpu`. |
+| `TimedOut(limit: Duration)` | It ran longer than `wall`. |
+| `Exited(status: int64)` | C code ended the process before the function returned. |
+| `Crashed(signal: int64)` | A signal ended the process, as when C code reads memory that is not there. |
+| `Unsupported(limit: str, reason: str)` | This system cannot hold the limit. Nothing ran. |
+| `Invalid(message: str)` | A limit is not written correctly, or names a path that does not exist. Nothing ran. |
+| `Failed(message: str)` | The process could not start, or its result was not usable. |
+
+`print(error)` and `str(error)` give one line that names the limit.
+
+### Functions And Values
+
+Arguments are copied into the new process and the result is copied back, so
+both must be plain data:
+
+- numbers, `bool`, `str`, `None` and `Duration`
+- tuples, unions, `list`, `dict`, `set` and `Result` of plain data
+- classes and enums whose fields are plain data
+
+The compiler refuses everything else with `AU3008`: open files, sockets,
+queues, tasks, closures, trait objects, and classes with a `__drop__`. A
+result also cannot hold a class with an `invariant`, because the value comes
+from code that the sandbox does not trust.
+
+- The function is named: a `def` at the top level of a module. A lambda or a
+  stored function is refused, because the new process has none of the
+  caller's variables.
+- Every argument is given, including those with a default.
+- A parameter cannot be `mut`.
+- An argument that is not Copy moves into the call, as it does with
+  `TaskGroup.start`. Pass `value.clone()` to keep it.
+
+What the function prints goes to the caller's output. Files that it changed
+before a limit stopped it stay changed.
+
+A result can take up to 64 MiB. A larger one gives `Failed`.
+
+### Tasks
+
+A call blocks its task, not the thread, so other tasks keep running and
+several sandboxes can run at once. Cancelling the task ends the process. The
+function can start tasks of its own, which share its limits.
+
+## A Whole Program
+
+`aura run --sandbox` runs the program itself in a sandbox:
+
+```bash
+aura run --sandbox --memory 512MB --wall 30s --read data report.au
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--memory SIZE` | The most memory, such as `512MB`. |
+| `--cpu TIME`, `--wall TIME` | The most CPU time and the most time. Write a whole number and `ms`, `s`, `m` or `h`. |
+| `--read PATH`, `--write PATH` | A file or directory. Repeat the flag for more. |
+| `--net HOST:PORT` | An address to connect to. Repeat the flag for more. |
+| `--env NAME` | An environment variable. Repeat the flag for more. |
+| `--allow-partial` | Accepts limits that this system holds only in part. |
+
+Without other flags the program can compute, read its input and print. The
+source files are read before the limits begin, so they need no `--read`.
+
+The limits can also stand in the package's `Aura.toml`:
+
+<<< ../../examples/sandbox/plugin/Aura.toml{toml}
+
+The keys are the names of the flags, with `allow_partial = true` for the last
+one. Paths start at the directory of `Aura.toml`. The section applies only with
+`--sandbox`, and a flag on the command line replaces the key of the same name.
+
+The program's exit status is passed on. A program that a limit stopped ends
+with status 1 and the error `AU4011`. A limit that is not written correctly is
+`AU2152`.
+
+A program under `aura run --sandbox` cannot call `sandbox.run`, because no
+sandbox can start another process.
+
+## What Each System Enforces
+
+| Limit | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| `memory` | yes | in part, with `allow_partial` | no |
+| `cpu` | yes | yes | no |
+| `wall` | yes | yes | no |
+| `read`, `write` | yes | yes | no |
+| `net` | yes | yes | no |
+| `env` | yes | yes | no |
+| No other programs | yes | yes | no |
+
+A limit that the system cannot hold is never skipped in silence. The call
+returns `Error.Unsupported`, which names it, and the function does not run.
+
+**Linux** needs Landlock, which came with Linux 5.13 and must be turned on.
+Most distributions turn it on. The system refuses memory above the limit
+before the program can use it.
+
+**macOS** has no dependable memory limit for one process. Aura watches the
+process and stops it after it goes over, so a program that allocates quickly
+can go past the limit first. In our tests a program with a limit of 256 MB
+reached 263 MB on macOS 15 and 377 MB on macOS 26. Pass `allow_partial=true`
+to accept that.
+
+**Windows** returns `Unsupported` for every sandbox. `control.budget` works
+there.
+
+`sandbox.run` starts the running program again, so it needs a program made by
+`aura build` or run by `aura run`. A C library made by `aura build --lib`
+returns `Unsupported`. [Freestanding](/manual/freestanding) and
+[WebAssembly](/manual/webassembly) builds refuse the call when they compile.
+
+## Cost Of A Call
+
+TBD
+
+Use a sandbox for work that is worth a process: a plugin, one request, one
+file from a stranger. For small steps, call the function directly or use
+`control.budget`.
+
+## Limits Of A Sandbox
+
+- On both systems, code in a sandbox can still ask whether a file exists and
+  how large it is. It cannot read the names in a directory or the contents of
+  a file.
+- A limit on `write` does not limit how much is written.
+- `cpu` and `wall` are checked every few milliseconds, so a function can run
+  slightly longer than the limit.
+- The function starts with fresh module state.
+- [`aura verify`](/manual/verification) proves the function's `requires` at
+  the call and checks its body as usual. It assumes nothing about the result.

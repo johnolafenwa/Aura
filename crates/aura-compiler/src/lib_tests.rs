@@ -194,7 +194,7 @@ def main() -> int32:
 "#,
     )
     .expect("the caller gets an error value");
-    assert_eq!(output.stdout, "run\n");
+    assert_eq!(output.stdout, "sandbox\n");
 }
 
 #[test]

@@ -1,0 +1,12 @@
+[package]
+name = "plugin"
+version = "0.1.0"
+edition = "2026"
+
+[verify]
+level = "strict"
+
+[sandbox]
+cpu = "5s"
+wall = "10s"
+read = ["data"]

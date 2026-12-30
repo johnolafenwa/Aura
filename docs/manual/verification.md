@@ -1090,7 +1090,8 @@ booleans, with each integer type's range as a check:
   `ensures`, or `Err` with a trap whose contents are not modeled. The
   verifier never assumes the call
   returns `Ok`, since even a call free of checks can run out of stack. The
-  caller's own values are unchanged on both paths
+  caller's own values are unchanged on both paths.
+  `control.budget(time, f, args...)` follows the same rules
 - shared state protected by a [mutex](/manual/concurrency) or sent through
   a `Queue`. Give the payload class an `invariant`. Restore it before
   releasing the lock or sending the value. The next holder or recipient
@@ -1311,6 +1312,7 @@ relies on it.
 | Decorated functions | What the decorators do. Callers prove the `requires` and assume the `ensures`, which a run checks around the decorators. The decorators' call into the body has its `requires` reported as `AU5104` and checked at run time. |
 | Generator functions | A `for` loop learns the generator's `ensures` for each item only when the loop's generator comes straight from a call. The body is verified with the generator's `requires` known. |
 | `control.recover` of a lambda, and the contents of the trap in `Err` | Nothing. Recovering a named function gives `Ok` with its `ensures`, or `Err`. |
+| The result of `sandbox.run` | Nothing, because the value comes from another process. The call still proves the function's `requires`. |
 | Task scheduling, queue order and shared reads | A lock protects facts until release. A payload invariant can survive a handoff. The verifier does not predict which value a receive returns. Atomic, `sync.Map`, `cancelled()` and `mem` reads can change each time. |
 | Float `//`, `%` and `**` | The result is unknown. Bounds on the inputs alone do not establish a bound on that result. |
 | The elements of `Array` `transpose`, `matmul`, `dot`, comparisons, and elementwise functions, and slices along later axes | The result's shape only. A quantifier over `Array` elements in a contract, such as `forall(i in range(n), a[i] >= 0)`, is checked at run time only: state each element, or use a `list`. |

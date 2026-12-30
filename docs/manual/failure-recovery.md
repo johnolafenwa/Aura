@@ -143,9 +143,51 @@ less than a task, and it reports the code, position and call chain, where
   or default arguments, and every call on Windows run on a 16 MiB stack of
   their own. The stack is reserved, and a page costs memory once it is
   touched.
-- A freestanding build rejects `control.recover` (`AU2052`).
+- A freestanding build rejects `control.recover` and `control.budget`
+  (`AU2052`).
 - `aura verify` proves the function's `requires` at the call and knows
   nothing about the `Result` it returns.
+
+## `control.budget`
+
+`control.budget(time, function, arguments...)` is `control.recover` with a
+time limit. The call ends with a trap when it takes longer than `time`.
+
+<<< ../../examples/sandbox/time_budget.au{aura}
+
+```text
+111 steps
+AU4012: the call used more time than its budget of 100ms
+```
+
+| API | Signature |
+| --- | --- |
+| `control.budget` | `budget(time: Duration, function, arguments...) -> Result[T, control.Trap]` |
+
+The time is elapsed time, and it starts when the function does. The typing
+and ownership rules are those of `control.recover`. A trap for any other
+reason also comes back as `Err`. The code `AU4012` tells them apart.
+
+When the time runs out:
+
+1. A wait ends at once: `sleep`, a queue, a task, a timer or a socket.
+2. A loop or a call that is computing stops at its next check.
+3. The `with` exits run and every value the call owned is released.
+
+A task that the function started has the same deadline. Inside another
+budget, the shorter one counts. A `control.recover` inside the call cannot
+hold on to the time: the call that follows it stops again.
+
+A budget is lighter than a [sandbox](/manual/sandbox) and holds less. It costs
+about as much as `control.recover`, starts no process and works on every
+system, Windows included. It has these limits:
+
+- It limits time only. The function shares the caller's memory, files and
+  network. For those limits use `sandbox.run`.
+- One long operation inside the runtime, such as sorting a large list or a
+  call to C, finishes first.
+- A native loop looks at the clock every few thousand rounds.
+- It is not a security boundary.
 
 ## Call Depth
 

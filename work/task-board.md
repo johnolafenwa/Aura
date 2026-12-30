@@ -10,6 +10,16 @@ Last updated: 2026-12-30
   [Work note](2026-12-30-v0.19.0-preview-release.md)
 - Remaining: CI, benchmark results, the tag, and the Release run.
 
+## Sandboxes and time budgets (in progress)
+
+- Target: run a function or a program with limits on memory, time, files and
+  network, on Linux and macOS, for 0.20.
+- Done: `sandbox.run`, `aura run --sandbox`, `control.budget`, ADR-0315 and
+  ADR-0316, checkpoint 99, AU2152, AU4011, AU4012, manual, book and changelog.
+  [Work note](2026-12-30-sandbox.md)
+- Remaining: CI, a security review, and Windows. This merges after 0.19.0 is
+  tagged.
+
 ## Remove proved checks by default (in review)
 
 - Target: `aura build` leaves out the checks it proves, the last decision of

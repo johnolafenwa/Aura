@@ -24795,18 +24795,18 @@ def main() -> int32:
     assert!(runtime.recursive_functions.is_none());
     // A task's own first call is not a safepoint.
     runtime.call_depth = 1;
-    runtime.call_safepoint(&fib);
+    runtime.call_safepoint(&fib).expect("no budget is set");
     assert!(runtime.recursive_functions.is_none());
     // Outside a task the yield returns at once.
     runtime.call_depth = 2;
-    runtime.call_safepoint(&fib);
+    runtime.call_safepoint(&fib).expect("no budget is set");
     let recursive = runtime
         .recursive_functions
         .clone()
         .expect("the first call finds the recursive functions");
     assert!(recursive.contains("fib"));
     assert!(!recursive.contains("worker"));
-    runtime.call_safepoint(&fib);
+    runtime.call_safepoint(&fib).expect("no budget is set");
     assert!(Arc::ptr_eq(
         &recursive,
         runtime.recursive_functions.as_ref().unwrap()
@@ -24815,7 +24815,7 @@ def main() -> int32:
     let mut sequential = test_runtime();
     assert!(!sequential.safepoints_enabled);
     sequential.call_depth = 2;
-    sequential.call_safepoint(&fib);
+    sequential.call_safepoint(&fib).expect("no budget is set");
     assert!(sequential.recursive_functions.is_none());
 }
 

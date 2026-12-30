@@ -222,7 +222,9 @@ zero each raise a *trap*. A trap ends the task by default and reports an
 `AU40xx` diagnostic with a call chain. At a plug-in or request boundary
 we can use `control.recover(function, arguments...)`. It runs the function
 in the current task and returns either its value in `Ok` or its diagnostic
-in `Err`. [Chapter 9](/book/ch09-01-traps) builds a working example.
+in `Err`. [Chapter 9](/book/ch09-01-traps) builds a working example. To limit
+the memory, time and files of code you do not trust, use
+[`sandbox.run`](/book/ch16-07-sandboxes).
 
 ## Contracts and proofs
 

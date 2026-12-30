@@ -4307,6 +4307,7 @@ impl<'a> Exec<'a> {
                 self.fixed_call(state, op, args, type_args.get("array"))
             }
             Rvalue::Call { callee, args, .. } => {
+                self.sandboxed_requires(state, callee, args);
                 let result = self.call(state, target, callee, args);
                 for root in self.loose_captures() {
                     if !state.loans.contains_key(&root) {

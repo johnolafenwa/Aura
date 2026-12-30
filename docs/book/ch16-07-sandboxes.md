@@ -1,0 +1,158 @@
+# Running code in a sandbox
+
+`checkup` trusts everything it runs. That is fine while we write every check
+ourselves, but health checkers tend to grow plug-ins, and sooner or later
+somebody's plug-in will loop for ever, or fill the memory, or tidy up a
+directory it should have left alone. We would like to run a function and know
+in advance how much damage it can do.
+
+A trap boundary such as `control.recover`, from
+[Chapter 9](/book/ch09-01-traps), does not get us there. It catches a function
+that fails. It cannot stop one that never finishes, and it cannot take away
+access to files. For that, the function needs a process of its own, because a
+process is the thing an operating system knows how to limit.
+
+## A function with limits
+
+`sandbox.run` takes the limits, then the function, then its arguments. It
+starts a process, runs the function there, and brings the result back:
+
+<<< ../../examples/sandbox/run_function.au{aura}
+
+<span class="caption">Listing 16-25: Three functions under the same limits</span>
+
+```console
+$ aura run examples/sandbox/run_function.au
+3 words
+true
+the search used all its CPU time
+still running
+```
+
+`word_count` behaves like an ordinary call that happens to return a `Result`.
+`read_file` is more interesting. We never said it could not read
+*/etc/passwd*. We only left files out of the limits, and whatever the limits
+do not mention is refused. That default is the point of the design: a list of
+things to forbid is only as good as our imagination, while a list of things to
+allow can be read in one glance.
+
+`search` never returns. After half a second of CPU time the system ends its
+process, and our `match` receives `OutOfCpu`. The last line shows what we came
+for. The program that asked for the search is still running.
+
+To let a function do real work, name what it needs. A plug-in that reads its
+settings and calls one service would get this:
+
+```aura
+import sandbox
+
+def check_service(name: str) -> bool:
+    return name.len() > 0
+
+def main() -> None:
+    limits = sandbox.Limits(
+        cpu=2s,
+        wall=10s,
+        read=["/etc/hosts"],
+        net=["status.example.com:443"]
+    )
+    print(sandbox.run(limits, check_service, "billing"))
+```
+
+`cpu` counts the time the function spends computing, and `wall` counts the
+time on the clock. You usually want both, because a function that sleeps uses
+no CPU time at all.
+
+## What can cross
+
+The function runs in another process, so it shares nothing with us. Its
+arguments are copied in and its result is copied out, which means they have to
+be plain data: numbers, text, collections, and classes and enums made of them.
+Suppose we try to hand over a queue:
+
+<<< ../../crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_queue_argument.au{aura}
+
+The compiler stops us before anything runs:
+
+<<< ../../crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_queue_argument.diag{text}
+
+A queue is a handle to memory in our process, and the other process has no way
+to reach it. The same goes for open files, sockets and closures. This is less
+of a restriction than it sounds, because a function that takes data and returns
+data is also the easiest kind to test.
+
+## A whole program
+
+Sometimes the code you doubt is not a function but a program, perhaps one
+that an agent wrote a minute ago. `aura run --sandbox` puts the same limits
+around all of it:
+
+```console
+$ aura run --sandbox --memory 512MB --wall 30s --read data report.au
+```
+
+A package can keep its limits in *Aura.toml* under `[sandbox]`, so the command
+stays short and the limits are reviewed along with the code.
+
+## Only the time
+
+A process costs a few milliseconds to start. That is nothing next to a plug-in
+and far too much for a small step inside a loop. When time is all you want to
+limit, `control.budget` does it inside the task you are in:
+
+<<< ../../examples/sandbox/time_budget.au{aura}
+
+<span class="caption">Listing 16-26: Giving up on a call that takes too long</span>
+
+```console
+$ aura run examples/sandbox/time_budget.au
+111 steps
+AU4012: the call used more time than its budget of 100ms
+```
+
+It is `control.recover` with a deadline. The function shares our memory and
+our files, so a budget protects us from slow code and nothing more.
+
+## How far to trust it
+
+A sandbox is only as strong as the system beneath it. Linux holds every limit
+in this section. macOS holds all of them except memory: a program can go past
+its memory limit before it is stopped, so Aura refuses that limit there until
+you accept it with `allow_partial=true`. On Windows a sandbox returns an
+`Unsupported` error and runs nothing.
+
+Sandboxes are also new, and nobody has yet tried in earnest to break out of
+one. Use them against mistakes, which is what most bad code turns out to be.
+Do not make one the only wall between a stranger's program and your machine.
+The [Sandbox Module](/manual/sandbox) page has every limit, every error and
+the table of what each system enforces.
+
+## Summary
+
+`checkup` started as a program that echoed a text file and ends as a tool you
+could run from cron or CI. Along the way you have used each of Aura's modules
+for the outside world. `fs` reads and writes files, with `with` closing
+handles and the temporary-file-and-rename recipe keeping readers from ever
+seeing half a report. `process` runs commands from an explicit argv with no
+shell in between, captures their output, talks to live children through pipes,
+and supervises children with restart policies. `net` serves HTTP and TCP,
+keeping each socket on the task that opened it, and adds datagrams,
+WebSockets, local sockets, and TLS for the conversations that HTTP does not
+fit. `http` calls other services, reads their answers whole or as a stream,
+and `control.retry` tries again when they stumble. `json` turns documents into
+your own types and back, with errors that point at a field. And `sandbox` runs
+the code you are less sure about where it can do little harm.
+
+The same three rules held throughout: failures are `Result` values with
+specific error types, resources live in `with` blocks, and every wait has a
+timeout. They are the reason `checkup` can tell "the command failed" from
+"the command never started" from "the command is stuck", and why it leaves no
+processes or open files behind on any path out. The full contracts are in the
+Manual pages for [I/O](/manual/io), [the filesystem](/manual/filesystem),
+[processes](/manual/process), [networking](/manual/network),
+[HTTP](/manual/http), [JSON](/manual/json), and
+[sandboxes](/manual/sandbox).
+
+So far we have run everything with `aura run`. In the next chapter we will
+build `checkup` into a native binary you can copy to another machine, step
+through it in a debugger, and look at what Aura code costs when it runs.

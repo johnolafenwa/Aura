@@ -157,6 +157,8 @@ maintained surface by area and states how it may change.
   and chunk reads, scoped file cleanup, and byte and text limits.
 - [Network Module](/manual/network): TCP, UDP, HTTP, WebSocket, Unix sockets,
   TLS, and HTTP client helpers.
+- [Sandbox Module](/manual/sandbox): a function or a whole program in a process
+  of its own, with limits on memory, time, files and network.
 - [Process Module](/manual/process): subprocess spawning, pipes, completed
   processes, process groups, supervisors, and restart policy.
 - [Control-Plane Modules](/manual/control-plane): system and path helpers,

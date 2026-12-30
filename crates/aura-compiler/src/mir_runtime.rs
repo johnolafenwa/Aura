@@ -202,12 +202,14 @@ fn run_resolved_entry(
     run_validated_entry(module, entry, stdout_sink, program_args, trusted_ffi)
 }
 
+type SandboxCall = Box<dyn FnOnce(&mut MirRuntime) -> Result<Value> + Send>;
+
 /// Where a run of a module begins.
 enum Entry {
     /// The program's `main`, or the function named.
     Program(Option<String>),
     /// Work of the caller's own, once the module's constants are set.
-    Call(Box<dyn FnOnce(&mut MirRuntime) -> Result<Value> + Send>),
+    Call(SandboxCall),
 }
 
 impl Entry {
