@@ -655,7 +655,8 @@ The build leaves out the list bounds checks, the overflow and zero-divisor
 checks, and the `assert`, `ensures`, `invariant`, and `decreases` checks that
 were proved on every path. A function's `requires` always stays, because code the verifier didn't see
 may call it. Anything unproved stays too, so the build removes only what a
-proof covers.
+proof covers. What goes is the stop on failure. The program may still compute
+the condition itself, so a contract that walks a long list still costs time.
 
 Removing a check means the binary relies on the verifier and the solver being
 right, where under `aura run` they are only advisers. If you'd rather not take

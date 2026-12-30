@@ -1343,6 +1343,11 @@ It removes:
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
 
+Removing an `assert` or a contract check removes the stop, and not always
+the work before it. The program may still compute the condition, along with
+the copies that `old(...)` makes. For example, a proved `forall` over a list
+can still visit every element on each call.
+
 A check goes only when it is proved on every path that reaches it. A
 function's `requires` stays checked on entry, since a caller the verifier
 does not see may break it. `aura run`, `aura test` and `aura bench` keep

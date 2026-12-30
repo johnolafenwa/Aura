@@ -8,7 +8,9 @@ Last updated: 2026-12-30
 - Done: versions, changelog, trusted publishing to the Marketplace, install
   guides for Homebrew, apt and Chocolatey.
   [Work note](2026-12-30-v0.19.0-preview-release.md)
-- Remaining: CI, benchmark results, the tag, and the Release run.
+- Published on 2026-12-30: GitHub, Open VSX and Homebrew. Chocolatey is in
+  review.
+- Remaining: the Visual Studio Marketplace, which needs a newer `vsce`.
 
 ## Remove proved checks by default (in review)
 

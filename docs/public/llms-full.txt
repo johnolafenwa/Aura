@@ -35436,6 +35436,11 @@ It removes:
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
 
+Removing an `assert` or a contract check removes the stop, and not always
+the work before it. The program may still compute the condition, along with
+the copies that `old(...)` makes. For example, a proved `forall` over a list
+can still visit every element on each call.
+
 A check goes only when it is proved on every path that reaches it. A
 function's `requires` stays checked on entry, since a caller the verifier
 does not see may break it. `aura run`, `aura test` and `aura bench` keep
@@ -55566,7 +55571,9 @@ clamped number, the invariant is yours to write.
 A proof is also what lets a check go. `aura build` leaves out the bounds,
 overflow and contract checks it has proved can never fail. A function's
 `requires` always stays, so a value that arrives from outside still meets it
-while the program runs, and `aura run` keeps every check.
+while the program runs, and `aura run` keeps every check. The program may
+still compute the condition of a contract whose check is gone, so a `forall`
+over a long list keeps its cost.
 
 What the verifier decides is whether the program may run at all. `aura run`,
 `aura build`, and `aura test` verify the program first, at a *verification
@@ -56782,7 +56789,8 @@ The build leaves out the list bounds checks, the overflow and zero-divisor
 checks, and the `assert`, `ensures`, `invariant`, and `decreases` checks that
 were proved on every path. A function's `requires` always stays, because code the verifier didn't see
 may call it. Anything unproved stays too, so the build removes only what a
-proof covers.
+proof covers. What goes is the stop on failure. The program may still compute
+the condition itself, so a contract that walks a long list still costs time.
 
 Removing a check means the binary relies on the verifier and the solver being
 right, where under `aura run` they are only advisers. If you'd rather not take
