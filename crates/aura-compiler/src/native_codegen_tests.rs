@@ -22370,3 +22370,24 @@ fn private_record_sorts_use_an_order_only_for_read_only_walks() {
         assert!(!indirect(&other), "{other}");
     }
 }
+
+#[test]
+fn adjacent_strings_compare_in_place_across_index_calculations() {
+    let source = include_str!("../tests/fixtures/run-pass/adjacent_strings.au");
+    let symbols = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object)
+    };
+    let referenced = symbols(source);
+    assert!(referenced.contains("aura_direct_bytes_equal"));
+    assert!(!referenced.contains("aura_direct_string_from_view"));
+    let with_call = format!(
+        "def prev(i: int64) -> int64:\n    return i - 1\n\n{}",
+        source.replace(
+            "return current != names[i - 1]",
+            "return current != names[prev(i)]"
+        )
+    );
+    assert!(symbols(&with_call).contains("aura_direct_string_from_view"));
+}

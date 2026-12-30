@@ -3622,9 +3622,9 @@ impl<'a> NativeCodegen<'a> {
                 field_box: Some(field_box),
             });
         }
-        let formatted_reads = match self.freestanding {
+        let immediate_str_reads = match self.freestanding {
             Some(_) => HashSet::new(),
-            None => str_slots::formatted_reads(function),
+            None => str_slots::immediate_str_reads(function),
         };
         // The list a loop drops, kept for the empty list it makes next.
         // A freestanding program's lists have no such boxes.
@@ -3717,8 +3717,8 @@ impl<'a> NativeCodegen<'a> {
             extended_bytes: str_slots::extended_bytes(function),
             indexed_bytes: str_slots::indexed_bytes(function),
             deferred_byte_texts: HashMap::new(),
-            spliced_plan: str_slots::spliced_formats(function, &formatted_reads),
-            formatted_reads,
+            spliced_plan: str_slots::spliced_formats(function, &immediate_str_reads),
+            immediate_str_reads,
             spliced_formats: HashMap::new(),
             deferred_reads: HashSet::new(),
             deferred_str_copies: HashMap::new(),
@@ -5442,9 +5442,8 @@ struct FunctionCompiler<'a> {
     indexed_bytes: HashSet<String>,
     /// The words of each such `str` between the copy and the read.
     deferred_byte_texts: HashMap<String, str_slots::ViewArgument>,
-    /// The loan reads that fill a `str` only for the next operation to
-    /// push it into an f-string (see `str_slots::formatted_reads`).
-    formatted_reads: HashSet<String>,
+    /// Loan reads used only for interpolation or an equality comparison.
+    immediate_str_reads: HashSet<String>,
     /// Those of them this body read as words, and the f-strings it kept as
     /// parts, whose release frees nothing.
     deferred_reads: HashSet<String>,
@@ -8017,8 +8016,7 @@ impl<'a> FunctionCompiler<'a> {
             // A callee read from a loan only to be called is called through
             // the loan, so the read and its release make nothing.
             Instruction::ReadLoan { target, loan } if self.call_through_loan(target, loan)? => {}
-            Instruction::ReadLoan { target, loan }
-                if self.defer_formatted_read(target, loan)? => {}
+            Instruction::ReadLoan { target, loan } if self.defer_str_read(target, loan)? => {}
             Instruction::Release { place } if self.deferred_reads.remove(place) => {}
             Instruction::Assign { target, value } if self.splice_format(target, value)? => {}
             Instruction::Release { place } if self.in_place_callees.contains_key(place) => {}

@@ -1054,3 +1054,25 @@ handles wider keys and ambiguous padding.
   against 85.96 ms without packing. Checked Rust took 82.93 ms and
   release Rust 81.94 ms. These are medians of 31 rotating runs on
   CPU 4. All four outputs agreed with the expected checksums.
+
+## Comparing Borrowed Strings
+
+Equality and inequality can compare borrowed list elements directly
+from their bytes. The compiler keeps a read in the same block through
+a second read and integer calculations of its index. Calls, mutation
+and a second use of the result rule out forwarding the first read.
+Each bounds check stays at the original read. A temporary owner from
+a slow read stays live until the comparison finishes.
+
+- The initial code test found six calls that boxed views in the
+  generated program. The new fixture proves all nine checks. The two
+  native modes and MIR agree on the results. In release mode it makes
+  two boxes and zero clones, against 30 boxes and 28 clones.
+- Eight further programs proved all 60 checks. They covered multibyte,
+  empty and long strings, calls between reads, a literal on either
+  side and comparisons against a parameter. All three modes agreed.
+  All 107 focused compiler tests passed.
+- For 100,000 records, the sort makes 99,999 byte comparisons and
+  no calls to box views, against 193,748 such calls. At 10,000
+  records it uses 20,017 boxes against 40,015. Both runs freed them
+  all. The full suite and both generator programs compiled.

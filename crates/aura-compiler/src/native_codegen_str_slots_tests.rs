@@ -5,8 +5,9 @@ use crate::runtime_ops::{ListOp, RuntimeOp, StrOp, ValueOp};
 
 use super::super::validated_for_emission;
 use super::{
-    appended_copies, clone_moves, element_slots, extended_bytes, formatted_reads, literal_chunks,
-    plan_views, receiver_view_read, spliced_formats, str_literal_lists, ViewParam, ViewRead,
+    appended_copies, clone_moves, element_slots, extended_bytes, immediate_str_reads,
+    literal_chunks, plan_views, receiver_view_read, spliced_formats, str_literal_lists, ViewParam,
+    ViewRead,
 };
 
 const SOURCE: &str = r#"
@@ -442,16 +443,16 @@ fn a_view_read_only_into_an_f_string_is_pushed_from_its_words() {
             .expect("the module has the function")
     };
     let label = function("label");
-    let reads = formatted_reads(label);
+    let reads = immediate_str_reads(label);
     assert_eq!(reads.len(), 2, "{reads:?}");
     // Each part is an f-string of its own that the result takes.
     assert_eq!(spliced_formats(label, &reads).len(), 2);
     // `text` is printed and returned as well.
     let kept = function("kept");
-    let reads = formatted_reads(kept);
+    let reads = immediate_str_reads(kept);
     assert_eq!(reads.len(), 1, "{reads:?}");
     assert!(!spliced_formats(kept, &reads).contains("text"));
-    assert!(formatted_reads(function("main")).is_empty());
+    assert!(immediate_str_reads(function("main")).is_empty());
 }
 
 const KEYS: &str = r#"
@@ -613,7 +614,7 @@ def main():
     let module = validated_for_emission(&mir).unwrap();
     let spliced = |name: &str| {
         let f = module.functions.iter().find(|f| f.name == name).unwrap();
-        spliced_formats(f, &formatted_reads(f)).len()
+        spliced_formats(f, &immediate_str_reads(f)).len()
     };
     assert_eq!(spliced("effect"), 0);
     assert_eq!(spliced("pure"), 1);

@@ -949,11 +949,49 @@ pub(super) fn indexed_bytes(function: &MirFunction) -> HashSet<String> {
         .collect()
 }
 
-/// The `str` locals of `function` that a loan read fills only for the
-/// next operation to push into an f-string, as `f"{first}"` of a `view`
-/// local does. Only source markers lie between the two, and nothing but
-/// the local's release reads it again.
-pub(super) fn formatted_reads(function: &MirFunction) -> HashSet<String> {
+fn integer_names(function: &MirFunction) -> HashSet<&str> {
+    function
+        .local_types
+        .iter()
+        .map(|l| (&l.name, &l.ty))
+        .chain(function.params.iter().map(|p| (&p.name, &p.ty)))
+        .filter_map(|(name, ty)| {
+            matches!(ty, Type::Named(n,a) if n == "int64" && a.is_empty()).then_some(name.as_str())
+        })
+        .collect()
+}
+
+/// A calculation into an integer temporary cannot release, edit
+/// or share the list behind a view. Calls and indirect reads are
+/// barriers even when the result is an integer.
+fn integer_temporary(inst: &Instruction, integers: &HashSet<&str>) -> bool {
+    let Instruction::Assign { target, value } = inst else {
+        return false;
+    };
+    if !target.starts_with("%t") || !integers.contains(target.as_str()) {
+        return false;
+    }
+    let scalar = |value: &Operand| match value {
+        Operand::Int(_) => true,
+        Operand::Place(p) => integers.contains(p.as_str()),
+        _ => false,
+    };
+    match value {
+        Rvalue::Use(value) => scalar(value),
+        Rvalue::Binary {
+            left,
+            right,
+            op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::FloorDiv | BinaryOp::Mod,
+            ..
+        } => scalar(left) && scalar(right),
+        _ => false,
+    }
+}
+
+/// Loan reads consumed once in the same block. Formatting takes the
+/// immediately preceding read. An equality test can also read a second
+/// element and calculate its index. Keep each bounds check at the read.
+pub(super) fn immediate_str_reads(function: &MirFunction) -> HashSet<String> {
     let strs = function
         .local_types
         .iter()
@@ -961,10 +999,56 @@ pub(super) fn formatted_reads(function: &MirFunction) -> HashSet<String> {
         .map(|local| local.name.as_str())
         .collect::<HashSet<_>>();
     let mut reads = HashMap::<&str, usize>::new();
-    let mut formatted = HashSet::new();
+    let mut immediate = HashSet::new();
     let mut uses = HashMap::<&str, usize>::new();
+    if strs.is_empty() {
+        return immediate;
+    }
+    let loans = read_str_loans(function);
+    let integers = integer_names(function);
+    let text = |v: &Operand| {
+        matches!(v, Operand::String(_))
+            || matches!(v, Operand::Place(p) if strs.contains(p.as_str()))
+    };
     for block in &function.blocks {
+        let mut pending = HashSet::new();
         for (index, instruction) in block.instructions.iter().enumerate() {
+            match instruction {
+                Instruction::ReadLoan { target, loan }
+                    if loans.contains(loan.as_str()) && strs.contains(target.as_str()) =>
+                {
+                    pending.insert(target.as_str());
+                }
+                Instruction::SourceLocation { .. } | Instruction::SourceName { .. } => {}
+                Instruction::BeginElementLoan {
+                    loan,
+                    mutable: false,
+                    ..
+                }
+                | Instruction::EndLoan { loan }
+                    if loans.contains(loan.as_str()) => {}
+                Instruction::Assign {
+                    value:
+                        Rvalue::Binary {
+                            op: BinaryOp::Eq | BinaryOp::NotEq,
+                            left,
+                            right,
+                            ..
+                        },
+                    ..
+                } if text(left) && text(right) => {
+                    for operand in [left, right] {
+                        if let Operand::Place(name) = operand {
+                            if pending.contains(name.as_str()) {
+                                immediate.insert(name.clone());
+                            }
+                        }
+                    }
+                    pending.clear();
+                }
+                _ if !pending.is_empty() && integer_temporary(instruction, &integers) => {}
+                _ => pending.clear(),
+            }
             match instruction {
                 Instruction::ReadLoan { target, .. } => {
                     *reads.entry(target.as_str()).or_default() += 1;
@@ -984,7 +1068,7 @@ pub(super) fn formatted_reads(function: &MirFunction) -> HashSet<String> {
                                 if place == target)
                         });
                         if pushed && strs.contains(target.as_str()) {
-                            formatted.insert(target.as_str());
+                            immediate.insert(target.clone());
                         }
                     }
                 }
@@ -1006,11 +1090,9 @@ pub(super) fn formatted_reads(function: &MirFunction) -> HashSet<String> {
                 .or_default() += 1;
         }
     }
-    formatted
-        .into_iter()
-        .filter(|local| reads.get(local) == Some(&1) && uses.get(local) == Some(&1))
-        .map(str::to_string)
-        .collect()
+    immediate
+        .retain(|name| reads.get(name.as_str()) == Some(&1) && uses.get(name.as_str()) == Some(&1));
+    immediate
 }
 
 /// The f-strings of `function` that only a later f-string in their block
@@ -1026,23 +1108,7 @@ pub(super) fn spliced_formats(
     if formatted.is_empty() {
         return HashSet::new();
     }
-    // A calculation into an integer temporary cannot release, edit
-    // or share the list behind a view. Keep calls and indirect reads
-    // as barriers even when the result is an integer.
-    let integers = function
-        .local_types
-        .iter()
-        .map(|l| (&l.name, &l.ty))
-        .chain(function.params.iter().map(|p| (&p.name, &p.ty)))
-        .filter_map(|(name, ty)| {
-            matches!(ty, Type::Named(n, a) if n == "int64" && a.is_empty()).then_some(name.as_str())
-        })
-        .collect::<HashSet<_>>();
-    let scalar = |value: &Operand| match value {
-        Operand::Int(_) => true,
-        Operand::Place(p) => integers.contains(p.as_str()),
-        _ => false,
-    };
+    let integers = integer_names(function);
     let mut uses = HashMap::<&str, usize>::new();
     for block in &function.blocks {
         for instruction in &block.instructions {
@@ -1096,29 +1162,7 @@ pub(super) fn spliced_formats(
                         value: Rvalue::FormatString { parts },
                         ..
                     } => pushes(parts, target),
-                    Instruction::Assign { target, value }
-                        if parts.len() == 1
-                            && target.starts_with("%t")
-                            && integers.contains(target.as_str()) =>
-                    {
-                        match value {
-                            Rvalue::Use(value) => !scalar(value),
-                            Rvalue::Binary {
-                                left, right, op, ..
-                            } if matches!(
-                                op,
-                                BinaryOp::Add
-                                    | BinaryOp::Sub
-                                    | BinaryOp::Mul
-                                    | BinaryOp::FloorDiv
-                                    | BinaryOp::Mod
-                            ) =>
-                            {
-                                !scalar(left) || !scalar(right)
-                            }
-                            _ => true,
-                        }
-                    }
+                    _ if parts.len() == 1 && integer_temporary(later, &integers) => false,
                     _ => true,
                 });
             if let Some(Instruction::Assign {
@@ -2034,37 +2078,63 @@ impl FunctionCompiler<'_> {
         })
     }
 
-    /// `left == right` or `left != right` where one side is a `str` this
-    /// twin holds as words and the other is one too, or a literal.
+    /// Consume a loan read that saved its words until this comparison.
+    fn take_comparison_read(&mut self, operand: &Operand) -> Option<ViewArgument> {
+        let Operand::Place(name) = operand else {
+            return None;
+        };
+        if !self.deferred_reads.contains(name) {
+            return None;
+        }
+        self.deferred_str_copies.remove(name)
+    }
+
+    /// Compare a string held as words to a second view, a literal, or
+    /// a string box that the other operand has already evaluated.
     pub(super) fn compile_str_view_comparison(
         &mut self,
         op: BinaryOp,
         left: &Operand,
         right: &Operand,
     ) -> std::result::Result<Option<ValueRef>, String> {
-        if self.str_slots.is_empty() || !matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+        if !matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
             return Ok(None);
         }
-        let (held, other) = if self.str_slot_words(left).is_some() {
-            (left, right)
+        let mut released = Vec::new();
+        let read = self
+            .take_comparison_read(left)
+            .map(|view| (view, right))
+            .or_else(|| self.take_comparison_read(right).map(|view| (view, left)));
+        let can_read_box = read.is_some();
+        let (words, other) = if let Some((view, other)) = read {
+            released.extend(view.released);
+            ((view.ptr, view.len), other)
+        } else if let Some(words) = self.str_slot_words(left) {
+            (words, right)
+        } else if let Some(words) = self.str_slot_words(right) {
+            (words, left)
         } else {
-            (right, left)
-        };
-        let Some(words) = self.str_slot_words(held) else {
             return Ok(None);
         };
-        let mut released = None;
-        let other = match (other, self.words_of(other)) {
-            (Operand::String(text), _) => ViewSide::Literal(text.clone()),
-            (_, Some(held @ (HeldWords::Slot(_) | HeldWords::Loan(_)))) => {
-                let words = self.load_held_words(&held, false)?;
-                released = words.released;
-                ViewSide::Words(words.ptr, words.len)
-            }
-            _ => return Ok(None),
+        let other = if let Operand::String(text) = other {
+            ViewSide::Literal(text.clone())
+        } else if let Some(view) = self.take_comparison_read(other) {
+            released.extend(view.released);
+            ViewSide::Words(view.ptr, view.len)
+        } else if let Some(view) = self.load_place_words(other)? {
+            released.extend(view.released);
+            ViewSide::Words(view.ptr, view.len)
+        } else if can_read_box {
+            // Only immediate_str_reads defers a comparison read, and
+            // only when the other operand is also known to be a string.
+            let value = self.load_operand(other)?;
+            let (ptr, len) = self.str_box_words(value.values[0]);
+            ViewSide::Words(ptr, len)
+        } else {
+            return Ok(None);
         };
         let mut equal = self.emit_view_equality(words, &other)?;
-        self.release_view_arguments(released.into_iter().collect());
+        self.release_view_arguments(released);
         if op == BinaryOp::NotEq {
             equal = self.builder.bxor_imm(equal, 1);
         }
@@ -2755,15 +2825,13 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Keeps the words of the loan `loan` instead of reading it into
-    /// `target`, when the next operation pushes `target` into an f-string
-    /// (see [`formatted_reads`]) and this body has the loan as words.
-    pub(super) fn defer_formatted_read(
+    /// Keep a loan's words through the one use in [`immediate_str_reads`].
+    pub(super) fn defer_str_read(
         &mut self,
         target: &str,
         loan: &str,
     ) -> std::result::Result<bool, String> {
-        if !self.formatted_reads.contains(target)
+        if !self.immediate_str_reads.contains(target)
             || self.shadow_read_targets.contains(target)
             || self.lent_payloads.contains(target)
             || self.node_read_targets.contains(target)
