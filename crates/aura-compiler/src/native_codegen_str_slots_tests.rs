@@ -445,12 +445,12 @@ fn a_view_read_only_into_an_f_string_is_pushed_from_its_words() {
     let reads = immediate_str_reads(label);
     assert_eq!(reads.len(), 2, "{reads:?}");
     // Each part is an f-string of its own that the result takes.
-    assert_eq!(spliced_formats(label, &reads).len(), 2);
+    assert_eq!(spliced_formats(label, &reads, &Default::default()).len(), 2);
     // `text` is printed and returned as well.
     let kept = function("kept");
     let reads = immediate_str_reads(kept);
     assert_eq!(reads.len(), 1, "{reads:?}");
-    assert!(!spliced_formats(kept, &reads).contains("text"));
+    assert!(!spliced_formats(kept, &reads, &Default::default()).contains("text"));
     assert!(immediate_str_reads(function("main")).is_empty());
 }
 
@@ -613,8 +613,49 @@ def main():
     let module = validated_for_emission(&mir).unwrap();
     let spliced = |name: &str| {
         let f = module.functions.iter().find(|f| f.name == name).unwrap();
-        spliced_formats(f, &immediate_str_reads(f)).len()
+        spliced_formats(f, &immediate_str_reads(f), &super::integer_methods(&module)).len()
     };
     assert_eq!(spliced("effect"), 0);
     assert_eq!(spliced("pure"), 1);
+}
+
+#[test]
+fn view_interpolation_keeps_a_part_through_separate_scalar_method_calls() {
+    let source = r#"
+class Sequence:
+    cursor: int64
+
+    def next(mut self) -> int64:
+        self.cursor = (self.cursor + 7) % 101
+        return self.cursor
+
+
+def label(words: list[str], seq: mut Sequence) -> str:
+    view left = words[0]
+    view right = words[1]
+    return f"{left}/{right} {seq.next()} {seq.next()}"
+
+
+def main():
+    mut seq = Sequence(cursor=95)
+    print(label(["猫", "é"], seq))
+"#;
+    let spliced = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let module = validated_for_emission(&mir).unwrap();
+        let f = module.functions.iter().find(|f| f.name == "label").unwrap();
+        spliced_formats(f, &immediate_str_reads(f), &super::integer_methods(&module)).len()
+    };
+    assert_eq!(spliced(source), 2);
+    for effect in [
+        "print(self.cursor)",
+        "if self.cursor == 0:\n            return 1",
+        "print(\"label\")",
+    ] {
+        let changed = source.replace(
+            "return self.cursor",
+            &format!("{effect}\n        return self.cursor"),
+        );
+        assert_eq!(spliced(&changed), 0, "{changed}");
+    }
 }

@@ -3646,11 +3646,15 @@ impl<'a> NativeCodegen<'a> {
         // A formatted integer lives in a dedicated stack buffer. It
         // can also supply the bytes of an intermediate interpolation.
         let spliced_plan = if integer_formats.is_empty() {
-            str_slots::spliced_formats(function, &immediate_str_reads)
+            str_slots::spliced_formats(
+                function,
+                &immediate_str_reads,
+                &self.result_slot_plan.integer_methods,
+            )
         } else {
             let mut parts = immediate_str_reads.clone();
             parts.extend(integer_formats.values().map(|f| f.local.clone()));
-            str_slots::spliced_formats(function, &parts)
+            str_slots::spliced_formats(function, &parts, &self.result_slot_plan.integer_methods)
         };
         // The list a loop drops, kept for the empty list it makes next.
         // A freestanding program's lists have no such boxes.

@@ -2335,3 +2335,30 @@ checked Rust and 266.75 ms for release Rust.
 Six overflow cases covering both kinds of key, Unicode, empty text
 and a 98-byte local preserved AU4002, the value 9,223,372,036,854,775,809,
 line 4 column 13 and the helper's name in both native modes and MIR.
+
+## Integer Methods Between String Parts
+
+An interpolation can borrow a list element across a call to a
+method that reads and writes only its own integer fields. The method
+takes no arguments, has one block and uses only integer calculations.
+The call stays at the original instruction. The string length check
+still precedes any arithmetic diagnostic.
+
+The new test found zero of two eligible parts before the change.
+All 173 focused compiler tests passed, including the cases that add
+a print or branch to the method. The full runtime suite passed
+all 2,040 tests. Both native modes and MIR matched an independent
+reference on 35 pairs of empty, Unicode, short and long strings
+and the final state of the receiver. An oversized addition reported
+AU4002 at line 6, column 29 in all three modes. The test helper
+has no length precondition, so its two arbitrary list indices still
+require bounds checks.
+
+On 1,000 lines the regex scanner allocated and freed 10,033 boxes,
+down from 13,033. Over 57 pairs on CPU 4 the median time fell from
+379.46 to 352.42 ms. The paired wall time ratio was 0.928 with an
+interval of 0.883 to 0.956. Both programs used 12,416 KiB.
+
+Moving a common guard outside two adjacent branches and combining
+two stores with a select gave a record sort ratio of 1.005 in 99
+pairs. No branch rewrite was retained.

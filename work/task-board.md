@@ -162,6 +162,10 @@ Last updated: 2026-12-30
   samples still permits parity. With counter arguments passed as views,
   word frequency used 958,333 fewer boxes and took 0.885 times
   its previous wall time over 67 pairs.
+  All 2,040 runtime tests and 173 focused compiler tests passed.
+  Borrowing string parts across integer methods saved three boxes
+  per log line. Regex scanning took 0.928 times its previous
+  wall time over 57 pairs.
 - Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

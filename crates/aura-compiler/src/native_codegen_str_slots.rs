@@ -1053,6 +1053,10 @@ fn integer_temporary(inst: &Instruction, integers: &HashSet<&str>) -> bool {
     if !target.starts_with("%t") || !integers.contains(target.as_str()) {
         return false;
     }
+    integer_calculation(value, integers)
+}
+
+fn integer_calculation(value: &Rvalue, integers: &HashSet<&str>) -> bool {
     let scalar = |value: &Operand| match value {
         Operand::Int(_) => true,
         Operand::Place(p) => integers.contains(p.as_str()),
@@ -1068,6 +1072,102 @@ fn integer_temporary(inst: &Instruction, integers: &HashSet<&str>) -> bool {
         } => scalar(left) && scalar(right),
         _ => false,
     }
+}
+
+/// A method with no arguments that performs only integer calculations
+/// on its own scalar fields cannot release or share a string behind a
+/// loan. The call still runs at its original instruction, including
+/// writes to the receiver and any arithmetic diagnostics.
+pub(super) fn integer_methods(module: &MirModule) -> HashSet<String> {
+    let int = Type::named("int64");
+    let receivers = module
+        .classes
+        .iter()
+        .filter(|c| {
+            c.c_layout.is_none()
+                && c.type_params.is_empty()
+                && !c.fields.is_empty()
+                && c.fields.iter().all(|f| f.ty == int)
+        })
+        .map(|c| (c.name.as_str(), c))
+        .collect::<HashMap<_, _>>();
+    let mut methods = HashSet::new();
+    for f in &module.functions {
+        let [block] = f.blocks.as_slice() else {
+            continue;
+        };
+        if !matches!(
+            f.receiver,
+            Some(MirReceiverKind::BorrowMut | MirReceiverKind::Borrow)
+        ) || !f.params.is_empty()
+            || f.return_type != int
+        {
+            continue;
+        }
+        let Some(Type::Named(receiver, _)) = f
+            .local_types
+            .iter()
+            .find(|l| l.name == "self")
+            .map(|l| &l.ty)
+        else {
+            continue;
+        };
+        let Some(class) = receivers.get(receiver.as_str()) else {
+            continue;
+        };
+        let fields = class
+            .fields
+            .iter()
+            .map(|f| format!("self.{}", f.name))
+            .collect::<Vec<_>>();
+        let mut integers = integer_names(f);
+        integers.extend(fields.iter().map(String::as_str));
+        if matches!(&block.terminator, Terminator::Return(Operand::Place(p)) if integers.contains(p.as_str()))
+            && block.instructions.iter().all(|inst| match inst {
+                Instruction::SourceName { .. } | Instruction::SourceLocation { .. } => true,
+                Instruction::Assign { target, value } => {
+                    integers.contains(target.as_str()) && integer_calculation(value, &integers)
+                }
+                _ => false,
+            })
+        {
+            methods.insert(f.name.clone());
+        }
+    }
+    methods
+}
+
+fn integer_method_call(
+    inst: &Instruction,
+    integers: &HashSet<&str>,
+    methods: &HashSet<String>,
+) -> bool {
+    let Instruction::Assign {
+        target,
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Member {
+                        object: Operand::Place(receiver),
+                        receiver_place: Some(place),
+                        dispatch: Some(MethodDispatch::Static { function }),
+                        ..
+                    },
+                args,
+                type_args,
+                ..
+            },
+    } = inst
+    else {
+        return false;
+    };
+    target.starts_with("%t")
+        && integers.contains(target.as_str())
+        && receiver == place
+        && !place.contains(['.', '['])
+        && args.is_empty()
+        && type_args.is_empty()
+        && methods.contains(function)
 }
 
 /// Loan reads consumed once in the same block. Formatting takes the
@@ -1181,11 +1281,13 @@ pub(super) fn immediate_str_reads(function: &MirFunction) -> HashSet<String> {
 /// takes, as a part: each part of one is one of `formatted`,
 /// and the later f-string pushes the parts in its place. Loan reads,
 /// releases, source markers and other f-strings can intervene. A single
-/// borrowed part can also cross integer calculations. Its original size
+/// borrowed part can also cross integer calculations and methods
+/// limited to integer fields on a separate receiver. Its original size
 /// check stays before any arithmetic that can fail.
 pub(super) fn spliced_formats(
     function: &MirFunction,
     formatted: &HashSet<String>,
+    methods: &HashSet<String>,
 ) -> HashSet<String> {
     if formatted.is_empty() {
         return HashSet::new();
@@ -1244,7 +1346,12 @@ pub(super) fn spliced_formats(
                         value: Rvalue::FormatString { parts },
                         ..
                     } => pushes(parts, target),
-                    _ if parts.len() == 1 && integer_temporary(later, &integers) => false,
+                    _ if parts.len() == 1
+                        && (integer_temporary(later, &integers)
+                            || integer_method_call(later, &integers, methods)) =>
+                    {
+                        false
+                    }
                     _ => true,
                 });
             if let Some(Instruction::Assign {
