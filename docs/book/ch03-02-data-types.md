@@ -298,9 +298,10 @@ reads back as exactly the same number, which is why you see all of the digits
 here, and why a whole number such as `3.0` keeps its `.0` so you can tell it
 apart from an integer.
 
-Floating-point division by zero is a trap in Aura too, with the same
-`AU4004` error, rather than producing an infinity or a "not a number" value
-that spreads quietly through later calculations.
+Dividing a floating-point number by zero doesn't trap. It follows IEEE 754,
+as other languages do: `1.0 / 0.0` is `inf`, and `0.0 / 0.0` is `nan`, "not a
+number". Either value spreads quietly through later calculations, so check a
+divisor that might be zero before you divide.
 
 An integer literal can stand in for a float when the type is already known.
 `whole: float64 = 2` is fine, and so is `price * 4` when `price` is a

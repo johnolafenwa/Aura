@@ -1,6 +1,6 @@
 # Install Aura
 
-Aura 0.18 ships as a self-contained command-line tool with its own private
+Aura 0.19 ships as a self-contained command-line tool with its own private
 native runtime. Pick the guide for the operating system where `aura` will run:
 
 | Platform | Release archive | Guide |
@@ -12,8 +12,8 @@ native runtime. Pick the guide for the operating system where `aura` will run:
 | Windows 11, x86-64 | `x86_64-pc-windows-msvc` | [Install on Windows](/install/windows) |
 | Windows 11, x86-64 | Linux archive inside WSL 2 | [Install on Windows with WSL](/install/windows-wsl) |
 
-Packages for Homebrew, apt and Chocolatey are built but not published
-yet. See [Install with a package manager](/install/package-managers).
+You can also install Aura with Homebrew, apt or Chocolatey. See
+[Install with a package manager](/install/package-managers).
 
 Every guide follows the same three steps.
 
@@ -39,7 +39,7 @@ irm https://johnolafenwa.github.io/Aura/install.ps1 | iex
 aura --version
 ```
 
-The output begins with `aura 0.18.0-preview`. The rest of the line is the
+The output begins with `aura 0.19.0-preview`. The rest of the line is the
 source commit the binary was built from.
 
 ## What Gets Installed

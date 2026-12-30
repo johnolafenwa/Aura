@@ -7,6 +7,42 @@ in this file.
 
 ## Unreleased
 
+## VS Code extension 0.19.0 — 2026-12-30
+
+- Bundles language server 0.19.0. The semantic interface version stays 20.
+- Each function shows whether it is proved, runtime-checked, trusted or
+  failed, and the status bar shows the share of the active file that is
+  proved. Quick fixes explain a check, suggest a `requires`, or mark a body
+  as trusted.
+- Quick fixes apply the compiler's suggested edits, and a file reports all
+  its independent errors and warnings together.
+- The grammar highlights the new proof syntax, such as `calc:` blocks and
+  `reveal`.
+- Debug builds started from the editor skip verification.
+
+## 0.19.0 — 2026-12-30 (technical preview)
+
+Aura 0.19.0 makes proof part of every build. `aura build`, `aura run` and
+`aura test` verify the program first, each function has a proof status, and
+a release build leaves out the checks it proves can never fail. Release
+archives carry the Z3 solver, so nothing else needs installing. Types can
+state ranges and tensor shapes, proofs can be written step by step, and the
+whole standard library is proved or trusted with a reason. New packages
+start at the `strict` level. The language gains full closures, generator
+expressions, lazy iterators and derived traits. The library gains `sqlite`,
+`crypto`, `tz`, `csv`, `yaml`, `xml`, `zip`, `tar`, `zstd` and HTTP/2. New
+commands are `aura repl`, `aura lint` and `aura bench`, and programs can be
+built as C libraries and as WebAssembly.
+
+Things that change existing programs:
+
+- A function whose written contract or `assert` is not proved now stops
+  `aura build`, `aura run` and `aura test`. Pass `--no-verify` to skip it
+  for one command, or set `level = "off"` under `[verify]`.
+- Float `/`, `//` and `%` by zero give infinity or NaN instead of stopping
+  the program.
+- `aura verify --must-verify` is removed. Use `@verified` on the function.
+
 - `aura build` leaves out the bounds, overflow, divisor, `assert` and
   contract checks it proves can never fail, and prints how many. Pass
   `--keep-proved-checks` to keep them all. `--debug`, `--no-verify`, level

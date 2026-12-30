@@ -1,9 +1,9 @@
 # Install Aura With A Package Manager
 
-Aura has packages for Homebrew, apt and Chocolatey. They are built and
-tested with every change, but they are not published yet, so the commands
-on this page do not work today. Until they are, use the installer in the
-[platform guides](/install/).
+Aura has packages for Homebrew, apt and Chocolatey, published with each
+release from 0.19.0. A new version can reach Chocolatey days after the
+others, because its moderators review packages first. Until it is there, use
+the installer in the [Windows guide](/install/windows).
 
 A package installs the same `aura` command and native runtime as the
 installer. The package manager owns the files, so upgrade and remove Aura
@@ -78,12 +78,12 @@ sudo apt-get remove aura
 ### Install One Package File
 
 Each release also carries its Debian packages as files, named like
-`aura-v0.18.0-preview-amd64.deb` and `aura-v0.18.0-preview-arm64.deb`.
+`aura-v0.19.0-preview-amd64.deb` and `aura-v0.19.0-preview-arm64.deb`.
 To install one without adding the repository, download it from the
 [releases page](https://github.com/johnolafenwa/Aura/releases) and run:
 
 ```bash
-sudo apt-get install ./aura-v0.18.0-preview-amd64.deb
+sudo apt-get install ./aura-v0.19.0-preview-amd64.deb
 ```
 
 ## Chocolatey

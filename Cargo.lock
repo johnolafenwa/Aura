@@ -55,7 +55,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "aura"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "aura-compiler",
  "aura-mutate",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "aura-compiler"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "aura-core",
  "aura-crypto",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "aura-core"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "aura-crypto"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "argon2",
  "blake3",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "aura-format-codecs"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "quick-xml",
  "saphyr-parser",
@@ -125,11 +125,11 @@ dependencies = [
 
 [[package]]
 name = "aura-mem"
-version = "0.18.0"
+version = "0.19.0"
 
 [[package]]
 name = "aura-mutate"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "aura-compiler",
  "serde",
@@ -137,11 +137,11 @@ dependencies = [
 
 [[package]]
 name = "aura-proof"
-version = "0.18.0"
+version = "0.19.0"
 
 [[package]]
 name = "aura-runtime"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "aura-core",
  "aura-crypto",

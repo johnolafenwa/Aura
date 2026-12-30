@@ -117,7 +117,7 @@ connection.onInitialize((params) => {
   return {
     serverInfo: {
       name: "aura-language-server",
-      version: "0.18.0"
+      version: "0.19.0"
     },
     capabilities: {
       textDocumentSync: {

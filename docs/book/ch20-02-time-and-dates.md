@@ -122,11 +122,12 @@ Comparisons between `DateTime` values are methods: `same_instant`,
 There is no `<` or `==` on `DateTime`, so you always say which comparison
 you mean.
 
-Offsets are all Aura 0.18 knows about zones. There is no time zone database
-and no `Europe/Paris`. `to_local()` and `now_local()` ask the operating
+Offsets are all the `time` module knows about zones. It has no time zone
+database and no `Europe/Paris`. `to_local()` and `now_local()` ask the operating
 system for the machine's own offset at the instant in question, daylight
 saving included, and any other zone is an offset you supply. A program that
-schedules meetings across zones needs more than this module offers. A
+schedules meetings across zones needs the [`tz` module](/manual/tz), which
+looks zones up by name and applies their daylight saving rules. A
 program that stamps, compares, and prints instants has what it needs.
 
 ## Arithmetic with `Duration`

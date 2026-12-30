@@ -438,7 +438,7 @@ The bytes module does not provide the following features.
 
 ## Status
 
-`list[uint8]` is the Aura 0.18 bytes type, and the conversion, codec, error,
+`list[uint8]` is the Aura 0.19 bytes type, and the conversion, codec, error,
 and hash behavior on this page is implemented. The bytes module derives no
 codecs for classes and enums. For JSON codecs and schemas, see
 [Typed Codecs](/manual/json#typed-codecs).

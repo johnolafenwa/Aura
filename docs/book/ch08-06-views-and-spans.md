@@ -534,7 +534,7 @@ verifier doesn't yet follow what a returned span covers, so it can't prove
 the copy that `to_list()` makes.
 
 Spans cover `list[T]` only. There is no span of a `str` or of an `Array` in
-Aura 0.18 (an `Array` slice already shares memory with its array, as the
+Aura 0.19 (an `Array` slice already shares memory with its array, as the
 last section showed), and a method cannot yet return a span of `self`. The Manual's pages on
 [ownership](/manual/ownership-and-borrowing#local-views-and-place-identity) and
 [collections](/manual/collections#span-t) have the complete rules.
