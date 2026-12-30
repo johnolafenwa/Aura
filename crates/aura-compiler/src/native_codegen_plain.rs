@@ -197,9 +197,16 @@ impl PlainRecords {
         access: u64,
         object: &mut dyn ModuleBackend,
     ) -> std::result::Result<DataHandle, String> {
-        let index = self.cells.len();
+        // Named by its layout, and by its place among equal ones, so a cell
+        // keeps its symbol whatever others the program has.
+        let equal = self.cells.iter().filter(|(_, held, _)| *held == descriptor);
+        let name = format!(
+            "aura_plain_layout_{}_{}",
+            &crate::sha256_hex(descriptor.as_bytes())[..32],
+            equal.count()
+        );
         let cell = try_or_string_error!(
-            object.declare_data(&format!("aura_plain_layout_{index}"), Linkage::Local, true),
+            object.declare_data(&name, Linkage::Local, true),
             "failed to declare a plain layout cell: {}"
         );
         let mut bytes = vec![0u8; PLAIN_LAYOUT_CELL_BYTES];

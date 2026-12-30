@@ -7,6 +7,14 @@ in this file.
 
 ## Unreleased
 
+- `aura build --dev` builds a program for quick rebuilds. It keeps compiled
+  code in Aura's cache, so a build after an edit compiles only what changed:
+  the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
+  before. The build proves the program, keeps every run-time check, and does
+  not optimize. Its binary runs on the machine that built it.
+- `aura build` generates code faster for programs that index lists. Code
+  generation for `sql_engine` takes 0.34 s against 1.1 s.
+
 ## VS Code extension 0.19.0 — 2026-12-30
 
 - Bundles language server 0.19.0. The semantic interface version stays 20.

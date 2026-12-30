@@ -10,6 +10,14 @@ Last updated: 2026-12-30
   [Work note](2026-12-30-v0.19.0-preview-release.md)
 - Remaining: CI, benchmark results, the tag, and the Release run.
 
+## Fast rebuilds after an edit (in review)
+
+- Target: rebuild `sql_engine` after a small edit in under 0.5 s.
+- Done: `aura build --dev`, faster code generation in every build, and the
+  build-time check. ADR-0330, ADR-0331, checkpoint 102, manual, book and
+  changelog. [Work note](2026-12-30-fast-rebuilds.md)
+- Remaining: CI. Merges after 0.19.0 is published.
+
 ## Remove proved checks by default (in review)
 
 - Target: `aura build` leaves out the checks it proves, the last decision of

@@ -10408,6 +10408,8 @@ def main() -> int32:
     assert!(
         !referenced
             .iter()
+            // The body's frame descriptor carries its name, and is data.
+            .filter(|symbol| !symbol.starts_with("aura_frame_"))
             .any(|symbol| symbol.contains(&trait_symbol)),
         "Queue.get must not dispatch to the colliding trait body: {referenced:?}"
     );
