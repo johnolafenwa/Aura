@@ -3216,3 +3216,31 @@ path, including its locking and diagnostics.
   interval was 0.909 to 0.967. The paired CPU ratio was 0.937. In 29
   pairs each the intervals included one for the ledger, SQL and word
   count.
+
+## JSON Object Lookup Experiment
+
+A temporary offset table in each object recorded its first key per
+bucket. Each read still compared the full key. Nested values,
+collisions, missing keys and all 97 focused tests passed. All nine
+checks proved on a probe with 2.5 million field reads. Its median
+wall time ratio was 0.996 across 51 pairs. The intervals included
+one for the probe, JSON round trips and the document database.
+Dropped the table.
+
+## Copying Text From Dictionary Lookups
+
+A lookup that returns its matched payload in a box can copy a string
+directly into that box. A string has no nested arrays to copy or
+variant shape to register. The result owns its text even when the
+original dictionary entry changes.
+
+- The regression test saw eight calls to the general copy routine.
+  All seven focused tests passed after the change. A separate program
+  replaced entries after reading them. All 144 results agreed with
+  the expected strings in MIR and both native modes. The program had
+  no proof obligations.
+- A probe with 1.5 million reads took 0.867 times the previous wall
+  time in 39 alternating pairs. The interval was 0.819 to 0.919.
+  The CPU ratio was 0.867. All eight checks proved. Template rendering
+  took 1.009 times its control in 57 pairs. The intervals included
+  one for it, SQL, the browser and the document database.

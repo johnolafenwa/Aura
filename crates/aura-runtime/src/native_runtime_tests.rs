@@ -39590,3 +39590,45 @@ fn a_confined_text_word_read_distinguishes_fallback_from_miss_and_any_integer() 
         unsafe { release_value(map) };
     }
 }
+
+#[test]
+fn a_string_map_payload_copies_short_heap_text_into_its_result_box() {
+    use crate::text::Text;
+    super::GENERAL_LOOKUP_COPIES.set(0);
+    assert!(super::boxed_map_payload(None).is_null());
+    for name in [
+        "",
+        "a\0b",
+        "λ🐈",
+        "a string too long for inline storage in a result",
+    ] {
+        for text in [Text::from(name), Text::from(name.to_owned())] {
+            let value = Value::String(text);
+            let ptr = super::boxed_map_payload(Some(&value));
+            // SAFETY: the returned box is fresh and confined. Its view
+            // must point at its own text even after the entry is dropped.
+            drop(value);
+            unsafe {
+                let header = &*ptr;
+                let Value::String(text) = &*header.value.get() else {
+                    panic!()
+                };
+                assert_eq!(text.as_str(), name);
+                assert_eq!(text.is_ascii(), name.is_ascii());
+                if name.len() <= 8 {
+                    assert!(text.inline_short_bytes().is_some());
+                }
+                assert_eq!(
+                    header.list_elements.get(),
+                    text.as_bytes().as_ptr() as usize
+                );
+                assert_eq!(header.list_len.get(), name.len());
+                release_value(ptr);
+            }
+        }
+    }
+    assert_eq!(super::GENERAL_LOOKUP_COPIES.get(), 0);
+    let other = super::boxed_map_payload(Some(&Value::Bool(true)));
+    assert_eq!(unsafe { super::consume_value(other) }, Value::Bool(true));
+    assert_eq!(super::GENERAL_LOOKUP_COPIES.get(), 1);
+}

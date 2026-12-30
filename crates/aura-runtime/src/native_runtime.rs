@@ -992,6 +992,7 @@ impl DirectTaskRuntimeStates {
 #[cfg(test)]
 thread_local! {
     static DIRECT_VALUE_CLONE_COUNT: Cell<usize> = const { Cell::new(0) };
+    static GENERAL_LOOKUP_COPIES: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -16765,6 +16766,10 @@ fn direct_map_lookup_as(
 /// A copy of the value a map lookup found, or `None` when the key is
 /// missing.
 fn map_lookup_copy(found: Option<&Value>) -> Option<Value> {
+    #[cfg(test)]
+    if found.is_some() {
+        GENERAL_LOOKUP_COPIES.with(|count| count.set(count.get() + 1));
+    }
     let value = found.map(try_clone_array_containing_value).transpose();
     direct_array_result(value, 0, 0)
 }
@@ -16782,6 +16787,11 @@ fn boxed_map_lookup(found: Option<&Value>) -> *mut OpaqueValue {
 /// key is missing. Generated code keeps a `Lookup` it only matches and
 /// unpacks in this form.
 fn boxed_map_payload(found: Option<&Value>) -> *mut OpaqueValue {
+    // Text carries no nested arrays or variant shape. Copy its bytes
+    // directly into the result and set the view at its final address.
+    if let Some(Value::String(text)) = found {
+        return boxed_str_copy(text.as_str());
+    }
     map_lookup_copy(found).map_or(std::ptr::null_mut(), |value| {
         let boxed = boxed_value(value);
         // SAFETY: the box is new.
