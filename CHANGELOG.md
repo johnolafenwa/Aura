@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- The manual has a page on [what proofs trust](docs/manual/trust.md): every
+  part a proof relies on, the known gaps, and each trusted function of the
+  standard library with its reason.
+
 ## VS Code extension 0.19.0 — 2026-12-30
 
 - Bundles language server 0.19.0. The semantic interface version stays 20.
