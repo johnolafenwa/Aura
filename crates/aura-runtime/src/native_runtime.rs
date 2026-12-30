@@ -18356,6 +18356,13 @@ fn direct_element_path_failure(error: DirectElementPathError, line: i64, column:
     }
 }
 
+/// A list whose storage lives in the caller's frame has no object
+/// to pass to the slow index operation. Report the same original index.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_bounds(index: i64, len: usize, line: i64, column: i64) {
+    task_runtime_boundary(|| direct_vec_index_error(index, len, line, column))
+}
+
 fn direct_vec_index_error(index: i64, len: usize, line: i64, column: i64) -> ! {
     let message = format!("list index `{index}` is out of bounds for length `{len}`");
     match runtime_span(line, column) {

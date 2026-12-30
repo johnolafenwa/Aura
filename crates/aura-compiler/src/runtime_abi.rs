@@ -275,6 +275,7 @@ runtime_functions! {
     VecIndexOption => ("aura_direct_vec_index_option", [I64, I64], Some(I64)),
     VecIndexScalar => ("aura_direct_vec_index_scalar", [I64, I64, I64], Some(I64)),
     VecPopScalar => ("aura_direct_vec_pop_scalar", [I64, I64], Some(I64)),
+    VecBounds => ("aura_direct_vec_bounds", [I64, I64, I64, I64], None),
     VecCheckIndex => ("aura_direct_vec_check_index", [I64, I64, I64, I64], None),
     BoxPlain => ("aura_direct_box_plain", [I64, I64], Some(I64)),
     UnboxPlain => ("aura_direct_unbox_plain", [I64, I64, I64], None),

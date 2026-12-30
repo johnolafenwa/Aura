@@ -38229,3 +38229,16 @@ fn formatted_file_writes_copy_before_waiting_and_report_closed_files() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn private_fixed_lists_report_the_original_signed_index() {
+    for index in [i64::MIN, -3, 2, i64::MAX] {
+        let message = direct_trap_message(move || {
+            super::aura_direct_vec_bounds(index, 2, 3, 4);
+        });
+        assert_eq!(
+            message,
+            format!("list index `{index}` is out of bounds for length `2`")
+        );
+    }
+}

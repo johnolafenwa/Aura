@@ -6,8 +6,8 @@
 use super::*;
 #[path = "native_codegen_row_groups.rs"]
 mod groups;
-use crate::mir::terminator_place_mentions;
 use list_snapshots::root;
+use private_lists::{list_call, Site, Uses};
 use split_parts::named_places;
 
 #[derive(Clone)]
@@ -44,71 +44,6 @@ struct Plan<'a> {
     empty: Vec<&'a str>,
     writes: Vec<&'a str>,
     views: Vec<&'a str>,
-}
-
-type Site<'a> = (usize, usize, &'a Instruction);
-
-struct Uses<'a> {
-    sites: HashMap<&'a str, Vec<Site<'a>>>,
-    escapes: HashSet<&'a str>,
-}
-
-impl<'a> Uses<'a> {
-    fn new(f: &'a MirFunction) -> Self {
-        let mut sites = HashMap::<&str, Vec<Site<'_>>>::new();
-        let mut escapes = HashSet::new();
-        for (b, block) in f.blocks.iter().enumerate() {
-            escapes.extend(
-                terminator_place_mentions(&block.terminator)
-                    .into_iter()
-                    .map(root),
-            );
-            for (i, inst) in block.instructions.iter().enumerate() {
-                for name in named_places(inst) {
-                    let entries = sites.entry(root(name)).or_default();
-                    if !entries
-                        .last()
-                        .is_some_and(|last| (last.0, last.1) == (b, i))
-                    {
-                        entries.push((b, i, inst));
-                    }
-                }
-            }
-        }
-        Self { sites, escapes }
-    }
-
-    fn of(&self, name: &str) -> Option<&[Site<'a>]> {
-        if self.escapes.contains(name) {
-            return None;
-        }
-        self.sites.get(name).map(Vec::as_slice)
-    }
-}
-
-fn list_call(inst: &Instruction) -> Option<(&str, ListOp, &str, &[MirArg])> {
-    let (
-        target,
-        Rvalue::Call {
-            callee:
-                CallTarget::Runtime {
-                    op: RuntimeOp::List(op),
-                    receiver: Some(Operand::Place(receiver)),
-                    receiver_place: Some(place),
-                },
-            args,
-            ..
-        },
-    ) = range_loops::assigned(inst)?
-    else {
-        return None;
-    };
-    (place == receiver
-        && root(target) != receiver
-        && args
-            .iter()
-            .all(|a| a.writeback_place.is_none() && a.name.is_none()))
-    .then_some((target, *op, receiver, args))
 }
 
 /// Only the iterator's own unchecked fetch follows the matching range

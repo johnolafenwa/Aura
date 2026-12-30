@@ -3881,6 +3881,7 @@ impl<'a> NativeCodegen<'a> {
             row_views,
             spare_lists,
             scalar_stacks: HashMap::new(),
+            private_lists: HashMap::new(),
             private_rows: private_rows::Rows::default(),
             private_joins: HashMap::new(),
             split_pairs: HashMap::new(),
@@ -3929,6 +3930,9 @@ impl<'a> NativeCodegen<'a> {
             && self.freestanding.is_none()
             && self.module.ownership == crate::mir::MirOwnership::Explicit
         {
+            // Local frame slots cannot cross tasks. No loop, safepoint
+            // or value shared with another task is changed.
+            compiler.plan_private_lists(function);
             compiler.plan_joins(function);
             compiler.plan_split_pairs(function);
         }
@@ -5504,6 +5508,7 @@ struct FunctionCompiler<'a> {
     spare_lists: Option<(spare_lists::SpareListPlan, Var)>,
     /// Confined int64 stacks whose only mutations are push and pop.
     scalar_stacks: HashMap<String, stacks::Stack>,
+    private_lists: HashMap<String, private_lists::Fixed>,
     /// Locals observed only by appends and one final literal join.
     private_joins: HashMap<String, joins::Join>,
     private_rows: private_rows::Rows,
@@ -7906,6 +7911,9 @@ impl<'a> FunctionCompiler<'a> {
         instruction: &Instruction,
     ) -> std::result::Result<(), String> {
         if !self.split_pairs.is_empty() && self.compile_split_pair(instruction)? {
+            return Ok(());
+        }
+        if !self.private_lists.is_empty() && self.compile_private_list(instruction)? {
             return Ok(());
         }
         if !self.private_rows.is_empty() && self.compile_private_row(instruction)? {
@@ -27499,6 +27507,8 @@ mod grids;
 mod joins;
 #[path = "native_codegen_modular.rs"]
 mod modular;
+#[path = "native_codegen_private_lists.rs"]
+mod private_lists;
 #[path = "native_codegen_private_rows.rs"]
 mod private_rows;
 #[path = "native_codegen_reachability.rs"]

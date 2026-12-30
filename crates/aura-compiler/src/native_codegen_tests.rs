@@ -22207,3 +22207,40 @@ def main() -> int32:
         &source.replace("name = b.clone()", "print(b)")
     ));
 }
+
+#[test]
+fn private_fixed_lists_exclude_aliases_growing_lists_and_other_assignments() {
+    let source = include_str!("../tests/fixtures/run-pass/private_fixed_lists.au");
+    let symbols = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_update")
+    };
+    let private = symbols(source);
+    assert!(
+        !private
+            .iter()
+            .any(|s| s.contains("aura_direct_vec_empty_tagged")),
+        "{private:?}"
+    );
+    assert!(
+        private
+            .iter()
+            .any(|s| s.ends_with("aura_direct_vec_bounds")),
+        "{private:?}"
+    );
+    for action in [
+        "print(values)",
+        "values.append(1)",
+        "values = [1, 2, 3]",
+        "other = values.copy()\n    print(other)",
+    ] {
+        let public =
+            symbols(&source.replace("    for turn", &format!("    {action}\n    for turn")));
+        assert!(
+            public
+                .iter()
+                .any(|s| s.contains("aura_direct_vec_empty_tagged")),
+            "{action}: {public:?}"
+        );
+    }
+}

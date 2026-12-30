@@ -882,3 +882,26 @@ compiler test checks the missing and the necessary calls. A trial on
 the SQL loop measured 84.7 ms against 85.4 ms for the same LLVM pass
 pipeline with the initializer. This small difference needs no speed
 claim.
+
+## Private Fixed-Length Lists
+
+A local int64 list initialized by one literal and used for indexed
+updates, indexed reads and length queries can keep the scalars in the
+caller's frame. The compiler caps the extra space at 512 bytes per
+function. It writes every element at each execution of the literal.
+A copy, another assignment, an alias or growth keeps the list on the
+ordinary path. The list can stay in the frame across task yields since
+no other task can see it. A failed read or write reports the original
+signed index at its original location.
+
+- The initial object used a heap list. The isolated program used
+  45 runtime boxes, then one, with no per-list allocation. The browser
+  at 500 pages used 1,424,097 boxes against 1,528,325 before the change.
+- The final fixture has a task case and proves 60 of 60 checks under
+  strict verification. MIR and both native check settings agree.
+  The native compiler tests check escaping lists and repeated assignments.
+- 84 generated updates across lengths 1 through 65, three fallback cases
+  and eight failures matched MIR with proved checks kept and removed.
+  The failures include both endpoints of the int64 range for reads and
+  writes. All 66 focused compiler tests passed before the final fixture
+  contracts. The next test run includes those contracts.
