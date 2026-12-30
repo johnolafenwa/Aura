@@ -20,6 +20,9 @@ in this file.
 - `control.budget(time, function, arguments...)` ends a call that takes too
   long, without a new process and on every system. See
   [`control.budget`](docs/manual/failure-recovery.md#control-budget).
+- The manual has a page on [what proofs trust](docs/manual/trust.md): every
+  part a proof relies on, the known gaps, and each trusted function of the
+  standard library with its reason.
 
 ## VS Code extension 0.19.0 — 2026-12-30
 

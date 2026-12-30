@@ -212,3 +212,4 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 311. [ADR-0311: Built-in checks are not written checks](0311-built-in-checks.md) — Accepted; `AssertKind::Builtin` for `min`/`max` and owned patterns, decorated `requires` runtime-checked, one source position per path
 315. [ADR-0315: A sandboxed call runs in a process of its own](0315-sandboxed-calls-run-in-a-process.md) — Accepted; `sandbox.run`, `aura run --sandbox`, Landlock and Seatbelt, limits as a list of what is allowed, `AU2152`, `AU4011`
 316. [ADR-0316: A budget limits the time of a call inside its task](0316-time-budgets.md) — Accepted; `control.budget`, a deadline in the cancellation context, `AU4012`, no memory budget
+340. [ADR-0340: One public page lists what proofs trust](0340-trust-page.md) — Accepted; `docs/manual/trust.md`, its library list generated from `@trusted` markers and checked in CI
