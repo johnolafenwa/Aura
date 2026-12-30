@@ -66,6 +66,17 @@ impl Failure {
     }
 }
 
+/// `done`, with an error told as what the sandbox process cannot do.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn attempt<T>(what: &str, done: std::io::Result<T>) -> Result<T, Failure> {
+    match done {
+        Ok(value) => Ok(value),
+        Err(error) => Err(Failure::Failed(format!(
+            "the sandbox process cannot {what}: {error}"
+        ))),
+    }
+}
+
 /// The bytes a size such as `256MB` names. `KB`, `MB` and `GB` are powers of
 /// 1000, `KiB`, `MiB` and `GiB` powers of 1024, and a bare number is bytes.
 pub fn parse_memory(text: &str) -> Result<u64, Failure> {

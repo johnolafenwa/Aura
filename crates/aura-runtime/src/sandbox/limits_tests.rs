@@ -133,3 +133,15 @@ fn a_path_that_is_not_utf_8_is_refused() {
     std::fs::remove_dir_all(&directory).unwrap();
     assert!(invalid(found).contains("not UTF-8"));
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_failed_step_names_what_the_process_cannot_do() {
+    assert_eq!(attempt("start", Ok(1)), Ok(1));
+    assert_eq!(
+        attempt::<()>("start", Err(std::io::Error::other("no memory"))),
+        Err(Failure::Failed(
+            "the sandbox process cannot start: no memory".to_string()
+        ))
+    );
+}

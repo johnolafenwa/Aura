@@ -8,7 +8,7 @@ use std::io;
 use std::os::fd::RawFd;
 use std::process::Child;
 
-use super::limits::{Failure, Limits};
+use super::limits::{attempt, Failure, Limits};
 
 /// The caller has to look: the system refuses nothing at the limit.
 pub const MEMORY_IS_WATCHED: bool = true;
@@ -81,16 +81,15 @@ pub fn close_descriptors_except(kept: RawFd) {
 
 /// Gives up every right the call does not grant.
 pub fn lock_down(limits: &Limits) -> Result<(), Failure> {
-    let failed = |what: &str, error: io::Error| {
-        Failure::Failed(format!("cannot {what} in the sandbox process: {error}"))
-    };
-    set_limit(libc::RLIMIT_CORE, 0).map_err(|error| failed("turn off core files", error))?;
-    set_limit(libc::RLIMIT_NOFILE, MOST_DESCRIPTORS)
-        .map_err(|error| failed("limit descriptors", error))?;
+    attempt("turn off core files", set_limit(libc::RLIMIT_CORE, 0))?;
+    attempt(
+        "limit descriptors",
+        set_limit(libc::RLIMIT_NOFILE, MOST_DESCRIPTORS),
+    )?;
     if let Some(cpu) = limits.cpu {
         // The caller watches the time closely. This holds if it cannot.
-        set_limit(libc::RLIMIT_CPU, cpu.div_ceil(1_000_000_000) + 2)
-            .map_err(|error| failed("limit CPU time", error))?;
+        let seconds = cpu.div_ceil(1_000_000_000) + 2;
+        attempt("limit CPU time", set_limit(libc::RLIMIT_CPU, seconds))?;
     }
     apply_profile(limits)
 }
@@ -117,7 +116,7 @@ fn set_limit(resource: c_int, value: u64) -> io::Result<()> {
 /// `RLIMIT_AS` would count address space, and the system's allocator
 /// reserves hundreds of megabytes of that at times it chooses, without using
 /// them. About one correct call in 170 failed on macOS 15 for that reason.
-pub fn limit_memory(_limit: u64) -> Result<(), String> {
+pub fn limit_memory(_limit: u64) -> Result<(), Failure> {
     Ok(())
 }
 

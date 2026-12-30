@@ -24,7 +24,7 @@ impl TimeBudget {
         // A deadline the clock cannot hold is centuries away.
         let deadline = now
             .checked_add(length)
-            .unwrap_or_else(|| now + Duration::from_secs(1 << 32));
+            .unwrap_or(now + Duration::from_secs(1 << 32));
         Self {
             deadline,
             limit: nanoseconds,

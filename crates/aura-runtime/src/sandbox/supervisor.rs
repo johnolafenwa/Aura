@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::limits::{Failure, Limits, NetRule, Trap};
+use super::limits::{attempt, Failure, Limits, NetRule, Trap};
 use super::system;
 use super::wire::{self, Message, Progress, Reader, Start, Target};
 
@@ -53,13 +53,8 @@ pub fn run(
     cancelled: &AtomicBool,
 ) -> Result<Reply, Failure> {
     system::check(&start.limits)?;
-    let failed = |what: &str, error: io::Error| Failure::Failed(format!("{what}: {error}"));
-    let (channel, theirs) =
-        wire::socket_pair().map_err(|error| failed("cannot open a socket", error))?;
-    let mut process = Process(
-        spawn(start, launch, theirs)
-            .map_err(|error| failed("cannot start the sandbox process", error))?,
-    );
+    let (channel, theirs) = attempt("be reached", wire::socket_pair())?;
+    let mut process = Process(attempt("start", spawn(start, launch, theirs))?);
     let header = serde_json::to_vec(start).expect("a start message is plain data");
     let header_len = (header.len() as u64).to_le_bytes();
     let mut parts: Vec<&[u8]> = vec![&header_len, &header];
@@ -67,7 +62,7 @@ pub fn run(
     // A process that ended early cannot read this. How it ended says more
     // than the error here.
     let _ = wire::send(channel.as_fd(), wire::START, &parts, None);
-    set_nonblocking(&channel).map_err(|error| failed("cannot set up a socket", error))?;
+    attempt("be reached", set_nonblocking(&channel))?;
     Watch {
         limits: &start.limits,
         channel,
@@ -217,10 +212,7 @@ struct Watch<'a> {
 impl Watch<'_> {
     fn run(&mut self, process: &mut Process, cancelled: &AtomicBool) -> Result<Reply, Failure> {
         loop {
-            let progress = self
-                .reader
-                .fill(self.channel.as_fd())
-                .map_err(|error| Failure::Failed(format!("lost the sandbox process: {error}")))?;
+            let progress = attempt("be read", self.reader.fill(self.channel.as_fd()))?;
             while let Some(message) = self.next_message()? {
                 if let Some(ended) = self.receive(message, process) {
                     return ended;

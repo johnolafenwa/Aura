@@ -19,23 +19,31 @@ mod cases {
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use aura_core::diag::Span;
     use aura_core::types::Type;
-    use aura_runtime::runtime_value::TcpStreamValue;
-    use aura_runtime::sandbox::child;
+    use aura_runtime::native_runtime::{
+        aura_direct_box_i32, aura_direct_box_integer, aura_direct_sandbox_enter,
+        aura_direct_sandbox_run_root, OpaqueValue,
+    };
+    use aura_runtime::runtime_value::{FunctionValue, TcpStreamValue, TupleValue, Value};
     use aura_runtime::sandbox::codec::CallTypes;
     use aura_runtime::sandbox::limits::{Failure, Limits, NetRule, Trap};
     use aura_runtime::sandbox::supervisor::{run, Launch, Reply};
     use aura_runtime::sandbox::wire::{Start, Target};
+    use aura_runtime::sandbox::{child, host};
 
     const MACOS: bool = cfg!(target_os = "macos");
 
     pub fn main() {
-        child::enter(|_, _| Ok(()));
+        aura_direct_sandbox_enter();
         if let Some(child) = child::current() {
             let Target::Interpreted { function, .. } = &child.start.target else {
-                panic!("the tests start functions");
+                // SAFETY: a program's own `main` starts this way.
+                unsafe { aura_direct_sandbox_run_root(native_main as *const () as i64) };
+                unreachable!("the call ends the process");
             };
             let argument = String::from_utf8(child.body.clone()).unwrap();
             child.begin();
@@ -69,7 +77,13 @@ mod cases {
 
     const CASES: &[Case] = &[
         ("a_call_returns_its_value", a_call_returns_its_value),
+        ("a_failure_comes_back", a_failure_comes_back),
         ("a_trap_comes_back", a_trap_comes_back),
+        ("native_functions_run", native_functions_run),
+        (
+            "a_native_program_ends_with_its_status",
+            a_native_program_ends_with_its_status,
+        ),
         ("memory_is_limited", memory_is_limited),
         ("c_memory_is_limited", c_memory_is_limited),
         ("memory_counts_every_thread", memory_counts_every_thread),
@@ -147,6 +161,77 @@ mod cases {
             Reply::Value(bytes) => Ok(String::from_utf8(bytes).unwrap()),
             Reply::Status(status) => panic!("unexpected status {status}"),
         }
+    }
+
+    /// A native program's `main`, as the compiler builds one.
+    unsafe extern "C-unwind" fn native_main(_: *const i64, _: usize) -> *mut OpaqueValue {
+        aura_direct_box_i32(3)
+    }
+
+    /// A native function that returns its argument.
+    unsafe extern "C-unwind" fn native_same(args: *const i64, _: usize) -> *mut OpaqueValue {
+        // SAFETY: the caller passes one owned value.
+        unsafe { *args as usize as *mut OpaqueValue }
+    }
+
+    /// A native function that ends with a trap.
+    unsafe extern "C-unwind" fn native_trap(_: *const i64, _: usize) -> *mut OpaqueValue {
+        aura_direct_box_integer(1, -1)
+    }
+
+    type NativeFunction = unsafe extern "C-unwind" fn(*const i64, usize) -> *mut OpaqueValue;
+
+    /// What `sandbox.run` gives a native program that calls `function`.
+    fn call_native(function: NativeFunction, argument: Value, result: &str) -> String {
+        let named = |name: &str| Type::Named(name.to_string(), Vec::new());
+        let types = CallTypes {
+            params: vec![named("str")],
+            result: named(result),
+            classes: BTreeMap::new(),
+            enums: BTreeMap::new(),
+        };
+        let function = FunctionValue {
+            name: "native".to_string(),
+            signature: Type::Unit,
+            source_path: None,
+            entry_span: Span::new(1, 1),
+            direct_thunk: Some(function as *const () as i64),
+            direct_default_binder: None,
+            closure_environment: None,
+            direct_callable: None,
+        };
+        let arguments = TupleValue {
+            element_types: vec![named("str")],
+            elements: vec![argument],
+        };
+        let arguments = vec![
+            Value::Unit,
+            Value::Function(Arc::new(function)),
+            Value::Tuple(arguments),
+            Value::string(serde_json::to_string(&types).unwrap()),
+        ];
+        host::call(arguments, None).unwrap().render()
+    }
+
+    fn native_functions_run() {
+        let text = || Value::string("text");
+        let answer = call_native(native_same, text(), "str");
+        assert_eq!(answer, "Result.Ok(text)");
+        let answer = call_native(native_same, text(), "bool");
+        assert!(answer.contains("Failed("), "{answer}");
+        let answer = call_native(native_same, Value::Bool(true), "str");
+        assert!(answer.contains("Failed("), "{answer}");
+        let answer = call_native(native_trap, text(), "str");
+        assert!(answer.contains("Trapped("), "{answer}");
+    }
+
+    fn a_native_program_ends_with_its_status() {
+        let start = Start {
+            target: Target::Program,
+            limits: memory(1 << 30),
+        };
+        let reply = run(&start, &[], &Launch::default(), &AtomicBool::new(false));
+        assert_eq!(reply, Ok(Reply::Status(3)));
     }
 
     fn none() -> Limits {
@@ -356,6 +441,11 @@ mod cases {
                 .filter(|descriptor| unsafe { libc::fcntl(*descriptor, libc::F_GETFD) } >= 0)
                 .count()
                 .to_string(),
+            "fail" => {
+                let child = child::current().unwrap();
+                assert!(!child.runs_program());
+                child.finish_failed(argument)
+            }
             "write to the caller" => {
                 // Writes raw bytes to every socket the process holds.
                 let bytes = match argument {
@@ -391,6 +481,22 @@ mod cases {
         assert_eq!(call("reverse", "héllo", none()), Ok("olléh".to_string()));
         let long = "ab".repeat(1 << 20);
         assert_eq!(call("reverse", &long, none()).unwrap().len(), long.len());
+    }
+
+    fn a_failure_comes_back() {
+        let failed = Failure::Failed("no such function".to_string());
+        assert_eq!(call("fail", "no such function", none()), Err(failed));
+        if !MACOS {
+            // A file that went away after the limits were read.
+            let limits = Limits {
+                read: vec!["/no/such/file".to_string()],
+                ..none()
+            };
+            let Err(Failure::Failed(reason)) = call("reverse", "ab", limits) else {
+                panic!("the process cannot hold these limits");
+            };
+            assert!(reason.contains("cannot open `/no/such/file`"), "{reason}");
+        }
     }
 
     fn a_trap_comes_back() {

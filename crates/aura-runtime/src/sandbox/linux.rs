@@ -6,7 +6,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::Child;
 
-use super::limits::{Failure, Limits};
+use super::limits::{attempt, Failure, Limits};
 
 /// `RLIMIT_AS` refuses memory before it is used, so nobody has to watch.
 pub const MEMORY_IS_WATCHED: bool = false;
@@ -91,38 +91,36 @@ pub fn close_descriptors_except(kept: RawFd) {
 /// Gives up every right the call does not grant. The process has one thread,
 /// and every later one inherits this.
 pub fn lock_down(limits: &Limits) -> Result<(), Failure> {
-    let failed = |what: &str| {
-        let error = io::Error::last_os_error();
-        Failure::Failed(format!("cannot {what} in the sandbox process: {error}"))
-    };
     // SAFETY: plain system calls on this process.
     unsafe {
         if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-            return Err(failed("give up new privileges"));
+            return attempt("give up new privileges", Err(io::Error::last_os_error()));
         }
         // The process ends without leaving its memory in a file.
-        set_limit(libc::RLIMIT_CORE, 0).map_err(|_| failed("turn off core files"))?;
-        set_limit(libc::RLIMIT_NOFILE, MOST_DESCRIPTORS)
-            .map_err(|_| failed("limit descriptors"))?;
+        attempt("turn off core files", set_limit(libc::RLIMIT_CORE, 0))?;
+        attempt(
+            "limit descriptors",
+            set_limit(libc::RLIMIT_NOFILE, MOST_DESCRIPTORS),
+        )?;
         if let Some(cpu) = limits.cpu {
             // The caller watches the time closely. This holds if it cannot.
-            set_limit(libc::RLIMIT_CPU, cpu.div_ceil(1_000_000_000) + 2)
-                .map_err(|_| failed("limit CPU time"))?;
+            let seconds = cpu.div_ceil(1_000_000_000) + 2;
+            attempt("limit CPU time", set_limit(libc::RLIMIT_CPU, seconds))?;
         }
         restrict_files(limits)?;
-        drop_capabilities().map_err(|_| failed("drop capabilities"))?;
-        filter::install().map_err(|_| failed("install the system-call filter"))?;
+        attempt("drop capabilities", drop_capabilities())?;
+        attempt("install the system-call filter", filter::install())?;
     }
     Ok(())
 }
 
-/// Sets both values of a limit, without raising either.
 /// What names a limit: C libraries differ on its type.
 #[cfg(target_env = "gnu")]
 type Resource = libc::__rlimit_resource_t;
 #[cfg(not(target_env = "gnu"))]
 type Resource = libc::c_int;
 
+/// Sets both values of a limit, without raising either.
 fn set_limit(resource: Resource, value: u64) -> io::Result<()> {
     // SAFETY: plain system calls that read and write the value given.
     unsafe {
@@ -141,8 +139,7 @@ fn set_limit(resource: Resource, value: u64) -> io::Result<()> {
 }
 
 /// Lets the process map `limit` bytes more than it has now.
-pub fn limit_memory(limit: u64) -> Result<(), String> {
-    let failed = |error: io::Error| format!("cannot limit memory in the sandbox process: {error}");
+pub fn limit_memory(limit: u64) -> Result<(), Failure> {
     let mapped = MAPPED.get().copied().unwrap_or_default();
     // `/proc` is out of reach by now, so the descriptor was opened before.
     let mut text = [0; 256];
@@ -153,14 +150,16 @@ pub fn limit_memory(limit: u64) -> Result<(), String> {
         .and_then(|read| std::str::from_utf8(&text[..read]).ok())
         .and_then(|text| text.split(' ').next())
         .and_then(|pages| pages.parse::<u64>().ok())
-        .ok_or_else(|| failed(io::Error::last_os_error()))?;
+        .ok_or_else(io::Error::last_os_error);
+    let pages = attempt("limit memory", pages)?;
     // SAFETY: closes the descriptor `lock_down` kept, which nothing else uses,
     // and asks for a constant.
     let page = unsafe {
         libc::close(mapped);
         libc::sysconf(libc::_SC_PAGESIZE) as u64
     };
-    set_limit(libc::RLIMIT_AS, (pages * page).saturating_add(limit)).map_err(failed)
+    let most = (pages * page).saturating_add(limit);
+    attempt("limit memory", set_limit(libc::RLIMIT_AS, most))
 }
 
 /// `/proc/self/statm`, open from before the files are held.
@@ -225,16 +224,13 @@ fn landlock_version() -> io::Result<i64> {
 
 /// Holds the process to the files of the call.
 fn restrict_files(limits: &Limits) -> Result<(), Failure> {
-    let failed = |what: &str, error: io::Error| {
-        Failure::Failed(format!("cannot {what} in the sandbox process: {error}"))
-    };
     if limits.memory.is_some() {
-        let statm = open(c"/proc/self/statm", libc::O_RDONLY)
-            .map_err(|error| failed("read the size of memory", error))?;
+        let statm = open(c"/proc/self/statm", libc::O_RDONLY);
+        let statm = attempt("read the size of memory", statm)?;
         let _ = MAPPED.set(std::os::fd::IntoRawFd::into_raw_fd(statm));
     }
 
-    let version = landlock_version().map_err(|error| failed("hold the files", error))?;
+    let version = attempt("hold the files", landlock_version())?;
     let mut handled = EXECUTE
         | WRITE_FILE
         | READ_FILE
@@ -278,7 +274,7 @@ fn restrict_files(limits: &Limits) -> Result<(), Failure> {
             0,
         );
         if ruleset < 0 {
-            return Err(failed("hold the files", io::Error::last_os_error()));
+            return attempt("hold the files", Err(io::Error::last_os_error()));
         }
         OwnedFd::from_raw_fd(ruleset as RawFd)
     };
@@ -299,13 +295,13 @@ fn restrict_files(limits: &Limits) -> Result<(), Failure> {
     }
     for (paths, rights) in [(&limits.read, read), (&limits.write, write)] {
         for path in paths {
-            allow_beneath(&ruleset, path, rights & handled)
-                .map_err(|error| failed(&format!("open `{path}`"), error))?;
+            let allowed = allow_beneath(&ruleset, path, rights & handled);
+            attempt(&format!("open `{path}`"), allowed)?;
         }
     }
     // SAFETY: a plain system call on the ruleset.
     if unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0) } != 0 {
-        return Err(failed("hold the files", io::Error::last_os_error()));
+        return attempt("hold the files", Err(io::Error::last_os_error()));
     }
     Ok(())
 }
