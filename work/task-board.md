@@ -20,7 +20,8 @@ Last updated: 2026-12-30
   words of class fields inside each value. Grow large string counter
   tables in parts. Compare 16 bytes at a time in bounded, counted
   and sentinel search loops.
-  Find consecutive integer keys by offset.
+  Find consecutive integer keys by offset. Request zeroed storage for
+  large scalar fills.
   The [work note](2026-12-30-native-performance.md) records the
   implementation, experiments, measurements and limits.
 - Verification: all 44 operation probes matched checked Rust. The filtered
@@ -45,7 +46,10 @@ Last updated: 2026-12-30
   probe took 0.893 times the previous wall time over 39 pairs.
   The counted and sentinel variants matched on 1,801 cases. The task
   probe counted 253 yields in all three builds.
-- Remaining: measure list, dictionary and sorting changes and the slower programs.
+  Both fill tests passed. A sparse eight-million-integer probe used
+  0.194 times the prior peak memory across 33 pairs.
+- Remaining: recognize proved length invariants on fills, then measure
+  dictionary and sorting changes and the slower programs.
   Repeat the compiler, representation, example and comparison checks
   on the final build.
 

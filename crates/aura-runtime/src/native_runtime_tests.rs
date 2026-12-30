@@ -39488,3 +39488,50 @@ fn replacing_one_confined_text_preserves_the_other_view_entries() {
         unsafe { release_value(list) };
     }
 }
+
+#[test]
+fn native_scalar_fill_starts_with_zero_storage_and_preserves_later_writes() {
+    // SAFETY: zero is a valid i64.
+    assert!(unsafe { super::zeroed_scalars::<i64>(usize::MAX) }.is_none());
+    // SAFETY: zero is a valid byte.
+    let bytes = unsafe { super::zeroed_scalars::<u8>(8193) }.unwrap();
+    assert_eq!(bytes, vec![0; 8193]);
+    for (kind, element) in [
+        "int64", "float64", "bool", "int8", "int16", "int32", "uint8", "uint16", "uint32",
+        "uint64", "float32",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let ty = Type::Named("list".to_owned(), vec![Type::named(element)]);
+        let tag = super::canonical_runtime_type_name(&ty);
+        let list = super::aura_direct_vec_empty_tagged(&cell, tag.as_ptr(), tag.len());
+        let kind = kind as i64;
+        let bits = if element.starts_with("float") {
+            i64::MIN
+        } else {
+            1
+        };
+        assert_eq!(
+            super::aura_direct_vec_fill_scalar(list, 0, kind, 65_537),
+            65_537
+        );
+        assert_eq!(list_view_len(list), 65_537);
+        super::aura_direct_vec_push_scalar(list, bits, kind);
+        assert_eq!(
+            super::aura_direct_vec_fill_scalar(list, 0, kind, 65_537),
+            65_537
+        );
+        assert_eq!(list_view_len(list), 131_075);
+        for index in [0, 1, 4095, 8192, 65_536, 65_537, 65_538, 131_074] {
+            let expected = if index == 65_537 { bits } else { 0 };
+            assert_eq!(
+                super::aura_direct_vec_index_scalar(list, index, kind),
+                expected,
+                "{element}"
+            );
+        }
+        unsafe { release_value(list) };
+    }
+}

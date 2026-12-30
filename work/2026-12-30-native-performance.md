@@ -2981,3 +2981,26 @@ makes the invalid read and reports the failing index.
 - With tasks active both native modes and the scalar control yielded
   253 times across 144 searches. This probe proved 248 of 250 checks.
   The same two sentinel checks stayed in the program.
+
+## Zero-Filled Scalar Lists
+
+A bulk fill of an empty scalar list can ask the allocator for zeroed
+storage. The runtime does this only for a growth of at least 4,096
+elements with an all-zero bit pattern. It checks the array layout first.
+A failed request leaves the list available for the original loop.
+A nonempty list, sufficient capacity or a negative floating-point zero
+uses the existing fill.
+
+- The regression test could not find the helper before implementation.
+  Both fill tests passed. They cover all 11 supported element types,
+  growth after a write, negative zero and layout overflow.
+- A sparse probe allocated eight million integers, wrote the last one,
+  then read the endpoints and length. All nine checks proved. Over 33
+  pairs the median time ratio was 0.080, CPU time 0.068 and peak
+  resident memory 0.194. This result depends on the allocator and how
+  many pages the program touches. The image filter writes every pixel.
+  Over 75 pairs its median was 0.994 with an interval of 0.955 to 1.020.
+  Other work ran on this host during these measurements.
+- A second version with an explicit length invariant proved all ten
+  checks but still emitted individual pushes. The compiler needs to
+  recognize the remaining calculations of a proved loop invariant.

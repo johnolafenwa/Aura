@@ -13259,6 +13259,27 @@ pub extern "C-unwind" fn aura_direct_vec_fill_scalar(
     }
 }
 
+/// Request the initialized pages from the allocator. A failed allocation
+/// leaves the caller free to take the normal append path.
+///
+/// # Safety
+///
+/// The all-zero byte pattern must be a valid value of `T`.
+unsafe fn zeroed_scalars<T: Copy>(count: usize) -> Option<Vec<T>> {
+    let layout = std::alloc::Layout::array::<T>(count).ok()?;
+    if layout.size() == 0 {
+        return None;
+    }
+    // SAFETY: the checked array layout is nonempty.
+    let data = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<T>();
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: the global allocator returned an array of exactly count
+    // elements. Its zero bytes initialize each element by the contract.
+    Some(unsafe { Vec::from_raw_parts(data, count, count) })
+}
+
 /// The whole of a scalar append for the list generated code's inline
 /// append found full: a confined list that keeps scalars of `kind` unboxed
 /// in storage no other list shares. It takes in what generated code
@@ -13319,7 +13340,15 @@ unsafe fn grow_scalar_list_by<const FILL: bool>(
                 }
             }
             let value = $value;
-            if FILL {
+            if FILL && bits == 0 && count >= 4096 && values.is_empty() && count > values.capacity()
+            {
+                // SAFETY: each arm below stores integers, IEEE floats
+                // or BoolByte. Zero bits represent 0, positive zero or false.
+                let Some(zeros) = (unsafe { zeroed_scalars(count) }) else {
+                    return false;
+                };
+                *values = zeros;
+            } else if FILL {
                 if values.try_reserve(count).is_err() {
                     return false;
                 }
