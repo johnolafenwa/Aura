@@ -93,6 +93,7 @@ export default defineConfig({
             { text: 'Contracts', link: '/manual/contracts' },
             { text: 'Verification', link: '/manual/verification' },
             { text: 'A Proved Decompressor', link: '/manual/proved-decompressor' },
+            { text: 'What Proofs Trust', link: '/manual/trust' },
             { text: 'Spec Mutation Testing', link: '/manual/spec-mutation' },
             { text: 'Library Contracts', link: '/manual/library-contracts' },
             { text: 'Functions', link: '/manual/functions' },
