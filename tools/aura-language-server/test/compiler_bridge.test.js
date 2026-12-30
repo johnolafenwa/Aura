@@ -7786,6 +7786,28 @@ test("compiler bridge provides completions for the builtin sqlite module", async
   }
 });
 
+test("compiler bridge provides completions for the builtin sandbox module", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aura-sandbox-lsp-"));
+  const lines = ["import sandbox", "", "def main() -> None:", "    sandbox.", ""];
+  const uri = pathToFileURL(path.join(root, "main.au")).href;
+  try {
+    setWorkspaceRoots([repoRoot, root]);
+    const items = await completeWithCompiler(
+      uri,
+      lines.join("\n"),
+      3,
+      lines[3].length,
+      "."
+    );
+    for (const name of ["run", "Limits", "Error"]) {
+      assert.ok(items.some((item) => item.name === name), name);
+    }
+    assert.ok(items.every((item) => !item.name.startsWith("__aura_")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("compiler package errors and warnings produce quick fixes for their own files", async (t) => {
   const { compilerDiagnosticsByUri } = require("../src/compiler_bridge");
   const { codeActions } = require("../src/editor_features");
