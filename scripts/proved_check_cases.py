@@ -74,3 +74,55 @@ def main():
 def main():
     print(probe({value}))
 """
+
+    # Every check of `set` is proved, so its conditions, the copy of the
+    # list and the class invariant are left out, and the results stay.
+    yield "whole_conditions", """spec def total(xs: list[int64], n: int64) -> int64:
+    requires 0 <= n and n <= len(xs)
+    decreases n
+    return 0 if n == 0 else total(xs, n - 1) + xs[n - 1]
+
+
+class Ledger:
+    cents: list[int64]
+    invariant len(self.cents) <= 1000
+    invariant forall(c in self.cents, 0 <= c and c <= 1000)
+
+    spec def money(self) -> int64:
+        return total(self.cents, len(self.cents))
+
+    public def set(mut self, i: int64, c: int64):
+        requires 0 <= i and i < len(self.cents)
+        requires 0 <= c and c <= 1000
+        ensures len(self.cents) == len(old(self.cents))
+        ensures forall(j in range(len(self.cents)), j == i or self.cents[j] == old(self.cents)[j])
+        self.cents[i] = c
+
+
+def main():
+    mut ledger = Ledger(cents=[1, 2, 3])
+    ledger.set(0, 10)
+    ledger.set(2, 30)
+    print(ledger.cents)
+    print(ledger.money())
+"""
+
+    # `largest` is also called from a function that proves nothing about
+    # its argument, so the check on entry must stay and stop that call.
+    yield "trap_requires", """def largest(xs: list[int64], at: int64) -> int64:
+    requires 0 <= at and at < len(xs)
+    requires forall(x in xs, x <= xs[at])
+    ensures forall(x in xs, x <= result)
+    return xs[at]
+
+
+@trusted("the caller picks the place")
+def guess(xs: list[int64], at: int64) -> int64:
+    return largest(xs, at)
+
+
+def main():
+    xs = [1, 2, 3]
+    assert largest(xs, 2) >= 1
+    print(guess(xs, 1))
+"""

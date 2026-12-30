@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{ObligationKind, VerifyContext};
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::diag::Span;
+use crate::mir::check_regions::Region;
 use crate::mir::{
     ArithmeticTrap, AssertKind, BasicBlock, CallTarget, CleanupCallee, Instruction, MethodDispatch,
     MirArg, MirFunction, MirReceiverKind, Operand, Rvalue, Terminator,
@@ -610,8 +611,16 @@ pub(super) struct Exec<'a> {
     /// Whether to add the stricter check of each element access a build
     /// can leave unchecked.
     pub(super) prove_sites: bool,
+    /// For a build, the functions whose checks on entry may go when each
+    /// call of them is proved (see `entry`).
+    pub(super) entries: Option<&'a BTreeMap<&'a str, Vec<(usize, usize)>>>,
+    /// The sites that are calls of those functions.
+    pub(super) entry_calls: BTreeSet<(usize, usize)>,
     /// The block and position of the instruction being executed.
     position: (usize, usize),
+    /// The code of each check a build may leave out, found on first use
+    /// (see `check_regions`).
+    regions: std::cell::OnceCell<Vec<Region>>,
     /// The blocks that evaluate the function's own `requires`, found on
     /// first use. See [`Exec::evaluates_requires`].
     requires_blocks: std::cell::OnceCell<BTreeSet<usize>>,
@@ -755,6 +764,9 @@ impl<'a> Exec<'a> {
             prove_sites: false,
             position: (0, 0),
             requires_blocks: std::cell::OnceCell::new(),
+            entries: None,
+            entry_calls: BTreeSet::new(),
+            regions: std::cell::OnceCell::new(),
             proving: true,
             spec_module: function.module_name.clone(),
             library_call: false,
@@ -1196,9 +1208,65 @@ impl<'a> Exec<'a> {
             library: self.library_call && kind == ObligationKind::Requires,
             late: Vec::new(),
         });
+        self.copy_to_region();
         if self.trap_site {
             self.copy_as_site(self.position);
         }
+    }
+
+    /// For a build, copies the obligation just made for each marked stretch
+    /// of check code that makes it. The stretch is left out only when every
+    /// step in it is proved: past a step that could stop the program, the
+    /// walk relies on its not having done so.
+    fn copy_to_region(&mut self) {
+        if !self.prove_sites {
+            return;
+        }
+        let at = self.position;
+        let sites: Vec<(usize, usize)> = self
+            .regions()
+            .iter()
+            .filter(|region| region.holds(at))
+            .map(|region| region.begin)
+            .collect();
+        for site in sites {
+            let mut copy = self.obligations.last().expect("just made").clone();
+            copy.site = Some(site);
+            self.obligations.push(copy);
+        }
+    }
+
+    fn regions(&self) -> &[Region] {
+        self.regions
+            .get_or_init(|| crate::mir::check_regions::regions(self.function))
+    }
+
+    /// The walk reaches the mark that starts a stretch of check code. For a
+    /// build, the mark is a site: proved, unless the code does more than
+    /// read, or a step in it is not proved (see `copy_to_region`).
+    pub(super) fn region_begins(&mut self, state: &State) {
+        if !self.prove_sites {
+            return;
+        }
+        let site = self.position;
+        let pure = |name: &str| {
+            super::spec::is_invariant_check(name)
+                || self
+                    .cx
+                    .spec_def_in(&self.function.module_name, name)
+                    .is_some()
+        };
+        let reads_only = self
+            .regions()
+            .iter()
+            .find(|region| region.begin == site)
+            .is_some_and(|region| region.own_locals(self.function, &pure).is_some());
+        let goal = if reads_only {
+            Goal::Holds("true".into())
+        } else {
+            Goal::Unsupported("the check may do more than read".into())
+        };
+        self.obligations.push(self.build_step(state, goal));
     }
 
     /// Sets whether each check is copied for the site whose trap it is, and
@@ -3059,6 +3127,8 @@ impl<'a> Exec<'a> {
             self.instruction(&mut state, instruction);
         }
         state.span = Some(self.span);
+        // Past the last instruction: what the terminator checks.
+        self.position = (index, block.instructions.len());
         let target = |exec: &Self, label: &str| exec.labels[label];
         match &block.terminator {
             Terminator::Return(value) => {
@@ -4093,6 +4163,7 @@ impl<'a> Exec<'a> {
                 library: false,
                 late: Vec::new(),
             });
+            self.copy_to_region();
         }
         result
     }
@@ -5555,8 +5626,10 @@ impl<'a> Exec<'a> {
         }
         let span = self.span;
         self.erasing = self.cx.decl(name).is_some_and(|decl| decl.lemma);
+        let before = self.obligations.len();
         self.call_requires(state, name, &pre, span);
         self.erasing = false;
+        self.prove_entry_call(state, name, before);
         let result = match (self.cx.return_contract(name), result_type) {
             // A result of a callable alias with a contract has it.
             (Some(alias), _) => Val::Contracted(alias),
@@ -5614,6 +5687,50 @@ impl<'a> Exec<'a> {
             self.assume_inner_results(state, name, &pre, &post, &result);
         }
         (result, ensures)
+    }
+
+    /// For a build, makes the call of `name` at this position a site that
+    /// is proved when each obligation made since `before` is: the callee's
+    /// `requires` and class invariant.
+    fn prove_entry_call(&mut self, state: &State, name: &str, before: usize) {
+        if self.dynamic_call
+            || self.contract_override.is_some()
+            || !self
+                .entries
+                .is_some_and(|entries| entries.contains_key(name))
+        {
+            return;
+        }
+        let site = self.position;
+        self.entry_calls.insert(site);
+        let mut copies: Vec<Obligation> = self.obligations[before..]
+            .iter()
+            .filter(|obligation| obligation.site.is_none())
+            .cloned()
+            .collect();
+        copies.push(self.build_step(state, Goal::Holds("true".into())));
+        for mut copy in copies {
+            copy.site = Some(site);
+            self.obligations.push(copy);
+        }
+    }
+
+    /// An obligation only a build has, at the current position.
+    fn build_step(&self, state: &State, goal: Goal) -> Obligation {
+        Obligation {
+            kind: ObligationKind::Assert,
+            span: self.span,
+            message: "a step of a check a build may leave out".to_string(),
+            pc: state.pc.clone(),
+            goal,
+            facts: self.facts.len(),
+            site: Some(self.position),
+            erased: false,
+            guard: None,
+            branches: self.branches.len(),
+            library: false,
+            late: Vec::new(),
+        }
     }
 
     /// The value the `mut` parameter `param` of `name` leaves in its
@@ -7300,7 +7417,7 @@ fn rvalue_name(value: &Rvalue) -> &'static str {
     }
 }
 
-fn runtime_op_is_pure(op: RuntimeOp) -> bool {
+pub(crate) fn runtime_op_is_pure(op: RuntimeOp) -> bool {
     match op {
         RuntimeOp::List(op) => list_op_is_pure(op),
         RuntimeOp::Str(_) | RuntimeOp::Scalar(_) | RuntimeOp::Value(_) => true,
@@ -7337,6 +7454,10 @@ fn runtime_op_is_pure(op: RuntimeOp) -> bool {
 /// The position that names a check failure block's own check as a build
 /// site: the branch into it.
 pub(crate) const CHECK_FAILURE_SITE: usize = usize::MAX;
+
+/// The position that names, for a build, the class invariant a method
+/// checks on entry in this block: every call of the method proves it.
+pub(crate) const ENTRY_INVARIANT_SITE: usize = usize::MAX - 1;
 
 /// What a failure block's check states, for the report: the clause as
 /// written, or the `assert` and its message.

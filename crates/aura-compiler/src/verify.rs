@@ -22,9 +22,11 @@ mod cache;
 mod closures;
 #[path = "verify_collections.rs"]
 mod collections;
+#[path = "verify_entry.rs"]
+mod entry;
 #[path = "verify_exec.rs"]
 mod exec;
-pub(crate) use exec::CHECK_FAILURE_SITE;
+pub(crate) use exec::{runtime_op_is_pure, CHECK_FAILURE_SITE, ENTRY_INVARIANT_SITE};
 #[path = "verify_float.rs"]
 mod float;
 #[path = "verify_frame.rs"]
@@ -1952,6 +1954,14 @@ pub fn verify_module(
     let mut merged: BTreeMap<(String, (usize, usize), ObligationKind, String), ObligationReport> =
         BTreeMap::new();
     let mut proved_sites = BTreeSet::new();
+    // For a build, the functions whose checks on entry may go, and each
+    // call that proves what one of them checks.
+    let entries = if options.prove_sites {
+        entry::candidates(&cx, module, &program.module_name)
+    } else {
+        BTreeMap::new()
+    };
+    let mut proved_calls = BTreeSet::new();
     let mut disputed_keys = BTreeSet::new();
     let mut engine_disputed_keys = BTreeSet::new();
     let proof_cache = options
@@ -2064,6 +2074,7 @@ pub fn verify_module(
         };
         let mut exec = exec::Exec::new(&cx, function);
         exec.prove_sites = options.prove_sites && !is_erased_only;
+        exec.entries = Some(&entries);
         if raw_effects.contains(function.name.as_str()) {
             exec.unsupported = Some("raw memory effects may change an aliased Aura value".into());
         } else {
@@ -2143,7 +2154,12 @@ pub fn verify_module(
             );
             continue;
         }
-        if is_erased_only && !exec.obligations.iter().any(|ob| ob.erased) {
+        if is_erased_only
+            && !exec
+                .obligations
+                .iter()
+                .any(|ob| ob.erased || ob.site.is_some())
+        {
             continue;
         }
         // A build reads only which sites are proved and whether an erased
@@ -2282,11 +2298,11 @@ pub fn verify_module(
             .zip(lost)
         {
             erased_open |= obligation.erased && status != Status::Proved;
-            if is_erased_only {
-                continue;
-            }
             if let Some(site) = obligation.site {
                 *sites.entry(site).or_insert(true) &= status == Status::Proved;
+                continue;
+            }
+            if is_erased_only {
                 continue;
             }
             if at_calls || (!is_primary && status == Status::Proved) {
@@ -2345,13 +2361,16 @@ pub fn verify_module(
                 }
             }
         }
-        if !is_erased_only {
-            proved_sites.extend(
-                sites
-                    .into_iter()
-                    .filter(|(_, proved)| *proved)
-                    .map(|((block, position), _)| (function.name.clone(), block, position)),
-            );
+        let proved = sites
+            .into_iter()
+            .filter(|(_, proved)| *proved)
+            .map(|((block, position), _)| (function.name.clone(), block, position));
+        for site in proved {
+            if exec.entry_calls.contains(&(site.1, site.2)) {
+                proved_calls.insert(site);
+            } else {
+                proved_sites.insert(site);
+            }
         }
     }
     // A check another path fails stays failed.
@@ -2519,6 +2538,7 @@ pub fn verify_module(
     // A lemma or erased contract obligation that is not proved may have let the
     // verifier assume what no run checks, so no access counts as proved.
     if !erased_open {
+        proved_sites.extend(entry::proved_entries(module, &entries, &proved_calls));
         report.proved_sites = proved_sites;
     }
     Ok(report)
@@ -3217,6 +3237,8 @@ fn solve(
     let mut open = false;
     let mut second_tries = SECOND_TRIES;
     let mut open_sites = BTreeSet::new();
+    // For a build, one check can stand for several sites, each with a copy.
+    let mut answered: BTreeMap<(usize, &str, &str, &[usize]), usize> = BTreeMap::new();
     let mut undecided = 0usize;
     for (number, obligation) in exec.obligations.iter().enumerate() {
         // Once a check is not proved, a caller that needs all of them
@@ -3305,6 +3327,20 @@ fn solve(
             }
             exec::Goal::Holds(goal) => goal,
         };
+        if matches!(effort, Effort::Sites { .. }) {
+            let asked = (
+                obligation.facts,
+                obligation.pc.as_str(),
+                goal.as_str(),
+                obligation.late.as_slice(),
+            );
+            if let Some(&same) = answered.get(&asked) {
+                let status = statuses[same].clone();
+                statuses.push(status);
+                continue;
+            }
+            answered.insert(asked, number);
+        }
         // The lazy facts the check reaches, without those kept for a
         // second try.
         let reached = exec.lazy_reached(obligation);

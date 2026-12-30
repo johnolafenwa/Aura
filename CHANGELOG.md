@@ -7,6 +7,14 @@ in this file.
 
 ## Unreleased
 
+- A proved check now costs nothing in a release build. `aura build` leaves
+  out its whole condition, such as a `forall` over a list, an `old(...)` copy
+  or a recursive `spec def`. Before, only the stop on failure went.
+- `aura build` also leaves out a function's `requires`, and the class
+  invariant a method checks on entry, when every call of the function in the
+  program is proved to meet them. A function value, a task, a C caller or a
+  `@trusted` caller keeps them.
+
 ## VS Code extension 0.19.0 — 2026-12-30
 
 - Bundles language server 0.19.0. The semantic interface version stays 20.

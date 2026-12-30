@@ -644,7 +644,7 @@ verifier proved. Here it is on the gift card program from Listing 11-19:
 ```console
 $ aura build -o checkout src/main.au
 aura: proved 28 of 28 checks at level `strict`, 4 functions from the proof cache
-aura: 16 checks proved and removed (2 bounds, 6 arithmetic, 8 assertion)
+aura: 22 checks proved and removed (2 bounds, 6 arithmetic, 14 assertion)
 aura: built `checkout` with direct backend
 $ ./checkout
 2
@@ -653,9 +653,11 @@ $ ./checkout
 
 The build leaves out the list bounds checks, the overflow and zero-divisor
 checks, and the `assert`, `ensures`, `invariant`, and `decreases` checks that
-were proved on every path. A function's `requires` always stays, because code the verifier didn't see
-may call it. Anything unproved stays too, so the build removes only what a
-proof covers.
+were proved on every path. A check that goes takes its whole condition with
+it, so a `forall` over a list costs nothing once it's proved. A function's
+`requires` goes when every call of the function in the program is proved to
+meet it. Anything unproved stays, so the build removes only what a proof
+covers.
 
 Removing a check means the binary relies on the verifier and the solver being
 right, where under `aura run` they are only advisers. If you'd rather not take

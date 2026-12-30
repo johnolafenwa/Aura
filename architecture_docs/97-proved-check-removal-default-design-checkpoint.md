@@ -15,7 +15,7 @@ records it.
 | `aura run`, `aura test`, `aura bench` | kept |
 
 `crates/aura/src/proved_checks.rs` holds this table as code. The removal
-itself is unchanged: `mir::lower_with_proved_checks`.
+itself is `mir::lower_with_proved_checks`.
 
 ## Condition
 
@@ -23,6 +23,9 @@ The plan made the differential tests the condition. They compare three runs
 of every fixture, example and generated program. The
 [work note](../work/2026-12-23-remove-proved-checks-by-default.md) records
 the full runs behind this change.
+
+What goes with a check is in
+[checkpoint 108](108-proved-conditions-design-checkpoint.md).
 
 ## Gaps Left
 

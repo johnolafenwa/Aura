@@ -375,7 +375,7 @@ trusted body, or fails its function.
 | --- | --- | --- |
 | proved | Every check and contract clause of the function is proved. | `aura build` leaves its proved checks out. |
 | runtime-checked | An implicit check (overflow, division, list index, `dict` key, `min` or `max` of an empty collection) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, an `Array` or `tensor` bounds or shape rule, or a [wait](#waits), that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). Also the `requires` of a decorated function where its decorators receive the body, which the body checks when it runs. | Those checks stop a run that breaks them. |
-| trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
+| trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on return, and on entry unless [every call is proved](#trust). |
 | failed | A written check is not proved: an `ensures`, `requires` at a call of your own code, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
 
 `aura verify --report` prints a table of the statuses before the summary,
@@ -468,7 +468,7 @@ def main():
 
 Write a reason a reader can check, such as the step the verifier does not
 model or the outside system the body relies on. The reason must be a string
-literal that is not empty. `aura build` removes no check of a
+literal that is not empty. `aura build` removes no check inside a
 trusted body, and when a trusted body holds a check that a build would
 remove even unproved, such as a `lemma def` call's `requires`, it keeps
 every check of the program. A `spec def` takes no marker, and a `lemma def`
@@ -1331,7 +1331,7 @@ engine, shows that no input breaks it. `aura verify` itself removes nothing: eve
 and prints how many of each kind it removed:
 
 ```text
-aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
+aura: 11 checks proved and removed (1 bounds, 4 arithmetic, 6 assertion)
 ```
 
 It removes:
@@ -1341,12 +1341,35 @@ It removes:
   negative, since an unchecked read does not count from the end of the list
 - the overflow and zero-divisor checks of integer `+`, `-`, `*`, `//`, `%`,
   `/`, and negation
-- `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
+- `assert`s, and the `ensures`, loop `invariant`, `decreases` and class
+  invariant checks
+- the `requires` of a function, and the class invariant a public `mut self`
+  method checks on entry, when every use of the function in the program is a
+  direct call that is proved to meet them
 
-A check goes only when it is proved on every path that reaches it. A
-function's `requires` stays checked on entry, since a caller the verifier
-does not see may break it. `aura run`, `aura test` and `aura bench` keep
-every check.
+A check goes only when it is proved on every path that reaches it. `aura
+run`, `aura test` and `aura bench` keep every check.
+
+The whole condition of such a check goes with it, and so does the work only
+it needs: the copy an `old(...)` takes, or a `decreases` measure. A proved
+`forall` or a recursive `spec def` then costs nothing at run time. The
+condition still runs in three cases:
+
+- It does more than read, such as a call of a function that is not a
+  `spec def`.
+- A step inside it is not proved, such as an index that may be out of range.
+- The build keeps the check.
+
+Without the condition, a program also cannot stop inside it. A deep
+recursive `spec def` that would overflow the stack or an integer in a
+checked run does not run at all.
+
+These uses keep a function's checks on entry, since the verifier does not
+prove what they pass:
+
+- a function value, a task, or a call from a `@trusted` body
+- an `export "C"` function, a trait method, `main`, `close`, and the
+  functions of an imported module
 
 | Build | Checks removed |
 | --- | --- |

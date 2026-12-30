@@ -1,6 +1,8 @@
 # ADR-0306: Release builds remove proved checks
 
-Status: Accepted.
+Status: Accepted. [ADR-0350](0350-proved-conditions-are-not-computed.md)
+removes the condition with the check, and
+[ADR-0351](0351-callers-prove-entry-checks.md) the proved checks on entry.
 
 ## Context
 

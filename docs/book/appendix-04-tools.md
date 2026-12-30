@@ -408,7 +408,7 @@ and reports how many it removed. `--keep-proved-checks` keeps them all:
 ```console
 $ aura build -o scores src/main.au
 aura: proved 14 of 14 checks at level `strict`, 3 functions from the proof cache
-aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
+aura: 11 checks proved and removed (1 bounds, 4 arithmetic, 6 assertion)
 aura: built `scores` with direct backend
 ```
 

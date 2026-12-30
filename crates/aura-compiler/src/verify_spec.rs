@@ -2074,7 +2074,7 @@ fn public_name(name: &str) -> String {
     crate::mir::public_function_name(name)
 }
 
-fn is_invariant_check(callee: &str) -> bool {
+pub(super) fn is_invariant_check(callee: &str) -> bool {
     base_name(callee).ends_with(&format!(".{}", crate::ast::CLASS_INVARIANT_METHOD))
 }
 
