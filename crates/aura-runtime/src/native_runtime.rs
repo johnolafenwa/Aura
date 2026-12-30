@@ -15141,6 +15141,25 @@ pub extern "C-unwind" fn aura_direct_vec_set_index_discarded(
     })
 }
 
+/// Replaces a string element with a copy of borrowed UTF-8 bytes.
+/// The bytes can come from the same list, even the element being replaced.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_set_str_view(
+    vec: *mut OpaqueValue,
+    index: i64,
+    ptr: *const u8,
+    len: usize,
+    line: i64,
+    column: i64,
+) {
+    task_runtime_boundary(|| {
+        crate::runtime_value::representation_stats::note_clone();
+        // Finish reading the bytes before the list can release them.
+        let value = Value::String(literal_text(ptr, len));
+        set_vec_element(vec, index, value, line, column);
+    })
+}
+
 /// Replaces element `index` of a scalar list with a scalar given as its
 /// bits, with no box. `kind` is as for [`aura_direct_vec_push_scalar`].
 /// Generated code stores in place when the list view allows it, so this

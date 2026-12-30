@@ -693,44 +693,114 @@ pub(super) fn str_literal_lists(function: &MirFunction) -> HashSet<String> {
         .collect()
 }
 
-/// The temporaries of `function` that hold a copy of a `str` only for the
-/// next operation to append it to a list, as in
-/// `out.append(text.clone())`. Only the end of the loan the copy read may
-/// lie between the two, so the bytes the copy read are still there when
-/// the list takes them.
-pub(super) fn appended_copies(function: &MirFunction) -> HashMap<String, String> {
+/// The string moved into a list slot or used as the key of a scalar
+/// dictionary store. Exclude unions and other implicit conversions.
+fn indexed_copy<'a>(
+    inst: &'a Instruction,
+    maps: &HashSet<&str>,
+    lists: &HashSet<&str>,
+    immediate: bool,
+) -> Option<&'a str> {
+    let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        op,
+                        receiver: Some(Operand::Place(place)),
+                        ..
+                    },
+                args,
+                ..
+            },
+        ..
+    } = inst
+    else {
+        return None;
+    };
+    let arg = match (op, args.as_slice()) {
+        (RuntimeOp::List(ListOp::SetIndex), [_, value, _, _])
+            if immediate && lists.contains(place.as_str()) =>
+        {
+            value
+        }
+        (RuntimeOp::Dict(DictOp::SetIndex), [key, _, _, _]) if maps.contains(place.as_str()) => key,
+        _ => return None,
+    };
+    match arg {
+        MirArg {
+            value: Operand::MovePlace(name),
+            writeback_place: None,
+            ..
+        } => Some(name),
+        _ => None,
+    }
+}
+
+/// A copy passed directly to a list write or a string-keyed scalar
+/// dictionary store can stay as bytes. For a key, the value may need
+/// integer temporaries. A call, release or unrelated write ends the search.
+pub(super) fn stored_copies(function: &MirFunction) -> HashMap<String, String> {
+    let map_ty = Type::Named(
+        "dict".into(),
+        vec![Type::named("str"), Type::named("int64")],
+    );
+    let list_ty = Type::Named("list".into(), vec![Type::named("str")]);
+    let mut maps = HashSet::new();
+    let mut lists = HashSet::new();
+    for (name, ty) in function
+        .local_types
+        .iter()
+        .map(|l| (&l.name, &l.ty))
+        .chain(function.params.iter().map(|p| (&p.name, &p.ty)))
+    {
+        if *ty == map_ty {
+            maps.insert(name.as_str());
+        } else if *ty == list_ty {
+            lists.insert(name.as_str());
+        }
+    }
+    let integers = if maps.is_empty() {
+        HashSet::new()
+    } else {
+        integer_names(function)
+    };
     let mut copies = HashMap::new();
     for block in &function.blocks {
         for (index, instruction) in block.instructions.iter().enumerate() {
             let Some((target, copied)) = copied_str(instruction) else {
                 continue;
             };
-            // A lend of the list the copy goes into may come between, when
-            // it lends no part of what the copy read.
+            // Lending the destination must leave the source alone.
             let copied_root = copied.split('.').next().unwrap_or(copied);
-            let next = block.instructions[index + 1..]
-                .iter()
-                .find(|next| match next {
-                    Instruction::Lend { place, temp, .. } => {
-                        let lent = place.split('.').next().unwrap_or(place);
-                        lent == copied_root || temp == copied_root
+            let mut immediate = true;
+            let mut indexed = true;
+            for next in &block.instructions[index + 1..] {
+                match next {
+                    Instruction::SourceName { .. } | Instruction::SourceLocation { .. } => {}
+                    Instruction::Lend { place, temp, .. }
+                        if place.split('.').next() != Some(copied_root) && temp != copied_root => {}
+                    // Only the append can consume the last read of an
+                    // element loan. Only a map can compute a value here.
+                    Instruction::EndLoan { .. } if immediate => indexed = false,
+                    _ if indexed && integer_temporary(next, &integers) => immediate = false,
+                    _ => {
+                        if (immediate && appended_local(next) == Some(target))
+                            || (indexed
+                                && indexed_copy(next, &maps, &lists, immediate) == Some(target))
+                        {
+                            copies.insert(target, copied);
+                        }
+                        break;
                     }
-                    _ => !matches!(
-                        next,
-                        Instruction::EndLoan { .. }
-                            | Instruction::SourceLocation { .. }
-                            | Instruction::SourceName { .. }
-                    ),
-                });
-            if next.and_then(appended_local) == Some(target) {
-                copies.insert(target, copied);
+                }
             }
         }
     }
     if copies.is_empty() {
         return HashMap::new();
     }
-    // The append is the copy's only use.
+    // The store is the copy's only use.
     let mut uses = HashMap::<&str, usize>::new();
     let mut mentions = Vec::new();
     for block in &function.blocks {
@@ -2798,16 +2868,15 @@ impl FunctionCompiler<'_> {
     }
 
     /// Keeps the words of the `str` that `value` copies into `target`,
-    /// instead of the copy, when the next operation appends `target` to a
-    /// list (see [`appended_copies`]) and this body has the `str` as words.
+    /// instead of the copy when its only use is a store (see [`stored_copies`]).
     pub(super) fn defer_str_copy(&mut self, target: &str) -> std::result::Result<bool, String> {
-        let Some(copied) = self.appended_copies.get(target).cloned() else {
+        let Some(copied) = self.stored_copies.get(target).cloned() else {
             return Ok(false);
         };
         let words = match self.load_place_words(&Operand::Place(copied.clone()))? {
             Some(words) => words,
             // A local that owns its box keeps it, and its bytes, until the
-            // append right after.
+            // store right after.
             None if self.owns_counted_handle(&copied) => {
                 let held = self.load_root(&copied)?.values[0];
                 let (ptr, len) = self.str_box_words(held);
@@ -2846,8 +2915,8 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Refuses a read of the deferred copy `name` other than its append,
-    /// which [`appended_copies`] makes the copy's only use.
+    /// Refuses a read of the deferred copy `name` other than its store,
+    /// which [`stored_copies`] makes the copy's only use.
     pub(super) fn refuse_deferred_str_copy(
         &mut self,
         name: &str,

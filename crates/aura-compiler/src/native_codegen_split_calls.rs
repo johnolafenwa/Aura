@@ -205,7 +205,7 @@ impl FunctionCompiler<'_> {
                     .get(callee)
                     .is_some_and(|v| matches!(v.params.as_slice(), [param] if param.append))
             {
-                self.appended_copies.insert(temp.into(), word.into());
+                self.stored_copies.insert(temp.into(), word.into());
             }
         }
     }

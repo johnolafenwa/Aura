@@ -2863,8 +2863,8 @@ impl<'a> NativeCodegen<'a> {
         } else {
             (HashMap::new(), HashSet::new())
         };
-        let mut appended_copies = str_slots::appended_copies(function);
-        appended_copies.extend(
+        let mut stored_copies = str_slots::stored_copies(function);
+        stored_copies.extend(
             word_copies
                 .values()
                 .map(|copy| (copy.temp.clone(), copy.loan.clone())),
@@ -3710,7 +3710,7 @@ impl<'a> NativeCodegen<'a> {
                 Some(_) => HashMap::new(),
                 None => str_slots::clone_moves(function),
             },
-            appended_copies,
+            stored_copies,
             word_copies,
             decoded_temporaries,
             decoded_locals,
@@ -5423,9 +5423,8 @@ struct FunctionCompiler<'a> {
     /// each with the local and the scrutinee it is a payload of (see
     /// `str_slots::clone_moves`).
     clone_moves: HashMap<String, str_slots::CloneMove>,
-    /// The temporaries that hold a copy of a `str` only for the next
-    /// operation to append it to a list.
-    appended_copies: HashMap<String, String>,
+    /// String copies used only for a list write or a dictionary key store.
+    stored_copies: HashMap<String, String>,
     /// Local word slots for clones of elements in read-only list parameters.
     word_copies: HashMap<String, str_slots::WordCopy>,
     /// Decoder results lent to the next append or the named string slot.
@@ -21864,6 +21863,20 @@ impl<'a> FunctionCompiler<'a> {
             }
             ListOp::SetIndex => {
                 let index = self.load_word(args[0], int64, false)?;
+                if element_ty == Type::named("str") {
+                    if let Some(words) = self.take_deferred_str_copy(&args[1].value) {
+                        let line = self.load_word(args[2], int32, false)?;
+                        let column = self.load_word(args[3], int32, false)?;
+                        let index = self.emit_vec_index_failure_guard(list, index, line, column)?;
+                        self.builder.call(
+                            self.runtime[RuntimeFn::VecSetStrView],
+                            &[list, index, words.ptr, words.len, line, column],
+                        );
+                        self.release_view_arguments(words.released.into_iter().collect());
+                        self.store_receiver_back(receiver_place, &object)?;
+                        return Ok(unit_value(&mut *self.builder));
+                    }
+                }
                 let value =
                     self.load_operand_as_opaque_direct(&args[1].value, &element_direct_ty)?;
                 let line = self.load_word(args[2], int32, false)?;
@@ -22075,6 +22088,26 @@ impl<'a> FunctionCompiler<'a> {
             }
             DictOp::Remove
                 if self.lookup_payload == Some(false)
+                    && key_ty == Type::named("str")
+                    && value_direct_ty == DirectType::Scalar(ScalarKind::Int64)
+                    && self.holds_place_words(&args[0].value) =>
+            {
+                // The key belongs to a separate string or list. Keep its
+                // owner alive across the lookup and the removal.
+                let remove = if self.drop_removed {
+                    RuntimeFn::MapDiscardView
+                } else {
+                    RuntimeFn::MapRemovePayloadView
+                };
+                let removed = self
+                    .call_with_held_str_key(&args[0].value, map, self.runtime[remove], &[])?
+                    .expect("the key is held as words");
+                self.lookup_payload = Some(true);
+                self.store_receiver_back(receiver_place, &object)?;
+                Ok(self.owned_opaque_result(vec![removed], optional_type(value_ty)))
+            }
+            DictOp::Remove
+                if self.lookup_payload == Some(false)
                     && key_direct_ty == DirectType::Scalar(ScalarKind::Int64) =>
             {
                 // A slot's `remove` under an `int64` key takes the key as
@@ -22211,6 +22244,18 @@ impl<'a> FunctionCompiler<'a> {
                 self.coerce_value(indexed, &value_direct_ty)
             }
             DictOp::SetIndex if value_direct_ty == DirectType::Scalar(ScalarKind::Int64) => {
+                if key_ty == Type::named("str") {
+                    if let Some(key) = self.take_deferred_str_copy(&args[0].value) {
+                        let value = self.load_word(args[1], ScalarKind::Int64, true)?;
+                        self.builder.call(
+                            self.runtime[RuntimeFn::MapSetIndexInt64View],
+                            &[map, key.ptr, key.len, value],
+                        );
+                        self.release_view_arguments(key.released.into_iter().collect());
+                        self.store_receiver_back(receiver_place, &object)?;
+                        return Ok(unit_value(&mut *self.builder));
+                    }
+                }
                 let (key, entry) = if key_direct_ty == DirectType::Scalar(ScalarKind::Int64) {
                     (
                         self.load_word(args[0], ScalarKind::Int64, true)?,

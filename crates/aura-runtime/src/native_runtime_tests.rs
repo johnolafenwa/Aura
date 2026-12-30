@@ -38365,3 +38365,33 @@ fn split_ends_scan_one_prefix_and_write_only_available_positions() {
         }
     }
 }
+
+#[test]
+fn replacing_a_string_from_a_view_copies_before_touching_shared_or_aliased_storage() {
+    use super::DirectListAccess;
+    let long = "λ".repeat(256);
+    let list = string_vec(&["α", &long, ""]);
+    unsafe { &*list }.make_str_view();
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    let mut len = 0;
+    let ptr = unsafe { super::aura_direct_vec_str_element_words(list, 1, 7, 4, &mut len) };
+    // Overwrite the very string we read. Its original bytes can be freed.
+    super::aura_direct_vec_set_str_view(list, 1, ptr, len as usize, 7, 4);
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    assert_eq!(str_view_texts(list), ["α", long.as_str(), ""]);
+    let ptr = unsafe { super::aura_direct_vec_str_element_words(list, 0, 7, 4, &mut len) };
+    super::aura_direct_vec_set_str_view(list, -1, ptr, len as usize, 7, 4);
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    assert_eq!(str_view_texts(list), ["α", long.as_str(), "α"]);
+    let before = unsafe { super::value_ref(list) };
+    let copy = super::boxed_value(before.clone());
+    super::aura_direct_vec_set_str_view(list, 0, b"".as_ptr(), 0, 7, 4);
+    assert_eq!(unsafe { super::value_ref(copy) }, before);
+    assert_eq!(unsafe { super::value_ref(list) }, unsafe {
+        take_value(string_vec(&["", long.as_str(), "α"]))
+    });
+    unsafe {
+        release_value(copy);
+        release_value(list);
+    }
+}

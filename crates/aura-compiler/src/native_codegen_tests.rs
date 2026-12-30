@@ -22440,3 +22440,49 @@ def main():
     )));
     assert!(list(&source.replace("print(fields[1])", "print(fields)")));
 }
+
+#[test]
+fn string_key_updates_use_views_for_disjoint_scalar_maps() {
+    let source = include_str!("../tests/fixtures/run-pass/string_key_updates.au");
+    let symbols = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object)
+    };
+    let names = symbols(source);
+    for name in [
+        "aura_direct_map_discard_view",
+        "aura_direct_map_remove_payload_view",
+        "aura_direct_map_set_index_int64_view",
+    ] {
+        assert!(names.contains(name), "{name}");
+    }
+    // When the value calls out, the cloned key must be ready before
+    // evaluating it. An observed remove still produces a Lookup.
+    let call = format!(
+        "def value(n: int64) -> int64:\n    return n\n\n{}",
+        source.replace("key.clone()] = n", "key.clone()] = value(n)")
+    );
+    assert!(!symbols(&call).contains("aura_direct_map_set_index_int64_view"));
+    let keep = source.replace(
+        "self.scores.remove(self.names[index])\n\n",
+        "print(self.scores.remove(self.names[index]))\n\n",
+    );
+    assert!(!symbols(&keep).contains("aura_direct_map_discard_view"));
+}
+
+#[test]
+fn string_list_replacement_copies_the_bytes_into_the_destination() {
+    let source = include_str!("../tests/fixtures/run-pass/string_list_replacement.au");
+    let uses_view = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_set_str_view")
+    };
+    assert!(uses_view(source));
+    // A union element still needs conversion to the element type.
+    let union = source
+        .replace("names: list[str]", "names: list[str | int64]")
+        .replace("Names(names=[\"\"", "Names(names=[0");
+    assert!(!uses_view(&union));
+}

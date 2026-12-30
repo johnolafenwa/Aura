@@ -1128,3 +1128,54 @@ level of nesting can still need a list.
   boxes against 41,558. The same 21 rotations put CSV at 111.01 ms,
   down from 140.57 ms. Checked and release Rust took 117.31 and
   121.03 ms on the same input.
+
+## Full Comparison After Nested Splits
+
+At `aecffadf`, all 34 programs agreed with the expected check output.
+All four implementations produced the same output on each timed input.
+The run rotated their order for 11 repetitions. It used CPU 4 for the
+28 single-core workloads. The four network programs, task pool and
+stream I/O could use the available cores. The times include process
+startup. A ratio below 1 means Aura finished sooner.
+
+| Rust profile | Cutoff median | Cutoff wins | Branch median | Branch wins | Largest branch ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Checked | 1.154 | 10/34 | 0.928 | 21/34 | 1.772, SQL |
+| Release | 1.284 | 10/34 | 0.934 | 21/34 | 1.757, browser |
+
+Excluding the four network workloads gives 19 wins in 30 programs
+against both Rust profiles. Their geometric mean ratios are 0.986
+and 1.018 respectively. Scheduler choices matter for network results.
+The 28 single-core workloads alone give 17 wins in each comparison.
+Their median branch time divided by the cutoff time is 0.778.
+The branch was faster on 25 of those 28. JSON, regex matching and
+ray tracing need a second look. Several wins also lie close to parity.
+
+## String Keys And List Replacements
+
+A string cloned only for a write into a string list or as a key in
+a dictionary of int64 values can travel to the store as borrowed bytes.
+The dictionary can calculate a scalar value first. A call or a change
+to the source disqualifies the copy. The list helper copies the bytes
+before releasing the old element, even if they come from that element.
+Removing a key held as bytes can use the same view when the result is
+discarded or matched. A remove that returns a full Lookup keeps it.
+
+- The code tests initially found boxed stores and removals. The runtime
+  also lacked a replacement helper. New tests cover a shared list,
+  replacing a long string with itself, a negative index, a union that
+  needs conversion and a dictionary value that calls out.
+- The fixtures proved 10 and four checks. Their outputs matched MIR in
+  both native modes. The dictionary fixture made nine boxes and no
+  clones against 19 and 10. The list made five boxes against eight.
+  It kept all three requested copies. All 1,997 runtime tests and 118
+  focused compiler tests passed.
+- Seventeen extra cases matched MIR output and both preceding native
+  modes, including errors and exit status. Out-of-range indices 3 and
+  -4 gave AU4003 for length 3. Dividing by zero while calculating a
+  dictionary value gave AU4004 at the same expression.
+- The LRU cache made and freed 13 boxes for 10,000 operations against
+  8,895. It made 4,300 clones against 10,888. With both versions linked
+  to the same runtime, 39 rotations on CPU 4 took 35.18 ms against
+  40.16 ms. Checked and release Rust took 24.59 and 24.72 ms.
+  CSV took 111.22 ms against 119.88 ms in 15 rotations.

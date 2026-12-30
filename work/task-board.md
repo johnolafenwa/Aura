@@ -53,20 +53,22 @@ Last updated: 2026-12-30
   adjacent string elements can read their bytes directly. Repeated
   constant reads from one split can share a scan of its prefix.
   A split inside a field can borrow the original text through
-  the last read.
+  the last read. Stores into string lists and dictionary key updates
+  can pass bytes directly.
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 1,996 runtime tests, 116 focused
+  walk passed with the hosted budget. All 1,997 runtime tests, 118 focused
   compiler tests and 32 representation tests passed. A further
   dictionary test crossed the slot limit. Unicode output agreed across
   three execution modes. All 34 programs agreed with
-  the cutoff and both Rust profiles. Aura won 19 against each in
-  the last full pilot. A later 31-run test put SQL and the browser
-  below twice each Rust time. The full suite needs a fresh comparison.
-- Remaining: reduce the cost of temporary strings, dictionary probes
-  and boxed rows in the slowest programs. Remeasure the full
-  suite on both Rust profiles. Discarded prefetch and zero-fill
+  the cutoff and both Rust profiles. In an 11-run comparison, Aura
+  won 21 of 34 against each. The medians were 0.928 times checked
+  Rust and 0.934 times release Rust. No ratio exceeded 1.78. Excluding
+  all four network programs gave 19 wins out of 30 against each.
+- Remaining: check the JSON regression, reduce string and capture
+  costs, and verify the final build with the full test suite and both
+  Rust profiles. Discarded prefetch and zero-fill
   experiments after mixed results. Dropped a change to arithmetic after
   indexing when four of six programs slowed down.
 

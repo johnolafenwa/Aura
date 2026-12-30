@@ -5,9 +5,8 @@ use crate::runtime_ops::{ListOp, RuntimeOp, StrOp, ValueOp};
 
 use super::super::validated_for_emission;
 use super::{
-    appended_copies, clone_moves, element_slots, extended_bytes, immediate_str_reads,
-    literal_chunks, plan_views, receiver_view_read, spliced_formats, str_literal_lists, ViewParam,
-    ViewRead,
+    clone_moves, element_slots, extended_bytes, immediate_str_reads, literal_chunks, plan_views,
+    receiver_view_read, spliced_formats, stored_copies, str_literal_lists, ViewParam, ViewRead,
 };
 
 const SOURCE: &str = r#"
@@ -194,13 +193,13 @@ fn a_copy_made_only_to_be_appended_is_planned_as_words() {
         .expect("the module has `gather`");
     // The copy of `words[0]` and the copy of `kept` are each appended by
     // the next operation. `kept` and `last` are read in between.
-    assert_eq!(appended_copies(gather).len(), 2);
+    assert_eq!(stored_copies(gather).len(), 2);
     let main = module
         .functions
         .iter()
         .find(|function| function.name == "main")
         .expect("the module has `main`");
-    assert!(appended_copies(main).is_empty());
+    assert!(stored_copies(main).is_empty());
 }
 
 const LENT_COPIES: &str = r#"
@@ -229,7 +228,7 @@ fn a_copy_appended_to_a_lent_element_list_is_planned_as_words() {
         .expect("the module has `Broker.deliver`");
     // The lend of the element list between the copy and the append
     // lends no part of `message`.
-    assert_eq!(appended_copies(deliver).len(), 1, "{deliver:#?}");
+    assert_eq!(stored_copies(deliver).len(), 1, "{deliver:#?}");
 }
 
 const METHODS: &str = r#"
