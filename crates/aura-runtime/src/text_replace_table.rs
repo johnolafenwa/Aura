@@ -4,7 +4,7 @@
 //! final size therefore catches any intermediate string over the limit.
 
 use super::{reserved_string, string_too_long, Result, MAX_STRING_BYTES};
-use crate::text::Text;
+use crate::text::{Text, INLINE_CAPACITY};
 
 /// Encode the replacements in the native program's constant data.
 /// Each byte indexes a one-based offset into the payload. Zero copies
@@ -69,7 +69,11 @@ pub(crate) fn replace_from_table(text: &Text, table: &[u8]) -> Result<Text> {
     if first == text.len() {
         return Ok(text.clone());
     }
-    let mut output = reserved_string(Some(len))?;
+    let mut output = if len <= INLINE_CAPACITY {
+        Text::default()
+    } else {
+        reserved_string(Some(len))?.into()
+    };
     let mut last = 0;
     for (index, &byte) in text.as_bytes().iter().enumerate().skip(first) {
         let at = offsets[byte as usize] as usize;
@@ -81,5 +85,5 @@ pub(crate) fn replace_from_table(text: &Text, table: &[u8]) -> Result<Text> {
         }
     }
     output.push_str(&text[last..]);
-    Ok(output.into())
+    Ok(output)
 }

@@ -223,3 +223,20 @@ fn literal_replace_chains_check_the_limit_even_without_a_match() {
         .map(|e| e.code);
     assert_eq!(got, Some(reason));
 }
+
+#[test]
+fn literal_replace_chains_keep_short_outputs_inline() {
+    let table = literal_replace_table(&[("x", "é"), ("!", "🌷")]).unwrap();
+    for prefix in ["", "a", "漢", "hello"] {
+        for n in 0..=34 {
+            let input = format!("{prefix}x{}!", "a".repeat(n));
+            let expected = input.replace('x', "é").replace('!', "🌷");
+            let result = replace_from_table(&input.as_str().into(), &table).unwrap();
+            assert_eq!(result.as_str(), expected);
+            assert!(!result.is_ascii());
+            if expected.len() <= crate::text::INLINE_CAPACITY {
+                assert_eq!(result.capacity(), crate::text::INLINE_CAPACITY);
+            }
+        }
+    }
+}

@@ -2452,3 +2452,17 @@ of 0.834 to 0.947 and 0.848 to 0.961 for the two Rust ratios.
 These intervals describe one run on a shared machine. They exclude
 differences between runs. SQL exceeded the target with ratios of
 2.051 and 2.132. The scheduler-sensitive results varied again.
+
+## Short Replacement Results
+
+The length pass of a literal replacement chain knows whether the result
+fits inside a text value. It can start with an empty inline text for a
+result of at most 29 bytes. Larger results reserve their computed length
+before copying. No-match replacements keep the existing text.
+
+The regression first found a separate six-byte buffer. The test varies
+the prefix, UTF-8 replacements and result length across the inline limit.
+All 12 text method tests passed. With 51 pairs each, the template and
+Markdown wall ratios were 0.985 and 1.028. Both intervals included one.
+This saves a backing allocation for short changed results. The runtime
+comparison also included JSON metadata and the final integer pair store.

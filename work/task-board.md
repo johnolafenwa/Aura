@@ -177,6 +177,8 @@ Last updated: 2026-12-30
   0.885 times its previous wall time over 93 pairs. The full
   comparison gave 23 wins per Rust profile and medians of 0.895
   checked and 0.883 release. SQL exceeded the ceiling at 2.132.
+  Short replacement results use inline storage. All 12 text method
+  tests passed. Timing for the two renderers was inconclusive.
 - Remaining: reduce text temporaries and profile slow programs.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill
