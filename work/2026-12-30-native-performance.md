@@ -1886,3 +1886,52 @@ actual byte count.
   to 0.715, 50 wins, a CPU ratio of 0.671 and peak memory ratio
   of 0.536. The runs shared the machine with tests and builds.
 - All 158 focused compiler tests passed.
+
+## Suite After Direct Formatted Joins
+
+At `63697e8d`, eleven rotated runs per program matched all 34
+outputs in all four builds. The 28 single-threaded cases shared
+one CPU in turn. The other six could use all CPUs. Two compiler
+test workers ran on separate CPUs during the comparison.
+
+| Programs | Checked Rust | Release Rust | 0.19 cutoff |
+| --- | ---: | ---: | ---: |
+| All 34 | 0.881 | 0.921 | 0.789 |
+| Excluding five loopback cases | 0.882 | 0.907 | 0.727 |
+| Excluding task pool as well | 0.915 | 0.921 | 0.720 |
+
+These are medians of per-program wall time ratios. Aura won
+22 comparisons against each Rust profile and 29 against the cutoff.
+SQL had the highest ratio to Rust, 1.75 checked and 1.87 release.
+The key-value server samples fell into two groups hundreds of
+milliseconds apart. The median flipped against the cutoff between
+runs. The loopback comparisons do not establish a scheduler advantage.
+
+The compiler library run at `af3b138d` passed all 3,421 tests.
+A separate dispatch experiment compared three forms of the same
+bytecode interpreter. The existing table took 30.36 ms against
+35.68 ms for absolute addresses and 38.03 ms for a tree of branches.
+The compiler keeps the original dispatch.
+
+## The Value At A Moving Cursor
+
+A checked store seeds a cursor at the same literal index. A swap
+followed immediately by the corresponding advance preserves the
+value under the cursor. The compiler walks all incoming paths to the
+pair of guarded comparisons. It requires a private cursor, a unique
+stored word, scalar operations and reads, and a complete swap and
+advance on any path that changes the cursor. It keeps the original
+guards, candidate reads, swap and all their errors. A task start in
+the module disables this optimization.
+
+The fixture first had four comparison loads. Two remain. All 16
+checks proved. The native outputs with and without proved checks
+matched MIR. Another 2,500 inputs with four orders, ties, reversed
+candidates and signed limits produced the expected 5,000 results.
+Three invalid subscripts matched the MIR errors. Shortening the
+swap alone had little effect. Keeping the original word across
+iterations cut the static indexed loads from six to four in each
+of four A* loops, including the fallback. In 77 pairs A* won 67.
+Its median paired ratio was 0.898 for wall time and 0.900 for CPU
+time. The bootstrap interval for wall time was 0.850 to 0.921.
+Peak memory stayed at 12,416 KiB.

@@ -73,7 +73,8 @@ Last updated: 2026-12-30
   counts. Mixed f-strings can share several text temporaries.
   Contract failures can defer their frame until message creation.
   Consecutive guarded list comparisons can carry the value of a
-  selected index into the second comparison.
+  selected index into the second comparison. A swap and matching
+  cursor update can keep the stored value across iterations.
   Small arithmetic functions with contracts can inline across units.
   Short timestamp layouts write digit pairs into inline text.
   Simple failed contracts can enter the pending caller records.
@@ -87,13 +88,13 @@ Last updated: 2026-12-30
   [Work note](2026-12-30-native-performance.md)
 - Verification: the generator matches the loop without per-item boxes or
   clones. All 44 operation probes agree with checked Rust. The example
-  walk passed with the hosted budget. All 2,018 runtime, 123 focused
-  compiler and 32 representation tests passed. Clippy passed with
-  warnings denied on both libraries. At `af3b138d` all 34 outputs
-  matched. Eleven runs gave a median 0.908 times checked Rust with
-  22 wins and 0.920 times release Rust with 23 wins. The mini browser
-  had the highest ratio at 1.855 times checked Rust. Excluding the
-  five loopback programs gave medians of 0.917 and 0.922 respectively.
+  walk passed with the hosted budget. All 3,421 compiler tests passed
+  at `af3b138d`. All 32 representation tests passed. Clippy passed with
+  warnings denied on both libraries. At `63697e8d` all 34 outputs
+  matched. Eleven runs gave a median 0.881 times checked Rust and
+  0.921 times release Rust, with 22 wins each. SQL had the highest
+  ratio at 1.867 times release Rust. Excluding the five loopback
+  programs gave medians of 0.882 and 0.907 respectively.
   Further tests matched 19 row growth cases and four index diagnostics.
   Graph paths took 210 ms against 227 ms in 21 rotations.
   Streaming 30,000 lines used 30,251 boxes against 60,251.
@@ -118,6 +119,8 @@ Last updated: 2026-12-30
   The focused compiler suite passed 158 tests and the runtime
   passed 2,030. CSV used 46% less peak memory and took 33% less
   time over 51 pairs against the build before the formatting work.
+  Moving cursors matched 5,000 output checks and three errors.
+  A* took 0.898 times its previous wall time over 77 pairs.
 - Remaining: reduce the cost of string keys, SQL and browser workloads.
   Verify the final build with the full test suite and both
   Rust profiles. Discarded prefetch and zero-fill

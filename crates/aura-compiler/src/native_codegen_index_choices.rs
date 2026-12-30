@@ -9,6 +9,9 @@
 use super::range_loops::assigned;
 use super::*;
 
+#[path = "native_codegen_swap_cursor.rs"]
+mod swap_cursor;
+
 struct Choice<'a> {
     list: &'a str,
     candidate: &'a str,
@@ -211,7 +214,7 @@ fn plan(
     })
 }
 
-fn apply(f: &mut MirFunction, p: Plan) {
+fn apply(f: &mut MirFunction, p: Plan, original: Option<String>) {
     let name = &f.blocks[p.second].label;
     let reload = format!("{name}#reload");
     let ready = format!("{name}#ready");
@@ -232,15 +235,30 @@ fn apply(f: &mut MirFunction, p: Plan) {
         target: held.clone(),
         value: Rvalue::Use(value),
     };
+    f.blocks[p.update]
+        .instructions
+        .push(remember(Operand::Place(p.new_value)));
+    if let Some(original) = original {
+        // The initial store already checked the index. A skipped
+        // comparison preserves its value, so no reload edge is needed.
+        f.blocks[p.guard]
+            .instructions
+            .push(remember(Operand::Place(original.clone())));
+        for (id, source) in [(p.first, original), (p.second, held)] {
+            let Instruction::Assign { value, .. } = &mut f.blocks[id].instructions[3] else {
+                unreachable!("comparison verified both index reads")
+            };
+            *value = Rvalue::Use(Operand::Place(source));
+        }
+        return;
+    }
+
     f.blocks[p.guard]
         .instructions
         .push(remember(Operand::Int(0)));
     f.blocks[p.first]
         .instructions
         .push(remember(Operand::Place(p.old_value)));
-    f.blocks[p.update]
-        .instructions
-        .push(remember(Operand::Place(p.new_value)));
 
     let second = &mut f.blocks[p.second];
     let mut compare = second.instructions.split_off(3);
@@ -272,6 +290,14 @@ fn apply(f: &mut MirFunction, p: Plan) {
 }
 
 pub(super) fn forward(module: &mut MirModule) {
+    // Do not carry a value over a safepoint if a peer task can run.
+    let sequential = !module
+        .functions
+        .iter()
+        .chain(module.top_level.iter())
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.instructions)
+        .any(|i| matches!(assigned(i), Some((_, Rvalue::StartTask { .. }))));
     for f in &mut module.functions {
         if !f.blocks.iter().any(|b| comparison(b).is_some()) {
             continue;
@@ -294,7 +320,12 @@ pub(super) fn forward(module: &mut MirModule) {
             }
         }
         if let Some(found) = (0..f.blocks.len()).find_map(|i| plan(f, i, &labels, &incoming)) {
-            apply(f, found);
+            let original = if sequential {
+                swap_cursor::carried(f, &found, &labels)
+            } else {
+                None
+            };
+            apply(f, found, original);
         }
     }
 }

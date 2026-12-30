@@ -19709,6 +19709,66 @@ fn a_mutable_function_that_calls_out_gets_a_sink_free_body() {
 }
 
 #[test]
+fn swapped_cursor_values_require_the_same_item_on_every_incoming_path() {
+    use crate::runtime_ops::{ListOp, RuntimeOp};
+    let source = include_str!("../tests/fixtures/run-pass/cursor_swaps.au");
+    let reads = |src: &str| {
+        let mir = lower_source_to_mir(src).expect("the swap loop lowers");
+        let native = super::validated_for_emission(&mir).expect("the swap loop validates");
+        let f = native.functions.iter().find(|f| f.name == "place").unwrap();
+        f.blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Assign {
+                        value: Rvalue::Call {
+                            callee: CallTarget::Runtime {
+                                op: RuntimeOp::List(ListOp::IndexScalar(_)),
+                                ..
+                            },
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(reads(source), 2);
+    assert_eq!(
+        reads(&source.replace(" < items[best]", " > items[best]")),
+        2
+    );
+    for changed in [
+        source
+            .split_once("\ndef main")
+            .unwrap()
+            .0
+            .replace("value: int64", "value: int64, count: mut int64")
+            + "\ndef main():\n    pass\n",
+        source.replace("items[0] =", "items[1] ="),
+        source.replace("mut i = 0", "mut i = 1"),
+        source.replace("mut best = i", "mut best = 0"),
+        source.replace("items.swap(best, i)", "items.swap(best, 0)"),
+        source.replace("items.swap(best, i)", "items.swap(i, i)"),
+        source.replace("i = best", "i = a"),
+        source.replace("i = best", "i = best\n        items[i] = 3"),
+        source.replace(
+            "i = best",
+            "i = best\n        if i == 1:\n            items[i] = -5",
+        ),
+        source.replace("i = best", "best = a\n        i = best"),
+        source.replace("        a =", "        print(i)\n        a ="),
+        source.replace("        a =", "        items[0] = 3\n        a ="),
+    ] {
+        assert_ne!(changed, source);
+        assert!(reads(&changed) > 2, "{changed}");
+    }
+}
+
+#[test]
 fn guarded_index_choices_keep_a_fallback_and_refuse_intervening_writes() {
     use crate::runtime_ops::{ListOp, RuntimeOp};
     let source = include_str!("../tests/fixtures/run-pass/guarded_index_choices.au");
