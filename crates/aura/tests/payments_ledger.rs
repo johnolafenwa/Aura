@@ -26,10 +26,15 @@ fn project(name: &str, source: &str) -> PathBuf {
     dir
 }
 
+/// Runs `aura` on the ledger. A verification gets its own proof cache. A run
+/// keeps the shared cache, which holds the compiled runtime.
 fn aura(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_aura"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_aura"));
+    if args[0] == "verify" {
+        command.env("AURA_CACHE_DIR", dir.join(".aura-cache"));
+    }
+    command
         .current_dir(dir)
-        .env("AURA_CACHE_DIR", dir.join(".aura-cache"))
         .args(args)
         .arg("payments_ledger.au")
         .output()
