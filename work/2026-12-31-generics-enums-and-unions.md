@@ -36,7 +36,62 @@ The design is in
 - A dictionary or set keyed by an enum of numbers makes a box for a variant with
   payloads.
 
-RESULTS
+## Results
+
+Milliseconds at the small size on an Intel machine with 4 processors. "Before" is
+the second speed branch at ad463ba18. The last column compares the new time with ordinary
+Rust; it was measured at a smaller size while tests ran beside it, so read it as
+approximate.
+
+| Feature test | Before | After | Times Rust |
+| --- | ---: | ---: | ---: |
+| `enum_list_payload_write` | 166 | 46.5 | 4.3 |
+| `enum_state_machine` | 933 | 14.0 | 1.2 |
+| `generic_largest` | 1,333 | 45.1 | 2.8 |
+| `generic_pair` | 163 | 29.5 | 2.3 |
+| `generic_result_wrapper` | 202 | 12.4 | 1.2 |
+| `generic_tree_map` | 278 | 9.8 | 2.9 |
+| `heap_of_objects` | 1,011 | 103 | 7.9 |
+| `iterator_generic_sum` | 578 | 27.7 | 4.0 |
+| `object_linked_by_index` | 1,081 | 12.4 | 1.0 |
+| `optional_list` | 427 | 16.4 | 1.1 |
+| `result_in_list` | 151 | 15.4 | 1.5 |
+| `result_try_chain` | 1,419 | 10.3 | 1.7 |
+| `sorted_set_window` | 1,814 | 274 | 22.6 |
+| `union_number_or_text` | 197 | 110 | 7.4 |
+| `union_of_objects` | 169 | 55 | 10.0 |
+
+A heap of objects with a hand-written `Ord` and an enum field went from 627 to
+26 ms, and a loop over a set of numbers from 343 to 38 ms.
+
+The 68 older programs of the suite and all 200 feature tests print what they printed
+before. None of the older programs is slower.
+
+## A defect found on the way
+
+The sweep over all run-pass fixtures showed a double release: a float changed through a
+trait object in a `list[dyn Trait]`, in a `for item in mut items` loop, was given
+to the list and released again. It needs a list where no method behind the trait
+takes a box. Version 0.19.0 has it too. `store_native_element_call` now drops its
+claim on the box on every path. `trait_object_float_mut_calls` covers it, because
+its enum is now kept in words.
+
+## Checks
+
+On the branch merged with `claude/project-thread-daol3k` at f8b0e29f4:
+
+- `aura-compiler` library tests, with the exception below; `aura-runtime` library
+  tests (2,154); clippy for all targets of the three crates; `cargo fmt --check`;
+  `scripts/test_aura_identity.py`.
+- All 1,323 run-pass fixtures built natively, compared by output and exit code, and all
+  282 run-fail fixtures, compared with `aura run` by error and position.
+
+On the branch before that merge: about 470 programs (300 of them random) built and run
+with a runtime that overwrites freed memory, compared with `aura run`; the checks with
+`--cfg coverage` and for wasm32.
+
+`package_io_helpers_cover_local_error_paths` cannot pass as root, so it did not run
+to success here.
 
 ## Text for the changelog and the task board
 
