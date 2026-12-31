@@ -58,6 +58,7 @@ use super::classes::{receives_lent_field, ClassSlot, FieldLend, SlotKind};
 use super::inline_lends::is_inline_lend_temp;
 use super::nested_reads::is_held_temp;
 use super::plain::{place_leaves, PlainLeaf, PlainRecord};
+use super::view_locals::is_view_local;
 use super::*;
 use crate::mir::{instruction_place_mentions, terminator_place_mentions};
 
@@ -344,6 +345,11 @@ pub(super) fn native_element_loans<'f>(
                 }
                 allowed_seen = true;
                 match instruction {
+                    // A view local reads the box in the loan's slot.
+                    Instruction::ReadLoan { target, .. } if is_view_local(target) => {
+                        lends.insert(loan.to_string());
+                        reads.insert(loan.to_string());
+                    }
                     Instruction::ReadLoan { .. } | Instruction::WriteLoan { .. } => {
                         accesses.insert(loan.to_string());
                         whole.insert(loan.to_string());
@@ -529,6 +535,10 @@ fn selected_fields(function: &MirFunction) -> Vec<(&str, &str, bool)> {
                 Some(parent)
             }
             Instruction::EndLoan { loan } => Some(loan),
+            Instruction::ReadLoan { target, loan } if is_view_local(target) => {
+                selecting.insert(loan.as_str());
+                Some(loan)
+            }
             _ => None,
         };
         let mut mentions = Vec::new();
@@ -969,9 +979,9 @@ fn passed_loans<'f>(
     passed.into_iter().map(|(loan, ..)| loan).collect()
 }
 
-/// Whether `instruction` calls a trait method on the loan `loan`, which
-/// lends the element's box to the implementation. Such a call names the loan as the receiver and as the receiver's
-/// place.
+/// Whether `instruction` calls a method on the loan `loan`, which lends the
+/// element's box to the method. Such a call names the loan as the receiver and
+/// as the receiver's place.
 fn dispatches_on_loan(instruction: &Instruction, loan: &str) -> bool {
     matches!(
         instruction,
@@ -981,6 +991,10 @@ fn dispatches_on_loan(instruction: &Instruction, loan: &str) -> bool {
                     object: Operand::Place(object),
                     dispatch:
                         Some(MethodDispatch::Static { .. } | MethodDispatch::Candidates { .. }),
+                    ..
+                } | CallTarget::Member {
+                    object: Operand::Place(object),
+                    dispatch: Some(MethodDispatch::Static { .. }),
                     ..
                 },
                 ..
@@ -2396,6 +2410,10 @@ impl FunctionCompiler<'_> {
                 _ => None,
             });
         }
+        let reads_only = self
+            .native_loan_uses
+            .get(loan)
+            .is_some_and(|usage| !usage.mutable);
         let Some(places) = self.field_entry_loans.get(loan).cloned() else {
             return Ok(None);
         };
@@ -2406,7 +2424,11 @@ impl FunctionCompiler<'_> {
             };
             let segments = place.split('.').skip(1).collect::<Vec<_>>();
             match self.class_slot(&loan_ty, &segments, &ty)? {
-                Some((class, slot)) if matches!(slot.kind, SlotKind::Leaves(_)) => {
+                // A field in a box is only read.
+                Some((class, slot))
+                    if matches!(slot.kind, SlotKind::Leaves(_))
+                        || (reads_only && matches!(slot.kind, SlotKind::Handle)) =>
+                {
                     access = Some(class.access());
                 }
                 _ => return Ok(None),
@@ -2801,6 +2823,20 @@ impl FunctionCompiler<'_> {
         if let Some(value) = self.load_native_record_projection(place)? {
             return Ok(Some(value));
         }
+        if let Some((address, slot, ty)) = self.entry_field(place)? {
+            let slow_block = self.builder.create_block();
+            let block = self.entry_block(address, slow_block);
+            return self
+                .load_field_slot(
+                    place,
+                    classes::FieldBlock::Block(block),
+                    slow_block,
+                    &slot,
+                    ty,
+                    classes::SlowFieldRead::View,
+                )
+                .map(Some);
+        }
         let Some((slot, ty)) = self.native_loan_projection(place)? else {
             return Ok(None);
         };
@@ -2815,6 +2851,46 @@ impl FunctionCompiler<'_> {
             classes::SlowFieldRead::View,
         )
         .map(Some)
+    }
+
+    /// The variable with the block of the instance a dict entry holds, and
+    /// the slot and type of `place`, a field of it that lies in a box, for a
+    /// followed read-only loan of the entry.
+    pub(super) fn entry_field(
+        &mut self,
+        place: &str,
+    ) -> std::result::Result<Option<(Var, ClassSlot, DirectType)>, String> {
+        let Some((loan, path)) = place.split_once('.') else {
+            return Ok(None);
+        };
+        let Some(NativeLoan {
+            address,
+            target: LoanTarget::Place(LoanPlace::Fields(_)),
+        }) = self.native_loans.get(loan)
+        else {
+            return Ok(None);
+        };
+        let address = *address;
+        let loan_ty = self.local_type(loan)?;
+        let Ok(ty) = self.type_of_place(place) else {
+            return Ok(None);
+        };
+        let segments = path.split('.').collect::<Vec<_>>();
+        Ok(self
+            .class_slot(&loan_ty, &segments, &ty)?
+            .filter(|(_, slot)| matches!(slot.kind, SlotKind::Handle))
+            .map(|(_, slot)| (address, slot, ty)))
+    }
+
+    /// The block at `address`, branching to `slow_block` when the loan
+    /// missed.
+    pub(super) fn entry_block(&mut self, address: Var, slow_block: Blk) -> Val {
+        let found_block = self.builder.create_block();
+        let block = self.builder.use_var(address);
+        self.builder.brif(block, found_block, &[], slow_block, &[]);
+        self.builder.switch_to_block(found_block);
+        self.builder.seal_block(found_block);
+        block
     }
 
     /// The address and leaves of `place`, a followed loan of a scalar or
@@ -2984,6 +3060,18 @@ impl FunctionCompiler<'_> {
         self.builder.switch_to_block(element_block);
         self.builder.seal_block(element_block);
         Ok(element)
+    }
+
+    /// The variable with the address of the box slot the followed `loan`
+    /// lends, or 0 where it missed.
+    pub(super) fn followed_slot(&self, loan: &str) -> Option<Var> {
+        match self.native_loans.get(loan)? {
+            NativeLoan {
+                address,
+                target: LoanTarget::Slot,
+            } => Some(*address),
+            _ => None,
+        }
     }
 
     /// Lowers `ReadLoan` of a followed loan of a scalar or plain-record
@@ -4062,11 +4150,28 @@ pub(super) fn field_entry_loans(function: &MirFunction) -> HashMap<String, HashS
             Instruction::EndLoan { loan } => (false, Some(loan)),
             Instruction::Assign { .. }
             | Instruction::ReadLoan { .. }
-            | Instruction::WriteLoan { .. } => (true, None),
+            | Instruction::WriteLoan { .. }
+            | Instruction::Lend { mutable: false, .. }
+            | Instruction::EndLend { mutable: false, .. } => (true, None),
             _ => (false, None),
         };
         let mut mentions = Vec::new();
         instruction_place_mentions(instruction, &mut mentions);
+        if let Instruction::Reborrow {
+            parent,
+            projection,
+            mutable: false,
+            ..
+        } = instruction
+        {
+            if !projection.is_empty() && !parent.contains('.') {
+                loans
+                    .entry(parent.clone())
+                    .or_default()
+                    .insert(format!("{parent}.{projection}"));
+                continue;
+            }
+        }
         if let Instruction::Assign { target, .. } = instruction {
             // An assignment to a place inside a loan is a write this pass
             // does not follow.

@@ -177,6 +177,8 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     // These lends need the hosted runtime's boxes.
     if crate::freestanding_mode::freestanding_check_target().is_none() {
         row_loops::hold_rows(&mut module);
+        opened_elements::open_elements(&mut module);
+        view_locals::hold_views(&mut module);
         nested_reads::borrow_nested_reads(&mut module);
         inline_lends::lend_inline_objects(&mut module);
     }
@@ -188,10 +190,14 @@ mod index_choices;
 
 #[path = "native_codegen_constant_reads.rs"]
 mod constant_reads;
+#[path = "native_codegen_opened_elements.rs"]
+mod opened_elements;
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
 #[path = "native_codegen_row_loops.rs"]
 mod row_loops;
+#[path = "native_codegen_view_locals.rs"]
+mod view_locals;
 
 #[path = "native_codegen_nonnegative.rs"]
 mod nonnegative;
@@ -4014,6 +4020,8 @@ impl<'a> NativeCodegen<'a> {
             read_only_field_lends: classes::read_only_field_lends(function, &field_lend_temps),
             element_field_reads: elements::field_lends_only_read(function, &field_lend_temps),
             element_field_copies: HashMap::new(),
+            view_local_copies: HashMap::new(),
+            entry_field_loans: HashMap::new(),
             field_lend_temps,
             field_lends: HashMap::new(),
             record_lends: HashMap::new(),
@@ -6018,6 +6026,12 @@ struct FunctionCompiler<'a> {
     /// The lends in progress of a lent element's field that read it where
     /// it lies, each with the copy its runtime path made, or null.
     element_field_copies: HashMap<String, Var>,
+    /// The copy each view local holds, or null where it holds the viewed
+    /// place's own box. See `view_locals`.
+    view_local_copies: HashMap<String, Var>,
+    /// The place in a followed loan of a dict entry's instance each reborrow
+    /// of a field in a box names. See `element_loans::entry_field`.
+    entry_field_loans: HashMap<String, String>,
     /// The field lends in progress that lent a box as it is, by temporary.
     field_lends: HashMap<String, classes::FieldLend>,
     /// The lends of a plain record to a method call in progress that read
@@ -8407,6 +8421,8 @@ impl<'a> FunctionCompiler<'a> {
             // that only borrows, such as a call dispatched on a boxed
             // generic receiver, adds none.
             Instruction::IndexInRange { .. } | Instruction::Retain { .. } => {}
+            Instruction::ReadLoan { target, loan } if self.fill_view_local(target, loan)? => {}
+            Instruction::Release { place } if self.end_view_local(place)? => {}
             Instruction::Assign { target, value }
                 if self.compile_key_loop_assign(target, value)? => {}
             Instruction::Assign { target, value }
@@ -8770,6 +8786,10 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 self.view_places.insert(loan.clone(), source);
                 self.begin_native_field_loan(loan, parent, projection)?;
+                let place = format!("{parent}.{projection}");
+                if self.entry_field(&place)?.is_some() {
+                    self.entry_field_loans.insert(loan.clone(), place);
+                }
             }
             Instruction::ReadLoan { target, loan } => {
                 self.mark_emptied_store_root(target);

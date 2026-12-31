@@ -73,11 +73,11 @@ pub(super) fn borrow_nested_reads(module: &mut MirModule) {
     }
 }
 
-fn root(place: &str) -> &str {
+pub(super) fn root(place: &str) -> &str {
     place.split(['.', '[']).next().unwrap_or(place)
 }
 
-fn is_collection(ty: &Type) -> bool {
+pub(super) fn is_collection(ty: &Type) -> bool {
     matches!(ty, Type::Named(name, _) if matches!(name.as_str(), "list" | "dict" | "set" | "Array"))
 }
 
@@ -86,7 +86,7 @@ fn is_array(ty: &Type) -> bool {
 }
 
 /// Whether `op` only reads its receiver, and its result holds no view of it.
-fn only_reads(op: RuntimeOp) -> bool {
+pub(super) fn only_reads(op: RuntimeOp) -> bool {
     matches!(
         op,
         RuntimeOp::List(
@@ -124,14 +124,14 @@ fn replaces_element(op: RuntimeOp) -> bool {
 }
 
 /// A runtime operation on a receiver it names as a place.
-struct Operation<'i> {
+pub(super) struct Operation<'i> {
     target: &'i str,
-    op: RuntimeOp,
-    receiver: &'i str,
+    pub(super) op: RuntimeOp,
+    pub(super) receiver: &'i str,
     args: &'i [MirArg],
 }
 
-fn operation(instruction: &Instruction) -> Option<Operation<'_>> {
+pub(super) fn operation(instruction: &Instruction) -> Option<Operation<'_>> {
     let Instruction::Assign {
         target,
         value:
@@ -160,10 +160,14 @@ fn operation(instruction: &Instruction) -> Option<Operation<'_>> {
     })
 }
 
-impl Operation<'_> {
+impl<'i> Operation<'i> {
+    pub(super) fn target(&self) -> &'i str {
+        self.target
+    }
+
     /// The element this operation reads by position: the selector, where
     /// the read stands, and whether it checks the position.
-    fn selected(&self) -> Option<(Operand, Span, bool)> {
+    pub(super) fn selected(&self) -> Option<(Operand, Span, bool)> {
         let selector = self.args.first()?.value.clone();
         if !matches!(selector, Operand::Place(_) | Operand::Int(_)) {
             return None;
@@ -184,8 +188,28 @@ impl Operation<'_> {
         }
     }
 
+    /// The dictionary entry this operation reads: the key, and where the
+    /// read stands.
+    pub(super) fn selected_entry(&self) -> Option<(Operand, Span)> {
+        let (RuntimeOp::Dict(DictOp::Index), [key, line, column]) = (self.op, self.args) else {
+            return None;
+        };
+        let (Operand::Int(line), Operand::Int(column)) = (&line.value, &column.value) else {
+            return None;
+        };
+        let span = Span {
+            line: usize::try_from(*line).ok()?,
+            column: usize::try_from(*column).ok()?,
+        };
+        matches!(
+            key.value,
+            Operand::Place(_) | Operand::Int(_) | Operand::String(_)
+        )
+        .then(|| (key.value.clone(), span))
+    }
+
     /// Whether the operation names `place`'s root only as its receiver.
-    fn stays_away_from(&self, place: &str) -> bool {
+    pub(super) fn stays_away_from(&self, place: &str) -> bool {
         let away = |other: &str| root(other) != root(place);
         away(self.target)
             && self.args.iter().all(|arg| {
@@ -198,7 +222,7 @@ impl Operation<'_> {
     }
 }
 
-fn names_of(instruction: &Instruction) -> Vec<&str> {
+pub(super) fn names_of(instruction: &Instruction) -> Vec<&str> {
     let mut names = Vec::new();
     instruction_place_mentions(instruction, &mut names);
     if let Instruction::Assign { target, .. } = instruction {
@@ -553,7 +577,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let Instruction::ReadLoan { target, loan } = &instructions[index] else {
             return None;
         };
-        if !self.elements.contains_key(loan.as_str()) {
+        if super::view_locals::is_view_local(target) || !self.elements.contains_key(loan.as_str()) {
             return None;
         }
         let ty = self.program.root_type(self.function, target)?;

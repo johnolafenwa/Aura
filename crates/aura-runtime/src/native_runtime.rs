@@ -17884,8 +17884,8 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_word(
     })
 }
 
-/// A read of numbered counters needs no lock, allocation or
-/// diagnostic on a confined map. The outer option asks for the
+/// A read of a dictionary that keeps text keys beside its words needs no
+/// lock, allocation or diagnostic on a confined map. The outer option asks for the
 /// general lookup, including when a view needs a UTF-8 diagnostic.
 ///
 /// # Safety
@@ -17897,7 +17897,7 @@ unsafe fn confined_text_word(map: *mut OpaqueValue, key: &[u8]) -> Option<Option
     let Value::Map(map) = (unsafe { confined_unlisted_value(map) })? else {
         return None;
     };
-    map.entries.numbered_text_word(key)
+    map.entries.text_word_of_bytes(key)
 }
 
 /// `aura_direct_map_get_str_payload` for a dict of `int64` values, as the

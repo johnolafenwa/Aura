@@ -24096,17 +24096,17 @@ impl<'a> Lowerer<'a> {
                         .get(tuple_index)
                         .cloned()
                         .expect("tuple index bounds are validated by sema");
-                    if matches!(&element_type, Type::Callable(_)) {
+                    // An element that is not Copy, as `both[0]` in
+                    // `both[0][i]`, is read where the tuple holds it.
+                    if matches!(&element_type, Type::Callable(_))
+                        || !type_is_copy_in_program(&element_type, self.program)
+                    {
                         let Operand::Place(tuple) = self.lower_expr_at_sequence_point(object, None)
                         else {
                             unreachable!("tuple values are held in MIR places");
                         };
                         return Operand::Place(format!("{tuple}.{tuple_index}"));
                     }
-                    debug_assert!(
-                        type_is_copy_in_program(&element_type, self.program),
-                        "non-Copy tuple indices are rejected by sema"
-                    );
                     let tuple = self.lower_expr_at_sequence_point(object, None);
                     let temp = self.new_typed_temp(element_type.clone());
                     self.emit(Instruction::Assign {
