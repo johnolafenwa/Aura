@@ -220,10 +220,16 @@ def main():
 ```
 
 Without the second invariant, `total += i` cannot be proved: nothing would
-bound `total` in a later iteration. Two facts need no invariant: a local the
-loop never assigns keeps its value, and a counter the loop only steps up
-(`i += 1`) or only steps down stays on its side of its entry value. That
-covers indexes such as `for i in range(len(xs))` and `while i < len(xs)`.
+bound `total` in a later iteration. Three facts need no invariant:
+
+- A local the loop never assigns keeps its value.
+- A counter the loop only steps up (`i += 1`) or only steps down stays on its
+  side of its entry value. That covers indexes such as
+  `for i in range(len(xs))` and `while i < len(xs)`.
+- A list keeps its length when the loop only writes its elements, as `xs[i] = v`
+  does. With `a[i][j] = v`, `a` and each of its rows keep their lengths. A loop
+  that replaces, swaps or resizes rows needs an invariant such as
+  `forall(row in a, len(row) == n)`.
 
 A `decreases` measure is proved to stay at least 0 and to get smaller in
 every iteration, which proves that the loop ends. On a function, it is
@@ -1055,8 +1061,12 @@ booleans, with each integer type's range as a check:
   `Result` or of another enum, because a contract may not contain `match`
 - `min(xs)` and `max(xs)` also when the list is a field, as in
   `max(self.items)`
-- `len`, `abs`, `min`, and `max` of integers, list `append`, `pop`, `clear`,
-  element reads and writes, and `copy`
+- `len`, `abs`, `min`, and `max` of integers, list `append`, `extend`, `pop`,
+  `clear`, element reads and writes, `copy`, `xs + ys`, and `[x] * n`
+- module constants whose value is known before the program starts: integers
+  and `bool` in contracts and code, and lists of integers in code. In a
+  contract, a constant is not modeled when any parameter or local in the
+  program has its name
 - integer bit operations and shifts up to 64 bits. `<<` and `>>` are
   exact, with the count and lost-bits checks of the run time; `>>` keeps
   the sign. `&`, `|`, `^`, and `~` are exact, of literals and of values
@@ -1336,12 +1346,16 @@ aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 
 It removes:
 
-- the list bounds checks of element reads and element borrows
-  (`view x = xs[i]`), when the index is proved to be in range and not
-  negative, since an unchecked read does not count from the end of the list
+- the list bounds checks of element reads, element borrows
+  (`view x = xs[i]`), and writes of a number or `bool` (`xs[i] = v`), when
+  the index is proved to be in range and not negative, since an unchecked
+  access does not count from the end of the list
 - the overflow and zero-divisor checks of integer `+`, `-`, `*`, `//`, `%`,
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
+
+This covers every source module of the program, dependencies included, but
+not the standard library or the body of a `@trusted` function.
 
 Removing an `assert` or a clause removes the stop on failure, not the work of
 its condition. The program still computes a proved `forall`, class invariant,
@@ -1368,7 +1382,9 @@ second for each one, and after three checks of a function run out of time,
 only the [built-in engine](#the-built-in-proof-engine) answers for the rest
 of that function. A check with no answer stays in the program. The limit
 counts solver steps, and answers go into the [proof cache](#proof-cache), so
-the next build does not ask again. `--remove-proved-checks` waits as long as
+the next build does not ask again. A check that no run makes, such as a class
+invariant at a function boundary, gets the full limit of `aura verify`, since
+one of these left open keeps every check in the program. `--remove-proved-checks` waits as long as
 `aura verify` does, which can remove more checks and take minutes. It needs a
 solver.
 

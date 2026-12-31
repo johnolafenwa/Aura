@@ -1,0 +1,68 @@
+"""The CRC-32 that gzip and zip store beside their data.
+
+It takes sixteen bytes at a time ("slicing by 16"): `TABLE_SIZE` holds sixteen
+tables of 256 entries, one for each place a byte can have in the step.
+"""
+
+public const TABLE_SIZE: int64 = 4096
+
+
+public def table() -> list[uint32]:
+    """The sixteen tables, one after another."""
+    ensures len(result) == TABLE_SIZE
+    mut entries = [0 as uint32] * TABLE_SIZE
+    for byte in range(256):
+        invariant len(entries) == TABLE_SIZE
+        mut value = byte as uint32
+        for _ in range(8):
+            value = (value >> 1) ^ (3988292384 if value & 1 != 0 else 0)
+        entries[byte] = value
+    for i in range(256, TABLE_SIZE):
+        invariant len(entries) == TABLE_SIZE
+        before = entries[i - 256]
+        value = (before >> 8) ^ entries[(before & 255) as int64]
+        entries[i] = value
+    return entries
+
+
+public def crc32(entries: list[uint32], data: list[uint8], start: int64, end: int64) -> int64:
+    """The CRC-32 of the bytes of `data` from `start` up to `end`."""
+    requires len(entries) == TABLE_SIZE
+    requires 0 <= start and start <= end and end <= len(data)
+    ensures 0 <= result and result <= 4294967295
+    mut state: uint32 = 4294967295
+    mut at = start
+    while end - at >= 16:
+        invariant start <= at and at <= end
+        decreases end - at
+        first = state ^ (
+            (data[at] as uint32)
+            | ((data[at + 1] as uint32) << 8)
+            | ((data[at + 2] as uint32) << 16)
+            | ((data[at + 3] as uint32) << 24)
+        )
+        state = (
+            entries[3840 + ((first & 255) as int64)]
+            ^ entries[3584 + (((first >> 8) & 255) as int64)]
+            ^ entries[3328 + (((first >> 16) & 255) as int64)]
+            ^ entries[3072 + ((first >> 24) as int64)]
+            ^ entries[2816 + (data[at + 4] as int64)]
+            ^ entries[2560 + (data[at + 5] as int64)]
+            ^ entries[2304 + (data[at + 6] as int64)]
+            ^ entries[2048 + (data[at + 7] as int64)]
+            ^ entries[1792 + (data[at + 8] as int64)]
+            ^ entries[1536 + (data[at + 9] as int64)]
+            ^ entries[1280 + (data[at + 10] as int64)]
+            ^ entries[1024 + (data[at + 11] as int64)]
+            ^ entries[768 + (data[at + 12] as int64)]
+            ^ entries[512 + (data[at + 13] as int64)]
+            ^ entries[256 + (data[at + 14] as int64)]
+            ^ entries[data[at + 15] as int64]
+        )
+        at += 16
+    while at < end:
+        invariant start <= at and at <= end
+        decreases end - at
+        state = (state >> 8) ^ entries[((state ^ (data[at] as uint32)) & 255) as int64]
+        at += 1
+    return (state ^ 4294967295) as int64

@@ -1,0 +1,93 @@
+"""Runs the core on the hand-made DEFLATE streams of zlib's own test program,
+`test/infcover.c`. Each reaches one rule or one limit of the format."""
+
+from checksum import crc32, table
+from deflate import inflate
+
+
+def size_and_sum(stream: list[uint8]) -> (int64, int64):
+    """The length and CRC-32 of the output, or -1 and 0 for a refused stream."""
+    match inflate(stream, 1 << 20):
+        case Result.Ok(bytes):
+            return (len(bytes), crc32(table(), bytes, 0, len(bytes)))
+        case Result.Err(_):
+            return (-1, 0)
+
+
+def test_broken_streams_are_refused():
+    streams: list[(str, list[uint8])] = [
+        ("invalid stored block lengths", [
+            0, 0, 0, 0, 0,
+        ]),
+        ("invalid block type", [
+            6,
+        ]),
+        ("too many length or distance symbols", [
+            252, 0, 0,
+        ]),
+        ("invalid code lengths set", [
+            4, 0, 254, 255,
+        ]),
+        ("invalid bit length repeat", [
+            4, 0, 36, 73, 0,
+        ]),
+        ("invalid bit length repeat", [
+            4, 0, 36, 233, 255, 255,
+        ]),
+        ("missing end-of-block", [
+            4, 0, 36, 233, 255, 109,
+        ]),
+        ("invalid literal/lengths set", [
+            4, 128, 73, 146, 36, 73, 146, 36, 113, 255, 255, 147, 17, 0,
+        ]),
+        ("invalid distances set", [
+            4, 128, 73, 146, 36, 73, 146, 36, 15, 180, 255, 255, 195, 132,
+        ]),
+        ("invalid literal/length code", [
+            4, 192, 129, 8, 0, 0, 0, 0, 32, 127, 235, 11, 0, 0,
+        ]),
+        ("invalid distance code", [
+            2, 126, 255, 255,
+        ]),
+        ("invalid distance too far back", [
+            12, 192, 129, 0, 0, 0, 0, 0, 144, 255, 107, 4, 0,
+        ]),
+    ]
+    for rule, stream in streams:
+        if size_and_sum(stream) != (-1, 0):
+            print(rule)
+            assert false
+
+
+def test_whole_streams_decode_as_zlib_decodes_them():
+    streams: list[(str, list[uint8], int64, int64)] = [
+        ("fixed", [
+            3, 0,
+        ], 0, 0),
+        ("stored", [
+            1, 1, 0, 254, 255, 0,
+        ], 1, 3523407757),
+        ("pull 17", [
+            5, 192, 33, 13, 0, 0, 0, 128, 176, 254, 109, 47, 145, 108,
+        ], 0, 0),
+        ("long code", [
+            5, 224, 129, 145, 36, 203, 178, 44, 73, 226, 15, 46, 139, 154, 71, 86, 159,
+            251, 254, 236, 210, 255, 31,
+        ], 0, 0),
+        ("length extra", [
+            237, 192, 1, 1, 0, 0, 0, 64, 32, 255, 87, 27, 66, 44, 79,
+        ], 516, 2893183767),
+        ("long distance and extra", [
+            237, 207, 193, 177, 44, 71, 16, 196, 48, 250, 111, 53, 29, 1, 130, 89, 61, 251,
+            190, 46, 42, 252, 15, 12,
+        ], 518, 2207093423),
+        ("window end", [
+            237, 192, 129, 0, 0, 0, 0, 128, 160, 253, 169, 23, 169, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6,
+        ], 58825, 255876844),
+    ]
+    for rule, stream, size, sum in streams:
+        if size_and_sum(stream) != (size, sum):
+            print(rule)
+            assert false

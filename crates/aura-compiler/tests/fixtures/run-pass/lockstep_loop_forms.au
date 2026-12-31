@@ -1,0 +1,124 @@
+# `enumerate` and `zip` loops bind each part of a step directly: no tuple is
+# built, and an element that the body only reads is lent.
+copy class Point:
+    x: int64
+    y: int64
+
+
+class Row:
+    name: str
+    count: int64
+
+
+class Shelf:
+    rows: list[Row]
+    names: list[str]
+
+    def total(self) -> int64:
+        mut sum = 0
+        for i, row in enumerate(self.rows):
+            sum += row.count * (i + 1)
+        for name, row in zip(self.names, self.rows):
+            sum += name.len() + row.name.len()
+        return sum
+
+
+def first_long(names: list[str], limit: int64) -> int64:
+    for i, name in enumerate(names):
+        if name.len() > limit:
+            return i
+    return -1
+
+
+def keep_last(names: list[str]) -> str:
+    mut kept = ""
+    for i, name in enumerate(names):
+        if i == 1:
+            continue
+        kept = name.clone()
+    return kept
+
+
+def part_sum(values: Span[int64]) -> int64:
+    mut sum = 0
+    for i, value in enumerate(values):
+        sum += i * value
+    for left, right in zip(values, values):
+        sum += left * right
+    return sum
+
+
+def main():
+    names = ["a", "bb", "ccc", "dddd"]
+    print(first_long(names, 2))
+    print(first_long(names, 9))
+    print(keep_last(names))
+    empty: list[str] = []
+    print(first_long(empty, 0))
+
+    values = [3, 1, 4, 1, 5]
+    print(part_sum(values[1:4]))
+    print(part_sum(values[:0]))
+
+    # The shortest iterable ends the loop, wherever it stands.
+    for name, value in zip(names, values):
+        if value == 4:
+            break
+        print(f"{name} {value}")
+    for value, name in zip(values, names):
+        print(name.len() * value)
+
+    # Two lent elements of one list, and a lent one beside a copied one.
+    mut pairs = 0
+    for left, right in zip(names, names):
+        if left == right:
+            pairs += 1
+    print(pairs)
+    mut taken: list[str] = []
+    for left, right in zip(names, names):
+        if left.len() > 2:
+            taken.append(right.clone())
+    print(taken)
+
+    # A whole tuple, a nested target, and a rest target.
+    for step in enumerate(names, start=7):
+        print(step)
+    points = [(1, "one"), (2, "two")]
+    for i, (number, word) in enumerate(points):
+        print(f"{i} {number} {word}")
+    for first, *rest in zip(names, values):
+        print(f"{first} {rest}")
+
+    # Small classes, objects, nested lists, and unsigned bytes.
+    for i, point in enumerate([Point(x=1, y=2), Point(x=3, y=4)]):
+        print(i + point.x * point.y)
+    shelf = Shelf(
+        rows=[Row(name="top", count=2), Row(name="low", count=5)],
+        names=["x", "yy", "zzz"],
+    )
+    print(shelf.total())
+    grid = [[1, 2], [3], []]
+    for i, line in enumerate(grid):
+        for j, cell in enumerate(line):
+            print(i * 10 + j + cell)
+    small: list[uint8] = [250, 251]
+    for i, byte in enumerate(small, 1):
+        print((byte as int64) + i)
+
+    # A set is read by position.
+    for i, word in enumerate({"only"}):
+        print(f"{i} {word}")
+    for word, value in zip({"only"}, values):
+        print(f"{word} {value}")
+
+    # The names are free again after the loop, and changes to a copy stay
+    # in the copy.
+    mut copies: list[list[int64]] = []
+    for i, line in enumerate(grid):
+        mut own_line = list(line)
+        own_line.append(i)
+        copies.append(own_line)
+    print(copies)
+    print(grid)
+    print([i * value for i, value in enumerate(values)])
+    print([f"{name}{value}" for name, value in zip(names, values) if value > 1])

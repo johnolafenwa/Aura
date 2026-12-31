@@ -327,35 +327,72 @@ compiler enforces both contracts, and every operation is statically checked.
 
 ## Proved, Not Only Tested
 
-A function can also state what it needs from its caller and what it promises
-in return. `aura run` checks those contracts while the program runs.
-`aura verify` proves them for every input, together with the traps the body
-could hit.
+A payments ledger has two rules: money is never created or lost, and no
+account goes below its limit. In Aura you write those rules first, as part of
+the code, and `aura verify` proves them for every payment anyone could make.
 
-```aura
-def average(scores: list[int64]) -> int64:
-    requires 0 < len(scores) and len(scores) <= 1000
-    requires forall(s in scores, 0 <= s and s <= 100)
-    ensures 0 <= result and result <= 100
-    mut total = 0
-    for i in range(len(scores)):
-        invariant 0 <= total and total <= i * 100
-        total += scores[i]
-    return total // len(scores)
+```aura fragment
+class Ledger:
+    balances: list[int64]
+    limits: list[int64]
+    invariant len(self.limits) == len(self.balances)
+    invariant in_range(self.balances) and in_range(self.limits)
+    invariant forall(i in range(len(self.limits)), self.balances[i] >= self.limits[i])
 
-def main():
-    print(average([70, 85, 100]))
+    spec def money(self) -> int64:
+        return total(self.balances, len(self.balances))
+
+    spec def can_pay(self, p: Payment) -> bool:
+        requires p.payer < len(self.balances)
+        return self.balances[p.payer] - p.cents >= self.limits[p.payer]
+
+    spec def has_room(self, p: Payment) -> bool:
+        requires p.payee < len(self.balances)
+        return self.balances[p.payee] + p.cents <= 1_000_000_000_000
+
+    public def pay(mut self, p: Payment) -> bool:
+        """Makes the payment if both accounts allow it, and returns whether it did."""
+        requires p.payer < len(self.balances) and p.payee < len(self.balances)
+        ensures self.money() == old(self.money())
+        ensures result == (old(self.can_pay(p)) and old(self.has_room(p)))
+        ensures not result or moved(old(self.balances), self.balances, p)
+        ensures result or self.balances == old(self.balances)
+        ensures self.limits == old(self.limits)
+        if not (self.can_pay(p) and self.has_room(p)):
+            return false
+        ghost start = self.balances[:]
+        ghost n = len(start)
+        self.balances[p.payer] -= p.cents
+        self.balances[p.payee] += p.cents
+        assert self.money() == total(start, n) by conserved(start, self.balances, p, n)
+        return true
 ```
+
+The `invariant` lines say what is true of every ledger: each balance is at or
+above its limit. The `ensures` lines say what `pay` promises: the total stays
+the same, exactly `cents` moves from payer to payee, and a refused payment
+changes nothing. The complete program is
+[about a hundred lines](https://github.com/johnolafenwa/Aura/blob/main/examples/proofs/payments_ledger.au),
+with the definitions of `total` and `moved` and the lemma `conserved`, which
+proves by induction that a payment keeps the total.
 
 ```console
-$ aura verify scores.au
-verified scores.au: 10 of 10 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+$ aura verify --strict payments_ledger.au
+verified payments_ledger.au: 78 of 78 checks proved in 3 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 3 proved, 0 runtime-checked, 0 trusted, 0 failed
 ```
 
-The ten checks cover the `ensures` clause, the loop invariant, the call in
-`main`, and three traps: the sum cannot overflow, `scores[i]` is in range,
-and the divisor is never zero. When a check cannot be proved, the report
-gives the input that breaks it. [Contracts and proofs](/book/ch11-04-contracts-and-proofs)
+Leave out the line that credits the payee, and the program no longer builds:
+
+```text
+error[AU5101]: cannot prove `ensures` clause `not result or moved(old(self.balances), self.balances, p)`
+ --> payments_ledger.au:84:17
+   |
+84 |         ensures not result or moved(old(self.balances), self.balances, p)
+   |                 ^
+```
+
+[Contracts and proofs](/book/ch11-04-contracts-and-proofs)
 in the book teaches this step by step, and
 [Verification](/manual/verification) lists what the verifier models.
 [What Proofs Trust](/manual/trust) lists what a proof relies on and where it
@@ -23630,10 +23667,20 @@ value is finite and exactly equal to its truncation.
 Signed zero follows the IEEE-754 sign rules. Subnormal inputs and results are
 kept. Aura does not enable flush-to-zero.
 
-Finite transcendental results come from the target's binary64 math library.
-Portable programs can rely on the classifications and identities in the table.
-The last bit of a finite approximation can differ between target and libm
-pairs.
+Aura brings its own math library, a port of musl's, and does not call the
+system's. So a function returns the same number on every platform Aura
+supports, in `aura run` and in `aura build`, down to the last bit. The same
+holds for `**` on floats and for the methods of `numbers.Complex`. Two things
+can differ:
+
+- The sign and payload bits of a NaN that an operation makes. No function of
+  this module shows them, except `math.copysign` with a NaN as its `sign`.
+- The last bit of a result between two releases of Aura, when a release
+  updates the library.
+
+Most of these results are within one unit in the last place, not correctly
+rounded. `math.sqrt`, `math.floor`, `math.ceil` and `math.trunc` are exact or
+correctly rounded.
 
 ## Float Contracts
 
@@ -23728,8 +23775,7 @@ the [Numbers Module](/manual/numbers). The integer functions do not widen: a res
 `AU4002`. The logarithm functions take one value and have no alternate-base
 form.
 
-The final bits of finite transcendental results can differ across target and
-libm pairs. The host's rendering around an `AU4001` or `AU4002` failure
+The host's rendering around an `AU4001` or `AU4002` failure
 follows the general runtime diagnostic rules.
 
 ## Status
@@ -27531,6 +27577,10 @@ still take about half of Rust's time. The highest ratio is `sql_engine` at
 3.2x Rust's time. All 34 take 4.4 seconds, against 40.0 for Python and 6.7
 for Rust.
 
+A later program, `gunzip`, runs the
+[proved decompressor](/manual/proved-decompressor#speed) against `zlib-rs` in
+Rust. It takes 1.2 times Rust's time.
+
 ### Per-Call Attribution
 
 Eleven symbol-preserving xctrace recordings on the foundations host attribute
@@ -28117,6 +28167,43 @@ an element loan no longer allocate a result either.
 | `sql_engine` | 683,934 | 552,398 | 1,412.2M | 1,375.5M |
 | All 30 programs | 1,886,045 | 1,523,899 | | |
 
+### Float Math And 128-Bit Integers Stay In Registers
+
+A native build passes the arguments of a `math` function as plain numbers and
+gets a plain number back. `math.sqrt`, `math.floor`, `math.ceil`, `math.trunc`,
+`math.copysign`, `math.is_nan`, `math.is_inf` and `math.is_finite` become a few
+machine instructions with no call. `**` on numbers and the methods of
+`numbers.Complex` gain in the same way. The results are the same as before, to
+the last bit.
+
+An `int128` or `uint128` lives in two registers. Every checked operation
+stays checked and stops the program with the same message. A value still gets a
+box where the runtime needs one: in a list, a dictionary, a task or `print`.
+
+Times in nanoseconds for one operation, on a 4-core Linux x86-64 container on
+31 December 2026:
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| `math.sqrt` | 118 | 5 |
+| `math.sin` | 124 | 7 |
+| `math.exp` | 129 | 14 |
+| `math.log` | 119 | 7 |
+| `math.hypot` | 182 | 15 |
+| `math.floor` and `math.ceil` | 255 | 2 |
+| `float64 ** float64` | 112 | 10 |
+| `int64 ** int64` | 147 | 3 |
+| `Complex.abs` | 260 | 17 |
+| `Complex.exp` | 497 | 20 |
+| `Complex.sqrt` | 829 | 25 |
+| `Complex.pow` | 1,212 | 80 |
+| `uint128 +` | 230 or more | 1 |
+| `int128 * %` | 230 or more | 12 |
+
+These are single measurements to show the size of the change, not
+qualified reports. The wrapping and saturating methods of the 128-bit types
+still use boxes.
+
 ### Lookup Keys, Callbacks, And Union Strings Take No Reference
 
 A dictionary lookup such as `match table.lookup(key)` reads its key where
@@ -28204,6 +28291,14 @@ two tasks was shared and locked. A constant still cannot change: code
 that wants to change one copies it first, as before. A probe that reads
 list and `dict` constants in loops, in the main task and in two worker
 tasks, runs 14.2M instructions instead of 47.8M.
+
+When the compiler worked the constant out at build time, a function that reads
+it in a loop reads it once, where the function begins. The loop then indexes it
+like a list held in a local. A CRC-32 with its table in a constant takes 2.1 ns
+a byte instead of 4.4. This covers a `list`, `dict`, `set`, `str` or tuple of
+scalars that the loop indexes or calls methods on. A constant whose code runs
+as the program starts, for example because it prints or reads a file, is still
+asked for in each pass.
 
 ### Values Stay In Their Layouts
 
@@ -29311,6 +29406,139 @@ Aura 0.19 implements one-shot execution, live children, standard-I/O configurati
 These are not available: shell evaluation, pipelines, pseudo-terminals, Windows process groups, portable signal control, sandboxing, and operating-system service management. The current API does not provide any of them implicitly.
 
 Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md) and [ADR-0019: Duration conversion and timer policy](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0019-duration-conversion-and-timer-policy.md).
+
+## Source: docs/manual/proved-decompressor.md
+
+# A Proved Decompressor
+
+[`examples/packages/inflate`](https://github.com/johnolafenwa/Aura/tree/main/examples/packages/inflate)
+unpacks gzip and zip files. It is written in Aura, and `aura verify --strict`
+proves that no input can crash it or make it read outside its data.
+
+A decompressor is a hard case for this. Every byte it reads comes from
+outside, and the format is full of lengths and distances that say where to
+read and write next. A wrong bound there is a well-known source of security
+bugs in decoders written in C.
+
+## What Is Proved
+
+For any bytes, any length and any limit you pass:
+
+- It never reads or writes outside a list.
+- No integer overflows, no shift is out of range and nothing divides by zero.
+- Every loop ends.
+- It never returns more bytes than the caller's limit.
+
+All 885 checks are proved in 63 functions. The package contains no
+`@trusted` mark, so no part of it is taken on faith. Prove it yourself:
+
+```bash
+aura verify --strict examples/packages/inflate
+```
+
+## What Is Not Proved
+
+**The proof covers safety, not correct output.** It says that the decoder
+cannot crash on a file. It does not say that the bytes it returns are the
+ones that were compressed. A decoder that always returned an empty list
+would pass the same proof.
+
+Output is checked by testing instead:
+
+| Compared with | Input | Result |
+| --- | --- | --- |
+| zlib's own test streams | 19 hand-made DEFLATE streams from `infcover.c`, each at one rule or limit of the format | all agree |
+| The library's [`gzip`](/manual/gzip) module | 300,000 seeded files, most of them damaged; about 68,000 were still whole | both decoders return the same bytes or both refuse, every time |
+| The original files | 11 public files, each compressed 14 ways | all 154 come back unchanged |
+
+gzip and zip also store a checksum of the original bytes. The program
+compares it at run time and refuses a file that does not match.
+
+The proof has its own limits too. It relies on the verifier, the solver, the
+compiler and Aura's runtime being right. It does not cover running out of
+memory: choose a limit your machine can hold. Reading and writing files is
+the job of the [`fs`](/manual/filesystem) module.
+
+## Speed
+
+`aura build` leaves out the checks it proves. In the program below that is 570
+checks, and the same program built with `--keep-proved-checks` runs 3.6 times
+the instructions and takes 1.9 times as long. The benchmark `gunzip` decompresses the same generated files
+with three decoders:
+
+| Decoder | Time | Instructions |
+| --- | ---: | ---: |
+| `zlib-rs`, called from Rust | 209 ms | 1,801.5M |
+| This decoder, in Aura | 259 ms | 1,577.3M |
+| zlib, called from Python | 311 ms | not counted |
+
+These are medians of ten whole-process runs on 30 December 2026, in a Linux
+x86-64 container with 4 vCPUs. `zlib-rs` is the decoder inside Aura's own
+`gzip` module.
+
+On single files the result depends on the data. This is the decoder alone,
+against zlib 1.3 in C, on files from the public test set of Google's Snappy:
+
+| File | Aura, microseconds | zlib, microseconds |
+| --- | ---: | ---: |
+| `alice29.txt` | 596 | 661 |
+| `lcet10.txt` | 1,715 | 1,725 |
+| `plrabn12.txt` | 2,148 | 2,224 |
+| `kppkn.gtb` | 459 | 567 |
+| `urls.10K` | 2,916 | 2,662 |
+| `html` | 223 | 179 |
+| `geo.protodata` | 212 | 168 |
+| `paper-100k.pdf` | 673 | 455 |
+| `fireworks.jpeg` | 283 | 196 |
+
+It keeps up on text and is up to 1.5 times slower on data that is already
+compressed.
+
+## Use It
+
+The package is a program and a library. As a program:
+
+```bash
+aura build -o inflate examples/packages/inflate/src/main.au
+./inflate notes.txt.gz notes.txt
+./inflate photos.zip
+./inflate photos.zip cat.jpg cat.jpg
+```
+
+The second command lists a zip file, and the third unpacks one entry of it.
+
+From another package, add it as a [path dependency](/manual/packages) and
+call `gunzip` with the bytes and the most you will accept back:
+
+```aura fragment
+import inflate.gunzip
+
+match gunzip.gunzip(packed, 10_000_000):
+    case Result.Ok(plain):
+        print(len(plain))
+    case Result.Err(error):
+        print(error)
+```
+
+`inflate.unzip` lists and unpacks zip entries, and `inflate.deflate` decodes a
+bare DEFLATE stream. A zip file that is encrypted, split into parts or in the
+zip64 format is refused with an error.
+
+## How The Proof Stays Small
+
+Three choices do most of the work:
+
+- **One reading position.** The decoder keeps a single bit offset into the
+  input. The fast loop runs only while eight more bytes can be read, so its
+  condition is what proves each read is in range.
+- **Masks instead of promises.** A number taken from a table is masked where
+  it is used, as in `primary[word & 1023]` for a table of 1,024. The verifier reads the range off
+  the code, so no proof depends on what a table holds.
+- **Room before writing.** The output list grows first, with space for the
+  longest match. The writes after that are in range by arithmetic.
+
+None of the contracts needs a `forall`, so each check is proved within the
+one second a plain `aura build` allows, and the build can leave it out.
 
 ## Source: docs/manual/randomness.md
 
@@ -35108,10 +35336,16 @@ def main():
 ```
 
 Without the second invariant, `total += i` cannot be proved: nothing would
-bound `total` in a later iteration. Two facts need no invariant: a local the
-loop never assigns keeps its value, and a counter the loop only steps up
-(`i += 1`) or only steps down stays on its side of its entry value. That
-covers indexes such as `for i in range(len(xs))` and `while i < len(xs)`.
+bound `total` in a later iteration. Three facts need no invariant:
+
+- A local the loop never assigns keeps its value.
+- A counter the loop only steps up (`i += 1`) or only steps down stays on its
+  side of its entry value. That covers indexes such as
+  `for i in range(len(xs))` and `while i < len(xs)`.
+- A list keeps its length when the loop only writes its elements, as `xs[i] = v`
+  does. With `a[i][j] = v`, `a` and each of its rows keep their lengths. A loop
+  that replaces, swaps or resizes rows needs an invariant such as
+  `forall(row in a, len(row) == n)`.
 
 A `decreases` measure is proved to stay at least 0 and to get smaller in
 every iteration, which proves that the loop ends. On a function, it is
@@ -35938,8 +36172,12 @@ booleans, with each integer type's range as a check:
   `Result` or of another enum, because a contract may not contain `match`
 - `min(xs)` and `max(xs)` also when the list is a field, as in
   `max(self.items)`
-- `len`, `abs`, `min`, and `max` of integers, list `append`, `pop`, `clear`,
-  element reads and writes, and `copy`
+- `len`, `abs`, `min`, and `max` of integers, list `append`, `extend`, `pop`,
+  `clear`, element reads and writes, `copy`, `xs + ys`, and `[x] * n`
+- module constants whose value is known before the program starts: integers
+  and `bool` in contracts and code, and lists of integers in code. In a
+  contract, a constant is not modeled when any parameter or local in the
+  program has its name
 - integer bit operations and shifts up to 64 bits. `<<` and `>>` are
   exact, with the count and lost-bits checks of the run time; `>>` keeps
   the sign. `&`, `|`, `^`, and `~` are exact, of literals and of values
@@ -36219,12 +36457,16 @@ aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 
 It removes:
 
-- the list bounds checks of element reads and element borrows
-  (`view x = xs[i]`), when the index is proved to be in range and not
-  negative, since an unchecked read does not count from the end of the list
+- the list bounds checks of element reads, element borrows
+  (`view x = xs[i]`), and writes of a number or `bool` (`xs[i] = v`), when
+  the index is proved to be in range and not negative, since an unchecked
+  access does not count from the end of the list
 - the overflow and zero-divisor checks of integer `+`, `-`, `*`, `//`, `%`,
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
+
+This covers every source module of the program, dependencies included, but
+not the standard library or the body of a `@trusted` function.
 
 Removing an `assert` or a clause removes the stop on failure, not the work of
 its condition. The program still computes a proved `forall`, class invariant,
@@ -36251,7 +36493,9 @@ second for each one, and after three checks of a function run out of time,
 only the [built-in engine](#the-built-in-proof-engine) answers for the rest
 of that function. A check with no answer stays in the program. The limit
 counts solver steps, and answers go into the [proof cache](#proof-cache), so
-the next build does not ask again. `--remove-proved-checks` waits as long as
+the next build does not ask again. A check that no run makes, such as a class
+invariant at a function boundary, gets the full limit of `aura verify`, since
+one of these left open keeps every check in the program. `--remove-proved-checks` waits as long as
 `aura verify` does, which can remove more checks and take minutes. It needs a
 solver.
 

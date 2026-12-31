@@ -170,6 +170,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
         | crate::mir::BoundaryError::Checks(error) => error,
     })?;
     frozen::omit_initializers(&mut module);
+    constant_reads::read_once(&mut module);
     peeled_loops::peel_short_loops(&mut module);
     index_choices::forward(&mut module);
     caller_chains::delay_integer_captures(&mut module);
@@ -184,6 +185,8 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
 #[path = "native_codegen_index_choices.rs"]
 mod index_choices;
 
+#[path = "native_codegen_constant_reads.rs"]
+mod constant_reads;
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
 
@@ -1158,6 +1161,12 @@ impl<'a> NativeCodegen<'a> {
         let mut classes = HashMap::new();
         for class in &module.classes {
             classes.insert(class.name.clone(), class.clone());
+        }
+        // A 128-bit integer lives in two words in generated code. The
+        // runtime's layouts do not see this record, so the value crosses in
+        // a box.
+        for class in wide_numbers::layouts() {
+            classes.entry(class.name.clone()).or_insert(class);
         }
         let mut method_receivers: HashMap<_, _> = module
             .classes
@@ -8509,9 +8518,10 @@ impl<'a> FunctionCompiler<'a> {
                 selector,
                 projection,
                 span,
+                proved,
                 ..
             } => {
-                self.begin_element_loan(loan, source, selector, projection, *span, true)?;
+                self.begin_element_loan(loan, source, selector, projection, *span, !*proved)?;
             }
             Instruction::BeginReturnedLoan {
                 loan,
@@ -11531,6 +11541,13 @@ impl<'a> FunctionCompiler<'a> {
             {
                 return self.compile_integer_bitwise(kind, op, left, right, span);
             }
+            if op == BinaryOp::Pow && self.freestanding.is_none() {
+                let power =
+                    self.compile_scalar_power(kind, left.values[0], right.values[0], span)?;
+                if let Some(power) = power {
+                    return Ok(power);
+                }
+            }
         }
         if matches!(
             op,
@@ -14005,6 +14022,9 @@ impl<'a> FunctionCompiler<'a> {
                 ty: DirectType::Scalar(ScalarKind::Int64),
             });
         }
+        if let Some(value) = self.compile_float_math_call(name, args)? {
+            return Ok(value);
+        }
         if lookups::is_str_from_bytes(builtin) {
             let slot = self.lookup_payload == Some(false);
             if let Some(text) = self.compile_text_from_byte_slice(args)? {
@@ -16266,6 +16286,13 @@ impl<'a> FunctionCompiler<'a> {
                     ))
                 }
             };
+            // The callee boxed a key it holds as several words, such as a
+            // 128-bit integer (see `begin_element_loan`).
+            let selector_ty = if selector_ty.value_count() > 1 {
+                DirectType::Opaque(direct_type_to_type(&selector_ty))
+            } else {
+                selector_ty
+            };
             let fields = fields.trim_matches('.').to_string();
             ty = ensure_direct_type(&element, &self.classes, "returned element")?;
             for field in fields.split('.').filter(|part| !part.is_empty()) {
@@ -16822,6 +16849,9 @@ impl<'a> FunctionCompiler<'a> {
                 DirectType::Union(union) => {
                     let union = union.clone();
                     self.unbox_inline_union(&union, value.values[0])?
+                }
+                DirectType::PlainClass(_) if wide_numbers::signed(target).is_some() => {
+                    self.unbox_wide(value.values[0], target)
                 }
                 DirectType::PlainClass(_) if self.plain_record(target)?.is_some() => {
                     let record = self.plain_record(target)?.expect("checked above");
@@ -17904,12 +17934,14 @@ impl<'a> FunctionCompiler<'a> {
     /// place. Any other list, or an index out of range, calls `function`
     /// with `words`, which copies shared storage, converts the form, or
     /// reports the same diagnostic as before.
+    #[allow(clippy::too_many_arguments)]
     fn emit_scalar_list_write(
         &mut self,
         list: Val,
         index: Val,
         bits: Val,
         kind: ScalarElement,
+        proven: bool,
         function: FuncRef,
         words: &[Val],
     ) {
@@ -17925,7 +17957,11 @@ impl<'a> FunctionCompiler<'a> {
         self.emit_list_access_check(list, access, &layout, slow_block, fast_block);
         self.builder.switch_to_block(fast_block);
         self.builder.seal_block(fast_block);
-        let position = self.emit_list_view_bounds_check(list, index, &layout, slow_block);
+        let position = if proven {
+            index
+        } else {
+            self.emit_list_view_bounds_check(list, index, &layout, slow_block)
+        };
         // Room covers every element of unshared storage, and a list with
         // shared storage has none.
         let capacity = self.builder.uload32(
@@ -18945,6 +18981,9 @@ impl<'a> FunctionCompiler<'a> {
                 };
                 self.mark_temporary_opaque_owned(&boxed);
                 Ok(boxed)
+            }
+            DirectType::PlainClass(_) if wide_numbers::signed(&value.ty).is_some() => {
+                Ok(self.box_wide(&value))
             }
             DirectType::PlainClass(ref class) => {
                 if let Some(record) = self.plain_record(&value.ty)? {
@@ -22413,7 +22452,8 @@ impl<'a> FunctionCompiler<'a> {
                 let column = self.load_word(args[3], int32, false)?;
                 let mut words = vec![list, index, bits, line, column];
                 self.push_runtime_call_words(call, &mut words);
-                self.emit_scalar_list_write(list, index, bits, kind, function, &words);
+                let proven = crate::mir::checks::is_proved_store(mir_args);
+                self.emit_scalar_list_write(list, index, bits, kind, proven, function, &words);
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -23573,6 +23613,9 @@ impl<'a> FunctionCompiler<'a> {
             None => self.builder.iconst(types::I64, 0),
         };
         words.push(value_operand);
+        if matches!(op, SpanOp::Start | SpanOp::Stop | SpanOp::Index) {
+            return Ok(self.emit_span_position(op, self.runtime[call.function], &words));
+        }
         let results = self.runtime_call_results(self.runtime[call.function], &words);
         if op.mutates_receiver() {
             self.store_receiver_back(receiver_place, &object)?;
@@ -23588,10 +23631,70 @@ impl<'a> FunctionCompiler<'a> {
                 let boxed = self.owned_opaque_result(results, Type::named("bool"));
                 self.coerce_value(boxed, &DirectType::Scalar(ScalarKind::Bool))
             }
-            SpanOp::Start | SpanOp::Stop | SpanOp::Index | SpanOp::Find | SpanOp::Count => {
+            SpanOp::Start | SpanOp::Stop | SpanOp::Index => {
+                unreachable!("a span position is worked out in place")
+            }
+            SpanOp::Find | SpanOp::Count => {
                 let boxed = self.owned_opaque_result(results, Type::named("int64"));
                 self.coerce_value(boxed, &DirectType::Scalar(ScalarKind::Int64))
             }
+        }
+    }
+
+    /// The absolute start or stop of a slice, or the absolute position of a
+    /// span's element, worked out in place as a plain word. `words` are the
+    /// ones `aura_direct_vec_span` takes: the list, the opcode, then the
+    /// operands. The tests here fail for exactly the operands that call
+    /// rejects, so a failing slice or index makes the call only for its
+    /// diagnostic.
+    fn emit_span_position(&mut self, op: SpanOp, helper: FuncRef, words: &[Val]) -> ValueRef {
+        let zero = self.builder.iconst(types::I64, 0);
+        let (outer_start, outer_len) = (words[2], words[3]);
+        // A negative position counts from the end, once.
+        let from_end = |this: &mut Self, position: Val| {
+            let wrapped = this.builder.iadd(outer_len, position);
+            let negative = this.builder.icmp(IntCC::SignedLessThan, position, zero);
+            this.builder.select(negative, wrapped, position)
+        };
+        let (position, fits) = if op == SpanOp::Index {
+            // The list is lent for as long as its span lives, so the range
+            // checked when the slice was made still fits.
+            let index = from_end(self, words[4]);
+            let fits = self.builder.icmp(IntCC::UnsignedLessThan, index, outer_len);
+            (index, fits)
+        } else {
+            let list_len = self.emit_list_len(words[0], false);
+            let start = from_end(self, words[4]);
+            let has_start = self.builder.icmp_imm(IntCC::NotEqual, words[5], 0);
+            let start = self.builder.select(has_start, start, zero);
+            let end = from_end(self, words[6]);
+            let has_end = self.builder.icmp_imm(IntCC::NotEqual, words[7], 0);
+            let end = self.builder.select(has_end, end, outer_len);
+            // Unsigned comparisons also reject anything below zero.
+            let after_outer = self.builder.isub(list_len, outer_start);
+            let mut fits = self
+                .builder
+                .icmp(IntCC::UnsignedLessThanOrEqual, outer_start, list_len);
+            for (low, high) in [(outer_len, after_outer), (end, outer_len), (start, end)] {
+                let ordered = self.builder.icmp(IntCC::UnsignedLessThanOrEqual, low, high);
+                fits = self.builder.band(fits, ordered);
+            }
+            (if op == SpanOp::Stop { end } else { start }, fits)
+        };
+        let ready = self.builder.create_block();
+        let failed = self.builder.create_block();
+        self.builder.set_cold_block(failed);
+        self.builder.brif(fits, ready, &[], failed, &[]);
+        self.builder.switch_to_block(failed);
+        self.builder.seal_block(failed);
+        self.builder.call(helper, words);
+        self.builder.trap(TrapCode::User(2));
+        self.builder.switch_to_block(ready);
+        self.builder.seal_block(ready);
+        let position = self.builder.iadd(outer_start, position);
+        ValueRef {
+            ty: DirectType::Scalar(ScalarKind::Int64),
+            values: vec![position],
         }
     }
 
@@ -27789,6 +27892,15 @@ fn box_thunk_value(
         DirectType::PlainClass(class) if class.is_tuple() => {
             plain_tuples::box_thunk_tuple(codegen, builder, values, class)
         }
+        DirectType::PlainClass(_) if wide_numbers::signed(ty).is_some() => {
+            let sign = builder.iconst(
+                types::I64,
+                i64::from(wide_numbers::signed(ty) == Some(true)),
+            );
+            let box_wide = builder.import_function(codegen.runtime[RuntimeFn::BoxWide]);
+            let inst = builder.call(box_wide, &[values[0], values[1], sign]);
+            Ok(inst.results[0])
+        }
         DirectType::PlainClass(class) => {
             let instance_empty = builder.import_function(codegen.runtime[RuntimeFn::InstanceEmpty]);
             let instance_set_field_owned =
@@ -27911,6 +28023,19 @@ fn unbox_thunk_value(
         DirectType::Scalar(ScalarKind::Unit) => Ok(vec![builder.iconst(types::I64, 0)]),
         DirectType::PlainClass(class) if class.is_tuple() => {
             plain_tuples::unbox_thunk_tuple(codegen, builder, raw, class)
+        }
+        DirectType::PlainClass(_) if wide_numbers::signed(ty).is_some() => {
+            let sign = builder.iconst(
+                types::I64,
+                i64::from(wide_numbers::signed(ty) == Some(true)),
+            );
+            let slot = builder.create_sized_stack_slot(16, 3);
+            let out = builder.stack_addr(types::I64, slot, 0);
+            let unbox_wide = builder.import_function(codegen.runtime[RuntimeFn::UnboxWide]);
+            builder.call(unbox_wide, &[raw, sign, out]);
+            Ok([0, 8]
+                .map(|offset| builder.load(types::I64, MemFlags::trusted(), out, offset))
+                .to_vec())
         }
         DirectType::PlainClass(class) => {
             let instance_get_field =

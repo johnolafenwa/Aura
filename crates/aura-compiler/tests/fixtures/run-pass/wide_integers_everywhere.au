@@ -1,0 +1,161 @@
+# 128-bit integers live in two words. Each place that stores, passes, or
+# boxes one gives back the same value.
+
+from iter import Generator
+class Acc:
+    total: uint128
+    low: int128
+    names: dict[uint128, str]
+
+    def add(mut self, v: uint128) -> uint128:
+        self.total = self.total + v
+        self.low = self.low - (v as int128)
+        return self.total
+
+copy class Pair:
+    hi: int128
+    lo: uint128
+
+enum Num:
+    Big(value: uint128)
+    Small(value: int64)
+    Neg(value: int128, note: str)
+
+trait Weigh:
+    def weigh(self) -> uint128
+
+impl Weigh for Pair:
+    def weigh(self) -> uint128:
+        return self.lo * 2
+
+def total[T: Weigh](xs: list[T]) -> uint128:
+    mut s: uint128 = 0
+    for x in xs:
+        s += x.weigh()
+    return s
+
+def same[T](x: own T) -> T:
+    return x
+
+def value(n: Num) -> int128:
+    match n:
+        case Num.Big(value):
+            return (value >> 1) as int128
+        case Num.Small(value):
+            return value as int128
+        case Num.Neg(value, note):
+            return -value + (len(note) as int128)
+
+def bump(x: mut uint128, by: uint128 = 5):
+    x = x + by
+
+def gen(n: int64) -> Generator[uint128]:
+    mut a: uint128 = 1
+    for i in range(n):
+        yield a
+        a = a * 1000003 + (i as uint128)
+
+def opt(n: int64) -> uint128 | None:
+    if n > 2:
+        return 340282366920938463463374607431768211455
+    return None
+
+def either(n: int64) -> int128 | str:
+    if n > 2:
+        return -170141183460469231731687303715884105728
+    return "none"
+
+def fact(n: uint128) -> uint128:
+    if n < 2:
+        return 1
+    return n * fact(n - 1)
+
+BIG: uint128 = 340282366920938463463374607431768211455
+LOW: int128 = -170141183460469231731687303715884105728
+TABLE: list[uint128] = [1, 2, 340282366920938463463374607431768211455]
+
+def main():
+    mut acc = Acc(total=7, low=0, names={18446744073709551616: "two64", 1: "one"})
+    print(acc.add(18446744073709551615))
+    print(acc.add(18446744073709551615))
+    print(acc.low)
+    print(acc.names[18446744073709551616])
+    print(18446744073709551617 in acc.names)
+    p = Pair(hi=LOW, lo=9)
+    mut q = p
+    q.lo = BIG // 3
+    print(p.hi)
+    print(p.lo)
+    print(q.lo)
+    print(p == q)
+    print(total([p, p]))
+    print(same(BIG))
+    print(same(p).lo)
+    for n in [Num.Big(BIG), Num.Small(-4), Num.Neg(LOW + 9, "abc")]:
+        print(value(n))
+    mut x = BIG - 10
+    bump(x)
+    bump(x, 2)
+    print(x)
+    for g in gen(6):
+        print(g)
+    print(opt(3))
+    print(opt(1))
+    print(either(3))
+    print(either(1))
+    print(fact(34))
+    mut xs: list[uint128] = [BIG, 3, (1 as uint128) << 100, 2]
+    xs.append(TABLE[2] >> 64)
+    xs.sort()
+    print(xs)
+    print(max(xs))
+    print(min(xs))
+    print(sum(TABLE[0:2]))
+    mut d: dict[str, int128] = {}
+    for k in ["a", "b", "a"]:
+        mut old: int128 = 0
+        if k in d:
+            old = d[k]
+        d[k.clone()] = old + LOW // 4
+    print(d)
+    s: set[int128] = {LOW, 1, 1}
+    print(len(s))
+    print(LOW in s)
+    k = BIG // 7
+    f = lambda (y: uint128): y % k
+    print(f(BIG))
+    print(f(k + 1))
+    t = (BIG, LOW, 1)
+    a, b, c = t
+    print(a)
+    print(b)
+    print(c)
+    print(f"{BIG:x} {LOW:d} {BIG:>45} {BIG}")
+    print([v * 2 for v in TABLE[0:2]])
+    print((BIG >> 80) as float64)
+    print((1e20 as uint128))
+    print((LOW as float64))
+    print(sorted([LOW, 5, -1]))
+    print(abs(LOW + 1))
+    print(BIG == TABLE[2])
+    print(~BIG)
+    print(BIG ^ 1)
+    print(-(LOW + 1))
+    print(BIG.wrapping_add(2))
+    print(LOW.wrapping_sub(1))
+    print(LOW.saturating_sub(1))
+    print(BIG.wrapping_mul(3))
+    print((LOW + 1) // 7)
+    print((LOW + 1) % 7)
+    print(BIG // 10)
+    print(BIG % 10)
+    print((2 as uint128) ** 100)
+    print(BIG >> 127)
+    print(LOW >> 126)
+    print(LOW < 0)
+    print(BIG > 5)
+    with TaskGroup() as group:
+        task = group.start(fact, 20)
+        other = group.start(value, Num.Big(BIG))
+        print(task.result())
+        print(other.result())

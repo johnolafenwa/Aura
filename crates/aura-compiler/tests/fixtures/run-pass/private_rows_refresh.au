@@ -22,4 +22,4 @@ def report(n: int64):
 
 def main():
     report(1)
-    report(300)
+    report(100)
