@@ -8,7 +8,7 @@ def product(rows: int, inner: int, columns: int, reps: int) -> None:
     right = Array[float32].from_list([(i % 89) as float32 * 0.01 for i in range(inner * columns)], [inner, columns])
     mut acc = 0.0
     start = sys.monotonic_time_ms()
-    for rep in range(reps):
+    for _rep in range(reps):
         out = left.matmul(right)
         acc += out[rows - 1, columns - 1] as float64
     elapsed = sys.monotonic_time_ms() - start
