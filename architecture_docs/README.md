@@ -74,6 +74,7 @@ date of that decision, not the state of the implementation today.
 - [95-derives-design-checkpoint.md](95-derives-design-checkpoint.md): derived `Eq`, `Hash`, `Ord`, `Display`, and generic `json.Codec`
 - [96-lint-and-repl-design-checkpoint.md](96-lint-and-repl-design-checkpoint.md): `aura lint` rules and settings, and the replaying `aura repl`
 - [97-proved-check-removal-default-design-checkpoint.md](97-proved-check-removal-default-design-checkpoint.md): release builds leave out proved checks by default
+- [119-nested-objects-design-checkpoint.md](119-nested-objects-design-checkpoint.md): how generated code uses an object that another object or a list holds, without a copy
 
 Accepted language and runtime decisions are recorded separately in
 [`decisions/`](decisions/README.md). The architecture chapters describe the

@@ -414,6 +414,23 @@ impl Planner<'_, '_> {
             {
                 return None;
             }
+            // An append of a plain record to a row of a local list writes
+            // the record at the end of the row where it lies.
+            if resolved.elements
+                && !resolved.place.contains('.')
+                && matches!(op, RuntimeOp::List(ListOp::Push))
+                && args.iter().any(|arg| match &arg.value {
+                    Operand::Place(value) | Operand::MovePlace(value) => {
+                        self.place_type(value).is_some_and(|ty| {
+                            may_reach_instance(self.context, &ty)
+                                && !type_needs_drop(self.context, &ty)
+                        })
+                    }
+                    _ => false,
+                })
+            {
+                return None;
+            }
             // An op with no declared passing, such as an element read, may
             // change a receiver it writes back when its owner allows it.
             let declared = self

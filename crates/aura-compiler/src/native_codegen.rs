@@ -173,8 +173,11 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     peeled_loops::peel_short_loops(&mut module);
     index_choices::forward(&mut module);
     caller_chains::delay_integer_captures(&mut module);
-    nested_reads::borrow_nested_reads(&mut module);
-    inline_lends::lend_inline_objects(&mut module);
+    // These lends need the hosted runtime's boxes.
+    if crate::freestanding_mode::freestanding_check_target().is_none() {
+        nested_reads::borrow_nested_reads(&mut module);
+        inline_lends::lend_inline_objects(&mut module);
+    }
     Ok(module)
 }
 

@@ -2,6 +2,16 @@
 
 Last updated: 2026-12-31
 
+## Objects inside objects (in review)
+
+- Target: calls, reads and writes on an object that another object or a list
+  holds cost the same as on a local.
+- Done: ADR-0395 to ADR-0398, checkpoint 119, inline lends, nested element
+  loans, `Array` fields, wrapping arithmetic at every width up to 64 bits, and
+  four programs `aura build` refused.
+  [Work note](2026-12-31-nested-objects.md)
+- Remaining: CI on the PR, which lands after the 0.20 native performance work.
+
 ## 0.20 Native Performance (complete)
 
 - Target: optimize ordinary Aura programs on `codex/0.20-optimization`

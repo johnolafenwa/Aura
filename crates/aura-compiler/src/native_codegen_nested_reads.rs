@@ -21,6 +21,10 @@
 //! box in the element's slot the same way, when the function leaves the box
 //! where it is.
 //!
+//! A value generated code keeps as words, such as an object of two floats, is
+//! read from its element before a call that takes it, and stored after one
+//! that may change it.
+//!
 //! The loan lives from the first element read to the operation. A rewrite
 //! happens only when all that lies between is straight-line code that calls
 //! no function and names nothing that overlaps the list, so nothing could
@@ -31,7 +35,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::inline_lends::{box_keepers, Program, Slot};
+use super::inline_lends::{box_keepers, replace_call_place, Program, Slot};
 use super::*;
 use crate::mir::{instruction_place_mentions, mir_place_paths_overlap, terminator_place_mentions};
 use crate::runtime_ops::{ArrayOp, DictOp, ListOp, SetOp};
@@ -220,6 +224,9 @@ struct Reads<'p, 'm, 'f> {
     /// one, by whether they may change it.
     views: HashSet<&'f str>,
     elements: HashMap<&'f str, bool>,
+    /// The loans of a field of an element. A row of a list of lists is not
+    /// one: generated code has forms of its own for those.
+    fields: HashSet<&'f str>,
     locals: Vec<crate::mir::MirLocalType>,
     changed: bool,
 }
@@ -233,6 +240,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let mut mentions = HashMap::new();
         let mut views = HashSet::new();
         let mut elements = HashMap::new();
+        let mut fields = HashSet::new();
         for block in &function.blocks {
             for instruction in &block.instructions {
                 let roots = names_of(instruction)
@@ -250,17 +258,34 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
                     Instruction::Reborrow {
                         loan,
                         parent,
+                        projection,
                         mutable,
                         ..
                     } => {
                         views.insert(loan.as_str());
+                        if !projection.is_empty() {
+                            fields.insert(loan.as_str());
+                        }
                         if elements.contains_key(parent.as_str()) {
                             elements.insert(loan.as_str(), *mutable);
                         }
                     }
-                    Instruction::BeginElementLoan { loan, mutable, .. }
-                    | Instruction::ReborrowElement { loan, mutable, .. } => {
+                    Instruction::BeginElementLoan {
+                        loan,
+                        projection,
+                        mutable,
+                        ..
+                    }
+                    | Instruction::ReborrowElement {
+                        loan,
+                        projection,
+                        mutable,
+                        ..
+                    } => {
                         views.insert(loan.as_str());
+                        if !projection.is_empty() {
+                            fields.insert(loan.as_str());
+                        }
                         elements.insert(loan.as_str(), *mutable);
                     }
                     _ => {}
@@ -277,6 +302,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
             mentions,
             views,
             elements,
+            fields,
             locals: Vec::new(),
             changed: false,
         }
@@ -304,6 +330,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
                 .element_read(instructions, index)
                 .or_else(|| self.loan_read(instructions, index))
                 .or_else(|| self.held_operation(instructions, index))
+                .or_else(|| self.passed_words(instructions, index))
                 .or_else(|| self.changed_element(instructions, index));
             match rewrite {
                 Some(rewrite) => {
@@ -544,6 +571,9 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let start = index + 1 + usize::from(ended);
         let source = self.selected_list(loan)?;
         let mut rewrite = if is_collection(&ty) {
+            if !self.fields.contains(loan.as_str()) {
+                return None;
+            }
             self.collection_read(instructions, start, target, loan, &source)?
         } else {
             let mut rewrite = self.field_read(instructions, start, target, &source)?;
@@ -603,6 +633,127 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
             ty,
         });
         name
+    }
+
+    /// A call that takes a value generated code keeps as words from an
+    /// element a loan selects, `body.pos.add(v)` or `push(bodies[i].pos)`:
+    /// the words are read before the call, and stored after a call that may
+    /// change them, where the element lies.
+    fn passed_words(&mut self, instructions: &[Instruction], index: usize) -> Option<Rewrite> {
+        let selects = |reads: &Self, place: &str| {
+            !place.contains('[') && reads.elements.contains_key(root(place))
+        };
+        // The lending pass may have lent the value already.
+        if let [Instruction::Lend {
+            place,
+            temp,
+            mutable,
+        }, call, Instruction::EndLend { temp: ended, .. }, ..] = &instructions[index..]
+        {
+            if ended != temp
+                || !selects(self, place)
+                || !matches!(call, Instruction::Assign { .. })
+                || names_of(call)
+                    .into_iter()
+                    .any(|name| root(name) == root(place))
+                || !self.program.is_words(&self.type_of(place)?)
+            {
+                return None;
+            }
+            let mut rewritten = vec![read_words(temp, place), call.clone()];
+            if *mutable {
+                rewritten.push(write_words(place, temp));
+            }
+            return Some(Rewrite {
+                instructions: rewritten,
+                end: index + 3,
+            });
+        }
+        let mut at = index;
+        while matches!(instructions.get(at), Some(Instruction::Retain { .. })) {
+            at += 1;
+        }
+        let retained = &instructions[index..at];
+        let call = instructions.get(at)?;
+        let Instruction::Assign {
+            target,
+            value: Rvalue::Call { callee, args, .. },
+        } = call
+        else {
+            return None;
+        };
+        if matches!(
+            instructions.get(at + 1),
+            Some(Instruction::BeginReturnedLoan { .. })
+        ) {
+            return None;
+        }
+        let mut taken = Vec::new();
+        if let CallTarget::Member {
+            object: Operand::Place(place),
+            receiver_place,
+            dispatch: Some(MethodDispatch::Static { function }),
+            ..
+        } = callee
+        {
+            let changes = self
+                .program
+                .functions
+                .get(function.as_str())?
+                .receiver
+                .is_some_and(|receiver| receiver == MirReceiverKind::BorrowMut);
+            taken.push((place, changes.then_some(receiver_place.as_ref()).flatten()));
+        } else if !matches!(callee, CallTarget::Name(function) if self.program.functions.contains_key(function.as_str()))
+        {
+            return None;
+        }
+        taken.extend(args.iter().filter_map(|arg| match &arg.value {
+            Operand::Place(place) => Some((place, arg.writeback_place.as_ref())),
+            _ => None,
+        }));
+        taken.retain(|(place, _)| selects(self, place));
+        let mut reads = Vec::new();
+        let mut writes = Vec::new();
+        let mut rewritten = call.clone();
+        for (position, (place, written)) in taken.iter().enumerate() {
+            let ty = self.type_of(place)?;
+            // One place taken twice would need one temporary for both.
+            if !self.program.is_words(&ty)
+                || written.is_some_and(|written| written != *place)
+                || taken[..position].iter().any(|(other, _)| other == place)
+                || root(target) == root(place)
+            {
+                return None;
+            }
+            let temp = self.temporary(ty);
+            let Instruction::Assign { value, .. } = &mut rewritten else {
+                return None;
+            };
+            replace_call_place(value, place, &temp);
+            reads.push(read_words(&temp, place));
+            if written.is_some() {
+                writes.push(write_words(place, &temp));
+            }
+        }
+        if reads.is_empty() {
+            return None;
+        }
+        // The words hold no reference.
+        reads.splice(
+            0..0,
+            retained
+                .iter()
+                .filter(|retain| {
+                    !matches!(retain, Instruction::Retain { place } if taken.iter().any(|(other, _)| *other == place))
+                })
+                .cloned(),
+        );
+        reads.push(rewritten);
+        reads.extend(writes);
+        Some(Rewrite {
+            instructions: reads,
+            end: at + 1,
+        })
     }
 
     /// `change(items[i])`, a call of a function whose `mut` parameter takes
@@ -706,7 +857,10 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
     fn held_operation(&mut self, instructions: &[Instruction], index: usize) -> Option<Rewrite> {
         let operation = operation(&instructions[index])?;
         let place = operation.receiver;
-        if place.contains('[') || !operation.stays_away_from(place) {
+        if place.contains('[')
+            || !(place.contains('.') || self.fields.contains(place))
+            || !operation.stays_away_from(place)
+        {
             return None;
         }
         let ty = self.type_of(place)?;
@@ -763,6 +917,29 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
     }
 }
 
+/// Reads the words at `place`, which a loan selects, into `temp`.
+fn read_words(temp: &str, place: &str) -> Instruction {
+    if place.contains('.') {
+        Instruction::Assign {
+            target: temp.to_string(),
+            value: Rvalue::Use(Operand::Place(place.to_string())),
+        }
+    } else {
+        Instruction::ReadLoan {
+            target: temp.to_string(),
+            loan: place.to_string(),
+        }
+    }
+}
+
+/// Stores the words `temp` holds at `place`, which a loan selects.
+fn write_words(place: &str, temp: &str) -> Instruction {
+    Instruction::WriteLoan {
+        loan: place.to_string(),
+        value: Rvalue::Use(Operand::Place(temp.to_string())),
+    }
+}
+
 /// Whether `local` is a temporary [`borrow_nested_reads`] made.
 pub(super) fn is_held_temp(local: &str) -> bool {
     local.starts_with(TEMPORARY_PREFIX)
@@ -816,3 +993,7 @@ fn leaves_alone(instruction: &Instruction, source: &str) -> bool {
             .into_iter()
             .all(|name| !name.contains('[') && !mir_place_paths_overlap(name, source))
 }
+
+#[cfg(test)]
+#[path = "native_codegen_nested_reads_tests.rs"]
+pub(super) mod tests;
