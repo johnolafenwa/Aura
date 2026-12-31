@@ -1,8 +1,8 @@
 # Objects Inside Objects
 
-Three slow patterns from the tokenizer and three from the Rust comparison
-programs came from one cause: generated code copied an object to use it when
-another object or a list held it. The design is in
+Several slow patterns from the tokenizer and the Rust comparison programs came
+from one cause: generated code copied an object to use it when another object
+or a list held it. The design is in
 [checkpoint 119](../architecture_docs/119-nested-objects-design-checkpoint.md),
 with ADR-0395 to ADR-0398.
 
@@ -20,6 +20,7 @@ the ratio as a size, not a number.
 | `solve(contacts[c])`, a `mut` parameter | 161 ms | 0.8 ms |
 | `self.data[i]`, an `Array` field | 11.8 ms | 0.2 ms |
 | `self.data[i] = v` | 28.7 ms | 0.1 ms |
+| `bodies[i].pos.add(v)`, 20,000 calls, debug runtime | 10.5 ms | 0.02 ms |
 | insert into a dictionary of objects in a field | 5.2 s | under 10 ms |
 
 ## What Did Not Work
@@ -44,4 +45,7 @@ the ratio as a size, not a number.
 ## Left
 
 - Unions in fields are copied for each call.
+- An instance of a generic class in a field, such as a `Deque`, is taken out
+  and put back for each call. The cost no longer grows with its size. A
+  follow-up lends it in place once generic classes have layouts.
 - `int128` and `uint128` wrapping operations call the runtime.

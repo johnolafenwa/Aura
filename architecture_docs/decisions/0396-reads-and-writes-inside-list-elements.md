@@ -22,6 +22,13 @@ An `Array` in a field was copied out for each element read.
   only when straight-line code that calls nothing, and names nothing in the
   list, lies between the first element read and the last.
 - A call that keeps a `mut` element's box gets the box in the list's slot.
+- An object that an element holds inline, as in `bodies[i].pos.add(v)`, is
+  lent from the element's box like one in a local object's field (ADR-0395).
+  The loan of the field becomes a loan of the whole element.
+- An object made only of scalars is passed as words. It is read from the
+  element before the call and stored after one that may change it.
+- The overlap rule counts the place inside an element that a constant index
+  names. `push(bodies[0].pos, bodies[0].vel)` lends two places that are apart.
 - An access to an `Array` in a field lends the field's box.
 - A runtime write inside an unboxed list copies the element out and stores it
   back. The list keeps its form.

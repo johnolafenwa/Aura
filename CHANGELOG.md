@@ -20,11 +20,11 @@ in this file.
   elements and then grow in a loop. It failed to build with AU2999.
 - `wrapping_*` and `saturating_*` compute in generated code for every integer
   type up to 64 bits.
-- `aura build` accepts four kinds of program that `aura check` accepted and
+- `aura build` accepts five kinds of program that `aura check` accepted and
   it refused: a conditional expression that clones a list element, a loop
   whose body writes the list its `range` bound measures, an assignment to a
-  nested element that reads the same list, and literal arithmetic beside a
-  `float32`.
+  nested element that reads the same list, a call that takes two fields of
+  one element as `mut`, and literal arithmetic beside a `float32`.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
