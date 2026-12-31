@@ -3419,6 +3419,24 @@ impl BuiltinMember {
         self.call_shape().variadic_passing
     }
 
+    /// Whether this integer method takes one operand of the receiver's own
+    /// type, so that a literal operand has that type too.
+    pub(crate) fn takes_receiver_integer(self) -> bool {
+        matches!(
+            self,
+            Self::IntegerWrappingAdd
+                | Self::IntegerWrappingSub
+                | Self::IntegerWrappingMul
+                | Self::IntegerSaturatingAdd
+                | Self::IntegerSaturatingSub
+                | Self::IntegerSaturatingMul
+                | Self::IntegerWrappingShl
+                | Self::IntegerWrappingShr
+                | Self::IntegerSaturatingShl
+                | Self::IntegerSaturatingShr
+        )
+    }
+
     /// The receiver type argument that the checker uses as the expected type
     /// of argument `index`, such as `T` for `list[T].append(value)`. Lowering
     /// passes the same expected type, so a union element type finds the
