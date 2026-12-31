@@ -2407,6 +2407,35 @@ fn tensor_namespace() -> ModuleNamespace {
             outcome(node()),
         ),
         function(
+            "__aura_weights_packed",
+            vec![
+                borrow_param("path", text()),
+                borrow_param("name", text()),
+                borrow_param("device", int64()),
+            ],
+            outcome(node()),
+        ),
+        function(
+            "__aura_weights_layout",
+            vec![borrow_param("path", text()), borrow_param("name", text())],
+            outcome(type_ref("list", vec![int64()])),
+        ),
+        function(
+            "__aura_gguf_ints",
+            vec![borrow_param("path", text()), borrow_param("key", text())],
+            outcome(type_ref("list", vec![int64()])),
+        ),
+        function(
+            "__aura_gguf_floats",
+            vec![borrow_param("path", text()), borrow_param("key", text())],
+            outcome(type_ref("list", vec![type_ref("float64", Vec::new())])),
+        ),
+        function(
+            "__aura_gguf_strings",
+            vec![borrow_param("path", text()), borrow_param("key", text())],
+            outcome(type_ref("list", vec![text()])),
+        ),
+        function(
             "__aura_weights_put",
             vec![
                 borrow_param("path", text()),

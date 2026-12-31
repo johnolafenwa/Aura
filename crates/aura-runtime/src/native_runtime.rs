@@ -5140,6 +5140,26 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
         ],
     },
     DynamicHostAbi {
+        name: "tensor::__aura_weights_packed",
+        params: &[borrowed("path"), borrowed("name"), borrowed("device")],
+    },
+    DynamicHostAbi {
+        name: "tensor::__aura_weights_layout",
+        params: &[borrowed("path"), borrowed("name")],
+    },
+    DynamicHostAbi {
+        name: "tensor::__aura_gguf_ints",
+        params: &[borrowed("path"), borrowed("key")],
+    },
+    DynamicHostAbi {
+        name: "tensor::__aura_gguf_floats",
+        params: &[borrowed("path"), borrowed("key")],
+    },
+    DynamicHostAbi {
+        name: "tensor::__aura_gguf_strings",
+        params: &[borrowed("path"), borrowed("key")],
+    },
+    DynamicHostAbi {
         name: "tensor::__aura_weights_put",
         params: &[borrowed("path"), borrowed("name"), borrowed("node")],
     },
@@ -22133,6 +22153,11 @@ host_builtin_entries! {
     borrowed "tensor::__aura_filled" => aura_host_tensor_filled(|args| direct_http("tensor::__aura_filled", crate::runtime_value::tensor_host::host_tensor_filled, args));
     borrowed "tensor::__aura_weights_names" => aura_host_tensor_weights_names(|args| direct_http("tensor::__aura_weights_names", crate::runtime_value::tensor_host::host_tensor_weights_names, args));
     borrowed "tensor::__aura_weights_load" => aura_host_tensor_weights_load(|args| direct_http("tensor::__aura_weights_load", crate::runtime_value::tensor_host::host_tensor_weights_load, args));
+    borrowed "tensor::__aura_weights_packed" => aura_host_tensor_weights_packed(|args| direct_http("tensor::__aura_weights_packed", crate::runtime_value::tensor_host::host_tensor_weights_packed, args));
+    borrowed "tensor::__aura_weights_layout" => aura_host_tensor_weights_layout(|args| direct_http("tensor::__aura_weights_layout", crate::runtime_value::tensor_host::host_tensor_weights_layout, args));
+    borrowed "tensor::__aura_gguf_ints" => aura_host_tensor_gguf_ints(|args| direct_http("tensor::__aura_gguf_ints", crate::runtime_value::tensor_host::host_tensor_gguf_ints, args));
+    borrowed "tensor::__aura_gguf_floats" => aura_host_tensor_gguf_floats(|args| direct_http("tensor::__aura_gguf_floats", crate::runtime_value::tensor_host::host_tensor_gguf_floats, args));
+    borrowed "tensor::__aura_gguf_strings" => aura_host_tensor_gguf_strings(|args| direct_http("tensor::__aura_gguf_strings", crate::runtime_value::tensor_host::host_tensor_gguf_strings, args));
     borrowed "tensor::__aura_weights_put" => aura_host_tensor_weights_put(|args| direct_http("tensor::__aura_weights_put", crate::runtime_value::tensor_host::host_tensor_weights_put, args));
     borrowed "tensor::__aura_weights_write" => aura_host_tensor_weights_write(|args| direct_http("tensor::__aura_weights_write", crate::runtime_value::tensor_host::host_tensor_weights_write, args));
     borrowed "http::__aura_send" => aura_host_http_send(|args| direct_http("http::__aura_send", crate::runtime_value::http_client::host_http_send, args));

@@ -2837,3 +2837,6 @@ fn metal_shim_and_buffer_contents_checks() {
 
 #[path = "tensor_half_tests.rs"]
 mod half_and_heads;
+
+#[path = "tensor_quant_tests.rs"]
+mod packed_matrices;

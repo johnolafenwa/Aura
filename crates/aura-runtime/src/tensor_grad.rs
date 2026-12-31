@@ -354,6 +354,12 @@ fn pull(
                 run(Operation::Take { axis: *axis }, &[flow, &inputs[1]])
             })?;
         }
+        Operation::Packed(_) => {
+            return Err(tensor_error(
+                "tensor::PackedTensor",
+                "has no gradient; convert the matrix with `to_float32` to train through it",
+            ));
+        }
         Operation::Compare(_) | Operation::ArgReduce { .. } | Operation::Random { .. } => {}
     }
     Ok(pulled)
