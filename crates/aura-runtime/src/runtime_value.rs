@@ -29,7 +29,7 @@ use crate::array_layout::{self, ArrayBuf, Strides};
 use crate::array_simd;
 pub use crate::collection_index::{DictEntries, SetElements, SharedVec};
 pub use crate::list_elements::ListElements;
-use crate::native_runtime::UnionPayload;
+use crate::native_runtime::{FieldRead, UnionPayload};
 use base64::Engine as _;
 use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{Coroutine, CoroutineResult, Yielder};
@@ -1234,17 +1234,17 @@ impl fmt::Debug for InstanceFields {
 /// The fields of an instance, in name order.
 pub enum InstanceFieldIter<'a> {
     Map(std::collections::btree_map::Iter<'a, String, Value>),
-    Typed(Box<dyn DoubleEndedIterator<Item = (&'a str, Cow<'a, Value>)> + 'a>),
+    Typed(Box<dyn DoubleEndedIterator<Item = (&'a str, FieldRead<'a>)> + 'a>),
 }
 
 impl<'a> Iterator for InstanceFieldIter<'a> {
-    type Item = (&'a str, Cow<'a, Value>);
+    type Item = (&'a str, FieldRead<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Map(fields) => fields
                 .next()
-                .map(|(name, value)| (name.as_str(), Cow::Borrowed(value))),
+                .map(|(name, value)| (name.as_str(), FieldRead::Borrowed(value))),
             Self::Typed(fields) => fields.next(),
         }
     }
@@ -1255,7 +1255,7 @@ impl DoubleEndedIterator for InstanceFieldIter<'_> {
         match self {
             Self::Map(fields) => fields
                 .next_back()
-                .map(|(name, value)| (name.as_str(), Cow::Borrowed(value))),
+                .map(|(name, value)| (name.as_str(), FieldRead::Borrowed(value))),
             Self::Typed(fields) => fields.next_back(),
         }
     }
@@ -1325,11 +1325,11 @@ impl InstanceFields {
         }
     }
 
-    pub fn get(&self, name: &str) -> Option<Cow<'_, Value>> {
+    pub fn get(&self, name: &str) -> Option<FieldRead<'_>> {
         match self {
             Self::Hooked(fields) => fields.fields.get(name),
-            Self::Map(fields) => fields.get(name).map(Cow::Borrowed),
-            Self::Recovered(details) => details.map().get(name).map(Cow::Borrowed),
+            Self::Map(fields) => fields.get(name).map(FieldRead::Borrowed),
+            Self::Recovered(details) => details.map().get(name).map(FieldRead::Borrowed),
             Self::Typed(typed) => typed.get(name),
         }
     }
@@ -1353,7 +1353,7 @@ impl InstanceFields {
         }
     }
 
-    pub fn values(&self) -> impl Iterator<Item = Cow<'_, Value>> + '_ {
+    pub fn values(&self) -> impl Iterator<Item = FieldRead<'_>> + '_ {
         self.iter().map(|(_, value)| value)
     }
 
@@ -11972,6 +11972,17 @@ impl Value {
             }
         }
 
+        /// Renders a field of an instance, as `slot_action` does.
+        fn field_action(value: FieldRead<'_>, float32: bool) -> RenderAction<'_> {
+            match value {
+                FieldRead::Borrowed(value) => slot_action(Cow::Borrowed(value), float32),
+                FieldRead::Owned(value) => slot_action(Cow::Owned(value), float32),
+                // The payload renders where the field keeps it. It lies in
+                // a box, so it is no `float32`.
+                FieldRead::Lent(lent) => RenderAction::Value(lent.payload()),
+            }
+        }
+
         /// Renders a field or payload, `float32` says whether its type is
         /// `float32`.
         fn slot_action(value: Cow<'_, Value>, float32: bool) -> RenderAction<'_> {
@@ -12204,7 +12215,7 @@ impl Value {
                                 // A field read out of a class's block renders
                                 // as its map form renders it.
                                 let float32 = slots.is_some_and(|slots| slots.field(class, name));
-                                actions.push(slot_action(value, float32));
+                                actions.push(field_action(value, float32));
                                 actions.push(RenderAction::Static("="));
                                 actions.push(RenderAction::Text(name));
                                 if index > 0 {

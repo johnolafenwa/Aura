@@ -34,15 +34,16 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use aura_core::layout::{LayoutId, LayoutKind, LayoutTable};
 use aura_core::types::Type;
 
 use super::nested_boxes::release_nested_box;
 use super::typed_layout::{self, FieldOps, TypedLayout};
+use super::union_payloads::{FieldRead, LentUnion};
 use super::ElementBox;
-use crate::runtime_value::{InstanceFields, InstanceValue, Value};
+use crate::runtime_value::{shared_union_value, InstanceFields, InstanceValue, Value};
 
 /// The access code of the first class layout a program registers. Plain
 /// layouts take the codes from `FIRST_PLAIN_ACCESS` up to this one, so the
@@ -73,6 +74,9 @@ pub struct ClassLayout {
     /// The offsets of every field box the layout holds outside an enum or
     /// union payload, nested classes included.
     boxes: Vec<usize>,
+    /// By [`LayoutId`], the type of each optional box, which every union
+    /// read from one shares.
+    unions: Vec<Option<Arc<Type>>>,
     /// Whether dropping a block only releases the boxes at `boxes`: every
     /// field is a scalar, a box, or a class or tuple of such fields.
     drops_boxes_only: bool,
@@ -86,7 +90,7 @@ pub struct ClassLayout {
     /// The type tag of the class, the one generated code tags a new
     /// instance with through a cell. A new instance takes it at once, so
     /// that tag finds the shape it records and makes no call.
-    type_tag: std::sync::Arc<super::RuntimeTypeTag>,
+    type_tag: Arc<super::RuntimeTypeTag>,
     /// How values move in and out of the block.
     ops: &'static FieldOps,
     /// For the form of a layout whose instances borrow their block from the
@@ -159,6 +163,7 @@ impl ClassLayout {
                 fields: self.fields.clone(),
                 by_name: self.by_name.clone(),
                 boxes: self.boxes.clone(),
+                unions: self.unions.clone(),
                 drops_boxes_only: self.drops_boxes_only,
                 inline: false,
                 in_list: self.in_list,
@@ -216,6 +221,18 @@ impl ClassLayout {
         matches!(self.table().get(id).kind, LayoutKind::Handle)
     }
 
+    /// The index of `None` in the union laid out as `id`, when the layout
+    /// is an optional box, and the union's type.
+    fn optional(&self, id: LayoutId) -> Option<(usize, &Arc<Type>)> {
+        match self.table().get(id).kind {
+            LayoutKind::Optional { none } => Some((
+                none,
+                self.unions[id.index()].as_ref().expect("a union's type"),
+            )),
+            _ => None,
+        }
+    }
+
     fn type_of(&self, id: LayoutId) -> &Type {
         &self.table().get(id).ty
     }
@@ -234,6 +251,23 @@ impl ClassLayout {
     /// The offsets of the field boxes of an instance's bytes.
     pub fn box_offsets(&self) -> &[usize] {
         &self.boxes
+    }
+
+    /// Whether the field at `offset` is an optional box, whose null pointer
+    /// is the value `None`.
+    pub(super) fn keeps_optional(&self, offset: usize) -> bool {
+        fn at(table: &LayoutTable, id: LayoutId, offset: usize) -> bool {
+            match &table.get(id).kind {
+                LayoutKind::Optional { .. } => offset == 0,
+                LayoutKind::Struct { fields, .. } => fields.iter().any(|field| {
+                    let start = field.offset as usize;
+                    let end = start + table.get(field.layout).size as usize;
+                    (start..end).contains(&offset) && at(table, field.layout, offset - start)
+                }),
+                _ => false,
+            }
+        }
+        at(self.table(), self.layout.root(), offset)
     }
 
     /// The words one instance takes in a list that keeps it in place.
@@ -387,7 +421,7 @@ fn fits_list(table: &LayoutTable, id: LayoutId) -> bool {
         LayoutKind::Struct { fields, .. } => {
             fields.iter().all(|field| fits_list(table, field.layout))
         }
-        LayoutKind::Indirect(_) | LayoutKind::Tagged { .. } => false,
+        LayoutKind::Optional { .. } | LayoutKind::Indirect(_) | LayoutKind::Tagged { .. } => false,
     }
 }
 
@@ -404,7 +438,7 @@ impl fmt::Debug for ClassLayout {
 /// The offsets of the boxes `id` holds at `base` outside every payload.
 fn collect_boxes(table: &LayoutTable, id: LayoutId, base: usize, boxes: &mut Vec<usize>) {
     match &table.get(id).kind {
-        LayoutKind::Handle => boxes.push(base),
+        LayoutKind::Handle | LayoutKind::Optional { .. } => boxes.push(base),
         LayoutKind::Struct { fields, .. } => {
             for field in fields {
                 collect_boxes(table, field.layout, base + field.offset as usize, boxes);
@@ -418,7 +452,10 @@ fn collect_boxes(table: &LayoutTable, id: LayoutId, base: usize, boxes: &mut Vec
 /// [`collect_boxes`] finds.
 fn only_boxes(table: &LayoutTable, id: LayoutId) -> bool {
     match &table.get(id).kind {
-        LayoutKind::Unit | LayoutKind::Scalar(_) | LayoutKind::Handle => true,
+        LayoutKind::Unit
+        | LayoutKind::Scalar(_)
+        | LayoutKind::Handle
+        | LayoutKind::Optional { .. } => true,
         LayoutKind::Struct { fields, .. } => {
             fields.iter().all(|field| only_boxes(table, field.layout))
         }
@@ -461,6 +498,14 @@ impl ClassLayout {
             let at = by_name.partition_point(|other| fields[*other].name < field.name);
             by_name.insert(at, index);
         }
+        let unions = table
+            .ids()
+            .map(|id| {
+                let layout = table.get(id);
+                matches!(layout.kind, LayoutKind::Optional { .. })
+                    .then(|| Arc::new(layout.ty.clone()))
+            })
+            .collect();
         let mut boxes = Vec::new();
         collect_boxes(table, layout.root(), 0, &mut boxes);
         let drops_boxes_only = only_boxes(table, layout.root());
@@ -479,6 +524,7 @@ impl ClassLayout {
             fields,
             by_name,
             boxes,
+            unions,
             drops_boxes_only,
             inline,
             in_list,
@@ -896,16 +942,30 @@ impl TypedFields {
         }
     }
 
-    fn read(&self, place: Place) -> Option<Cow<'_, Value>> {
+    fn read(&self, place: Place) -> Option<FieldRead<'_>> {
         let address = self.address(place);
+        if let Some((none, ty)) = self.layout.optional(place.layout) {
+            // SAFETY: the slot holds a box pointer or null.
+            let boxed = unsafe { field_box_ref(address) };
+            return Some(match boxed {
+                // SAFETY: the field keeps its box while the instance is
+                // borrowed, and the union is made around the payload.
+                Some(boxed) => FieldRead::Lent(unsafe {
+                    LentUnion::new(boxed.as_ptr(), |payload| {
+                        shared_union_value(ty.clone(), 1 - none, payload)
+                    })
+                }),
+                None => FieldRead::Owned(shared_union_value(ty.clone(), none, Value::Unit)),
+            });
+        }
         if self.is_box(place) {
             // SAFETY: the slot holds a box pointer.
             return unsafe { field_box_ref(address) }
                 .as_ref()
-                .map(|boxed| Cow::Borrowed(boxed.value()));
+                .map(|boxed| FieldRead::Borrowed(boxed.value()));
         }
         // SAFETY: the place holds a value of its layout.
-        Some(Cow::Owned(unsafe {
+        Some(FieldRead::Owned(unsafe {
             self.layout.read_inline(place.layout, address)
         }))
     }
@@ -928,6 +988,7 @@ impl TypedFields {
 
     fn fits(&self, place: Place, value: &Value) -> Result<(), String> {
         if self.is_box(place)
+            || self.layout.optional(place.layout).is_some()
             || self.holds_laid_out(place, value)
             || (self.layout.ops.fits)(self.layout.table(), place.layout, value)
         {
@@ -974,6 +1035,11 @@ impl TypedFields {
             return unsafe { field_box_mut(address) }
                 .take()
                 .map(ElementBox::into_value);
+        }
+        if let Some((none, ty)) = self.layout.optional(place.layout) {
+            // SAFETY: the slot holds a box pointer or null.
+            let boxed = unsafe { field_box_mut(address) }.take();
+            return Some(typed_layout::optional_value(ty.clone(), none, boxed));
         }
         let table = self.layout.table();
         // SAFETY: the place holds a value of its layout, and its bytes are
@@ -1060,12 +1126,12 @@ impl TypedFields {
     }
 
     /// Field `name`: borrowed from its box, or read out of the block.
-    pub fn get(&self, name: &str) -> Option<Cow<'_, Value>> {
+    pub fn get(&self, name: &str) -> Option<FieldRead<'_>> {
         self.read(self.field_place(name)?)
     }
 
     /// Every field not moved out, with its value, in name order.
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&str, Cow<'_, Value>)> + '_ {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&str, FieldRead<'_>)> + '_ {
         self.layout.by_name.iter().filter_map(|index| {
             let field = &self.layout.fields[*index];
             self.read(Place {
@@ -1231,3 +1297,7 @@ impl fmt::Debug for TypedFields {
 #[cfg(test)]
 #[path = "native_class_layouts_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "native_optional_fields_tests.rs"]
+mod optional_fields_tests;

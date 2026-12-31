@@ -6,7 +6,9 @@
 //! down a tree of `Node | None` fields costs one read a level, whatever hangs
 //! below.
 
+use std::borrow::Cow;
 use std::fmt;
+use std::marker::PhantomData;
 use std::mem::{self, ManuallyDrop};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::Ordering;
@@ -14,7 +16,7 @@ use std::sync::atomic::Ordering;
 use super::{
     adopt_field_box, consume_owned_value, nested_boxes, owned_element_box, ElementBox, OpaqueValue,
 };
-use crate::runtime_value::Value;
+use crate::runtime_value::{UnionValue, Value};
 
 /// The payload of a boxed union.
 pub enum UnionPayload {
@@ -57,6 +59,20 @@ impl UnionPayload {
         }
     }
 
+    /// The payload an optional field of an instance keeps in `boxed`.
+    pub(super) fn from_field(boxed: ElementBox) -> Self {
+        Self::Boxed(PayloadBox::new(boxed))
+    }
+
+    /// The payload in the box an optional field keeps, which `field_box`
+    /// makes when it lies in none.
+    pub(super) fn into_field(self, field_box: impl FnOnce(Value) -> ElementBox) -> ElementBox {
+        match self {
+            Self::Plain(value) => field_box(value),
+            Self::Boxed(boxed) => boxed.into_box(),
+        }
+    }
+
     /// The payload, moved out.
     pub fn into_value(self) -> Value {
         match self {
@@ -70,6 +86,137 @@ impl UnionPayload {
         match self {
             Self::Plain(value) => Err(value),
             Self::Boxed(boxed) => Ok(owned_element_box(boxed.into_box())),
+        }
+    }
+}
+
+/// The value of a field of an instance, as a read finds it.
+pub enum FieldRead<'a> {
+    /// A field that lies in a box, or in a map.
+    Borrowed(&'a Value),
+    /// A field read out of the instance's block.
+    Owned(Value),
+    /// An optional field that holds a payload.
+    Lent(LentUnion<'a>),
+}
+
+/// A union whose payload is the box an optional field keeps
+/// ([`aura_core::layout::LayoutKind::Optional`]). The field still owns the
+/// box: dropping this union leaves it there, and a copy of the union has a
+/// box of its own.
+pub struct LentUnion<'a> {
+    union: ManuallyDrop<Value>,
+    field: PhantomData<&'a Value>,
+}
+
+impl<'a> LentUnion<'a> {
+    /// The union that `wrap` makes around the payload in `boxed`.
+    ///
+    /// # Safety
+    ///
+    /// `boxed` is a live box that nothing changes or releases for `'a`, and
+    /// `wrap` returns a union that holds its argument as the payload.
+    pub(super) unsafe fn new(
+        boxed: *mut OpaqueValue,
+        wrap: impl FnOnce(UnionPayload) -> Value,
+    ) -> Self {
+        // SAFETY: the caller's contract. The union never drops the box (see
+        // `drop`), and no owned form of it leaves this type.
+        let payload = UnionPayload::from_field(unsafe { ElementBox::from_raw(boxed) });
+        Self {
+            union: ManuallyDrop::new(wrap(payload)),
+            field: PhantomData,
+        }
+    }
+}
+
+impl<'a> LentUnion<'a> {
+    pub fn union(&self) -> &UnionValue {
+        match &*self.union {
+            Value::Union(union) => union,
+            _ => unreachable!("an optional field reads as a union"),
+        }
+    }
+
+    /// The payload where the field keeps it.
+    pub fn payload(&self) -> &'a Value {
+        let payload: *const Value = &*self.union().payload;
+        // SAFETY: the payload lies in the field's box, which stays as it is
+        // for `'a`, as the caller of `new` promised.
+        unsafe { &*payload }
+    }
+}
+
+impl Drop for LentUnion<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the union is not used again.
+        let union = unsafe { ManuallyDrop::take(&mut self.union) };
+        if let Value::Union(union) = union {
+            let UnionValue { payload, .. } = *union;
+            if let UnionPayload::Boxed(boxed) = payload {
+                mem::forget(boxed);
+            }
+        }
+    }
+}
+
+impl<'a> FieldRead<'a> {
+    /// The value for a walk over the parts of an instance, which treats a
+    /// union as its payload: an optional field gives the payload where the
+    /// field keeps it.
+    pub fn into_part(self) -> Cow<'a, Value> {
+        match self {
+            Self::Borrowed(value) => Cow::Borrowed(value),
+            Self::Owned(value) => Cow::Owned(value),
+            Self::Lent(lent) => Cow::Borrowed(lent.payload()),
+        }
+    }
+
+    /// The value, copied when the instance still holds it.
+    pub fn into_owned(self) -> Value {
+        match self {
+            Self::Borrowed(value) => value.clone(),
+            Self::Owned(value) => value,
+            Self::Lent(lent) => (*lent.union).clone(),
+        }
+    }
+}
+
+impl Deref for FieldRead<'_> {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        match self {
+            Self::Borrowed(value) => value,
+            Self::Owned(value) => value,
+            Self::Lent(lent) => &lent.union,
+        }
+    }
+}
+
+impl AsRef<Value> for FieldRead<'_> {
+    fn as_ref(&self) -> &Value {
+        self
+    }
+}
+
+impl fmt::Debug for FieldRead<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (**self).fmt(formatter)
+    }
+}
+
+impl PartialEq for FieldRead<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<'a> From<Cow<'a, Value>> for FieldRead<'a> {
+    fn from(value: Cow<'a, Value>) -> Self {
+        match value {
+            Cow::Borrowed(value) => Self::Borrowed(value),
+            Cow::Owned(value) => Self::Owned(value),
         }
     }
 }

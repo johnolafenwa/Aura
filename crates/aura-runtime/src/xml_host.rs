@@ -1,6 +1,5 @@
 //! Aura values and hosts for the streaming XML codec.
 
-use std::borrow::Cow;
 use std::ffi::c_void;
 use std::sync::Mutex;
 
@@ -9,6 +8,7 @@ use aura_format_codecs::host_names::XML;
 
 use crate::diag::{Diagnostic, Result};
 use crate::integer::IntegerValue;
+use crate::native_runtime::FieldRead;
 use crate::runtime_value::{
     optional_named, optional_str_value, result_err, result_ok, EnumVariantValue, FfiHandleValue,
     InstanceFields, InstanceValue, ListElements, RuntimeName, Value, VecValue,
@@ -254,7 +254,7 @@ fn element_value(element: Element) -> Value {
 
 type TreeResult<T> = std::result::Result<T, TreeError>;
 
-fn field<'a>(value: &'a Value, class: &str, field_name: &str) -> TreeResult<Cow<'a, Value>> {
+fn field<'a>(value: &'a Value, class: &str, field_name: &str) -> TreeResult<FieldRead<'a>> {
     match value {
         Value::Instance(instance) if &*instance.class_name == class => {
             instance.fields.get(field_name).ok_or(TreeError::Invalid)

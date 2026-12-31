@@ -13171,7 +13171,7 @@ fn owns_generator(value: &Value) -> bool {
                 if instance.class_name == "iter.Generator" {
                     return true;
                 }
-                pending.extend(instance.fields.iter().map(|(_, field)| field));
+                pending.extend(instance.fields.iter().map(|(_, field)| field.into_part()));
             }
             Value::Tuple(tuple) => pending.extend(tuple.elements.iter().map(Cow::Borrowed)),
             // Scalars and plain records hold no generator, so a list that

@@ -11,6 +11,7 @@ class holds. The decisions are
 | --- | --- | --- | --- |
 | an enum variant | a box in the variant | that box, lent | that box, shared for the arm |
 | a union in a field or list | a box in the boxed union | that box, lent | written back whole |
+| a field of `None` or one boxed member | that member's box, or null | that box, lent | that box, taken out and put back |
 | a union in a local | the box as a word | that box | that box |
 | a field that leads back to its class | a box in the block | that box, lent | that box |
 | any other field | bytes or a box in the block | in place | in place |
@@ -28,6 +29,13 @@ takes a copy, which shares the storage of its collections.
   reads the owner until the arm ends.
 - A walk that copies or releases a value never recurses more than 32 boxes
   deep.
+
+## Tuples on Their Way Out
+
+A tuple that a function returns and its caller takes apart is words in both.
+The function has a second body that returns them, as for a `Result`. A box
+among the words belongs to the running task until the caller stores it. See
+[ADR-0403](decisions/0403-optional-fields-and-returned-tuples-need-no-boxes.md).
 
 ## The Proof Search
 

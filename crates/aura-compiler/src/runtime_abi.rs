@@ -566,6 +566,8 @@ runtime_functions! {
     EnumNewChildren => ("aura_direct_enum_new_children", [I64, I64, I64, I64], Some(I64)),
     EnumNewTypedBoxes => ("aura_direct_enum_new_typed_boxes", [I64, I64, I64, I64], Some(I64)),
     InstancePutField => ("aura_direct_instance_put_field", [I64, I64], None),
+    InstancePutOptional => ("aura_direct_instance_put_optional", [I64, I64], None),
+    InstanceOwnField => ("aura_direct_instance_own_field", [I64], Some(I64)),
     InstanceRestoreField => ("aura_direct_instance_restore_field", [I64, I64], None),
     InstanceLendInline => ("aura_direct_instance_lend_inline", [I64, I64], Some(I64)),
     InstanceEndInline => ("aura_direct_instance_end_inline", [I64, I64, I64], None),
