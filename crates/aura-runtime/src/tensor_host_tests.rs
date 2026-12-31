@@ -742,6 +742,9 @@ fn keeps_special_values(gpu_device: TensorDevice) {
 
 /// The generated CUDA C, compiled for the CPU and run one thread index at
 /// a time. This checks what the kernels compute on a machine with no GPU.
+#[path = "tensor_metal_tests.rs"]
+mod metal_kernels;
+
 mod generated_kernels {
     use super::*;
     use tensor_codegen::{Action, BLOCK_THREADS};
@@ -825,7 +828,15 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
     }
 
     #[cfg(not(unix))]
-    fn function(_library: *mut std::ffi::c_void, name: &str) -> *mut std::ffi::c_void {
+    pub(super) fn keep(_source: &str, _name: &str) {}
+
+    #[cfg(not(unix))]
+    pub(super) fn build(_source: &str, _tag: &str) -> Option<*mut std::ffi::c_void> {
+        None
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn function(_library: *mut std::ffi::c_void, name: &str) -> *mut std::ffi::c_void {
         unreachable!("no kernel library is built on this host, so `{name}` is never looked up")
     }
 
@@ -833,19 +844,27 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
     /// compiler.
     #[cfg(unix)]
     fn compile(source: &str, tag: usize) -> Option<*mut std::ffi::c_void> {
+        // `scripts/check_cuda_kernels.py` gives these to NVIDIA's compiler.
+        keep(source, &format!("{tag}.cu"));
+        build(&format!("{HARNESS}{source}"), &tag.to_string())
+    }
+
+    /// Writes `source` where `AURA_TEST_KERNEL_SOURCES` asks for it.
+    #[cfg(unix)]
+    pub(super) fn keep(source: &str, name: &str) {
+        if let Some(kept) = std::env::var_os("AURA_TEST_KERNEL_SOURCES") {
+            std::fs::write(std::path::Path::new(&kept).join(name), source).unwrap();
+        }
+    }
+
+    /// Compiles the C++ `source` and opens the library it gives.
+    #[cfg(unix)]
+    pub(super) fn build(source: &str, tag: &str) -> Option<*mut std::ffi::c_void> {
         let directory =
             std::env::temp_dir().join(format!("aura-tensor-kernels-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let (input, output) = (directory.join("plan.cpp"), directory.join("plan.so"));
-        std::fs::write(&input, format!("{HARNESS}{source}")).unwrap();
-        // `scripts/check_cuda_kernels.py` gives these to NVIDIA's compiler.
-        if let Some(kept) = std::env::var_os("AURA_TEST_KERNEL_SOURCES") {
-            std::fs::write(
-                std::path::Path::new(&kept).join(format!("{tag}.cu")),
-                source,
-            )
-            .unwrap();
-        }
+        std::fs::write(&input, source).unwrap();
         let status = std::process::Command::new("c++")
             .args([
                 "-std=c++14",
@@ -873,7 +892,7 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
     }
 
     #[cfg(unix)]
-    fn function(library: *mut std::ffi::c_void, name: &str) -> *mut std::ffi::c_void {
+    pub(super) fn function(library: *mut std::ffi::c_void, name: &str) -> *mut std::ffi::c_void {
         let name = std::ffi::CString::new(name).unwrap();
         // SAFETY: `library` is open and `name` is NUL-terminated.
         let address = unsafe { libc::dlsym(library, name.as_ptr()) };
@@ -890,6 +909,7 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
     /// of its outputs.
     pub(super) fn run_all(plan: &Plan, leaves: &[Storage], tag: usize) -> Option<Vec<ArrayValue>> {
         let program = tensor_codegen::generate(plan).unwrap();
+        let on_metal = metal_kernels::run_beside(plan, leaves, tag);
         let library = compile(&program.source, tag)?;
         // SAFETY: the harness defines `aura_thread` with this signature.
         let set_thread = unsafe {
@@ -898,18 +918,7 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                 "aura_thread",
             ))
         };
-        let mut buffers: Vec<Vec<u8>> = vec![Vec::new(); program.buffers];
-        let mut leaves = leaves.iter();
-        for (slot, buffer) in plan.slots.iter().zip(buffers.iter_mut()) {
-            if let Slot::Leaf { dtype, shape } = slot {
-                let elements = leaves.next().unwrap().to_host(*dtype, shape).unwrap();
-                *buffer = if let Some(narrow) = Narrow::from_code(*dtype) {
-                    tensor_kernels::narrow_bytes(&elements, narrow).unwrap()
-                } else {
-                    to_bytes(&elements)
-                };
-            }
-        }
+        let mut buffers = filled_buffers(plan, leaves, program.buffers);
         let finished = tensor_codegen::finished_buffers(&program, plan);
         for (index, action) in program.actions.iter().enumerate() {
             for buffer in action.reads() {
@@ -1074,27 +1083,49 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                 buffers[buffer] = Vec::new();
             }
         }
-        Some(
-            plan.outputs
-                .iter()
-                .map(|&output| {
-                    let (dtype, shape) = match &plan.slots[output] {
-                        Slot::Leaf { dtype, shape } | Slot::Step { dtype, shape, .. } => {
-                            (*dtype, shape)
-                        }
-                    };
-                    if let Some(narrow) = Narrow::from_code(dtype) {
-                        return tensor_kernels::from_narrow_bytes(shape, &buffers[output], narrow)
-                            .unwrap();
+        let outputs = outputs_of(plan, &buffers);
+        metal_kernels::agree(plan, on_metal, &outputs, tag);
+        Some(outputs)
+    }
+
+    /// The memory of each slot of `plan` with its leaves filled in.
+    pub(super) fn filled_buffers(plan: &Plan, leaves: &[Storage], count: usize) -> Vec<Vec<u8>> {
+        let mut buffers: Vec<Vec<u8>> = vec![Vec::new(); count];
+        let mut leaves = leaves.iter();
+        for (slot, buffer) in plan.slots.iter().zip(buffers.iter_mut()) {
+            if let Slot::Leaf { dtype, shape } = slot {
+                let elements = leaves.next().unwrap().to_host(*dtype, shape).unwrap();
+                *buffer = if let Some(narrow) = Narrow::from_code(*dtype) {
+                    tensor_kernels::narrow_bytes(&elements, narrow).unwrap()
+                } else {
+                    to_bytes(&elements)
+                };
+            }
+        }
+        buffers
+    }
+
+    /// The outputs of `plan` in `buffers`.
+    pub(super) fn outputs_of(plan: &Plan, buffers: &[Vec<u8>]) -> Vec<ArrayValue> {
+        plan.outputs
+            .iter()
+            .map(|&output| {
+                let (dtype, shape) = match &plan.slots[output] {
+                    Slot::Leaf { dtype, shape } | Slot::Step { dtype, shape, .. } => {
+                        (*dtype, shape)
                     }
-                    from_bytes(
-                        ArrayDType::from_code(dtype).unwrap(),
-                        shape,
-                        &buffers[output],
-                    )
-                })
-                .collect(),
-        )
+                };
+                if let Some(narrow) = Narrow::from_code(dtype) {
+                    return tensor_kernels::from_narrow_bytes(shape, &buffers[output], narrow)
+                        .unwrap();
+                }
+                from_bytes(
+                    ArrayDType::from_code(dtype).unwrap(),
+                    shape,
+                    &buffers[output],
+                )
+            })
+            .collect()
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Turns a tensor [`Plan`] into CUDA C.
+//! Turns a tensor [`Plan`] into CUDA C, or into the Metal shading
+//! language.
 //!
 //! The CUDA libraries have no general elementwise operations, so the CUDA
 //! device compiles each plan itself. Elementwise steps, with reshapes and
@@ -12,6 +13,11 @@
 //!
 //! Nothing here calls CUDA. `tensor_cuda.rs` compiles the source with
 //! NVRTC and runs the actions.
+//!
+//! The kernels of elementwise steps and reductions are the same text on
+//! both devices: the words that differ are macros. The kernels made for
+//! one device are in `tensor_metal_codegen.rs` for Metal, and in the
+//! `*_codegen.rs` files beside it for CUDA.
 
 use super::tensor_paged::Paged;
 use super::tensor_quant::{PackedKind, PackedOp};
@@ -25,6 +31,10 @@ use std::fmt::Write;
 
 #[path = "tensor_quant_codegen.rs"]
 mod tensor_quant_codegen;
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[path = "tensor_metal_codegen.rs"]
+pub(crate) mod tensor_metal_codegen;
 
 /// One step of running a compiled plan. A buffer number below the plan's
 /// slot count is that slot's memory. Higher numbers are scratch.
@@ -128,6 +138,10 @@ pub(crate) struct Program {
 /// The helpers every kernel may call. Aura's `minimum` and `maximum` give
 /// a NaN when either operand is one and order `-0.0` below `0.0`.
 const PREAMBLE: &str = r#"#define AURA_INLINE static __device__ __forceinline__
+#define AURA_KERNEL extern "C" __global__
+#define AURA_PLACE
+#define AURA_MEMORY
+#define AURA_LOCAL
 #define AURA_MINMAX(NAME, T, ONE, BEFORE) \
     AURA_INLINE T NAME(T a, T b) { \
         if (a != a) return a; \
@@ -563,10 +577,28 @@ pub(crate) fn broadcast_offset(to: &[usize], from: &[usize], index: usize) -> us
         .sum()
 }
 
+/// The language the kernels are written in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Target {
+    Cuda,
+    Metal,
+}
+
+impl Target {
+    /// The most buffers the elementwise kernels of one launch name.
+    const fn grouped_pointers(self) -> usize {
+        match self {
+            Self::Cuda => GROUPED_POINTERS,
+            Self::Metal => tensor_metal_codegen::MOST_POINTERS,
+        }
+    }
+}
+
 type LaneKernels = (Vec<Vec<(usize, usize)>>, Vec<bool>);
 
 pub(super) struct Generator<'a> {
     pub(super) plan: &'a Plan,
+    pub(super) target: Target,
     /// Whether each slot has a buffer when the steps after it run.
     materialized: Vec<bool>,
     /// The results each kernel writes beside its own: steps only that
@@ -818,7 +850,7 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn new(plan: &'a Plan) -> Result<Self> {
+    fn new(plan: &'a Plan, target: Target) -> Result<Self> {
         for slot in &plan.slots {
             let (dtype, shape) = match slot {
                 Slot::Leaf { dtype, shape } | Slot::Step { dtype, shape, .. } => (*dtype, shape),
@@ -1049,13 +1081,18 @@ impl<'a> Generator<'a> {
         Ok(Self {
             spread,
             plan,
+            target,
             materialized,
             beside,
             lanes,
             in_lane,
             held: Vec::new(),
             maps: Vec::new(),
-            source: Self::preamble(plan),
+            source: match target {
+                Target::Cuda => Self::preamble(plan),
+                // The program adds the helpers once for all its kernels.
+                Target::Metal => String::new(),
+            },
             actions: Vec::new(),
             buffers: count,
         })
@@ -1319,7 +1356,14 @@ impl<'a> Generator<'a> {
                 } else {
                     c_type(self.dtype(leaf))
                 };
-                format!(", const {ty}* p{leaf}")
+                {
+                    let space = if self.in_lane[leaf] {
+                        "AURA_LOCAL"
+                    } else {
+                        "AURA_MEMORY"
+                    };
+                    format!(", const {space} {ty}* p{leaf}")
+                }
             })
             .collect();
         let arguments = leaves.iter().map(|leaf| format!(", p{leaf}")).collect();
@@ -1541,8 +1585,12 @@ impl<'a> Generator<'a> {
         let beside = self.beside[slot].clone();
         let (mut outputs, mut writes) = (String::new(), String::new());
         for &other in &beside {
-            write!(outputs, ", {}* out{other}", c_type(self.dtype(other)))
-                .expect("writing to a string cannot fail");
+            write!(
+                outputs,
+                ", AURA_MEMORY {}* out{other}",
+                c_type(self.dtype(other))
+            )
+            .expect("writing to a string cannot fail");
             write!(writes, " out{other}[j] = v{slot}_{other}(j{arguments});")
                 .expect("writing to a string cannot fail");
         }
@@ -1550,7 +1598,7 @@ impl<'a> Generator<'a> {
         // the bodies of several small kernels.
         writeln!(
             self.source,
-            "AURA_INLINE void b{slot}(long long j, {result}* out{outputs}{parameters}) {{\n    \
+            "AURA_INLINE void b{slot}(long long j, AURA_MEMORY {result}* out{outputs}{parameters}) {{\n    \
              out[j] = v{slot}_{slot}(j{arguments});{writes}\n}}"
         )
         .expect("writing to a string cannot fail");
@@ -1579,7 +1627,7 @@ impl<'a> Generator<'a> {
     /// Emits `{name}_all`, which a test on the host calls with one array
     /// of buffers when a kernel takes many.
     fn all_buffers(&mut self, name: &str, types: &[&str]) {
-        if types.len() <= HARNESS_POINTERS {
+        if types.len() <= HARNESS_POINTERS || self.target == Target::Metal {
             return;
         }
         let passed: Vec<String> = types
@@ -1657,6 +1705,9 @@ impl<'a> Generator<'a> {
                 } if inputs[..] == [operand, through]
                     && !self.materialized[operand]
                     && self.dtype(slot) == self.dtype(reduction)
+                    // The value of an assignment to a 16-bit element in
+                    // device memory is not a float in Metal.
+                    && (self.target == Target::Cuda || self.dtype(slot) == Kind::Float32)
                     && self.shape(slot) == self.shape(operand) =>
                 {
                     Some(*code)
@@ -1699,24 +1750,24 @@ impl<'a> Generator<'a> {
             let (written, passed) = if kept {
                 first = format!("(out[start + t] = {first})");
                 next = format!("(out[start + k] = {next})");
-                (format!(", {}* out", c_type(dtype)), ", out")
+                (format!(", AURA_MEMORY {}* out", c_type(dtype)), ", out")
             } else {
                 (String::new(), "")
             };
             writeln!(
                 self.source,
-                "AURA_INLINE void l{slot}_{place}a(int t, long long lane, {ty}* part{written}{parameters}) {{\n    \
+                "AURA_INLINE void l{slot}_{place}a(int t, long long lane, AURA_LOCAL {ty}* part{written}{parameters}) {{\n    \
                  if (t >= {active}) return;\n    \
                  const long long start = lane * {length}LL;\n    \
                  {ty} acc = {first};\n    \
                  for (long long k = t + {block}LL; k < {length}LL; k += {block}LL) acc = {step};\n    \
                  part[t] = acc;\n}}\n\
-                 AURA_INLINE void l{slot}_{place}b(int t, {ty}* part) {{\n    \
+                 AURA_INLINE void l{slot}_{place}b(int t, AURA_LOCAL {ty}* part) {{\n    \
                  if (t >= {folded}) return;\n    \
                  {ty} acc = part[t];\n    \
                  for (int k = t + {fold}; k < {active}; k += {fold}) acc = {join};\n    \
                  part[t] = acc;\n}}\n\
-                 AURA_INLINE void l{slot}_{place}c(int t, const {ty}* part, {ty}* kept) {{\n    \
+                 AURA_INLINE void l{slot}_{place}c(int t, const AURA_LOCAL {ty}* part, AURA_LOCAL {ty}* kept) {{\n    \
                  if (t != 0) return;\n    \
                  {ty} acc = part[0];\n    \
                  for (int k = 1; k < {folded}; k++) acc = {join};\n    \
@@ -1733,8 +1784,8 @@ impl<'a> Generator<'a> {
                 writeln!(
                     shared,
                     "    AURA_SHARED {ty} Q{place}[{block}]; AURA_SHARED {ty} P{through}[8];\n    \
-                     {ty}* q{place} = Q{place} + (threadIdx.x & 224); \
-                     {ty}* p{through} = P{through} + (threadIdx.x >> 5);",
+                     AURA_LOCAL {ty}* q{place} = Q{place} + (threadIdx.x & 224); \
+                     AURA_LOCAL {ty}* p{through} = P{through} + (threadIdx.x >> 5);",
                     block = BLOCK_THREADS,
                 )
                 .expect("writing to a string cannot fail");
@@ -1785,11 +1836,11 @@ impl<'a> Generator<'a> {
         };
         writeln!(
             self.source,
-            "AURA_INLINE void l{slot}_w(int t, long long lane, {result}* out{parameters}) {{\n    \
+            "AURA_INLINE void l{slot}_w(int t, long long lane, AURA_MEMORY {result}* out{parameters}) {{\n    \
              const long long start = lane * {length}LL;\n    \
              for (long long k = t; k < {length}LL; k += {block}LL) \
              out[start + k] = {value};\n}}\n\
-             extern \"C\" __global__ void k{slot}({result}* out{kernel_parameters}) {{\n    \
+             AURA_KERNEL void k{slot}(AURA_MEMORY {result}* out{kernel_parameters} AURA_PLACE) {{\n    \
              {enter}\n\
              {shared}{body}    \
              {last}(l{slot}_w(t, lane, out{arguments}))\n}}",
@@ -1871,7 +1922,7 @@ impl<'a> Generator<'a> {
                 _ => None,
             };
             let joins = small.as_ref().is_some_and(|(inputs, count)| {
-                pointers + count <= GROUPED_POINTERS
+                pointers + count <= self.target.grouped_pointers()
                     && !inputs.iter().any(|input| written.contains(input))
             });
             if !joins {
@@ -1946,18 +1997,17 @@ impl<'a> Generator<'a> {
                 .checked_add(*count)
                 .ok_or_else(|| size_overflow("kernel thread count"))?;
         }
-        let parameters: Vec<String> = outputs
-            .iter()
-            .map(|(slot, _)| format!("{}* o{slot}", c_type(self.dtype(*slot))))
-            .chain(
-                inputs
-                    .iter()
-                    .map(|&slot| format!("const {}* p{slot}", c_type(self.dtype(slot)))),
-            )
-            .collect();
+        let parameters: Vec<String> =
+            outputs
+                .iter()
+                .map(|(slot, _)| format!("AURA_MEMORY {}* o{slot}", c_type(self.dtype(*slot))))
+                .chain(inputs.iter().map(|&slot| {
+                    format!("const AURA_MEMORY {}* p{slot}", c_type(self.dtype(slot)))
+                }))
+                .collect();
         writeln!(
             self.source,
-            "extern \"C\" __global__ void {name}({}) {{\n    \
+            "AURA_KERNEL void {name}({} AURA_PLACE) {{\n    \
              long long j = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n{body}}}",
             parameters.join(", ")
         )
@@ -2028,7 +2078,7 @@ impl<'a> Generator<'a> {
         let target = join(inner, size, &lane, "i");
         writeln!(
             self.source,
-            "extern \"C\" __global__ void k{slot}({ty}* out{parameters}) {{\n    \
+            "AURA_KERNEL void k{slot}(AURA_MEMORY {ty}* out{parameters} AURA_PLACE) {{\n    \
              long long j = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
              if (j >= {count}LL) return;\n    \
              long long i = (long long){index};\n    \
@@ -2078,7 +2128,7 @@ impl<'a> Generator<'a> {
             let threads = checked_mul(lanes, parts, "reduction thread count")?;
             writeln!(
                 self.source,
-                "extern \"C\" __global__ void k{slot}r0(long long* out{parameters}) {{\n    \
+                "AURA_KERNEL void k{slot}r0(AURA_MEMORY long long* out{parameters} AURA_PLACE) {{\n    \
                  long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
                  if (t >= {threads}LL) return;\n    \
                  long long part = t % {parts}LL;\n    \
@@ -2090,7 +2140,7 @@ impl<'a> Generator<'a> {
                  if (value {wins} best || (value != value && best == best)) {{ best = value; place = k; }}\n    \
                  }}\n    \
                  out[t] = place;\n}}\n\
-                 extern \"C\" __global__ void k{slot}(long long* out{parameters}, const long long* in) {{\n    \
+                 AURA_KERNEL void k{slot}(AURA_MEMORY long long* out{parameters}, const AURA_MEMORY long long* in AURA_PLACE) {{\n    \
                  long long lane = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
                  if (lane >= {lanes}LL) return;\n    \
                  long long start = lane * {length}LL;\n    \
@@ -2133,7 +2183,7 @@ impl<'a> Generator<'a> {
         }
         writeln!(
             self.source,
-            "extern \"C\" __global__ void k{slot}(long long* out{parameters}) {{\n    \
+            "AURA_KERNEL void k{slot}(AURA_MEMORY long long* out{parameters} AURA_PLACE) {{\n    \
              long long lane = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
              if (lane >= {lanes}LL) return;\n    \
              const long long step = {inner}LL;\n    \
@@ -2214,7 +2264,7 @@ impl<'a> Generator<'a> {
                     let join = combine("acc", "in[base + part * step]");
                     writeln!(
                         self.source,
-                        "extern \"C\" __global__ void k{slot}r0({ty}* out{parameters}) {{\n    \
+                        "AURA_KERNEL void k{slot}r0(AURA_MEMORY {ty}* out{parameters} AURA_PLACE) {{\n    \
                          long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
                          if (t >= {threads}LL) return;\n    \
                          const long long step = {inner}LL;\n    \
@@ -2223,7 +2273,7 @@ impl<'a> Generator<'a> {
                          {ty} acc = {first};\n    \
                          for (long long k = part + {parts}LL; k < {length}LL; k += {parts}LL) acc = {step_code};\n    \
                          out[t] = acc;\n}}\n\
-                         extern \"C\" __global__ void k{slot}({out_ty}* out, const {ty}* in) {{\n    \
+                         AURA_KERNEL void k{slot}(AURA_MEMORY {out_ty}* out, const AURA_MEMORY {ty}* in AURA_PLACE) {{\n    \
                          long long lane = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
                          if (lane >= {lanes}LL) return;\n    \
                          const long long step = {inner}LL;\n    \
@@ -2262,7 +2312,7 @@ impl<'a> Generator<'a> {
                 let step = combine("acc", &next);
                 writeln!(
                     self.source,
-                    "extern \"C\" __global__ void k{slot}({out_ty}* out{parameters}) {{\n    \
+                    "AURA_KERNEL void k{slot}(AURA_MEMORY {out_ty}* out{parameters} AURA_PLACE) {{\n    \
                      long long lane = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
                      if (lane >= {lanes}LL) return;\n    \
                      const long long step = {inner}LL;\n    \
@@ -2313,12 +2363,12 @@ impl<'a> Generator<'a> {
                     };
                     let parameters = match input {
                         None => parameters.clone(),
-                        Some(_) => format!(", const {ty}* in"),
+                        Some(_) => format!(", const AURA_MEMORY {ty}* in"),
                     };
                     let stage_ty = if last { out_ty } else { ty };
                     writeln!(
                         self.source,
-                        "extern \"C\" __global__ void k{slot}r{stage}({stage_ty}* out{parameters}) {{\n    \
+                        "AURA_KERNEL void k{slot}r{stage}(AURA_MEMORY {stage_ty}* out{parameters} AURA_PLACE) {{\n    \
                          long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
                          if (t >= {threads}LL) return;\n    \
                          {ty} acc = {first};\n    \
@@ -2457,6 +2507,7 @@ impl<'a> Generator<'a> {
             None
         };
         if (spread.is_some() || wide.0.is_some() || wide.1.is_some())
+            && self.target == Target::Cuda
             && !self.source.contains(ADDRESSES)
         {
             self.source.push_str(ADDRESSES);
@@ -2564,7 +2615,7 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
-    fn generate(mut self) -> Result<Program> {
+    pub(super) fn generate(mut self) -> Result<Program> {
         for slot in 0..self.plan.slots.len() {
             let Slot::Step {
                 operation, inputs, ..
@@ -2591,6 +2642,11 @@ impl<'a> Generator<'a> {
                 Operation::ArgReduce { largest, axis } => {
                     self.arg_reduce(slot, *largest, *axis, inputs[0])?;
                 }
+                Operation::Packed(_) | Operation::Sample | Operation::Paged(_)
+                    if self.target == Target::Metal =>
+                {
+                    self.metal_kernels(slot, operation, inputs)?;
+                }
                 Operation::Packed(op) => self.packed(slot, op, inputs)?,
                 Operation::Sample => self.sample(slot, inputs)?,
                 Operation::Paged(paged) => self.paged(slot, *paged, inputs)?,
@@ -2602,6 +2658,9 @@ impl<'a> Generator<'a> {
                 }
                 _ => self.map(slot)?,
             }
+        }
+        if self.target == Target::Metal {
+            self.metal_products()?;
         }
         self.launch_maps()?;
         Ok(Program {
@@ -2681,7 +2740,7 @@ fn unary(code: i64, dtype: Kind, operand: &str) -> String {
 
 /// The CUDA C for `plan` and the actions that run it.
 pub(crate) fn generate(plan: &Plan) -> Result<Program> {
-    Generator::new(plan)?.generate()
+    Generator::new(plan, Target::Cuda)?.generate()
 }
 
 /// The buffers each action of `program` is the last to read, leaving out

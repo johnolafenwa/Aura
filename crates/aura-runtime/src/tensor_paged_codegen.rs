@@ -1,4 +1,5 @@
-//! The CUDA kernels of the operations on a paged cache.
+//! The kernels of the operations on a paged cache. The ones that write
+//! and read pages are the same text on CUDA and Metal.
 //!
 //! Attention over a cache is limited by how fast the GPU reads memory, so
 //! its kernel reads each page once for all the query heads that share it,
@@ -176,10 +177,10 @@ impl Generator<'_> {
         let value = self.element(slot, values, "j", &arguments);
         writeln!(
             self.source,
-            "extern \"C\" __global__ void k{slot}({ty}* out{parameters}) {{\n    \
+            "AURA_KERNEL void k{slot}(AURA_MEMORY {ty}* out{parameters} AURA_PLACE) {{\n    \
              long long j = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
              if (j >= {threads}LL) return;\n    \
-             const int* token = p{table} + (j / {entry}) * {TOKEN_ENTRIES};\n    \
+             const AURA_MEMORY int* token = p{table} + (j / {entry}) * {TOKEN_ENTRIES};\n    \
              if (token[0] < 0) return;\n    \
              const long long page = p{table}[{pages} + (long long)token[0] * {row} + token[1] / {page_tokens}];\n    \
              const int head = (int)(j % {entry} / {width});\n    \
@@ -264,15 +265,15 @@ impl Generator<'_> {
         let blocks = checked_mul(sizes.spans.div_ceil(WARPS), groups, "attention blocks")?;
         writeln!(
             self.source,
-            "extern \"C\" __global__ void k{slot}s(float* out{parameters}) {{\n    \
+            "AURA_KERNEL void k{slot}s(AURA_MEMORY float* out{parameters} AURA_PLACE) {{\n    \
              AURA_WARP\n    \
              const int group = blockIdx.x % {groups};\n    \
              const int item = (blockIdx.x / {groups}) * {WARPS} + warp;\n    \
              if (item >= {spans}) return;\n    \
-             const int* span = p{table} + {first_span} + item * {SPAN_ENTRIES};\n    \
+             const AURA_MEMORY int* span = p{table} + {first_span} + item * {SPAN_ENTRIES};\n    \
              const int token = span[0], first = span[1], count = span[2];\n    \
              if (count <= 0) return;\n    \
-             const int* pages = p{table} + {first_page} + (long long)p{table}[token * {TOKEN_ENTRIES}] * {row} + first;\n    \
+             const AURA_MEMORY int* pages = p{table} + {first_page} + (long long)p{table}[token * {TOKEN_ENTRIES}] * {row} + first;\n    \
              const int left = p{table}[token * {TOKEN_ENTRIES} + 1] + 1 - first * {page_tokens};\n    \
              AURA_LANES(float, query, {shared} * {each});\n    \
              AURA_LANES(float, mixed, {shared} * {each});\n    \
@@ -328,7 +329,7 @@ impl Generator<'_> {
              }}\n        \
              }}\n    \
              }}\n    \
-             float* to = out + ((long long)item * {groups} + group) * {shared} * {record};\n    \
+             AURA_MEMORY float* to = out + ((long long)item * {groups} + group) * {shared} * {record};\n    \
              AURA_EACH {{\n        \
              const int lane = t * {each};\n        \
              AURA_UNROLL for (int r = 0; r < {shared}; r++) {{\n            \
@@ -364,19 +365,19 @@ impl Generator<'_> {
         let count = len(self.shape(slot))?;
         writeln!(
             self.source,
-            "extern \"C\" __global__ void k{slot}({ty}* out, const int* table, const float* in) {{\n    \
+            "AURA_KERNEL void k{slot}(AURA_MEMORY {ty}* out, const AURA_MEMORY int* table, const AURA_MEMORY float* in AURA_PLACE) {{\n    \
              long long j = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n    \
              if (j >= {count}LL) return;\n    \
-             const int* token = table + (j / {all}) * {TOKEN_ENTRIES};\n    \
+             const AURA_MEMORY int* token = table + (j / {all}) * {TOKEN_ENTRIES};\n    \
              const int spans = token[3];\n    \
              if (spans <= 0) {{ out[j] = ({ty})0.0f; return; }}\n    \
              const int at = (int)(j % {width}) + 2;\n    \
-             const float* from = in + ((long long)token[2] * {heads} + j / {width} % {heads}) * {record};\n    \
+             const AURA_MEMORY float* from = in + ((long long)token[2] * {heads} + j / {width} % {heads}) * {record};\n    \
              float top = from[0];\n    \
              for (int k = 1; k < spans; k++) top = fmaxf(top, from[(long long)k * {step}]);\n    \
              float mass = 0.0f, mixed = 0.0f;\n    \
              for (int k = 0; k < spans; k++) {{\n        \
-             const float* span = from + (long long)k * {step};\n        \
+             const AURA_MEMORY float* span = from + (long long)k * {step};\n        \
              const float kept = spans == 1 ? 1.0f : expf(span[0] - top);\n        \
              mass += kept * span[1];\n        \
              mixed += kept * span[at];\n    \
