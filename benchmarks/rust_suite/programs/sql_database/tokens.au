@@ -1,0 +1,367 @@
+# Splits SQL text into tokens, SPEC.md section 3.
+import numbers64
+from faults import Fault
+
+
+public enum Kind:
+    """What a token is. The reserved words each have a kind of their own."""
+    End
+    Name
+    Integer
+    Decimal
+    Text
+    # Symbols.
+    Open
+    Close
+    Comma
+    Dot
+    Semicolon
+    Star
+    Plus
+    Minus
+    Slash
+    Percent
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    Concat
+    # Reserved words.
+    And
+    As
+    Asc
+    Begin
+    Between
+    By
+    Case
+    Cast
+    Check
+    Checkpoint
+    Commit
+    Create
+    Default
+    Delete
+    Desc
+    Distinct
+    Drop
+    Else
+    EndWord
+    Exists
+    Explain
+    From
+    Group
+    Having
+    In
+    Index
+    Insert
+    Into
+    Is
+    Join
+    Key
+    Left
+    Like
+    Limit
+    Not
+    Null
+    Offset
+    On
+    Or
+    Order
+    Primary
+    Rollback
+    Select
+    Set
+    Table
+    Then
+    Union
+    Unique
+    Update
+    Values
+    When
+    Where
+
+
+public class Token:
+    """One token. `text` is the lower-case name or the contents of a text
+    literal, and `number` is the value of a numeric literal. A decimal's value
+    is in hundredths."""
+    public kind: Kind
+    public text: str
+    public number: int64
+    # The bytes of the statement that it was read from.
+    public start: int64
+    public end: int64
+
+
+TAB: uint8 = 9
+NEWLINE: uint8 = 10
+RETURN: uint8 = 13
+SPACE: uint8 = 32
+QUOTE: uint8 = 39
+MINUS: uint8 = 45
+POINT: uint8 = 46
+UNDERSCORE: uint8 = 95
+
+
+def word_kind(word: str) -> Kind:
+    """The kind of a lower-case word."""
+    return match word:
+        case "and": Kind.And
+        case "as": Kind.As
+        case "asc": Kind.Asc
+        case "begin": Kind.Begin
+        case "between": Kind.Between
+        case "by": Kind.By
+        case "case": Kind.Case
+        case "cast": Kind.Cast
+        case "check": Kind.Check
+        case "checkpoint": Kind.Checkpoint
+        case "commit": Kind.Commit
+        case "create": Kind.Create
+        case "default": Kind.Default
+        case "delete": Kind.Delete
+        case "desc": Kind.Desc
+        case "distinct": Kind.Distinct
+        case "drop": Kind.Drop
+        case "else": Kind.Else
+        case "end": Kind.EndWord
+        case "exists": Kind.Exists
+        case "explain": Kind.Explain
+        case "from": Kind.From
+        case "group": Kind.Group
+        case "having": Kind.Having
+        case "in": Kind.In
+        case "index": Kind.Index
+        case "insert": Kind.Insert
+        case "into": Kind.Into
+        case "is": Kind.Is
+        case "join": Kind.Join
+        case "key": Kind.Key
+        case "left": Kind.Left
+        case "like": Kind.Like
+        case "limit": Kind.Limit
+        case "not": Kind.Not
+        case "null": Kind.Null
+        case "offset": Kind.Offset
+        case "on": Kind.On
+        case "or": Kind.Or
+        case "order": Kind.Order
+        case "primary": Kind.Primary
+        case "rollback": Kind.Rollback
+        case "select": Kind.Select
+        case "set": Kind.Set
+        case "table": Kind.Table
+        case "then": Kind.Then
+        case "union": Kind.Union
+        case "unique": Kind.Unique
+        case "update": Kind.Update
+        case "values": Kind.Values
+        case "when": Kind.When
+        case "where": Kind.Where
+        case _: Kind.Name
+
+
+def is_digit(byte: uint8) -> bool:
+    ensures result == (48 <= byte and byte <= 57)
+    return byte >= 48 and byte <= 57
+
+
+def starts_name(byte: uint8) -> bool:
+    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == UNDERSCORE
+
+
+def continues_name(byte: uint8) -> bool:
+    return starts_name(byte) or is_digit(byte)
+
+
+def is_space(byte: uint8) -> bool:
+    return byte == SPACE or byte == NEWLINE or byte == TAB or byte == RETURN
+
+
+def skip_space(data: list[uint8], start: int64) -> int64:
+    """The position of the next token, past white space and comments."""
+    requires 0 <= start and start <= len(data)
+    ensures start <= result and result <= len(data)
+    mut at = start
+    while at < len(data):
+        invariant start <= at and at <= len(data)
+        decreases len(data) - at
+        if is_space(data[at]):
+            at += 1
+        elif data[at] == MINUS and at + 1 < len(data) and data[at + 1] == MINUS:
+            while at < len(data) and data[at] != NEWLINE:
+                invariant start <= at and at <= len(data)
+                decreases len(data) - at
+                at += 1
+        else:
+            return at
+    return at
+
+
+def name_end(data: list[uint8], start: int64) -> int64:
+    """The position after the name that starts at `start`."""
+    requires 0 <= start and start < len(data)
+    ensures start < result and result <= len(data)
+    mut at = start + 1
+    while at < len(data) and continues_name(data[at]):
+        invariant start < at and at <= len(data)
+        decreases len(data) - at
+        at += 1
+    return at
+
+
+def lower_text(data: list[uint8], start: int64, end: int64) -> str:
+    """The ASCII name in `data[start:end]`, in lower case."""
+    requires 0 <= start and start <= end and end <= len(data)
+    mut name = data[start:end]
+    for i in range(len(name)):
+        if name[i] >= 65 and name[i] <= 90:
+            name[i] += 32
+    match own str.from_bytes(name):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            # Names are ASCII, so this does not happen.
+            return ""
+
+
+def read_number(data: list[uint8], start: int64) -> Result[Token, Fault]:
+    """The integer or decimal literal at `start`."""
+    requires 0 <= start and start < len(data)
+    mut at = start
+    mut value: int128 = 0
+    while at < len(data) and is_digit(data[at]):
+        invariant start <= at and at <= len(data)
+        decreases len(data) - at
+        value = value * 10 + (data[at] as int128) - 48
+        if value > 100000000000000000000:
+            return Result.Err(Fault.Overflow)
+        at += 1
+    if at + 1 >= len(data) or data[at] != POINT or not is_digit(data[at + 1]):
+        number = try numbers64.fit(value)
+        return Result.Ok(Token(kind=Kind.Integer, text="", number=number, start=start, end=at))
+    at += 1
+    first = at
+    mut fraction: int128 = 0
+    while at < len(data) and is_digit(data[at]):
+        invariant first <= at and at <= len(data)
+        decreases len(data) - at
+        if at - first >= 2:
+            return Result.Err(Fault.Syntax)
+        fraction = fraction * 10 + (data[at] as int128) - 48
+        at += 1
+    if at - first == 1:
+        fraction *= 10
+    number = try numbers64.fit(value * 100 + fraction)
+    return Result.Ok(Token(kind=Kind.Decimal, text="", number=number, start=start, end=at))
+
+
+def read_text(data: list[uint8], start: int64) -> Result[Token, Fault]:
+    """The text literal whose first quote is at `start`."""
+    requires 0 <= start and start < len(data)
+    mut bytes: list[uint8] = []
+    mut at = start + 1
+    while at < len(data):
+        invariant start < at
+        decreases len(data) - at
+        if data[at] != QUOTE:
+            bytes.append(data[at])
+            at += 1
+        elif at + 1 < len(data) and data[at + 1] == QUOTE:
+            bytes.append(QUOTE)
+            at += 2
+        else:
+            match own str.from_bytes(bytes):
+                case Result.Ok(text):
+                    return Result.Ok(
+                        Token(kind=Kind.Text, text=text, number=0, start=start, end=at + 1)
+                    )
+                case Result.Err(_):
+                    return Result.Err(Fault.Syntax)
+    return Result.Err(Fault.Syntax)
+
+
+def symbol_kind(byte: uint8, next: uint8) -> (Kind, int64):
+    """The kind and the size of the symbol that starts with these bytes. The
+    kind is `End` when there is no such symbol."""
+    match byte:
+        case 40:
+            return (Kind.Open, 1)
+        case 41:
+            return (Kind.Close, 1)
+        case 44:
+            return (Kind.Comma, 1)
+        case 46:
+            return (Kind.Dot, 1)
+        case 59:
+            return (Kind.Semicolon, 1)
+        case 42:
+            return (Kind.Star, 1)
+        case 43:
+            return (Kind.Plus, 1)
+        case 45:
+            return (Kind.Minus, 1)
+        case 47:
+            return (Kind.Slash, 1)
+        case 37:
+            return (Kind.Percent, 1)
+        case 61:
+            return (Kind.Equal, 1)
+        case 33:
+            if next == 61:
+                return (Kind.Unequal, 2)
+        case 60:
+            if next == 62:
+                return (Kind.Unequal, 2)
+            if next == 61:
+                return (Kind.LessEqual, 2)
+            return (Kind.Less, 1)
+        case 62:
+            if next == 61:
+                return (Kind.GreaterEqual, 2)
+            return (Kind.Greater, 1)
+        case 124:
+            if next == 124:
+                return (Kind.Concat, 2)
+        case _:
+            pass
+    return (Kind.End, 1)
+
+
+public def split(text: str) -> Result[list[Token], Fault]:
+    """Every token of `text`, then one `End` token."""
+    data = text.to_bytes()
+    mut found: list[Token] = []
+    mut at = skip_space(data, 0)
+    while at < len(data):
+        invariant 0 <= at and at <= len(data)
+        byte = data[at]
+        if starts_name(byte):
+            end = name_end(data, at)
+            name = lower_text(data, at, end)
+            found.append(Token(kind=word_kind(name), text=name, number=0, start=at, end=end))
+            at = end
+        elif is_digit(byte):
+            token = try read_number(data, at)
+            at = token.end
+            found.append(token)
+        elif byte == QUOTE:
+            token = try read_text(data, at)
+            at = token.end
+            found.append(token)
+        else:
+            mut next: uint8 = 0
+            if at + 1 < len(data):
+                next = data[at + 1]
+            kind, size = symbol_kind(byte, next)
+            if kind == Kind.End:
+                return Result.Err(Fault.Syntax)
+            found.append(Token(kind=kind, text="", number=0, start=at, end=at + size))
+            at += size
+        if at < 0 or at > len(data):
+            return Result.Err(Fault.Syntax)
+        at = skip_space(data, at)
+    found.append(Token(kind=Kind.End, text="", number=0, start=len(data), end=len(data)))
+    return Result.Ok(found)

@@ -1,0 +1,216 @@
+# The parsed form of a statement, SPEC.md section 4. Names are still names
+# here. The binder gives them their meaning.
+from values import ColumnType
+from values import Value
+
+
+public enum Operator:
+    Add
+    Subtract
+    Multiply
+    Divide
+    Remainder
+
+
+public enum Relation:
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+
+
+public enum UnaryOperator:
+    Negate
+    Not
+    # `operand IS NULL`.
+    IsNull
+
+
+public enum Expr:
+    Literal(value: Value)
+    # `source` is empty for a name without one.
+    Column(source: str, name: str)
+    Unary(operator: UnaryOperator, operand: indirect Expr)
+    And(sides: indirect Pair)
+    Or(sides: indirect Pair)
+    Arithmetic(operator: Operator, sides: indirect Pair)
+    Compare(relation: Relation, sides: indirect Pair)
+    Concat(sides: indirect Pair)
+    # The left side is matched against the pattern on the right.
+    Like(sides: indirect Pair)
+    Between(interval: indirect Interval)
+    InList(test: indirect Membership)
+    InQuery(test: indirect QueryMembership)
+    Exists(query: indirect Query)
+    Scalar(query: indirect Query)
+    Case(cases: indirect Cases)
+    Cast(cast: indirect Conversion)
+    Call(call: indirect Call)
+
+
+public class Pair:
+    """The two operands of an operator."""
+    public left: Expr
+    public right: Expr
+
+
+public class Interval:
+    """`operand BETWEEN low AND high`."""
+    public operand: Expr
+    public low: Expr
+    public high: Expr
+
+
+public class Membership:
+    """`operand IN (items)`."""
+    public operand: Expr
+    public items: list[Expr]
+
+
+public class QueryMembership:
+    """`operand IN (query)`."""
+    public operand: Expr
+    public query: Query
+
+
+public class Conversion:
+    """`CAST(operand AS kind)`."""
+    public operand: Expr
+    public kind: ColumnType
+
+
+public class Cases:
+    """`CASE [subject] WHEN ... THEN ... [ELSE otherwise] END`."""
+    public subject: Expr | None
+    public arms: list[Arm]
+    public otherwise: Expr | None
+
+
+public class Arm:
+    public condition: Expr
+    public result: Expr
+
+
+public class Call:
+    """A function or an aggregate. `star` is for `COUNT(*)`."""
+    public name: str
+    public arguments: list[Expr]
+    public star: bool
+    public distinct: bool
+
+
+public class Query:
+    """Selects joined by `UNION`, and what applies to them together."""
+    public selects: list[Select]
+    # For each select after the first, whether it came after `UNION ALL`.
+    public keeps_all: list[bool]
+    public order: list[OrderItem]
+    public limit: Expr | None
+    public offset: Expr | None
+
+
+public class OrderItem:
+    public key: Expr
+    public descending: bool
+
+
+public class Select:
+    public distinct: bool
+    public items: list[Item]
+    public sources: list[Source]
+    public filter: Expr | None
+    public group: list[Expr]
+    public having: Expr | None
+
+
+public enum Item:
+    """One part of a select list."""
+    Everything
+    EverythingOf(source: str)
+    # `alias` is empty when there is none.
+    Output(value: Expr, alias: str)
+
+
+public class Source:
+    """A table or a query in `FROM`, and how it joins the ones before it."""
+    # Empty for a query.
+    public table: str
+    public query: indirect Query | None
+    # The alias, or else the table's name.
+    public name: str
+    public is_left: bool
+    public condition: Expr | None
+
+
+public class ColumnDefinition:
+    public name: str
+    public kind: ColumnType
+    public is_primary: bool
+    public is_unique: bool
+    public not_null: bool
+    public default: Value
+    public check: Expr | None
+
+
+public class TableDefinition:
+    public name: str
+    public columns: list[ColumnDefinition]
+    # The statement as it was written, which the catalog keeps.
+    public text: str
+
+
+public class IndexDefinition:
+    public name: str
+    public table: str
+    public columns: list[str]
+    public is_unique: bool
+    public text: str
+
+
+public enum Rows:
+    """Where an `INSERT` takes its rows from."""
+    Listed(rows: list[list[Expr]])
+    Queried(query: Query)
+
+
+public class Insertion:
+    public table: str
+    # Empty when the statement names no columns.
+    public columns: list[str]
+    public rows: Rows
+
+
+public class Assignment:
+    public column: str
+    public value: Expr
+
+
+public class Change:
+    """An `UPDATE`."""
+    public table: str
+    public assignments: list[Assignment]
+    public filter: Expr | None
+
+
+public class Removal:
+    """A `DELETE`."""
+    public table: str
+    public filter: Expr | None
+
+
+public enum Statement:
+    CreateTable(definition: TableDefinition)
+    CreateIndex(definition: IndexDefinition)
+    DropTable(name: str)
+    DropIndex(name: str)
+    Insert(insertion: Insertion)
+    Update(change: Change)
+    Delete(removal: Removal)
+    Run(query: Query)
+    Explain(query: Query)
+    Begin
+    Commit
+    Rollback
+    Checkpoint

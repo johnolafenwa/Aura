@@ -1,0 +1,613 @@
+# Tokens to statements, SPEC.md section 4. Each method reads one rule of the
+# grammar and leaves the parser at the token after it.
+import reader
+from ast import Arm
+from ast import Assignment
+from ast import Call
+from ast import Cases
+from ast import Change
+from ast import ColumnDefinition
+from ast import Conversion
+from ast import Expr
+from ast import IndexDefinition
+from ast import Insertion
+from ast import Item
+from ast import Membership
+from ast import Operator
+from ast import OrderItem
+from ast import Pair
+from ast import Query
+from ast import QueryMembership
+from ast import Interval
+from ast import Relation
+from ast import Removal
+from ast import Rows
+from ast import Select
+from ast import Source
+from ast import Statement
+from ast import TableDefinition
+from ast import UnaryOperator
+from faults import Fault
+from tokens import Kind
+from reader import Reader
+from values import ColumnType
+from values import Value
+
+
+class Parser:
+    input: Reader
+    # Whether a query may stand inside an expression here.
+    allows_queries: bool
+
+    # Expressions, from the loosest operator to the tightest.
+
+    def expression(mut self) -> Result[Expr, Fault]:
+        mut left = try self.conjunction()
+        while self.input.accept(Kind.Or):
+            right = try self.conjunction()
+            left = Expr.Or(Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    def expressions(mut self) -> Result[list[Expr], Fault]:
+        """One or more expressions with commas between them."""
+        mut found: list[Expr] = []
+        while true:
+            found.append(try self.expression())
+            if not self.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    def conjunction(mut self) -> Result[Expr, Fault]:
+        mut left = try self.negation()
+        while self.input.accept(Kind.And):
+            right = try self.negation()
+            left = Expr.And(Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    def negation(mut self) -> Result[Expr, Fault]:
+        if self.input.accept(Kind.Not):
+            return Result.Ok(Expr.Unary(UnaryOperator.Not, try self.negation()))
+        return self.condition()
+
+    def condition(mut self) -> Result[Expr, Fault]:
+        """Comparisons and the other tests, which associate to the left."""
+        mut left = try self.sum()
+        while true:
+            relation = relation_of(self.input.peek())
+            if relation is not None:
+                self.input.step()
+                right = try self.sum()
+                left = Expr.Compare(relation, Pair(left=left, right=right))
+            elif self.input.accept(Kind.Is):
+                negated = self.input.accept(Kind.Not)
+                try self.input.expect(Kind.Null)
+                left = negated_if(negated, Expr.Unary(UnaryOperator.IsNull, left))
+            elif self.starts_test():
+                negated = self.input.accept(Kind.Not)
+                left = negated_if(negated, try self.test(left))
+            else:
+                return Result.Ok(left)
+
+    def starts_test(self) -> bool:
+        """Whether `[NOT] BETWEEN`, `[NOT] IN` or `[NOT] LIKE` comes next."""
+        mut kind = self.input.peek()
+        if kind == Kind.Not:
+            kind = self.input.kind_after(1)
+        return kind == Kind.Between or kind == Kind.In or kind == Kind.Like
+
+    def test(mut self, operand: own Expr) -> Result[Expr, Fault]:
+        if self.input.accept(Kind.Between):
+            low = try self.sum()
+            try self.input.expect(Kind.And)
+            high = try self.sum()
+            return Result.Ok(Expr.Between(Interval(operand=operand, low=low, high=high)))
+        if self.input.accept(Kind.Like):
+            pattern = try self.sum()
+            return Result.Ok(Expr.Like(Pair(left=operand, right=pattern)))
+        try self.input.expect(Kind.In)
+        try self.input.expect(Kind.Open)
+        if self.input.peek() == Kind.Select:
+            query = try self.nested_query()
+            try self.input.expect(Kind.Close)
+            return Result.Ok(Expr.InQuery(QueryMembership(operand=operand, query=query)))
+        items = try self.expressions()
+        try self.input.expect(Kind.Close)
+        return Result.Ok(Expr.InList(Membership(operand=operand, items=items)))
+
+    def sum(mut self) -> Result[Expr, Fault]:
+        mut left = try self.product()
+        while true:
+            if self.input.accept(Kind.Plus):
+                right = try self.product()
+                left = Expr.Arithmetic(Operator.Add, Pair(left=left, right=right))
+            elif self.input.accept(Kind.Minus):
+                right = try self.product()
+                left = Expr.Arithmetic(Operator.Subtract, Pair(left=left, right=right))
+            else:
+                return Result.Ok(left)
+
+    def product(mut self) -> Result[Expr, Fault]:
+        mut left = try self.joined_text()
+        while true:
+            if self.input.accept(Kind.Star):
+                right = try self.joined_text()
+                left = Expr.Arithmetic(Operator.Multiply, Pair(left=left, right=right))
+            elif self.input.accept(Kind.Slash):
+                right = try self.joined_text()
+                left = Expr.Arithmetic(Operator.Divide, Pair(left=left, right=right))
+            elif self.input.accept(Kind.Percent):
+                right = try self.joined_text()
+                left = Expr.Arithmetic(Operator.Remainder, Pair(left=left, right=right))
+            else:
+                return Result.Ok(left)
+
+    def joined_text(mut self) -> Result[Expr, Fault]:
+        mut left = try self.signed()
+        while self.input.accept(Kind.Concat):
+            right = try self.signed()
+            left = Expr.Concat(Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    def signed(mut self) -> Result[Expr, Fault]:
+        if self.input.accept(Kind.Minus):
+            return Result.Ok(Expr.Unary(UnaryOperator.Negate, try self.signed()))
+        return self.operand()
+
+    def operand(mut self) -> Result[Expr, Fault]:
+        """The parts that operators join."""
+        match self.input.peek():
+            case Kind.Integer | Kind.Decimal | Kind.Text | Kind.Null:
+                return Result.Ok(Expr.Literal(try self.literal()))
+            case Kind.Name:
+                return self.named()
+            case Kind.Open:
+                self.input.step()
+                if self.input.peek() == Kind.Select:
+                    query = try self.nested_query()
+                    try self.input.expect(Kind.Close)
+                    return Result.Ok(Expr.Scalar(query))
+                inner = try self.expression()
+                try self.input.expect(Kind.Close)
+                return Result.Ok(inner)
+            case Kind.Exists:
+                return self.existence()
+            case Kind.Not:
+                self.input.step()
+                return Result.Ok(Expr.Unary(UnaryOperator.Not, try self.existence()))
+            case Kind.Case:
+                return self.cases()
+            case Kind.Cast:
+                self.input.step()
+                try self.input.expect(Kind.Open)
+                operand = try self.expression()
+                try self.input.expect(Kind.As)
+                kind = try self.column_type()
+                try self.input.expect(Kind.Close)
+                return Result.Ok(Expr.Cast(Conversion(operand=operand, kind=kind)))
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def literal(mut self) -> Result[Value, Fault]:
+        number = self.input.number()
+        kind = self.input.peek()
+        if kind == Kind.Text:
+            text = self.input.word()
+            self.input.step()
+            return Result.Ok(Value.Text(text))
+        self.input.step()
+        match kind:
+            case Kind.Integer:
+                return Result.Ok(Value.Int(number))
+            case Kind.Decimal:
+                return Result.Ok(Value.Dec(number))
+            case Kind.Null:
+                return Result.Ok(Value.Null)
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def named(mut self) -> Result[Expr, Fault]:
+        """A column, a column with its source, or a call."""
+        first = try self.input.name()
+        if self.input.accept(Kind.Dot):
+            second = try self.input.name()
+            return Result.Ok(Expr.Column(first, second))
+        if self.input.accept(Kind.Open):
+            return self.call(first)
+        return Result.Ok(Expr.Column("", first))
+
+    def call(mut self, name: own str) -> Result[Expr, Fault]:
+        """A call, from after its opening parenthesis."""
+        is_count = name == "count"
+        mut arguments: list[Expr] = []
+        star = is_count and self.input.accept(Kind.Star)
+        distinct = is_count and not star and self.input.accept(Kind.Distinct)
+        if not star and (distinct or self.input.peek() != Kind.Close):
+            arguments = try self.expressions()
+        try self.input.expect(Kind.Close)
+        return Result.Ok(
+            Expr.Call(Call(name=name, arguments=arguments, star=star, distinct=distinct))
+        )
+
+    def existence(mut self) -> Result[Expr, Fault]:
+        try self.input.expect(Kind.Exists)
+        try self.input.expect(Kind.Open)
+        query = try self.nested_query()
+        try self.input.expect(Kind.Close)
+        return Result.Ok(Expr.Exists(query))
+
+    def cases(mut self) -> Result[Expr, Fault]:
+        try self.input.expect(Kind.Case)
+        mut subject: Expr | None = None
+        if self.input.peek() != Kind.When:
+            subject = try self.expression()
+        mut arms: list[Arm] = []
+        while self.input.accept(Kind.When):
+            condition = try self.expression()
+            try self.input.expect(Kind.Then)
+            result = try self.expression()
+            arms.append(Arm(condition=condition, result=result))
+        if arms.is_empty():
+            return Result.Err(Fault.Syntax)
+        mut otherwise: Expr | None = None
+        if self.input.accept(Kind.Else):
+            otherwise = try self.expression()
+        try self.input.expect(Kind.EndWord)
+        return Result.Ok(Expr.Case(Cases(subject=subject, arms=arms, otherwise=otherwise)))
+
+    def column_type(mut self) -> Result[ColumnType, Fault]:
+        name = try self.input.name()
+        match name:
+            case "integer":
+                return Result.Ok(ColumnType.Integer)
+            case "decimal":
+                return Result.Ok(ColumnType.Decimal)
+            case "text":
+                return Result.Ok(ColumnType.Text)
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    # Queries.
+
+    def nested_query(mut self) -> Result[Query, Fault]:
+        """A query inside an expression."""
+        if not self.allows_queries:
+            return Result.Err(Fault.Syntax)
+        return self.query()
+
+    def query(mut self) -> Result[Query, Fault]:
+        mut selects = [try self.select()]
+        mut keeps_all: list[bool] = []
+        while self.input.accept(Kind.Union):
+            all_rows = self.input.peek() == Kind.Name and self.input.word() == "all"
+            if all_rows:
+                self.input.step()
+            keeps_all.append(all_rows)
+            selects.append(try self.select())
+        mut order: list[OrderItem] = []
+        if self.input.accept(Kind.Order):
+            try self.input.expect(Kind.By)
+            while true:
+                key = try self.expression()
+                descending = self.input.accept(Kind.Desc)
+                if not descending:
+                    _ = self.input.accept(Kind.Asc)
+                order.append(OrderItem(key=key, descending=descending))
+                if not self.input.accept(Kind.Comma):
+                    break
+        mut limit: Expr | None = None
+        mut offset: Expr | None = None
+        if self.input.accept(Kind.Limit):
+            limit = try self.expression()
+            if self.input.accept(Kind.Offset):
+                offset = try self.expression()
+        return Result.Ok(
+            Query(selects=selects, keeps_all=keeps_all, order=order, limit=limit, offset=offset)
+        )
+
+    def select(mut self) -> Result[Select, Fault]:
+        try self.input.expect(Kind.Select)
+        distinct = self.input.accept(Kind.Distinct)
+        mut items: list[Item] = []
+        while true:
+            items.append(try self.item())
+            if not self.input.accept(Kind.Comma):
+                break
+        mut sources: list[Source] = []
+        if self.input.accept(Kind.From):
+            sources = try self.sources()
+        mut filter: Expr | None = None
+        if self.input.accept(Kind.Where):
+            filter = try self.expression()
+        mut group: list[Expr] = []
+        if self.input.accept(Kind.Group):
+            try self.input.expect(Kind.By)
+            group = try self.expressions()
+        mut having: Expr | None = None
+        if self.input.accept(Kind.Having):
+            having = try self.expression()
+        return Result.Ok(
+            Select(
+                distinct=distinct,
+                items=items,
+                sources=sources,
+                filter=filter,
+                group=group,
+                having=having,
+            )
+        )
+
+    def item(mut self) -> Result[Item, Fault]:
+        if self.input.accept(Kind.Star):
+            return Result.Ok(Item.Everything)
+        if self.input.peek() == Kind.Name and self.input.kind_after(1) == Kind.Dot:
+            if self.input.kind_after(2) == Kind.Star:
+                source = try self.input.name()
+                self.input.step()
+                self.input.step()
+                return Result.Ok(Item.EverythingOf(source))
+        value = try self.expression()
+        alias = try self.input.optional_alias()
+        return Result.Ok(Item.Output(value, alias))
+
+    def sources(mut self) -> Result[list[Source], Fault]:
+        """The first source and the ones that join it."""
+        mut found = [try self.source(false)]
+        while true:
+            is_left = self.input.accept(Kind.Left)
+            if not self.input.accept(Kind.Join):
+                if is_left:
+                    return Result.Err(Fault.Syntax)
+                return Result.Ok(found)
+            mut joined = try self.source(is_left)
+            try self.input.expect(Kind.On)
+            joined.condition = try self.expression()
+            found.append(joined)
+
+    def source(mut self, is_left: bool) -> Result[Source, Fault]:
+        if self.input.accept(Kind.Open):
+            query = try self.query()
+            try self.input.expect(Kind.Close)
+            alias = try self.input.optional_alias()
+            if alias == "":
+                return Result.Err(Fault.Syntax)
+            return Result.Ok(
+                Source(table="", query=query, name=alias, is_left=is_left, condition=None)
+            )
+        table = try self.input.name()
+        mut name = try self.input.optional_alias()
+        if name == "":
+            name = table.clone()
+        return Result.Ok(
+            Source(table=table, query=None, name=name, is_left=is_left, condition=None)
+        )
+
+    # Statements.
+
+    def statement(mut self) -> Result[Statement, Fault]:
+        match self.input.peek():
+            case Kind.Select:
+                return Result.Ok(Statement.Run(try self.query()))
+            case Kind.Explain:
+                self.input.step()
+                return Result.Ok(Statement.Explain(try self.query()))
+            case Kind.Insert:
+                return self.insertion()
+            case Kind.Update:
+                return self.change()
+            case Kind.Delete:
+                return self.removal()
+            case Kind.Create:
+                return self.creation()
+            case Kind.Drop:
+                return self.dropping()
+            case Kind.Begin:
+                self.input.step()
+                return Result.Ok(Statement.Begin)
+            case Kind.Commit:
+                self.input.step()
+                return Result.Ok(Statement.Commit)
+            case Kind.Rollback:
+                self.input.step()
+                return Result.Ok(Statement.Rollback)
+            case Kind.Checkpoint:
+                self.input.step()
+                return Result.Ok(Statement.Checkpoint)
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def insertion(mut self) -> Result[Statement, Fault]:
+        try self.input.expect(Kind.Insert)
+        try self.input.expect(Kind.Into)
+        table = try self.input.name()
+        mut columns: list[str] = []
+        if self.input.peek() == Kind.Open:
+            columns = try self.input.names()
+        if self.input.peek() == Kind.Select:
+            query = try self.query()
+            return Result.Ok(
+                Statement.Insert(Insertion(table=table, columns=columns, rows=Rows.Queried(query)))
+            )
+        try self.input.expect(Kind.Values)
+        mut rows: list[list[Expr]] = []
+        while true:
+            try self.input.expect(Kind.Open)
+            rows.append(try self.expressions())
+            try self.input.expect(Kind.Close)
+            if not self.input.accept(Kind.Comma):
+                break
+        return Result.Ok(
+            Statement.Insert(Insertion(table=table, columns=columns, rows=Rows.Listed(rows)))
+        )
+
+    def optional_filter(mut self) -> Result[Expr | None, Fault]:
+        if not self.input.accept(Kind.Where):
+            return Result.Ok(None)
+        return Result.Ok(try self.expression())
+
+    def change(mut self) -> Result[Statement, Fault]:
+        try self.input.expect(Kind.Update)
+        table = try self.input.name()
+        try self.input.expect(Kind.Set)
+        mut assignments: list[Assignment] = []
+        while true:
+            column = try self.input.name()
+            try self.input.expect(Kind.Equal)
+            value = try self.expression()
+            assignments.append(Assignment(column=column, value=value))
+            if not self.input.accept(Kind.Comma):
+                break
+        filter = try self.optional_filter()
+        return Result.Ok(
+            Statement.Update(Change(table=table, assignments=assignments, filter=filter))
+        )
+
+    def removal(mut self) -> Result[Statement, Fault]:
+        try self.input.expect(Kind.Delete)
+        try self.input.expect(Kind.From)
+        table = try self.input.name()
+        filter = try self.optional_filter()
+        return Result.Ok(Statement.Delete(Removal(table=table, filter=filter)))
+
+    def dropping(mut self) -> Result[Statement, Fault]:
+        try self.input.expect(Kind.Drop)
+        if self.input.accept(Kind.Table):
+            return Result.Ok(Statement.DropTable(try self.input.name()))
+        try self.input.expect(Kind.Index)
+        return Result.Ok(Statement.DropIndex(try self.input.name()))
+
+    def creation(mut self) -> Result[Statement, Fault]:
+        start = self.input.start()
+        try self.input.expect(Kind.Create)
+        if self.input.accept(Kind.Table):
+            return self.table_creation(start)
+        is_unique = self.input.accept(Kind.Unique)
+        try self.input.expect(Kind.Index)
+        name = try self.input.name()
+        try self.input.expect(Kind.On)
+        table = try self.input.name()
+        columns = try self.input.names()
+        return Result.Ok(
+            Statement.CreateIndex(
+                IndexDefinition(
+                    name=name,
+                    table=table,
+                    columns=columns,
+                    is_unique=is_unique,
+                    text=self.input.text_from(start),
+                )
+            )
+        )
+
+    def table_creation(mut self, start: int64) -> Result[Statement, Fault]:
+        name = try self.input.name()
+        try self.input.expect(Kind.Open)
+        mut columns: list[ColumnDefinition] = []
+        mut has_primary = false
+        while true:
+            column = try self.column()
+            if column.is_primary:
+                if has_primary:
+                    return Result.Err(Fault.Syntax)
+                has_primary = true
+            columns.append(column)
+            if not self.input.accept(Kind.Comma):
+                break
+        try self.input.expect(Kind.Close)
+        text = self.input.text_from(start)
+        return Result.Ok(
+            Statement.CreateTable(TableDefinition(name=name, columns=columns, text=text))
+        )
+
+    def column(mut self) -> Result[ColumnDefinition, Fault]:
+        """A column and its options, which come in any order, each once."""
+        name = try self.input.name()
+        kind = try self.column_type()
+        mut column = ColumnDefinition(
+            name=name,
+            kind=kind,
+            is_primary=false,
+            is_unique=false,
+            not_null=false,
+            default=Value.Null,
+            check=None,
+        )
+        mut has_default = false
+        while true:
+            match self.input.peek():
+                case Kind.Primary:
+                    self.input.step()
+                    try self.input.expect(Kind.Key)
+                    try once(column.is_primary)
+                    column.is_primary = true
+                case Kind.Not:
+                    self.input.step()
+                    try self.input.expect(Kind.Null)
+                    try once(column.not_null)
+                    column.not_null = true
+                case Kind.Unique:
+                    self.input.step()
+                    try once(column.is_unique)
+                    column.is_unique = true
+                case Kind.Default:
+                    self.input.step()
+                    try once(has_default)
+                    has_default = true
+                    column.default = try self.default_value()
+                case Kind.Check:
+                    self.input.step()
+                    try once(column.check is not None)
+                    try self.input.expect(Kind.Open)
+                    self.allows_queries = false
+                    column.check = try self.expression()
+                    self.allows_queries = true
+                    try self.input.expect(Kind.Close)
+                case _:
+                    return Result.Ok(column)
+
+    def default_value(mut self) -> Result[Value, Fault]:
+        """A literal with an optional `-` before a number."""
+        negative = self.input.accept(Kind.Minus)
+        value = try self.literal()
+        if not negative:
+            return Result.Ok(value)
+        match own value:
+            case Value.Int(number):
+                return Result.Ok(Value.Int(0 - number))
+            case Value.Dec(number):
+                return Result.Ok(Value.Dec(0 - number))
+            case _:
+                return Result.Err(Fault.Syntax)
+
+
+def once(already: bool) -> Result[None, Fault]:
+    """Refuses a column option that was given before."""
+    if already:
+        return Result.Err(Fault.Syntax)
+    return Result.Ok(None)
+
+
+def negated_if(negated: bool, test: own Expr) -> Expr:
+    """`test`, or its opposite after a `NOT` inside it."""
+    if negated:
+        return Expr.Unary(UnaryOperator.Not, test)
+    return test
+
+
+def relation_of(kind: Kind) -> Relation | None:
+    return match kind:
+        case Kind.Equal: Relation.Equal
+        case Kind.Unequal: Relation.Unequal
+        case Kind.Less: Relation.Less
+        case Kind.LessEqual: Relation.LessEqual
+        case Kind.Greater: Relation.Greater
+        case Kind.GreaterEqual: Relation.GreaterEqual
+        case _: None
+
+
+public def parse(text: str) -> Result[Statement, Fault]:
+    """The one statement in `text`, which may end with a semicolon."""
+    mut parser = Parser(input=try reader.read(text), allows_queries=true)
+    statement = try parser.statement()
+    _ = parser.input.accept(Kind.Semicolon)
+    if parser.input.peek() != Kind.End:
+        return Result.Err(Fault.Syntax)
+    return Result.Ok(statement)
