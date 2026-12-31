@@ -1,7 +1,7 @@
 -- Tables, constraints, transactions and errors, checked by hand.
 CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price DECIMAL DEFAULT -1.5, code TEXT UNIQUE, qty INTEGER CHECK (qty > 0));
 CREATE TABLE t (id INTEGER);
-create table U (A integer, a text);
+create table U (A integer, b text);
 INSERT INTO t VALUES (1, 'one', 1, 'c1', 5), (2, 'two', 2.5, NULL, NULL);
 INSERT INTO t (name, qty) VALUES ('three', 3.00);
 INSERT INTO t (name, qty) VALUES ('four', 3.50);

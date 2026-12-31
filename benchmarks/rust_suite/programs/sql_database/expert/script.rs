@@ -1,0 +1,105 @@
+//! Runs a script of statements and directives.
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::check;
+use crate::database::Database;
+use crate::error::Result;
+
+/// Runs a script. `emit` gets the output of one statement or directive at a
+/// time. An error is returned only when the database cannot be opened.
+pub fn run(text: &str, directory: &Path, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    let mut session = Session {
+        directory: directory.to_path_buf(),
+        database: Database::open(directory)?,
+        output: Vec::new(),
+    };
+    let mut statement = String::new();
+    for line in text.lines() {
+        if statement.is_empty() {
+            if line.trim().is_empty() || line.starts_with("--") {
+                continue;
+            }
+            if line.starts_with('.') {
+                session.directive(line)?;
+                emit(&session.take_output())?;
+                continue;
+            }
+        } else {
+            statement.push('\n');
+        }
+        statement.push_str(line);
+        if line.trim_end().ends_with(';') {
+            session.statement(&statement);
+            emit(&session.take_output())?;
+            statement.clear();
+        }
+    }
+    // The end of the text ends the last statement.
+    if !statement.is_empty() {
+        session.statement(&statement);
+        emit(&session.take_output())?;
+    }
+    Ok(())
+}
+
+struct Session {
+    directory: PathBuf,
+    database: Database,
+    output: Vec<u8>,
+}
+
+impl Session {
+    fn take_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.output)
+    }
+
+    fn statement(&mut self, sql: &str) {
+        // An error is in the output too.
+        let _ = self.database.execute(sql.as_bytes(), &mut self.output);
+    }
+
+    fn directive(&mut self, line: &str) -> Result<()> {
+        let mut words = line.split_ascii_whitespace();
+        match (
+            words.next(),
+            words.next().map(str::parse::<u64>),
+            words.next(),
+        ) {
+            (Some(".reopen"), None, None) => self.reopen()?,
+            (Some(".cut"), Some(Ok(bytes)), None) => {
+                let log = OpenOptions::new()
+                    .write(true)
+                    .open(self.directory.join("data.wal"))?;
+                log.set_len(log.metadata()?.len().saturating_sub(bytes))?;
+                self.reopen()?;
+            }
+            (Some(".stats"), None, None) => {
+                let pager = self.database.pager();
+                writeln!(
+                    self.output,
+                    "pages={} free={} frames={}",
+                    pager.page_count(),
+                    pager.free_count(),
+                    pager.frame_count()
+                )?;
+            }
+            (Some(".check"), None, None) => {
+                self.output
+                    .extend_from_slice(match check::check(&self.database) {
+                        Ok(()) => &b"ok\n"[..],
+                        Err(_) => b"error: corrupt\n",
+                    });
+            }
+            _ => self.output.extend_from_slice(b"error: syntax\n"),
+        }
+        Ok(())
+    }
+
+    fn reopen(&mut self) -> Result<()> {
+        self.database = Database::open(&self.directory)?;
+        Ok(())
+    }
+}
