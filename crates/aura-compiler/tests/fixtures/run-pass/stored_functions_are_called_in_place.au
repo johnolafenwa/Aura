@@ -1,0 +1,90 @@
+# A def in a field is called where the object, list or dict keeps it.
+class Rule:
+    price: def(int64) -> int64
+    base: int64
+    name: str
+
+class Book:
+    rule: Rule
+    rules: list[Rule]
+
+    def total(self, n: int64) -> int64:
+        mut t = self.rule.price(n)
+        for rule in self.rules:
+            t += rule.price(n + rule.base)
+        for i in range(len(self.rules)):
+            t += self.rules[i].price(i)
+        return t
+
+    def change(mut self, n: int64) -> int64:
+        a = self.rule.price(n)
+        self.rule = Rule(price=more(a), base=n, name="new")
+        return self.rule.price(n) + self.rule.base
+
+def more(n: int64) -> def(int64) -> int64:
+    return lambda x: x + n
+
+def add_one(n: int64) -> int64:
+    return n + 1
+
+def named(prefix: str) -> def(str) -> str:
+    text = prefix.clone()
+    return lambda s: f"{text}-{s}"
+
+class Namer:
+    make: def(str) -> str
+
+def bump(rules: mut list[Rule]) -> int64:
+    rules[0] = Rule(price=more(1000), base=1, name="swapped")
+    return 5
+
+def swap(rule: mut Rule) -> int64:
+    rule.price = more(500)
+    return 7
+
+def apply(rules: list[Rule], n: int64) -> int64:
+    mut t = 0
+    for rule in rules:
+        t += rule.price(rule.base) + rule.price(n)
+    return t
+
+def pick(rules: list[Rule], i: int64) -> int64:
+    return rules[i].price(rules[0].base)
+
+def maybe(rule: Rule | None, n: int64) -> int64:
+    if rule is not None:
+        return rule.price(n)
+    return 0
+
+def main():
+    mut rules: list[Rule] = []
+    for i in range(4):
+        rules.append(Rule(price=more(i), base=i, name=f"r{i}"))
+    rules.append(Rule(price=add_one, base=9, name="plain"))
+    print(apply(rules, 3))
+    print(pick(rules, 2))
+    print(rules[1].price(4) + rules[4].price(1))
+    for rule in mut rules:
+        rule.base += rule.price(1)
+        rule.price = more(rule.base)
+        print(rule.price(1))
+    print(bump(rules))
+    print(rules[0].price(1))
+    mut one = Rule(price=add_one, base=1, name="one")
+    print(swap(one))
+    print(one.price(1))
+    mut book = Book(rule=Rule(price=more(2), base=3, name="b"), rules=rules)
+    print(book.total(3))
+    print(book.change(3))
+    print(book.total(3))
+    print(maybe(book.rule, 4))
+    print(maybe(None, 4))
+    namers = [Namer(make=named("a")), Namer(make=named("b"))]
+    for namer in namers:
+        print(namer.make("x"))
+        print(namer.make(namer.make("y")))
+    byname: dict[str, Rule] = {"k": Rule(price=more(9), base=1, name="k")}
+    print(byname["k"].price(1))
+    print(Rule(price=more(5), base=1, name="t").price(2))
+    nested = [namers]
+    print(nested[0][1].make("z"))

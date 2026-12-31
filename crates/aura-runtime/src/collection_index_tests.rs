@@ -2575,3 +2575,42 @@ fn a_large_word_dict_reads_the_value_its_last_write_stored() {
     }
     assert_eq!(entries.len(), usize::try_from(count).unwrap() - 1);
 }
+
+#[test]
+fn a_tuple_of_scalars_is_found_by_its_elements() {
+    let tuple = |elements: &[Value]| {
+        Value::Tuple(TupleValue {
+            element_types: Vec::new(),
+            elements: elements.to_vec(),
+        })
+    };
+    let narrow = |value| {
+        Value::Int(IntegerValue::from_typed_signed(value, IntegerKind::Int8).expect("fits in int8"))
+    };
+    // A small dict is scanned and a large one is indexed.
+    for count in [3, 400] {
+        let mut entries = DictEntries::default();
+        for row in 0..count {
+            let key = [int(row), Value::Float(0.0), Value::Bool(row % 2 == 0)];
+            assert_eq!(hash_value(&tuple(&key)), hash_scalar_tuple(&key));
+            entries.insert(tuple(&key), int(row));
+        }
+        for row in 0..count {
+            let even = Value::Bool(row % 2 == 0);
+            let odd = Value::Bool(row % 2 != 0);
+            let found =
+                entries.position_scalar_tuple(&[int(row), Value::Float(-0.0), even.clone()]);
+            assert_eq!(found, Some(row as usize));
+            let missing = entries.position_scalar_tuple(&[int(row), Value::Float(0.0), odd]);
+            assert_eq!(missing, None);
+            assert_eq!(
+                entries.position_scalar_tuple(&[int(row), Value::Float(0.0)]),
+                None
+            );
+        }
+        let narrowed = [narrow(1), Value::Float(0.0), Value::Bool(false)];
+        assert_eq!(entries.position_scalar_tuple(&narrowed), Some(1));
+        entries.insert(int(1), int(1));
+        assert_eq!(entries.position_scalar_tuple(&[int(1)]), None);
+    }
+}

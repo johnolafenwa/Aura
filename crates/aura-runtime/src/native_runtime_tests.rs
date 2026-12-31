@@ -39818,3 +39818,65 @@ fn a_slice_of_bytes_joins_a_list_of_texts_only_when_it_is_text() {
         unsafe { release_value(value) };
     }
 }
+
+#[test]
+fn a_tuple_key_passed_as_words_finds_its_entry() {
+    let int64 = super::DirectScalarKind::Int64 as i64;
+    let float64 = super::DirectScalarKind::Float64 as i64;
+    let boolean = super::DirectScalarKind::Bool as i64;
+    let words = [7, 1.5_f64.to_bits() as i64, 1, i64::MIN, -1, 0, 3, 4];
+    let kinds = int64 | (float64 << 4) | (boolean << 8);
+    unsafe {
+        for count in [1, 2, 3, 4, 8] {
+            let map = super::aura_direct_map_empty();
+            let probe = |words: &[i64; 8], mutable| {
+                super::aura_direct_map_probe_slot_words(map, words.as_ptr(), count, kinds, mutable)
+            };
+            assert!(probe(&words, 0).is_null());
+            let key = super::aura_direct_tuple_from_words(words.as_ptr(), count, kinds);
+            super::with_map_mut(map, |map| {
+                super::with_value(key, |key| map.entries.insert(key.clone(), int64_value(5)))
+            });
+            let slot = probe(&words, 1);
+            assert_eq!(super::aura_direct_value_slot_int64(slot), 5);
+            super::aura_direct_value_slot_set_int64(slot, 6);
+            assert_eq!(super::aura_direct_value_slot_int64(probe(&words, 0)), 6);
+            let mut other = words;
+            other[count - 1] ^= 1;
+            assert!(probe(&other, 0).is_null());
+
+            let set = super::boxed_value(super::with_value(key, |key| {
+                let mut elements = crate::collection_index::SetElements::default();
+                elements.insert(key.clone());
+                Value::Set(crate::runtime_value::SetValue {
+                    element_type: crate::runtime_value::SharedType::from(Type::Unit),
+                    elements,
+                })
+            }));
+            let contains = |words: &[i64; 8]| {
+                super::aura_direct_set_contains_words(set, words.as_ptr(), count, kinds)
+            };
+            assert_eq!((contains(&words), contains(&other)), (1, 0));
+            for value in [map, key, set] {
+                release_value(value);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_an_instance_in_the_asked_layout_lends_its_block() {
+    let slot = int64_value(3);
+    let block = unsafe { super::aura_direct_value_slot_class_block(&slot, 1) };
+    assert!(block.is_null());
+    let mapped = Value::Instance(crate::runtime_value::InstanceValue {
+        class_name: "Point".into(),
+        fields: BTreeMap::from([("x".to_string(), int64_value(1))]).into(),
+    });
+    let block = unsafe { super::aura_direct_value_slot_class_block(&mapped, 1) };
+    assert!(block.is_null());
+}
+
+fn int64_value(value: i64) -> Value {
+    Value::Int(IntegerValue::from_i64(value))
+}

@@ -11,6 +11,13 @@ in this file.
   object in a field, inserts into a dictionary field, and reads and writes
   such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
   that took quadratic time take linear time.
+- Tuples of numbers and booleans are kept unboxed in lists, class fields,
+  parameters and returns, as copy classes are.
+- `sort` with `key=` or `compare=`, trait methods on a list of several classes,
+  and calls of a `def` kept in a class use each object where it lies, without a
+  copy.
+- A list of functions, or of objects that hold functions, can start with
+  elements and then grow in a loop. It failed to build with AU2999.
 - `wrapping_*` and `saturating_*` compute in generated code for every integer
   type up to 64 bits.
 - `aura build` accepts five kinds of program that `aura check` accepted and

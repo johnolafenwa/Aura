@@ -6197,6 +6197,82 @@ fn callable_suffix_covers(marker_suffix: &str, expected: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
+/// Names the elements of a container together in both maps, as
+/// [`container_mutation_callables`] names them, where the maps name
+/// different elements of it. A loop that grows a list written with its
+/// first elements reaches its header with each element named by its
+/// position on the way in, and with one name for them all on the way back.
+/// Two lists of different lengths meet the same way. The positions of a
+/// tuple are the same in both maps, so they keep their own names.
+fn name_elements_together(
+    left: &mut BTreeMap<String, ValidatedCallable>,
+    right: &mut BTreeMap<String, ValidatedCallable>,
+) {
+    // An outer container's name changes the names of the ones inside it,
+    // so each pass takes the outermost.
+    while let Some(container) = differing_container(left, right) {
+        for map in [&mut *left, &mut *right] {
+            let mut together = BTreeMap::<String, Vec<ValidatedCallable>>::new();
+            map.retain(|place, callable| {
+                let Some((_, rest)) = container_element_key_and_suffix(place, &container) else {
+                    return true;
+                };
+                together
+                    .entry(format!("{container}.{ANY_ELEMENT_PROJECTION}{rest}"))
+                    .or_default()
+                    .push(callable.clone());
+                false
+            });
+            map.extend(
+                together
+                    .into_iter()
+                    .map(|(place, callables)| (place, merge_validated_callables(callables.iter()))),
+            );
+        }
+    }
+}
+
+/// The outermost container both maps name elements of, but not the same
+/// elements.
+fn differing_container(
+    left: &BTreeMap<String, ValidatedCallable>,
+    right: &BTreeMap<String, ValidatedCallable>,
+) -> Option<String> {
+    let elements = |map: &BTreeMap<String, ValidatedCallable>| {
+        let mut elements = BTreeMap::<String, BTreeSet<String>>::new();
+        for place in map.keys() {
+            for (at, _) in place.match_indices('.') {
+                let key = place[at + 1..].split('.').next().unwrap_or_default();
+                if callable_segment_is_element_key(key) {
+                    elements
+                        .entry(place[..at].to_string())
+                        .or_default()
+                        .insert(key.to_string());
+                }
+            }
+        }
+        elements
+    };
+    let right = elements(right);
+    elements(left)
+        .into_iter()
+        .filter(|(container, keys)| right.get(container).is_some_and(|other| other != keys))
+        .map(|(container, _)| container)
+        .min_by_key(String::len)
+}
+
+/// The name a place written with fields and constant positions starts from.
+fn stable_place_root(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name),
+        ExprKind::Group(inner) => stable_place_root(inner),
+        ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+            stable_place_root(object)
+        }
+        _ => None,
+    }
+}
+
 /// Merges the callable identities of two control-flow predecessors. Equal
 /// identities survive; distinct identities merge by contract or poison; an
 /// identity present on only one side is poisoned unless the other side
@@ -6205,6 +6281,14 @@ fn merge_authoritative_callable_maps(
     left: &BTreeMap<String, ValidatedCallable>,
     right: &BTreeMap<String, ValidatedCallable>,
 ) -> BTreeMap<String, ValidatedCallable> {
+    let mut together;
+    let (left, right) = if left.keys().eq(right.keys()) {
+        (left, right)
+    } else {
+        together = (left.clone(), right.clone());
+        name_elements_together(&mut together.0, &mut together.1);
+        (&together.0, &together.1)
+    };
     let empties = |map: &BTreeMap<String, ValidatedCallable>| {
         map.iter()
             .filter(|(_, callable)| callable_container_is_empty_marker(callable))
@@ -6440,21 +6524,23 @@ fn container_mutation_callables(
     if incoming_is_neutral {
         incoming.clear();
     }
-    let suffixes = existing
-        .keys()
-        .chain(incoming.keys())
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let mut replacements = Vec::new();
-    for rest in suffixes {
-        let callable = match (existing.get(&rest), incoming.get(&rest)) {
-            (Some(kept), Some(added)) => merge_validated_callables(kept.iter().chain(added)),
-            (Some(kept), None) if incoming.is_empty() => merge_validated_callables(kept.iter()),
-            (None, Some(added)) if existing.is_empty() => merge_validated_callables(added.iter()),
-            _ => unknown_validated_callable(),
-        };
-        replacements.push((format!(".{ANY_ELEMENT_PROJECTION}{rest}"), callable));
-    }
+    let merged = |elements: BTreeMap<String, Vec<ValidatedCallable>>| {
+        elements
+            .into_iter()
+            .map(|(rest, callables)| (rest, merge_validated_callables(callables.iter())))
+            .collect::<BTreeMap<_, _>>()
+    };
+    // The elements already there and the ones added meet as two ways into
+    // a block do.
+    let elements = match (merged(existing), merged(incoming)) {
+        (kept, added) if added.is_empty() => kept,
+        (kept, added) if kept.is_empty() => added,
+        (kept, added) => merge_authoritative_callable_maps(&kept, &added),
+    };
+    let mut replacements = elements
+        .into_iter()
+        .map(|(rest, callable)| (format!(".{ANY_ELEMENT_PROJECTION}{rest}"), callable))
+        .collect::<Vec<_>>();
     if replacements.is_empty() && receiver_known_empty && !inserts_operand {
         replacements.push((
             format!(".{ANY_ELEMENT_PROJECTION}"),
@@ -23477,16 +23563,19 @@ impl<'a> Lowerer<'a> {
                 .infer_expr_type(&argument.value)
                 .expect("checked sort comparator should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
-            self.vec_callback_target(&argument.value, callback)
+            let lent = callback_borrows_arguments(&callback_ty);
+            (self.vec_callback_target(&argument.value, callback), lent)
         });
         let callback = key.map(|argument| {
             let callback_ty = self
                 .infer_expr_type(&argument.value)
                 .expect("checked list.sort key should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
+            let lent = callback_borrows_arguments(&callback_ty);
             let key_ty = callback_result_type(callback_ty)
                 .expect("checked list.sort key should have a callable type");
-            (self.vec_callback_target(&argument.value, callback), key_ty)
+            let target = self.vec_callback_target(&argument.value, callback);
+            (target, lent, key_ty)
         });
         let reverse = reverse
             .map(|argument| {
@@ -23494,17 +23583,17 @@ impl<'a> Lowerer<'a> {
             })
             .unwrap_or(Operand::Bool(false));
         let source = Operand::Place(receiver_place.clone());
-        if let Some(comparator) = comparator {
+        if let Some((comparator, lent)) = comparator {
             self.lower_compared_vec_sort(
                 source,
                 &receiver_place,
                 &element_ty,
-                comparator,
+                (comparator, lent),
                 reverse,
                 span,
                 result,
             );
-        } else if let Some((callback, key_ty)) = callback {
+        } else if let Some((callback, lent, key_ty)) = callback {
             let keys = self.new_typed_temp(Type::Named("list".to_string(), vec![key_ty.clone()]));
             self.emit(Instruction::Assign {
                 target: keys.clone(),
@@ -23517,7 +23606,7 @@ impl<'a> Lowerer<'a> {
                 source.clone(),
                 &receiver_place,
                 &element_ty,
-                callback,
+                (callback, lent),
                 &keys,
                 &key_ty,
                 span,
@@ -24581,6 +24670,11 @@ impl<'a> Lowerer<'a> {
         let Operand::Function { name, .. } = &callback else {
             return CallTarget::Value(callback);
         };
+        // A lambda that captures nothing is a function of the module, so it
+        // is called by name too.
+        if matches!(expr.kind, ExprKind::Lambda { .. }) {
+            return CallTarget::Name(name.clone());
+        }
         match self.resolve_function_value_target(expr) {
             Some((runtime_name, function))
                 if runtime_name == *name
@@ -24588,8 +24682,9 @@ impl<'a> Lowerer<'a> {
                     && function.decl.view_return.is_none()
                     && matches!(
                         function.decl.params.as_slice(),
-                        [param] if param.mode == crate::ast::ParamMode::Default
-                            && !param.keyword_only
+                        [params @ ..] if params.iter().all(|param| {
+                            param.mode == crate::ast::ParamMode::Default && !param.keyword_only
+                        })
                     ) =>
             {
                 CallTarget::Name(runtime_name)
@@ -24604,13 +24699,12 @@ impl<'a> Lowerer<'a> {
         source: Operand,
         receiver_place: &str,
         element_ty: &Type,
-        callback: CallTarget,
+        (callback, lent): (CallTarget, bool),
         keys: &str,
         key_ty: &Type,
         span: Span,
     ) {
-        let root = receiver_place.split('.').next().unwrap_or(receiver_place);
-        if matches!(callback, CallTarget::Name(_)) && !self.view_sources.contains_key(root) {
+        if lent {
             self.lower_lent_vec_key_collection_loop(
                 source,
                 receiver_place,
@@ -24748,16 +24842,14 @@ impl<'a> Lowerer<'a> {
 
         self.switch_to(body);
         let element = self.new_typed_temp(element_ty.clone());
-        self.emit(Instruction::BeginElementLoan {
-            loan: element.clone(),
-            source: receiver_place.to_string(),
-            selector: Operand::Place(index.clone()),
-            projection: String::new(),
-            mutable: false,
+        self.emit_element_loan(
+            &element,
+            receiver_place,
+            Operand::Place(index.clone()),
+            String::new(),
+            false,
             span,
-            checked: true,
-            proved: false,
-        });
+        );
         let key = self.new_typed_temp(key_ty.clone());
         self.emit(Instruction::Assign {
             target: key.clone(),
@@ -25453,6 +25545,30 @@ impl<'a> Lowerer<'a> {
             value: Rvalue::Use(value),
         });
         Operand::Place(temp)
+    }
+
+    /// The callee `function`, which the last instruction may have read from
+    /// a field of a temporary, as `rules[i].price(1)` reads the `def` of an
+    /// element. The call then names the field where the temporary keeps it,
+    /// with no copy of the `def`.
+    fn callee_in_its_field(&mut self, function: Operand) -> Operand {
+        let instructions = &mut self.blocks[self.current_block].instructions;
+        let place = match (instructions.last(), &function) {
+            (
+                Some(Instruction::Assign {
+                    target,
+                    value:
+                        Rvalue::Member {
+                            object: Operand::Place(object),
+                            field,
+                        },
+                }),
+                Operand::Place(callee),
+            ) if target == callee => format!("{object}.{field}"),
+            _ => return function,
+        };
+        instructions.pop();
+        Operand::Place(place)
     }
 
     /// Lowers one of the public index-domain positions. The checker admits
@@ -27695,14 +27811,17 @@ impl<'a> Lowerer<'a> {
             // checker inferred from this outer call.
             let hint = self.curried_callee_hint(callee, args, expected);
             let callee_ty = hint.clone().or_else(|| self.infer_expr_type(callee));
-            // A local `def` the arguments never name is called in place.
-            // A copy would retain a closure's shared environment for every
-            // call (ADR-0200).
+            // A `def` in a local, or in a field of one, that the arguments
+            // never name is called in place. A copy would retain a
+            // closure's shared environment for every call (ADR-0200). Any
+            // other callee is a temporary, which nothing else names.
             let call_in_place = matches!(callee_ty, Some(Type::Function { .. }))
-                && matches!(&callee.kind, ExprKind::Name(name)
-                if self.local_types.contains_key(&self.render_local_name(name))
-                    && !args.iter().any(|arg| {
-                        crate::sema::expr_references_name(&arg.value, name)
+                && (self.render_stable_place_expr_option(callee).is_none()
+                    || stable_place_root(callee).is_some_and(|name| {
+                        self.local_types.contains_key(&self.render_local_name(name))
+                            && !args
+                                .iter()
+                                .any(|arg| crate::sema::expr_references_name(&arg.value, name))
                     }));
             if let Some(params) = callee_ty.and_then(|ty| match ty {
                 Type::Function { params, .. } => Some(params),
@@ -27711,7 +27830,8 @@ impl<'a> Lowerer<'a> {
                 _ => None,
             }) {
                 let function = if call_in_place {
-                    self.lower_expr_with_expected(callee, hint.as_ref())
+                    let function = self.lower_expr_with_expected(callee, hint.as_ref());
+                    self.callee_in_its_field(function)
                 } else {
                     self.lower_expr_at_sequence_point(callee, hint.as_ref())
                 };
@@ -33929,6 +34049,18 @@ fn lower_callable_type_ref(
             return_type: *return_type,
         })),
         _ => Type::named("Unknown"),
+    }
+}
+
+/// Whether a callable of type `ty` only borrows each of its arguments, so a
+/// list may lend it elements in place instead of copying them out.
+fn callback_borrows_arguments(ty: &Type) -> bool {
+    let borrows = |param: &FunctionParamContract| param.passing == ReceiverKind::Borrow;
+    match ty {
+        Type::Function { params, .. } => params.iter().all(borrows),
+        Type::Closure { params, .. } => params.iter().all(borrows),
+        Type::Callable(callable) => callable.params.iter().all(borrows),
+        _ => false,
     }
 }
 

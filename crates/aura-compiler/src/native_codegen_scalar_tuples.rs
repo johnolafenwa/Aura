@@ -59,6 +59,11 @@ impl ScalarTuples {
         self.locals.contains_key(name)
     }
 
+    /// Whether `selector` names a key kept as words.
+    pub(super) fn holds_selector(&self, selector: Var) -> bool {
+        self.selectors.contains_key(&selector)
+    }
+
     /// Whether `loan` is read and written only as words.
     pub(super) fn has_loan(&self, loan: &str) -> bool {
         self.loans.contains(loan)
@@ -357,7 +362,7 @@ fn root(place: &str) -> &str {
 impl FunctionCompiler<'_> {
     /// Finds the scalar tuples of `function` and declares their variables.
     pub(super) fn plan_scalar_tuples(&mut self, function: &MirFunction) {
-        let kinds = function
+        let mut kinds = function
             .local_types
             .iter()
             .filter_map(|local| {
@@ -375,7 +380,7 @@ impl FunctionCompiler<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let holds = matches!(
                     self.variable_types.get(&local.name),
-                    Some(DirectType::Opaque(Type::Tuple(_)))
+                    Some(DirectType::PlainClass(_))
                 ) && !self.loan_locals.contains(&local.name)
                     && !self
                         .writeback_locals
@@ -389,6 +394,36 @@ impl FunctionCompiler<'_> {
             .collect::<HashMap<_, _>>();
         if kinds.is_empty() {
             return;
+        }
+        // A list keeps such a tuple in place, and its loans are followed as
+        // those of any plain record, so only a dict's entries are read here.
+        let list_loans = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter_map(|instruction| match instruction {
+                Instruction::BeginElementLoan { source, loan, .. } => {
+                    let dict = matches!(
+                        self.type_of_place(source),
+                        Ok(DirectType::Opaque(Type::Named(name, _))) if name == "dict"
+                    );
+                    (!dict).then_some(loan.as_str())
+                }
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+            match instruction {
+                Instruction::ReadLoan { target, loan } if list_loans.contains(loan.as_str()) => {
+                    kinds.remove(target);
+                }
+                Instruction::WriteLoan { loan, value } if list_loans.contains(loan.as_str()) => {
+                    if let Some(source) = copied(value) {
+                        kinds.remove(source);
+                    }
+                }
+                _ => {}
+            }
         }
         let arities = kinds
             .iter()
@@ -452,16 +487,25 @@ impl FunctionCompiler<'_> {
         [address, count, kinds]
     }
 
-    /// A box of the tuple `name`, when it is held as words.
-    pub(super) fn boxed_tuple_key(
+    /// The tuple `name`, when it is held as words, as a plain record's
+    /// words.
+    pub(super) fn load_scalar_tuple(
         &mut self,
         name: &str,
     ) -> std::result::Result<Option<ValueRef>, String> {
         let Some(elements) = self.scalar_tuples.locals.get(name).cloned() else {
             return Ok(None);
         };
-        let ty = direct_type_to_type(&self.local_type(name)?);
-        self.box_scalar_tuple(&elements, ty).map(Some)
+        let ty = self.local_type(name)?;
+        Ok(Some(self.scalar_tuple_record(&elements, ty)))
+    }
+
+    fn scalar_tuple_record(&mut self, elements: &[Element], ty: DirectType) -> ValueRef {
+        let values = elements
+            .iter()
+            .map(|element| self.scalar_tuple_word(*element).values[0])
+            .collect();
+        ValueRef { values, ty }
     }
 
     /// A box of `elements`, a tuple of type `ty`.
@@ -518,17 +562,15 @@ impl FunctionCompiler<'_> {
         Some(self.spill_scalar_tuple(&elements))
     }
 
-    /// A box of the key `selector` names, as [`Self::tuple_selector_words`].
-    pub(super) fn boxed_tuple_selector(
+    /// The key `selector` names, of type `ty`, when
+    /// [`FunctionCompiler::hold_tuple_selector`] keeps it.
+    pub(super) fn load_tuple_selector(
         &mut self,
         selector: Var,
         ty: &DirectType,
-    ) -> std::result::Result<Option<ValueRef>, String> {
-        let Some(elements) = self.scalar_tuples.selectors.get(&selector).cloned() else {
-            return Ok(None);
-        };
-        self.box_scalar_tuple(&elements, direct_type_to_type(ty))
-            .map(Some)
+    ) -> Option<ValueRef> {
+        let elements = self.scalar_tuples.selectors.get(&selector)?.clone();
+        Some(self.scalar_tuple_record(&elements, ty.clone()))
     }
 
     fn declare_scalar_var(&mut self, kind: ScalarKind) -> Var {
