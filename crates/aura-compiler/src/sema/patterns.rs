@@ -410,6 +410,7 @@ impl FunctionChecker<'_> {
                 // A failed guard has already run when the next arm is tried.
                 let mut guard_state = locals.clone();
                 for arm in &match_stmt.arms {
+                    self.hold_matched_place(&active_match_borrow, &arm.pattern, Some(&arm.body));
                     let mut arm_locals = guard_state.clone();
                     if let Some(place) = shared_match_place.as_ref() {
                         self.retain_shared_match_place(place, match_stmt.span, &mut arm_locals);
@@ -493,6 +494,7 @@ impl FunctionChecker<'_> {
                 // A failed guard has already run when the next arm is tried.
                 let mut guard_state = locals.clone();
                 for (index, arm) in match_stmt.arms.iter().enumerate() {
+                    self.hold_matched_place(&active_match_borrow, &arm.pattern, Some(&arm.body));
                     let mut arm_locals = guard_state.clone();
                     if self.is_copy_type(&scrutinee_ty) || pattern_contains_type_arm(&arm.pattern) {
                         if let Some(place) = shared_match_place.as_ref() {
@@ -819,6 +821,7 @@ impl FunctionChecker<'_> {
             // A failed guard has already run when the next arm is tried.
             let mut guard_state = locals.clone();
             for (index, arm) in match_stmt.arms.iter().enumerate() {
+                self.hold_matched_place(&active_match_borrow, &arm.pattern, Some(&arm.body));
                 let mut arm_locals = guard_state.clone();
                 if self.is_copy_type(&scrutinee_ty) || pattern_contains_type_arm(&arm.pattern) {
                     if let Some(place) = shared_match_place.as_ref() {
@@ -1415,6 +1418,7 @@ impl FunctionChecker<'_> {
                 // A failed guard has already run when the next arm is tried.
                 let mut guard_state = locals.clone();
                 for arm in arms {
+                    self.hold_matched_place(&active_match_borrow, &arm.pattern, None);
                     let mut arm_locals = guard_state.clone();
                     if let Some(place) = shared_match_place.as_ref() {
                         self.retain_shared_match_place(place, span, &mut arm_locals);
@@ -1495,6 +1499,7 @@ impl FunctionChecker<'_> {
                 // A failed guard has already run when the next arm is tried.
                 let mut guard_state = locals.clone();
                 for (index, arm) in arms.iter().enumerate() {
+                    self.hold_matched_place(&active_match_borrow, &arm.pattern, None);
                     let mut arm_locals = guard_state.clone();
                     if self.is_copy_type(&scrutinee_ty) || pattern_contains_type_arm(&arm.pattern) {
                         if let Some(place) = shared_match_place.as_ref() {
@@ -1803,6 +1808,7 @@ impl FunctionChecker<'_> {
             // A failed guard has already run when the next arm is tried.
             let mut guard_state = locals.clone();
             for (index, arm) in arms.iter().enumerate() {
+                self.hold_matched_place(&active_match_borrow, &arm.pattern, None);
                 let mut arm_locals = guard_state.clone();
                 if self.is_copy_type(&scrutinee_ty) || pattern_contains_type_arm(&arm.pattern) {
                     if let Some(place) = shared_match_place.as_ref() {

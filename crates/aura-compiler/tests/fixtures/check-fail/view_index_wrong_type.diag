@@ -1,0 +1,15 @@
+error[AU2002]: list indices must have type `int64` or a losslessly narrower integer type, found `str`
+ --> crates/aura-compiler/tests/fixtures/check-fail/view_index_wrong_type.au:2:24
+  |
+2 |     view item = values["a"]
+  |                        ^
+error[AU2002]: map keys must have type `str`, found `int64`
+ --> crates/aura-compiler/tests/fixtures/check-fail/view_index_wrong_type.au:7:23
+  |
+7 |     view item = table[3]
+  |                       ^
+error[AU2001]: unknown name `missing`
+ --> crates/aura-compiler/tests/fixtures/check-fail/view_index_wrong_type.au:12:24
+   |
+12 |     view item = values[missing]
+   |                        ^

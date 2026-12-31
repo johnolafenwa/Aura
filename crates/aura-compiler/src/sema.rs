@@ -9313,6 +9313,11 @@ impl<'a> FunctionChecker<'a> {
                         ));
                     }
                     self.ensure_pattern_binding_not_stale(name, expr.span, binding)?;
+                    self.ensure_matched_place_not_read(
+                        &PlacePath::root(name.clone()),
+                        expr.span,
+                        locals,
+                    )?;
                     self.ensure_place_readable(
                         &PlacePath::root(name.clone()),
                         binding.view.as_ref().map(|_| name.as_str()),
@@ -10542,6 +10547,7 @@ impl<'a> FunctionChecker<'a> {
                         .get(&path.root)
                         .and_then(|binding| binding.view.as_ref())
                         .map(|_| path.root.as_str());
+                    self.ensure_matched_place_not_read(&path, expr.span, locals)?;
                     self.ensure_place_readable(&path, through_view, expr.span, locals)?;
                 }
                 if let Some((module_path, function_name)) = self.qualified_module_item(expr) {
@@ -10897,6 +10903,11 @@ impl<'a> FunctionChecker<'a> {
                 // A span element is an element of the base list.
                 let object_ty = span_as_list_type(object_ty);
                 if let Some(path) = &element_path {
+                    // `rows[0].name` reads one field, checked where it is
+                    // named, not the element.
+                    if self.index_place_read.get() != Some(expr.span) {
+                        self.ensure_matched_place_not_read(path, expr.span, locals)?;
+                    }
                     if vec_element_type(&object_ty).is_some()
                         || map_key_value_types(&object_ty).is_some()
                     {

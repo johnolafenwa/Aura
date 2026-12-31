@@ -1,0 +1,12 @@
+class Box:
+    held: list[int64]
+
+    def size(self) -> int64:
+        return len(self.held)
+
+
+def main():
+    box = Box(held=[1, 2])
+    mut counts = [0] * box.size()
+    counts[0] = 1
+    print(counts)

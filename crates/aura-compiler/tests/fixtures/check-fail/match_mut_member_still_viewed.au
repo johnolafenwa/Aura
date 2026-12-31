@@ -1,0 +1,37 @@
+class Leaf:
+    n: int64
+    opt: int64 | None
+
+
+def read(leaf: mut Leaf):
+    match mut leaf.opt:
+        case int64 as opt:
+            print(leaf.opt)
+            opt += 1
+        case None:
+            print(leaf.opt)
+
+
+def view_around(leaf: mut Leaf):
+    match mut leaf.opt:
+        case int64 as opt:
+            view whole = leaf
+            opt += whole.n
+        case None:
+            pass
+
+
+def cleared(leaf: mut Leaf):
+    match mut leaf.opt:
+        case int64 as opt:
+            leaf.opt = None
+            opt += 1
+        case None:
+            pass
+
+
+def main():
+    mut leaf = Leaf(n=1, opt=2)
+    read(leaf)
+    view_around(leaf)
+    cleared(leaf)

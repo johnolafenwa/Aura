@@ -1,0 +1,19 @@
+def first(values: list[int64]):
+    view item = values["a"]
+    print(item)
+
+
+def second(table: dict[str, int64]):
+    view item = table[3]
+    print(item)
+
+
+def third(values: list[int64]):
+    view item = values[missing]
+    print(item)
+
+
+def main():
+    first([1])
+    second({"a": 1})
+    third([1])
