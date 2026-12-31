@@ -1,0 +1,17 @@
+class Part:
+    n: int64
+
+
+class Holder:
+    part: Part | None
+
+    def clear(mut self) -> int64:
+        self.part = None
+        return 5
+
+
+def main():
+    mut holder = Holder(part=Part(n=1))
+    holders = [holder]
+    if holders[0].part is not None:
+        print(holders[0].part.n)

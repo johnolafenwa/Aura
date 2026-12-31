@@ -2638,13 +2638,38 @@ fn adr0038_public_mir_rejects_suspended_locked_and_overlapping_loan_accesses() {
             loan: "child".to_string(),
             parent: "parent".to_string(),
             projection: "field".to_string(),
-            mutable: false,
+            mutable: true,
         },
         Instruction::Eval {
             value: Operand::Place("parent".to_string()),
         },
     ]);
     assert_public_boundaries_reject(&suspended_parent, "uses suspended parent loan `parent`");
+
+    let read_beside_shared_child = make_module(vec![
+        Instruction::BeginLoan {
+            loan: "parent".to_string(),
+            source: "origin".to_string(),
+            mutable: true,
+        },
+        Instruction::Reborrow {
+            loan: "child".to_string(),
+            parent: "parent".to_string(),
+            projection: "field".to_string(),
+            mutable: false,
+        },
+        Instruction::Eval {
+            value: Operand::Place("parent".to_string()),
+        },
+        Instruction::EndLoan {
+            loan: "child".to_string(),
+        },
+        Instruction::EndLoan {
+            loan: "parent".to_string(),
+        },
+    ]);
+    validate_loan_flow(&read_beside_shared_child)
+        .expect("a shared child lets its mutable parent be read");
 
     let mutate_shared = make_module(vec![
         Instruction::BeginLoan {
@@ -2840,7 +2865,12 @@ fn adr0038_malformed_mir_loan_instruction_diagnostics_are_specific() {
                 source: "other".to_string(),
                 mutable: true,
             },
-            reborrow_child(),
+            Instruction::Reborrow {
+                loan: "child".to_string(),
+                parent: "parent".to_string(),
+                projection: String::new(),
+                mutable: true,
+            },
             Instruction::ReadLoan {
                 target: "target".to_string(),
                 loan: "parent".to_string(),

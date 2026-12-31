@@ -328,12 +328,15 @@ fn adr0038_runtime_loan_ledger_enforces_capability_and_parent_lifecycle() {
         .unwrap_err()
         .message
         .contains("move through active"));
-    env.begin_loan("child", "parent", false).unwrap();
+    env.begin_loan("child", "parent", true).unwrap();
     assert!(env
         .read_place("parent")
         .unwrap_err()
         .message
         .contains("suspended"));
+    env.end_loan("child").unwrap();
+    env.begin_loan("child", "parent", false).unwrap();
+    assert_eq!(env.read_place("parent").unwrap().render(), "1");
     assert!(env
         .write_place("parent", Value::Unit)
         .unwrap_err()

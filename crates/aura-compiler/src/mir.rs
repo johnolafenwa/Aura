@@ -6811,9 +6811,10 @@ fn validated_loan_is_suspended(loan: &str, state: &ValidatedLoans) -> bool {
 /// used. A mutable loan is suspended while a child is active, but for the
 /// places no child covers: `lend(view.items[0], view.count)` reads one field
 /// beside the other. Sources are compared, which a child extends from its
-/// parent's as `place` does.
+/// parent's as `place` does. A shared child lets its parent be read.
 fn validated_place_is_suspended(
     place: &str,
+    access: LoanPlaceAccess,
     state: &ValidatedLoans,
 ) -> std::result::Result<bool, String> {
     let root = place.split('.').next().unwrap_or_default();
@@ -6825,6 +6826,9 @@ fn validated_place_is_suspended(
     validated_loan_sources(place, state)?;
     let sources = validated_typed_sources(place, state);
     Ok(state.values().any(|child| {
+        if !child.mutable && matches!(access, LoanPlaceAccess::Read) {
+            return false;
+        }
         let mut parent = child.parent.as_deref();
         while let Some(name) = parent {
             if name == root {
@@ -7569,7 +7573,7 @@ fn validate_loan_place_access(
     validate_canonical_mir_place(function, place)?;
     let root = place.split('.').next().unwrap_or_default();
     if let Some(loan) = state.loans.get(root) {
-        if validated_place_is_suspended(place, &state.loans)? {
+        if validated_place_is_suspended(place, access, &state.loans)? {
             return Err(format!(
                 "invalid MIR in `{}` uses suspended parent loan `{root}`",
                 function.name
@@ -9774,7 +9778,7 @@ fn validate_loan_instruction(
                     function.name
                 ));
             }
-            if validated_loan_is_suspended(root, &state.loans) {
+            if validated_place_is_suspended(root, LoanPlaceAccess::Read, &state.loans)? {
                 return Err(format!(
                     "invalid MIR in `{}` reads suspended parent loan `{root}`",
                     function.name
@@ -9861,7 +9865,7 @@ fn validate_loan_instruction(
                     function.name
                 ));
             }
-            if validated_place_is_suspended(loan, &state.loans)? {
+            if validated_place_is_suspended(loan, LoanPlaceAccess::Mutate, &state.loans)? {
                 return Err(format!(
                     "invalid MIR in `{}` writes suspended parent loan `{root}`",
                     function.name

@@ -43,6 +43,11 @@ class Leaf:
     def bump(mut self, by: int64):
         self.n = (self.n + by) % 1000
 
+    def forget(mut self) -> int64:
+        self.opt = None
+        self.more = None
+        return self.n
+
     def twin(self) -> Leaf:
         return make_leaf(self.n % 10)
 
@@ -239,6 +244,10 @@ class Function:
             # The right operand uses what the left one proved.
             kind, use = self.random.choice([("Leaf?", ".size() > 2"), ("int?", " > 2")])
             place = self.place(scope, kind)
+            forgotten = self.place(scope, "Leaf", mutable=True)
+            if place and forgotten and self.random.random() < 0.3:
+                # A call that may end the proof.
+                return f"({place} is not None and {forgotten}.forget() > 2)"
             if place and "[" not in place:
                 return self.random.choice(
                     [
@@ -321,6 +330,7 @@ class Function:
                 ("int", "{place} += {value} % 9"),
                 ("list[int]", "t += push({place}, {value})"),
                 ("list[int]", "{place}[0] = {value}", "{place}[1] += {value} % 9"),
+                ("list[int]", "{place}[0] = {changed}.forget()"),
                 ("Leaf", "t += touch({place}, {value})", "{place}.bump({value})"),
                 ("Leaf", "t += mix({place}, {leaf})"),
                 (
@@ -329,6 +339,7 @@ class Function:
                     "t += touch({place}, {place}.size())",
                 ),
                 ("Leaf", "{place} = make_leaf(t)"),
+                ("Leaf", "t += {place}.forget()", "{place}.n = {place}.forget() % 5"),
                 ("list[Leaf]", "t += grow({place}, {value})"),
                 ("Kind", "{place} = make_kind(t % 5)"),
                 ("int?", "{place} = None", "{place} = {value}"),
@@ -340,6 +351,7 @@ class Function:
             values = {
                 "value": self.number_value(scope),
                 "leaf": self.place(scope, "Leaf"),
+                "changed": self.place(scope, "Leaf", mutable=True),
             }
             self.emit(indent, write.format(place=place, **values))
 
