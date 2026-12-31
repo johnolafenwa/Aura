@@ -43,6 +43,31 @@ Last updated: 2026-12-31
   The report records the scheduling effect and the remaining work
   needed for a portable dictionary implementation.
 
+## Release 0.19.0-preview (in progress)
+
+- Target: publish everything merged since 0.18.0, up to `d99a2145`.
+- Done: published on 2026-12-30 from `8bdc176a` to GitHub, the Visual Studio
+  Marketplace, Open VSX, Homebrew and apt.
+  [Work note](2026-12-30-v0.19.0-preview-release.md)
+- Remaining: Chocolatey's moderators must approve the package.
+
+## Fast rebuilds after an edit (in review)
+
+- Target: rebuild `sql_engine` after a small edit in under 0.5 s.
+- Done: `aura build --dev`, faster code generation in every build, and the
+  build-time check. ADR-0330, ADR-0331, checkpoint 102, manual, book and
+  changelog. [Work note](2026-12-30-fast-rebuilds.md)
+- Remaining: CI on the PR.
+
+## Trust page (in review)
+
+- Target: one public page with everything Aura's proofs trust and their
+  known gaps.
+- Done: [What Proofs Trust](../docs/manual/trust.md), its generated list of
+  trusted library functions, ADR-0340.
+  [Work note](2026-12-30-trust-page.md)
+- Remaining: CI. Merge after 0.19.0 is published.
+
 ## Remove proved checks by default (in review)
 
 - Target: `aura build` leaves out the checks it proves, the last decision of

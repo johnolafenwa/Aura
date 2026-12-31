@@ -2218,7 +2218,7 @@ fn text_word_updates_keep_order_snapshots_and_deletions() {
 fn large_text_word_tables_may_be_shared_and_then_updated() {
     let mut entries = DictEntries::default();
     for i in 0..10000 {
-        entries.set_text_word(&format!("{}-雪", i), i);
+        entries.set_text_word(format!("{}-雪", i), i);
     }
     let old = entries.clone();
     for i in 0..7000 {

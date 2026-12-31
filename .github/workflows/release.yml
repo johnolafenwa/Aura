@@ -12,7 +12,7 @@ on:
         default: ''
         type: string
       release_tag:
-        description: 'Release identity used in artifact names, such as v0.18.0-preview'
+        description: 'Release identity used in artifact names, such as v0.19.0-preview'
         required: true
         type: string
       publish:
@@ -462,12 +462,13 @@ jobs:
 
     permissions:
       contents: read
+      # Trusted publishing: the Marketplace accepts this job's OIDC token.
+      id-token: write
 
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
       VSIX_PATH: extension-artifact/aura-language.vsix
-      # Only the publish steps receive the tokens themselves.
-      HAS_VSCE_PAT: ${{ secrets.VSCE_PAT != '' }}
+      # Only the publish step receives the token itself.
       HAS_OVSX_TOKEN: ${{ secrets.OVSX_TOKEN != '' }}
       GH_TOKEN: ${{ github.token }}
       EXPECTED_EXTENSION_VERSION: ${{ needs.release_identity.outputs.extension_version }}
@@ -476,7 +477,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ needs.release_identity.outputs.implementation_commit }}
+          # Only the publishing tools come from this checkout, so a manual run
+          # from main can publish an older release with corrected tools.
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Confirm existing GitHub Release
@@ -555,23 +558,25 @@ jobs:
           console.log(`${identity} ${manifest.version}`);
           NODE
 
+      # The Marketplace policy names this repository, this workflow file, and
+      # the release-extension environment. Change them there too.
       - name: Publish to Visual Studio Marketplace
-        if: env.HAS_VSCE_PAT == 'true'
+        id: marketplace
         shell: bash
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: ./packaging/vscode/node_modules/.bin/vsce publish --packagePath "$VSIX_PATH"
+        run: ./packaging/vscode/node_modules/.bin/vsce publish --oidc --skip-duplicate --packagePath "$VSIX_PATH"
 
-      - name: Skip Visual Studio Marketplace publish
-        if: env.HAS_VSCE_PAT != 'true'
-        run: echo "::notice::VSCE_PAT is not configured; skipping Visual Studio Marketplace publish."
-
+      # A Marketplace failure fails the job but does not hold back Open VSX.
       - name: Publish to Open VSX
-        if: env.HAS_OVSX_TOKEN == 'true'
+        if: >-
+          ${{
+            !cancelled() &&
+            (steps.marketplace.outcome == 'success' || steps.marketplace.outcome == 'failure') &&
+            env.HAS_OVSX_TOKEN == 'true'
+          }}
         shell: bash
         env:
           OVSX_PAT: ${{ secrets.OVSX_TOKEN }}
-        run: ./packaging/vscode/node_modules/.bin/ovsx publish "$VSIX_PATH"
+        run: ./packaging/vscode/node_modules/.bin/ovsx publish --skip-duplicate "$VSIX_PATH"
 
       - name: Skip Open VSX publish
         if: env.HAS_OVSX_TOKEN != 'true'

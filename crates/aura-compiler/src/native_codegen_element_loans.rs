@@ -1555,10 +1555,10 @@ impl FunctionCompiler<'_> {
         parent: &str,
         projection: &str,
     ) -> std::result::Result<(), String> {
-        if !self
+        if self
             .native_loan_uses
             .get(loan)
-            .is_some_and(|usage| usage.parent.as_deref() == Some(parent))
+            .is_none_or(|usage| usage.parent.as_deref() != Some(parent))
         {
             return Ok(());
         }

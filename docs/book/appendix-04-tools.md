@@ -21,7 +21,8 @@ they divide the work:
   and indexes cannot fail, without running it. It has
   [its own section](#proving-with-aura-verify) below.
 - `aura build -o path file.au` produces a standalone native executable.
-  Add `--debug` for a build a debugger can step through.
+  Add `--dev` for a build that is quick to repeat after an edit, or `--debug`
+  for one a debugger can step through.
 - `aura run`, `aura build` and `aura test` prove the program's written
   contracts and `assert`s first, or every check in a package at the `strict`
   level, and stop with `AU5151` when one is not proved. `[verify] level` in `Aura.toml` sets how much must be proved, and
@@ -35,7 +36,7 @@ they divide the work:
 
 ```console
 $ aura version
-aura 0.18.0-dev (9e279b31f356)
+aura 0.19.0-dev (9e279b31f356)
 ```
 
 `aura check` and `aura run` also accept `--format json`, which prints

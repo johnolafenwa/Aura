@@ -66,7 +66,7 @@ error[AU5101]: cannot prove divisor is not zero
 
 ## Install
 
-Install the Aura 0.18 technical preview on Linux x64, Linux arm64, macOS x64,
+Install the Aura 0.19 technical preview on Linux x64, Linux arm64, macOS x64,
 or macOS arm64:
 
 ```bash
@@ -97,7 +97,7 @@ pinned tools.
 
 ## What Aura Is For
 
-Aura 0.18 targets applications for agents, ML infrastructure, and the control
+Aura 0.19 targets applications for agents, ML infrastructure, and the control
 planes around models. Before a program runs, the compiler checks types,
 access, mutation, ownership transfer, resource cleanup, and task boundaries.
 `aura verify` then proves what types cannot express: that contracts hold,
@@ -106,11 +106,10 @@ arithmetic stays in range, and indexes and keys exist.
 The long-term goal is a general-purpose systems language for every kind of
 software: applications, services, databases, language runtimes, embedded
 software, operating systems, and device drivers. A
-[freestanding build](docs/manual/freestanding.md) compiles code over
-numbers and plain classes with no runtime, and the
-[`mem` module](docs/manual/mem.md) reads and writes device registers. Heap
-values in freestanding code, inline assembly, and portable layout controls
-are not implemented yet. [Why Aura](docs/positioning.md)
+[freestanding build](docs/manual/freestanding.md) compiles code with
+no runtime, including text, lists, and dictionaries on a heap you provide,
+and inline assembly. The [`mem` module](docs/manual/mem.md) reads and writes
+device registers. [Why Aura](docs/positioning.md)
 explains the project direction.
 
 ## Documentation
@@ -123,7 +122,8 @@ explains the project direction.
 - [Contracts](docs/manual/contracts.md) and
   [Verification](docs/manual/verification.md): `requires`, `ensures`, and
   invariants, checked at run time and proved for every input by
-  `aura verify`.
+  `aura verify`. [What Proofs Trust](docs/manual/trust.md) lists what those
+  proofs rely on.
 - [Examples](examples/README.md): the categorized library of runnable
   programs.
 - [Language Specification](docs/manual/language-specification.md) and
@@ -197,7 +197,7 @@ extension from this checkout, follow
 
 # Supported Platforms
 
-Aura 0.18 is a technical preview. It supports these hosts:
+Aura 0.19 is a technical preview. It supports these hosts:
 
 | Host | Architecture | CI | Release archive | Native `aura build` |
 | --- | --- | --- | --- | --- |
@@ -247,7 +247,7 @@ Build a command for `wasm32-wasip1` or a library for
 
 ## Unsupported Hosts
 
-The 0.18 preview archives do not support:
+The 0.19 preview archives do not support:
 
 - Windows on ARM
 - musl Linux as a host. `aura` itself needs glibc
@@ -358,6 +358,8 @@ and the divisor is never zero. When a check cannot be proved, the report
 gives the input that breaks it. [Contracts and proofs](/book/ch11-04-contracts-and-proofs)
 in the book teaches this step by step, and
 [Verification](/manual/verification) lists what the verifier models.
+[What Proofs Trust](/manual/trust) lists what a proof relies on and where it
+stops.
 
 ## Built For Agents And ML Infrastructure
 
@@ -387,13 +389,13 @@ Aura aims to become a general-purpose systems language that can build every
 type of software. The intended scope spans applications, services, databases,
 language runtimes, embedded software, operating systems, and device drivers.
 
-Aura 0.18 lays the foundation: static typing, deterministic ownership, native
+Aura 0.19 lays the foundation: static typing, deterministic ownership, native
 compilation, structured concurrency, typed failure, contracts with a
 verifier, packages, and integrated tooling. It also has the first low-level pieces: freestanding compilation
-with no runtime, memory access at an address, a C foreign function interface,
-and builds for other Linux machines. Later releases will add heap values in
-freestanding code, inline assembly, portable layout controls, and
-specialized runtime profiles.
+with no runtime, a heap and inline assembly in freestanding code, memory
+access at an address, a C foreign function interface with control over
+struct layout, and builds for other Linux machines and WebAssembly. Later
+releases will add specialized runtime profiles.
 
 ## Start Building
 
@@ -415,7 +417,7 @@ limits.
 
 # Why Aura
 
-Aura 0.18.0 is a technical preview of a proof-driven, compiled, statically
+Aura 0.19.0 is a technical preview of a proof-driven, compiled, statically
 typed language. In Aura you write a function's proof statements first and its
 code second. The proof statements are a contract: what the function
 requires, what it ensures, and the invariants of its loops and classes. The
@@ -521,23 +523,24 @@ models:
 ## Long-Term Direction
 
 Proof-driven development will become the default way to write Aura.
-Later releases will run the verifier inside `aura build`, `aura run`, and
-`aura test`, show each function as proved, runtime-checked, trusted, or
-failed, and put common facts in types, such as a non-empty list or a tensor
-shape. A built-in prover will settle those facts without a solver call. The
-standard library, examples, and book will be rewritten contract first.
+Aura 0.19 runs the verifier inside `aura build`, `aura run`, and
+`aura test`, and shows each function as proved, runtime-checked, trusted, or
+failed. Types can carry facts, such as a range or a tensor shape, and a
+built-in prover settles many of them without a solver call. The standard
+library, examples, and book are written contract first. Later releases will
+widen what the verifier can prove.
 
 Aura aims to become a general-purpose systems language that can build every
 type of software. The intended scope spans applications, services, databases,
 language runtimes, embedded software, operating systems, and device drivers.
 
-Aura 0.18 lays the foundation: static typing, deterministic ownership, native
+Aura 0.19 lays the foundation: static typing, deterministic ownership, native
 compilation, structured concurrency, typed failure, packages, and integrated
 tooling. It also has the first low-level pieces: freestanding compilation
-with no runtime, memory access at an address, a C foreign function interface,
-and builds for other Linux machines. Later releases will add heap values in
-freestanding code, inline assembly, portable layout controls, and
-specialized runtime profiles.
+with no runtime, a heap and inline assembly in freestanding code, memory
+access at an address, a C foreign function interface with control over
+struct layout, and builds for other Linux machines and WebAssembly. Later
+releases will add specialized runtime profiles.
 
 ## Familiar Source, Strong Guarantees
 
@@ -565,7 +568,7 @@ compiler-tracked ownership. Its roadmap centers on
 Its ownership documentation gives each value one owner and defines
 [default immutable, `mut`, and `var` argument conventions](https://mojolang.org/docs/manual/values/ownership/).
 
-Aura 0.18 centers on the application control plane around models and agents.
+Aura 0.19 centers on the application control plane around models and agents.
 That covers scoped child tasks, transferable messages, typed I/O and process
 failures, timeouts, retries, and supervision. Its `tensor` module runs tensor programs on the CPU, on Metal,
 and on CUDA through the vendor libraries. Writing GPU kernels in Aura, other
@@ -620,7 +623,7 @@ The [Performance](/manual/performance) chapter records current measurements,
 known gaps, the evidence to reproduce them, and the optimization direction for
 later releases.
 
-Aura 0.18 is an executable technical preview. It includes the language, the
+Aura 0.19 is an executable technical preview. It includes the language, the
 native compiler, the ownership model, the structured task runtime, numeric
 arrays, tensors on CPU and GPU devices, a C foreign function interface,
 contracts and `aura verify`, control-plane modules, package tooling, the
@@ -631,7 +634,7 @@ exact boundaries of that surface.
 
 # Downloads
 
-Aura 0.18.0 is a technical preview. The compiler, command-line tools, editor
+Aura 0.19.0 is a technical preview. The compiler, command-line tools, editor
 extension, reference manual, and source all ship from the
 [Aura GitHub repository](https://github.com/johnolafenwa/Aura).
 
@@ -662,10 +665,10 @@ For step-by-step instructions, pick a platform guide:
 - [Linux: Ubuntu 24.04 and compatible glibc hosts, x86-64 and arm64](/install/linux)
 - [Windows 11, x86-64](/install/windows)
 - [Windows 11 through Ubuntu on WSL 2](/install/windows-wsl)
-- [Homebrew, apt and Chocolatey, not published yet](/install/package-managers)
+- [Homebrew, apt and Chocolatey](/install/package-managers)
 
 To install by hand, download the archive for your platform from the
-[v0.18.0-preview release](https://github.com/johnolafenwa/Aura/releases/tag/v0.18.0-preview).
+[v0.19.0-preview release](https://github.com/johnolafenwa/Aura/releases/tag/v0.19.0-preview).
 Each release includes Linux x64, Linux arm64, macOS x64, macOS arm64, and
 Windows x64 archives and a `SHA256SUMS` manifest.
 
@@ -684,7 +687,7 @@ Install **Aura Programming Language** from either public extension registry:
 - [Open VSX](https://open-vsx.org/extension/JohnOlafenwa/vscode-aura-lang)
 
 Both registries carry the same package, with the plain extension version
-`0.18.0`. The extension needs the `aura` executable on `PATH`. Its semantic
+`0.19.0`. The extension needs the `aura` executable on `PATH`. Its semantic
 editor features run through the `aura lsp` server that the compiler provides.
 
 To install from a terminal:
@@ -694,7 +697,7 @@ code --install-extension JohnOlafenwa.vscode-aura-lang
 ```
 
 To install by hand, download
-[`aura-language.vsix`](https://github.com/johnolafenwa/Aura/releases/download/v0.18.0-preview/aura-language.vsix)
+[`aura-language.vsix`](https://github.com/johnolafenwa/Aura/releases/download/v0.19.0-preview/aura-language.vsix)
 from the GitHub Release. Then run **Extensions: Install from VSIX...** in
 VS Code.
 
@@ -713,7 +716,7 @@ the complete source is in the
 
 # Install Aura
 
-Aura 0.18 ships as a self-contained command-line tool with its own private
+Aura 0.19 ships as a self-contained command-line tool with its own private
 native runtime. Pick the guide for the operating system where `aura` will run:
 
 | Platform | Release archive | Guide |
@@ -725,8 +728,8 @@ native runtime. Pick the guide for the operating system where `aura` will run:
 | Windows 11, x86-64 | `x86_64-pc-windows-msvc` | [Install on Windows](/install/windows) |
 | Windows 11, x86-64 | Linux archive inside WSL 2 | [Install on Windows with WSL](/install/windows-wsl) |
 
-Packages for Homebrew, apt and Chocolatey are built but not published
-yet. See [Install with a package manager](/install/package-managers).
+You can also install Aura with Homebrew, apt or Chocolatey. See
+[Install with a package manager](/install/package-managers).
 
 Every guide follows the same three steps.
 
@@ -752,7 +755,7 @@ irm https://johnolafenwa.github.io/Aura/install.ps1 | iex
 aura --version
 ```
 
-The output begins with `aura 0.18.0-preview`. The rest of the line is the
+The output begins with `aura 0.19.0-preview`. The rest of the line is the
 source commit the binary was built from.
 
 ## What Gets Installed
@@ -824,7 +827,7 @@ with `aura verify`.
 
 # Install Aura On Linux
 
-The Aura 0.18 preview supports Ubuntu 24.04 and compatible Linux
+The Aura 0.19 preview supports Ubuntu 24.04 and compatible Linux
 distributions that use glibc, on x86-64 and arm64. The release has no
 archive for a musl host such as Alpine.
 
@@ -887,7 +890,7 @@ command -v aura
 aura --version
 ```
 
-The version begins with `aura 0.18.0-preview`.
+The version begins with `aura 0.19.0-preview`.
 
 ## 6. Run A Program
 
@@ -952,9 +955,9 @@ The last line of the report says that every check is proved. See
 
 ## Install With apt Or Homebrew Instead
 
-Packages for apt on Ubuntu and Debian and for Homebrew are built but not
-published yet. See
-[Install with a package manager](/install/package-managers).
+On Ubuntu 24.04 or later and Debian 13 or later, you can install Aura from
+its [apt repository](/install/package-managers#apt). On other glibc Linux
+hosts, use [Homebrew](/install/package-managers#homebrew).
 
 ## Upgrade Aura
 
@@ -1037,7 +1040,7 @@ The installer uses `curl`, `tar`, and `shasum`, which macOS already includes:
 curl --proto '=https' --tlsv1.2 -fsSL https://johnolafenwa.github.io/Aura/install.sh | sh
 ```
 
-The script downloads the matching `v0.18.0-preview` archive. It checks the
+The script downloads the matching `v0.19.0-preview` archive. It checks the
 archive against the release's `SHA256SUMS` file before it copies anything
 into the installation prefix.
 
@@ -1065,7 +1068,7 @@ aura --version
 The command path ends in `.local/bin/aura`. The version begins with:
 
 ```text
-aura 0.18.0-preview
+aura 0.19.0-preview
 ```
 
 ## 5. Run A Program
@@ -1133,7 +1136,6 @@ The last line of the report says that every check is proved. See
 
 ## Install With Homebrew Instead
 
-A Homebrew formula is built but not published yet. Once it is,
 `brew install johnolafenwa/aura/aura` installs the same files under the
 Homebrew prefix. See
 [Install with a package manager](/install/package-managers#homebrew).
@@ -1178,10 +1180,10 @@ Continue with the [VS Code extension guide](/install/vscode) or
 
 # Install Aura With A Package Manager
 
-Aura has packages for Homebrew, apt and Chocolatey. They are built and
-tested with every change, but they are not published yet, so the commands
-on this page do not work today. Until they are, use the installer in the
-[platform guides](/install/).
+Aura has packages for Homebrew, apt and Chocolatey, published with each
+release from 0.19.0. A new version can reach Chocolatey days after the
+others, because its moderators review packages first. Until it is there, use
+the installer in the [Windows guide](/install/windows).
 
 A package installs the same `aura` command and native runtime as the
 installer. The package manager owns the files, so upgrade and remove Aura
@@ -1256,12 +1258,12 @@ sudo apt-get remove aura
 ### Install One Package File
 
 Each release also carries its Debian packages as files, named like
-`aura-v0.18.0-preview-amd64.deb` and `aura-v0.18.0-preview-arm64.deb`.
+`aura-v0.19.0-preview-amd64.deb` and `aura-v0.19.0-preview-arm64.deb`.
 To install one without adding the repository, download it from the
 [releases page](https://github.com/johnolafenwa/Aura/releases) and run:
 
 ```bash
-sudo apt-get install ./aura-v0.18.0-preview-amd64.deb
+sudo apt-get install ./aura-v0.19.0-preview-amd64.deb
 ```
 
 ## Chocolatey
@@ -1348,7 +1350,7 @@ codium --install-extension JohnOlafenwa.vscode-aura-lang
 A VSIX file is a packaged VS Code extension.
 
 1. Download `aura-language.vsix` from the
-   [v0.18.0-preview release](https://github.com/johnolafenwa/Aura/releases/tag/v0.18.0-preview).
+   [v0.19.0-preview release](https://github.com/johnolafenwa/Aura/releases/tag/v0.19.0-preview).
 2. Open the Command Palette and choose **Extensions: Install from VSIX...**.
 
 To install from a terminal instead:
@@ -1702,8 +1704,9 @@ and proofs elsewhere.
 
 ## Install With Chocolatey Instead
 
-A Chocolatey package is built but not published yet. Once it is,
-`choco install aura --pre` installs the same files. See
+In an administrator PowerShell, `choco install aura --pre` installs the same
+files. A new version can take days to appear, because Chocolatey's moderators
+review packages first. See
 [Install with a package manager](/install/package-managers#chocolatey).
 
 ## Differences From Linux And macOS
@@ -1722,7 +1725,7 @@ runtime. It covers the complete syntax, name and type rules, ownership,
 execution, module APIs, diagnostics, limits, and tool contracts, in enough
 detail to reconstruct the language accurately.
 
-This Manual documents **Aura 0.18.0 (technical preview)**. The release stamp
+This Manual documents **Aura 0.19.0 (technical preview)**. The release stamp
 below records the implementation baseline commit the Manual was rendered from.
 
 The stamp uses the first commit source that applies:
@@ -1777,6 +1780,8 @@ maintained surface by area and states how it may change.
   SMT solver, for every input, that contracts hold and that arithmetic,
   indexes, and key lookups cannot fail. It also covers the proof report,
   what the verifier models, and which proved checks `aura build` leaves out.
+- [What Proofs Trust](/manual/trust): every part a proof relies on, the known
+  gaps, and each trusted function of the standard library.
 - [Spec Mutation Testing](/manual/spec-mutation) finds function body edits that still verify.
 - [Library Contracts](/manual/library-contracts): the contracts of standard
   library functions, and how to add one.
@@ -2239,7 +2244,7 @@ and `E` is its element type.
 | `V.splat` | `splat(value: E) -> V` | Every lane holds `value`. |
 | `V.load` | `load(values: list[E], at: int64) -> V` | Reads one element for each lane from index `at`. An index outside the list traps with `AU4003`. |
 | `V.store` | `store(self, values: mut list[E], at: int64)` | Writes one element for each lane from index `at`. An index outside the list traps with `AU4003`. |
-| `V` operators | `+`, `-`, `*`, unary `-`, and `/` on float lanes | The operation in each lane. Division by a zero lane traps with `AU4004`. An `int64` lane that overflows traps with `AU4002`. |
+| `V` operators | `+`, `-`, `*`, unary `-`, and `/` on float lanes | The operation in each lane. Division by a zero lane gives infinity or NaN. An `int64` lane that overflows traps with `AU4002`. |
 | `V.min`, `V.max` | `min(self, other: V) -> V` | The lesser or greater lane, `other` when the comparison is false. |
 | `V.abs`, `V.sqrt` | `abs(self) -> V` | The absolute value or square root of each lane. `sqrt` is on float lanes only. |
 | `V.mul_add` | `mul_add(self, factor: V, addend: V) -> V` | `self * factor + addend` in each lane, rounded twice. Float lanes only. |
@@ -3327,7 +3332,7 @@ failures. See [Recovering From Traps](/manual/failure-recovery).
 
 ## Status
 
-Both assertion forms are accepted, with the sequencing, cleanup, top-level, and no-strip behavior on this page. Aura 0.18 includes the bounded two-operand diagnostic.
+Both assertion forms are accepted, with the sequencing, cleanup, top-level, and no-strip behavior on this page. Aura 0.19 includes the bounded two-operand diagnostic.
 
 Design record: `architecture_docs/decisions/0024-assertion-evaluation-and-diagnostic-policy.md` for the assertion forms and their behavior, and `architecture_docs/decisions/0045-testing-framework-and-assertion-introspection.md` for operand introspection.
 
@@ -3773,7 +3778,7 @@ The bytes module does not provide the following features.
 
 ## Status
 
-`list[uint8]` is the Aura 0.18 bytes type, and the conversion, codec, error,
+`list[uint8]` is the Aura 0.19 bytes type, and the conversion, codec, error,
 and hash behavior on this page is implemented. The bytes module derives no
 codecs for classes and enums. For JSON codecs and schemas, see
 [Typed Codecs](/manual/json#typed-codecs).
@@ -4591,6 +4596,7 @@ aura check app.au
 | `aura build -o path file.au` | Verify, then build a native binary without the bounds, overflow, divisor, and `assert` checks that are proved never to fail. See [Verification](/manual/verification#trust). |
 | `aura build --no-verify -o path file.au` | Build without verifying first; `aura run` and `aura test` take `--no-verify` too. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
+| `aura build --dev -o path file.au` | Build an unoptimized native binary, and rebuild it quickly after an edit. See [Development Builds](#development-builds). |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
 | `aura build --keep-proved-checks -o path file.au` | Build a native binary that keeps every check, proved or not. |
 | `aura build --remove-proved-checks -o path file.au` | Spend as long as `aura verify` does on finding checks to remove. Also removes checks with `--no-verify` or `--freestanding`. |
@@ -4628,7 +4634,7 @@ aura check app.au
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
 | `aura help` / `aura --help` | Print usage. |
-| `aura version` / `aura --version` | Print the build channel and 12-hex-digit source commit. Release archives print `aura 0.18.0-preview (0123456789ab)`. Source builds print `aura 0.18.0-dev (0123456789ab)`. |
+| `aura version` / `aura --version` | Print the build channel and 12-hex-digit source commit. Release archives print `aura 0.19.0-preview (0123456789ab)`. Source builds print `aura 0.19.0-dev (0123456789ab)`. |
 
 MIR is Aura's mid-level intermediate representation. The editor query
 commands `signature-help`, `references`, `prepare-rename`, and `rename` are
@@ -4670,8 +4676,9 @@ Runtime diagnostics include source context where possible.
 
 ### Task Workers
 
-By default, task execution uses the available parallelism that the host
-reports. The provisional `AURA_WORKERS` environment override accepts a
+A native executable with no reachable task start defaults to one worker.
+Other programs default to the available parallelism that the host reports.
+The provisional `AURA_WORKERS` environment override accepts a
 positive integer up to 4096, including a count larger than the host's
 available-core count.
 
@@ -4746,6 +4753,34 @@ Set `aura.freestandingTarget` in VS Code to check a board for its target.
 The formatter preserves the contents of assembly strings. Verification
 reports AU4035 when it encounters assembly.
 [Freestanding Builds](/manual/freestanding)
+
+### Development Builds
+
+`aura build --dev -o app app.au` is for the time between an edit and the
+next run. A rebuild compiles only the parts of the program that the edit
+changed:
+
+```console
+$ aura build --dev -o app app.au
+aura: built `app` with direct backend (dev, compiled 64 of 64 units)
+$ aura build --dev -o app app.au
+aura: built `app` with direct backend (dev, compiled 3 of 64 units)
+```
+
+- The program is proved as in any build, at the same time as it compiles.
+  Nothing is linked when verification fails. `--no-verify` skips it.
+- The code is unoptimized and keeps every run-time check, so it traps where
+  a release build would, with the same message.
+- `build.debug` is true, as in a `--debug` build. There is no
+  debug information.
+- Compiled parts are kept in Aura's cache directory for each source path.
+  Those of a program not built for 30 days are removed.
+- On Linux and macOS the binary loads the Aura runtime from the cache
+  directory. It runs on the machine that built it. Use `aura build` for a
+  binary to copy or ship, and build again if the cache was cleared.
+
+`--dev` does not combine with `--debug`, `--lib`, `--target`,
+`--freestanding` or `--remove-proved-checks`.
 
 ### Debug Builds
 
@@ -4905,7 +4940,7 @@ build.
 
 ## Native Executable Profile
 
-Workspace release builds of Aura 0.18.0 use `opt-level=3`, fat LTO, one codegen
+Workspace release builds of Aura 0.19.0 use `opt-level=3`, fat LTO, one codegen
 unit, `debug=false`, and `strip="symbols"`. Panic unwinding stays enabled for
 the runtime's `extern "C-unwind"` boundaries. This profile reduces shipped
 compiler metadata. It does not strip the runtime archive's linkable symbols or
@@ -5023,7 +5058,7 @@ that would collide or change binding. No lexical rename fallback is used.
 `ast-json`, `analyze`, `complete`, and `lsp` emit JSON.
 
 - The `analyze` and `complete` shapes on this page are maintained tooling
-  contracts for Aura 0.18.
+  contracts for Aura 0.19.
 - `ast`, `ast-json`, and `mir` expose compiler inspection data for people and
   tests. Their exact formatting and internal node and block shape are not a
   stable cross-version serialization API.
@@ -6039,12 +6074,12 @@ graph, source-size, recursion, runtime, and backend limits.
 ## Status
 
 The commands and contracts this page documents as maintained are implemented
-in Aura 0.18. CLI, compiler, LSP, extension, backend-parity, and
+in Aura 0.19. CLI, compiler, LSP, extension, backend-parity, and
 repository-gate tests cover them. `analyze`, `complete`, and diagnostic schema
 version `1` are maintained tooling contracts. Internal AST and MIR layouts are
 deliberately unstable.
 
-Aura 0.18 has no package registry, no publishing and installation workflow, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
+Aura 0.19 has no package registry, no publishing and installation workflow, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
 native backend.
 
 Design record:
@@ -7445,7 +7480,7 @@ resources and the runtime's size caps.
 
 ## Status
 
-The collection contract on this page is the Aura 0.18 surface.
+The collection contract on this page is the Aura 0.19 surface.
 
 Design record: [ADR-0044: Canonical collection surface](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0044-canonical-collection-surface.md).
 
@@ -7646,7 +7681,8 @@ child before it starts or take over scheduling a preempted task. The
 task's stack stays on its original operating system thread. Tasks whose
 stacks share a thread still run one at a time.
 
-By default, Aura uses the available parallelism the host reports.
+A native executable with no reachable task start runs on one worker by
+default. Otherwise Aura uses the available parallelism the host reports.
 Set `AURA_WORKERS=1` to run tasks on one worker. The override accepts
 integers from 1 through 4096, even above the host default. The runtime
 rejects empty, signed, whitespace-padded, nonnumeric or out-of-range
@@ -8482,7 +8518,7 @@ One bounded, nonblocking service step at a time owns the protocol state. The
 state is returned before the coroutine observes cancellation or resumes
 reactor waiting. The process-global pool starts lazily, is shared by all
 lightweight schedulers, and lives until process exit. It intentionally has no
-0.18 runtime shutdown or join API. The non-Unix WebSocket fallback keeps its
+0.19 runtime shutdown or join API. The non-Unix WebSocket fallback keeps its
 compatibility path.
 
 Plain socket and reactor operations stay on the scheduler side. Resolver,
@@ -8550,7 +8586,7 @@ A **conforming Aura implementation**:
 - preserves the observable evaluation and cleanup behavior defined by the Manual
 - produces the specified typed outcomes or runtime failures
 - provides the maintained public API surface
-- does not expose proposal-only constructs as accepted 0.18 language features
+- does not expose proposal-only constructs as accepted 0.19 language features
 
 Exact diagnostic prose is normative only where a fixture or this Manual explicitly requires it. Otherwise, a conforming implementation needs a clear diagnostic with an accurate source location and the same stable `AU####` code. The message wording may differ, as long as the code keeps its documented meaning.
 
@@ -8649,7 +8685,7 @@ Regression tests supplement fixtures when a case needs multiple files, temporary
 
 ## Backend Equivalence
 
-Aura 0.18 has two maintained semantic runtime representations:
+Aura 0.19 has two maintained semantic runtime representations:
 
 - `aura run` lowers checked source to MIR and executes it in the MIR runtime.
 - `aura build` lowers checked source to native code through the direct backend and links the native runtime.
@@ -9671,7 +9707,7 @@ These forms report `AU2048`:
 
 # Control-Plane Modules
 
-This page covers Aura 0.18's small, typed host and control-plane modules:
+This page covers Aura 0.19's small, typed host and control-plane modules:
 `sys`, `path`, `json`, `toml`, `log`, `trace`, `metrics`, and `control`, plus
 a summary of the HTTP client. They are meant for service launchers, workers,
 evaluation harnesses, and agent infrastructure. They behave the same through
@@ -9775,7 +9811,7 @@ process share.
 - Incrementing past either `int64` bound is a runtime diagnostic and leaves
   the checked operation incomplete.
 
-The counters suit worker and test instrumentation. Aura 0.18 has no metrics
+The counters suit worker and test instrumentation. Aura 0.19 has no metrics
 exporter, export protocol, or scoped trace span API.
 
 ## Network Boundary
@@ -9785,7 +9821,7 @@ URLs. Validation uses the platform-independent Web PKI root set.
 
 - Request and response bodies support content length, connection-close
   framing, and chunked transfer encoding.
-- The 0.18 parser keeps a 16 MiB limit on an incoming wire message.
+- The 0.19 parser keeps a 16 MiB limit on an incoming wire message.
 - It accepts at most 64 headers and rejects conflicting framing headers.
 - Its `dict[str, str]` header boundary cannot represent repeated equal header
   names losslessly.
@@ -10041,7 +10077,7 @@ Retry delays stay bounded by the host timer range described in
 
 The system, path, JSON, TOML, logging, trace-event, metrics, retry, and
 summarized HTTP contracts on this page are implemented and maintained in
-Aura 0.18.
+Aura 0.19.
 
 Nested TOML data models, typed TOML codecs, telemetry exporters, metric labels,
 scoped tracing spans, and richer HTTP header representations are unavailable.
@@ -10469,12 +10505,12 @@ time. [Freestanding Builds](/manual/freestanding)
 
 - The interpreter and native backend preempt a task at its next runtime scheduling check after a 5 ms slice. A long loop body, straight-line computation or unmarked foreign call can delay that check. Cancellation requires a separate check.
 - An idle worker can schedule a preempted task. Its stack stays on its original operating system thread. Tasks sharing that thread run one at a time.
-- `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
+- Native executables with no reachable task start default to one worker. Otherwise `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
 - Execution order and parallel speedup are unspecified. Aura exposes no worker identity, affinity controls or detached tasks. See [Workers And Scheduling](/manual/concurrency#workers-and-scheduling).
 
-#### Aura 0.18 Scheduling
+#### Aura 0.19 Scheduling
 
-- Aura task code runs on pinned cooperative scheduler workers. The default count is the available parallelism reported by the host. The `AURA_WORKERS=<positive integer>` override selects an explicit count.
+- Aura task code runs on pinned cooperative scheduler workers.
 - A task keeps the worker that first runs it for its lifetime. Idle workers steal only children that have not started; a started task's coroutine stack never migrates, so a worker that took several long tasks cannot hand one off later.
 - A positive `AURA_WORKERS` value may exceed the host's available-core count. Empty, zero, signed, whitespace-padded, nonnumeric, and overflowing values are rejected before execution with `AU4006` and ``invalid AURA_WORKERS value `<raw>`: expected a positive integer``.
 - Scheduling is cooperative, not preemptive. The compiler checks every loop backedge and the entry of every function on a call cycle, and eventually yields from a tight loop or deep recursion, but only to runnable work assigned to that task's worker.
@@ -10520,7 +10556,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Deep HTTP, TLS, and maintained Unix WebSocket library frames run on a separate protocol-step pool with two 2 MiB-stack workers and a 64-job queue.
 - Each submitted protocol job is a bounded, nonblocking step. It returns owned protocol state before cancellation or reactor waiting resumes.
 - The non-Unix WebSocket fallback does not use the protocol-step pool.
-- The protocol-step pool is process-global, lazily initialized, shared by all lightweight schedulers, and lives for the whole process. It has no 0.18 runtime shutdown or join API.
+- The protocol-step pool is process-global, lazily initialized, shared by all lightweight schedulers, and lives for the whole process. It has no 0.19 runtime shutdown or join API.
 - File reads, resolver work, and listener binding run on the generic blocking-I/O pool. TLS asset bytes are read there, and then PEM parsing and rustls construction run on protocol workers.
 - The process-wide blocking-I/O pool defaults from host parallelism, with fallback `4` and a derived `2..=8` clamp. `AURA_BLOCKING_WORKERS=<positive integer>` requests that exact count without clamping.
 - `AURA_BLOCKING_QUEUE_CAPACITY=<positive integer>` bounds pending accepted jobs only. Running jobs and admission waiters do not consume it. Without it, the queue is unbounded.
@@ -10561,7 +10597,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - TLS APIs require PEM certificate and key assets.
 <!--
 - The `http` client supports HTTP/1.1 over `http://` and validated `https://`, with streamed bodies, redirects, kept connections, gzip and deflate decoding, and a custom CA file. HTTP/2, proxies, cookies, and streamed request bodies are not implemented.
-- The high-level dictionary header model cannot preserve repeated equal field names losslessly. When the wire message repeats a header name, conversion may expose duplicate equal dictionary keys. Repeated headers are not a lossless 0.18 contract.
+- The high-level dictionary header model cannot preserve repeated equal field names losslessly. When the wire message repeats a header name, conversion may expose duplicate equal dictionary keys. Repeated headers are not a lossless 0.19 contract.
 -->
 - Direct HTTPS requests negotiate HTTP/2 or HTTP/1.1. Cleartext HTTP/2 needs
   [prior knowledge](/manual/http). Proxy connections use HTTP/1.1.
@@ -10598,7 +10634,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - Dynamic `json.parse` uses a separate process-global service with two 2 MiB-stack workers and a total in-flight capacity of two.
 - The service reserves capacity before the fallible source copy. Lightweight tasks that find it saturated park through the scheduler. Once admitted, a synchronous parse defers cancellation until the codec completes.
 - Runtime materialization, JSON-aware clone and render, and dumping use iterative traversals.
-- The parse service lives for the whole process and has no 0.18 sizing or shutdown API.
+- The parse service lives for the whole process and has no 0.19 sizing or shutdown API.
 - The bounded `json.is_valid` and `json.parse_string_map` helpers keep their bounded caller-side paths and do not use that service.
 <!-- Superseded by the typed TOML API. -->
 <!--
@@ -12370,7 +12406,7 @@ Bare builtin constructor names such as `Found(...)`, `Missing`, `Ok(...)`, and `
 
 A user enum is copyable when every payload type of every variant is statically copyable. Otherwise the enum is a move type. The classification is structural across all variants. It does not depend on the variant held at runtime.
 
-`Lookup[T]`, `Poll[T]`, `Result[T, E]`, `SendError[T]`, and `QueueReceive[T]` follow the same payload-copy rule. `TaskResult[T]`, `SelectOutcome[Q, T]`, `WaitAny[T]`, and `WaitAll[T]` are move outcome types in Aura 0.18, even with copy payloads. An unconstrained generic payload is not assumed copyable. See [Types](/manual/types#copy-and-move-categories).
+`Lookup[T]`, `Poll[T]`, `Result[T, E]`, `SendError[T]`, and `QueueReceive[T]` follow the same payload-copy rule. `TaskResult[T]`, `SelectOutcome[Q, T]`, `WaitAny[T]`, and `WaitAll[T]` are move outcome types in Aura 0.19, even with copy payloads. An unconstrained generic payload is not assumed copyable. See [Types](/manual/types#copy-and-move-categories).
 
 ## Statement Matches
 
@@ -12424,7 +12460,7 @@ Expression arms may also use the inline form `case Pattern: expression`. Stateme
 
 ## Pattern Forms
 
-At the top level of a match arm, Aura 0.18 supports:
+At the top level of a match arm, Aura 0.19 supports:
 
 - an enum variant pattern for an enum scrutinee
 - a recursively nested tuple pattern for a tuple scrutinee, with at most one rest element
@@ -12884,7 +12920,7 @@ This chapter defines the runtime behavior that `aura run` and built programs sha
 
 ## Maintained Execution Paths
 
-Aura 0.18 has one checked source language and two runtime representations:
+Aura 0.19 has one checked source language and two runtime representations:
 
 - `aura run` lowers the entry package to MIR, Aura's mid-level intermediate representation, and executes it in the MIR runtime.
 - A native direct build lowers MIR-compatible program structure to native code linked with the direct runtime.
@@ -12902,7 +12938,7 @@ After checking succeeds, an entry module runs in one of two modes:
 1. If it has executable top-level statements, those statements execute in their stored source order. The file cannot also declare a local `main`.
 2. Otherwise, a local `main()` is called when present. It returns `None` or `int32`.
 
-An imported function named `main` is not an entrypoint. In Aura 0.18, importing a module does not execute its top-level statements as a side effect.
+An imported function named `main` is not an entrypoint. In Aura 0.19, importing a module does not execute its top-level statements as a side effect.
 
 For `aura run`, a returned `int32` is passed to the host process as the requested exit status. `None` means success. A built native program follows the same entry result contract.
 
@@ -13061,8 +13097,8 @@ Arithmetic is checked under the selected concrete numeric type.
 
 ### Floating Arithmetic
 
-- Floating `/` is ordinary true division. A zero divisor is an explicit runtime failure, not IEEE infinity or NaN.
-- Floating `//` and `%` by either signed zero are runtime failures.
+- Floating `/` is ordinary true division. By zero it gives infinity or NaN, as IEEE 754 specifies.
+- Floating `//` by either signed zero gives the infinity or NaN of the division, and floating `%` by zero gives NaN.
 - Floating `**` follows the maintained floating power domain and overflow classification.
 - Other floating operations use host IEEE-754 `float32` and `float64` behavior. That includes possible runtime NaN results, such as the square root of a negative value.
 
@@ -13076,7 +13112,7 @@ Floating `//` and `%` use the CPython-compatible divmod correction:
 
 ### Numeric Builtins And Conversions
 
-- `divmod(a, b)` computes the same corrected quotient and remainder together, from one evaluation of each operand. A zero divisor is `AU4004`.
+- `divmod(a, b)` computes the same corrected quotient and remainder together, from one evaluation of each operand. An integer zero divisor is `AU4004`.
 - `round(integer)` keeps the exact integer type.
 - `round(float)` rounds ties to even and returns `int64`. NaN, infinity, and out-of-range results are classified as `AU4002`.
 - Integer `.to_float()` converts to `float64` with IEEE-754 round-to-nearest, ties-to-even, and may round.
@@ -13298,7 +13334,9 @@ Scheduler abandonment marks the remaining task cancelled and releases scheduler-
 
 ### Workers
 
-By default, the runtime uses the available parallelism the host reports. Set `AURA_WORKERS` to an integer from 1 through 4096 to select an explicit count.
+A native executable with no reachable task start uses one worker by default.
+Otherwise the runtime uses the available parallelism the host reports.
+Set `AURA_WORKERS` to an integer from 1 through 4096 to select an explicit count.
 
 A child starts out on its parent's worker. When the parent runs on that worker's thread, the newest child waits in a private slot. A parent that immediately waits for its child can then keep both on one core. Older children enter the worker's public queue.
 
@@ -13417,7 +13455,7 @@ The runtime has three process-global service pools besides the scheduler workers
 
 A job owns its protocol state for one bounded, nonblocking library step. The coroutine waits for the state to return before it observes cancellation or waits for descriptor readiness again. So a protocol state is never abandoned with two owners, and no resource mutex stays held across the worker wait. Reactor readiness, absolute deadlines, and cancellation stay scheduler-side concerns.
 
-The protocol-step pool is lazily initialized and shared by every lightweight scheduler. Its workers intentionally live until process exit. Aura 0.18 has no protocol-pool shutdown or join surface. The non-Unix WebSocket fallback keeps its compatibility path.
+The protocol-step pool is lazily initialized and shared by every lightweight scheduler. Its workers intentionally live until process exit. Aura 0.19 has no protocol-pool shutdown or join surface. The non-Unix WebSocket fallback keeps its compatibility path.
 
 **Generic blocking-I/O pool.** Resolver, listener-bind, and file reads use this pool. A TCP connect to a literal socket address such as `127.0.0.1:8080` skips it: the connect starts nonblocking and the task waits on the reactor. TLS asset bytes are read here before PEM parsing and rustls construction run on protocol workers. PEM is the text encoding used for certificates and keys.
 
@@ -13434,7 +13472,7 @@ A task reserves capacity before it makes the fallible owned copy of its parse so
 
 The dependency-owned recursive parser runs on the service stack. Runtime materialization, JSON-aware cloning and rendering, and dump conversion and emission use iterative traversals. The direct backend waits for admission without value-table access. It then holds read access only long enough to copy the source, and releases it before submission and completion waiting.
 
-The bounded `json.is_valid` and `json.parse_string_map` operations stay caller-side and do not use this service. Codec workers are process-lifetime. Aura 0.18 has no shutdown or configuration surface for them.
+The bounded `json.is_valid` and `json.parse_string_map` operations stay caller-side and do not use this service. Codec workers are process-lifetime. Aura 0.19 has no shutdown or configuration surface for them.
 
 ## Task Groups And Failure Observation
 
@@ -13491,7 +13529,7 @@ When another task can run, the blocking-I/O pool creates the child process and s
 
 ## Runtime Limits
 
-The maintained resource size, header, frame, timeout, and platform limits are normative for Aura 0.18. [Current Limits](/manual/current-limits) collects them. An implementation MUST reject or return a typed error when a limit is exceeded. It must not allocate without bound, and it must not hang indefinitely where the API supplies a deadline.
+The maintained resource size, header, frame, timeout, and platform limits are normative for Aura 0.19. [Current Limits](/manual/current-limits) collects them. An implementation MUST reject or return a typed error when a limit is exceeded. It must not allocate without bound, and it must not hang indefinitely where the API supplies a deadline.
 
 ## Determinism
 
@@ -13505,7 +13543,7 @@ Pure expression evaluation, ordinary control flow, and collection operations are
 - operating-system secure random output
 - the exact wording of host operating-system errors
 
-An explicitly seeded `random.Rng` is deterministic. Its xoshiro256** sequence, integer and float mapping, and shuffle order are fixed for Aura 0.3.x, 0.4.x, 0.5.x, 0.6.x, 0.7.x, 0.8.x, 0.9.x, 0.10.x, 0.11.x, 0.12.x, 0.13.x, 0.14.x, 0.15.x, 0.16.x, 0.17.x, and 0.18.x. [Randomness Module](/manual/randomness) specifies them. Secure random calls are external effects and never draw from that stream.
+An explicitly seeded `random.Rng` is deterministic. Its xoshiro256** sequence, integer and float mapping, and shuffle order are fixed for Aura 0.3.x, 0.4.x, 0.5.x, 0.6.x, 0.7.x, 0.8.x, 0.9.x, 0.10.x, 0.11.x, 0.12.x, 0.13.x, 0.14.x, 0.15.x, 0.16.x, 0.17.x, 0.18.x, and 0.19.x. [Randomness Module](/manual/randomness) specifies them. Secure random calls are external effects and never draw from that stream.
 
 Aura converts host effects into typed values and ordering primitives where practical. It does not pretend the host environment is deterministic.
 
@@ -13832,8 +13870,9 @@ operands for floating true division.
 - Floating `//` and `%` use the matching CPython-compatible divmod
   correction.
 - In both numeric domains, a nonzero remainder has the divisor's sign.
-- Integer and floating `//` or `%` by zero, and floating `/` by zero, are
-  runtime failures.
+- Integer `//` or `%` by zero is a runtime failure.
+- Floating `/` and `//` by zero give infinity or NaN, and floating `%` by
+  zero gives NaN, as IEEE 754 specifies.
 
 [Execution Model](/manual/execution-model#operators) has the complete runtime
 contract.
@@ -13841,7 +13880,7 @@ contract.
 `divmod(left, right)` evaluates both arguments once. It returns the same floor
 quotient and remainder as `(left // right, left % right)`, in one tuple. Both
 arguments have one exact integer or floating type, and both tuple elements
-have that type too. A zero divisor fails with `AU4004`.
+have that type too. An integer zero divisor fails with `AU4004`.
 
 ### Power
 
@@ -13956,7 +13995,7 @@ with a bare `None`, or with a value of one of its member types, under the
 [union rule](#union-equality). The comparison does not narrow the operand.
 Unit `None == None` is `true`, and unit `None != None` is `false`.
 
-Builtin equality does not use an equality operator trait in Aura 0.18.
+Builtin equality does not use an equality operator trait in Aura 0.19.
 
 ### Tuple Equality
 
@@ -14530,7 +14569,15 @@ def main():
 - `any(...)` and `all(...)` of a generator expression stop at the first item
   that decides the answer. `sum`, `min`, `max`, `sorted`, `reversed`, and
   `list` read every item.
-- A second `for` clause reports `AU2232`; write a generator function instead.
+- A second `for` clause reports `AU2232`. Write a generator function instead.
+
+For a direct call such as `sum(i * i for i in range(n) if i % 2 == 0)`,
+the compiler can evaluate the filters and the reduction in one loop. This
+also applies to `min`, `max`, `any`, and `all`. The loop can read a named
+list of numbers or booleans in place when the element and filters use only
+scalar expressions and immutable scalar captures. A stored generator keeps
+its snapshot. If a later element traps, that error still takes precedence
+over an overflow in `sum`.
 
 ## F-Strings
 
@@ -14754,14 +14801,16 @@ one value per line.
 
 ## Forms Not Implemented
 
-Aura 0.18 expressions do not include:
+Aura 0.19 expressions do not include:
 
 - assignment expressions
 - call-site capability annotations
 - non-numeric casts
 
-Lambdas are expression-bodied and contextually typed. There are no
-statement-bodied lambdas and no implicitly reference-capturing lambdas.
+A lambda takes its parameter types from context, or writes them in
+parentheses and may then have an indented body. See
+[Closures](/manual/closures#written-parameter-types). No lambda captures by
+reference implicitly.
 
 A form that is absent from [Grammar](/manual/grammar) is not part of the
 implemented expression language.
@@ -18082,7 +18131,7 @@ Obligations travel with the callable:
 - Imported functions and methods keep the resulting contract.
 - The same rules apply to ordinary, inherent, associated, task-target, trait, operator, and `From` calls.
 
-There is no source annotation for this obligation in Aura 0.18.
+There is no source annotation for this obligation in Aura 0.19.
 
 When a type is concrete, a substitution containing `random.Rng` is rejected with `AU3007`. A concrete type whose clone safety cannot be proved is also rejected, conservatively. Moving, removing, receiving, or rearranging one owned value does not produce a clone and adds no obligation.
 
@@ -18300,7 +18349,7 @@ The qualified name and a `from shapes import Make` name the same trait. A module
 
 An implementation with neither a body nor a `by` field, such as `impl Ord for Point`, asks the compiler to derive the methods. `Eq`, `Hash`, `Ord`, `Display`, `json.Codec`, and `tensor.Module` can be derived, and the checker rejects any other bodyless implementation with `AU2046`. See [Derived Implementations](#derived-implementations), [Derived Codecs](/manual/json#derived-codecs), and [Modules](/manual/tensors#modules).
 
-Aura 0.18 imposes no separate orphan rule. An implementation must still refer to known, visible types and traits. It takes part only where it is present in the loaded module or package context.
+Aura 0.19 imposes no separate orphan rule. An implementation must still refer to known, visible types and traits. It takes part only where it is present in the loaded module or package context.
 
 ### Delegating To A Field
 
@@ -18374,7 +18423,7 @@ The checker rejects the following before any body runs:
 - signature mismatches
 - default ordinary arguments added by an implementation method
 
-An explicit implementation MUST NOT strengthen its trait method's clone-safety contract. Its body can rely on obligations that the trait method already inferred. It cannot add a requirement that bound-based callers cannot see. Aura 0.18 has no explicit clone-safety annotation, so generic clone-producing behavior belongs in a trait default body. An implementation that adds such a requirement is rejected with `AU3007`.
+An explicit implementation MUST NOT strengthen its trait method's clone-safety contract. Its body can rely on obligations that the trait method already inferred. It cannot add a requirement that bound-based callers cannot see. Aura 0.19 has no explicit clone-safety annotation, so generic clone-producing behavior belongs in a trait default body. An implementation that adds such a requirement is rejected with `AU3007`.
 
 An `impl` targeting any builtin type MUST NOT explicitly define or inherit a trait method whose name is a builtin member of that target. This covers:
 
@@ -19385,7 +19434,7 @@ See [Verification](/manual/verification) for the report, the options, and what t
 
 ## Limits And Implementation-Defined Behavior
 
-Aura 0.18 has none of the following:
+Aura 0.19 has none of the following:
 
 - associated constants
 - higher-kinded parameters
@@ -19426,7 +19475,7 @@ Higher-kinded types, general subtyping, and arbitrary blanket implementation tar
 
 # Grammar
 
-This chapter defines the complete source grammar of Aura 0.18. The grammar is
+This chapter defines the complete source grammar of Aura 0.19. The grammar is
 normative once the lexer has formed tokens.
 [Static Semantics](/manual/static-semantics) defines the static restrictions
 the grammar does not express, such as types, visibility, ownership,
@@ -19581,7 +19630,7 @@ as follows:
 
 - Two opening braces insert one literal opening brace.
 - Two closing braces insert one literal closing brace.
-- In Aura 0.18, a lone closing brace outside an interpolation is also literal.
+- In Aura 0.19, a lone closing brace outside an interpolation is also literal.
 
 Interpolations may contain nested braces and ordinary single- or
 double-quoted strings. Braces inside those strings do not change the
@@ -20736,7 +20785,7 @@ instead of risking host stack exhaustion:
 | One comprehension | A 128th combined `for` clause or `if` filter is rejected |
 | F-string interpolation brace nesting | 128 |
 
-These are observable implementation limits of Aura 0.18. Inputs that exceed
+These are observable implementation limits of Aura 0.19. Inputs that exceed
 them must be rejected cleanly.
 
 ## Syntax Not In Aura
@@ -21728,7 +21777,7 @@ The host process supplies the actual standard streams. A backend may buffer them
 
 ## Limits And Implementation-Defined Behavior
 
-Aura 0.18 offers line-oriented text input only. It has no standard-input byte API, terminal mode API, stream replacement API, asynchronous console API, or built-in formatted-output language.
+Aura 0.19 offers line-oriented text input only. It has no standard-input byte API, terminal mode API, stream replacement API, asynchronous console API, or built-in formatted-output language.
 
 `io.read_line` has no Aura line-length cap of its own. It allocates for the incoming line, up to host memory limits.
 
@@ -21743,9 +21792,9 @@ For stable control flow, match the specific variants that carry no message where
 
 ## Status
 
-Aura 0.18 implements the standard-stream functions, `print` behavior, the `io.Error` enum, the strict UTF-8 policy, the EOF distinction, and shortest round-trip float rendering. None of the I/O semantics on this page is provisional.
+Aura 0.19 implements the standard-stream functions, `print` behavior, the `io.Error` enum, the strict UTF-8 policy, the EOF distinction, and shortest round-trip float rendering. None of the I/O semantics on this page is provisional.
 
-Aura 0.18 has no binary standard input, async stream handles, terminal control, configurable formatting, or user-defined error derivation.
+Aura 0.19 has no binary standard input, async stream handles, terminal control, configurable formatting, or user-defined error derivation.
 
 ## Source: docs/manual/json.md
 
@@ -22368,7 +22417,7 @@ The fixed limits are:
 The codec service for `json.parse` admits two operations across the process.
 Its two 2 MiB-stack workers start lazily and live until the process exits.
 Sources of at most 16 KiB and 8 levels of nesting do not use it.
-Aura 0.18 has no API to shut down, join, size, or configure the service. The
+Aura 0.19 has no API to shut down, join, size, or configure the service. The
 service capacity does not apply to `json.is_valid`, `json.parse_string_map`,
 or `json.stringify_map`.
 
@@ -22384,14 +22433,14 @@ language does not claim that every host out-of-memory condition can be caught.
 ## Status
 
 The value and error model, parse and dump, accessors, ordering, formatting,
-and resource limits are implemented Aura 0.18 behavior.
+and resource limits are implemented Aura 0.19 behavior.
 
 The `json.Codec` trait, `json.DecodeError`, derived codecs for classes and
 enums, and the generic `encode`, `decode`, `decode_text`, and `schema` functions are
 implemented on both backends.
 
 `is_valid`, `stringify_map`, and `parse_string_map` are bounded
-flat-dictionary operations. Aura 0.18 has no streaming JSON codec.
+flat-dictionary operations. Aura 0.19 has no streaming JSON codec.
 
 Design record: [ADR-0021: JSON value model and codec policy](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0021-json-value-model-and-codec-policy.md).
 
@@ -22399,7 +22448,7 @@ Design record: [ADR-0021: JSON value model and codec policy](https://github.com/
 
 # Language Specification
 
-This Manual is the normative specification of the implemented Aura 0.18
+This Manual is the normative specification of the implemented Aura 0.19
 development language. It defines what a conforming implementation must
 provide:
 
@@ -22453,7 +22502,7 @@ the contract only when the surrounding paragraph says so.
 
 ## Specification Version
 
-This reference describes Aura 0.18 as implemented by the repository that
+This reference describes Aura 0.19 as implemented by the repository that
 contains it. Aura is an advanced technical preview, so source and API
 contracts may change before a tagged stable release.
 
@@ -22466,7 +22515,7 @@ Any behavior change MUST update these in the same pass:
 - the work record
 
 The repository commit identifies the precise revision of the specification.
-The rendered Manual is stamped with source version 0.18.0 (technical preview)
+The rendered Manual is stamped with source version 0.19.0 (technical preview)
 and its implementation baseline commit. Release builds supply that commit
 without writing a self-referential hash into this source page. The
 [Manual overview](/manual/) gives the exact precedence and the local fallback.
@@ -22528,7 +22577,7 @@ enum instead.
 | **Copy type** | A type whose values are duplicated, not consumed, by assignment and by-value use. |
 | **Move type** | A type whose by-value use transfers ownership. The source place is then unavailable until it is reinitialized. |
 | **Clone-producing operation** | An operation that creates a second owned structural value and keeps the original. Examples are explicit collection copies, cloned collection reads, and task-result observations. |
-| **Clone-safety obligation** | An inferred callable requirement: a substituted type must not duplicate non-cloneable state through a clone-producing operation. Aura 0.18 protects `random.Rng` state and live file, process, and network resources under this contract. |
+| **Clone-safety obligation** | An inferred callable requirement: a substituted type must not duplicate non-cloneable state through a clone-producing operation. Aura 0.19 protects `random.Rng` state and live file, process, and network resources under this contract. |
 | **Borrow** | Temporary access to an existing place without transferring ownership. A shared borrow permits reading. A mutable borrow permits exclusive mutation. |
 | **Owned position** | A source position that consumes a non-copy value. These include an explicit `own` parameter or collection loop, a class field or enum payload constructor, assignment, return, and maintained storing APIs. |
 | **Default parameter mode** | The unmodified `value: T` spelling. Its source contract is shared access for every type. An implementation may pass copy bits directly without changing that contract. The shared mode stays the same after generic specialization. |
@@ -22703,7 +22752,7 @@ physical line.
 print("ready") # A trailing comment.
 ```
 
-Aura 0.18 has no block comments.
+Aura 0.19 has no block comments.
 
 ## Spaces, Tabs, And Indentation
 
@@ -22798,7 +22847,7 @@ interpolation cannot cross a physical newline.
 
 ## Punctuation And Operators
 
-Aura 0.18 recognizes these punctuation and operator tokens:
+Aura 0.19 recognizes these punctuation and operator tokens:
 
 ```text
 ( ) [ ] { } : , . ?
@@ -23027,7 +23076,7 @@ To write a literal brace:
 
 - Two consecutive opening braces produce one literal opening brace.
 - Two consecutive closing braces produce one literal closing brace.
-- Aura 0.18 also treats a lone closing brace outside an interpolation as
+- Aura 0.19 also treats a lone closing brace outside an interpolation as
   literal text.
 
 ```aura fragment
@@ -24505,7 +24554,7 @@ optional cookie jar. `Response.get_all` returns repeated fields in order.
 | `accept` | `accept(timeout: Duration = ...) -> Result[net.WebSocket, io.Error]` | Waits for the next WebSocket connection. |
 | `local_addr` | `local_addr() -> Result[str, io.Error]` | Returns the bound local address. |
 
-`net.WebSocketListener` has no `close()` member in Aura 0.18. Dropping its value releases it. You cannot use it as a user-defined `with` resource yet. This is a known limitation of the resource API.
+`net.WebSocketListener` has no `close()` member in Aura 0.19. Dropping its value releases it. You cannot use it as a user-defined `with` resource yet. This is a known limitation of the resource API.
 
 `net.WebSocket`:
 
@@ -25450,7 +25499,7 @@ diagnostics. The bundled VS Code extension uses that compiler-owned surface.
 
 ## Limits And Implementation-Defined Behavior
 
-Aura 0.18 Arrays are CPU-only, row-major, and have rank one or more. They do
+Aura 0.19 Arrays are CPU-only, row-major, and have rank one or more. They do
 not have:
 
 - mixed promotion between dtypes
@@ -26321,7 +26370,7 @@ rejected.
 | --- | --- |
 | `name` | Must match `[A-Za-z_][A-Za-z0-9_]*`. It is also the dependency import identifier. Hyphenated names are invalid, even though `version` allows `-`. |
 | `version` | Must begin with an ASCII digit. The rest may contain only ASCII letters, digits, `.`, `-`, or `+`. |
-| `edition` | Must be exactly `"2026"` in Aura 0.18. |
+| `edition` | Must be exactly `"2026"` in Aura 0.19. |
 
 ### Build Configuration
 
@@ -26399,7 +26448,7 @@ traversal cannot escape that root, including through canonicalized filesystem
 paths. Cyclic source imports are rejected.
 
 Imported modules contribute declarations, not runtime initialization. Their
-top-level executable statements do not run on import in Aura 0.18.
+top-level executable statements do not run on import in Aura 0.19.
 [Names And Scopes](/manual/names-and-scopes#imports) specifies visibility and
 import binding.
 
@@ -26421,7 +26470,7 @@ Each dependency entry chooses exactly one source:
 
 Registry forms are not implemented. These include string-valued version
 dependencies such as `util = "1.2.0"` and detailed `version =` dependencies.
-Aura 0.18 has no registry resolution, publish, or install flow.
+Aura 0.19 has no registry resolution, publish, or install flow.
 
 The dependency key is not a free alias. It must exactly match the resolved
 dependency's `[package].name`, so the manifest name and the import root are
@@ -26452,7 +26501,7 @@ rules:
   only on paths inside its own checkout and on remote git sources
 
 Two different paths cannot claim the same package name. The graph limits are
-observable Aura 0.18 limits. Raising them requires matching reference and
+observable Aura 0.19 limits. Raising them requires matching reference and
 conformance changes.
 
 ## Workspaces
@@ -26778,7 +26827,7 @@ No package semantics on this page are provisional.
 
 Registry resolution, publishing, installation, alternative source roots,
 workspace globs, wildcard or relative imports, implicit re-exports, and
-import-time initialization are outside the Aura 0.18 language contract.
+import-time initialization are outside the Aura 0.19 language contract.
 
 ## Source: docs/manual/performance.md
 
@@ -27022,7 +27071,21 @@ keep every observation.
 
 ### Build Times
 
-`scripts/bench-compile-time.py` times `aura build` with the direct backend
+`npm run check:build-times` times the first build of each subject and a build
+after an edit, with and without `--dev`. With Z3 on a 4-core Linux
+container, for the 460-line `sql_engine`:
+
+| Build | First build | After an edit |
+| --- | ---: | ---: |
+| `aura build` | 11.6 s | 3.0 s |
+| `aura build --dev` | 0.38 s | 0.35 s |
+
+Most of the first `aura build` proves which checks it can remove. A
+[development build](/manual/cli-and-tooling#development-builds) keeps them
+all. The first one on a machine also links the shared runtime, which takes
+about a second.
+
+`scripts/bench-compile-time.py` also timed `aura build` with the direct backend
 from an installed runtime. These medians come from the same container at
 `aa52bfc`:
 
@@ -27433,6 +27496,26 @@ on `file_io`, which waits on the disk. The highest ratio is `sql_engine`
 at 4.4x Rust's time. All 34 take 9.6 seconds, against 55.3 for Python and
 11.1 for Rust.
 
+Aura 0.19.0 finishes those speed rounds, and a release build leaves out the
+checks it proves. Both compilers measured in the same two passes on 30
+December 2026, median of ten runs, on a faster machine than the table above:
+
+| Measure | Aura 0.18.0 | Aura 0.19.0 |
+| --- | ---: | ---: |
+| All 34 programs, wall time | 4.9 s | 4.4 s |
+| Median Aura / Rust, wall time | 1.4x | 1.2x |
+| Median Aura / Python 3.13, wall time | 0.13x | 0.13x |
+| Programs faster than Python | 34 | 34 |
+| Programs faster than Rust | 6 | 12 |
+| Instructions, all 34 programs | 50.9 billion | 43.2 billion |
+| Median Aura / Rust, instructions | 1.6x | 1.2x |
+
+31 programs run fewer instructions. `http_api` and `http_stream` run 9%
+more and take 11% and 15% longer, in the release that added HTTP/2; both
+still take about half of Rust's time. The highest ratio is `sql_engine` at
+3.2x Rust's time. All 34 take 4.4 seconds, against 40.0 for Python and 6.7
+for Rust.
+
 ### Per-Call Attribution
 
 Eleven symbol-preserving xctrace recordings on the foundations host attribute
@@ -27593,6 +27676,28 @@ Native code reads the length and the elements of an unboxed list in place,
 and appends, writes, and pops elements in place. `pop()` with no index
 returns the last element without a box. A list that another task can reach
 goes through the runtime.
+
+In native builds without task starts, a loop that appends the same scalar
+to a local list can reserve space and append in one call. This includes
+a comprehension such as `[0 for _ in range(n)]`. The loop must have no other work, and the
+value must be a literal or a local independent of the loop. The runtime
+keeps the ordinary loop for shared storage or a large reservation.
+
+A loop such as `for _ in range(n): step(xs, dt)` can keep values from
+`list[float64]` in registers across calls. This works for small steps
+with fixed indices, including indices from short constant ranges.
+The compiler preserves the order of floating-point operations. It checks
+the lengths and storage before starting. Overlapping writes, shared
+storage for an update, or a short list take the ordinary loop. A step
+that resizes a list or performs input or output also uses ordinary calls.
+
+For a square grid stored in a flat `list[int64]`, the compiler can
+check a pair of row and column loops once. The loop reads one grid and
+writes one cell of a separate grid at each step. The compiler bounds
+each index and arithmetic result in terms of the width. The runtime
+checks the width, storage, lengths and input values before the loop.
+This path accepts input cells from 0 through 65,535. If any condition
+fails, the ordinary loop runs with its original checks.
 
 On the shared Linux container, 11 alternating whole-process runs give these
 medians. Before reads lists as the List Reads section describes, with boxed
@@ -28338,19 +28443,18 @@ arm binds nothing keeps only the number in the same way, and builds no
 error text for input that does not parse. `csv_aggregate`, which parses
 three numbers per row, runs 6.6% fewer instructions.
 
-### Variants Without Payloads
+### Shared Variants
 
-A variant with no payloads, such as `Tree.Leaf`, is built once per
-program as a frozen box that every thread shares. Building it again
-returns that box, and a payload, field, or list element holds it as it
-is, so a tree whose leaves are `Tree.Leaf` allocates only its inner
-nodes. A new variant's box also starts with its type's tag, so the first
-function that takes it does not tag it.
+A variant with no payloads, such as `Tree.Leaf`, uses one frozen box
+per program. A variant with one `int64` from 0 through 255 can also
+share a frozen box. Threads can read a frozen value. A change through a
+field or a list element takes a separate copy.
 
-A program that builds and drops a tree of thousands of nodes reuses the
-same memory for the next tree (see Small Allocations below).
-`binary_trees` at depth 14 runs in about 3.8x Rust's time, down from
-8.7x.
+A recursive variant such as `Tree.Node(left, right)` can reuse a node
+when it contains only one to three children of the same type and every
+child is frozen. The runtime compares the children in order. Each
+variant keeps at most 128 shared nodes. On a miss with no free slot,
+the program allocates the node as usual.
 
 ### Field Reads In Place
 
@@ -29187,7 +29291,7 @@ The host determines executable discovery, path syntax, the inherited environment
 
 ## Status
 
-Aura 0.18 implements one-shot execution, live children, standard-I/O configuration, pipes, completed output, status checking, supervisor restarts and events, typed failures, and Unix process-group cleanup. The fixed stream cap is an accepted design decision. So is the policy for omitted timeouts and invalid host timers.
+Aura 0.19 implements one-shot execution, live children, standard-I/O configuration, pipes, completed output, status checking, supervisor restarts and events, typed failures, and Unix process-group cleanup. The fixed stream cap is an accepted design decision. So is the policy for omitted timeouts and invalid host timers.
 
 These are not available: shell evaluation, pipelines, pseudo-terminals, Windows process groups, portable signal control, sandboxing, and operating-system service management. The current API does not provide any of them implicitly.
 
@@ -29435,13 +29539,13 @@ The secure byte count is an `int64`, but each request is capped at `2147483647`.
 
 The operating system chooses the secure entropy implementation and the actual values returned. Secure calls have no deterministic ordering across calls, tasks, backends, processes, or hosts.
 
-The deterministic algorithm and seeded results are not implementation-defined. They stay fixed, as specified above, throughout the Aura 0.3.x, 0.4.x, 0.5.x, 0.6.x, 0.7.x, 0.8.x, 0.9.x, 0.10.x, 0.11.x, 0.12.x, 0.13.x, 0.14.x, 0.15.x, 0.16.x, 0.17.x, and 0.18.x series. They are unsuitable for cryptography even when the seed is secret.
+The deterministic algorithm and seeded results are not implementation-defined. They stay fixed, as specified above, throughout the Aura 0.3.x, 0.4.x, 0.5.x, 0.6.x, 0.7.x, 0.8.x, 0.9.x, 0.10.x, 0.11.x, 0.12.x, 0.13.x, 0.14.x, 0.15.x, 0.16.x, 0.17.x, 0.18.x, and 0.19.x series. They are unsuitable for cryptography even when the seed is secret.
 
 ## Status
 
-The constructor, deterministic methods, secure functions, move-only ownership, backend parity, and the diagnostics on this page are maintained Aura 0.18 API. The exact algorithm, mapping, compatibility window, identity and rendering policy, and secure-failure boundary are accepted design decisions.
+The constructor, deterministic methods, secure functions, move-only ownership, backend parity, and the diagnostics on this page are maintained Aura 0.19 API. The exact algorithm, mapping, compatibility window, identity and rendering policy, and secure-failure boundary are accepted design decisions.
 
-Aura 0.18 has no other random distributions, no secure float function, no global generator, no derived sampling trait, and no `random.Error` type.
+Aura 0.19 has no other random distributions, no secure float function, no global generator, no derived sampling trait, and no `random.Error` type.
 
 Design records: [ADR-0020: Randomness algorithm and security boundary](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0020-randomness-algorithm-and-security-boundary.md) and [ADR-0033: Structural Transfer and task-result consumption](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0033-structural-transfer-and-task-results.md).
 
@@ -29619,9 +29723,13 @@ so a pattern from an untrusted source cannot stall the program by
 backtracking. The 10 MiB limit on the compiled form bounds its memory.
 
 `is_match` and `count` are the cheapest calls, because they build no
-values. `find_all` builds only the matched texts. `matches` and `captures`
-build a `Match` or a group list for each result. Call the cheapest method
-that answers the question.
+values. `find_all` builds only the matched texts. `captures` builds a group
+list for each result.
+
+A loop such as `for hit in pattern.matches(text):` can work directly on
+pairs of offsets when it only reads `hit.start` and `hit.end`. Keeping the
+list, passing the match to another function or reading `hit.text` builds
+a `Match` for each result.
 
 The cross-language program
 [`regex_scan`](https://github.com/johnolafenwa/Aura/tree/main/benchmarks/cross_language/regex_scan)
@@ -29746,7 +29854,7 @@ program runs under `aura run` or as a native binary.
 - **`min` and `max`** return `other` when the comparison is false. So a NaN
   in `self` gives `other`, and a NaN in `other` gives the NaN.
 - **`sqrt`** of a negative lane is NaN.
-- **`/`** by a lane that holds zero traps with `AU4004`, as scalar float
+- **`/`** by a lane that holds zero gives infinity or NaN, as scalar float
   division does.
 - **`float32` lanes** round each result to `float32`, as scalar `float32`
   arithmetic does.
@@ -30146,7 +30254,7 @@ Statements introduce and update bindings, control execution, or evaluate an expr
 
 ## Statements, Items, And Suites
 
-Aura 0.18 has these statements:
+Aura 0.19 has these statements:
 
 - binding and assignment
 - local `view` bindings
@@ -30382,7 +30490,7 @@ def main():
         attempts += 1
 ```
 
-The condition must have type `bool`. If the condition is false the first time, the body runs zero times. Aura 0.18 has no loop `else` clause.
+The condition must have type `bool`. If the condition is false the first time, the body runs zero times. Aura 0.19 has no loop `else` clause.
 
 A `while` condition that tests a union place with `is None` or `is not None` narrows the place inside the body. A `continue` in the body after such a test narrows the rest of that iteration. The condition runs before every iteration, so its narrowing holds in the body on every pass. This is true even when the body assigns the place later.
 
@@ -30431,7 +30539,7 @@ Maintained iterable forms include:
 | `for value in mut iterator:` | Borrows a mutable `iter.Iterator[T]` place and yields each owned item, leaving the iterator usable afterwards. |
 | `for value in source:` | Consumes an `iter.IntoIterator[T]` implementation through `source.into_iter()` and yields each owned item. |
 
-`for value in mut set:` is not supported in Aura 0.18.
+`for value in mut set:` is not supported in Aura 0.19.
 
 When an iterable yields tuples, the loop form decides the ownership of each non-copy tuple leaf:
 
@@ -31091,9 +31199,9 @@ This page states the rules that cut across the language. The chapters on individ
 
 ## Types And Type Equality
 
-Aura 0.18 has no general subtype relation and no implicit numeric widening. Types match by these rules:
+Aura 0.19 has no general subtype relation and no implicit numeric widening. Types match by these rules:
 
-- **Nominal types** match when their canonical names are equal and all type arguments are equal, recursively. Aura 0.18 primarily uses nominal types, and generic arguments are invariant.
+- **Nominal types** match when their canonical names are equal and all type arguments are equal, recursively. Aura 0.19 primarily uses nominal types, and generic arguments are invariant.
 - **Tuple types** are structural. Two tuple types match exactly when they have the same arity and every corresponding element type matches, recursively.
 
 Examples:
@@ -31270,7 +31378,7 @@ integer `/` is not supported; use `//` for floor division, or call `.to_float()`
 
 Operands are not implicitly widened. An integer literal may be contextually typed to match an integer operand. It may also match a `float32` or `float64` operand when the literal is exactly representable in that floating type. A floating literal may adopt the other operand's floating type. Non-literal values need an explicit numeric cast or an integer `.to_float()` conversion.
 
-**Operator traits.** Arithmetic and ordering operators may otherwise resolve through the corresponding `Add`, `Sub`, `Mul`, `Div`, `FloorDiv`, `Mod`, or `Ord` trait method. The builtin numeric and Duration rules take precedence over operator-trait dispatch. In Aura 0.18, builtin equality does not dispatch through an operator trait. Bitwise operations, shifts, and power are builtin numeric operations and do not dispatch through operator traits either.
+**Operator traits.** Arithmetic and ordering operators may otherwise resolve through the corresponding `Add`, `Sub`, `Mul`, `Div`, `FloorDiv`, `Mod`, or `Ord` trait method. The builtin numeric and Duration rules take precedence over operator-trait dispatch. In Aura 0.19, builtin equality does not dispatch through an operator trait. Bitwise operations, shifts, and power are builtin numeric operations and do not dispatch through operator traits either.
 
 **Integer power** requires a non-negative exponent. A negative exponent visible in source is `AU2003`. A negative value discovered only during execution is a runtime failure.
 
@@ -31479,7 +31587,7 @@ Substituted unions are renormalized. A generic body is checked once under its sy
 - `is None` on a bare `V` is a runtime test.
 - `case V` is rejected with `AU2013`.
 
-**Method defaults.** Trait and implementation methods cannot declare default ordinary parameters in Aura 0.18. Trait default method bodies are permitted. A signature-only trait method has no body after its terminating newline.
+**Method defaults.** Trait and implementation methods cannot declare default ordinary parameters in Aura 0.19. Trait default method bodies are permitted. A signature-only trait method has no body after its terminating newline.
 
 **Clone-safety obligations.** A clone-producing operation over unresolved generic types infers clone-safety obligations on the declared parameters that contribute to it. Calls propagate those obligations to a fixed point and discharge them after substitution. The contract applies equally to ordinary, imported, inherent, associated, bounded trait, operator, task-target, and `From` calls. A concrete type that contains non-cloneable `random.Rng` state, or whose safety cannot be proved, is rejected with `AU3007`.
 
@@ -31579,7 +31687,7 @@ The local `main` takes no parameters and returns `None` or `int32`. An imported 
 
 # Status And Compatibility
 
-Aura 0.18.0 is a technical preview. It is suitable for compiler and runtime evaluation, examples, and controlled experiments. It is not a production systems-language release, and it is not a security boundary for untrusted programs.
+Aura 0.19.0 is a technical preview. It is suitable for compiler and runtime evaluation, examples, and controlled experiments. It is not a production systems-language release, and it is not a security boundary for untrusted programs.
 
 This page states what the maintained language contract is, which surface it currently covers, and how that surface may change.
 
@@ -31725,11 +31833,11 @@ The Manual is reference-frozen. Every semantic change, including any extension, 
 
 Compiler coverage is held at the current non-regression floor, not pushed to 100%. New behavior still requires focused tests. The freeze only ends marginal coverage work that does not reduce product risk.
 
-Seeded randomness has an extra observable-data promise. The algorithm, seed mapping, integer and floating mappings, and shuffle order documented in [Randomness Module](/manual/randomness) stay stable throughout Aura 0.3.x, 0.4.x, 0.5.x, 0.6.x, 0.7.x, 0.8.x, 0.9.x, 0.10.x, 0.11.x, 0.12.x, 0.13.x, 0.14.x, 0.15.x, 0.16.x, 0.17.x, and 0.18.x. A later release may change them only with an explicit decision and new conformance vectors. OS-secure outputs are intentionally not stable.
+Seeded randomness has an extra observable-data promise. The algorithm, seed mapping, integer and floating mappings, and shuffle order documented in [Randomness Module](/manual/randomness) stay stable throughout Aura 0.3.x, 0.4.x, 0.5.x, 0.6.x, 0.7.x, 0.8.x, 0.9.x, 0.10.x, 0.11.x, 0.12.x, 0.13.x, 0.14.x, 0.15.x, 0.16.x, 0.17.x, 0.18.x, and 0.19.x. A later release may change them only with an explicit decision and new conformance vectors. OS-secure outputs are intentionally not stable.
 
 ## Maintained Concurrency Surface
 
-Aura 0.18 uses structured concurrency:
+Aura 0.19 uses structured concurrency:
 
 - `TaskGroup()` owns child tasks inside `with`.
 - `TaskGroup.start(...)` returns a `Task[T]`.
@@ -31746,7 +31854,7 @@ There is no `Channel`, statement-form `select`, bare `spawn`, or detached task. 
 
 Both backends [preempt tasks at scheduling checks](/manual/concurrency#workers-and-scheduling) after a 5 ms slice.
 
-- The default worker count is the available parallelism reported by the host. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
+- Native executables with no reachable task start default to one worker. Other programs default to host parallelism. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
 - An idle worker can take a child before it starts or schedule a preempted task. Its stack stays on the original operating system thread.
 - `yield_now()` gives runnable tasks a turn without waiting for the end of a slice.
 - Compiler-inserted checks on every loop backedge keep a tight loop from starving ready timers, Queue operations, and sockets on the same worker indefinitely. Ordinary loop tails and `continue` take part. `break` and `return` bypass the backedge. The entry of every function on a call cycle carries the same check, so deep recursion with no loop yields too.
@@ -33024,6 +33132,695 @@ Writing a document preserves its values and uses fresh formatting.
 `toml.is_valid`, `toml.parse_string_map`, and `toml.stringify_map` retain
 their [compatibility APIs](/manual/control-plane).
 
+## Source: docs/manual/trust.md
+
+# What Proofs Trust
+
+A proof is only as good as the parts it relies on. This page lists every
+part Aura's proofs trust, what a proof leaves out, and the known gaps. Use it
+to decide how far to rely on a function that `aura verify` reports as
+proved.
+
+```aura
+def middle(xs: list[int64]) -> int64:
+    requires len(xs) > 0
+    return xs[len(xs) // 2]
+
+def main():
+    print(middle([3, 5, 8]))
+```
+
+`aura verify` proves that `xs[len(xs) // 2]` is in range for every list that
+meets the `requires`. `aura build` then leaves the range check out. The
+built program is right only if the verifier, the solver, the compiler and
+the runtime are right too.
+
+Aura is a technical preview. It has had no independent security audit, and
+its own correctness is tested, not proved.
+
+## What Proved Means
+
+A check is proved when the solver or the built-in proof engine shows that no
+input breaks it, given the contracts of the functions it calls. A function
+is proved when that holds for each of its checks. If every trusted part
+below is right, a proved check never fails.
+
+A proof does not say:
+
+- **That the contract is the one you meant.** A weak `ensures` is easy to
+  prove. Read the contracts. [Spec lints](/manual/verification#spec-lints)
+  and [spec mutation testing](/manual/spec-mutation) find some weak ones.
+- **That the function returns.** `ensures` holds if the call returns. A loop
+  or a recursion is proved to end only when it states a
+  [`decreases` measure](/manual/contracts#loop-invariants-and-decreases).
+- **That the program has enough resources.** It can run out of memory, or
+  use up its call stack and stop with `AU4005`.
+- **Anything about timing.** Speed, deadlocks, the order of tasks and side
+  channels are outside every proof.
+- **That a library call cannot stop the program.** A library function can
+  fail a check its contract does not state. The bounds check of
+  `Deque.at` is one example.
+
+## What Is Trusted
+
+An error in any of these can make a proved check wrong.
+
+| Part | What it is trusted to do | Caught in a run? |
+| --- | --- | --- |
+| Front end | Parse and type-check the source, and lower it to the compiler's intermediate form. Proofs are about that form, not about the text you read. | No |
+| Verifier | Turn each check of that form into a question for the solver, with the right meaning for every operation. This includes its built-in facts about `list`, `dict`, `str`, floats, `math`, `Array`, `tensor` shapes and `random.Rng`. | If the check is kept |
+| Proof engine | Answer "proved" only when it is true. The [engine](/manual/verification#the-built-in-proof-engine) is part of the compiler. | If the check is kept |
+| SMT solver | Answer "proved" only when it is true. Aura's releases carry Z3 5.3.3. `--solver`, `AURA_SMT_SOLVER` and `PATH` can choose another program, and Aura believes its answers. | If the check is kept |
+| Proof cache | Hold only answers this user's verifier wrote. [Entries](/manual/verification#proof-cache) are signed with a secret in the cache directory, so a program that runs as you can forge one. | If the check is kept |
+| Back end | Turn the intermediate form into machine code that does the same, through LLVM 22.1.2, and match each proved check to the check it removes. | No |
+| Runtime | Do what its functions promise. It is written in Rust, with unsafe code, and is linked into every program. | Where a contract states the promise |
+| Trusted functions | Keep their contracts. These are the [library's](#trusted-library-functions) and those you mark `@trusted`. Their bodies are not proved. | Yes, on every call |
+| C functions | Keep the contract of their `extern "C"` declaration, and touch no memory they were not given. | Contracts yes, memory no |
+| Toolchain | The Rust compiler that built Aura, the system linker and the C library work as documented. | No |
+| Machine | The operating system and the processor work as documented. | No |
+
+A wrong clause on a trusted function or a C function stops the program with
+`AU4009` before the caller sees the result. A build keeps those checks, even
+when it removes others.
+
+`aura run`, `aura test`, `aura bench` and `aura build --keep-proved-checks`
+keep every check. There, a wrong proof hides a bug until the check stops the
+run. In a plain `aura build` a proved check no longer stops the program, so a
+wrong proof can become an out-of-bounds read, a wrapped integer or a broken
+contract. See [Trust](/manual/verification#trust) for what each build removes,
+and why a proved contract can still take time.
+
+### Dependencies
+
+`aura build` proves the entry file and the modules of the same package. It
+does not prove the packages you depend on. Your proofs assume their
+contracts, and each clause stays a run-time check. Run `aura verify` in a
+dependency to prove it.
+
+The standard library is proved before a release, not on your machine. CI runs
+[`aura verify --std all --strict`](/manual/library-contracts#the-library-gate)
+on every pull request. A program does not check the `ensures` of a proved
+library function again.
+
+## Known Gaps
+
+- **No proof is checked twice by default.** Z3 answers yes or no, and Aura
+  does not ask it for a proof that a separate checker could read.
+  `--cross-check` asks cvc5 the same questions, and `--engine check` asks
+  the solver about what the built-in engine proved.
+- **The compiler is not verified.** No proof says that the front end, the
+  verifier, the back end or LLVM keeps the meaning of a program.
+- **The language has no formal semantics.** The verifier's encoding and the
+  compiler each implement the [manual](/manual/language-specification). A
+  difference between them is a bug that only tests can find.
+- **Assembly and raw memory have no proof.** `aura verify` refuses a program
+  with inline assembly. A function that raw stores can reach is reported as
+  not modeled, and it keeps its checks.
+- **Freestanding builds are tested less.** They are not verified first, and
+  the comparison of builds with and without checks does not cover them. They
+  keep every check unless you pass `--remove-proved-checks`.
+- **The proof engine's parser is not fuzzed.** The compiler's front end and
+  its interpreter are.
+- **Some code has no model.** The verifier reports such a check as not
+  modeled and never as proved.
+  [What It Does Not Model](/manual/verification#what-it-does-not-model) has
+  the list.
+
+A wrong proof is a memory-safety bug. Report one privately, as
+[SECURITY.md](https://github.com/johnolafenwa/Aura/blob/main/SECURITY.md)
+describes.
+
+## How the Trusted Parts Are Tested
+
+These tests look for errors in the trusted parts. They do not prove that
+there are none.
+
+| Test | What it compares | When it runs |
+| --- | --- | --- |
+| [Check removal](/manual/verification#comparing-check-removal) | Output, exit status and trap code of each program built with and without proved checks, and under the interpreter | A sample on Linux for each pull request, and the fixtures and examples on Linux, macOS and Windows each week |
+| Engine against Z3 | The engine's proofs in a set of test programs, asked again of Z3 | With the compiler's tests |
+| Random engine queries | 6.4 million generated queries, each proof asked again of Z3, with no wrong proof | Run by hand in December 2026 |
+| Library gate | Every library function is proved or trusted | Each pull request |
+| Fuzzing | The front end and the interpreter, on generated input | Each week, two minutes each |
+| Sanitizers | Memory errors in the runtime, and data races in the scheduler | Each week, on Linux |
+
+## Reduce What You Trust
+
+- Pass `--keep-proved-checks` to keep every check in the program.
+- Pass `--cross-check` to `aura verify` to ask a second solver.
+- Pass `--no-cache` to solve every check again.
+- Run `aura verify --report` and read the reason beside each `trusted`
+  function.
+- Set [`level = "strict"`](/manual/verification#verification-in-every-build)
+  so a build stops on any check that is not proved.
+- Run [`aura test --contracts`](/manual/verification#testing-contracts) to
+  call trusted functions with generated inputs.
+
+## Trusted Library Functions
+
+These are all the functions of the standard library whose bodies are not
+proved, with the reason written in the source. Where one states an `ensures`,
+callers assume it and each call checks it. A name that starts with `__aura_` is
+internal to the library.
+
+A host function without a contract is not listed. The verifier assumes
+nothing about its result.
+
+<!-- trusted-functions:begin (python3 scripts/generate_trust_list.py) -->
+
+### Host Functions
+
+161 host functions in 18 modules.
+
+::: details bytes: 9
+
+| Function | Why it is trusted |
+| --- | --- |
+| `hex_encode` | each byte becomes two hex digits |
+| `hex_decode` | the decoder rejects odd-length text and non-hex digits, and turns each pair of digits into one byte |
+| `base64_encode` | standard padded base64 writes four characters for each started group of three bytes |
+| `sha256` | SHA-256 returns a 32-byte digest |
+| `sha256_string` | SHA-256 returns a 32-byte digest |
+| `starts_with` | a list starts with a prefix only when the prefix is no longer than the list |
+| `ends_with` | a list ends with a suffix only when the suffix is no longer than the list |
+| `hmac_sha256` | HMAC-SHA-256 returns a 32-byte tag |
+| `constant_time_eq` | lists of different lengths never compare equal |
+
+:::
+
+::: details collections: 2
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_len` | the runtime reports the entry count of its ordered store |
+| `__aura_new` | the runtime builds a deque (0), min-heap (1), max-heap (2) or map (3) store and rejects any other kind |
+
+:::
+
+::: details crypto: 24
+
+| Function | Why it is trusted |
+| --- | --- |
+| `sha224` | the hash returns a fixed-size digest |
+| `sha256` | the hash returns a fixed-size digest |
+| `sha384` | the hash returns a fixed-size digest |
+| `sha512` | the hash returns a fixed-size digest |
+| `__aura_sha3_256` | the hash returns a fixed-size digest |
+| `__aura_sha3_512` | the hash returns a fixed-size digest |
+| `blake3` | the hash returns a fixed-size digest |
+| `hmac_sha224` | HMAC returns the full digest of the outer hash |
+| `hmac_sha256` | HMAC returns the full digest of the outer hash |
+| `hmac_sha384` | HMAC returns the full digest of the outer hash |
+| `hmac_sha512` | HMAC returns the full digest of the outer hash |
+| `hmac_sha3_256` | HMAC returns the full digest of the outer hash |
+| `hmac_sha3_512` | HMAC returns the full digest of the outer hash |
+| `secure_bytes` | the runtime fills the list from the operating system |
+| `hkdf_sha256` | HKDF expands up to 255 blocks of 32 bytes |
+| `__aura_argon2id` | Argon2id fills a 32-byte buffer |
+| `pbkdf2_sha256` | PBKDF2 derives one SHA-256 block |
+| `__aura_aes256_gcm_encrypt` | the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag |
+| `__aura_aes256_gcm_decrypt` | the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag; an opened message drops the tag |
+| `__aura_chacha20_poly1305_encrypt` | the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag |
+| `__aura_chacha20_poly1305_decrypt` | the cipher uses a 256-bit key, a 96-bit nonce and a 128-bit tag; an opened message drops the tag |
+| `__aura_ed25519_public_key` | Ed25519 derives a 32-byte public key from a seed |
+| `__aura_ed25519_sign` | Ed25519 encodes a point and a scalar of 32 bytes each |
+| `__aura_ed25519_verify` | Ed25519 checks a fixed-size public key and signature |
+
+:::
+
+::: details fs: 20
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_set_permissions` | the permission adapter sends zero in the mode slot when only readonly is present; the runtime rejects a mode outside 0 to 0o7777 |
+| `__aura_truncate` | the runtime rejects a negative size before touching the file, and an empty path fails to open |
+| `__aura_metadata` | the size comes from a u64 checked to fit int64, and the mode is masked to 0o7777 or is -1 off Unix |
+| `__aura_permissions` | the mode is masked to 0o7777 on Unix and is -1 elsewhere |
+| `__aura_remove_dir` | removing an empty path fails with not found |
+| `__aura_remove_dir_all` | the tree removal reads the metadata of `path` first, which fails for an empty path |
+| `__aura_copy_file` | the copied byte count is a u64 checked to fit int64, and an empty source fails to open |
+| `__aura_copy_dir` | the copy reads the metadata of `source` first, which fails for an empty path |
+| `__aura_walk` | the runtime rejects max_depth below -1 and reads the root's metadata first; it pushes one item to each of the five lists per entry |
+| `__aura_mmap_open` | mapping handles come from a counter that starts at 1, and an empty path fails to open |
+| `__aura_mmap_len` | a length is a slice length, and a handle at or below 0 is never in the mapping table |
+| `__aura_mmap_get` | the runtime traps on an index outside the mapping, a negative one included |
+| `__aura_mmap_read_slice` | the runtime returns an error for a closed handle and for bounds outside 0 &lt;= start &lt;= end &lt;= len, and otherwise copies end - start bytes |
+| `__aura_mmap_to_bytes` | a handle at or below 0 is never in the mapping table, so the copy reports a closed resource |
+| `__aura_mmap_set` | the runtime returns an error for a closed handle and for an index outside the mapping |
+| `__aura_mmap_write_slice` | the runtime returns an error for a closed handle and for a negative offset |
+| `__aura_mmap_flush` | a handle at or below 0 is never in the mapping table, so the flush reports a closed resource |
+| `__aura_watch` | the runtime rejects a capacity below 1 before watching; watcher handles come from a counter that starts at 1 |
+| `__aura_watcher_next` | a handle at or below 0 is never in the watcher table, so the wait reports a closed resource |
+| `__aura_watcher_try_next` | a handle at or below 0 is never in the watcher table, so the poll reports a closed resource |
+
+:::
+
+::: details gzip: 2
+
+| Function | Why it is trusted |
+| --- | --- |
+| `compress` | the encoder rejects a level outside 0 to 9 and always writes the 10-byte header and 8-byte trailer |
+| `decompress` | the decoder rejects a limit outside 0 to 2 GiB and stops with OutputTooLarge past the limit |
+
+:::
+
+::: details http: 5
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_idle_connections` | the pool drops its oldest connection before exceeding 64 entries |
+| `__aura_read_chunk` | the runtime refuses a byte count outside 1 to 256 MiB |
+| `__aura_read_lines` | the runtime refuses a count outside 1 to 2^20 and stops at the count |
+| `__aura_read_all` | the runtime refuses a limit outside 0 to 256 MiB and fails when the body is larger than the limit |
+| `__aura_read_text` | the text is the body read by the whole-body read, which refuses a limit outside 0 to 256 MiB and a larger body |
+
+:::
+
+::: details image: 10
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_convert` | channel conversion emits target samples for each input pixel |
+| `__aura_resize` | the resizer validates the filter and emits all channels at each target pixel |
+| `__aura_crop` | the crop copies complete pixels from the selected rectangle |
+| `__aura_flip` | a flip permutes the input pixels without adding or removing samples |
+| `__aura_info` | the header reader reports format codes 0 to 5 or minus an error code from 1 to 3; a header has at least one pixel and 1 to 4 channels |
+| `__aura_decode` | the runtime traps on a limit outside 1 to 2^29 - 1; a decoded image has at least one pixel, at most the limit, 1 to 4 channels and width * height * channels samples |
+| `__aura_decode_gif_frames` | the runtime traps on limits outside 1 to 2^29 - 1 pixels and 1 to 65536 frames, and pushes one delay with each frame |
+| `__aura_encode` | the runtime traps on a PNG level outside 0 to 9 or a JPEG quality outside 1 to 100, refuses GIF and WebP, and each encoder starts its file with the format's signature |
+| `__aura_to_array` | the runtime builds the Array as [height, width, channels], or [channels, height, width] for planes |
+| `__aura_from_array` | the runtime accepts only two or three axes with 1 to 4 channels and no empty side, and writes one sample per channel of each pixel |
+
+:::
+
+::: details numbers: 20
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_big_compare` | the runtime compares the two integers with num-bigint's `cmp` |
+| `__aura_dec_compare` | the runtime compares the two decimals by sign, size and digits |
+| `__aura_big_bits` | the runtime counts the bits of the magnitude with num-bigint's `bits` |
+| `__aura_big_add_words` | every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`) |
+| `__aura_big_binary` | every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); a negative power or shift count is refused with an error before any result |
+| `__aura_big_pow_mod` | every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`) |
+| `__aura_big_unary` | every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); the factorial of a negative number is refused with an error |
+| `__aura_big_parse` | the runtime refuses a radix outside 2..36 with an error, returns an empty list for text that is not an integer (an empty text among it), and otherwise the wire form |
+| `__aura_big_format` | the runtime refuses a radix outside 2..36 with an error; num-bigint's to_str_radix writes at least one digit |
+| `__aura_big_to_float` | num-bigint's to_f64 gives the nearest float, an infinity beyond the range, never NaN |
+| `__aura_big_from_float` | the runtime returns an empty list exactly for NaN and the infinities, and otherwise the wire form of the truncated value |
+| `__aura_dec_binary` | every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); division refuses a digit count outside 1..1000000, and a power refuses a negative exponent, with an error before any result |
+| `__aura_dec_round` | every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); the runtime negates `places` first, which overflows only for the least int64 |
+| `__aura_dec_integer` | every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`) |
+| `__aura_dec_normalize` | every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`) |
+| `__aura_dec_parse` | the runtime returns an empty list for text that is not a decimal (an empty text among it), and otherwise the wire form |
+| `__aura_dec_format` | the runtime refuses `places` below -2 with an error; every decimal text it writes has at least one digit |
+| `__aura_dec_to_float` | the runtime parses the exact decimal text with Rust's f64 parser, which rounds to the nearest float or an infinity and never gives NaN |
+| `__aura_dec_from_float` | the runtime returns an empty list exactly for NaN and the infinities, and otherwise the wire form of the exact value |
+| `__aura_dec_sqrt` | every result is the runtime's wire form: four header words and at least one magnitude word, a 0 or 1 sign flag, an exponent within MAX_EXPONENT = 2^62, and a magnitude that fits int64 when word 0 is 0 (numbers_host.rs `wire`); a digit count outside 1..1000000 is refused with an error |
+
+:::
+
+::: details path: 1
+
+| Function | Why it is trusted |
+| --- | --- |
+| `join` | joining keeps the whole child: an absolute child replaces the base, and a relative one follows it |
+
+:::
+
+::: details random: 2
+
+| Function | Why it is trusted |
+| --- | --- |
+| `secure_int` | the runtime draws from the operating system's secure source |
+| `secure_bytes` | the runtime fills a new list from the operating system's secure source |
+
+:::
+
+::: details regex: 7
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_count` | the runtime counts non-overlapping matches |
+| `__aura_split` | the splitter always yields the final piece, even when empty |
+| `__aura_split_lengths` | each split piece contributes a length, including the final piece |
+| `__aura_matches` | each match contributes its start and end offsets |
+| `__aura_captures` | a match lists each group's text and then one marker per group, group 0 included; no match gives an empty list |
+| `__aura_group_index` | the runtime returns the position of the named group or -1 |
+| `__aura_escape` | escaping keeps every character and adds backslashes before metacharacters |
+
+:::
+
+::: details sqlite: 11
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_version` | rusqlite reports the bundled library's version, such as `3.45.0` |
+| `__aura_open` | the SQLite adapter selects read-write, read-only or in-memory mode; a new connection gets a handle counted up from 1 |
+| `__aura_changes` | SQLite's change count is never negative, and the adapter supplies zero on error |
+| `__aura_execute` | the adapter returns SQLite's non-negative change count after the statement runs, and zero on error |
+| `__aura_execute_named` | the adapter returns SQLite's non-negative change count after the statement runs, and zero on error |
+| `__aura_prepare` | a prepared statement gets a handle counted up from 1 |
+| `__aura_stmt_column_count` | SQLite counts output columns and the adapter supplies zero on error |
+| `__aura_stmt_parameter_count` | SQLite reports the largest parameter index or zero, including zero on error |
+| `__aura_stmt_execute` | the adapter returns SQLite's non-negative change count after the statement runs, and zero on error |
+| `__aura_stmt_execute_named` | the adapter returns SQLite's non-negative change count after the statement runs, and zero on error |
+| `__aura_tx_begin` | a new transaction gets a handle counted up from 1 |
+
+:::
+
+::: details tar: 12
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_entry_read_all` | the archive reader checks the byte limit and returns zero or an archive error code |
+| `__aura_entry_read_string` | the archive reader checks the byte limit and returns zero or an archive error code |
+| `__aura_open_zst` | the Zstandard reader rejects a negative limit; a new reader gets an id of at least 1 from the archive table |
+| `__aura_open_zst_bytes` | the Zstandard reader rejects a negative limit; a new reader gets an id of at least 1 from the archive table |
+| `__aura_create_zst` | the Zstandard encoder rejects a level outside 1 to 19; a new writer gets an id of at least 1 from the archive table |
+| `__aura_open` | a new reader gets an id of at least 1 from the archive table |
+| `__aura_open_bytes` | a new reader gets an id of at least 1 from the archive table |
+| `__aura_create` | the gzip encoder rejects a level outside 0 to 9; a new writer gets an id of at least 1 from the archive table |
+| `__aura_next_entry` | a found entry gets an id of at least 1 from the archive table |
+| `__aura_entries` | the host pushes one path, one link target and two metadata words, size and flags, for each entry |
+| `__aura_entry_read_chunk` | the archive reader rejects a chunk size outside 1 to 64 MiB |
+| `__aura_extract_all` | the archive extractor reports five counts on success |
+
+:::
+
+::: details time: 11
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_now` | the runtime reads the system clock, clamps it to the years 1970 to 9999 and splits it at the second |
+| `__aura_local_offset_minutes` | the runtime rounds the zone's offset down to minutes and clamps it inside one day |
+| `__aura_monotonic` | the runtime adds one hour to the time since the process first asked |
+| `__aura_duration_seconds` | the runtime divides the nanoseconds by 10^9, rounding down, and clamps to a quarter of int64 |
+| `__aura_duration_nanos` | the runtime takes the Euclidean remainder of the nanoseconds by 10^9 |
+| `__aura_parsed_nanos` | a parse keeps only nanoseconds inside the second, and the thread starts at 0 |
+| `__aura_parsed_offset` | a parse keeps only offsets inside one day, and the thread starts at 0 |
+| `__aura_rfc3339` | the runtime writes four year digits, five two-digit fields and their separators, and an offset of at least `Z` |
+| `__aura_format` | the runtime copies a pattern without `%` directives unchanged, and gives empty text on failure |
+| `__aura_parse_rfc3339` | RFC 3339 text needs a date, a `T`, a time and an offset, at least 20 characters |
+| `__aura_parse` | a pattern parses only when it reads a year with `%Y` or `%y`, which takes at least two digits of text |
+
+:::
+
+::: details toml: 1
+
+| Function | Why it is trusted |
+| --- | --- |
+| `is_valid` | an empty TOML document parses as an empty table |
+
+:::
+
+::: details tz: 9
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_lookup` | the zone store uses zero-based indices with `UTC` at 0, and returns -1 for a missing zone and for an empty name |
+| `__aura_local` | the local zone is an index into the zone store or -1 on failure |
+| `__aura_offset_info` | Jiff offsets range from minus 25:59:59 to plus 25:59:59 |
+| `__aura_name` | a zone name is `UTC` or the canonical IANA name it was looked up by, never empty |
+| `__aura_available` | the zone list is only read, so the call takes kind 0 |
+| `__aura_resolve` | a resolved instant is checked against the years 1 to 9999 and keeps its nanoseconds; Jiff offsets stay inside 25:59:59; status 0 needs valid calendar fields |
+| `__aura_format` | the runtime copies a pattern without `%` directives unchanged |
+| `__aura_iso_string` | the runtime writes a four-digit year, five two-digit fields, a signed offset of at least six characters and the bracketed zone name |
+| `__aura_parse` | a parse needs a year from `%Y` or `%y`, at least two digits of text; a parsed instant is checked against the years 1 to 9999, its fraction keeps nine digits and Jiff offsets stay inside 25:59:59 |
+
+:::
+
+::: details zip: 10
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__aura_entry_read_all` | the archive reader checks the byte limit and returns zero or an archive error code |
+| `__aura_read_entry` | the archive reader checks the byte limit and returns zero or an archive error code |
+| `__aura_read_entry_string` | the archive reader checks the byte limit and returns zero or an archive error code |
+| `__aura_open` | a new reader gets an id of at least 1 from the archive table |
+| `__aura_open_bytes` | a new reader gets an id of at least 1 from the archive table |
+| `__aura_create` | a new writer gets an id of at least 1 from the archive table |
+| `__aura_open_entry` | a new entry stream gets an id of at least 1 from the archive table |
+| `__aura_entries` | the host pushes one name and four metadata words, size, compressed size, flags and method, for each entry |
+| `__aura_entry_read_chunk` | the archive reader rejects a chunk size outside 1 to 64 MiB |
+| `__aura_extract_all` | the archive extractor reports five counts on success |
+
+:::
+
+::: details zstd: 5
+
+| Function | Why it is trusted |
+| --- | --- |
+| `compress` | a complete Zstandard frame includes a header even for empty input |
+| `__aura_decompress` | the decoder rejects a limit below zero or above the 2 GiB list size limit |
+| `__aura_open` | the decoder rejects a negative limit; a new stream gets an id of at least 1 from a counter that starts at 1 |
+| `__aura_read_chunk` | the stream reader rejects a chunk size outside 1 to 64 MiB |
+| `__aura_create` | the encoder rejects a level outside 1 to 19; a new stream gets an id of at least 1 from a counter that starts at 1 |
+
+:::
+
+### Library Functions Written in Aura
+
+122 library functions in 16 modules.
+
+::: details collections: 23
+
+| Function | Why it is trusted |
+| --- | --- |
+| `Deque.pop_front` | an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the back values to the front first, so the pop finds a value |
+| `Deque.pop_back` | an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the front values to the back first, so the pop finds a value |
+| `Deque.get` | the verifier does not model the `Lookup` values built here or returned by `list.get` and the host store; a value is found only at a valid position of a non-empty queue |
+| `Deque.at` | an invalid index traps by design with AU4003 through `list.pop` on an empty list; a valid one returns the element `get` found |
+| `Heap.from_list` | whether the runtime has a store for the item type is not modeled; both representations start ascending, and the sift starts at an index at least zero |
+| `Heap.peek` | the verifier does not model the `Lookup` that `list.get` and the host store return; a value is found only in a non-empty heap |
+| `Heap.pop` | an empty heap traps by design at `swap(0, -1)`; a non-empty one swaps its first and last items, pops the last, and sifts from index 0 |
+| `Node.contains` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range |
+| `Node.get` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range |
+| `Node.entry` | the verifier does not model the `Lookup` that `list.get` returns; an entry is found only at a valid index of `keys`, so `keys` is not empty |
+| `Node.bound` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range |
+| `Node.grow_root` | `values` runs parallel to `keys`, so it has a value to pop for each key moved |
+| `Node.split` | callers split only a full child (eleven keys and values, and none or twelve children), so the pops at 6 and the median pop are in range |
+| `Node.insert` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range; `values` runs parallel to `keys` |
+| `Node.rebalance` | `index` names a child of an internal node, whose siblings hold at least five keys, so each index, pop and set is in range |
+| `Node.extract_last` | it runs only on a node of a valid tree, which holds at least five keys, with `values` parallel to `keys`, so the pops find an entry |
+| `Node.remove` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range; `values` runs parallel to `keys` |
+| `Node.collect_range` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range |
+| `Node.drain` | `values` runs parallel to `keys`, so each key popped has a value to pop |
+| `SortedMap.len` | `count` goes up by one for each new key and down by one for each removed key |
+| `SortedMap.set` | `count` counts the entries held in memory, so it stays far below the int64 limit |
+| `SortedMap.remove` | `count` counts the entries held in memory and drops only when an entry is removed, so it stays at least one before the decrement |
+| `only_key` | the verifier does not model a `Lookup` built from a `match` on another; the result is Found only when `pair` is |
+
+:::
+
+::: details csv: 5
+
+| Function | Why it is trusted |
+| --- | --- |
+| `decode_field` | `str.from_bytes` reports an invalid UTF-8 index inside `field`, so each position is in range, and line and column count bytes of one input, far below 2^63 |
+| `Reader.read_byte` | `fs.File.read_chunk` returns `None` at the end of the file and a non-empty chunk otherwise, so the offset is inside the chunk at the read |
+| `Reader.record` | line, column and the record's byte count grow by one per byte read from one input, so they stay far below 2^63 |
+| `format_record` | size counts the output bytes and stops at the 64 MiB limit, so the sums and concatenations stay far below the integer and string limits |
+| `stringify` | the total counts output bytes and stops at the 64 MiB limit, so it stays far below 2^63 |
+
+:::
+
+::: details http: 2
+
+| Function | Why it is trusted |
+| --- | --- |
+| `Response.read_event` | the runtime names an event without an `event` field `message`; `__aura_read_event` has no host contract, so compiled code can take its tuple apart in place |
+| `Client.send` | the host send names `iter.Generator` in its signature, which a host contract cannot import; the runtime fails a request to an empty URL, parses a three-digit status, sends headers as name and value pairs, and reports the parsed final URL |
+
+:::
+
+::: details image: 4
+
+| Function | Why it is trusted |
+| --- | --- |
+| `Image.filled` | the assertions validate the shape and list repetition writes one sample per channel of each pixel |
+| `Image.get` | the `requires` keep the coordinates inside the image; checked index arithmetic and the list bounds check guard each sample |
+| `Image.set` | the `requires` keep the coordinates inside the image; checked index arithmetic and the list bounds check guard each sample |
+| `format_of` | path.extension has no contract yet; it returns the text after the last dot of the file name, so a named format needs a dot in the path |
+
+:::
+
+::: details iter: 3
+
+| Function | Why it is trusted |
+| --- | --- |
+| `EnumerateIter.next` | the position grows by one per item yielded, so it stays far below 2^63 |
+| `RangeIter.next` | the differences are taken in int128, where two int64 values cannot overflow, and the next value lies between the current one and the stop |
+| `range_iter` | a zero step stops at the `assert`, as `range` does, so callers need not prove it |
+
+:::
+
+::: details json: 2
+
+| Function | Why it is trusted |
+| --- | --- |
+| `__decode_float64` | `__fits_significand` admits only integers whose odd part fits the 53-bit significand, which convert to `float64` exactly |
+| `__decode_float32` | `__fits_significand` admits only integers whose odd part fits the 24-bit significand, which convert to `float32` exactly |
+
+:::
+
+::: details numbers: 9
+
+| Function | Why it is trusted |
+| --- | --- |
+| `BigInt.sign` | a list storage is always a host wire of at least five words whose word 1 is the sign flag (numbers_host.rs), and zero is always the scalar 0; the verifier does not follow the int64 \| list[uint64] storage union |
+| `BigInt.is_even` | a list storage is always a host wire of at least five words whose word 4 is the lowest magnitude word (numbers_host.rs); the verifier does not follow the int64 \| list[uint64] storage union |
+| `Decimal.power` | a small decimal's exponent is kept within 2^62 in magnitude by small_decimal, and a list storage is a host wire whose exponent the host keeps within MAX_EXPONENT = 2^62 (numbers_host.rs); the verifier does not follow the SmallDecimal \| list[uint64] storage union |
+| `Decimal.sign` | a list storage is always a host wire of at least five words whose word 1 is the sign flag (numbers_host.rs); the verifier does not follow the SmallDecimal \| list[uint64] storage union |
+| `abs` | math.hypot is not modeled by the verifier; an IEEE hypot is never negative |
+| `arg` | math.atan2 is not modeled by the verifier; an IEEE atan2 lies in [-pi, pi] or is NaN |
+| `sqrt` | the divisions by x and y are proved; the last two divide by 2 * root, where root = sqrt(max(x, y)) * sqrt(a factor of at least 1/2) is positive or NaN once the both-zero and infinite inputs have returned, which the verifier cannot show without a model of math.sqrt |
+| `pow` | the zero cases return before any math; the other path passes exp the product of log(self) and exponent, whose finite imaginary part the verifier cannot show without a model of math.log and math.atan2, and exp checks it when it runs |
+| `Complex.div` | float division traps on a zero divisor, and so does this: the scaled path divides by norm = x^2 + y^2 &gt;= 1 and by scale &gt; 0, which the verifier cannot show without a model of max and abs; the fallback runs only for a zero or nonfinite divisor, where it divides by a divisor part exactly as scalar / would, trapping for a zero divisor (and also for NaN + 0i, whose real/imaginary ratio divides by the zero part) |
+
+:::
+
+::: details prelude: 8
+
+| Function | Why it is trusted |
+| --- | --- |
+| `int8.add` | self + rhs is the builtin int8 +, which traps on int8 overflow by design; the trait method adds no other failure |
+| `int16.add` | self + rhs is the builtin int16 +, which traps on int16 overflow by design; the trait method adds no other failure |
+| `int32.add` | self + rhs is the builtin int32 +, which traps on int32 overflow by design; the trait method adds no other failure |
+| `int64.add` | self + rhs is the builtin int64 +, which traps on int64 overflow by design; the trait method adds no other failure |
+| `uint8.add` | self + rhs is the builtin uint8 +, which traps on uint8 overflow by design; the trait method adds no other failure |
+| `uint16.add` | self + rhs is the builtin uint16 +, which traps on uint16 overflow by design; the trait method adds no other failure |
+| `uint32.add` | self + rhs is the builtin uint32 +, which traps on uint32 overflow by design; the trait method adds no other failure |
+| `uint64.add` | self + rhs is the builtin uint64 +, which traps on uint64 overflow by design; the trait method adds no other failure |
+
+:::
+
+::: details regex: 2
+
+| Function | Why it is trusted |
+| --- | --- |
+| `find` | the host converts the match's byte offsets to scalar offsets inside `text`, and a match ends at or after its start |
+| `matches` | the host returns a start and an end scalar offset for each match, with 0 &lt;= start &lt;= end &lt;= len(text), so each slice is in range |
+
+:::
+
+::: details simd: 14
+
+| Function | Why it is trusted |
+| --- | --- |
+| `F64x2.div` | each lane is the builtin float64 /, which traps on a zero divisor lane exactly like scalar /; no other failure |
+| `F64x4.div` | each lane is the builtin float64 /, which traps on a zero divisor lane exactly like scalar /; no other failure |
+| `F32x4.div` | each lane is the builtin float32 /, which traps on a zero divisor lane exactly like scalar /; no other failure |
+| `F32x8.div` | each lane is the builtin float32 /, which traps on a zero divisor lane exactly like scalar /; no other failure |
+| `sum` | each pairwise add is the builtin int64 +, which traps on overflow exactly like scalar + |
+| `I64x2.add` | each lane is the builtin int64 +, which traps on int64 overflow exactly like scalar +; no other failure |
+| `I64x2.sub` | each lane is the builtin int64 -, which traps on int64 overflow exactly like scalar -; no other failure |
+| `I64x2.mul` | each lane is the builtin int64 *, which traps on int64 overflow exactly like scalar *; no other failure |
+| `I64x2.neg` | each lane is the builtin int64 unary -, which traps only when the lane is the int64 minimum, exactly like scalar - |
+| `sum` | each pairwise add is the builtin int64 +, which traps on overflow exactly like scalar + |
+| `I64x4.add` | each lane is the builtin int64 +, which traps on int64 overflow exactly like scalar +; no other failure |
+| `I64x4.sub` | each lane is the builtin int64 -, which traps on int64 overflow exactly like scalar -; no other failure |
+| `I64x4.mul` | each lane is the builtin int64 *, which traps on int64 overflow exactly like scalar *; no other failure |
+| `I64x4.neg` | each lane is the builtin int64 unary -, which traps only when the lane is the int64 minimum, exactly like scalar - |
+
+:::
+
+::: details sqlite: 1
+
+| Function | Why it is trusted |
+| --- | --- |
+| `unpack_rows` | the host packs `row_count` rows of `len(tags) // row_count` cells, with one int, float, text or blob entry for each tag of that kind, so every index stays below its list's length |
+
+:::
+
+::: details sync: 1
+
+| Function | Why it is trusted |
+| --- | --- |
+| `len` | the length of the locked `dict`, which is never negative |
+
+:::
+
+::: details tensor: 42
+
+| Function | Why it is trusted |
+| --- | --- |
+| `Tensor.shape` | the host gives a tensor's shape; every tensor has at least one axis (the runtime rejects rank 0) and no negative dimension |
+| `Tensor.len` | the host gives a tensor's element count, the product of its dimensions, which are never negative |
+| `Tensor.device` | the host gives the kind of the device a tensor lives on: 0 (CPU), 1 (Metal) or 2 (CUDA) |
+| `Tensor.index_select` | the host operation gives the tensor with the shape of `indices` in place of axis `dim` |
+| `Tensor.index_add` | the host operation gives the tensor with one axis of `size` in place of the axes of `indices` |
+| `Tensor.argmax` | the host operation gives the shape without axis `dim`, or `[1]` when no axis is left |
+| `Tensor.argmin` | the host operation gives the shape without axis `dim`, or `[1]` when no axis is left |
+| `Tensor.gradient` | the host operation gives the gradient with respect to `of`, which has the shape of `of` |
+| `Tensor.to_int32` | the host operation gives every element converted, in the same shape |
+| `Tensor.to_int64` | the host operation gives every element converted, in the same shape |
+| `Tensor.to_float16` | the host operation gives every element converted, in the same shape |
+| `Tensor.to_float32` | the host operation gives every element converted, in the same shape |
+| `Tensor.to_float64` | the host operation gives every element converted, in the same shape |
+| `weight_names` | the host reads the file; each error it gives is a formatted message naming the file or tensor, never empty |
+| `load_float32` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
+| `load_float16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
+| `load_int64` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
+| `Linear.__init__` | `in_features as float64` is exact only up to 2^53 (and at some larger values), which the verifier cannot bound; that conversion check stays at run time, and the division is by `sqrt(in_features) >= 1` |
+| `Linear.forward` | `weight` is the `[in_features, out_features]` matrix `__init__` makes, and a parameter keeps its shape; only a `weight` field replaced by hand with a tensor of fewer axes fails the index check, which stays at run time. The result is reshaped to the shape of `x` with a new last axis |
+| `Embedding.forward` | `index_select` puts the shape of `indices` in place of the first axis of the weight, which has at least one axis, and the verifier does not model `index_select` |
+| `dropout` | `rand` of the shape of `x` compared with one element has the shape of `x`, as has `x / (1 - p)`, and `where` broadcasts them with one element; the verifier does not model the shapes of tensor parameters inside module `tensor` |
+| `linear` | the result is reshaped to the shape of `x` with the last axis replaced by `weight.shape()[1]`, which has no `-1` since no dimension is negative; the verifier does not model the shapes of tensor parameters inside module `tensor`, so the index checks stay at run time |
+| `layer_norm` | every step broadcasts `x` with tensors that keep its rank or with `weight` and `bias`, so the result has at least the axes of `x`; the host steps that widen a `float16` tensor and narrow the result keep the shape, and the verifier does not model them |
+| `scaled_dot_product_attention` | `shape[rank - 1] as float64` is exact only up to 2^53, and a last axis of length zero makes the scale divide by zero; the verifier cannot bound the host's dimensions, so those checks stay at run time. The result is a product with `value`, so a matrix `value` gives its last axis |
+| `MultiheadAttention.split` | `x` comes from a `Linear` layer applied to the `[batch, length, width]` input, so it has three axes; a tensor with fewer fails the index check, which stays at run time |
+| `MultiheadAttention.forward` | `split` gives tensors of four axes, which meet the `requires` of `scaled_dot_product_attention`; the verifier does not model the shapes of tensors inside module `tensor`, so that check stays at run time. The output layer keeps the rank of `x` |
+| `top_mask` | with no step taken the result compares two one-element tensors; with a step, `one_hot` of `argmax` over the last axis rebuilds the shape of `x` when it has two axes or more, and `where` and `+` keep it; the verifier does not model the shapes of tensor parameters inside module `tensor` |
+| `MixtureOfExperts.weights` | the gate keeps the rank of `x`, and `top_mask`, `where` and `softmax` give at least the axes of their operand; the verifier does not model the shapes of tensor parameters inside module `tensor` |
+| `MixtureOfExperts.forward` | `__init__` gives `narrow` one layer for each layer of `wide`; only fields replaced by hand with lists of other lengths fail the index check, which stays at run time |
+| `windows` | the products `height * width`, `rows * columns` and `kernel_height * kernel_width` are bounded only by the host's limits on a tensor's size, which the verifier does not model (a tensor with an empty axis may have other huge ones); those overflow checks stay at run time |
+| `conv2d` | the products of dimensions `kernel[1] * kernel[2] * kernel[3]` and `shape[0] * rows * columns` are bounded only by the host's limits on a tensor's size, which the verifier does not model; those overflow checks stay at run time. The result is reshaped to `[batch, out_channels, rows, columns]` |
+| `max_pool2d` | the result is reshaped to `[batch, channels, rows, columns]`; the verifier does not model the shapes of tensor parameters inside module `tensor`, so the index checks on `shape` stay at run time |
+| `avg_pool2d` | the result is reshaped to `[batch, channels, rows, columns]`; the verifier does not model the shapes of tensor parameters inside module `tensor`, so the index checks on `shape` stay at run time |
+| `Conv2d.__init__` | the product `in_channels * kernel_size * kernel_size` and its conversion to float64 are bounded only by the weight tensor's size, which the verifier does not model; those overflow and exactness checks stay at run time, and the division is by a square root of at least 1 |
+| `Conv2d.forward` | the stride and padding are public fields that nothing constrains, and the weight a parameter the verifier cannot see the shape of, so the `requires` of `conv2d`, the host's rules for a window, is checked at run time on each call; an impl cannot add a `requires` its trait lacks |
+| `MaxPool2d.forward` | the kernel size, stride and padding are public fields that nothing constrains, so the `requires` of `max_pool2d`, the host's rules for a window, is checked at run time on each call; an impl cannot add a `requires` its trait lacks |
+| `AvgPool2d.forward` | the kernel size, stride and padding are public fields that nothing constrains, so the `requires` of `avg_pool2d`, the host's rules for a window, is checked at run time on each call; an impl cannot add a `requires` its trait lacks |
+| `BatchNorm2d.forward` | the input is a `[batch, channels, height, width]` tensor, whose products of dimensions the verifier cannot bound and whose element count it cannot convert to a float exactly; the index, overflow and exactness checks stay at run time, as an impl cannot add a `requires` its trait lacks |
+| `AdamW.step` | `__init__` gives `first` and `second` one entry for each parameter and this method rebuilds them with `count` entries, so the indexes are in range; `beta1` and `beta2` are the private constants 0.9 and 0.999, so after the update `power1` and `power2` are below 1 and `1 - power` is not zero. A class invariant cannot state this: other modules do not model private fields |
+| `reduce` | `__aura_reduce` with a lane stops the run unless the lane names an axis of `node`, so `shape[lane]`, or `shape[lane + rank]` for a negative lane, is in range when it is written; the shape comes from the host, so the verifier cannot see it |
+| `cross_entropy` | `shape[0] as float64` is exact only up to 2^53 and an empty batch divides by zero; the verifier cannot bound the host's dimensions, so those checks stay at run time. The sum over every element has the shape `[1]`, which the scale of one element keeps |
+| `where` | the host operation gives the broadcast of the three shapes, which has as many axes as the largest |
+
+:::
+
+::: details time: 2
+
+| Function | Why it is trusted |
+| --- | --- |
+| `add` | the assert traps by design when the result leaves the years 1 to 9999; past it the invariants hold |
+| `sub` | negating a Duration traps only for the smallest one, which no real amount is, and add keeps the offset |
+
+:::
+
+::: details tz: 1
+
+| Function | Why it is trusted |
+| --- | --- |
+| `available` | the runtime sorts the database's zone names and removes duplicates; the host contract cannot state it, since a forall in a host contract does not lower yet |
+
+:::
+
+::: details xml: 3
+
+| Function | Why it is trusted |
+| --- | --- |
+| `parse` | a document needs a root element, so the host parser rejects empty text |
+| `dumps` | a serialized element has at least its tag, such as `<a/>` |
+| `find` | the host returns the element itself for an empty path |
+
+:::
+
+<!-- trusted-functions:end -->
+
+Design record: [ADR-0340](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0340-trust-page.md).
+
 ## Source: docs/manual/tuples.md
 
 # Tuples
@@ -33231,7 +34028,7 @@ Maintained parity fixtures require both backends to produce the same output and 
 
 ## Limits And Implementation-Defined Behavior
 
-Aura 0.18 does not have these tuple features:
+Aura 0.19 does not have these tuple features:
 
 - an empty tuple
 - tuple iteration
@@ -33376,7 +34173,7 @@ At those positions, values of type `int8`, `int16`, `int32`, `uint8`, `uint16`, 
 
 Literal lexing first requires a finite binary64 value. Contextual `float32` conversion may then round or overflow, as recorded in [Current Limits](/manual/current-limits).
 
-Runtime operations may produce NaN. In Aura 0.18, `/`, `//`, or `%` by a floating zero is an explicit runtime failure. Those operators never produce infinity or NaN.
+Runtime operations may produce NaN or infinity. `/`, `//`, and `%` by a floating zero follow IEEE 754: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN.
 
 ### Duration And Range
 
@@ -34130,7 +34927,7 @@ verified as one more function, which reports show as `<module>`:
 | --- | --- | --- |
 | overflow | `a + b`, `-x`, `abs(x)`, `x as int32`, `f as int64`, `n as float64` | `AU4002` integer overflow or an inexact or out-of-range conversion |
 | overflow | `a << n`, `a >> n`, `a ** n`, `math.floor(x)`, `math.isqrt(n)` | `AU4002` a shift count outside the width, a left shift that loses bits, or a result outside the type; `AU4001` a negative exponent or an argument outside a `math` function's domain |
-| division by zero | `a // b`, `a % b`, `x / y` of floats | `AU4004` zero divisor |
+| division by zero | `a // b`, `a % b` of integers | `AU4004` zero divisor |
 | index in range | `xs[i]`, `xs[i] = v`, `xs.pop()` | `AU4003` index out of range |
 | inline array index | `row[i]` for `fixed[T, N]` | `AU4031` when the index lies outside `0 <= i < N` |
 | key present | `d[k]`, `s.remove(x)` | `AU4003` missing key, `AU4008` missing element |
@@ -35413,6 +36210,12 @@ It removes:
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
 
+Removing an `assert` or a clause removes the stop on failure, not the work of
+its condition. The program still computes a proved `forall`, class invariant,
+`old(...)` copy or `spec def` call unless LLVM finds that the result is unused
+and drops it. A `forall` over a list can cost as much as in a build that keeps
+the check, so avoid one in a function that runs in a hot loop.
+
 A check goes only when it is proved on every path that reaches it. A
 function's `requires` stays checked on entry, since a caller the verifier
 does not see may break it. `aura run`, `aura test` and `aura bench` keep
@@ -35422,10 +36225,10 @@ every check.
 | --- | --- |
 | `aura build`, also with `--lib` or `--target` | Those proved within a short limit. |
 | `aura build --keep-proved-checks` | None. |
-| `aura build --debug` | None. |
+| `aura build --dev` or `aura build --debug` | None. |
 | `aura build --no-verify`, or level `off` | None, since nothing was verified. |
 | `aura build --freestanding` | None, since no verification runs before it. |
-| Any of these but `--debug`, with `--remove-proved-checks` | Those proved within the limit of `aura verify`. |
+| Any of these but `--dev` and `--debug`, with `--remove-proved-checks` | Those proved within the limit of `aura verify`. |
 
 A plain build spends little time on a hard check. The solver gets about a
 second for each one, and after three checks of a function run out of time,
@@ -35441,7 +36244,8 @@ trusts: a wrong proof would turn a trap into an out-of-bounds read, a
 wrapped integer, or a broken contract.
 [Differential tests](#comparing-check-removal) compare builds with and
 without the checks. Pass `--keep-proved-checks` when a program should not
-rely on proofs at run time.
+rely on proofs at run time. [What Proofs Trust](/manual/trust) lists every
+trusted part and the known gaps.
 
 An assembly template can change registers and memory outside the verifier's
 model. When an entry file or an imported module contains `asm` or
@@ -35824,7 +36628,7 @@ those contracts for every input. Then it
 either runs the program straight away or compiles it to a native executable
 with no runtime to install alongside it.
 
-The book follows Aura 0.18, a technical preview. Most of the language is in
+The book follows Aura 0.19, a technical preview. Most of the language is in
 place and stable enough to learn from, and the places where it is still
 moving are called out where we meet them.
 
@@ -36084,7 +36888,7 @@ together with a small native runtime that it links into the programs you
 build. There is no separate interpreter, package manager, or language server
 to install: the one `aura` binary does all of those jobs.
 
-Aura 0.18 is a technical preview. Release archives exist for these hosts:
+Aura 0.19 is a technical preview. Release archives exist for these hosts:
 
 | Platform | Release archive |
 | --- | --- |
@@ -36217,9 +37021,9 @@ Open a new terminal and ask `aura` for its version:
 $ aura --version
 ```
 
-A release build prints a line that starts with `aura 0.18.0-preview`,
+A release build prints a line that starts with `aura 0.19.0-preview`,
 followed by the source commit it was built from in parentheses. If you built
-Aura yourself, the line starts with `aura 0.18.0-dev` instead. Either way, if
+Aura yourself, the line starts with `aura 0.19.0-dev` instead. Either way, if
 you see a version, you are ready to go. `aura help` lists every command the
 tool understands; we will meet the important ones over the next two sections.
 
@@ -38560,9 +39364,10 @@ reads back as exactly the same number, which is why you see all of the digits
 here, and why a whole number such as `3.0` keeps its `.0` so you can tell it
 apart from an integer.
 
-Floating-point division by zero is a trap in Aura too, with the same
-`AU4004` error, rather than producing an infinity or a "not a number" value
-that spreads quietly through later calculations.
+Dividing a floating-point number by zero doesn't trap. It follows IEEE 754,
+as other languages do: `1.0 / 0.0` is `inf`, and `0.0 / 0.0` is `nan`, "not a
+number". Either value spreads quietly through later calculations, so check a
+divisor that might be zero before you divide.
 
 An integer literal can stand in for a float when the type is already known.
 `whole: float64 = 2` is fine, and so is `price * 4` when `price` is a
@@ -47880,8 +48685,9 @@ names` or `for name in own names` inside the brackets is a syntax error
 ### Something comprehensions don't do
 
 Drop the brackets inside a function call, as in `sum(s * 2 for s in
-scores)`, and you get a *generator expression* instead. It produces values one
-at a time rather than building a list first:
+scores)`, and you get a *generator expression*. Here the compiler doubles
+each score and adds it to the total in one pass. The original list stays
+available for the next line.
 
 ```aura
 @trusted("two small scores, so doubling and summing them cannot overflow")
@@ -47897,9 +48703,36 @@ $ aura run src/main.au
 true
 ```
 
-`any` stops as soon as it finds a score above 90. A generator expression takes
-one `for` clause; for anything more involved, write a generator function with
+`any` stops as soon as it finds a score above 90. A generator expression
+takes one `for` clause. For nested loops, write a generator function with
 `yield`. [Chapter 10](/book/ch10-04-iterators-and-generators) covers both.
+
+A range can give the compiler enough information to prove the sum fits in
+an integer. Let's add the squares of the even numbers below a limit.
+
+*Filename: examples/collections/filtered_sum.au*
+
+<<< ../../examples/collections/filtered_sum.au{aura}
+
+```console
+$ aura run examples/collections/filtered_sum.au
+120
+```
+
+The range starts at zero and stops before `limit`. Since `limit` is at
+most 1,000, every call to `square` meets its precondition. Each square
+is at most 1,000,000. The filter can only reduce the number of terms.
+That gives us the upper bound in `ensures`.
+
+Aura checks this generator as a loop. It can follow the range into
+`square` because the helper returns a single arithmetic expression of
+its argument. Run `aura verify --strict examples/collections/filtered_sum.au`
+to check both functions.
+
+For a sum such as `sum(i * i for i in range(limit) if i % 2 == 0)`,
+a native build can use a formula once Aura proves the arithmetic safe.
+You can write the same calculation as a loop with an invariant.
+Both forms keep any checks Aura still needs at run time.
 
 ## Reducing a collection to one value
 
@@ -49568,7 +50401,7 @@ verifier doesn't yet follow what a returned span covers, so it can't prove
 the copy that `to_list()` makes.
 
 Spans cover `list[T]` only. There is no span of a `str` or of an `Array` in
-Aura 0.18 (an `Array` slice already shares memory with its array, as the
+Aura 0.19 (an `Array` slice already shares memory with its array, as the
 last section showed), and a method cannot yet return a span of `self`. The Manual's pages on
 [ownership](/manual/ownership-and-borrowing#local-views-and-place-identity) and
 [collections](/manual/collections#span-t) have the complete rules.
@@ -56760,11 +57593,17 @@ were proved on every path. A function's `requires` always stays, because code th
 may call it. Anything unproved stays too, so the build removes only what a
 proof covers.
 
+For a contract or an `assert`, what goes is the stop on failure. The program
+may still compute the condition, so a proved `forall` over a long list can
+take as long as an unproved one. Keep that in mind for a function in a hot
+loop.
+
 Removing a check means the binary relies on the verifier and the solver being
 right, where under `aura run` they are only advisers. If you'd rather not take
 that on trust, `--keep-proved-checks` leaves every check in. The
 [verification manual page](/manual/verification#trust) explains what is
-removed and what the build then trusts.
+removed, and [What Proofs Trust](/manual/trust) lists everything a proof relies
+on.
 
 ## Summary
 
@@ -62432,8 +63271,9 @@ code under the check is proved from there.
 
 ## What can cross into a task
 
-Two tasks can use two cores at once. By default, Aura starts one scheduler
-worker per unit of parallelism the host reports. You can set the count with
+Two tasks can use two cores at once. For programs that can start tasks,
+Aura defaults to one worker per unit of parallelism the host reports.
+You can set the count with
 `AURA_WORKERS`. A worker with nothing to do can pick up a child before it
 starts or take over scheduling a task that has used up its time slice.
 
@@ -64284,7 +65124,7 @@ keep nothing, so the caller still owns them afterwards. The same is true of
 The rename is atomic only within one filesystem. If *report.txt* were on a
 different disk from its temporary file, `fs.rename` would fail with an
 `io.Error`, which is one reason the temporary file sits right next to the
-target. Aura 0.18 also has no call to sync the directory itself, which some
+target. Aura 0.19 also has no call to sync the directory itself, which some
 filesystems need before the rename survives a crash. For a health report that
 is regenerated on every run, this recipe is more than enough.
 
@@ -64533,9 +65373,11 @@ flag turns a byte read into a text read. When you need to convert, use
 `text.to_bytes()` and `str.from_bytes(bytes)`, which returns a `Result`
 because the bytes may not be valid UTF-8.
 
-The Manual's [Filesystem Module](/manual/filesystem) page lists every
-function and its exact contract, including what Aura 0.18 does not have yet:
-recursive directory operations, file metadata, permissions, and watchers.
+The `fs` module goes further than this chapter does. It copies, walks and
+removes whole directory trees, reads file metadata and permissions, maps
+files into memory, and watches a directory for changes. The Manual's
+[Filesystem Module](/manual/filesystem) page lists every function and its
+exact contract.
 
 ## Standard input and output
 
@@ -66743,7 +67585,7 @@ verifier can't bound `handled`, and `serve` is marked `@trusted` with the
 reason it can't overflow.
 
 One line of `serve` breaks our pattern. The listener is bound to a plain
-name, not with `with`. In Aura 0.18 a `net.WebSocketListener` has no
+name, not with `with`. In Aura 0.19 a `net.WebSocketListener` has no
 `close()` method, so it cannot be a `with` resource. It is released when
 its binding goes out of scope at the end of `serve`. The Manual lists this
 among the known gaps of the preview, along with one that matters more:
@@ -67286,8 +68128,8 @@ a wrong proof would turn a trap into an out-of-bounds read or a wrapped
 integer. The
 [Verification](/manual/verification#trust) page of the Manual states exactly
 what is removed and what the build then trusts. Pass `--keep-proved-checks`
-to build with every check in place. A `--debug` build always keeps them, and
-so does one with `--no-verify`, which has no proofs to go by.
+to build with every check in place. A `--dev` or `--debug` build always keeps
+them, and so does one with `--no-verify`, which has no proofs to go by.
 
 Here is a reasonable routine for choosing between the commands:
 
@@ -67298,9 +68140,12 @@ Here is a reasonable routine for choosing between the commands:
 3. `aura run --backend direct` when the program does enough work that speed
    matters, or when you want to see native behavior without managing a
    binary.
-4. `aura verify` before a build that matters. It is slower than
+4. `aura build --dev` when you want a binary after each edit. It compiles
+   only what the edit changed, without optimizing. The binary stays on your
+   machine, because it uses files in Aura's cache.
+5. `aura verify` before a build that matters. It is slower than
    `aura check`, and it finds the traps that `aura check` cannot.
-5. `aura build` for anything you will copy, deploy, or hand to someone else.
+6. `aura build` for anything you will copy, deploy, or hand to someone else.
 
 ## Before you ship
 
@@ -67566,7 +68411,7 @@ that setting it looks for Xcode's copy through `xcrun` on macOS, and then on
 
 ## What the debugger cannot show yet
 
-Debug support is still young in Aura 0.18, and some values are not described
+Debug support is still young in Aura 0.19, and some values are not described
 yet. Unions (such as `str | None`), callables, and instances of a class with
 a field that is itself more than one machine word do not show their contents.
 lldb's expression evaluator speaks C, not Aura. Arithmetic on simple numbers
@@ -67852,8 +68697,10 @@ Instruments or `xctrace` on macOS, and Valgrind's `callgrind`, which counts
 instructions instead of measuring time and is the tool the Performance page
 uses on its noisy shared container.
 
-`AURA_WORKERS` sets the number of scheduler worker threads, which defaults to
-the number of cores. `AURA_WORKERS=1` runs every task on one worker. Comparing
+`AURA_WORKERS` sets the number of scheduler worker threads. Native programs
+that cannot start a child task default to one worker. Other programs use
+the parallelism the host reports. `AURA_WORKERS=1` runs every task on one
+worker. Comparing
 a concurrent program at one worker and at several tells you quickly whether it
 is limited by computation that parallelizes, or by something else, such as a
 single queue every task waits on.
@@ -67886,7 +68733,7 @@ different C library, musl, and an empty container image has no C library at
 all.
 
 `aura build --target` builds for a machine other than the one you are
-sitting at. In Aura 0.18 it runs on a Linux host and produces Linux
+sitting at. In Aura 0.19 it runs on a Linux host and produces Linux
 programs for four targets, the two architectures with each of the two C
 libraries. We will use a program small enough to keep in view:
 
@@ -68038,8 +68885,9 @@ target architecture before you trust it. `aura run` and `aura test` always
 build for the machine they run on, so the tests have to run there, or
 under emulation.
 
-This is as far as cross-building goes in 0.18. The host must be Linux and
-the targets are Linux. On macOS or Windows, `aura build --target` stops
+This is as far as building for another operating system goes in 0.19. The
+host must be Linux and the targets are Linux. (Aura also builds
+[WebAssembly](/manual/webassembly) from a source checkout.) On macOS or Windows, `aura build --target` stops
 with exit status 2, and so does any target name outside the table:
 
 ```console
@@ -71887,13 +72735,14 @@ dependency to declare: `import bytes` works in any file. All of these
 modules behave the same under `aura run` and in a built binary, and the
 linker leaves out of a binary the library code its program never calls.
 They are also deliberately small. Where a module leaves something out, such as named
-time zones or a hash other than SHA-256, we will say so, because knowing the
-edge of a library saves an afternoon of looking for a function that is not
-there.
+time zones or a hash other than SHA-256, we will say so and name the module
+that has it, because knowing the edge of a library saves an afternoon of
+looking for a function that is not there.
 
-They share one more edge. `aura verify` does not read library code, so a
-decoded byte list, a parsed instant, a pattern match, or a random number is
-a value it knows nothing about beyond its type. `courier` is nearly all
+They share one more edge. `aura verify` learns about a library result only
+what the function's [contract](/manual/library-contracts) states, so the
+content of a decoded byte list or of a pattern match is a value it knows
+nothing about beyond its type. `courier` is nearly all
 library calls, with very little arithmetic of its own, so this chapter adds
 no contracts to it. When your own code computes with what a library
 returned, use the pattern from the
@@ -72019,7 +72868,7 @@ nothing else: no `0x` prefix, no spaces. `"63 61"` has five characters, an
 odd number, and is refused for its length before the space is even looked
 at. `base64_decode` wants the standard alphabet with its `=` padding, and it
 rejected the `-` at index 4, a character from the URL-safe alphabet that
-Aura 0.18 does not provide. If you receive URL-safe base64, replace `-` with
+Aura 0.19 does not provide. If you receive URL-safe base64, replace `-` with
 `+` and `_` with `/` first.
 
 Strictness is deliberate here. A decoder that skips what it does not
@@ -72122,10 +72971,11 @@ the time tells them nothing. Use it whenever one side of a comparison is a
 secret.
 
 HMAC proves that the holder of the key produced the message. It does not
-hide the message: anyone can read a signed envelope. Aura 0.18 has no
-encryption functions in its library, and SHA-256 is its only hash. In
-particular, do not store passwords with a bare `sha256`. Password storage
-needs a deliberately slow hash, which the library does not provide.
+hide the message: anyone can read a signed envelope. To hide one, use the
+authenticated encryption in the [`crypto` module](/manual/crypto), which also
+has other hashes such as SHA-512 and BLAKE3. In particular, do not store
+passwords with a bare `sha256`. Password storage needs a deliberately slow
+hash, which is what `crypto.argon2id` is for.
 
 ## Compressing with gzip
 
@@ -72391,11 +73241,12 @@ Comparisons between `DateTime` values are methods: `same_instant`,
 There is no `<` or `==` on `DateTime`, so you always say which comparison
 you mean.
 
-Offsets are all Aura 0.18 knows about zones. There is no time zone database
-and no `Europe/Paris`. `to_local()` and `now_local()` ask the operating
+Offsets are all the `time` module knows about zones. It has no time zone
+database and no `Europe/Paris`. `to_local()` and `now_local()` ask the operating
 system for the machine's own offset at the instant in question, daylight
 saving included, and any other zone is an offset you supply. A program that
-schedules meetings across zones needs more than this module offers. A
+schedules meetings across zones needs the [`tz` module](/manual/tz), which
+looks zones up by name and applies their daylight saving rules. A
 program that stamps, compares, and prints instants has what it needs.
 
 ## Arithmetic with `Duration`
@@ -73338,7 +74189,7 @@ $ aura run src/main.au
 ```
 
 Keeping the two kinds apart lets a reader pull out the timeline of the
-process with one filter on `kind`. That is all `trace` is in Aura 0.18: a
+process with one filter on `kind`. That is all `trace` is in Aura 0.19: a
 single event. There are no spans with a start and an end, and no trace ids
 that follow a request between services. To time a step, read
 `time.monotonic()` before and after and put the elapsed milliseconds in a
@@ -73413,7 +74264,7 @@ past the range of `int64` is a trap, like any integer overflow in Aura.
 
 What `metrics` does not have is a way out of the process. There is no
 exporter, no HTTP endpoint that a monitoring system could scrape, and no
-labels on a counter. In Aura 0.18 you publish the numbers yourself. The
+labels on a counter. In Aura 0.19 you publish the numbers yourself. The
 simplest ways are the two we have already seen: print a summary when the
 program ends, as Listing 20-14 does, or write the counters as fields of a
 log record every minute and let the log pipeline do the rest. A service
@@ -80284,7 +81135,8 @@ they divide the work:
   and indexes cannot fail, without running it. It has
   [its own section](#proving-with-aura-verify) below.
 - `aura build -o path file.au` produces a standalone native executable.
-  Add `--debug` for a build a debugger can step through.
+  Add `--dev` for a build that is quick to repeat after an edit, or `--debug`
+  for one a debugger can step through.
 - `aura run`, `aura build` and `aura test` prove the program's written
   contracts and `assert`s first, or every check in a package at the `strict`
   level, and stop with `AU5151` when one is not proved. `[verify] level` in `Aura.toml` sets how much must be proved, and
@@ -80298,7 +81150,7 @@ they divide the work:
 
 ```console
 $ aura version
-aura 0.18.0-dev (9e279b31f356)
+aura 0.19.0-dev (9e279b31f356)
 ```
 
 `aura check` and `aura run` also accept `--format json`, which prints

@@ -332,7 +332,7 @@ jobs:
       - name: Run the compiler's unit tests
         if: ${{ !cancelled() }}
         # About 40 minutes on the hosted runner; main went over 45 at c29bc65f.
-        timeout-minutes: 60
+        timeout-minutes: 90
         env:
           RUST_MIN_STACK: 33554432
         run: cargo test --locked -p aura-compiler --lib 2>&1 | tee "$RUNNER_TEMP/compiler-tests.log"
@@ -627,6 +627,13 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: scripts/smoke-homebrew.sh "$AURA_CI_ARCHIVE"
+
+      # Last, so the packages above run without a solver on the path.
+      - name: Install Z3 for the build-time check
+        run: bash scripts/install-z3.sh
+
+      - name: Check first builds and rebuilds after an edit
+        run: npm run check:build-times
 
   # The x86-64 CLI builds for every Linux target it has no runtime library
   # for, with the packs both Linux runners made, and the arm64 programs run

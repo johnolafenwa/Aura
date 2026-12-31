@@ -1243,7 +1243,7 @@ fn indexed_numbered_counters_compact_deleted_slots_and_keep_snapshot_order() {
 fn indexed_numbered_counters_keep_maximum_suffix_and_expand_before_position_wraps() {
     let mut dict = DictEntries::default();
     for i in (0..1024).rev().chain(1024..65534).chain([65535]) {
-        dict.set_text_word(&format!("n/{i}"), i as i64);
+        dict.set_text_word(format!("n/{i}"), i as i64);
     }
     assert!(matches!(&dict.storage, Storage::TextWords(entries)
         if matches!(entries.buckets, Buckets::Indexed(_))));

@@ -1,6 +1,6 @@
 # Why Aura
 
-Aura 0.18.0 is a technical preview of a proof-driven, compiled, statically
+Aura 0.19.0 is a technical preview of a proof-driven, compiled, statically
 typed language. In Aura you write a function's proof statements first and its
 code second. The proof statements are a contract: what the function
 requires, what it ensures, and the invariants of its loops and classes. The
@@ -106,23 +106,24 @@ models:
 ## Long-Term Direction
 
 Proof-driven development will become the default way to write Aura.
-Later releases will run the verifier inside `aura build`, `aura run`, and
-`aura test`, show each function as proved, runtime-checked, trusted, or
-failed, and put common facts in types, such as a non-empty list or a tensor
-shape. A built-in prover will settle those facts without a solver call. The
-standard library, examples, and book will be rewritten contract first.
+Aura 0.19 runs the verifier inside `aura build`, `aura run`, and
+`aura test`, and shows each function as proved, runtime-checked, trusted, or
+failed. Types can carry facts, such as a range or a tensor shape, and a
+built-in prover settles many of them without a solver call. The standard
+library, examples, and book are written contract first. Later releases will
+widen what the verifier can prove.
 
 Aura aims to become a general-purpose systems language that can build every
 type of software. The intended scope spans applications, services, databases,
 language runtimes, embedded software, operating systems, and device drivers.
 
-Aura 0.18 lays the foundation: static typing, deterministic ownership, native
+Aura 0.19 lays the foundation: static typing, deterministic ownership, native
 compilation, structured concurrency, typed failure, packages, and integrated
 tooling. It also has the first low-level pieces: freestanding compilation
-with no runtime, memory access at an address, a C foreign function interface,
-and builds for other Linux machines. Later releases will add heap values in
-freestanding code, inline assembly, portable layout controls, and
-specialized runtime profiles.
+with no runtime, a heap and inline assembly in freestanding code, memory
+access at an address, a C foreign function interface with control over
+struct layout, and builds for other Linux machines and WebAssembly. Later
+releases will add specialized runtime profiles.
 
 ## Familiar Source, Strong Guarantees
 
@@ -150,7 +151,7 @@ compiler-tracked ownership. Its roadmap centers on
 Its ownership documentation gives each value one owner and defines
 [default immutable, `mut`, and `var` argument conventions](https://mojolang.org/docs/manual/values/ownership/).
 
-Aura 0.18 centers on the application control plane around models and agents.
+Aura 0.19 centers on the application control plane around models and agents.
 That covers scoped child tasks, transferable messages, typed I/O and process
 failures, timeouts, retries, and supervision. Its `tensor` module runs tensor programs on the CPU, on Metal,
 and on CUDA through the vendor libraries. Writing GPU kernels in Aura, other
@@ -205,7 +206,7 @@ The [Performance](/manual/performance) chapter records current measurements,
 known gaps, the evidence to reproduce them, and the optimization direction for
 later releases.
 
-Aura 0.18 is an executable technical preview. It includes the language, the
+Aura 0.19 is an executable technical preview. It includes the language, the
 native compiler, the ownership model, the structured task runtime, numeric
 arrays, tensors on CPU and GPU devices, a C foreign function interface,
 contracts and `aura verify`, control-plane modules, package tooling, the

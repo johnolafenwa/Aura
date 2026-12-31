@@ -725,6 +725,20 @@ pub(crate) enum DefineError {
 pub(crate) type FunctionBody<'b> =
     Box<dyn FnOnce(&mut dyn FunctionBackend) -> Result<(), String> + 'b>;
 
+/// Where the data object of [`FunctionBackend::set_line_base`] holds the
+/// line.
+pub(crate) const LINE_BASE_OFFSET: i32 = 8;
+
+/// One object file of a development build.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DevObject {
+    /// A hash of everything the object's bytes depend on.
+    pub key: String,
+    /// The object's bytes, or `None` when the caller holds the object of
+    /// this key.
+    pub bytes: Option<Vec<u8>>,
+}
+
 /// Declares and defines the functions and data of one object.
 pub(crate) trait ModuleBackend {
     fn mark_machine(
@@ -761,6 +775,11 @@ pub(crate) trait ModuleBackend {
     /// Makes the object a debug build: unoptimized, with DWARF for the
     /// functions `describe_function` names.
     fn enable_debug_info(&mut self);
+    /// Makes the object a development build: unoptimized, and written by
+    /// [`Self::finish_dev`].
+    fn enable_dev(&mut self);
+    /// The symbol `function` is declared under.
+    fn symbol(&self, function: FuncHandle) -> &str;
     /// Gives `function` a debugger's name and source position. Only a
     /// debug build reads it.
     fn describe_function(&mut self, function: FuncHandle, source: FunctionSource);
@@ -801,6 +820,16 @@ pub(crate) trait ModuleBackend {
     /// writes the one object `finish` would.
     fn finish_units(self: Box<Self>) -> Result<Vec<Vec<u8>>, String>;
 
+    /// The object files of a development build, in a fixed order. Each has
+    /// a key that covers everything its bytes depend on, with `compiler`
+    /// standing for this compiler. An object whose key `held` accepts is
+    /// not compiled and comes without bytes.
+    fn finish_dev(
+        self: Box<Self>,
+        compiler: &str,
+        held: &(dyn Fn(&str) -> bool + Sync),
+    ) -> Result<Vec<DevObject>, String>;
+
     #[cfg(test)]
     fn llvm_ir(self: Box<Self>) -> Result<String, String>;
 }
@@ -822,6 +851,16 @@ pub(crate) trait FunctionBackend {
     /// The module the function belongs to, for declarations made while the
     /// body is built.
     fn module(&mut self) -> &mut dyn ModuleBackend;
+
+    /// Names the data object whose word at [`LINE_BASE_OFFSET`] holds
+    /// `line`, the source line of the function's `def`. A development build
+    /// reads a source line from there, so lines added above a function
+    /// change the data object and leave the function's code alone.
+    fn set_line_base(&mut self, _data: DataHandle, _line: i64) {}
+    /// The source line `line` as a word.
+    fn source_line(&mut self, line: i64) -> Val {
+        self.iconst(types::I64, line)
+    }
 
     fn create_block(&mut self) -> Blk;
     /// How many blocks the function has, so the next block made is

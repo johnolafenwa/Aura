@@ -963,9 +963,7 @@ fn select_whole_element(
                 *held = place.to_string();
             }
             Instruction::Assign { value, .. } => {
-                if replace_call_place(value, candidate.loan, place) {
-                    calls.push(at);
-                }
+                calls.extend(replace_call_place(value, candidate.loan, place).then_some(at));
             }
             _ => {}
         }

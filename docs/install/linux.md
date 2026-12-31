@@ -1,6 +1,6 @@
 # Install Aura On Linux
 
-The Aura 0.18 preview supports Ubuntu 24.04 and compatible Linux
+The Aura 0.19 preview supports Ubuntu 24.04 and compatible Linux
 distributions that use glibc, on x86-64 and arm64. The release has no
 archive for a musl host such as Alpine.
 
@@ -63,7 +63,7 @@ command -v aura
 aura --version
 ```
 
-The version begins with `aura 0.18.0-preview`.
+The version begins with `aura 0.19.0-preview`.
 
 ## 6. Run A Program
 
@@ -128,9 +128,9 @@ The last line of the report says that every check is proved. See
 
 ## Install With apt Or Homebrew Instead
 
-Packages for apt on Ubuntu and Debian and for Homebrew are built but not
-published yet. See
-[Install with a package manager](/install/package-managers).
+On Ubuntu 24.04 or later and Debian 13 or later, you can install Aura from
+its [apt repository](/install/package-managers#apt). On other glibc Linux
+hosts, use [Homebrew](/install/package-managers#homebrew).
 
 ## Upgrade Aura
 

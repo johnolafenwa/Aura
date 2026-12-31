@@ -317,8 +317,9 @@ operands for floating true division.
 - Floating `//` and `%` use the matching CPython-compatible divmod
   correction.
 - In both numeric domains, a nonzero remainder has the divisor's sign.
-- Integer and floating `//` or `%` by zero, and floating `/` by zero, are
-  runtime failures.
+- Integer `//` or `%` by zero is a runtime failure.
+- Floating `/` and `//` by zero give infinity or NaN, and floating `%` by
+  zero gives NaN, as IEEE 754 specifies.
 
 [Execution Model](/manual/execution-model#operators) has the complete runtime
 contract.
@@ -326,7 +327,7 @@ contract.
 `divmod(left, right)` evaluates both arguments once. It returns the same floor
 quotient and remainder as `(left // right, left % right)`, in one tuple. Both
 arguments have one exact integer or floating type, and both tuple elements
-have that type too. A zero divisor fails with `AU4004`.
+have that type too. An integer zero divisor fails with `AU4004`.
 
 ### Power
 
@@ -441,7 +442,7 @@ with a bare `None`, or with a value of one of its member types, under the
 [union rule](#union-equality). The comparison does not narrow the operand.
 Unit `None == None` is `true`, and unit `None != None` is `false`.
 
-Builtin equality does not use an equality operator trait in Aura 0.18.
+Builtin equality does not use an equality operator trait in Aura 0.19.
 
 ### Tuple Equality
 
@@ -1247,14 +1248,16 @@ one value per line.
 
 ## Forms Not Implemented
 
-Aura 0.18 expressions do not include:
+Aura 0.19 expressions do not include:
 
 - assignment expressions
 - call-site capability annotations
 - non-numeric casts
 
-Lambdas are expression-bodied and contextually typed. There are no
-statement-bodied lambdas and no implicitly reference-capturing lambdas.
+A lambda takes its parameter types from context, or writes them in
+parentheses and may then have an indented body. See
+[Closures](/manual/closures#written-parameter-types). No lambda captures by
+reference implicitly.
 
 A form that is absent from [Grammar](/manual/grammar) is not part of the
 implemented expression language.

@@ -1,5 +1,6 @@
 mod bench_command;
 mod build_options;
+mod dev_build;
 mod freestanding_args;
 mod library_build;
 mod lint_command;
@@ -317,7 +318,18 @@ fn main() {
             );
             let remaining = apply_build_target(remaining);
             let remaining = apply_target_cpu(remaining);
+            let (dev, remaining) = dev_build::take_flag(remaining);
             let (output_path, debug, embed_rpath, input_args) = parse_build_args(remaining);
+            if dev {
+                let other_target = wasm.is_some() || aura_compiler::hosted_target().is_some();
+                let remove_checks = proved_checks == proved_checks::Choice::Remove;
+                if let Some(refusal) =
+                    dev_build::refusal(debug, library.is_some(), other_target, remove_checks)
+                {
+                    eprintln!("aura: {refusal}");
+                    process::exit(2);
+                }
+            }
             if library.is_some() && wasm.is_none() {
                 let refusal = if debug {
                     Some("`--debug` does not apply to `aura build --lib` yet")
@@ -343,11 +355,21 @@ fn main() {
             let _target = build_options::target_scope(
                 wasm.map(|t| t.name())
                     .or_else(|| aura_compiler::hosted_target().map(|target| target.name())),
-                debug,
+                debug || dev,
             );
             diagnostic_options
                 .unwrap()
                 .before_build(&input, diagnostic_format);
+            if dev {
+                build_dev_or_exit(
+                    &input,
+                    &output_path,
+                    embed_rpath,
+                    diagnostic_format,
+                    no_verify,
+                );
+                return;
+            }
             let verified =
                 verify_gate::verify_or_exit(&input.gate_entry(), diagnostic_format, no_verify);
             if diagnostic_format == DiagnosticFormat::Human {
@@ -6087,6 +6109,57 @@ fn build_library_or_exit(
     }
 }
 
+/// `aura build --dev`: builds the program as `dev_build` describes and
+/// reports how, or exits 1.
+fn build_dev_or_exit(
+    input: &Input,
+    output: &Path,
+    embed_rpath: bool,
+    format: DiagnosticFormat,
+    no_verify: bool,
+) {
+    let mut progress = Vec::new();
+    let built = {
+        let mut reporter = NativeProgressReporter {
+            report_human: format == DiagnosticFormat::Human,
+            messages: &mut progress,
+            wait_reported: false,
+            rebuild_reported: false,
+        };
+        dev_build::build(input, output, embed_rpath, format, no_verify, &mut || {
+            reporter.wait()
+        })
+    };
+    let error = match built {
+        Ok(_) if format == DiagnosticFormat::Json => {
+            source_diagnostics::json_outcome(JsonValue::Null);
+            return;
+        }
+        Ok(units) => {
+            eprintln!(
+                "aura: built `{}` with direct backend (dev, compiled {} of {} units)",
+                output.display(),
+                units.compiled,
+                units.all
+            );
+            return;
+        }
+        Err(dev_build::Stop::Verification) => process::exit(1),
+        Err(dev_build::Stop::Program(error)) => error,
+        Err(dev_build::Stop::Build(message)) => {
+            let mut error = Diagnostic::new(message);
+            if format == DiagnosticFormat::Json {
+                for message in progress {
+                    error = error.with_note(message);
+                }
+            }
+            error
+        }
+    };
+    emit_diagnostic(format, &input.path, &input.source, &error);
+    process::exit(1);
+}
+
 /// `aura build --freestanding`: writes one relocatable object for a
 /// machine with no operating system, and links nothing (ADR-0094).
 fn build_freestanding(args: Vec<String>, diagnostics: source_diagnostics::Options) {
@@ -6094,9 +6167,11 @@ fn build_freestanding(args: Vec<String>, diagnostics: source_diagnostics::Option
     let (target, args) = freestanding_args::take_target(args);
     let _target_scope = build_options::bare_target_scope(target);
     let (proved_checks, rest) = proved_checks::take_choice_or_exit(args);
+    let (dev, rest) = dev_build::take_flag(rest);
     let (output_path, debug, _, input_args) = parse_build_args(rest);
-    if debug {
-        eprintln!("aura: `--debug` does not apply to a freestanding build");
+    if debug || dev {
+        let flag = if debug { "--debug" } else { "--dev" };
+        eprintln!("aura: `{flag}` does not apply to a freestanding build");
         process::exit(2);
     }
     let input = read_input(&mut input_args.into_iter());
@@ -7412,8 +7487,8 @@ fn usage_text() -> &'static str {
        or: aura <ast|ast-json|mir|analyze> <file.au>\n\
        or: aura <check|run|ast|ast-json|mir|analyze> --stdin <virtual-path>\n\
        or: aura run [--cfg name[=value]] [--backend mir|direct|auto] [--target-cpu <name>] [--offline] <file.au> [-- <program-args>...]\n\
-       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] <file.au>\n\
-       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] --stdin <virtual-path>\n\
+       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--dev | --debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] <file.au>\n\
+       or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--dev | --debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] --stdin <virtual-path>\n\
        or: aura build -o <output> --lib [--name <c-name>] [--header <file.h>] [--cfg name[=value]] [--keep-proved-checks | --remove-proved-checks] [--offline] [--format human|json] <file.au>\n\
        or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] --freestanding [--target <name>] [--kernel] [--keep-proved-checks | --remove-proved-checks] [--format human|json] <file.au>\n\
        or: aura check [--fix] [--all-targets | --freestanding [--target <name>] [--kernel]] [--format human|json] <file.au>\n\
