@@ -1,0 +1,96 @@
+class Row:
+    name: str
+    count: int64
+
+enum Column:
+    Whole(list[int64])
+    Text(list[str])
+    Pair(list[int64], int64)
+    Table(dict[str, int64], Row)
+    Empty
+
+class Holder:
+    column: Column
+    uses: int64
+
+    def put(mut self, number: int64):
+        match mut self.column:
+            case Column.Whole(values):
+                values.append(number)
+            case Column.Pair(values, total):
+                values.append(number)
+                total += number
+            case _:
+                pass
+        self.uses += 1
+
+def add(column: mut Column, number: int64) -> None:
+    match mut column:
+        case Column.Whole(values):
+            values.append(number)
+        case Column.Text(values):
+            values.append(f"{number}")
+        case Column.Pair(values, total):
+            values.append(number)
+            total += number
+        case Column.Table(counts, row):
+            counts[f"k{number % 3}"] = number
+            row.count += number
+        case Column.Empty:
+            pass
+
+def replace(column: mut Column) -> None:
+    match mut column:
+        case Column.Whole(values):
+            values = [1, 2, 3]
+        case Column.Pair(values, total):
+            values = [total]
+            total = 0
+        case _:
+            pass
+
+def show(column: Column) -> None:
+    match column:
+        case Column.Whole(values):
+            print(f"whole {values}")
+        case Column.Text(values):
+            print(f"text {values}")
+        case Column.Pair(values, total):
+            print(f"pair {values} {total}")
+        case Column.Table(counts, row):
+            print(f"table {counts} {row.name} {row.count}")
+        case Column.Empty:
+            print("empty")
+
+def main() -> None:
+    mut columns = [Column.Whole([]), Column.Text([]), Column.Pair([], 0), Column.Table({}, Row(name="r", count=0)), Column.Empty]
+    for i in range(4):
+        for column in mut columns:
+            add(column, i)
+        for column in mut columns:
+            match mut column:
+                case Column.Whole(values):
+                    values.append(i * 100)
+                case _:
+                    pass
+    for column in columns:
+        show(column)
+    mut whole = Column.Whole([5])
+    add(whole, 6)
+    show(whole)
+    replace(whole)
+    show(whole)
+    mut pair = Column.Pair([9], 4)
+    add(pair, 3)
+    show(pair)
+    replace(pair)
+    show(pair)
+    mut holder = Holder(column=Column.Pair([], 0), uses=0)
+    for i in range(3):
+        holder.put(i)
+    show(holder.column)
+    holder.column = Column.Whole([])
+    for i in range(3):
+        holder.put(i)
+    show(holder.column)
+    print(holder.uses)

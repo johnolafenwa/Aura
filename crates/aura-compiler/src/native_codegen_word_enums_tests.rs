@@ -147,3 +147,29 @@ def main() -> None:
         });
     assert!(direct_enum(&meter, &classes(&viewed)).is_none());
 }
+
+#[test]
+fn an_enum_of_numbers_inside_another_enum_is_read_where_it_lies() {
+    use crate::native_codegen::tests::{
+        emit_unoptimized_object, object_function_referenced_symbols,
+    };
+    let source = include_str!("../tests/fixtures/run-pass/enums_of_numbers_in_collections.au");
+    let module = lower_source_to_mir(source).expect("the fixture should lower");
+    let object = emit_unoptimized_object(&module).expect("the fixture should compile");
+    // Mach-O symbol names carry a leading underscore.
+    let calls = |name: &str, callee: &str| {
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|symbol| symbol.ends_with(callee))
+    };
+    // The operator of `Expr.Binary` takes no box, in or out.
+    for boxing in ["aura_direct_box_plain", "aura_direct_box_enum"] {
+        assert!(!calls("aura_fn_evaluate", boxing), "{boxing}");
+        assert!(!calls("aura_fn_code", boxing), "{boxing}");
+    }
+    // A set keeps values, so its keys are boxed with one copy.
+    assert!(calls("aura_fn_set_of", "aura_direct_box_enum"));
+    // A loop over a set of numbers reads each without a box.
+    assert!(calls("aura_fn_sets", "aura_direct_set_index_scalar"));
+    assert!(!calls("aura_fn_sets", "aura_direct_set_index_option"));
+}

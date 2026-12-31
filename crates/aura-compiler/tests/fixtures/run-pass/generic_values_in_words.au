@@ -1,0 +1,261 @@
+# Generic classes and enums made with numbers, in every place a value can be.
+from iter import Iterator, Step
+
+
+class Pair[T]:
+    low: T
+    high: T
+
+    def swapped(own self) -> Pair[T]:
+        return Pair[T](low=self.high, high=self.low)
+
+    def widen(mut self, by: own T):
+        self.high = by
+
+
+copy class Point:
+    x: int64
+    y: float64
+
+
+enum Reply[T]:
+    Ready(T)
+    Later(int64)
+    Gone
+
+
+enum Two[A, B]:
+    Left(A)
+    Right(B)
+    Both(A, B)
+
+
+class Holder[T]:
+    name: str
+    inner: Pair[T]
+    reply: Reply[T]
+
+
+class Nest[T]:
+    a: Pair[T]
+    b: Pair[Pair[T]]
+
+
+enum Fault:
+    Low(int64)
+    High(float64)
+    Odd
+
+
+enum Outer:
+    Inner(int64)
+    Other
+
+
+impl From[Fault] for Outer:
+    def from(value: own Fault) -> Outer:
+        match value:
+            case Fault.Low(n):
+                return Outer.Inner(n)
+            case _:
+                return Outer.Other
+
+
+def make[T](a: own T, b: own T) -> Pair[T]:
+    return Pair[T](low=a, high=b)
+
+
+def ask(n: int64) -> Reply[float64]:
+    if n % 3 == 0:
+        return Reply.Ready(n.to_float() / 2.0)
+    if n % 3 == 1:
+        return Reply.Later(n)
+    return Reply.Gone
+
+
+def make_later(n: int64) -> Reply[int64]:
+    return Reply.Later(n)
+
+
+trait Shown:
+    def text(self) -> str
+
+
+impl Shown for int64:
+    def text(self) -> str:
+        return f"{self}"
+
+
+impl Shown for float64:
+    def text(self) -> str:
+        return f"{self}"
+
+
+impl Shown for str:
+    def text(self) -> str:
+        return self.clone()
+
+
+def show[T: Shown](reply: Reply[T]) -> str:
+    match reply:
+        case Reply.Ready(value):
+            return f"ready {value.text()}"
+        case Reply.Later(n):
+            return f"later {n}"
+        case Reply.Gone:
+            return "gone"
+
+
+def check(n: int64) -> Result[int64, Fault]:
+    if n < 0:
+        return Result.Err(Fault.Low(n))
+    if n > 100:
+        return Result.Err(Fault.High(n.to_float()))
+    if n % 2 == 1:
+        return Result.Err(Fault.Odd)
+    return Result.Ok(n * 2)
+
+
+def twice(n: int64) -> Result[int64, Fault]:
+    a = try check(n)
+    b = try check(a)
+    return Result.Ok(a + b)
+
+
+def outer(n: int64) -> Result[Point, Outer]:
+    a = try twice(n)
+    return Result.Ok(Point(x=a, y=0.5))
+
+
+def unit(n: int64) -> Result[None, int64]:
+    if n == 0:
+        return Result.Err(7)
+    return Result.Ok(None)
+
+
+def units(n: int64) -> Result[None, int64]:
+    try unit(n)
+    try unit(n - 1)
+    return Result.Ok(None)
+
+
+class Down:
+    left: int64
+
+
+impl Iterator[Point] for Down:
+    def next(mut self) -> Step[Point]:
+        if self.left == 0:
+            return Step.End
+        self.left -= 1
+        return Step.Item(Point(x=self.left, y=1.5))
+
+
+class Names:
+    left: int64
+
+
+impl Iterator[str] for Names:
+    def next(mut self) -> Step[str]:
+        if self.left == 0:
+            return Step.End
+        self.left -= 1
+        return Step.Item(f"name {self.left}")
+
+
+def total[I: Iterator[Point]](points: own I) -> float64:
+    mut sum = 0.0
+    for point in points:
+        sum += point.x.to_float() * point.y
+    return sum
+
+
+def describe(two: Two[int64, float64]) -> str:
+    match two:
+        case Two.Left(a):
+            return f"left {a}"
+        case Two.Right(b):
+            return f"right {b}"
+        case Two.Both(a, b):
+            return f"both {a} {b}"
+
+
+def main():
+    mut p = make(3, 4)
+    print(f"{p.low} {p.high}")
+    p.widen(9)
+    print(f"{p.low} {p.high}")
+    q = p.swapped()
+    print(f"{q.low} {q.high}")
+    mut pairs = [make(i, i * 2) for i in range(4)]
+    pairs[1].low = 50
+    pairs[2].widen(-1)
+    for pair in pairs:
+        print(f"{pair.low} {pair.high}")
+    for i in range(4):
+        pairs[i].high += 1
+    print(f"{sum([pair.high for pair in pairs])}")
+    texts = make("a", "b").swapped()
+    print(texts.low + texts.high)
+    points = make(Point(x=1, y=2.5), Point(x=3, y=4.5))
+    print(f"{points.high.x} {points.high.y}")
+    mut nest = Nest[int64](a=make(1, 2), b=make(make(3, 4), make(5, 6)))
+    nest.b.high.low = 77
+    print(f"{nest.a.high} {nest.b.high.low} {nest.b.low.high}")
+    mut held = Holder[float64](name="h", inner=make(1.5, 2.5), reply=ask(3))
+    held.inner.low = 8.25
+    print(f"{held.name} {held.inner.low} {show(held.reply)}")
+    held.reply = ask(4)
+    print(show(held.reply))
+    replies = [ask(i) for i in range(5)]
+    for reply in replies:
+        print(show(reply))
+    named: list[Reply[str]] = [Reply.Ready("x"), Reply.Gone, Reply.Later(2)]
+    for reply in named:
+        print(show(reply))
+    for n in [-1, 1, 4, 60, 200, 0]:
+        match twice(n):
+            case Result.Ok(v):
+                print(f"ok {v}")
+            case Result.Err(Fault.Low(v)):
+                print(f"low {v}")
+            case Result.Err(Fault.High(v)):
+                print(f"high {v}")
+            case Result.Err(Fault.Odd):
+                print("odd")
+        match outer(n):
+            case Result.Ok(v):
+                print(f"point {v.x} {v.y}")
+            case Result.Err(Outer.Inner(v)):
+                print(f"inner {v}")
+            case Result.Err(Outer.Other):
+                print("other")
+    kept = [check(n) for n in [2, 3, 300]]
+    print(f"{len([1 for r in kept if r.is_ok()])} {kept[0].unwrap_or(5)} {kept[1].unwrap_or(5)}")
+    mut byname: dict[str, Result[int64, int64]] = {}
+    byname["a"] = Result.Ok(1)
+    byname["b"] = Result.Err(2)
+    byname["a"] = Result.Err(3)
+    for name, value in byname.items():
+        match value:
+            case Result.Ok(v):
+                print(f"{name} ok {v}")
+            case Result.Err(v):
+                print(f"{name} err {v}")
+    for n in [0, 1, 2]:
+        print(f"{units(n).is_ok()}")
+    print(f"{total(Down(left=4))}")
+    print(f"{total([Point(x=i, y=0.5) for i in range(5)].into_iter())}")
+    for name in Names(left=2):
+        print(name)
+    print(describe(Two.Left(1)))
+    print(describe(Two.Right(2.5)))
+    print(describe(Two.Both(3, 4.5)))
+    maybe: Reply[int64] | None = make_later(4)
+    if maybe is not None:
+        print(show(maybe))
+    pick: (Pair[int64], str) = (make(1, 2), "t")
+    print(f"{pick[0].high}")
+    apply: list[def(Pair[int64]) -> int64] = [lambda p: p.low + p.high]
+    print(f"{apply[0](make(20, 22))}")
+

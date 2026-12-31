@@ -1,0 +1,68 @@
+# Tuples and records with an empty element.
+class Tag:
+    mark: None
+    count: int64
+
+
+copy class Point:
+    x: int64
+    y: float64
+
+
+def both(n: int64) -> (int64, None):
+    return (n, None)
+
+
+def pick(n: int64) -> Lookup[(Point, None)]:
+    if n < 0:
+        return Lookup.Missing
+    return Lookup.Found((Point(x=n, y=0.5), None))
+
+
+def nothing() -> None:
+    return None
+
+
+def main():
+    a, b = both(4)
+    print(f"{a}")
+    print(b)
+    pair = both(5)
+    print(pair)
+    print(pair == both(5))
+    print(pair == both(6))
+    mut kept: list[(int64, None)] = [both(i) for i in range(3)]
+    kept.append((9, nothing()))
+    kept[0] = (7, None)
+    print(kept)
+    for n, _ in kept:
+        print(n)
+    first, second = kept.pop()
+    print(first)
+    print(second)
+    only: list[(None, None)] = [(None, None)]
+    print(only)
+    print(len(only))
+    match pick(3):
+        case Lookup.Found((point, _)):
+            print(point.x)
+        case Lookup.Missing:
+            print("missing")
+    match pick(-3):
+        case Lookup.Found((point, _)):
+            print(point.x)
+        case Lookup.Missing:
+            print("missing")
+    mut by: dict[int64, (int64, None)] = {1: (2, None)}
+    by[3] = (4, None)
+    print(by[3])
+    print(len(by))
+    empties: list[None] = [None, None]
+    print(empties)
+    t = Tag(mark=None, count=3)
+    print(t.count)
+    maybe: (int64, None) | None = both(8)
+    if maybe is not None:
+        print(maybe[0])
+
+

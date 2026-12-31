@@ -1,0 +1,59 @@
+
+copy class Spot:
+    x: int64
+    y: float64
+
+class Item:
+    name: str
+    rank: int64
+
+def show_spots(spots: list[Spot]) -> None:
+    for spot in spots:
+        print(f"{spot.x} {spot.y}")
+
+def main() -> None:
+    mut numbers: list[int64] = []
+    numbers.insert(0, 5)
+    numbers.insert(-3, 4)
+    numbers.insert(99, 6)
+    numbers.insert(-1, 7)
+    print(numbers)
+    print(numbers.pop(1))
+    print(numbers.pop(-3))
+    print(numbers)
+    mut ratios: list[float64] = [0.5, 1.5]
+    ratios.insert(1, 2.25)
+    print(ratios.pop(0) + ratios.pop(0))
+    print(ratios)
+    mut small: list[uint8] = [1, 255]
+    small.insert(1, 200)
+    print(small.pop(1))
+    mut flags: list[bool] = [true]
+    flags.insert(0, false)
+    print(flags.pop(0))
+    print(flags)
+    mut spots: list[Spot] = []
+    spots.insert(0, Spot(x=1, y=1.5))
+    spots.insert(0, Spot(x=2, y=2.5))
+    spots.insert(1, Spot(x=3, y=3.5))
+    spots.insert(-1, Spot(x=4, y=4.5))
+    show_spots(spots)
+    kept = spots.copy()
+    taken = spots.pop(1)
+    print(f"took {taken.x} {taken.y}")
+    print(spots.pop(-3).x)
+    show_spots(spots)
+    print(len(kept))
+    mut nothing: list[None] = []
+    nothing.insert(0, None)
+    nothing.insert(-9, None)
+    nothing.insert(1, None)
+    nothing.pop(1)
+    print(len(nothing))
+    mut items = [Item(name="a", rank=1), Item(name="b", rank=2), Item(name="c", rank=3)]
+    items.swap(0, 2)
+    items.swap(1, 1)
+    last = items.pop()
+    print(last.name)
+    for item in items:
+        print(f"{item.name} {item.rank}")

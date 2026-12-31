@@ -1,0 +1,174 @@
+# Optional and union values of numbers live as words: in lists, objects,
+# tuples and calls. Everything the runtime shows must stay the same.
+
+
+enum Color:
+    Red
+    Green
+
+
+copy class Point:
+    x: int64
+    y: float64
+
+
+copy class Reading:
+    at: int64
+    value: float64 | None
+    small: int32 | None
+    ready: bool | None
+
+
+class Node:
+    value: int64
+    after: int64 | None
+    weight: float32 | None
+
+
+class Station:
+    name: str
+    latest: float64 | None
+    mixed: int64 | float64 | bool
+    where: Point | None
+    color: Color | None
+    small: int8 | None
+
+    def change(mut self, value: float64):
+        if self.latest is None:
+            self.latest = value
+            self.where = Point(x=1, y=value)
+        elif value > 2.0:
+            self.latest = None
+            self.color = Color.Green
+        else:
+            self.latest = value + 0.5
+            self.small = -5
+
+
+def show(value: int64 | float64 | bool) -> str:
+    match value:
+        case int64 as number:
+            return f"int {number}"
+        case float64 as number:
+            return f"float {number}"
+        case bool as flag:
+            return f"bool {flag}"
+
+
+def first(values: list[float64 | None]) -> float64 | None:
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def bump(value: mut int64 | None):
+    if value is not None:
+        value = value + 1
+    else:
+        value = 0
+
+
+def main():
+    mut values: list[float64 | None] = [None, 1.5, -0.0, None]
+    values.append(2.25)
+    values.append(None)
+    print(values)
+    mut count = 0
+    mut total = 0.0
+    for value in values:
+        if value is None:
+            count += 1
+        else:
+            total += value
+    print(f"{count} {total} {first(values)} {first([None])}")
+    values[0] = 7.0
+    values[1] = None
+    values.swap(0, 2)
+    values.reverse()
+    print(values)
+    last = values.pop()
+    print(f"{last} {len(values)} {values[-1]}")
+    print(f"{None in values} {2.25 in values}")
+
+    mut narrow: list[int32 | None] = [-2147483648, None, 7]
+    mut single: list[float32 | None] = [0.1, None]
+    mut flags: list[bool | None] = [true, None, false]
+    narrow.append(-1)
+    single.append(-2.5)
+    flags.append(None)
+    print(f"{narrow} {single} {flags}")
+    for value in narrow:
+        if value is not None:
+            print(value)
+    for value in single:
+        if value is not None:
+            print(value)
+    for value in flags:
+        if value is not None:
+            print(value)
+
+    one: int64 = 1
+    mut mixed: list[int64 | float64 | bool] = [one, 2.5, true]
+    mixed.append(-9223372036854775807)
+    mixed.append(false)
+    for value in mixed:
+        print(show(value))
+    print(mixed)
+    uneven: list[int32 | float64 | uint8] = [1.5]
+    print(uneven)
+
+    mut nodes = [Node(value=i, after=None, weight=None) for i in range(4)]
+    for i in range(3):
+        nodes[i].after = i + 1
+        nodes[i].weight = 0.5
+    nodes[1].after = None
+    mut here: int64 | None = 2
+    while here is not None:
+        print(nodes[here].value)
+        here = nodes[here].after
+    print(nodes)
+
+    mut reading = Reading(at=1, value=None, small=-3, ready=true)
+    print(reading)
+    reading = Reading(at=2, value=2.5, small=None, ready=None)
+    print(reading)
+    readings = [reading, Reading(at=3, value=None, small=9, ready=false)]
+    print(f"{readings} {readings[0] == reading} {readings[1] == reading}")
+
+    mut station = Station(name="s", latest=None, mixed=one, where=None, color=None, small=None)
+    print(station)
+    for value in [1.0, 1.5, 3.0]:
+        station.change(value)
+        print(station)
+    station.mixed = false
+    print(show(station.mixed))
+    station.mixed = 0.25
+    if station.where is not None:
+        print(station.where.y)
+    mut stations = [station]
+    stations[0].small = None
+    stations[0].where = Point(x=5, y=6.5)
+    held = stations[0].where
+    if held is not None:
+        print(f"{held.x} {held.y}")
+    print(stations)
+
+    mut number: int64 | None = None
+    bump(number)
+    bump(number)
+    print(number)
+    points: list[Point | None] = [None, Point(x=1, y=2.0)]
+    print(points)
+    for point in points:
+        if point is not None:
+            print(point.x)
+    colors: list[Color | None] = [Color.Green, None]
+    print(colors)
+    table: dict[str, int64 | None] = {"a": 1, "b": None}
+    print(table)
+    pairs: list[(int64, float64 | None)] = [(1, None), (2, 0.5)]
+    for (at, value) in pairs:
+        print(f"{at} {value}")
+    ordered: set[int64 | None] = {None, 4, None, 4}
+    print(len(ordered))

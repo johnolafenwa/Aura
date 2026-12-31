@@ -1,0 +1,100 @@
+class Book:
+    pages: int64
+    title: str
+
+class Coffee:
+    shots: int64
+
+trait Priced:
+    def price(self) -> int64
+
+impl Priced for Book:
+    def price(self) -> int64:
+        return 500 + self.pages * 2 + self.title.byte_len()
+
+impl Priced for Coffee:
+    def price(self) -> int64:
+        return 300 + self.shots * 75
+
+def total(items: list[Book | Coffee]) -> int64:
+    mut sum_all = 0
+    for item in items:
+        sum_all += item.price()
+    return sum_all
+
+def texts(cells: list[int64 | str]) -> list[str]:
+    mut found: list[str] = []
+    for cell in cells:
+        match cell:
+            case str as text:
+                found.append(text.clone())
+            case int64 as number:
+                found.append(f"n{number}")
+    return found
+
+def describe(cell: int64 | str) -> str:
+    match cell:
+        case str as text:
+            return f"text {text}"
+        case int64 as number:
+            return f"number {number}"
+
+def mixed(values: list[float64 | bool | str | None]) -> None:
+    for value in values:
+        match value:
+            case float64 as real:
+                print(real * 2.0)
+            case bool as flag:
+                print(not flag)
+            case str as text:
+                print(text.to_upper())
+            case None:
+                print("nothing")
+
+def change_while_reading() -> None:
+    mut cells: list[int64 | str] = [7, "seven", 9]
+    mut index = 0
+    while index < cells.len():
+        cell: int64 | str = cells[index].clone()
+        cells[index] = index * 10
+        match cell:
+            case str as text:
+                print(f"was {text}")
+            case int64 as number:
+                print(f"was number {number}")
+        index += 1
+
+def main() -> None:
+    mut items: list[Book | Coffee] = []
+    for i in range(6):
+        if i % 2 == 0:
+            items.append(Book(pages=i, title=f"book {i}"))
+        else:
+            items.append(Coffee(shots=i))
+    for _ in range(3):
+        print(total(items))
+    mut cells: list[int64 | str] = [1, "two", 3, "a much longer text that lies outside of its box"]
+    for _ in range(3):
+        print(texts(cells))
+    mut copied: list[int64 | str] = []
+    for cell in cells:
+        copied.append(cell.clone())
+    for cell in cells:
+        print(describe(cell))
+    change_while_reading()
+    print(texts(cells))
+    print(texts(copied))
+    for _ in range(2):
+        mixed([1.5, true, "loud", None])
+    mut kept: list[int64 | str] = []
+    for cell in copied:
+        kept.append(cell.clone())
+    kept[0] = "changed"
+    print(texts(kept))
+    print(texts(copied))
+    mut same = 0
+    for cell in copied:
+        for other in kept:
+            if cell == other:
+                same += 1
+    print(same)

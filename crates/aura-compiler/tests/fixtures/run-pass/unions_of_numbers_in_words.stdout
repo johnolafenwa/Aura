@@ -1,0 +1,42 @@
+[None, 1.5, -0.0, None, 2.25, None]
+3 3.75 1.5 None
+[None, 2.25, None, 7.0, None, -0.0]
+-0.0 5 None
+true true
+[-2147483648, None, 7, -1] [0.1, None, -2.5] [true, None, false, None]
+-2147483648
+7
+-1
+0.1
+-2.5
+true
+false
+int 1
+float 2.5
+bool true
+int -9223372036854775807
+bool false
+[1, 2.5, true, -9223372036854775807, false]
+[1.5]
+2
+3
+[Node(after=1, value=0, weight=0.5), Node(after=None, value=1, weight=0.5), Node(after=3, value=2, weight=0.5), Node(after=None, value=3, weight=None)]
+Reading(at=1, ready=true, small=-3, value=None)
+Reading(at=2, ready=None, small=None, value=2.5)
+[Reading(at=2, ready=None, small=None, value=2.5), Reading(at=3, ready=false, small=9, value=None)] true false
+Station(color=None, latest=None, mixed=1, name=s, small=None, where=None)
+Station(color=None, latest=1.0, mixed=1, name=s, small=None, where=Point(x=1, y=1.0))
+Station(color=None, latest=2.0, mixed=1, name=s, small=-5, where=Point(x=1, y=1.0))
+Station(color=Color.Green, latest=None, mixed=1, name=s, small=-5, where=Point(x=1, y=1.0))
+bool false
+1.0
+5 6.5
+[Station(color=Color.Green, latest=None, mixed=0.25, name=s, small=None, where=Point(x=5, y=6.5))]
+1
+[None, Point(x=1, y=2.0)]
+1
+[Color.Green, None]
+{a: 1, b: None}
+1 None
+2 0.5
+2

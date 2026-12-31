@@ -999,3 +999,152 @@ fn a_variant_leaves_the_bytes_it_does_not_use_zero() {
     let list = ListElements::from(vec![dot]);
     assert_eq!(list.form(), ListForm::Typed(access));
 }
+
+/// The layouts of enum `name`, as a value in words and as a box.
+fn enum_cells(
+    name: &str,
+    access: u32,
+) -> (
+    *const PlainLayoutCell,
+    &'static PlainLayout,
+    *const super::EnumLayoutCell,
+) {
+    let env = LayoutEnv {
+        classes: Default::default(),
+        enums: [(
+            name.to_string(),
+            EnumDefinition {
+                type_params: Vec::new(),
+                variants: vec![
+                    (
+                        "Wide".to_string(),
+                        ["int64", "float64", "bool", "int32"]
+                            .map(Type::named)
+                            .to_vec(),
+                    ),
+                    ("Count".to_string(), vec![Type::named("int64")]),
+                    ("Dot".to_string(), Vec::new()),
+                ],
+            },
+        )]
+        .into(),
+    };
+    let ty = Type::named(name);
+    let descriptor: &'static str = Box::leak(
+        encode_descriptor(&ty, &env)
+            .expect("a layout")
+            .into_boxed_str(),
+    );
+    let entry = DirectPlainLayoutEntry {
+        cell: Box::leak(Box::new(PlainLayoutCell::new())),
+        descriptor: descriptor.as_ptr(),
+        len: descriptor.len(),
+        access: u64::from(access),
+    };
+    unsafe { aura_direct_register_plain_layouts(&entry, 1) };
+    let layout = unsafe { registered_plain_layout(entry.cell) }.expect("the cell is filled");
+    let variants: &'static super::EnumLayoutCell =
+        Box::leak(Box::new(super::EnumLayoutCell::new()));
+    unsafe {
+        super::enum_layouts::celled_enum_layout(
+            variants,
+            descriptor.as_bytes(),
+            super::FIRST_ENUM_ACCESS + access - FIRST_TEST_ACCESS + 700,
+        )
+    }
+    .expect("the same bytes lay out the enum's box");
+    (entry.cell, layout, variants)
+}
+
+#[test]
+fn an_enum_in_words_goes_into_its_box_and_back_with_one_copy() {
+    use super::{aura_direct_box_enum, aura_direct_release_value, aura_direct_unbox_enum};
+    let name = "PlainTestBoxedEnum";
+    let (cell, layout, variants) = enum_cells(name, FIRST_TEST_ACCESS + 33);
+    let int = |value: i64| Value::Int(crate::integer::IntegerValue::from_i64(value));
+    let small = Value::Int(
+        crate::integer::IntegerValue::from_typed_signed(-9, crate::integer::IntegerKind::Int32)
+            .expect("it fits int32"),
+    );
+    let variant = |variant_name: &str, payloads: Vec<Value>| {
+        Value::EnumVariant(EnumVariantValue {
+            enum_name: name.into(),
+            variant_name: variant_name.to_string().into(),
+            payloads: payloads.into(),
+        })
+    };
+    let values = [
+        variant(
+            "Wide",
+            vec![int(i64::MIN), Value::Float(-0.5), Value::Bool(true), small],
+        ),
+        variant("Count", vec![int(7)]),
+        variant("Count", vec![int(1 << 40)]),
+        variant("Dot", Vec::new()),
+    ];
+    for value in &values {
+        let words = encoded(layout, value);
+        let boxed = unsafe { aura_direct_box_enum(words.as_ptr().cast(), variants) };
+        assert_eq!(unsafe { value_ref(boxed) }, *value);
+        // Out of the box as it lies, and out of one that holds a value.
+        for source in [boxed, boxed_value(value.clone())] {
+            let mut read = vec![u64::MAX; layout.stride_words()];
+            unsafe { aura_direct_unbox_enum(source, read.as_mut_ptr().cast(), cell, variants) };
+            assert_eq!(read, words, "{value:?}");
+            unsafe { aura_direct_release_value(source) };
+        }
+    }
+    // Every value without payloads, and a small number, is one shared box.
+    for value in [&values[1], &values[3]] {
+        let words = encoded(layout, value);
+        let boxes = [(); 2]
+            .map(|()| unsafe { aura_direct_box_enum(words.as_ptr().cast(), variants) } as usize);
+        assert_eq!(boxes[0], boxes[1]);
+    }
+
+    let cells = (cell as usize, variants as usize);
+    let failure = runtime_failure(move || {
+        let mut words = [0u64; 8];
+        unsafe {
+            aura_direct_unbox_enum(
+                boxed_value(Value::Bool(true)),
+                words.as_mut_ptr().cast(),
+                cells.0 as *const PlainLayoutCell,
+                cells.1 as *const super::EnumLayoutCell,
+            )
+        };
+    });
+    assert!(!failure.is_empty());
+    let failure = runtime_failure(move || {
+        let words = [0u64; 8];
+        unsafe { aura_direct_box_enum(words.as_ptr().cast(), std::ptr::null()) };
+    });
+    assert!(failure.contains("null layout cell"), "{failure}");
+}
+
+#[test]
+fn a_loop_over_a_set_of_scalars_reads_bits() {
+    use super::{
+        aura_direct_set_empty, aura_direct_set_index_scalar, aura_direct_set_insert_in_place,
+    };
+    let kind = super::DirectScalarKind::Int64 as i64;
+    let set = aura_direct_set_empty() as usize;
+    let next = move |index: i64| {
+        let mut bits = -1;
+        let set = set as *mut OpaqueValue;
+        (
+            unsafe { aura_direct_set_index_scalar(set, index, kind, &mut bits) },
+            bits,
+        )
+    };
+    assert_eq!(next(0), (0, 0));
+    for value in [5, -6] {
+        let value = Value::Int(crate::integer::IntegerValue::from_i64(value));
+        aura_direct_set_insert_in_place(set as *mut OpaqueValue, boxed_value(value));
+    }
+    assert_eq!([next(0), next(1), next(2)], [(1, 5), (1, -6), (0, 0)]);
+    let failure = runtime_failure(move || {
+        next(-1);
+    });
+    assert!(failure.contains("cannot be negative"), "{failure}");
+}
