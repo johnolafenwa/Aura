@@ -3309,7 +3309,7 @@ impl FunctionCompiler<'_> {
             && selector.kind == DirectElementKind::List
             && selector.projection.is_empty()
             && selector.element_type == Type::named("str"))
-        .then(|| (LoanList::Loan(*address), selector.variable, selector.span))
+        .then_some((LoanList::Loan(*address), selector.variable, selector.span))
     }
 
     /// Lowers `ReadLoan` of a `str` in a list a followed loan reaches (see

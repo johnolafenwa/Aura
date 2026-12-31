@@ -1,7 +1,7 @@
 # Nested Loops That Change List Elements
 
 The ML programs of the Rust comparison suite found that `for value in mut row`
-inside `for row in mut rows` cost up to 800 ns an element. The same loop over
+inside `for row in mut rows` cost 300 to 800 ns an element. The same loop over
 a flat list cost 1.4 ns.
 
 ## Causes and Fixes
@@ -34,7 +34,28 @@ inner list, where it used to walk the path.
 20,000 elements in all, nanoseconds an element, on one processor of a shared
 machine. "Before" is 289f95c5a. The first pass includes the move into boxes.
 
-TABLE
+| Elements | Before | First pass | Later passes |
+| --- | ---: | ---: | ---: |
+| `int64` | 495 | 5.2 | 1.0 |
+| `float32` | 457 | 4.9 | 1.0 |
+| `uint8` | 400 | 4.1 | 0.7 |
+| `bool` | 419 | 4.4 | 1.1 |
+| `(int64, int64)` | 1,784 | 16.5 | 2.3 |
+| A class of two numbers | 1,595 | 18.5 | 2.2 |
+| A class with a text | 707 | 76 | 11 |
+| `str`, written | 231 | 160 | 160 |
+| `int64`, three lists deep | 592 | 32 | 3.7 |
+| `int64`, four lists deep | 715 | 38 | 4.2 |
+| Two lists of floats in a class | 748 | 38 | 3.4 |
+
+The reported program, rows of 1,000 and 10,000 floats: about 310 ns before and
+2.8 after. Ordinary Rust takes 0.2 to 0.3, since it changes several
+elements at a time.
+
+Suite programs, medium size, median of four runs in milliseconds, before and
+after: `mark_sweep` 1,245 and 943, `image_resize` 1,513 and 1,225,
+`fft_spectrum` 1,156 and 1,131, `photo_turn` 284 and 281, `shape_scene` 423 and
+433. The last three did not change beyond the noise.
 
 ## What Is Left
 

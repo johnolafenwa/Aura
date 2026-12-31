@@ -472,7 +472,7 @@ impl FunctionCompiler<'_> {
             types::I64,
             fields,
             block,
-            slot.offset as i32,
+            slot.offset,
         )))
     }
 
