@@ -21,6 +21,21 @@ the generator in
 - Two parts of one viewed object in one call, and `match mut` on a field of a
   view.
 - A bare `match` arm that changes the list element whose optional it matched.
+- `return (parts[0].copy(), parts)`, and the same in a constructor, an enum
+  variant, a list or a dictionary.
+- `view whole = node`, then `view leaf = whole.leaf`, then a write to
+  `node.other`.
+- `add(parts[1], parts[1].copy())`, where the first parameter is `mut`.
+- `view leaf = node.leaf`, then a loop, slice, `sum`, `max` or `sorted` over
+  `node.leaf.xs` while `leaf` is in use.
+
+## Known and Not Fixed
+
+- `match whole.maybe:` with `case Leaf as leaf`, where one arm uses `whole`
+  and the other writes a sibling field in the statement that last uses `leaf`.
+  The build still holds all of `whole` there.
+- `take(parts[0].copy(), parts)` with two owned parameters is refused by the
+  checker, which reserves `parts` for the whole call. Name the copy first.
 
 ## Slow Builds of Nested Loops
 

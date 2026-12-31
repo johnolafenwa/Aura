@@ -1,0 +1,33 @@
+# An element lent only to make an argument is done once the argument is made,
+# so the call may change that element.
+class Row:
+    n: int64
+    cells: list[int64]
+
+    def copy(self) -> Row:
+        return Row(n=self.n, cells=self.cells[:])
+
+    def size(self) -> int64:
+        return len(self.cells)
+
+def add_scaled(row: mut Row, other: Row, scale: int64):
+    for i in range(len(row.cells)):
+        row.cells[i] += other.cells[i] * scale
+
+def resize(row: mut Row, size: int64):
+    row.cells.append(size)
+
+def main():
+    mut a = [Row(n=1, cells=[1, 2]), Row(n=2, cells=[3, 4]), Row(n=3, cells=[5, 6])]
+    add_scaled(a[1], a[1].copy(), 1)
+    print(a[1].cells[0])
+    add_scaled(a[2], a[0], 1)
+    print(a[2].cells[1])
+    i = 1
+    add_scaled(a[i], a[i].copy(), 2)
+    print(a[1].cells[1])
+    resize(a[0], a[0].size())
+    print(a[0].cells[2])
+    mut by = {"x": Row(n=4, cells=[1])}
+    add_scaled(by["x"], by["x"].copy(), 3)
+    print(by["x"].cells[0])

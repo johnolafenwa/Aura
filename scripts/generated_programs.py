@@ -39,6 +39,14 @@ class Leaf:
     def bump(mut self, by: int64):
         self.n = (self.n + by) % 1000
 
+    def twin(self) -> Leaf:
+        return make_leaf(self.n % 10)
+
+
+class Kept:
+    leaf: Leaf
+    leaves: list[Leaf]
+
 
 enum Kind:
     Whole(values: list[int64])
@@ -255,7 +263,9 @@ class Function:
         choice = self.random.random()
         if self.budget < 0 or depth > MAX_DEPTH:
             choice *= 0.36
-        if choice < 0.16:
+        if choice < 0.04:
+            self.give_away(scope, indent)
+        elif choice < 0.16:
             self.emit(indent, f"t = (t + {self.number_value(scope)}) % 1000")
         elif choice < 0.20:
             self.emit(indent, f"print({self.place(scope, 'str')})")
@@ -287,6 +297,11 @@ class Function:
                 ("list[int]", "t += push({place}, {value})"),
                 ("Leaf", "t += touch({place}, {value})", "{place}.bump({value})"),
                 ("Leaf", "t += mix({place}, {leaf})"),
+                (
+                    "Leaf",
+                    "t += mix({place}, {place}.twin())",
+                    "t += touch({place}, {place}.size())",
+                ),
                 ("Leaf", "{place} = make_leaf(t)"),
                 ("list[Leaf]", "t += grow({place}, {value})"),
                 ("Kind", "{place} = make_kind(t % 5)"),
@@ -296,8 +311,38 @@ class Function:
         place = self.place(scope, kind, mutable=True)
         if place:
             write = self.random.choice(writes)
-            values = {"value": self.number_value(scope), "leaf": self.place(scope, "Leaf")}
+            values = {
+                "value": self.number_value(scope),
+                "leaf": self.place(scope, "Leaf"),
+            }
             self.emit(indent, write.format(place=place, **values))
+
+    def give_away(self, scope: list[Name], indent: int) -> None:
+        """Moves a list into a value beside one made from its element."""
+        owned, made, kept = self.new_name(), self.new_name(), self.new_name()
+        value = self.number_value(scope)
+        self.emit(indent, f"mut {owned} = [make_leaf({value}), make_leaf(2)]")
+        leaf = self.random.choice(
+            ["{0}[0].twin()", "make_leaf({0}[1].n)", "make_leaf({0}[0].size())"]
+        )
+        number = self.random.choice(
+            ["{0}[0].size()", "touch({0}[1], 3)", "push({0}[0].xs, {0}[1].n)"]
+        )
+        leaf, number = leaf.format(owned), number.format(owned)
+        write, used = self.random.choice(
+            [
+                (f"{made}, {kept} = ({leaf}, {owned})", f"{made}.n + len({kept})"),
+                (f"{made}, {kept} = ({number}, {owned})", f"{made} + {kept}[0].n"),
+                (
+                    f"{kept} = Kept({leaf}, {owned})",
+                    f"{kept}.leaf.n + len({kept}.leaves)",
+                ),
+                (f"{kept} = Kept(leaf={leaf}, leaves={owned})", f"{kept}.leaves[1].n"),
+                (f"{kept} = [[{leaf}], {owned}]", f"{kept}[0][0].n + len({kept}[1])"),
+            ]
+        )
+        self.emit(indent, write)
+        self.emit(indent, f"t = (t + {used}) % 1000")
 
     def view(self, scope: list[Name], indent: int) -> None:
         kind = self.random.choice(
@@ -454,7 +499,11 @@ class Checker:
     def run(self, *command: str) -> tuple[int, str, str]:
         try:
             done = subprocess.run(
-                command, capture_output=True, text=True, timeout=self.timeout, check=False
+                command,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout,
+                check=False,
             )
         except subprocess.TimeoutExpired:
             return -1, "", f"error: no answer in {self.timeout:g} s"
@@ -472,7 +521,14 @@ class Checker:
     def build(self, functions: list[Function], path: Path, binary: Path) -> str | None:
         """Builds `functions`, and gives the error when that fails."""
         path.write_text(Program(functions).text, encoding="utf-8")
-        command = ["build", "--no-verify", *self.build_arguments, str(path), "-o", str(binary)]
+        command = [
+            "build",
+            "--no-verify",
+            *self.build_arguments,
+            str(path),
+            "-o",
+            str(binary),
+        ]
         code, output, errors = self.run(self.aura, *command)
         if code == 0:
             return None
@@ -494,7 +550,10 @@ class Checker:
                 self.fail(seed, None, f"`aura check` failed: {(output + errors)[-300:]}")
                 return
             kept = [function for function in kept if function.number not in refused]
-        print(f"seed {seed}: {len(kept)} of {count} functions pass `aura check`", flush=True)
+        print(
+            f"seed {seed}: {len(kept)} of {count} functions pass `aura check`",
+            flush=True,
+        )
 
         if self.build(kept, path, binary) is not None:
             # An error need not name a function, so each is built alone.
@@ -545,7 +604,8 @@ def main(arguments: list[str]) -> int:
             checker.check(seed, options.functions)
     if checker.failures:
         print(
-            f"{len(checker.failures)} failures; pass `--out` to keep the programs", file=sys.stderr
+            f"{len(checker.failures)} failures; pass `--out` to keep the programs",
+            file=sys.stderr,
         )
         return 1
     return 0

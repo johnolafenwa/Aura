@@ -3004,6 +3004,7 @@ impl<'a> FunctionChecker<'a> {
         locals: &HashMap<String, LocalBinding>,
     ) -> Result<()> {
         self.ensure_matched_place_not_read(requested, span, locals)?;
+        self.ensure_place_not_in_mutable_loop(requested, span, locals)?;
         if kind == crate::ast::ViewKind::Mutable {
             self.ensure_place_not_frozen(requested, span, locals)?;
         }
@@ -3192,10 +3193,10 @@ impl<'a> FunctionChecker<'a> {
         Ok(())
     }
 
-    pub(super) fn ensure_place_readable(
+    /// Refuses a read or a view of a collection that `for ... in mut` walks.
+    fn ensure_place_not_in_mutable_loop(
         &self,
         place: &PlacePath,
-        through_view: Option<&str>,
         span: crate::diag::Span,
         locals: &HashMap<String, LocalBinding>,
     ) -> Result<()> {
@@ -3217,6 +3218,18 @@ impl<'a> FunctionChecker<'a> {
             .with_secondary(origin, format!("mutable iteration over `{held}` starts here"))
             .with_help("read through the loop binding, or read the collection before or after the loop"));
         }
+        Ok(())
+    }
+
+    pub(super) fn ensure_place_readable(
+        &self,
+        place: &PlacePath,
+        through_view: Option<&str>,
+        span: crate::diag::Span,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        let place = self.canonicalize_view_place(place.clone(), locals);
+        self.ensure_place_not_in_mutable_loop(&place, span, locals)?;
         for (name, binding) in locals {
             for view in binding.view.iter().chain(&binding.closure_loans) {
                 if view.kind != crate::ast::ViewKind::Mutable
