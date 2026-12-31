@@ -4335,6 +4335,19 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
         ),
     ]);
 
+    // `tasks + [1]`: a literal beside a list takes that list's type.
+    let name = |name: &str| expr(ExprKind::Name(name.to_string()));
+    assert_eq!(
+        builder.infer_expr_type(
+            &expr(ExprKind::Binary {
+                op: BinaryOp::Add,
+                left: Box::new(name("tasks")),
+                right: Box::new(expr(ExprKind::List(vec![expr(ExprKind::Int(1))]))),
+            }),
+            &scope,
+        ),
+        scope.get("tasks").map(|binding| binding.ty.clone())
+    );
     assert_eq!(
         builder.infer_expr_type(
             &expr(ExprKind::List(vec![
