@@ -1,0 +1,16 @@
+early 0 uses=1 notes=[n0, closed] open=0
+early 1 uses=1 notes=[n1, closed] open=0
+2
+early 0 uses=1 notes=[n0, closed] open=0
+early 1 uses=2 notes=[n1, odd, closed] open=0
+early 2 uses=1 notes=[n2, closed] open=0
+early 3 uses=2 notes=[n3, odd, closed] open=0
+-1
+inner! uses=8 notes=[read, closed] open=1
+outer uses=3 notes=[in, inner!, out, closed] open=0
+5
+open 0
+inner! uses=7 notes=[closed] open=1
+outer uses=2 notes=[in, inner!, closed] open=0
+list index `2` is out of bounds for length `2`
+open 0

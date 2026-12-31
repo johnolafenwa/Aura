@@ -673,7 +673,7 @@ fn adr0038_direct_nested_place_assignment_helper_covers_tuple_and_class_paths() 
         fields: BTreeMap::from([(
             "inner".to_string(),
             Value::Tuple(TupleValue {
-                element_types: vec![Type::named("int64")],
+                element_types: vec![Type::named("int64")].into(),
                 elements: vec![Value::Int(IntegerValue::from_signed(1))],
             }),
         )])
@@ -688,7 +688,7 @@ fn adr0038_direct_nested_place_assignment_helper_covers_tuple_and_class_paths() 
     .expect("nested instance and tuple assignment should succeed");
     assert!(nested.render().contains("(7,)"));
     let mut tuple_then_instance = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("Inner")],
+        element_types: vec![Type::named("Inner")].into(),
         elements: vec![Value::Instance(InstanceValue {
             class_name: crate::runtime_value::RuntimeName::from("Inner".to_string()),
             fields: BTreeMap::from([(
@@ -722,7 +722,7 @@ fn adr0038_direct_nested_place_assignment_helper_covers_tuple_and_class_paths() 
     .contains("has no field `missing`"));
 
     let mut tuple = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64")],
+        element_types: vec![Type::named("int64")].into(),
         elements: vec![Value::Int(IntegerValue::from_signed(1))],
     });
     assert!(
@@ -1669,7 +1669,7 @@ fn direct_array_public_abi_rejects_invalid_codes_and_runtime_values_exactly() {
     );
 
     let wrong_tuple_coordinate = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int32")],
+        element_types: vec![Type::named("int32")].into(),
         elements: vec![Value::Int(IntegerValue::from_i32(0))],
     }));
     let wrong_tuple_coordinate_address = wrong_tuple_coordinate as usize;
@@ -1690,7 +1690,7 @@ fn direct_array_public_abi_rejects_invalid_codes_and_runtime_values_exactly() {
     );
 
     let tuple_coordinate = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64")],
+        element_types: vec![Type::named("int64")].into(),
         elements: vec![Value::Int(IntegerValue::from_i64(0))],
     }));
     let indexed = super::aura_direct_array_index(array, tuple_coordinate, 151, 157);
@@ -2115,7 +2115,7 @@ fn direct_nested_array_collection_reads_and_clones_use_fallible_copy() {
         .contains("Array shape could not allocate"));
 
     let clone_source = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::Named("Array".to_string(), vec![Type::named("int32")])],
+        element_types: vec![Type::Named("Array".to_string(), vec![Type::named("int32")])].into(),
         elements: vec![array_value(13)],
     }));
     let clone_source_address = clone_source as usize;
@@ -2172,7 +2172,7 @@ fn duration_nanoseconds_value(value: i128) -> *mut OpaqueValue {
 
 fn select_sources(element_types: Vec<Type>, elements: Vec<Value>) -> *mut OpaqueValue {
     boxed_value(Value::Tuple(TupleValue {
-        element_types,
+        element_types: element_types.into(),
         elements,
     }))
 }
@@ -2209,7 +2209,7 @@ fn direct_runtime_tuple_type_names_parse_and_match_structurally() {
     ));
 
     let value = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("str")],
+        element_types: vec![Type::named("int64"), Type::named("str")].into(),
         elements: vec![
             Value::Int(IntegerValue::from_signed(1)),
             Value::String("one".to_string().into()),
@@ -8905,7 +8905,7 @@ fn direct_runtime_round_and_divmod_use_shared_checked_numeric_contracts() {
     assert_eq!(
         pair_value,
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64"), Type::named("int64")],
+            element_types: vec![Type::named("int64"), Type::named("int64")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_i64(-3)),
                 Value::Int(IntegerValue::from_i64(2)),
@@ -13213,17 +13213,8 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
                     0,
                 );
             },
-            "cleanup-negative-arg-count" => {
-                super::aura_direct_register_cleanup(1, std::ptr::null_mut(), -1);
-            }
             "cleanup-null-thunk" => {
-                super::aura_direct_register_cleanup(0, std::ptr::null_mut(), 0);
-            }
-            "cleanup-refresh-negative-arg-count" => {
-                super::aura_direct_refresh_cleanup(1, 0, 1, std::ptr::null_mut(), -1);
-            }
-            "cleanup-refresh-null-thunk" => {
-                super::aura_direct_refresh_cleanup(1, 0, 0, std::ptr::null_mut(), 0);
+                super::aura_direct_hold_cleanup_value(0, 0, std::ptr::null_mut());
             }
             "queue-capacity-zero" => {
                 super::aura_direct_channel_new(int_value(0));
@@ -14897,16 +14888,7 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "task-start-negative-arg-count",
             "invalid task-start arg count",
         ),
-        ("cleanup-negative-arg-count", "invalid cleanup arg count"),
         ("cleanup-null-thunk", "invalid cleanup thunk pointer"),
-        (
-            "cleanup-refresh-negative-arg-count",
-            "invalid cleanup arg count",
-        ),
-        (
-            "cleanup-refresh-null-thunk",
-            "invalid cleanup thunk pointer",
-        ),
         (
             "queue-capacity-zero",
             "`Queue(capacity=...)` expects a positive `int32`",
@@ -17026,18 +17008,13 @@ fn native_runtime_thread_local_and_pointer_helpers_cover_remaining_paths() {
     super::aura_direct_unregister_cleanup(cleanup_id);
     super::aura_direct_unregister_cleanup(cleanup_id);
 
-    let inactive_cleanup_id = super::aura_direct_register_cleanup(1, std::ptr::null_mut(), 0);
-    assert_eq!(
-        super::aura_direct_refresh_cleanup(0, inactive_cleanup_id, 1, std::ptr::null_mut(), 0),
-        0
-    );
-
     // A refreshed registration keeps its id and its place below a later one,
     // so the exits still drain in reverse registration order.
-    let replaced_cleanup_id = super::aura_direct_register_cleanup(1, std::ptr::null_mut(), 0);
+    let (first, second) = (int_value(1), int_value(2));
+    let replaced_cleanup_id = super::aura_direct_hold_cleanup_value(0, 1, first);
     let later_cleanup_id = super::aura_direct_register_cleanup(2, std::ptr::null_mut(), 0);
     let refreshed_cleanup_id =
-        super::aura_direct_refresh_cleanup(1, replaced_cleanup_id, 3, std::ptr::null_mut(), 0);
+        super::aura_direct_hold_cleanup_value(replaced_cleanup_id, 3, second);
     assert_eq!(refreshed_cleanup_id, replaced_cleanup_id);
     super::with_direct_task_runtime_state(|state| {
         let order = state
@@ -17047,12 +17024,19 @@ fn native_runtime_thread_local_and_pointer_helpers_cover_remaining_paths() {
             .collect::<Vec<_>>();
         assert_eq!(order, vec![(replaced_cleanup_id, 3), (later_cleanup_id, 2)]);
     });
+    // The registration holds the value it was given last, and only that.
+    let references = |value: *mut OpaqueValue| unsafe {
+        (*value)
+            .ref_count
+            .load(std::sync::atomic::Ordering::Acquire)
+    };
+    assert_eq!((references(first), references(second)), (1, 2));
     super::aura_direct_unregister_cleanup(later_cleanup_id);
     super::aura_direct_unregister_cleanup(refreshed_cleanup_id);
-
-    let new_cleanup_id = super::aura_direct_refresh_cleanup(1, 0, 1, std::ptr::null_mut(), 0);
-    assert!(new_cleanup_id > 0);
-    super::aura_direct_unregister_cleanup(new_cleanup_id);
+    assert_eq!((references(first), references(second)), (1, 1));
+    for value in [first, second] {
+        unsafe { super::aura_direct_release_value(value) };
+    }
 
     let primary = super::DirectPrimaryDiagnosticGuard::install(Diagnostic::new("primary"));
     let nested = super::DirectPrimaryDiagnosticGuard::install(Diagnostic::new("nested"));
@@ -23244,7 +23228,8 @@ fn direct_numeric_abis_preserve_every_integer_width_across_modes_power_round_and
                 element_types: vec![
                     Type::named(kind.runtime_type_name()),
                     Type::named(kind.runtime_type_name()),
-                ],
+                ]
+                .into(),
                 elements: vec![Value::Int(typed(kind, 2)), Value::Int(typed(kind, 1))],
             }),
             "{} divmod",
@@ -23485,7 +23470,7 @@ fn coverage_native_runtime_decodes_closure_patterns_and_uses_type_fallbacks() {
     assert_eq!(super::aura_direct_value_has_runtime_type(malformed_tag), 0);
 
     let tuple = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("int64")],
+        element_types: vec![Type::named("int64"), Type::named("int64")].into(),
         elements: vec![
             Value::Int(IntegerValue::from_i64(1)),
             Value::Int(IntegerValue::from_i64(2)),
@@ -23617,7 +23602,7 @@ fn coverage_native_runtime_classifies_power_bitwise_unary_and_divmod_paths() {
     assert_eq!(
         unsafe { value_ref(pair) },
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("Unknown"), Type::named("Unknown")],
+            element_types: vec![Type::named("Unknown"), Type::named("Unknown")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_signed(2)),
                 Value::Int(IntegerValue::from_signed(1)),
@@ -26475,6 +26460,49 @@ fn direct_element_path_take_and_probe_lend_entries_without_cloning() {
     assert!(not_list.contains("expected `list`"), "{not_list}");
     element_path_store(table, "[k]", &[key as i64], bucket(&[1, 2, 3, 4]));
 
+    // Text appends to a `str` where the dict keeps it, and a copy of the
+    // text stays as it was.
+    let append = |text: &str| {
+        super::aura_direct_element_path_append_str(
+            table as *mut OpaqueValue,
+            "[k]".as_ptr(),
+            3,
+            [key as i64].as_ptr(),
+            1,
+            text.as_ptr(),
+            text.len(),
+            (4 << 32) | 6,
+            3,
+            9,
+        );
+    };
+    element_path_store(table, "[k]", &[key as i64], Value::String("ab".into()));
+    let kept = element_path_load(table, "[k]", &[key as i64]);
+    append("cd");
+    append(&"é".repeat(40));
+    assert_eq!(
+        element_path_load(table, "[k]", &[key as i64]),
+        Value::String(format!("abcd{}", "é".repeat(40)).as_str().into())
+    );
+    assert_eq!(kept, Value::String("ab".into()));
+    element_path_store(table, "[k]", &[key as i64], Value::Unit);
+    let not_str = element_trap_message(move || {
+        super::aura_direct_element_path_append_str(
+            table as *mut OpaqueValue,
+            "[k]".as_ptr(),
+            3,
+            [key as i64].as_ptr(),
+            1,
+            "x".as_ptr(),
+            1,
+            0,
+            3,
+            9,
+        );
+    });
+    assert!(not_str.contains("expected `str`"), "{not_str}");
+    element_path_store(table, "[k]", &[key as i64], bucket(&[1, 2, 3, 4]));
+
     // A missing key traps at the index expression for both helpers.
     let missing = string_value("missing") as usize;
     let missing_probe = element_trap(move || {
@@ -26794,7 +26822,7 @@ fn adr0061_direct_element_path_helpers_read_and_write_inside_elements() {
             Type::named("str"),
         ])),
         elements: vec![Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64"), Type::named("str")],
+            element_types: vec![Type::named("int64"), Type::named("str")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_i64(1)),
                 Value::String("one".to_string().into()),
@@ -27038,7 +27066,7 @@ fn adr0061_direct_element_paths_keep_collection_field_and_tuple_storage() {
         fields: BTreeMap::from([(
             "pairs".to_string(),
             Value::Tuple(TupleValue {
-                element_types: vec![list_type.clone(), list_type],
+                element_types: vec![list_type.clone(), list_type].into(),
                 elements: vec![
                     Value::Vec(VecValue {
                         element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
@@ -32146,7 +32174,7 @@ fn direct_retags_skip_values_that_already_have_the_shape() {
     assert!(changes(&map, &named("list", vec![int64()])));
     let tuple = Value::Tuple(TupleValue {
         elements: vec![Value::Bool(true), Value::Bool(false)],
-        element_types: vec![Type::named("bool"), Type::named("bool")],
+        element_types: vec![Type::named("bool"), Type::named("bool")].into(),
     });
     let pair = |ty: Type| Type::Tuple(vec![ty.clone(), ty]);
     assert!(!changes(&tuple, &pair(Type::named("bool"))));
@@ -39864,7 +39892,8 @@ fn the_elements_of_a_tuple_in_a_dict_are_read_and_written_where_they_lie() {
             Type::named("int64"),
             Type::named("float64"),
             Type::named("bool"),
-        ],
+        ]
+        .into(),
         elements: vec![
             Value::Int(IntegerValue::from_i64(7)),
             Value::Float(1.5),
@@ -40079,4 +40108,25 @@ fn a_tuple_key_passed_as_words_is_stored_and_its_entry_read_in_place() {
             }
         }
     }
+}
+
+#[test]
+fn a_text_grows_in_its_box_slot() {
+    let mut slot = super::ElementBox::new(Value::String("ab".into()));
+    let boxed = slot.as_ptr();
+    let append = |slot: &mut super::ElementBox, text: &str| {
+        // SAFETY: the slot is filled and confined to this thread.
+        unsafe { super::aura_direct_str_slot_append(slot, text.as_ptr(), text.len(), 0) };
+    };
+    append(&mut slot, "cd");
+    assert_eq!(slot.value(), &Value::String("abcd".into()));
+    assert_eq!(slot.as_ptr(), boxed);
+    // Bytes of the text itself are read before it grows.
+    let own = match slot.value() {
+        Value::String(text) => (text.as_str().as_ptr(), text.len()),
+        _ => unreachable!(),
+    };
+    // SAFETY: as above, and the words are those of the text.
+    unsafe { super::aura_direct_str_slot_append(&mut slot, own.0, own.1, 0) };
+    assert_eq!(slot.value(), &Value::String("abcdabcd".into()));
 }

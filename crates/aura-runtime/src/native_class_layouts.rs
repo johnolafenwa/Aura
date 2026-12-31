@@ -42,6 +42,7 @@ use super::nested_boxes::release_nested_box;
 use super::typed_layout::{self, FieldOps, TypedLayout};
 use super::union_payloads::{FieldRead, LentUnion};
 use super::ElementBox;
+use crate::key_words::KeyPlan;
 use crate::runtime_value::{shared_union_value, InstanceFields, InstanceValue, Value};
 
 /// The access code of the first class layout a program registers. Plain
@@ -90,6 +91,9 @@ pub struct ClassLayout {
     /// instance with through a cell. A new instance takes it at once, so
     /// that tag finds the shape it records and makes no call.
     type_tag: Arc<super::RuntimeTypeTag>,
+    /// How to read an instance as the words of a key, when it is one of
+    /// scalars.
+    key: Option<KeyPlan>,
     /// How values move in and out of the block.
     ops: &'static FieldOps,
     /// For the form of a layout whose instances borrow their block from the
@@ -117,6 +121,10 @@ impl ClassLayout {
 
     pub fn class_name(&self) -> &str {
         &self.class_name
+    }
+
+    pub fn key_plan(&self) -> Option<&KeyPlan> {
+        self.key.as_ref()
     }
 
     pub(super) fn type_tag(&self) -> &super::RuntimeTypeTag {
@@ -167,6 +175,8 @@ impl ClassLayout {
                 inline: false,
                 in_list: self.in_list,
                 type_tag: self.type_tag.clone(),
+                // An instance names the lender's (see `TypedFields::layout`).
+                key: None,
                 ops: self.ops,
                 lender: Some(self),
                 lent: OnceLock::new(),
@@ -320,6 +330,44 @@ impl ClassLayout {
         Some(Cow::Owned(unsafe {
             self.read_inline(field.layout, address)
         }))
+    }
+
+    /// Where the field `path` reaches lies, through classes held inline.
+    /// `None` when a step of the path lies in a box of its own.
+    pub fn order_field(&self, path: &[&str]) -> Option<OrderField> {
+        self.path(path)
+            .map(|(offset, layout)| OrderField(Place { offset, layout }))
+    }
+
+    /// The value in the box that `field` holds in the block at `ptr`, or
+    /// `None` when the field holds no box or is moved out.
+    ///
+    /// # Safety
+    ///
+    /// `field` is a field of this layout, and `ptr` holds the bytes of a
+    /// live block, which stay as they are while the result is used.
+    pub unsafe fn order_box<'a>(&self, ptr: *const u8, field: OrderField) -> Option<&'a Value> {
+        let OrderField(place) = field;
+        if !self.is_box(place.layout) {
+            return None;
+        }
+        // SAFETY: the caller's contract; the slot holds a box pointer.
+        unsafe { field_box_ref(ptr.add(place.offset)) }
+            .as_ref()
+            .map(ElementBox::value)
+    }
+
+    /// The scalar that `field` holds in the block at `ptr`, or `None` when
+    /// it holds another kind of value.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::order_box`].
+    pub unsafe fn order_scalar(&self, ptr: *const u8, field: OrderField) -> Option<Value> {
+        let OrderField(place) = field;
+        matches!(self.table().get(place.layout).kind, LayoutKind::Scalar(_))
+            // SAFETY: the caller's contract; the place holds a scalar.
+            .then(|| unsafe { self.read_inline(place.layout, ptr.add(place.offset)) })
     }
 
     /// A copy of the value of `id` at `src`. An instance of a class held
@@ -515,8 +563,10 @@ impl ClassLayout {
         let type_tag =
             super::shared_runtime_type_tag(super::canonical_runtime_type_name(&root.ty).as_bytes());
         let class_name = class_name.clone();
+        let key = KeyPlan::of(table, layout.root());
         Ok(Self {
             access,
+            key,
             layout,
             class_name,
             generic,
@@ -688,6 +738,11 @@ pub struct TypedFields {
 // instance's access (see the module documentation).
 unsafe impl Send for TypedFields {}
 unsafe impl Sync for TypedFields {}
+
+/// Where a field that takes part in an order lies (see
+/// [`ClassLayout::order_field`]).
+#[derive(Clone, Copy)]
+pub struct OrderField(Place);
 
 /// A place in the block: a field, or a field of a class or tuple held
 /// inline in one, at its offset.

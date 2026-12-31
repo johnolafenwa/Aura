@@ -340,6 +340,8 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::MapSetIndexWords,
             RuntimeFn::MapEntryPart,
             RuntimeFn::SetContainsWords,
+            RuntimeFn::MapSetIndexInt64Words,
+            RuntimeFn::SetInsertWords,
             RuntimeFn::MapGetInt64Lent,
             RuntimeFn::MapGetShadow,
             RuntimeFn::MapGetNodeShadow,

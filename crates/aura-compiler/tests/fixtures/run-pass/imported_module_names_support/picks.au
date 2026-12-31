@@ -1,0 +1,24 @@
+enum K:
+    A
+    B
+
+def f(x: int64) -> K | None:
+    if x == 0:
+        return K.A
+    return None
+
+public def picked(x: int64) -> K | None:
+    k = f(x)
+    if k is None:
+        return None
+    return k
+
+public def describe(x: int64) -> str:
+    k = picked(x)
+    if k is None:
+        return "none"
+    match k:
+        case K.A:
+            return "a"
+        case K.B:
+            return "b"

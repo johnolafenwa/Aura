@@ -1,0 +1,24 @@
+from imported_module_names_support.work import Big
+from imported_module_names_support.work import serve
+
+# The importing file has a `job` of its own.
+def job(n: int64) -> int64:
+    return n * 2
+
+public def run_both() -> int64:
+    names = Queue[str]()
+    with group = TaskGroup():
+        served = group.start(serve, Big(n=3), names)
+        doubled = group.start(job, 4)
+        mut sum = 0
+        match own served.result():
+            case TaskResult.Ready(Result.Ok(n)):
+                sum += n
+            case _:
+                sum += 1000
+        match own doubled.result():
+            case TaskResult.Ready(n):
+                sum += n
+            case _:
+                sum += 1000
+        return sum

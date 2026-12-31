@@ -239,3 +239,24 @@ fn a_row_of_an_array_is_written_where_the_array_lies() {
         1
     );
 }
+
+#[test]
+fn a_view_of_a_field_that_may_change_it_reads_it_where_it_lies() {
+    let source = format!(
+        "{CLASSES}
+def total(contact: mut Contact) -> int64:
+    view mut rows = contact.rows
+    mut total = 0
+    for i in range(len(rows)):
+        total += len(rows[i].marks)
+    rows.pop()
+    return total
+
+def main():
+    pass
+"
+    );
+    let lends = lends(&source, "total");
+    assert_eq!(copies(&source, "total"), 0, "{lends:?}");
+    assert!(lends.contains(&"contact.rows".to_string()), "{lends:?}");
+}

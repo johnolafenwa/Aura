@@ -2638,13 +2638,38 @@ fn adr0038_public_mir_rejects_suspended_locked_and_overlapping_loan_accesses() {
             loan: "child".to_string(),
             parent: "parent".to_string(),
             projection: "field".to_string(),
-            mutable: false,
+            mutable: true,
         },
         Instruction::Eval {
             value: Operand::Place("parent".to_string()),
         },
     ]);
     assert_public_boundaries_reject(&suspended_parent, "uses suspended parent loan `parent`");
+
+    let read_beside_shared_child = make_module(vec![
+        Instruction::BeginLoan {
+            loan: "parent".to_string(),
+            source: "origin".to_string(),
+            mutable: true,
+        },
+        Instruction::Reborrow {
+            loan: "child".to_string(),
+            parent: "parent".to_string(),
+            projection: "field".to_string(),
+            mutable: false,
+        },
+        Instruction::Eval {
+            value: Operand::Place("parent".to_string()),
+        },
+        Instruction::EndLoan {
+            loan: "child".to_string(),
+        },
+        Instruction::EndLoan {
+            loan: "parent".to_string(),
+        },
+    ]);
+    validate_loan_flow(&read_beside_shared_child)
+        .expect("a shared child lets its mutable parent be read");
 
     let mutate_shared = make_module(vec![
         Instruction::BeginLoan {
@@ -2840,7 +2865,12 @@ fn adr0038_malformed_mir_loan_instruction_diagnostics_are_specific() {
                 source: "other".to_string(),
                 mutable: true,
             },
-            reborrow_child(),
+            Instruction::Reborrow {
+                loan: "child".to_string(),
+                parent: "parent".to_string(),
+                projection: String::new(),
+                mutable: true,
+            },
             Instruction::ReadLoan {
                 target: "target".to_string(),
                 loan: "parent".to_string(),
@@ -5440,8 +5470,12 @@ def wide(xs: mut list[float32]):
 def kept(buffer: Buffer, xs: list[float64]) -> float64:
     loader = F64x4.load
     named = F64x4.load(values=xs, at=0)
-    field = F64x4.load(buffer.data, 0)
-    return loader(xs, 0).sum() + named.sum() + field.sum()
+    copied = F64x4.load(buffer.data.copy(), 0)
+    return loader(xs, 0).sum() + named.sum() + copied.sum()
+
+def fields(buffer: mut Buffer, at: int64) -> float64:
+    F64x4.load(buffer.data, at).store(buffer.data, 0)
+    return F64x4.load(buffer.data, 0).sum()
 
 def main():
     mut out = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -5449,7 +5483,9 @@ def main():
     direct(xs, out, 0)
     mut small: list[float32] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
     wide(small)
-    print(kept(Buffer(data=[1.0, 2.0, 3.0, 4.0]), xs))
+    mut buffer = Buffer(data=[1.0, 2.0, 3.0, 4.0])
+    print(kept(buffer, xs))
+    print(fields(buffer, 0))
 "#,
     )
     .expect("lane loads and stores should lower");
@@ -5474,7 +5510,12 @@ def main():
     assert_eq!(reads(wide), 8);
     assert_eq!(writes(wide), 8);
 
-    // A function value, named arguments, and a list that is not a local
+    // A list in a field of a local is lent to each access.
+    let fields = function("fields");
+    assert_eq!((reads(fields), writes(fields)), (8, 4));
+    assert_eq!(calls_naming(fields, "load"), 0);
+
+    // A function value, named arguments, and a list that a call returns
     // all call the method.
     let kept = function("kept");
     assert_eq!(reads(kept), 0);
@@ -9586,7 +9627,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
         .expect("all-functions-only imported functions should resolve");
     assert_eq!(
         reexport_function_target.function_name.as_deref(),
-        Some("pkg.reexport::helper")
+        Some("pkg.helpers::helper")
     );
     let specialized_local_function = expr(ExprKind::Specialize {
         expr: Box::new(name_expr("local_helper")),
@@ -9598,7 +9639,10 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
             .expect("specialized local functions should resolve as task targets")
             .function_name
             .as_deref(),
-        Some("local_helper")
+        // The name a task starts is the one the function is lowered under,
+        // which has its module for every module but the entry one. This
+        // helper's functions were checked in a module called `<main>`.
+        Some("<main>::local_helper")
     );
     let specialized_static_target = expr(ExprKind::Specialize {
         expr: Box::new(member_expr(name_expr("Thing"), "zero")),
@@ -16602,6 +16646,126 @@ def main():
         )));
     let output = crate::run_mir(&module).expect("built-in sorts should run");
     assert_eq!(output.stdout, "[b, a] [2.0, 1.0] true\n");
+}
+
+/// The `fields` each `__field_order` call of `main` is passed.
+fn field_orders(source: &str) -> Vec<String> {
+    let module = crate::lower_source_to_mir(source).expect("the sort should lower");
+    let main = module
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .expect("main should lower");
+    main.blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            Instruction::Assign {
+                value:
+                    Rvalue::Call {
+                        callee:
+                            CallTarget::Runtime {
+                                op:
+                                    crate::runtime_ops::RuntimeOp::List(
+                                        crate::runtime_ops::ListOp::FieldOrder,
+                                    ),
+                                ..
+                            },
+                        args,
+                        ..
+                    },
+                ..
+            } => match &args[0].value {
+                Operand::String(fields) => Some(fields.clone()),
+                other => panic!("the fields should be a literal, found {other:?}"),
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn sorts_by_a_derived_order_read_the_fields_it_compares() {
+    let program = |fields: &str| {
+        format!(
+            r#"
+class Inner:
+    name: str
+    on: bool
+
+
+impl Ord for Inner
+
+
+enum Kind:
+    A
+    B
+
+
+impl Ord for Kind
+
+
+class Pair[T]:
+    left: T
+
+
+impl[T] Ord for Pair[T]
+
+
+class Own:
+    value: int64
+
+
+impl Ord[Own] for Own:
+    def lt(self, rhs: Own) -> bool:
+        return self.value > rhs.value
+
+    def le(self, rhs: Own) -> bool:
+        return self.value >= rhs.value
+
+    def gt(self, rhs: Own) -> bool:
+        return self.value < rhs.value
+
+    def ge(self, rhs: Own) -> bool:
+        return self.value <= rhs.value
+
+
+class Row:
+{fields}
+
+
+impl Ord for Row
+
+
+def main():
+    mut rows: list[Row] = []
+    rows.sort()
+"#
+        )
+    };
+    assert_eq!(
+        field_orders(&program(
+            "    rank: int32\n    size: uint64\n    inner: Inner\n    score: float32"
+        )),
+        ["i:rank,u:size,s:inner.name,b:inner.on,f:score"]
+    );
+    // An order the fields' bytes do not settle still calls `lt`.
+    for field in [
+        "Kind",
+        "Own",
+        "Pair[int64]",
+        "list[int64]",
+        "int128",
+        "(int64, int64)",
+    ] {
+        let fields = format!("    rank: int64\n    other: {field}");
+        assert!(field_orders(&program(&fields)).is_empty(), "{field}");
+    }
+    let many = (0..17)
+        .map(|index| format!("    f{index}: int64"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(field_orders(&program(&many)).is_empty());
 }
 
 #[test]

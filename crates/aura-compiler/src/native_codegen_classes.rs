@@ -513,6 +513,11 @@ pub(super) fn instance_element_locals(
 }
 
 impl ClassRecord {
+    /// The bytes one instance's block takes.
+    pub(super) fn size(&self) -> u64 {
+        self.table.get(self.root).size
+    }
+
     pub(super) fn cell(&self) -> DataHandle {
         self.cell
     }
@@ -1303,7 +1308,7 @@ impl FunctionCompiler<'_> {
 
     /// `value`, an inline union, with a reference of its own to its member,
     /// which leaves the statement's temporaries.
-    fn owned_union_words(&mut self, value: ValueRef) -> ValueRef {
+    pub(super) fn owned_union_words(&mut self, value: ValueRef) -> ValueRef {
         if self.temporary_owns_union(&value) {
             self.clear_temporary_union_owned(&value);
             return value;

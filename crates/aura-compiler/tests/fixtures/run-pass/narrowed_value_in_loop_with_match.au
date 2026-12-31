@@ -1,0 +1,57 @@
+# A value proved not None stays proved in a loop whose body leaves through
+# a complete match.
+class Names:
+    texts: list[str]
+
+
+def match_name(name: str) -> Names | None:
+    if name == "x":
+        return None
+    return Names(texts=[name.clone()])
+
+
+def fill(names: Names, other: str) -> Result[str, str]:
+    if len(other) == 0:
+        return Result.Err("empty")
+    return Result.Ok(names.texts[0] + other)
+
+
+def join(items: list[str], others: list[str]) -> Result[int64, str]:
+    mut places: dict[str, int64] = {}
+    mut found = 0
+    for i in range(len(items)):
+        places[items[i].clone()] = i
+    for i in range(len(items)):
+        names = match_name(items[i])
+        if names is None:
+            continue
+        for other in others:
+            name = try fill(names, other)
+            match places.get(name):
+                case Lookup.Found(at):
+                    if at == 0:
+                        return Result.Err("used")
+                    found += 1
+                case Lookup.Missing:
+                    if len(name) < 3:
+                        return Result.Err("missing")
+                    found += 100
+        last = try fill(names, "z")
+        found += len(last)
+    return Result.Ok(found)
+
+
+def show(result: Result[int64, str]):
+    match result:
+        case Result.Ok(found):
+            print(found)
+        case Result.Err(reason):
+            print(reason)
+
+
+def main():
+    show(join(["a", "ab", "x"], []))
+    show(join(["a", "ab"], ["b"]))
+    show(join(["ab", "b"], ["b"]))
+    show(join(["a", "aa", "ba"], ["a"]))
+    show(join(["a"], [""]))

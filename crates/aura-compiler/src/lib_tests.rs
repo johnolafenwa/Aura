@@ -1318,6 +1318,46 @@ fn module_loader_package_qualification_ignores_paths_outside_graph_sources() {
 }
 
 #[test]
+fn a_local_file_with_a_standard_module_name_is_named_in_the_error() {
+    let temp = TempDir::new("aura-local-metrics");
+    let main = temp.path().join("main.au");
+    fs::write(
+        temp.path().join("metrics.au"),
+        "public def page() -> str:\n    return \"mine\"\n",
+    )
+    .expect("write local module");
+    let explains = |source: &str| {
+        fs::write(&main, source).expect("write main");
+        let error = check_path(&main).expect_err("the standard module has no such name");
+        let told = |help: &[String]| {
+            help.iter()
+                .any(|line| line.contains("does not read the local file `metrics.au`"))
+        };
+        let analysis = analyze_path_source(&main, source);
+        assert_eq!(
+            told(&error.help),
+            analysis
+                .diagnostics
+                .iter()
+                .any(|diagnostic| told(&diagnostic.help)),
+            "{source}"
+        );
+        told(&error.help)
+    };
+    for source in [
+        "import metrics\n\ndef main():\n    print(metrics.page())\n",
+        "from metrics import page\n\ndef main():\n    print(page())\n",
+        "import metrics\n\ndef show(page: metrics.Page):\n    pass\n",
+    ] {
+        assert!(explains(source), "{source}");
+    }
+    // Another error in the same file says nothing of the module.
+    assert!(!explains(
+        "import metrics\n\ndef main():\n    print(missing)\n"
+    ));
+}
+
+#[test]
 fn module_constant_plan_is_dependency_first_import_ordered_and_diamond_safe() {
     let temp = TempDir::new("aura-module-constant-plan");
     let main_path = temp.path().join("main.au");

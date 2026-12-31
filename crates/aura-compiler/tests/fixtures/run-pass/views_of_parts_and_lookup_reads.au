@@ -1,0 +1,52 @@
+# Views of two parts of one mutable view, and reads of a list beside a loan of
+# one of its elements that the statement took itself.
+
+
+class Box:
+    weight: int64
+
+
+class Shelf:
+    boxes: list[Box]
+    items: list[int64]
+
+
+class Entry:
+    size: int64
+    name: str
+
+
+def two_parts():
+    mut shelf = Shelf(boxes=[Box(weight=1), Box(weight=7)], items=[4, 5])
+    view mut whole = shelf
+    view mut box = whole.boxes[1]
+    view mut items = whole.items
+    items.append(box.weight)
+    box.weight += items.len()
+    print(whole)
+
+
+def describe(name: str, count: int64) -> str:
+    return f"{name}{count}"
+
+
+# The loan of `entries[i].name` lasts for the statement, and `entries` may be
+# read beside it.
+def in_lookup(table: mut dict[str, list[Entry]], key: str, i: int64) -> int64:
+    mut n = 0
+    match mut table.lookup(key):
+        case Lookup.Found(entries):
+            n += entries[i].name.len() + entries[i].size
+            n += entries[i].name.len() + len(entries)
+            print(describe(entries[i].name, len(entries)))
+            entries.append(Entry(size=n, name="d"))
+        case Lookup.Missing:
+            pass
+    return n
+
+
+def main():
+    two_parts()
+    mut table = {"a": [Entry(size=2, name="abc")]}
+    print(in_lookup(table, "a", 0))
+    print(table["a"].len())

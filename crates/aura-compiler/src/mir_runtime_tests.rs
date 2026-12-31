@@ -78,7 +78,7 @@ fn adr0061_element_place_segments_round_trip_keys_and_refuse_invalid_encodings()
     // tells apart values whose rendering could coincide.
     let tuple = |left: &str, right: &str| {
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("str"), Type::named("str")],
+            element_types: vec![Type::named("str"), Type::named("str")].into(),
             elements: vec![
                 Value::String(left.to_string().into()),
                 Value::String(right.to_string().into()),
@@ -106,7 +106,8 @@ fn adr0061_element_place_segments_round_trip_keys_and_refuse_invalid_encodings()
                 Type::named("float64"),
                 Type::named("bool"),
                 Type::named("bool"),
-            ],
+            ]
+            .into(),
             elements: vec![
                 Value::Int(IntegerValue::from_i64(-1)),
                 Value::Float(0.5),
@@ -328,12 +329,15 @@ fn adr0038_runtime_loan_ledger_enforces_capability_and_parent_lifecycle() {
         .unwrap_err()
         .message
         .contains("move through active"));
-    env.begin_loan("child", "parent", false).unwrap();
+    env.begin_loan("child", "parent", true).unwrap();
     assert!(env
         .read_place("parent")
         .unwrap_err()
         .message
         .contains("suspended"));
+    env.end_loan("child").unwrap();
+    env.begin_loan("child", "parent", false).unwrap();
+    assert_eq!(env.read_place("parent").unwrap().render(), "1");
     assert!(env
         .write_place("parent", Value::Unit)
         .unwrap_err()
@@ -1322,7 +1326,7 @@ fn adr0038_mir_loan_environment_covers_alias_resolution_and_nested_place_errors(
             fields: BTreeMap::from([(
                 "nested".to_string(),
                 Value::Tuple(TupleValue {
-                    element_types: vec![Type::named("int64")],
+                    element_types: vec![Type::named("int64")].into(),
                     elements: vec![Value::Int(IntegerValue::from_signed(1))],
                 }),
             )])
@@ -1420,7 +1424,7 @@ fn adr0038_mir_loan_environment_covers_alias_resolution_and_nested_place_errors(
     )
     .expect("nested tuple writes should succeed");
     let mut tuple_then_instance = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("Pair")],
+        element_types: vec![Type::named("Pair")].into(),
         elements: vec![Value::Instance(InstanceValue {
             class_name: aura_runtime::runtime_value::RuntimeName::from("Pair".to_string()),
             fields: BTreeMap::from([(
@@ -1470,7 +1474,7 @@ fn adr0038_mir_loan_environment_covers_alias_resolution_and_nested_place_errors(
         Value::Int(IntegerValue::from_signed(1))
     );
     let mut tuple_then_instance = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("Pair")],
+        element_types: vec![Type::named("Pair")].into(),
         elements: vec![Value::Instance(InstanceValue {
             class_name: aura_runtime::runtime_value::RuntimeName::from("Pair".to_string()),
             fields: BTreeMap::from([(
@@ -1495,7 +1499,7 @@ fn adr0038_mir_loan_environment_covers_alias_resolution_and_nested_place_errors(
         .contains("cannot move empty nested MIR place"));
     for (segment, expected) in [("bad", "not a fixed position"), ("3", "has no element")] {
         let mut tuple = Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64")],
+            element_types: vec![Type::named("int64")].into(),
             elements: vec![Value::Int(IntegerValue::from_signed(1))],
         });
         assert!(
@@ -1515,7 +1519,7 @@ fn adr0038_mir_loan_environment_covers_alias_resolution_and_nested_place_errors(
     .expect("nested mutable lookup should succeed") = Value::Int(IntegerValue::from_signed(9));
     for (segment, expected) in [("bad", "not a fixed position"), ("3", "has no element")] {
         let mut tuple = Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64")],
+            element_types: vec![Type::named("int64")].into(),
             elements: vec![Value::Int(IntegerValue::from_signed(1))],
         });
         assert!(
@@ -1585,7 +1589,7 @@ fn adr0038_mir_returned_loan_instruction_reports_handoff_errors_and_root_project
         "pair",
         Type::Tuple(vec![Type::named("int64")]),
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64")],
+            element_types: vec![Type::named("int64")].into(),
             elements: vec![Value::Int(IntegerValue::from_signed(1))],
         }),
     );
@@ -4826,7 +4830,7 @@ fn mir_tuple_operations_reject_invalid_shape_and_places() {
         "empty",
         Type::Tuple(Vec::new()),
         Value::Tuple(TupleValue {
-            element_types: Vec::new(),
+            element_types: Vec::new().into(),
             elements: Vec::new(),
         }),
     );
@@ -4859,7 +4863,7 @@ fn mir_tuple_operations_reject_invalid_shape_and_places() {
     let arity_mismatch = runtime
         .coerce_value_to_type(
             Value::Tuple(TupleValue {
-                element_types: vec![Type::named("int64")],
+                element_types: vec![Type::named("int64")].into(),
                 elements: vec![Value::Int(IntegerValue::from_signed(1))],
             }),
             &Type::Tuple(Vec::new()),
@@ -4873,7 +4877,7 @@ fn mir_tuple_operations_reject_invalid_shape_and_places() {
     let queue = ChannelValue::new();
     queue.set_runtime_type_name("Queue[int64]".to_string());
     let nested = Value::Tuple(TupleValue {
-        element_types: vec![Type::Named("Queue".to_string(), vec![Type::named("int64")])],
+        element_types: vec![Type::Named("Queue".to_string(), vec![Type::named("int64")])].into(),
         elements: vec![Value::Channel(queue)],
     });
     let mut queues = Vec::new();
@@ -4896,7 +4900,7 @@ fn mir_tuple_coercion_preserves_owned_element_allocations_and_metadata() {
     let coerced = runtime
         .coerce_value_to_type(
             Value::Tuple(TupleValue {
-                element_types: vec![Type::named("str"), Type::named("int64")],
+                element_types: vec![Type::named("str"), Type::named("int64")].into(),
                 elements: vec![
                     Value::String(text.into()),
                     Value::Int(IntegerValue::from_signed(7)),
@@ -10941,7 +10945,7 @@ fn mir_runtime_round_and_divmod_use_shared_checked_numeric_contracts() {
     assert_eq!(
         pair,
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int8"), Type::named("int8")],
+            element_types: vec![Type::named("int8"), Type::named("int8")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_typed_signed(-3, IntegerKind::Int8).unwrap()),
                 Value::Int(IntegerValue::from_typed_signed(2, IntegerKind::Int8).unwrap()),
@@ -14210,7 +14214,7 @@ fn mir_runtime_range_and_type_substitution_helpers_cover_remaining_paths() {
     ] {
         let tuple = |second: i64| {
             Value::Tuple(crate::runtime_value::TupleValue {
-                element_types: vec![Type::named("int64"), Type::named("int64")],
+                element_types: vec![Type::named("int64"), Type::named("int64")].into(),
                 elements: vec![
                     Value::Int(IntegerValue::from_i64(1)),
                     Value::Int(IntegerValue::from_i64(second)),
@@ -14226,11 +14230,11 @@ fn mir_runtime_range_and_type_substitution_helpers_cover_remaining_paths() {
     let unordered = eval_ordering(
         crate::ast::BinaryOp::Less,
         Value::Tuple(crate::runtime_value::TupleValue {
-            element_types: vec![Type::named("bool")],
+            element_types: vec![Type::named("bool")].into(),
             elements: vec![Value::Bool(true)],
         }),
         Value::Tuple(crate::runtime_value::TupleValue {
-            element_types: vec![Type::named("bool")],
+            element_types: vec![Type::named("bool")].into(),
             elements: vec![Value::Bool(false)],
         }),
     )
@@ -15901,7 +15905,7 @@ fn mir_runtime_collection_string_and_task_helpers_cover_remaining_paths() {
         Value::Vec(items) => assert_eq!(
             items.elements,
             vec![Value::Tuple(TupleValue {
-                element_types: vec![Type::named("str"), Type::named("int32")],
+                element_types: vec![Type::named("str"), Type::named("int32")].into(),
                 elements: vec![
                     Value::String("count".to_string().into()),
                     Value::Int(IntegerValue::from_signed(1)),
@@ -18877,7 +18881,7 @@ fn mir_runtime_entrypoint_call_and_type_helpers_cover_remaining_edges() {
         "wrapped",
         Type::Tuple(vec![pair_type.clone()]),
         Value::Tuple(TupleValue {
-            element_types: vec![pair_type],
+            element_types: vec![pair_type].into(),
             elements: vec![Value::Instance(InstanceValue {
                 class_name: aura_runtime::runtime_value::RuntimeName::from("Pair".to_string()),
                 fields: BTreeMap::from([(
@@ -24532,7 +24536,9 @@ fn step8d_interpreter_rejects_a_runtime_op_without_a_receiver() {
 
 #[test]
 fn mir_runtime_private_sort_members_sort_in_place_and_check_their_arguments() {
-    use crate::runtime_ops::{PERMUTE_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER};
+    use crate::runtime_ops::{
+        FIELD_ORDER_MEMBER, PERMUTE_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER,
+    };
     let mut runtime = test_runtime();
     let mut env = Env::default();
     let list = |element: &str, values: Vec<Value>| {
@@ -24591,6 +24597,17 @@ fn mir_runtime_private_sort_members_sort_in_place_and_check_their_arguments() {
     let words = Some("words");
 
     call(SORT_MEMBER, words, vec![Operand::Bool(true)]).expect("sort in reverse");
+    // Texts have no fields to order by, and the fields are named by a `str`.
+    let fields = |value| vec![value, Operand::Bool(false)];
+    match call(
+        FIELD_ORDER_MEMBER,
+        words,
+        fields(Operand::String("i:rank".to_string())),
+    ) {
+        Ok(Value::Vec(order)) => assert_eq!(order.elements.len(), 0),
+        other => panic!("expected an empty order, found {other:?}"),
+    }
+    assert!(call(FIELD_ORDER_MEMBER, words, fields(Operand::Int(1))).is_err());
     // [c, b, a] by keys [2, 0, 1] is [b, a, c].
     call(
         SORT_BY_KEYS_MEMBER,

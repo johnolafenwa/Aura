@@ -8,6 +8,11 @@
 //! followed by one `__permute` that moves every element to its place. The
 //! list does not change until every comparison has run, so a trapping `lt`
 //! leaves it as it was.
+//!
+//! A class whose `Ord` implementation the compiler wrote orders by its
+//! fields. When those are numbers, `bool`s, and `str`s, or classes of them,
+//! `__field_order` finds the positions in one runtime call, and the merge
+//! runs only when the runtime cannot read a field (ADR-0440).
 
 use super::{
     binary_operator_trait, is_builtin_binary_operator, ArithmeticTrap, CallTarget, Instruction,
@@ -16,7 +21,7 @@ use super::{
 };
 use crate::ast::BinaryOp;
 use crate::diag::Span;
-use crate::runtime_ops::{PERMUTE_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER};
+use crate::runtime_ops::{FIELD_ORDER_MEMBER, PERMUTE_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER};
 use crate::sema::Type;
 
 fn int64() -> Type {
@@ -60,7 +65,12 @@ impl Lowerer<'_> {
             self.emit_list_mutation(source, source_place, field, args);
         } else {
             let ordering = keys.map_or(source_place, |(keys, _)| keys);
-            let order = self.lower_merge_sort_positions(ordering, ordering_ty, reverse, span);
+            let order = match self.order_fields(ordering_ty) {
+                Some(fields) => {
+                    self.lower_field_sort_positions(ordering, ordering_ty, &fields, reverse, span)
+                }
+                None => self.lower_merge_sort_positions(ordering, ordering_ty, reverse, span),
+            };
             self.emit_list_mutation(
                 source,
                 source_place,
@@ -108,6 +118,123 @@ impl Lowerer<'_> {
         });
     }
 
+    /// The fields a class with a compiler-written order compares, first to
+    /// last, as `__field_order` takes them. `None` when the order is the
+    /// program's own, or a field is not a scalar of at most 64 bits, a
+    /// `str`, or a class of such fields.
+    fn order_fields(&self, ty: &Type) -> Option<String> {
+        let mut fields = Vec::new();
+        self.collect_order_fields(ty, None, "", &mut fields)?;
+        (!fields.is_empty()).then(|| fields.join(","))
+    }
+
+    /// Adds the fields of `ty`, which lies at `path` of the element. `owner`
+    /// is the module of the class that holds it.
+    fn collect_order_fields(
+        &self,
+        ty: &Type,
+        owner: Option<&str>,
+        path: &str,
+        fields: &mut Vec<String>,
+    ) -> Option<()> {
+        const MOST_FIELDS: usize = 16;
+        let Type::Named(name, arguments) = ty else {
+            return None;
+        };
+        if !arguments.is_empty() {
+            return None;
+        }
+        let class = self.resolve_class_info(name)?;
+        // A bare name in another module's class names a class of its own.
+        if owner.is_some_and(|owner| !name.contains('.') && owner != class.module_name) {
+            return None;
+        }
+        let (lt, _) = self.trait_method_for_receiver(ty, "lt")?;
+        if !crate::sema::derived_std_line(lt.decl.span.line) {
+            return None;
+        }
+        for field in &class.decl.fields {
+            let field_ty = &class.fields.get(&field.name)?.ty;
+            let path = format!("{path}{}", field.name);
+            let kind = match field_ty {
+                Type::Named(name, arguments) if arguments.is_empty() => match name.as_str() {
+                    "int8" | "int16" | "int32" | "int64" | "intsize" => "i",
+                    "uint8" | "uint16" | "uint32" | "uint64" | "uintsize" => "u",
+                    "bool" => "b",
+                    "float32" | "float64" => "f",
+                    "str" => "s",
+                    _ => "",
+                },
+                _ => return None,
+            };
+            if kind.is_empty() {
+                let path = format!("{path}.");
+                self.collect_order_fields(field_ty, Some(&class.module_name), &path, fields)?;
+            } else {
+                fields.push(format!("{kind}:{path}"));
+            }
+            if fields.len() > MOST_FIELDS {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// The positions of the list at `ordering` in the order of `fields`,
+    /// from one runtime call. An empty answer for a list with elements is
+    /// a list the runtime could not read, which the merge sorts instead.
+    fn lower_field_sort_positions(
+        &mut self,
+        ordering: &str,
+        ordering_ty: &Type,
+        fields: &str,
+        reverse: Operand,
+        span: Span,
+    ) -> String {
+        let order = self.new_typed_temp(Type::Named("list".to_string(), vec![int64()]));
+        self.emit_member_read(
+            &order,
+            ordering,
+            FIELD_ORDER_MEMBER,
+            vec![
+                arg(Operand::String(fields.to_string())),
+                arg(reverse.clone()),
+            ],
+        );
+        let len = self.new_typed_temp(int64());
+        self.emit_member_read(&len, ordering, "len", Vec::new());
+        let found = self.new_typed_temp(int64());
+        self.emit_member_read(&found, &order, "len", Vec::new());
+        let short = self.int_binary(BinaryOp::Less, place(&found), place(&len), span);
+        let merge = self.new_block("vec_sort_unread_fields");
+        let sorted = self.new_block("vec_sort_fields_sorted");
+        self.branch(&short, merge, sorted);
+        self.switch_to(merge);
+        let merged = self.lower_merge_sort_positions(ordering, ordering_ty, reverse, span);
+        self.emit_list_mutation(place(&order), &order, "extend", vec![arg(place(&merged))]);
+        self.terminate(Terminator::Goto(self.label(sorted)));
+        self.switch_to(sorted);
+        order
+    }
+
+    /// `target = list.field(args)`, for a member that leaves the list as
+    /// it is.
+    fn emit_member_read(&mut self, target: &str, list: &str, field: &str, args: Vec<MirArg>) {
+        self.emit(Instruction::Assign {
+            target: target.to_string(),
+            value: Rvalue::Call {
+                callee: CallTarget::Member {
+                    object: place(list),
+                    field: field.to_string(),
+                    receiver_place: Some(list.to_string()),
+                    dispatch: None,
+                },
+                args,
+                type_args: Default::default(),
+            },
+        });
+    }
+
     fn lower_merge_sort_positions(
         &mut self,
         ordering: &str,
@@ -135,19 +262,7 @@ impl Lowerer<'_> {
     ) -> String {
         let list = Type::Named("list".to_string(), vec![int64()]);
         let len = self.new_typed_temp(int64());
-        self.emit(Instruction::Assign {
-            target: len.clone(),
-            value: Rvalue::Call {
-                callee: CallTarget::Member {
-                    object: place(ordering),
-                    field: "len".to_string(),
-                    receiver_place: Some(ordering.to_string()),
-                    dispatch: None,
-                },
-                args: Vec::new(),
-                type_args: Default::default(),
-            },
-        });
+        self.emit_member_read(&len, ordering, "len", Vec::new());
         let order = self.new_typed_temp(list.clone());
         let merged = self.new_typed_temp(list);
         for target in [&order, &merged] {

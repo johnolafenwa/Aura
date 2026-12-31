@@ -1,0 +1,71 @@
+import control
+import sync
+
+# The exit of a `with` block sees the object as the block left it, on every
+# way out of the block, and the object is still whole after the block.
+
+
+class Lease:
+    name: str
+    notes: list[str]
+    uses: int64
+    open: sync.AtomicInt
+
+    def note(mut self, text: str) -> None:
+        self.notes.append(text.clone())
+        self.uses += 1
+
+    def size(self) -> int64:
+        return self.notes.len()
+
+    def __exit__(mut self) -> None:
+        _ = self.open.add(-1)
+        self.notes.append("closed")
+        print(
+            f"{self.name} uses={self.uses} notes={self.notes} open={self.open.load()}"
+        )
+
+
+def lease(name: str, open: sync.AtomicInt) -> Lease:
+    _ = open.add(1)
+    return Lease(name=name.clone(), notes=[], uses=0, open=open)
+
+
+def early(open: sync.AtomicInt, stop: int64) -> int64:
+    for i in range(4):
+        with held = lease(f"early {i}", open):
+            held.note(f"n{i}")
+            if i == stop:
+                return held.size() + i
+            if i % 2 == 0:
+                continue
+            held.note("odd")
+    return -1
+
+
+def failing(open: sync.AtomicInt, values: list[int64], at: int64) -> int64:
+    mut total = 0
+    with outer = lease("outer", open):
+        outer.note("in")
+        with inner = lease("inner", open):
+            inner.uses = 7
+            inner.name = inner.name + "!"
+            outer.note(inner.name)
+            total = values[at]
+            inner.note("read")
+        outer.note("out")
+        return total
+
+
+def main():
+    open = sync.AtomicInt(0)
+    print(f"{early(open, 1)}")
+    print(f"{early(open, 9)}")
+    print(f"{failing(open, [4, 5], 1)}")
+    print(f"open {open.load()}")
+    match control.recover(failing, open, [4, 5], 2):
+        case Result.Ok(value):
+            print(f"{value}")
+        case Result.Err(trap):
+            print(trap.message)
+    print(f"open {open.load()}")

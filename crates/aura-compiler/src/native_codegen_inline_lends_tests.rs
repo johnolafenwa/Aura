@@ -128,6 +128,19 @@ fn an_object_kept_as_words_is_copied_in_and_out_of_its_element() {
     }
 }
 
+/// A lend of an object kept as words would take it out of its holder
+/// through the runtime and put it back.
+#[test]
+fn an_object_kept_as_words_in_a_field_is_not_taken_out_for_a_call() {
+    for body in [
+        "def go(item: mut Item):\n    item.pos.add(1.0)",
+        "def go(by: float64) -> float64:\n    mut item = Item(label=Label(text=\"a\", uses=0), other=Label(text=\"b\", uses=0), pos=Vec(x=0.0, y=0.0), vel=Vec(x=0.0, y=0.0))\n    item.vel.add(by)\n    return item.vel.norm()",
+    ] {
+        let lent = lends(&program(body), "go");
+        assert_eq!(lent, Vec::<String>::new(), "{body}");
+    }
+}
+
 #[test]
 fn a_loan_with_other_uses_keeps_its_own_place() {
     for body in [
@@ -185,4 +198,56 @@ class Room:
     // `T` stands for no one type here, so the object has no known layout.
     let body = "def go[T](owner: mut Owner[T], value: own T):\n    owner.queue.put(value)";
     assert!(lent(body).is_empty(), "{:?}", lent(body));
+}
+
+const OPTIONALS: &str = "\
+class Graph:
+    layers: list[int64]
+
+    def add(mut self, slot: int64):
+        self.layers.append(slot)
+
+    def size(self) -> int64:
+        return len(self.layers)
+
+class Holder:
+    graph: Graph | None
+    other: Graph | None
+    count: int64
+
+def fill(graph: mut Graph, slot: int64):
+    graph.layers.append(slot)
+
+def measure(graph: mut Graph, holder: Holder):
+    graph.layers.append(holder.count)
+
+";
+
+/// A call or an operation that changes the object in an optional gets the
+/// object itself, so its list keeps one holder and does not copy.
+#[test]
+fn an_object_in_an_optional_is_lent_to_what_changes_it() {
+    let test = "    if holder.graph is not None:\n        ";
+    for (parameter, body, count) in [
+        ("holder: mut Holder", format!("{test}holder.graph.add(1)"), 1),
+        ("holder: mut Holder", format!("{test}holder.graph.add(holder.count)"), 1),
+        ("holder: mut Holder", format!("{test}fill(holder.graph, 1)"), 1),
+        ("holder: mut Holder", format!("{test}holder.graph.layers.append(1)"), 2),
+        ("holder: mut Holder", format!("{test}holder.graph.layers[0] = 1"), 2),
+        (
+            "holder: mut Holder",
+            "    match mut holder.graph:\n        case Graph as graph:\n            graph.add(1)\n        case None:\n            pass".to_string(),
+            1,
+        ),
+        (
+            "holders: mut list[Holder]",
+            "    for holder in mut holders:\n        if holder.graph is not None:\n            holder.graph.add(1)".to_string(),
+            1,
+        ),
+    ] {
+        let source = format!("{OPTIONALS}def go({parameter}):\n{body}\n\ndef main():\n    print(1)\n");
+        let lent = lends(&source, "go");
+        assert_eq!(lent.len(), count, "{body}: {lent:?}");
+        assert!(lent.iter().all(|place| place.starts_with("mut ")), "{body}: {lent:?}");
+    }
 }

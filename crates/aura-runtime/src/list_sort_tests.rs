@@ -528,7 +528,7 @@ fn tuple_list(rows: &[[i64; 5]]) -> ListElements {
         .iter()
         .map(|row| {
             Value::Tuple(crate::runtime_value::TupleValue {
-                element_types: element_types.clone(),
+                element_types: element_types.clone().into(),
                 elements: row.iter().map(|word| int(*word)).collect(),
             })
         })

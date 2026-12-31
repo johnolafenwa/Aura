@@ -1494,3 +1494,48 @@ fn packed_text_lists_sort_by_value_and_stably_as_keys() {
     assert_eq!(words.to_vec(), ["", "β", "a", "β"].map(Value::string));
     assert_eq!(words.form(), ListForm::Texts);
 }
+
+#[test]
+fn an_element_is_counted_and_found_in_every_form() {
+    let text = |text: &str| Value::String(text.into());
+    let forms: [(Vec<Value>, Value, Value); 6] = [
+        (vec![int(1), int(2)], int(2), int(3)),
+        (
+            vec![Value::Float(0.5), Value::Float(0.0)],
+            Value::Float(-0.0),
+            Value::Float(f64::NAN),
+        ),
+        (
+            vec![Value::Bool(false), Value::Bool(true)],
+            Value::Bool(true),
+            int(1),
+        ),
+        (vec![text("a"), text("")], text(""), int(0)),
+        (vec![int(1), text("a")], text("a"), text("b")),
+        (
+            vec![typed(7, IntegerKind::Uint8), typed(255, IntegerKind::Uint8)],
+            int(255),
+            int(256),
+        ),
+    ];
+    for (pair, last, absent) in forms {
+        // The one equal element comes after whole blocks of others.
+        for others in [0, 1, 63, 64, 130] {
+            let mut values = vec![pair[0].clone(); others];
+            values.push(pair[1].clone());
+            values.push(pair[0].clone());
+            values.push(pair[1].clone());
+            let list = ListElements::from(values);
+            assert_eq!(list.position_of(&last), Some(others));
+            assert_eq!(list.count_of(&last), 2);
+            assert_eq!(list.count_of(&pair[0]), others + 1);
+            assert_eq!(list.position_of(&absent), None);
+            assert_eq!(list.count_of(&absent), 0);
+        }
+    }
+    let empty = ListElements::new();
+    assert_eq!(
+        (empty.position_of(&int(1)), empty.count_of(&int(1))),
+        (None, 0)
+    );
+}

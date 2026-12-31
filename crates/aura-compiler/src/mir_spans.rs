@@ -304,22 +304,28 @@ impl Lowerer<'_> {
         {
             return object;
         }
-        let place = self
-            .render_place_expr_option(&object)
-            .expect("a checked mapped-file view source is a place");
+        // An element is lent for the read, as for any other field of it.
+        let span = object.span;
+        let handle = self.lower_expr_at_sequence_point(
+            &Expr {
+                kind: ExprKind::Member {
+                    object: Box::new(object),
+                    field: "handle".to_string(),
+                },
+                span,
+            },
+            None,
+        );
         let bytes =
             self.new_typed_temp(Type::Named("list".to_string(), vec![Type::named("uint8")]));
         self.mapped_bytes.insert(bytes.clone());
         self.emit(Instruction::Assign {
             target: bytes.clone(),
-            value: Self::lock_call(
-                MAPPED_BYTES_BUILTIN,
-                [Operand::Place(format!("{place}.handle"))],
-            ),
+            value: Self::lock_call(MAPPED_BYTES_BUILTIN, [handle]),
         });
         Expr {
             kind: ExprKind::Name(bytes),
-            span: object.span,
+            span,
         }
     }
 

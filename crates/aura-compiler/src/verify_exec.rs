@@ -7453,6 +7453,7 @@ fn list_op_is_pure(op: ListOp) -> bool {
             | ListOp::Slice
             | ListOp::SliceStep
             | ListOp::IndexOption
+            | ListOp::FieldOrder
     )
 }
 
