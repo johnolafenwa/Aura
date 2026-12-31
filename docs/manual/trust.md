@@ -445,7 +445,7 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-124 library functions in 16 modules.
+125 library functions in 16 modules.
 
 ::: details collections: 24
 
@@ -511,12 +511,13 @@ nothing about its result.
 
 :::
 
-::: details iter: 3
+::: details iter: 4
 
 | Function | Why it is trusted |
 | --- | --- |
+| `ListIter.__aura_take` | called only after `__aura_advance` said there is an item |
 | `EnumerateIter.next` | the position grows by one per item yielded, so it stays far below 2^63 |
-| `RangeIter.next` | the differences are taken in int128, where two int64 values cannot overflow, and the next value lies between the current one and the stop |
+| `RangeIter.__aura_advance` | the differences are taken in int128, where two int64 values cannot overflow, and the next value lies between the current one and the stop |
 | `range_iter` | a zero step stops at the `assert`, as `range` does, so callers need not prove it |
 
 :::
