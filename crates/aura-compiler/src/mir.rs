@@ -31383,9 +31383,19 @@ impl<'a> Lowerer<'a> {
                             }
                             if let Some(class) = self.resolve_class_info(class_name) {
                                 if let Some(method) = class.methods.get(field) {
-                                    let mut substitutions = substitutions_from_decl_type_args(
+                                    let substitutions = substitutions_from_decl_type_args(
                                         &class.decl.type_params,
                                         class_args,
+                                    );
+                                    // The method's own type parameters, as
+                                    // `T` in `linear[T]`, come from the call's
+                                    // arguments.
+                                    let mut substitutions = self.with_method_type_args(
+                                        &method.decl,
+                                        &method.signature.params,
+                                        args,
+                                        expr.span,
+                                        substitutions,
                                     );
                                     // The hidden `S.Iter` of a class bound
                                     // `S: IntoIterator[T]` follows from `S`.

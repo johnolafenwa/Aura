@@ -236,6 +236,22 @@ pub(super) fn unpacks(tokens: usize) -> bool {
         })
 }
 
+/// The rows and tokens `setting`, the value of
+/// `AURA_TENSOR_PACKED_TILE`, gives one warp, as `4x8`.
+fn tile_setting(setting: Option<&str>) -> (usize, usize) {
+    setting
+        .and_then(|setting| setting.split_once('x'))
+        .and_then(|(rows, tokens)| rows.parse().ok().zip(tokens.parse().ok()))
+        .filter(|(rows, tokens)| (1..=32).contains(rows) && (1..=32).contains(tokens))
+        .unwrap_or((TILE_ROWS, TILE_TOKENS))
+}
+
+/// The rows and tokens one warp multiplies.
+fn tile() -> (usize, usize) {
+    static TILE: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *TILE.get_or_init(|| tile_setting(std::env::var("AURA_TENSOR_PACKED_TILE").ok().as_deref()))
+}
+
 /// The C type of the packed matrix of `layout`. A matrix small enough to
 /// be copied with others may start at any multiple of eight bytes, so it
 /// is read eight bytes at a time.
@@ -271,15 +287,16 @@ pub(super) fn kernel(
         PackedKind::Product => {
             let tokens = count / inner;
             u32::try_from(tokens).ok()?;
-            let tile = tokens.min(TILE_TOKENS);
+            let (tile_rows, tile_tokens) = tile();
+            let tile = tokens.min(tile_tokens);
             let warps = rows
-                .div_ceil(TILE_ROWS)
+                .div_ceil(tile_rows)
                 .checked_mul(tokens.div_ceil(tile))?;
             u32::try_from(warps).ok()?;
             PackedKernel {
                 source: format!(
                     "extern \"C\" __global__ void {name}({to}* out, const {from}* x, const int* w) {{\n    \
-                     aura_product<{packed}, {rows}u, {inner}u, {tokens}u, {TILE_ROWS}, {tile}>(out, x, (const unsigned int*)w);\n}}\n"
+                     aura_product<{packed}, {rows}u, {inner}u, {tokens}u, {tile_rows}, {tile}>(out, x, (const unsigned int*)w);\n}}\n"
                 ),
                 threads: warps.checked_mul(BLOCK_THREADS / 8)?,
             }
@@ -331,6 +348,14 @@ mod tests {
         assert_eq!(unpack_from_setting(Some("no number")), UNPACK_FROM);
         assert_eq!(unpack_from_setting(Some("7")), 7);
         assert_eq!(unpack_from_setting(Some("0")), usize::MAX);
+    }
+
+    #[test]
+    fn a_tile_setting_gives_rows_and_tokens() {
+        assert_eq!(tile_setting(Some("2x16")), (2, 16));
+        for wrong in [None, Some("2"), Some("0x8"), Some("8x99"), Some("axb")] {
+            assert_eq!(tile_setting(wrong), (TILE_ROWS, TILE_TOKENS));
+        }
     }
 
     #[test]

@@ -1,0 +1,92 @@
+import sys
+import time
+import tensor
+from tensor import Device, PackedTensor, Tensor, load_packed, weight_names
+
+
+# The packed matrices of a GGUF model's layers, each multiplied by some
+# tokens: the largest part of what a language model computes. Pass the
+# path of the file, then `gpu` for the GPU device. Each row prints
+# `<dtype> <tokens> <milliseconds> <gigabytes a second> <first pass milliseconds>`.
+# One token reads every weight once, so its gigabytes a second say how much
+# of the memory's speed the products reach.
+
+
+def bytes_of(weight: PackedTensor) -> float64:
+    # What the matrix takes, with its scales.
+    shape = weight.shape()
+    format = weight.format()
+    mut each = 0.8203125
+    if format == "q4_0" or format == "q4_k":
+        each = 0.5625
+    elif format == "q5_k":
+        each = 0.6875
+    elif format == "q8_0":
+        each = 1.0625
+    return shape[0] as float64 * shape[1] as float64 * each
+
+
+def products[T](name: str, weights: list[PackedTensor], xs: list[Tensor[T]], tokens: int64) -> None:
+    mut bytes = 0.0
+    for at in range(weights.len()):
+        view weight = weights[at]
+        bytes += bytes_of(weight)
+    mut first = 0.0
+    mut best = 1.0e9
+    for rep in range(12):
+        start = time.monotonic()
+        mut results = list[Tensor[T]]()
+        for at in range(weights.len()):
+            view weight = weights[at]
+            view x = xs[at]
+            results.append(weight.linear(x))
+        tensor.evaluate(results)
+        view last = results[results.len() - 1]
+        last.max().eval()
+        spent = (time.monotonic() - start).total_seconds() * 1000.0
+        if rep == 0:
+            first = spent
+        elif spent < best:
+            best = spent
+    print(f"{name} {tokens} {best} {bytes / best / 1.0e6} {first}")
+
+
+def rows(path: str, device: Device) -> Result[None, str]:
+    mut weights = list[PackedTensor]()
+    for name in try weight_names(path):
+        if name.starts_with("blk."):
+            match own load_packed(path, name, device):
+                case Ok(weight):
+                    weights.append(weight)
+                case Err(_):
+                    pass
+    if weights.len() == 0:
+        return Err("the file has no packed matrix")
+    for tokens in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]:
+        mut wide = list[Tensor[float32]]()
+        mut narrow = list[Tensor[tensor.bfloat16]]()
+        for at in range(weights.len()):
+            view weight = weights[at]
+            x = Tensor[float32].full([tokens, weight.shape()[1]], 0.01, device)
+            narrow.append(x.to_bfloat16())
+            wide.append(x)
+        products("float32", weights, wide, tokens)
+        products("bfloat16", weights, narrow, tokens)
+    return Ok(None)
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() == 0:
+        print("usage: packed <model.gguf> [gpu]")
+        return 1
+    mut device = Device.cpu()
+    if args.len() > 1:
+        device = Device.default()
+    print(f"device {device.name()}")
+    match rows(args[0], device):
+        case Ok(_):
+            return 0
+        case Err(message):
+            print(message)
+            return 1

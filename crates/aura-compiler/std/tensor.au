@@ -413,6 +413,7 @@ public class Tensor[T]:
         ensures result.shape() == self.shape()
         return Tensor[float16](node=tensor.__aura_cast(self.node, 5))
 
+    @trusted("the host operation gives every element converted, in the same shape")
     public def to_bfloat16(self) -> Tensor[bfloat16]:
         """The elements as `bfloat16` floats: each is rounded to the
         nearest one."""
@@ -496,8 +497,8 @@ public def evaluate[T](tensors: list[Tensor[T]]) -> None:
 
 @trusted("the host reads the file; each error it gives is a formatted message naming the file or tensor, never empty")
 public def weight_names(path: str) -> Result[list[str], str]:
-    """The names of the tensors in the safetensors file at `path`, in the
-    file's order."""
+    """The names of the tensors in the safetensors or GGUF file at `path`,
+    in the file's order."""
     ensures match result:
         case Ok(_): true
         case Err(message): message != ""
@@ -506,8 +507,9 @@ public def weight_names(path: str) -> Result[list[str], str]:
 
 @trusted("the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty")
 public def load_float32(path: str, name: str, device: Device) -> Result[Tensor[float32], str]:
-    """The float tensor `name` of the safetensors file at `path`. A
-    tensor stored as `float16`, `bfloat16` or `float64` is converted."""
+    """The float tensor `name` of the safetensors or GGUF file at `path`.
+    A tensor stored as `float16`, `bfloat16` or `float64` is converted,
+    and so is a matrix a GGUF file packs in 4 to 8 bits."""
     ensures match result:
         case Ok(_): true
         case Err(message): message != ""
@@ -520,8 +522,8 @@ public def load_float32(path: str, name: str, device: Device) -> Result[Tensor[f
 
 @trusted("the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty")
 public def load_float16(path: str, name: str, device: Device) -> Result[Tensor[float16], str]:
-    """The float tensor `name` of the safetensors file at `path` as
-    half-precision floats. A tensor stored at another width is rounded."""
+    """The float tensor `name` of the safetensors or GGUF file at `path`
+    as half-precision floats. A tensor stored at another width is rounded."""
     ensures match result:
         case Ok(_): true
         case Err(message): message != ""
@@ -534,8 +536,8 @@ public def load_float16(path: str, name: str, device: Device) -> Result[Tensor[f
 
 @trusted("the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty")
 public def load_bfloat16(path: str, name: str, device: Device) -> Result[Tensor[bfloat16], str]:
-    """The float tensor `name` of the safetensors file at `path` as
-    `bfloat16` floats. A tensor stored at another width is rounded."""
+    """The float tensor `name` of the safetensors or GGUF file at `path`
+    as `bfloat16` floats. A tensor stored at another width is rounded."""
     ensures match result:
         case Ok(_): true
         case Err(message): message != ""
@@ -548,7 +550,8 @@ public def load_bfloat16(path: str, name: str, device: Device) -> Result[Tensor[
 
 @trusted("the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty")
 public def load_int64(path: str, name: str, device: Device) -> Result[Tensor[int64], str]:
-    """The integer tensor `name` of the safetensors file at `path`."""
+    """The integer tensor `name` of the safetensors or GGUF file at
+    `path`."""
     ensures match result:
         case Ok(_): true
         case Err(message): message != ""
@@ -557,6 +560,149 @@ public def load_int64(path: str, name: str, device: Device) -> Result[Tensor[int
             return Ok(Tensor[int64](node=node))
         case Err(message):
             return Err(message)
+
+
+public class PackedTensor:
+    """A weight matrix kept in 4 to 8 bits an element. It is not a
+    `Tensor`: it multiplies a tensor, gives some of its rows, or becomes a
+    `Tensor` again. `load_packed` reads one from a GGUF file, and `pack`
+    makes one from a float matrix.
+
+    It has the shape `[outputs, inputs]`, as PyTorch and GGUF files keep a
+    linear layer's weight."""
+    node: tensor.Node
+    kind: int64
+    outputs: int64
+    inputs: int64
+    invariant self.outputs >= 1 and self.inputs >= 1
+
+    public spec def shape(self) -> list[int64]:
+        """The two axes: `[outputs, inputs]`."""
+        return [self.outputs, self.inputs]
+
+    public def format(self) -> str:
+        """`"q4_0"`, `"q8_0"`, `"q4_k"`, `"q5_k"` or `"q6_k"`."""
+        ensures result != ""
+        if self.kind == 2:
+            return "q4_0"
+        if self.kind == 8:
+            return "q8_0"
+        if self.kind == 12:
+            return "q4_k"
+        if self.kind == 13:
+            return "q5_k"
+        return "q6_k"
+
+    @trusted("the host gives the kind of the device a tensor lives on: 0 (CPU), 1 (Metal) or 2 (CUDA)")
+    public def device(self) -> Device:
+        ensures 0 <= result.kind and result.kind <= 2
+        return Device(kind=tensor.__aura_device(self.node))
+
+    public def to(self, device: Device) -> PackedTensor:
+        """This matrix on `device`. It is copied unless it is already
+        there."""
+        ensures result.outputs == self.outputs and result.inputs == self.inputs
+        return PackedTensor(node=tensor.__aura_to_device(self.node, device.kind), kind=self.kind, outputs=self.outputs, inputs=self.inputs)
+
+    public def clone(self) -> PackedTensor:
+        """Another handle to the same memory. Nothing is copied."""
+        ensures result.outputs == self.outputs and result.inputs == self.inputs
+        return PackedTensor(node=tensor.__aura_share(self.node), kind=self.kind, outputs=self.outputs, inputs=self.inputs)
+
+    @trusted("the host operation keeps every axis of `x` but the last, which becomes `outputs`")
+    public def linear[T](self, x: Tensor[T]) -> Tensor[T]:
+        """What a linear layer without a bias computes: each row of `x`,
+        along its last axis, times this matrix. `T` is `float32`,
+        `float16` or `bfloat16`, and terms are added in `float32`."""
+        requires x.shape()[len(x.shape()) - 1] == self.inputs
+        ensures len(result.shape()) == len(x.shape())
+        ensures result.shape()[len(result.shape()) - 1] == self.outputs
+        return Tensor[T](node=tensor.__aura_pair_op(x.node, self.node, 6, [self.kind, self.outputs, self.inputs]))
+
+    @trusted("the host operation gives the shape of `indices` with one more axis of `inputs`")
+    public def rows[T](self, indices: Tensor[int64], like: Tensor[T]) -> Tensor[T]:
+        """For each index, that row of the matrix, as an embedding layer
+        looks up tokens. The result has the dtype of `like`, a float
+        tensor whose elements are not read."""
+        ensures len(result.shape()) == len(indices.shape()) + 1
+        ensures result.shape()[len(result.shape()) - 1] == self.inputs
+        found = tensor.__aura_pair_op(indices.node, self.node, 7, [self.kind, self.outputs, self.inputs, 2])
+        return Tensor[T](node=tensor.__aura_pair_op(found, like.node, 5, list[int64]()))
+
+    @trusted("the host operation gives the `[outputs, inputs]` matrix")
+    public def to_float32(self) -> Tensor[float32]:
+        """The matrix as floats."""
+        ensures result.shape() == self.shape()
+        return Tensor[float32](node=tensor.__aura_node_op(self.node, 20, [self.kind, self.outputs, self.inputs, 2]))
+
+
+@trusted("the host reads the matrix and gives the three numbers that describe it, the last two at least 1; each error it gives is a formatted message naming the file or tensor, never empty")
+public def load_packed(path: str, name: str, device: Device) -> Result[PackedTensor, str]:
+    """The matrix `name` of the GGUF file at `path`, as the file packs it:
+    `Q4_0`, `Q8_0`, `Q4_K`, `Q5_K` or `Q6_K`. No element is changed."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    numbers = try tensor.__aura_weights_layout(path, name)
+    match own tensor.__aura_weights_packed(path, name, device.kind):
+        case Ok(node):
+            return Ok(PackedTensor(node=node, kind=numbers[0], outputs=numbers[1], inputs=numbers[2]))
+        case Err(message):
+            return Err(message)
+
+
+public def pack(matrix: Tensor[float32], format: str) -> Result[PackedTensor, str]:
+    """`matrix` rounded to `"q8_0"`, which keeps 8 bits an element, or to
+    `"q4_0"`, which keeps 4. The matrix is `[outputs, inputs]`, and
+    `inputs` is a multiple of 32."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    shape = matrix.shape()
+    if shape.len() != 2:
+        return Err("`tensor.pack` expects a matrix")
+    outputs = shape[0]
+    inputs = shape[1]
+    if outputs < 1 or inputs < 1 or inputs % 32 != 0:
+        return Err("`tensor.pack` expects rows of a multiple of 32 elements")
+    mut kind = 8
+    if format == "q4_0":
+        kind = 2
+    elif format != "q8_0":
+        return Err("`tensor.pack` expects the format `q8_0` or `q4_0`")
+    return Ok(PackedTensor(node=tensor.__aura_node_op(matrix.node, 21, [kind]), kind=kind, outputs=outputs, inputs=inputs))
+
+
+@trusted("the host reads the file; each error it gives is a formatted message naming the file or key, never empty")
+public def gguf_ints(path: str, key: str) -> Result[list[int64], str]:
+    """The integers named `key` among the values of the GGUF file at
+    `path`, such as `qwen3.block_count`: a list, which has one element
+    for a value that is not a list. A `bool` is 0 or 1."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    return tensor.__aura_gguf_ints(path, key)
+
+
+@trusted("the host reads the file; each error it gives is a formatted message naming the file or key, never empty")
+public def gguf_floats(path: str, key: str) -> Result[list[float64], str]:
+    """The floats named `key` among the values of the GGUF file at
+    `path`, as `gguf_ints` gives integers."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    return tensor.__aura_gguf_floats(path, key)
+
+
+@trusted("the host reads the file; each error it gives is a formatted message naming the file or key, never empty")
+public def gguf_strings(path: str, key: str) -> Result[list[str], str]:
+    """The strings named `key` among the values of the GGUF file at
+    `path`, as `gguf_ints` gives integers. The words of the tokenizer
+    are one."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    return tensor.__aura_gguf_strings(path, key)
 
 
 public def save[T](path: str, names: list[str], tensors: list[Tensor[T]]) -> Result[int64, str]:
