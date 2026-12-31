@@ -2183,17 +2183,6 @@ fn exported_namespace(path: &[String], program: &Program) -> ModuleNamespace {
                 )
             })
             .collect(),
-        imported_constants: program
-            .constants
-            .iter()
-            .filter(|(_, info)| info.module_name != program.module_name)
-            .map(|(name, info)| {
-                (
-                    name.clone(),
-                    qualify_constant_info_for_export(program, info),
-                )
-            })
-            .collect(),
         name,
         path: path.join("."),
         source_path: program.source_path.clone(),
