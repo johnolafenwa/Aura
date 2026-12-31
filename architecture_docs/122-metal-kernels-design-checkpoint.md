@@ -35,7 +35,8 @@ kernels, [ADR-0377](decisions/0377-metal-timeline.md) how they start and
 - On Linux the Metal text is compiled as C++. The harness runs the threads of
   a group as coroutines, so barriers and SIMD sums do what they do on a GPU.
   Every test that runs a plan's CUDA kernels runs its Metal kernels too.
-- On a Mac the same tests run on the GPU.
+- On a Mac the same tests run on the GPU, also on the virtual one of a hosted
+  Mac.
 - `AURA_TEST_KERNEL_SOURCES=<dir>` keeps each source, which `xcrun metal`
   compiles.
 - `AURA_TENSOR_TRACE=1` prints the GPU time of each kind of kernel.

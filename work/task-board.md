@@ -24,7 +24,7 @@ Last updated: 2026-12-31
 ## Inference engine on Apple GPUs (in progress)
 
 - Target: beat llama.cpp on the same Mac with the same model file.
-- Done: Metal kernels for every step of a model, checked on the CPU.
+- Done: Metal kernels for every step of a model, checked on a virtual M1.
   ADR-0376 to ADR-0378, checkpoint 122.
   [Work note](2026-12-31-metal-kernels.md)
 - Remaining: tests and timings on an M2 Pro.
