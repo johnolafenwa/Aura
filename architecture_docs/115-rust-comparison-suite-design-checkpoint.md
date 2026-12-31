@@ -42,8 +42,10 @@ licence each crate declares on crates.io on 31 December 2026:
 | images | image 0.25.10 | MIT OR Apache-2.0 |
 | hashing | blake3 1.8.9 | CC0-1.0 OR Apache-2.0 |
 
-The Benchmarks Game's fastest Rust entries belong here too. Their licence has
-to be read before any is copied.
+The Benchmarks Game's fastest Rust entries belong here too. They are under a
+revised BSD licence. A copied entry keeps its author line, the copyright
+notice, the conditions and the disclaimer, and the game's name is not used to
+promote Aura.
 
 The Aura version only needs the part the workload uses. The README of each
 port says what it leaves out, and the workload must not make Rust pay for a
