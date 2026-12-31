@@ -1,0 +1,168 @@
+"""Turns text into the token ids of a model, and back.
+
+`text.load` makes a `Tokenizer` from the file that a model is published with.
+
+`aura verify` proves that every id is inside the vocabulary and that no text
+and no file makes this code read outside a list. That the ids are the right
+ones is not proved. `scripts/compare.py` compares them with the reference.
+"""
+
+from text.bpe import SHORT, Merges
+from text.names import Names
+from text.split import after_word
+from text.unicode import Tables, compose_text, is_composed
+from text.utf8 import text_of
+from text.vocabulary import MAX_TOKENS, Vocabulary
+
+
+public class Tokenizer:
+    """The tokenizer of one model. Nothing changes it, so requests can share one.
+
+    `vocabulary`, `merges`, `names` and `tables` hold one item each. An object
+    in a list is passed on as it lies there, while one in a field is copied
+    out for the call.
+    """
+    count: int64
+    vocabulary: list[Vocabulary]
+    merges: list[Merges]
+    names: list[Names]
+    tables: list[Tables]
+    special: list[bool]
+    composed: bool
+    digits: int64
+    first: list[int64]
+    invariant 0 < self.count and self.count <= MAX_TOKENS
+    invariant len(self.vocabulary) == 1 and self.vocabulary[0].size == self.count
+    invariant len(self.merges) == 1 and self.merges[0].size == self.count
+    invariant len(self.names) == 1 and self.names[0].size == self.count
+    invariant len(self.tables) == 1
+    invariant forall(id in self.first, 0 <= id and id < self.count)
+
+    public spec def holds(self, ids: list[int64]) -> bool:
+        """Whether every id is inside the vocabulary."""
+        return forall(id in ids, 0 <= id and id < self.count)
+
+    public def size(self) -> int64:
+        """One more than the largest token id."""
+        ensures 0 < result and result == self.count
+        return self.count
+
+    public def encode(self, text: str) -> list[int64]:
+        """The tokens of a text. Names such as `<|im_end|>` become their tokens."""
+        ensures self.holds(result)
+        mut ids: list[int64] = []
+        self.append(text.to_bytes(), [], ids)
+        return ids
+
+    public def encode_prompt(self, text: str) -> list[int64]:
+        """As `encode`, after the tokens the model wants at the start of a text."""
+        ensures self.holds(result)
+        mut ids = self.first.copy()
+        self.append(text.to_bytes(), [], ids)
+        return ids
+
+    public def encode_plain(self, text: str) -> list[int64]:
+        """As `encode`, but the names of special tokens are read as plain text.
+
+        Use it for text that someone else wrote, so that it cannot end a
+        message or start one.
+        """
+        ensures self.holds(result)
+        mut ids: list[int64] = []
+        self.append(text.to_bytes(), self.special, ids)
+        return ids
+
+    public def append(self, data: list[uint8], skipped: list[bool], ids: mut list[int64]):
+        """Appends the tokens of a text, reading names except the skipped ones."""
+        requires self.holds(ids)
+        ensures self.holds(ids)
+        mut start = 0
+        while true:
+            invariant 0 <= start and start <= len(data)
+            invariant self.holds(ids)
+            decreases len(data) - start
+            found = self.names[0].next(data, start, skipped)
+            self.append_text(data, start, found.start, ids)
+            if found.id < 0:
+                return
+            ids.append(found.id)
+            start = found.end
+
+    public def append_text(self, data: list[uint8], start: int64, end: int64, ids: mut list[int64]):
+        """Appends the tokens of the text from `start` to `end`, which has no names."""
+        requires 0 <= start and start <= end and end <= len(data)
+        requires self.holds(ids)
+        ensures self.holds(ids)
+        if self.composed and not is_composed(data, start, end, self.tables[0]):
+            changed = compose_text(data, start, end, self.tables[0])
+            append_words(self.vocabulary[0], self.merges[0], self.tables[0], self.digits, changed, 0, len(changed), ids)
+        else:
+            append_words(self.vocabulary[0], self.merges[0], self.tables[0], self.digits, data, start, end, ids)
+
+    public def append_bytes(self, id: int64, out: mut list[uint8]):
+        """Appends the bytes that token `id` stands for, none for an unknown id."""
+        ensures len(out) >= len(old(out))
+        self.vocabulary[0].append_bytes(id, out)
+
+    public def decode(self, ids: list[int64]) -> str:
+        """The text of some tokens, special ones included.
+
+        Bytes that are not UTF-8 text become the character U+FFFD.
+        """
+        mut bytes: list[uint8] = []
+        self.vocabulary[0].append_all(ids, bytes)
+        return text_of(bytes)
+
+    public def id_of(self, name: str) -> int64 | None:
+        """The token that an added name such as `<|im_end|>` stands for."""
+        ensures result is None or (0 <= result and result < self.count)
+        data = name.to_bytes()
+        found = self.names[0].find(data, 0, [])
+        if found.id < 0 or found.end != len(data):
+            return None
+        return found.id
+
+    public def is_special(self, id: int64) -> bool:
+        """Whether a token controls the model and is not part of an answer."""
+        return 0 <= id and id < len(self.special) and self.special[id]
+
+
+def append_words(
+    vocabulary: Vocabulary, merges: Merges, tables: Tables, digits: int64,
+    data: list[uint8], start: int64, end: int64, ids: mut list[int64],
+):
+    """Appends the tokens of a text in the normal form the model wants."""
+    requires merges.size == vocabulary.size
+    requires 0 <= start and start <= end and end <= len(data)
+    requires forall(id in ids, 0 <= id and id < vocabulary.size)
+    ensures forall(id in ids, 0 <= id and id < vocabulary.size)
+    mut parts = [0] * SHORT
+    mut ranks = [0] * SHORT
+    mut at = start
+    while at < end:
+        invariant start <= at and at <= end
+        invariant len(parts) == SHORT and len(ranks) == SHORT
+        invariant forall(id in ids, 0 <= id and id < vocabulary.size)
+        invariant forall(id in parts, 0 <= id and id < vocabulary.size)
+        decreases end - at
+        after = after_word(data, at, end, tables.classes, digits)
+        whole = vocabulary.find_whole(data, at, after)
+        if whole >= 0:
+            ids.append(whole)
+        else:
+            merges.append_tokens(data, at, after, ids, parts, ranks)
+        at = after
+
+
+public def assemble(
+    vocabulary: own Vocabulary, merges: own Merges, names: own Names, tables: own Tables,
+    special: own list[bool], composed: bool, digits: int64, first: own list[int64],
+) -> Tokenizer:
+    """A tokenizer from its parts, all made for one vocabulary."""
+    requires merges.size == vocabulary.size and names.size == vocabulary.size
+    requires forall(id in first, 0 <= id and id < vocabulary.size)
+    count = vocabulary.size
+    return Tokenizer(
+        count=count, vocabulary=[vocabulary], merges=[merges], names=[names], tables=[tables],
+        special=special, composed=composed, digits=digits, first=first,
+    )

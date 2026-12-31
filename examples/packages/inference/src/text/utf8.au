@@ -1,0 +1,103 @@
+"""Makes text from bytes that may not be UTF-8, or not all there yet."""
+
+# The bytes of U+FFFD, which stands for bytes that are no character.
+const REPLACEMENT: list[uint8] = [0xEF, 0xBF, 0xBD]
+
+
+copy class Lead:
+    """What a first byte asks for: the bytes in all, and the range of the second."""
+    width: int64
+    low: uint8
+    high: uint8
+
+
+def lead(byte: uint8) -> Lead:
+    """What a first byte asks for. The width is 0 when no character starts so."""
+    ensures 0 <= result.width and result.width <= 4
+    if byte < 0x80:
+        return Lead(width=1, low=0, high=0)
+    if byte >= 0xC2 and byte <= 0xDF:
+        return Lead(width=2, low=0x80, high=0xBF)
+    if byte == 0xE0:
+        return Lead(width=3, low=0xA0, high=0xBF)
+    if byte == 0xED:
+        return Lead(width=3, low=0x80, high=0x9F)
+    if byte >= 0xE1 and byte <= 0xEF:
+        return Lead(width=3, low=0x80, high=0xBF)
+    if byte == 0xF0:
+        return Lead(width=4, low=0x90, high=0xBF)
+    if byte >= 0xF1 and byte <= 0xF3:
+        return Lead(width=4, low=0x80, high=0xBF)
+    if byte == 0xF4:
+        return Lead(width=4, low=0x80, high=0x8F)
+    return Lead(width=0, low=0, high=0)
+
+
+public copy class Part:
+    """The bytes from one place on: how many belong together, and whether they
+    are a character, the start of one that the text cuts off, or neither."""
+    public width: int64
+    public whole: bool
+    public cut: bool
+
+
+public def part_at(data: list[uint8], at: int64) -> Part:
+    """What starts at `at`."""
+    requires 0 <= at and at < len(data)
+    ensures 1 <= result.width and result.width <= len(data) - at
+    asked = lead(data[at])
+    if asked.width == 0:
+        return Part(width=1, whole=false, cut=false)
+    for i in range(1, asked.width):
+        invariant i <= len(data) - at
+        if i >= len(data) - at:
+            return Part(width=i, whole=false, cut=true)
+        byte = data[at + i]
+        low = asked.low if i == 1 else 0x80
+        high = asked.high if i == 1 else 0xBF
+        if byte < low or byte > high:
+            return Part(width=i, whole=false, cut=false)
+    if asked.width > len(data) - at:
+        return Part(width=1, whole=false, cut=true)
+    return Part(width=asked.width, whole=true, cut=false)
+
+
+public def cut_at(data: list[uint8]) -> int64:
+    """The place where a character starts that the end of the bytes cuts off,
+    or the length when there is none."""
+    ensures 0 <= result and result <= len(data)
+    mut at = max(0, len(data) - 3)
+    while at < len(data):
+        invariant 0 <= at and at <= len(data)
+        decreases len(data) - at
+        if data[at] >= 0xC0 and part_at(data, at).cut:
+            return at
+        at += 1
+    return at
+
+
+public def text_of(data: list[uint8]) -> str:
+    """The text of some bytes, with U+FFFD for those that are no character."""
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            pass
+    mut mended: list[uint8] = []
+    mut at = 0
+    while at < len(data):
+        invariant 0 <= at and at <= len(data)
+        decreases len(data) - at
+        part = part_at(data, at)
+        if part.whole:
+            for i in range(at, at + part.width):
+                mended.append(data[i])
+        else:
+            for byte in REPLACEMENT:
+                mended.append(byte)
+        at += part.width
+    match own str.from_bytes(mended):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return ""

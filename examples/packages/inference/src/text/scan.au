@@ -1,0 +1,270 @@
+"""Finds its way through a large JSON file without building it in memory.
+
+A tokenizer file holds hundreds of thousands of short strings. These functions
+read them one by one from the bytes. They take any bytes at all: what is not
+JSON gives an error or -1, never a read outside the list.
+"""
+
+from text.unicode import encode
+
+const QUOTE: uint8 = 34
+const BACKSLASH: uint8 = 92
+const COMMA: uint8 = 44
+const COLON: uint8 = 58
+const OPEN_LIST: uint8 = 91
+const CLOSE_LIST: uint8 = 93
+const OPEN_OBJECT: uint8 = 123
+const CLOSE_OBJECT: uint8 = 125
+
+
+public class Member:
+    """One entry of an object: its key, and the bytes its value takes."""
+    public key: list[uint8]
+    public start: int64
+    public end: int64
+
+
+public def skip_space(data: list[uint8], at: int64) -> int64:
+    """The first place from `at` on that is not white space."""
+    requires 0 <= at and at <= len(data)
+    ensures at <= result and result <= len(data)
+    mut place = at
+    while place < len(data) and (data[place] == 32 or (data[place] >= 9 and data[place] <= 13)):
+        invariant at <= place and place <= len(data)
+        decreases len(data) - place
+        place += 1
+    return place
+
+
+public def is_at(data: list[uint8], at: int64, byte: uint8) -> bool:
+    """Whether `byte` is at `at`."""
+    requires 0 <= at
+    ensures result == (at < len(data) and data[at] == byte)
+    return at < len(data) and data[at] == byte
+
+
+def hex(data: list[uint8], at: int64) -> int64:
+    """The number that four hexadecimal digits write, or -1."""
+    requires 0 <= at and at <= len(data)
+    ensures -1 <= result and result <= 65535
+    ensures result == -1 or 4 <= len(data) - at
+    if len(data) - at < 4:
+        return -1
+    mut value = 0
+    for i in range(4):
+        invariant 0 <= value and value < 1 << (4 * i)
+        digit = data[at + i] as int64
+        if digit >= 48 and digit <= 57:
+            value = value * 16 + digit - 48
+        elif digit >= 97 and digit <= 102:
+            value = value * 16 + digit - 87
+        elif digit >= 65 and digit <= 70:
+            value = value * 16 + digit - 55
+        else:
+            return -1
+    return value
+
+
+def plain_escape(letter: uint8) -> int64:
+    """The character of a one-letter escape, or -1."""
+    ensures -1 <= result and result <= 255
+    if letter == QUOTE or letter == BACKSLASH or letter == 47:
+        return letter as int64
+    if letter == 110:
+        return 10
+    if letter == 116:
+        return 9
+    if letter == 114:
+        return 13
+    if letter == 98:
+        return 8
+    if letter == 102:
+        return 12
+    return -1
+
+
+public def read_string(data: list[uint8], at: int64, out: mut list[uint8]) -> int64:
+    """Appends the text of the string at `at`, and gives the place after it.
+
+    The result is -1 when there is no whole string at `at`.
+    """
+    requires 0 <= at and at <= len(data)
+    ensures result == -1 or (at < result and result <= len(data))
+    ensures len(out) >= len(old(out))
+    if not is_at(data, at, QUOTE):
+        return -1
+    before = len(out)
+    mut place = at + 1
+    while place < len(data):
+        invariant at < place and place <= len(data)
+        invariant len(out) >= before
+        decreases len(data) - place
+        byte = data[place]
+        if byte == QUOTE:
+            return place + 1
+        if byte != BACKSLASH:
+            out.append(byte)
+            place += 1
+            continue
+        if len(data) - place < 2:
+            return -1
+        letter = data[place + 1]
+        place += 2
+        if letter != 117:
+            code = plain_escape(letter)
+            if code < 0:
+                return -1
+            out.append(code as uint8)
+            continue
+        mut code = hex(data, place)
+        if code < 0:
+            return -1
+        place += 4
+        if code >= 0xD800 and code < 0xDC00 and is_at(data, place, BACKSLASH) and is_at(data, place + 1, 117):
+            low = hex(data, place + 2)
+            if low >= 0xDC00 and low < 0xE000:
+                code = 0x10000 + (code - 0xD800) * 1024 + low - 0xDC00
+                place += 6
+        encode(out, code)
+    return -1
+
+
+def skip_string(data: list[uint8], at: int64) -> int64:
+    """The place after the string at `at`, or -1."""
+    requires 0 <= at and at < len(data)
+    ensures result == -1 or (at < result and result <= len(data))
+    mut place = at + 1
+    while place < len(data):
+        invariant at < place and place <= len(data)
+        decreases len(data) - place
+        byte = data[place]
+        if byte == QUOTE:
+            return place + 1
+        if byte == BACKSLASH and len(data) - place >= 2:
+            place += 2
+        else:
+            place += 1
+    return -1
+
+
+public def skip_value(data: list[uint8], at: int64) -> int64:
+    """The place after the value at `at`, or -1.
+
+    It matches brackets and strings, and does not check the rest.
+    """
+    requires 0 <= at and at <= len(data)
+    ensures result == -1 or (at < result and result <= len(data))
+    mut place = at
+    mut depth = 0
+    while place < len(data):
+        invariant at <= place and place <= len(data)
+        invariant 0 <= depth and depth <= place - at
+        decreases len(data) - place
+        byte = data[place]
+        if byte == QUOTE:
+            next = skip_string(data, place)
+            if next < 0:
+                return -1
+            place = next
+            if depth == 0:
+                return place
+            continue
+        if byte == CLOSE_LIST or byte == CLOSE_OBJECT or (byte == COMMA and depth == 0):
+            if depth == 0:
+                return place if place > at else -1
+            depth -= 1
+            place += 1
+            if depth == 0:
+                return place
+            continue
+        if byte == OPEN_LIST or byte == OPEN_OBJECT:
+            depth += 1
+        place += 1
+    if depth > 0 or place == at:
+        return -1
+    return place
+
+
+public def after_item(data: list[uint8], at: int64) -> int64:
+    """The place of the next item of a list or object, once one ended at `at`.
+
+    At the end of the list or object it is the place of the closing bracket.
+    The result is -1 when something else follows.
+    """
+    requires 0 <= at and at <= len(data)
+    ensures result == -1 or (at <= result and result < len(data))
+    place = skip_space(data, at)
+    if is_at(data, place, CLOSE_LIST) or is_at(data, place, CLOSE_OBJECT):
+        return place
+    if not is_at(data, place, COMMA):
+        return -1
+    next = skip_space(data, place + 1)
+    if next == len(data) or is_at(data, next, CLOSE_LIST) or is_at(data, next, CLOSE_OBJECT):
+        return -1
+    return next
+
+
+public def after_key(data: list[uint8], at: int64) -> int64:
+    """The place of a value, once its key ended at `at`, or -1."""
+    requires 0 <= at and at <= len(data)
+    ensures result == -1 or (at < result and result <= len(data))
+    place = skip_space(data, at)
+    if not is_at(data, place, COLON):
+        return -1
+    return skip_space(data, place + 1)
+
+
+public def open(data: list[uint8], at: int64, bracket: uint8) -> int64:
+    """The place of the first item of the list or object at `at`, or -1."""
+    requires 0 <= at and at <= len(data)
+    ensures result == -1 or (at < result and result < len(data))
+    place = skip_space(data, at)
+    if not is_at(data, place, bracket):
+        return -1
+    next = skip_space(data, place + 1)
+    if next == len(data):
+        return -1
+    return next
+
+
+public def read_number(data: list[uint8], at: int64, limit: int64) -> int64:
+    """The whole number at `at`, or -1 when it is missing or above `limit`."""
+    requires 0 <= at and at <= len(data) and 0 <= limit and limit <= 1 << 40
+    ensures -1 <= result and result <= limit
+    mut value = 0
+    mut place = at
+    while place < len(data) and data[place] >= 48 and data[place] <= 57:
+        invariant at <= place and place <= len(data) and 0 <= value and value <= limit
+        decreases len(data) - place
+        value = value * 10 + data[place] as int64 - 48
+        if value > limit:
+            return -1
+        place += 1
+    if place == at:
+        return -1
+    return value
+
+
+public def members(data: list[uint8], at: int64) -> list[Member] | None:
+    """The entries of the object at `at`, or None when it is not one."""
+    requires 0 <= at and at <= len(data)
+    mut found: list[Member] = []
+    mut place = open(data, at, OPEN_OBJECT)
+    while place >= 0 and not is_at(data, place, CLOSE_OBJECT):
+        invariant -1 <= place and place < len(data)
+        decreases len(data) - place if place >= 0 else 0
+        mut key: list[uint8] = []
+        named = read_string(data, place, key)
+        if named < 0:
+            return None
+        start = after_key(data, named)
+        if start < 0:
+            return None
+        end = skip_value(data, start)
+        if end < 0:
+            return None
+        found.append(Member(key=key, start=start, end=end))
+        place = after_item(data, end)
+    if place < 0:
+        return None
+    return found
