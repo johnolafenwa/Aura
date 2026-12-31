@@ -1,0 +1,5 @@
+error[AU2002]: list indices must have type `int64` or a losslessly narrower integer type, found `str`
+ --> crates/aura-compiler/tests/fixtures/check-fail/view_index_wrong_type.au:2:24
+  |
+2 |     view item = values["a"]
+  |                        ^

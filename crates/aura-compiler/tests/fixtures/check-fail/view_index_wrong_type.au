@@ -1,0 +1,7 @@
+def first(values: list[int64]):
+    view item = values["a"]
+    print(item)
+
+
+def main():
+    first([1])

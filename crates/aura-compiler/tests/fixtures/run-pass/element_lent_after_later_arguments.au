@@ -1,0 +1,62 @@
+# A list element lent to a call, beside arguments that read the same list:
+# each argument is read in order, and the element is lent for the call.
+class Row:
+    n: int64
+    name: str
+    cells: list[int64]
+    by_key: dict[str, int64]
+
+
+def push(cells: mut list[int64], n: int64) -> int64:
+    cells.append(n)
+    return len(cells)
+
+
+def show(rows: list[Row]):
+    for row in rows:
+        print((row.n, row.cells.copy(), row.by_key["a"]))
+
+
+def arguments(rows: mut list[Row], k: int64, flag: bool):
+    print(push(rows[k].cells, rows[0].n))
+    print(push(rows[k].cells, rows[1].n if flag else 7))
+    print(push(rows[k].cells, len(rows[0].name) + rows[1].n))
+
+
+def receivers(rows: mut list[Row], k: int64, flag: bool):
+    rows[k].cells.append(rows[0].n)
+    rows[k].cells.append(rows[1].n if flag else 7)
+    rows[k].cells.extend([rows[0].n, 3])
+    rows[k].cells.insert(0, rows[0].n)
+
+
+def writes(rows: mut list[Row], k: int64, flag: bool):
+    rows[k].cells[0] = rows[0].n if flag else 7
+    rows[k].cells[rows[0].n - 1] += rows[1].n
+    rows[k].by_key["a"] = rows[0].n + len(rows[1].name)
+    rows[0].n = rows[k].cells.len()
+
+
+def through_a_view(all: list[Row], other: mut list[int64], k: int64) -> int64:
+    view rows = all[0:len(all)]
+    view cells = all[k].cells
+    return push(other, rows[1].n) + push(other, cells[0])
+
+
+def main():
+    mut rows = [
+        Row(n=1, name="x", cells=[1], by_key={"a": 1}),
+        Row(n=2, name="yy", cells=[2], by_key={"a": 2}),
+    ]
+    arguments(rows, 1, true)
+    arguments(rows, 0, false)
+    show(rows)
+    receivers(rows, 1, false)
+    receivers(rows, 0, true)
+    show(rows)
+    writes(rows, 0, true)
+    writes(rows, 1, false)
+    show(rows)
+    mut other = [0]
+    print(through_a_view(rows, other, 1))
+    print(other)

@@ -70,6 +70,10 @@ named an element of the freed copy.
 - `aura_direct_runtime_init` freed the task state while the runtime call that
   did so still counted itself there, so every program changed 8 freed bytes
   at its start. The state now goes first.
+- `mir.rs`: a built program stepped the variable that holds a `Range` as its
+  loop ran, so `for a in r:` a second time ran zero times, and a range that a
+  caller owned was freed twice. 0.9.0 already has the defect. The loop now
+  steps a copy. The fixture `range_values_loop_again` covers it.
 
 ## Why Tests Missed It
 

@@ -1,0 +1,24 @@
+# A second test of an optional that is already proved to hold a value, or to
+# hold none, changes nothing.
+class Leaf:
+    n: int64
+    opt: int64 | None
+
+
+def twice(leaf: Leaf) -> int64:
+    mut total = 0
+    if leaf.opt is not None:
+        if leaf.opt is not None:
+            total += 1
+        if leaf.opt is None:
+            total += leaf.opt
+        total += leaf.opt
+    else:
+        if leaf.opt is not None:
+            total += 100
+    return total
+
+
+def main():
+    print(twice(Leaf(n=1, opt=5)))
+    print(twice(Leaf(n=1, opt=None)))

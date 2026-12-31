@@ -1,0 +1,20 @@
+class Cell:
+    n: int64
+
+    def add(mut self, k: int64):
+        self.n += k
+
+
+class Row:
+    cells: list[Cell]
+
+
+def call(rows: mut list[Row]):
+    view cell = rows[0].cells[1]
+    rows[0].cells[0].add(1)
+    print(cell.n)
+
+
+def main():
+    mut rows = [Row(cells=[Cell(n=1), Cell(n=2)])]
+    call(rows)

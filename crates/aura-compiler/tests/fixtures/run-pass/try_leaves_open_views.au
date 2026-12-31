@@ -1,0 +1,28 @@
+class Table:
+    name: str
+    kinds: list[int64]
+
+
+class Catalog:
+    tables: dict[str, Table]
+
+
+def store(table: Table, row: own list[int64]) -> Result[None, str]:
+    if row[0] > 2:
+        return Result.Err("too large")
+    return Result.Ok(None)
+
+
+def insert(catalog: Catalog, rows: own list[list[int64]]) -> Result[int64, str]:
+    view table = catalog.tables["a"]
+    try store(table, [3])
+    return Result.Ok(1)
+
+
+def main():
+    catalog = Catalog(tables={"a": Table(name="a", kinds=[1])})
+    match insert(catalog, [[1], [3]]):
+        case Result.Ok(count):
+            print(count)
+        case Result.Err(reason):
+            print(reason)

@@ -234,3 +234,5 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 413. [ADR-0413: Sorts, trait calls and stored functions use elements in place](0413-calls-reach-elements-where-they-lie.md) — Accepted; sort callbacks, run-time trait dispatch and `def` fields are called on the box the list or object keeps
 414. [ADR-0414: A container's functions keep their contract when it grows](0414-function-contracts-of-grown-containers.md) — Accepted; validation names a container's elements together where two paths name different ones
 416. [ADR-0416: A loop that writes elements keeps the lengths of a list and its rows](0416-lengths-kept-by-element-writes.md) — Accepted; `a[i][j] = v` changes one element of one row, a write that replaces or resizes a row keeps nothing about it, `swap` is exact
+417. [ADR-0417: What a match arm and a loop hold](0417-what-a-match-and-a-loop-hold.md) — Accepted; `match mut` on an element, union member views, views in loop headers, elements inside elements
+418. [ADR-0418: Programs the checker accepts are built from random seeds](0418-generated-programs-must-build.md) — Accepted; `scripts/generated_programs.py`, six fixed seeds in CI

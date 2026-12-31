@@ -1,0 +1,17 @@
+class Leaf:
+    n: int64
+    opt: int64 | None
+
+
+def read(leaf: mut Leaf):
+    match mut leaf.opt:
+        case int64 as opt:
+            print(leaf.opt)
+            opt += 1
+        case None:
+            print(leaf.opt)
+
+
+def main():
+    mut leaf = Leaf(n=1, opt=2)
+    read(leaf)

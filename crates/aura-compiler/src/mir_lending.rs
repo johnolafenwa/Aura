@@ -81,6 +81,23 @@ impl<'f> LoanSources<'f> {
         sources
     }
 
+    /// Whether `root` names a shared loan, which nothing writes through,
+    /// whatever its owner allows.
+    fn borrows_shared(&self, root: &str) -> bool {
+        self.begun.get(root).is_some_and(|begun| {
+            begun.iter().any(|instruction| {
+                matches!(
+                    instruction,
+                    Instruction::BeginLoan { mutable: false, .. }
+                        | Instruction::BeginElementLoan { mutable: false, .. }
+                        | Instruction::BeginReturnedLoan { mutable: false, .. }
+                        | Instruction::Reborrow { mutable: false, .. }
+                        | Instruction::ReborrowElement { mutable: false, .. }
+                )
+            })
+        })
+    }
+
     fn resolve_loan(&mut self, loan: &'f str, visiting: &mut HashSet<&'f str>) -> Option<Resolved> {
         if let Some(resolved) = self.resolved.get(loan) {
             return resolved.clone();
@@ -441,6 +458,7 @@ impl Planner<'_, '_> {
             declared.unwrap_or(
                 if writes_back
                     && !resolved.elements
+                    && !self.sources.borrows_shared(root_of(place))
                     && self
                         .context
                         .root_allows_mutable_loan(self.function, root_of(&resolved.place))

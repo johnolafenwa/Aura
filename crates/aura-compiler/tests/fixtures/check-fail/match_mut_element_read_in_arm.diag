@@ -1,0 +1,6 @@
+error[AU3002]: cannot read or view `nodes[0].kind` while `match mut` holds mutable access to `nodes[0].kind`
+ --> crates/aura-compiler/tests/fixtures/check-fail/match_mut_element_read_in_arm.au:15:28
+   |
+15 |             print(nodes[0].kind)
+   |                            ^
+  = help: read through the pattern's binding, or read the place before or after the match
