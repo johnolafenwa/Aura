@@ -1,0 +1,125 @@
+# Strongly connected components of a random directed graph, and the connected
+# parts and minimum spanning forest of the same edges without direction.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Edge:
+    source: int64
+    target: int64
+    weight: int64
+
+
+# Tarjan's algorithm with its own stack, so that a long path cannot use up the
+# call stack. Returns the size of each component.
+def strong_components(arcs: list[list[int64]]) -> list[int64]:
+    nodes = arcs.len()
+    mut order = [-1 for _ in range(nodes)]
+    mut low = [0 for _ in range(nodes)]
+    mut open = [false for _ in range(nodes)]
+    mut next_arc = [0 for _ in range(nodes)]
+    mut stack: list[int64] = []
+    mut calls: list[int64] = []
+    mut sizes: list[int64] = []
+    mut visited = 0
+    for root in range(nodes):
+        if order[root] >= 0:
+            continue
+        calls.append(root)
+        while calls.len() > 0:
+            node = calls[-1]
+            if order[node] < 0:
+                order[node] = visited
+                low[node] = visited
+                visited += 1
+                stack.append(node)
+                open[node] = true
+            if next_arc[node] < arcs[node].len():
+                target = arcs[node][next_arc[node]]
+                next_arc[node] += 1
+                if order[target] < 0:
+                    calls.append(target)
+                elif open[target]:
+                    reach = min(low[node], order[target])
+                    low[node] = reach
+            else:
+                _ = calls.pop()
+                if calls.len() > 0:
+                    parent = calls[-1]
+                    reach = min(low[parent], low[node])
+                    low[parent] = reach
+                if low[node] == order[node]:
+                    mut size = 0
+                    while true:
+                        member = stack.pop()
+                        open[member] = false
+                        size += 1
+                        if member == node:
+                            break
+                    sizes.append(size)
+    return sizes
+
+
+def find(parent: mut list[int64], start: int64) -> int64:
+    mut node = start
+    while parent[node] != node:
+        above = parent[parent[node]]
+        parent[node] = above
+        node = above
+    return node
+
+
+# Kruskal's algorithm. Returns the trees and the total weight of their edges.
+def spanning_forest(nodes: int64, edges: own list[Edge]) -> (int64, int64):
+    mut ordered = edges
+    ordered.sort(key=lambda edge: edge.weight)
+    mut parent = list(range(nodes))
+    mut trees = nodes
+    mut total = 0
+    for edge in ordered:
+        a = find(parent, edge.source)
+        b = find(parent, edge.target)
+        if a != b:
+            parent[a] = b
+            trees -= 1
+            total += edge.weight
+    return (trees, total)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    nodes = to_int(sys.args()[0])
+    count = nodes * 3 // 2
+    mut rng = Rng(state=83)
+    mut edges: list[Edge] = []
+    mut arcs: list[list[int64]] = []
+    for _ in range(nodes):
+        arcs.append(list[int64]())
+    for _ in range(count):
+        source = rng.next() % nodes
+        target = rng.next() % nodes
+        edges.append(Edge(source=source, target=target, weight=rng.next() % 1000))
+        arcs[source].append(target)
+    sizes = strong_components(arcs)
+    mut largest = 0
+    for size in sizes:
+        largest = max(largest, size)
+    trees, weight = spanning_forest(nodes, edges)
+    print(
+        f"petgraph_components nodes={nodes} edges={count} strong={sizes.len()} largest={largest} connected={trees} forest_weight={weight}"
+    )

@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 csv = "=1.4.0"
 hashbrown = "=0.17.2"
+petgraph = "=0.8.3"
+rayon = "=1.12.0"
 
 # Rust's normal release build, with the settings that make it fastest.
 # Overflow checks stay off, as they are by default.
@@ -31,6 +33,78 @@ path = "../programs/hash_join/ordinary.rs"
 [[bin]]
 name = "hash_join_expert"
 path = "../programs/hash_join/expert.rs"
+
+[[bin]]
+name = "fannkuch_redux_ordinary"
+path = "../programs/fannkuch_redux/ordinary.rs"
+
+[[bin]]
+name = "fannkuch_redux_expert"
+path = "../programs/fannkuch_redux/expert.rs"
+
+[[bin]]
+name = "spectral_norm_ordinary"
+path = "../programs/spectral_norm/ordinary.rs"
+
+[[bin]]
+name = "spectral_norm_expert"
+path = "../programs/spectral_norm/expert.rs"
+
+[[bin]]
+name = "mandelbrot_ordinary"
+path = "../programs/mandelbrot/ordinary.rs"
+
+[[bin]]
+name = "mandelbrot_expert"
+path = "../programs/mandelbrot/expert.rs"
+
+[[bin]]
+name = "k_nucleotide_ordinary"
+path = "../programs/k_nucleotide/ordinary.rs"
+
+[[bin]]
+name = "k_nucleotide_expert"
+path = "../programs/k_nucleotide/expert.rs"
+
+[[bin]]
+name = "rayon_sort_ordinary"
+path = "../programs/rayon_sort/ordinary.rs"
+
+[[bin]]
+name = "rayon_sort_expert"
+path = "../programs/rayon_sort/expert.rs"
+
+[[bin]]
+name = "rayon_life_ordinary"
+path = "../programs/rayon_life/ordinary.rs"
+
+[[bin]]
+name = "rayon_life_expert"
+path = "../programs/rayon_life/expert.rs"
+
+[[bin]]
+name = "rayon_nbody_ordinary"
+path = "../programs/rayon_nbody/ordinary.rs"
+
+[[bin]]
+name = "rayon_nbody_expert"
+path = "../programs/rayon_nbody/expert.rs"
+
+[[bin]]
+name = "petgraph_dijkstra_ordinary"
+path = "../programs/petgraph_dijkstra/ordinary.rs"
+
+[[bin]]
+name = "petgraph_dijkstra_expert"
+path = "../programs/petgraph_dijkstra/expert.rs"
+
+[[bin]]
+name = "petgraph_components_ordinary"
+path = "../programs/petgraph_components/ordinary.rs"
+
+[[bin]]
+name = "petgraph_components_expert"
+path = "../programs/petgraph_components/expert.rs"
 
 # Not a member of the Aura workspace.
 [workspace]

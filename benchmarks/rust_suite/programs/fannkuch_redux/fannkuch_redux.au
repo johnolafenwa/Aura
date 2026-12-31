@@ -1,0 +1,85 @@
+# Counts pancake flips over every permutation of n numbers (Benchmarks Game).
+#
+# The permutations split into n blocks by the first rotation, one task each.
+import sys
+
+
+def rotate_first(values: mut list[int64], count: int64):
+    first = values[0]
+    for i in range(count - 1):
+        next = values[i + 1]
+        values[i] = next
+    values[count - 1] = first
+
+
+def count_flips(start: list[int64], work: mut list[int64]) -> int64:
+    for i in range(start.len()):
+        work[i] = start[i]
+    mut flips = 0
+    while work[0] != 0:
+        mut low = 0
+        mut high = work[0]
+        while low < high:
+            work.swap(low, high)
+            low += 1
+            high -= 1
+        flips += 1
+    return flips
+
+
+def block(n: int64, first: int64) -> (int64, int64):
+    mut current = list(range(n))
+    mut work = list(range(n))
+    mut count = [0 for _ in range(n)]
+    for _ in range(first):
+        rotate_first(current, n)
+    count[n - 1] = first
+    mut checksum = 0
+    mut most = 0
+    mut even = true
+    while true:
+        flips = count_flips(current, work)
+        most = max(most, flips)
+        if even:
+            checksum += flips
+        else:
+            checksum -= flips
+        even = not even
+        mut layer = 1
+        while true:
+            if layer == n - 1:
+                return (checksum, most)
+            rotate_first(current, layer + 1)
+            count[layer] += 1
+            if count[layer] <= layer:
+                break
+            count[layer] = 0
+            layer += 1
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = to_int(sys.args()[0])
+    assert n >= 3, "n must be at least 3"
+    mut checksum = 0
+    mut most = 0
+    with group = TaskGroup():
+        mut tasks: list[Task[(int64, int64)]] = []
+        for first in range(n):
+            tasks.append(group.start(block, n, first))
+        match wait_all(tasks):
+            case WaitAll.Ready(results):
+                for part, flips in results:
+                    checksum += part
+                    most = max(most, flips)
+            case _:
+                assert false, "a block failed"
+    print(f"fannkuch_redux n={n} checksum={checksum} max_flips={most}")
