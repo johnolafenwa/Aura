@@ -10,7 +10,8 @@ in this file.
 - Compiled programs use an object where another object holds it. Calls on an
   object in a field, inserts into a dictionary field, and reads and writes
   such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
-  that took quadratic time take linear time.
+  that took quadratic time take linear time. This includes objects of generic
+  classes, such as a `Deque` or a `SortedMap` in a field.
 - Tuples of numbers and booleans are kept unboxed in lists, class fields,
   parameters and returns, as copy classes are.
 - `sort` with `key=` or `compare=`, trait methods on a list of several classes,
