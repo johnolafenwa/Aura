@@ -1,0 +1,8 @@
+error[AU4001]: too big
+ --> crates/aura-compiler/tests/fixtures/run-fail/array_map_callback_fails.au:2:5
+  |
+2 |     assert value < 5, "too big"
+  |     ^
+  = note: left = 5
+  = note: right = 5
+  = note: Aura call chain (innermost first): root at 1:1 -> main at 6:1

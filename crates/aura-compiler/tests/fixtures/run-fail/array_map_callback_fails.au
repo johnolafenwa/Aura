@@ -1,0 +1,9 @@
+def root(value: int64) -> int64:
+    assert value < 5, "too big"
+    return value
+
+
+def main():
+    grid = Array[int64].from_list([1, 2, 3, 4], [2, 2])
+    print(grid.map(root))
+    print((grid + 3).map(root))

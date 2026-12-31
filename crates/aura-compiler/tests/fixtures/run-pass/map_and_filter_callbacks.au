@@ -1,0 +1,44 @@
+# `map` and `filter` of arrays and lists with functions and lambdas.
+def half(value: float64) -> float64:
+    return value / 2.0
+
+
+def neg(value: int64) -> bool:
+    return value % 2 == 0
+
+
+def root(value: int64) -> int64:
+    assert value < 5, "too big"
+    return value
+
+
+class Item:
+    name: str
+    size: int64
+
+
+def main():
+    a = Array[float64].from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [2, 3])
+    print(a.map(half))
+    print(a.transpose().map(half))
+    print(a[0:1].map(half).map(lambda v: v as float32))
+    b = Array[int64].from_list([1, 2, 3, 4], [2, 2])
+    print(b.map(neg))
+    print(b.map(lambda v: v as int32))
+    k = 10
+    print(b.map(lambda v: v * k))
+    mut c = b.map(lambda v: v + 1)
+    c[0, 0] = 99
+    print(c)
+    print(b)
+    print(Array[int64].zeros([0, 3]).map(root).shape())
+    items = [Item("a", 3), Item("bb", 1), Item("ccc", 2)]
+    print([i.name.clone() for i in items.filter(lambda i: i.size > 1)])
+    print(items.map(lambda i: i.name.clone()))
+    print(items.map(lambda i: i.size))
+    words = ["x", "yy", "zzz"]
+    print(words.filter(lambda w: w.len() > 1).map(lambda w: w + "!"))
+    rows = [[1, 2], [3], []]
+    print(rows.map(lambda r: r.len()))
+    print(rows.filter(lambda r: r.len() > 0))
+    print(rows[0].map(root))

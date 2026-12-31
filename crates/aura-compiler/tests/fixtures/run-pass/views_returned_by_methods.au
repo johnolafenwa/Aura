@@ -1,0 +1,84 @@
+# Methods and functions that return a view of a list element or a field.
+class Node:
+    label: str
+    count: int64
+
+
+class Graph:
+    nodes: list[Node]
+    width: int64
+
+    def cell(mut self, x: int64, y: int64) -> view mut Node from self:
+        assert x < self.width, "x too large"
+        return view mut self.nodes[y * self.width + x]
+
+    def count(mut self, at: int64) -> view mut int64 from self:
+        return view mut self.nodes[at].count
+
+    def wide(mut self) -> view mut int64 from self:
+        return view mut self.width
+
+    def pick(self, at: int64) -> view Node from self:
+        if at > 2:
+            return view self.nodes[at - 1]
+        return view self.nodes[at]
+
+
+class World:
+    graphs: list[Graph]
+    main: Graph
+
+    def graph(mut self, i: int64) -> view mut Graph from self:
+        return view mut self.graphs[i]
+
+
+def at(xs: mut list[int64], i: int64) -> view mut int64 from xs:
+    return view mut xs[i]
+
+
+def key(xs: mut dict[str, int64], i: str) -> view mut int64 from xs:
+    return view mut xs[i]
+
+
+def make(k: int64) -> Graph:
+    return Graph([Node(f"n{i}", i * k) for i in range(4)], 2)
+
+
+def go(w: mut World):
+    view mut g = w.graph(1)
+    view mut n = g.cell(1, 1)
+    n.count += 100
+    print(n.label)
+
+
+def direct(w: mut World):
+    view mut g = w.graphs[1]
+    view mut n = g.nodes[1]
+    n.count += 100
+    view mut m = w.main.nodes[0]
+    m.count += 1
+
+
+def main():
+    mut w = World([make(1), make(2)], make(3))
+    go(w)
+    direct(w)
+    view mut c = w.main.cell(-1, 1)
+    c.count += 5
+    c.label = "changed"
+    view mut d = w.main.count(0)
+    d += 7
+    view mut e = w.main.wide()
+    e += 0
+    print([n.count for n in w.main.nodes])
+    print([n.count for n in w.graphs[1].nodes])
+    view p = w.main.pick(3)
+    print(p.label)
+    mut xs = [1, 2, 3]
+    view mut x = at(xs, -1)
+    x += 10
+    print(xs)
+    mut t = {"a": 1}
+    view mut y = key(t, "a")
+    y += 1
+    print(t)
