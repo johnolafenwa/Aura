@@ -33,6 +33,7 @@ use super::generator_exprs::GeneratorSource;
 use super::generator_loops::Candidates;
 use super::iterator_ends::{EndPlan, EndSite, HeldPlan};
 use super::iterator_pipelines::{Pipeline, Writer};
+use super::program::CheckedFor;
 use super::{
     BTreeMap, BTreeSet, Diagnostic, Expr, ExprKind, FunctionChecker, Item, Module, ModuleContext,
     ReceiverKind, Result, Stmt, Type,
@@ -119,12 +120,11 @@ fn hidden_iterator_name(span: crate::diag::Span) -> String {
 /// The lazy form of a generator expression decides whether the program is
 /// valid. A valid program is then checked again with the generators a
 /// builtin reads at once written as loops. A generator whose loop form does
-/// not check keeps its lazy form. With `lazy_only`, a check that reports
-/// every error it finds, there is no second check.
+/// not check keeps its lazy form. A check for errors has no second check.
 pub(super) fn check_with_iterator_loops(
     module: Module,
     context: ModuleContext,
-    lazy_only: bool,
+    checked_for: CheckedFor,
     check: impl Fn(Module, ModuleContext) -> Result<super::Program>,
 ) -> Result<super::Program> {
     let mut candidates = Candidates::default();
@@ -135,8 +135,9 @@ pub(super) fn check_with_iterator_loops(
         &check,
         &mut candidates,
         &mut found,
+        checked_for,
     )?;
-    while !lazy_only && !candidates.is_empty() {
+    while checked_for == CheckedFor::Build && !candidates.is_empty() {
         let mut folded = module.clone();
         let mut chosen = candidates.clone();
         let count = super::generator_loops::fold(&mut folded, &mut chosen);
@@ -155,6 +156,7 @@ pub(super) fn check_with_iterator_loops(
             &check,
             &mut Candidates::default(),
             &mut GeneratorUses::default(),
+            checked_for,
         );
         let error = match result {
             Ok(program) => return Ok(program),
@@ -242,6 +244,7 @@ fn check_rewritten(
     check: &impl Fn(Module, ModuleContext) -> Result<super::Program>,
     candidates: &mut Candidates,
     found: &mut GeneratorUses,
+    checked_for: CheckedFor,
 ) -> Result<super::Program> {
     let mut context = context;
     let module_name = if context.module_name.is_empty() {
@@ -251,7 +254,7 @@ fn check_rewritten(
     };
     let mut module = module;
     let mut without_ends = None;
-    let mut keep_ends = false;
+    let mut keep_ends = checked_for == CheckedFor::Errors;
     loop {
         LOOP_STATE.with(|state| {
             state.borrow_mut().push(LoopState {

@@ -532,10 +532,31 @@ pub fn check_path(path: &Path) -> Result<Program> {
     Ok(program)
 }
 
+/// Finds the first error in the program at `path`, or in `source` in its
+/// place. Quicker than `check_path`: it gives no program to build.
+pub fn check_path_for_errors(path: &Path, source: Option<&str>) -> Result<()> {
+    let mut loader = ModuleLoader::new_with_source(path, source)?;
+    loader.checked_for = sema::CheckedFor::Errors;
+    match source {
+        Some(source) => loader.load_program_with_source(path, source)?,
+        None => loader.load_program(path)?,
+    };
+    loader.write_lockfile()
+}
+
 pub fn check_path_with_source(path: &Path, source: &str) -> Result<Program> {
     check_path_with_source_inner(path, source, true)
 }
 
+/// The program in `source` as an editor asks about it: as written, without
+/// the forms a build runs.
+pub(crate) fn check_editor_source(path: &Path, source: &str) -> Result<Program> {
+    let mut loader = ModuleLoader::new_with_source(path, Some(source))?;
+    loader.checked_for = sema::CheckedFor::Errors;
+    loader.load_program_with_source(path, source)
+}
+
+#[cfg(test)]
 fn check_path_with_source_without_lockfile(path: &Path, source: &str) -> Result<Program> {
     check_path_with_source_without_lockfile_profile(
         path,
@@ -769,6 +790,7 @@ struct ModuleLoader {
     diagnostics: Option<semantic_diagnostics::Reports>,
     verifying: bool,
     freestanding: bool,
+    checked_for: sema::CheckedFor,
     package_root: PathBuf,
     package_graph: Option<PackageGraph>,
     cache: HashMap<PathBuf, LoadedModule>,
@@ -795,6 +817,7 @@ impl ModuleLoader {
             diagnostics: None,
             verifying: false,
             freestanding: current_build_config().freestanding,
+            checked_for: sema::CheckedFor::Build,
             package_root,
             package_graph,
             cache: HashMap::new(),
@@ -951,7 +974,7 @@ impl ModuleLoader {
             }
             result
         } else {
-            sema::check_with_profile(module, context, self.freestanding)
+            sema::check_with_profile(module, context, self.freestanding, self.checked_for)
         }
         .map_err(|error| error.with_render_context(display_path, source.clone()))?;
         // A recovered module can contribute local errors. Publishing its

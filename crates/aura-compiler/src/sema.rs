@@ -85,7 +85,7 @@ mod module_state;
 #[cfg(test)]
 mod module_state_tests;
 pub use module_state::StateImage;
-pub(crate) use program::check_with_profile;
+pub(crate) use program::{check_with_profile, CheckedFor};
 mod program;
 mod std_derive;
 mod tensor_derive;
