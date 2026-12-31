@@ -617,3 +617,7 @@ path = "../programs/photo_turn/expert.rs"
 
 # Not a member of the Aura workspace.
 [workspace]
+
+[[bin]]
+name = "features"
+path = "../features/main.rs"

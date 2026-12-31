@@ -635,6 +635,12 @@ jobs:
       - name: Check first builds and rebuilds after an edit
         run: npm run check:build-times
 
+      # The full suite runs on a schedule, in rust-suite.yml.
+      - name: Check a sample of the Rust comparison suite
+        if: matrix.os == 'ubuntu-24.04'
+        timeout-minutes: 15
+        run: npm run check:rust-suite-sample
+
   # The x86-64 CLI builds for every Linux target it has no runtime library
   # for, with the packs both Linux runners made, and the arm64 programs run
   # under emulation.

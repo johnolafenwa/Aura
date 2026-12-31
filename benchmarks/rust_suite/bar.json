@@ -1,17 +1,19 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "fixed_on": "2026-12-31",
   "headline_size": "medium",
-  "minimum_programs": {"public": 100, "fresh": 30},
-  "minimum_applications": 10,
+  "minimum_programs": {"public": 180, "fresh": 100},
+  "minimum_fresh_field": {"general": 50, "ml": 50},
+  "minimum_applications": 20,
   "minimum_categories": 8,
   "minimum_category_programs": 3,
   "minimum_repetitions": 11,
   "minimum_sample_s": 0.05,
   "platforms": ["amd", "apple", "intel"],
   "runs_per_platform": 2,
-  "median_ratio_at_most": 0.90,
+  "median_ratio_at_most": 0.9,
   "interval_upper_below": 1.0,
+  "field_median_below": 1.0,
   "worst_ratio_at_most": 1.5,
   "categories_won_above": 0.5
 }

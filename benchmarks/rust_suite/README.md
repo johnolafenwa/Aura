@@ -10,6 +10,21 @@ has the full plan, and
 [ADR-0380](../../architecture_docs/decisions/0380-rust-comparison-suite.md)
 the rules a claim must follow.
 
+## Three groups
+
+| Group | Goal | Job |
+| --- | ---: | --- |
+| Feature tests | 200 | small programs that combine language features, to find the cases where Aura is suddenly 10 or 100 times slower |
+| Known real programs | 200 | well-known programs, wide coverage and 20 large applications |
+| Fresh programs | 100 for each release that makes the claim | chosen and written after the compiler is frozen, and measured once |
+
+Aura is tuned on the first two groups. **A public speed claim comes only from
+the fresh programs.** Half of the known and of the fresh programs are ML
+systems: `"field": "ml"` in the manifest, against `general`.
+
+[ADR-0381](../../architecture_docs/decisions/0381-five-hundred-programs.md)
+has the reasons.
+
 ## What is compared
 
 Every program has one Aura version and two Rust versions.
@@ -28,23 +43,32 @@ Aura built with plain `aura build`.
 "Faster than ordinary Rust" and "faster than expert Rust" are separate
 claims. A result for one is never quoted for the other.
 
+Where people do the same job with another tool, such as PyTorch or Hugging
+Face tokenizers, an ML program names it as its `tool`. That result is shown
+beside the Rust ones and never enters a Rust ratio. Programs that run on a GPU
+have their own report, because there the GPU does most of the work.
+
 ## The bar
 
-[bar.json](bar.json) was fixed on 31 December 2026, before the first timing.
-A claim is met only when all of this holds, on Intel, AMD and Apple chips, in
-two runs on different days:
+[bar.json](bar.json) was fixed on 31 December 2026, before the first timing,
+and raised on the same day when the suite grew. A claim is met only when all
+of this holds, on Intel, AMD and Apple chips, in two runs on different days:
 
 - on the fresh programs, Aura's median time is at most 0.90 of Rust's
 - the 95% interval of that median stays below 1.0
-- no program, public or fresh, takes more than 1.5 times Rust's time
+- the median of the fresh ML programs is below 1.0, and so is the median of
+  the fresh general ones
+- no known or fresh program takes more than 1.5 times Rust's time
 - Aura wins more than half of the categories
-- the suite has 100 public programs, 10 of them large applications, 30 fresh
-  programs and 8 categories
+- there are 100 fresh programs, 50 of them ML systems, and 180 known ones, 20
+  of them large applications, in 8 categories
+
+Feature tests are published, but no rule of the bar looks at them.
 
 With anything missing, the answer is "not enough evidence".
 
 The bar first named hidden programs. They became fresh programs on the same
-day, after `csv_report` and `hash_join` had been timed. No number changed.
+day, after `csv_report` and `hash_join` had been timed. No number changed then.
 
 ## Fresh programs
 
@@ -54,12 +78,13 @@ rule. For each release that makes the claim:
 
 1. **Freeze.** Commit `fresh/<version>/pool.json`, written by
    `python3 scripts/draw-rust-suite.py snapshot`, with the frozen commit and
-   the SHA-256 of each platform's compiler. The pool is the 50 crates with the
-   most recent downloads in each of ten crates.io categories.
+   the SHA-256 of each platform's compiler. There are 20 pools of 100 crates,
+   the ones with the most recent downloads: ten crates.io categories for
+   general programs, and ten keywords such as `tokenizer` for ML systems.
 2. **Draw.** The public random value is the drand round named in the rule. It
    does not exist yet at the freeze, and anyone can look it up afterwards.
-   `order` turns it into one order per category. Take crates in that order
-   until three are used. Skip one only for a reason in the rule, and write
+   `order` turns it into one order per pool. Take crates in that order until
+   five are used. Skip one only for a reason in the rule, and write
    down why. "Aura is slow at this" and "Aura cannot do this" are not reasons.
 3. **Specify.** The job is the first example in the crate's README, at its
    newest version on the freeze date, that computes a result, scaled up by an
@@ -84,19 +109,28 @@ that Aura cannot build stays in the set as a failure, which blocks the claim.
 
 ```sh
 cargo build --release -p aura
-python3 scripts/bench-rust-suite.py --check
-python3 scripts/bench-rust-suite.py --report intel-public.json
-python3 scripts/bench-rust-suite.py --suite benchmarks/rust_suite/fresh/0.20.0 --report intel-fresh.json
+python3 scripts/bench-rust-suite.py --check --group all
+python3 scripts/bench-rust-suite.py --report known.json
+python3 scripts/bench-rust-suite.py --group features --report features.json
+python3 scripts/bench-rust-suite.py --tools-python ~/tools/bin/python --report ml.json
+python3 scripts/bench-rust-suite.py --scores known.json --before older.json
+python3 scripts/bench-rust-suite.py --suite benchmarks/rust_suite/fresh/0.20.0 --report fresh.json
 python3 scripts/bench-rust-suite.py --verdict *.json
 ```
 
-Close other programs first. The suite is not part of `npm run ci`, which only
-runs the script's own tests. Peak memory needs `/usr/bin/time`.
+Close other programs first. Peak memory needs `/usr/bin/time`. `--shard 1/8`
+runs an eighth of the programs, and `--merge` joins the reports.
+
+`--scores` prints one row for each field and category: the medians against
+ordinary and expert Rust, how far behind the slowest 10% are, memory, 99th
+percentile response times and the usual tool. Quote those rows, not one
+median for everything.
 
 ## Adding a program
 
 1. Check the licence of any code or data you use. Record the source and the
-   licence of each Rust version in `suite.json`.
+   licence of each Rust version in `suite.json`, or in a file of the same
+   shape in `parts/`. The runner reads them all.
 2. Write `programs/<name>/<name>.au`, `ordinary.rs` and `expert.rs`, and add
    both Rust files as bins in `rust/Cargo.toml`. All three print the same
    line, `<name> key=value ...`.
@@ -106,11 +140,28 @@ runs the script's own tests. Peak memory needs `/usr/bin/time`.
    to a Rust library that Aura's runtime links, such as `regex`. Those
    programs are reported but don't count towards the bar.
 6. A server prints `latency_us p50=<n> p99=<n> max=<n>` to standard error.
-7. Run `--check`.
+7. For an ML program, set `field` to `ml`. If it names a `tool`, write
+   `programs/<name>/tool.py`. It takes the same arguments and prints the same
+   line. It and the Rust and Aura versions also print `work_s <seconds>` to
+   standard error: the time of the work itself, without starting Python,
+   importing packages or making the input. The tool's ratio uses that time.
+   Every package has an exact version. `"device": "gpu"` marks a program that
+   needs a GPU. It may leave out Rust, and then needs a tool.
+8. Run `--check`.
 
 Never drop a program because Aura loses. Fix a mistake in a program in its
 own commit, with the reason. If Aura cannot build the natural version, use the
 nearest one that builds, say so in a comment, and report the defect.
+
+## Adding a feature test
+
+Write `features/<name>.au` and `features/<name>.rs`, add the name to
+`features/main.rs`, and describe it in `parts/features.json` with
+`"tier": "feature"` and the list of `features` it combines. There is one Rust
+version, in one binary for all tests. `medium` does exactly four times the work
+of `small`. The runner times both, and shows when Aura's time grows faster than
+Rust's, which is how a hidden copy looks. A test that takes over 60 seconds is
+recorded as failed, and the others still run.
 
 ## Programs
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Choose the fresh programs of the Rust comparison suite by the published rule.
 
-snapshot  writes the pool: the most downloaded crates of each category. It is
+snapshot  writes the pools: the most downloaded crates of each category or keyword. It is
           committed together with the freeze, before the random value exists.
-order     prints the order in which each category's crates are considered,
-          from the pool and the public random value.
+order     prints the order in which each pool's crates are considered, from the
+          pools and the public random value.
 check     verifies a finished draw against the rule.
 
 benchmarks/rust_suite/draw-rule.json holds the rule.
@@ -20,7 +20,7 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RULE = ROOT / 'benchmarks/rust_suite/draw-rule.json'
-API = 'https://crates.io/api/v1/crates?category={}&sort=recent-downloads&per_page={}'
+API = 'https://crates.io/api/v1/crates?{}={}&sort=recent-downloads&per_page={}'
 
 
 class DrawError(RuntimeError):
@@ -28,62 +28,67 @@ class DrawError(RuntimeError):
 
 
 def snapshot(rule, fetch=None):
-    """The pool: {category: [crate, ...]}, most recent downloads first."""
+    """The pools: {name: [crate, ...]}, most recent downloads first."""
     def download(url):
         request = urllib.request.Request(url, headers={'User-Agent': 'rust-suite-draw'})
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.load(response)
 
-    size = rule['pool_size_per_category']
-    pool = {}
-    for category in rule['categories']:
-        names = [crate['id'] for crate in (fetch or download)(API.format(category, size))['crates']]
-        if len(names) != size:
-            raise DrawError(f'{category} has {len(names)} crates, not {size}')
-        pool[category] = names
-    return pool
+    size = rule['pool_size']
+    pools = {}
+    for name, details in rule['pools'].items():
+        url = API.format(details['query'], name, size)
+        crates = [crate['id'] for crate in (fetch or download)(url)['crates']]
+        if len(crates) != size:
+            raise DrawError(f'{name} has {len(crates)} crates, not {size}')
+        pools[name] = crates
+    return pools
 
 
-def order(rule, pool, beacon):
-    """Each category's crates, sorted by the hash of the random value and the name."""
+def order(rule, pools, beacon):
+    """Each pool's crates, sorted by the hash of the random value and the name."""
     if not re.fullmatch('[0-9a-f]{64}', beacon):
         raise DrawError('the random value must be 64 lowercase hexadecimal digits')
-    if list(pool) != rule['categories']:
-        raise DrawError('the pool must hold the rule\'s categories in the rule\'s order')
-    for category, names in pool.items():
-        if len(set(names)) != rule['pool_size_per_category'] or len(set(names)) != len(names):
-            raise DrawError(f'the pool of {category} is not {rule["pool_size_per_category"]} crates')
-    return {category: sorted(names, key=lambda name: hashlib.sha256(
-        f'{beacon}/{category}/{name}'.encode()).hexdigest()) for category, names in pool.items()}
+    if list(pools) != list(rule['pools']):
+        raise DrawError('the pools must be the rule\'s, in the rule\'s order')
+    for name, crates in pools.items():
+        if len(set(crates)) != rule['pool_size'] or len(set(crates)) != len(crates):
+            raise DrawError(f'the pool of {name} is not {rule["pool_size"]} crates')
+    return {name: sorted(crates, key=lambda crate: hashlib.sha256(
+        f'{beacon}/{name}/{crate}'.encode()).hexdigest()) for name, crates in pools.items()}
 
 
-def check(rule, pool, draw, programs):
-    """Raise unless the draw took each category's crates in order and skipped by the rule.
+def check(rule, pools, draw, programs):
+    """Raise unless the draw took each pool's crates in order and skipped by the rule.
 
-    `draw` is {"beacon": hex, "categories": {category: [{"crate", "program"} or
-    {"crate", "skip", "why"}, ...]}}.
+    `draw` is {"beacon": hex, "pools": {name: [{"crate", "program"} or
+    {"crate", "skip", "why"}, ...]}}. `programs` are the set's programs by name.
     """
-    expected = order(rule, pool, draw['beacon'])
-    if list(draw['categories']) != rule['categories']:
-        raise DrawError('the draw must hold every category of the rule')
-    used, crates = [], set()
-    for category, steps in draw['categories'].items():
-        names = [step['crate'] for step in steps]
-        if names != expected[category][:len(names)]:
-            raise DrawError(f'{category}: crates were not taken in the drawn order')
+    expected = order(rule, pools, draw['beacon'])
+    if list(draw['pools']) != list(rule['pools']):
+        raise DrawError('the draw must hold every pool of the rule')
+    used, crates = {}, set()
+    for name, steps in draw['pools'].items():
+        if [step['crate'] for step in steps] != expected[name][:len(steps)]:
+            raise DrawError(f'{name}: crates were not taken in the drawn order')
         taken = [step for step in steps if 'program' in step]
-        if len(taken) != rule['programs_per_category'] or 'program' not in steps[-1]:
-            raise DrawError(f'{category}: the draw stops at the program that fills the category')
+        if len(taken) != rule['programs_per_pool'] or 'program' not in steps[-1]:
+            raise DrawError(f'{name}: the draw stops at the program that fills the pool')
         for step in steps:
             if 'program' in step:
                 if step['crate'] in crates:
                     raise DrawError(f'{step["crate"]} was drawn twice')
+                if step['program'] in used:
+                    raise DrawError(f'{step["program"]} was used twice')
                 crates.add(step['crate'])
-                used.append(step['program'])
+                used[step['program']] = rule['pools'][name]['field']
             elif step.get('skip') not in rule['skip_reasons'] or not step.get('why'):
                 raise DrawError(f'{step["crate"]}: a skip needs a reason from the rule and a why')
-    if len(set(used)) != len(used) or set(used) != set(programs):
+    if used.keys() != programs.keys():
         raise DrawError('the programs must be exactly the ones drawn')
+    for program, field in used.items():
+        if programs[program].get('field', 'general') != field:
+            raise DrawError(f'{program}: the field must be {field}, as its pool says')
 
 
 def main():
@@ -101,9 +106,9 @@ def main():
         if args.command == 'snapshot':
             args.output.write_text(json.dumps(snapshot(rule), indent=1) + '\n')
         elif args.command == 'order':
-            for category, names in order(rule, json.loads(args.pool.read_text()),
-                                         args.beacon).items():
-                print(f'{category}: {" ".join(names)}')
+            pools = json.loads(args.pool.read_text())
+            for name, crates in order(rule, pools, args.beacon).items():
+                print(f'{name}: {" ".join(crates)}')
         else:
             pool, draw, suite = (json.loads((args.suite / name).read_text())
                                  for name in ('pool.json', 'draw.json', 'suite.json'))

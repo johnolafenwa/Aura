@@ -8,12 +8,16 @@ The suite that decides whether Aura may be called faster than Rust.
 
 | Part | Programs | What it shows |
 | --- | --- | --- |
+| Feature tests | 200 | which combinations of language features are suddenly slow. They never count towards a claim |
+| ML systems | about 100, 10 of them large applications | tokenizers, data loading, weights, batching, serving, tensors, training, vector search, agents |
 | Well-known programs | about 30 | Aura against Rust that experts wrote and many people use |
 | Large applications | 10 or more, each at least 5,000 lines of Aura | costs that small loops hide |
 | Wide coverage | about 60 | number crunching, text, collections, memory, files, networking, many tasks, calling C |
-| Fresh programs | 30 for each release that makes the claim | whether the result holds on code nobody tuned for |
+| Fresh programs | 100 for each release that makes the claim, half of them ML systems | whether the result holds on code nobody tuned for |
 
-The first three are public and together hold at least 100 programs.
+All but the fresh ones are public from the start. The known real programs, which
+are all but the first and last row, number about 200, 20 of them large
+applications. [ADR-0381](decisions/0381-five-hundred-programs.md) has the reasons.
 
 ## Well-Known Programs
 
@@ -79,7 +83,6 @@ over the Rust version follows.
   cannot ask how many CPUs there are. rayon uses all of them. Settle this
   before measuring on a machine with more than four.
 - Startup and build time are still measured by the older scripts.
-- Large applications do not exist yet.
 - Two reasons to skip a crate, `no_job` and `outside`, need judgement. The
   written reason is public, so a reader can dispute it.
 - Machines: an AMD host and a quiet Apple host are needed for the claim.
