@@ -20,11 +20,11 @@ in this file.
   elements and then grow in a loop. It failed to build with AU2999.
 - `wrapping_*` and `saturating_*` compute in generated code for every integer
   type up to 64 bits.
-- `aura build` accepts four kinds of program that `aura check` accepted and
+- `aura build` accepts five kinds of program that `aura check` accepted and
   it refused: a conditional expression that clones a list element, a loop
   whose body writes the list its `range` bound measures, an assignment to a
-  nested element that reads the same list, and literal arithmetic beside a
-  `float32`.
+  nested element that reads the same list, a call that takes two fields of
+  one element as `mut`, and literal arithmetic beside a `float32`.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
@@ -48,6 +48,22 @@ in this file.
   the document. Reading 70,000 orders takes 0.58 s against 4.6 s.
 - Passing a slice such as `data[i:]` to a `Span` parameter costs the same as
   passing the list and a position. It took over three times as long before.
+
+- A generator expression written directly in `sum`, `min`, `max`, `any`,
+  `all`, `list`, `sorted` or `reversed` compiles to a plain loop for every
+  range and built-in collection. `sum(w.len() for w in words if w.len() > 2)`
+  over 20,000 strings takes 0.7 ms against 466 ms, and `list(...)` over a
+  range of 20,000 takes 0.05 ms against 29 ms.
+- A `for` loop over a generator expression, and a generator held in a variable
+  that has one reader in the same block, also compile to a plain loop when the
+  locals it reads never change. A stored generator of 20,000 items takes
+  0.02 ms against 35 ms.
+- A generator function that yields instances of a class of its own module runs
+  without switching stacks, as one that yields numbers does: 0.01 ms against
+  20 ms for 20,000 items.
+- `sum(g) + k` and `g.collect()[0] + k` compile when the generator expression
+  `g` reads a local. They failed with `AU4001`, because lowering lost the item
+  type of a lazy adapter whose callback captures.
 
 ## VS Code extension 0.19.0 — 2026-12-30
 

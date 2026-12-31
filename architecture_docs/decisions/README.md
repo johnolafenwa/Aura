@@ -218,6 +218,7 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 396. [ADR-0396: Reads and writes inside list elements stay in place](0396-reads-and-writes-inside-list-elements.md) — Accepted; nested element loans that write, `borrow_nested_reads`, `Array` fields, unboxed lists keep their form
 397. [ADR-0397: Wrapping and saturating arithmetic in generated code](0397-width-arithmetic-in-generated-code.md) — Accepted; every integer width up to 64 bits
 398. [ADR-0398: A loan of a statement ends with its use](0398-loans-of-a-statement-end-with-their-use.md) — Accepted; conditional arms, loop bounds, nested element assignments, literal arithmetic
+404. [ADR-0404: Generator expressions a builtin reads at once become loops](0404-generators-read-at-once.md) — Accepted; lazy form decides validity, second check with loop forms, per-generator fallback
 406. [ADR-0406: `enumerate` and `zip` bind their targets without a tuple](0406-lockstep-loops-bind-targets-directly.md) — Accepted; lengths read once, elements read into their targets or lent, a tuple only for a plain name or a rest part
 407. [ADR-0407: Derived codecs read a document in one pass](0407-derived-codecs-read-a-document-in-one-pass.md) — Accepted; a shape text checked against the tape, parts in four lists, the field-by-field decoder only for documents that do not fit
 408. [ADR-0408: Span bounds and positions are worked out in place](0408-span-bounds-are-worked-out-in-place.md) — Accepted; `int64` words tested in generated code, the runtime call only for the diagnostic

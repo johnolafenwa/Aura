@@ -4402,6 +4402,48 @@ fn generator_values_lists_classes_and_pipelines_check_in_fast_form() {
 }
 
 #[test]
+fn a_generator_of_class_items_alone_gets_a_frame() {
+    // Nothing else in this module needs the extended form.
+    let source = concat!(
+        "from iter import Generator\n\n",
+        "copy class Event:\n    time: int64\n    kind: int64\n\n",
+        "def count(n: int64) -> Generator[Event]:\n",
+        "    for i in range(n):\n",
+        "        yield Event(time=i, kind=2)\n\n",
+        "def main():\n",
+        "    mut total = 0\n",
+        "    for event in count(5):\n",
+        "        total += event.time * event.kind\n",
+        "    print(total)\n",
+    );
+    let module = lower_source_to_mir(source).expect("the program lowers");
+    let main = module
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .expect("main is lowered");
+    assert!(!format!("{main:?}").contains("Generator"));
+    assert_eq!(
+        crate::run_mir(&module).expect("the program runs").stdout,
+        "20\n"
+    );
+}
+
+#[test]
+fn a_generator_of_copy_class_items_checks_in_fast_form() {
+    crate::sema::FAST_FALLBACKS.with(|fallbacks| fallbacks.borrow_mut().clear());
+    let source = include_str!("../tests/fixtures/run-pass/fast_iteration_copy_classes.au");
+    let module = lower_source_to_mir(source).expect("the program lowers");
+    let fallbacks = crate::sema::FAST_FALLBACKS.with(|fallbacks| fallbacks.take());
+    assert!(fallbacks.is_empty(), "fast forms fell back: {fallbacks:?}");
+    let output = crate::run_mir(&module).expect("fast iteration runs");
+    assert_eq!(
+        output.stdout,
+        include_str!("../tests/fixtures/run-pass/fast_iteration_copy_classes.stdout")
+    );
+}
+
+#[test]
 fn generators_run_lazily_and_close_on_the_interpreter() {
     let source = concat!(
         "from iter import Generator, Step\n",

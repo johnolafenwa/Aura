@@ -6932,15 +6932,26 @@ fn validated_transfer_failure(
     }
 }
 
-/// A packed `Callable`/`TaskCallable` admitted where a function contract is
-/// expected (C10) unifies through its contract, exactly as the checker
-/// unified it, so the callee's type parameters resolve from the packed
-/// value's result type.
+/// A packed `Callable`/`TaskCallable` (C10) or a closure with captures,
+/// admitted where a function contract is expected, unifies through its
+/// contract, exactly as the checker unified it, so the callee's type
+/// parameters resolve from the value's result type.
 fn inference_shape(actual: Type, pattern: &Type) -> Type {
     match (actual, pattern) {
         (Type::Callable(callable), Type::Function { .. }) => Type::Function {
             params: callable.params.clone(),
             return_type: Box::new(callable.return_type.clone()),
+        },
+        (
+            Type::Closure {
+                params,
+                return_type,
+                ..
+            },
+            Type::Function { .. },
+        ) => Type::Function {
+            params: *params,
+            return_type,
         },
         (actual, _) => actual,
     }
